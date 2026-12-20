@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import { resolveJudgmentImageInput } from "@lina-engine/catalog/compat/judgment-images";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { resolveJudgmentImageInput } from "@lina-agent-runtime/catalog/compat/judgment-images";
 import { spec } from "./helpers/ucatalog2";
 
 const JEV_IMAGE_INPUT = {

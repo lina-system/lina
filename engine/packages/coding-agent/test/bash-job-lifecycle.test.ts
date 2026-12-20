@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
-import { isEnoent, TempDir } from "@lina-engine/utils";
+import { isEnoent, TempDir } from "@lina-agent-runtime/utils";
 import { AsyncJobManager } from "../src/async";
 import { Settings } from "../src/config/settings";
 import type { ToolSession } from "../src/tools";

@@ -3,9 +3,9 @@
 // normalizeResponsesToolCallId extracts at encode time — otherwise the request
 // carries two function_call/function_call_output pairs sharing one call_id.
 import { describe, expect, it } from "bun:test";
-import { transformMessages } from "@lina-engine/ai/providers/transform-messages";
-import type { Message } from "@lina-engine/ai/types";
-import { normalizeResponsesToolCallId } from "@lina-engine/ai/utils";
+import { transformMessages } from "@lina-agent-runtime/ai/providers/transform-messages";
+import type { Message } from "@lina-agent-runtime/ai/types";
+import { normalizeResponsesToolCallId } from "@lina-agent-runtime/ai/utils";
 import { assistantMessage, testModel, toolResultMessage } from "./helpers/uai2";
 
 const model = testModel("openai-responses", "openai", "gpt-test", {

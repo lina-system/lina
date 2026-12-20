@@ -2,9 +2,9 @@ import { describe, expect, it } from "bun:test";
 import type {
 	ChatCompletionAssistantMessageParam,
 	ChatCompletionToolMessageParam,
-} from "@lina-engine/ai/providers/openai-chat-wire";
-import { convertMessages } from "@lina-engine/ai/providers/openai-completions";
-import { transformMessages } from "@lina-engine/ai/providers/transform-messages";
+} from "@lina-agent-runtime/ai/providers/openai-chat-wire";
+import { convertMessages } from "@lina-agent-runtime/ai/providers/openai-completions";
+import { transformMessages } from "@lina-agent-runtime/ai/providers/transform-messages";
 import type {
 	Api,
 	AssistantMessage,
@@ -13,9 +13,9 @@ import type {
 	TextContent,
 	ToolCall,
 	ToolResultMessage,
-} from "@lina-engine/ai/types";
-import { normalizeToolCallId } from "@lina-engine/ai/utils";
-import { buildModel } from "@lina-engine/catalog/build";
+} from "@lina-agent-runtime/ai/types";
+import { normalizeToolCallId } from "@lina-agent-runtime/ai/utils";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 
 function model<A extends Api>(api: A, provider: string, id: string, baseUrl: string): Model<A> {
 	return buildModel({

@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
-import { getSupportedEfforts } from "@lina-engine/catalog/model-thinking";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { getSupportedEfforts } from "@lina-agent-runtime/catalog/model-thinking";
 import {
 	buildXaiOAuthStaticSeed,
 	xaiOAuthModelManagerOptions,
-} from "@lina-engine/catalog/provider-models/openai-compat";
-import type { FetchImpl } from "@lina-engine/catalog/types";
+} from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
 import { mergePreviousSnapshotModels } from "../scripts/generate-models";
 
 const transcriber = "grok-voice-transcribe-2.0";

@@ -1,4 +1,4 @@
-import { isRecord } from "@lina-engine/utils";
+import { isRecord } from "@lina-agent-runtime/utils";
 import type { ExtensionUIContext } from "./types";
 
 /** Runs a dialog that waits for the user's answer, so its session can treat the time as the user's, not the agent's. */

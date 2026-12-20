@@ -1,7 +1,7 @@
 /** `o2ctl mcp`: mount, inspect, reconnect, and unmount MCP servers from the embedded shell. */
 import * as path from "node:path";
-import type { ShellCommandRequest, ShellCommandResult } from "@lina-engine/natives";
-import { getMCPConfigPath, logger } from "@lina-engine/utils";
+import type { ShellCommandRequest, ShellCommandResult } from "@lina-agent-runtime/natives";
+import { getMCPConfigPath, logger } from "@lina-agent-runtime/utils";
 import type { McpUpstreamStatus } from "../mcp/host/contract";
 import { MCPManager, type MCPManagerApi, type MCPServerDetail, type MCPServerSummary } from "../mcp/manager";
 import { hasMcpAuthorizationHeader } from "../mcp/oauth-credentials";

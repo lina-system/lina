@@ -9,17 +9,17 @@
  * same holds when that WebP is replayed to a model that cannot decode WebP.
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { Agent } from "@lina-engine/agent-core";
-import { createMockModel, type MockModel } from "@lina-engine/ai/providers/mock";
-import { buildModel } from "@lina-engine/catalog/build";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { createAgentSession } from "@lina-engine/coding-agent/sdk";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { TempDir } from "@lina-engine/utils";
+import { Agent } from "@lina-agent-runtime/agent-core";
+import { createMockModel, type MockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { createAgentSession } from "@lina-agent-runtime/coding-agent/sdk";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 const TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
 

@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { validateToolArguments } from "@lina-engine/ai/utils/validation";
+import { type } from "@lina-agent-runtime/schema";
+import { validateToolArguments } from "@lina-agent-runtime/ai/utils/validation";
 
 it("trims a trailing newline on the ArkType-emitted eval language enum", () => {
 	const parameters = type({

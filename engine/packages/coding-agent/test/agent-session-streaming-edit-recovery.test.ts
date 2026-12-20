@@ -5,14 +5,14 @@
  */
 import { describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import type { AgentTool } from "@lina-engine/agent-core";
-import type { AssistantMessage } from "@lina-engine/ai";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { EditTool } from "@lina-engine/coding-agent/edit";
-import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import type { AgentTool } from "@lina-agent-runtime/agent-core";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { EditTool } from "@lina-agent-runtime/coding-agent/edit";
+import { convertToLlm } from "@lina-agent-runtime/coding-agent/session/messages";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
 import { assistantMessage, useSessionHarness } from "./helpers/agent-session-8";
 
 /**

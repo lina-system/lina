@@ -12,10 +12,10 @@ import {
 	resolveCopilotIntegrationIdOverride,
 	resolveCopilotRequestIdentity,
 	wrapFetchForCopilotFallback,
-} from "@lina-engine/ai/providers/github-copilot-headers";
-import type { Message } from "@lina-engine/ai/types";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { COPILOT_CHAT_INTEGRATION_ID as CHAT } from "@lina-engine/catalog/wire/github-copilot";
+} from "@lina-agent-runtime/ai/providers/github-copilot-headers";
+import type { Message } from "@lina-agent-runtime/ai/types";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { COPILOT_CHAT_INTEGRATION_ID as CHAT } from "@lina-agent-runtime/catalog/wire/github-copilot";
 import { captureFetch, jsonResponse } from "./helpers/tai10-copilot";
 
 const CLI = "copilot-developer-cli";

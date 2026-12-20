@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import { streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
-import type { Api, Context, FetchImpl, Model, ModelSpec } from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import { USER_AGENT } from "@lina-engine/utils";
+import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import { streamOpenAIResponses } from "@lina-agent-runtime/ai/providers/openai-responses";
+import type { Api, Context, FetchImpl, Model, ModelSpec } from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { USER_AGENT } from "@lina-agent-runtime/utils";
 import { resolveOpenAIRequestSetup } from "../src/providers/openai-shared";
 
 const context: Context = { messages: [{ role: "user", content: "ping", timestamp: 0 }] };

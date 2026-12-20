@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
-import { searchSearXNG } from "@lina-engine/coding-agent/web/search/providers/searxng";
-import { SearchProviderError } from "@lina-engine/coding-agent/web/search/types";
-import { removeWithRetries } from "@lina-engine/utils";
+import { resetSettingsForTest, Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentStorage } from "@lina-agent-runtime/coding-agent/session/agent-storage";
+import { searchSearXNG } from "@lina-agent-runtime/coding-agent/web/search/providers/searxng";
+import { SearchProviderError } from "@lina-agent-runtime/coding-agent/web/search/types";
+import { removeWithRetries } from "@lina-agent-runtime/utils";
 import { recordingFetch } from "../helpers/Ucodingagen4";
 
 const ENV_KEYS = ["SEARXNG_ENDPOINT", "SEARXNG_TOKEN", "SEARXNG_BASIC_USERNAME", "SEARXNG_BASIC_PASSWORD"] as const;

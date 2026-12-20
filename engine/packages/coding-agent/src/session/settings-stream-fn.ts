@@ -10,10 +10,10 @@
  * OpenRouter never saw `providers.openrouterVariant`, breaking sticky routing
  * and OpenRouter response-cache hits across advisor calls.
  */
-import { fitOutputTokensToContextWindow, type StreamFn, Tokenizer } from "@lina-engine/agent-core";
-import { type Model, type SimpleStreamOptions, streamSimple } from "@lina-engine/ai";
-import { openAIResponsesReplaysNativeHistory } from "@lina-engine/ai/providers/openai-responses-state";
-import { serverSideFallbackModels } from "@lina-engine/catalog/compat/server-side-fallback";
+import { fitOutputTokensToContextWindow, type StreamFn, Tokenizer } from "@lina-agent-runtime/agent-core";
+import { type Model, type SimpleStreamOptions, streamSimple } from "@lina-agent-runtime/ai";
+import { openAIResponsesReplaysNativeHistory } from "@lina-agent-runtime/ai/providers/openai-responses-state";
+import { serverSideFallbackModels } from "@lina-agent-runtime/catalog/compat/server-side-fallback";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { Settings } from "../config/settings";
 import { type AnthropicSlowModeLanes, anthropicSlowModeLanes } from "./anthropic-slow-mode";

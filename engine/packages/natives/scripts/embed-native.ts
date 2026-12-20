@@ -38,11 +38,11 @@ export interface EmbedOptions extends NativeEmbedTarget {
  * container), which keeps release-to-release binary patches small.
  *
  * Nothing is written to disk. Bun.build shares the runtime's directory cache
- * and never re-reads it on a miss, so a process that imported omp-natives before
+ * and never re-reads it on a miss, so a process that imported lina-agent-runtime-natives before
  * writing the frame cannot resolve it; in-memory files bypass that lookup.
  *
  * @throws when the target's addon is missing, or when it lacks the
- * `@lina-engine/natives@<version>` version stamp and legacy sentinel.
+ * `@lina-agent-runtime/natives@<version>` version stamp and legacy sentinel.
  */
 export async function embeddedAddonFiles({
 	platform,
@@ -67,9 +67,9 @@ export async function embeddedAddonFiles({
 	// identify their release by the legacy export, which the loader accepts.
 	if (!containsVersionStamp(bytes, version) && !containsLegacyVersionSentinel(bytes, version)) {
 		throw new Error(
-			`Native addon ${addonPath} does not carry the @lina-engine/natives@${version} version stamp ` +
+			`Native addon ${addonPath} does not carry the @lina-agent-runtime/natives@${version} version stamp ` +
 				`\`${VERSION_STAMP_MAGIC}${version}\`. Rebuild it (installs stamp automatically), run ` +
-				`\`bun scripts/stamp-native-version.ts ${addonPath}\`, or fetch @lina-engine/natives-${platformTag}@${version} before embedding.`,
+				`\`bun scripts/stamp-native-version.ts ${addonPath}\`, or fetch @lina-agent-runtime/natives-${platformTag}@${version} before embedding.`,
 		);
 	}
 

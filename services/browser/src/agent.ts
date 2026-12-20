@@ -1,4 +1,4 @@
-// The host's own agent for `POST /v1/tasks`: one `lina-engine lina` process per task, driven over the engine's
+// The host's own agent for `POST /v1/tasks`: one `lina-agent-runtime lina` process per task, driven over the engine's
 // wire protocol (docs/core/engine.md). The host stands where the core stands in a real deployment: it opens the
 // session with the run's browser, answers every `ask`, and reads the answer and the token usage back. Only the
 // `browser` tool is allowed; every other tool call is refused, so a task is solved through the browser or not at all.
@@ -23,7 +23,7 @@ export interface ModelSpec {
 }
 
 export interface AgentConfig {
-  /** The engine command, such as `["/opt/lina/lina-engine"]` or `["bun", "engine/lina/bin.ts"]`. */
+  /** The engine command, such as `["/opt/lina/lina-agent-runtime"]` or `["bun", "engine/lina/bin.ts"]`. */
   engine: string[];
   /** Holds the engine's state and native add-on, shared by every task. */
   engineHome: string;
@@ -94,6 +94,9 @@ async function converse(config: AgentConfig, host: RunHost, task: TaskRequest, s
       HOME: config.engineHome,
       TMPDIR: scratch,
       LANG: "C.UTF-8",
+      LINA_AGENT_RUNTIME_HOME: config.engineHome,
+      LINA_AGENT_RUNTIME_NATIVES_DIR: path.join(config.engineHome, "natives"),
+      // The names a runtime from before the rename to lina-agent-runtime reads, as the core passes them.
       LINA_ENGINE_HOME: config.engineHome,
       LINA_ENGINE_NATIVES_DIR: path.join(config.engineHome, "natives"),
     },

@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import type { AuthStorage, FetchImpl } from "@lina-engine/ai";
+import type { AuthStorage, FetchImpl } from "@lina-agent-runtime/ai";
 import {
 	PerplexityProvider,
 	type PerplexitySearchParams,
 	searchPerplexity,
-} from "@lina-engine/coding-agent/web/search/providers/perplexity";
-import { getAvailableAuthMethods } from "@lina-engine/coding-agent/web/search/providers/perplexity-auth";
+} from "@lina-agent-runtime/coding-agent/web/search/providers/perplexity";
+import { getAvailableAuthMethods } from "@lina-agent-runtime/coding-agent/web/search/providers/perplexity-auth";
 
 const API_URL = "https://api.perplexity.ai/chat/completions";
 const RESPONSES_URL = "https://api.perplexity.ai/v1/responses";

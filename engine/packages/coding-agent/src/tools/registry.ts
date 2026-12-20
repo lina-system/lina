@@ -1,7 +1,7 @@
-import type { AgentOptions, AgentTelemetryConfig, AgentTool, AgentToolContext } from "@lina-engine/agent-core";
+import type { AgentOptions, AgentTelemetryConfig, AgentTool, AgentToolContext } from "@lina-agent-runtime/agent-core";
 import type { ToolConversationState } from "./tool-state";
-import type { FetchImpl, ImageContent, Message, Model, ServiceTierByFamily, ToolChoice } from "@lina-engine/ai";
-import { logger } from "@lina-engine/utils";
+import type { FetchImpl, ImageContent, Message, Model, ServiceTierByFamily, ToolChoice } from "@lina-agent-runtime/ai";
+import { logger } from "@lina-agent-runtime/utils";
 import type { NamedSecretEntry } from "../secrets/obfuscator";
 import type { AsyncJobManagerApi } from "../async/job-manager";
 import type { NotifyBatch } from "../async/notify";

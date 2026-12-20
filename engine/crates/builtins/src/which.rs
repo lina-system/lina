@@ -1,6 +1,6 @@
 //! `which` builtin: locate executables in the shell's `PATH`.
 //!
-//! Ported from omp-shell's in-process `which` implementation.
+//! Ported from lina-agent-runtime-shell's in-process `which` implementation.
 
 use std::{
 	io::Write,
@@ -8,7 +8,7 @@ use std::{
 };
 
 use clap::Parser;
-use omp_vfs::BlockingFs;
+use lina_agent_runtime_vfs::BlockingFs;
 
 use crate::host::{Host, Utility};
 
@@ -70,7 +70,7 @@ fn locate(host: &Host, search_path: &str, name: &str, all: bool) -> Vec<PathBuf>
 		} else {
 			entry
 		};
-		let candidate = omp_vfs::join_path(&host.resolve(entry), Path::new(name));
+		let candidate = lina_agent_runtime_vfs::join_path(&host.resolve(entry), Path::new(name));
 		let Some(path) = runnable(host.fs(), &candidate) else {
 			continue;
 		};

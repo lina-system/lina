@@ -5,8 +5,8 @@
  * memory, with its caches, for the rest of the process.
  */
 import { expect, test } from "bun:test";
-import type { Model } from "@lina-engine/ai";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import type { Model } from "@lina-agent-runtime/ai";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { Tokenizer } from "../src/tokenizer";
 import type { AgentMessage } from "../src/types";
 

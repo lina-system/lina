@@ -11,9 +11,9 @@ import {
 	relativePathWithinNormalizedRoot,
 	resolveEquivalentPath,
 	stripWindowsExtendedLengthPrefix,
-} from "@lina-engine/utils/dirs";
-import { isEnoent } from "@lina-engine/utils/fs-error";
-import * as logger from "@lina-engine/utils/logger";
+} from "@lina-agent-runtime/utils/dirs";
+import { isEnoent } from "@lina-agent-runtime/utils/fs-error";
+import * as logger from "@lina-agent-runtime/utils/logger";
 import type { Settings } from "../config/settings";
 import { worktreeFamily } from "../worktree/worktrees";
 import type { SessionStorage } from "./session-storage";

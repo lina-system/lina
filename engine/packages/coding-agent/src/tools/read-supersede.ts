@@ -1,4 +1,4 @@
-import type { ToolResultMessage } from "@lina-engine/ai";
+import type { ToolResultMessage } from "@lina-agent-runtime/ai";
 import type { ReadToolDetails } from "./details/read";
 
 /**

@@ -7,10 +7,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "bun:test";
 import * as os from "node:os";
 import * as path from "node:path";
-import { validateJsonSchemaValue } from "@lina-engine/ai/utils/schema/json-schema-validator";
-import { clearCache as clearFsCache } from "@lina-engine/coding-agent/capability/fs";
-import { loadAllMCPConfigs } from "@lina-engine/coding-agent/mcp/config";
-import { logger } from "@lina-engine/utils";
+import { validateJsonSchemaValue } from "@lina-agent-runtime/ai/utils/schema/json-schema-validator";
+import { clearCache as clearFsCache } from "@lina-agent-runtime/coding-agent/capability/fs";
+import { loadAllMCPConfigs } from "@lina-agent-runtime/coding-agent/mcp/config";
+import { logger } from "@lina-agent-runtime/utils";
 import mcpSchema from "../../src/config/mcp-schema.json" with { type: "json" };
 import { useMcpTestEnv } from "../helpers/halve-mcp-command";
 

@@ -1,6 +1,6 @@
 import { scheduler } from "node:timers/promises";
-import { authPolicyFor } from "@lina-engine/catalog/compat/auth";
-import { isSqliteBusyError, logger, postmortem } from "@lina-engine/utils";
+import { authPolicyFor } from "@lina-agent-runtime/catalog/compat/auth";
+import { isSqliteBusyError, logger, postmortem } from "@lina-agent-runtime/utils";
 import * as AIError from "../error";
 import { normalizeOAuthCredentialExpiry, refreshProviderOAuthToken } from "../registry/oauth";
 import type { OAuthCredentials } from "../registry/oauth/types";

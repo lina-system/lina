@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { buildParams, convertTools } from "@lina-engine/ai/providers/openai-responses";
-import type { Context, Tool, ToolChoice } from "@lina-engine/ai/types";
-import { findStrictToolSchemaViolation } from "@lina-engine/ai/utils/schema";
+import { type } from "@lina-agent-runtime/schema";
+import { buildParams, convertTools } from "@lina-agent-runtime/ai/providers/openai-responses";
+import type { Context, Tool, ToolChoice } from "@lina-agent-runtime/ai/types";
+import { findStrictToolSchemaViolation } from "@lina-agent-runtime/ai/utils/schema";
 import { responsesModel } from "./helpers/tai4";
 
 const openai = responsesModel();

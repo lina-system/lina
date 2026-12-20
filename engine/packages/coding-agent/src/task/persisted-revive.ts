@@ -1,10 +1,10 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { logger } from "@lina-engine/utils";
+import { logger } from "@lina-agent-runtime/utils";
 import { MAIN_AGENT_RULE_NAME, SUB_AGENT_RULE_NAME } from "../capability/rule";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import { validateAgentAccountPools } from "../config/account-pools";
-import type { Model } from "@lina-engine/ai";
+import type { Model } from "@lina-agent-runtime/ai";
 import { assertModelFitsTaskEffortCeiling } from "../thinking/levels";
 import type { ModelRegistry } from "../config/model-registry";
 import {

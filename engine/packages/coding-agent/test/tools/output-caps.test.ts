@@ -1,5 +1,5 @@
 import { expect, it, mock } from "bun:test";
-import { DEFAULT_MAX_BYTES, enforceInlineByteCap } from "@lina-engine/coding-agent/tools/streaming-output";
+import { DEFAULT_MAX_BYTES, enforceInlineByteCap } from "@lina-agent-runtime/coding-agent/tools/streaming-output";
 
 const marker = /\[…\d+B elided…\]/;
 const budget = 4096;

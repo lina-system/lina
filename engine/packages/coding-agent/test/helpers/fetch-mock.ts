@@ -1,4 +1,4 @@
-import type { FetchImpl } from "@lina-engine/ai/types";
+import type { FetchImpl } from "@lina-agent-runtime/ai/types";
 
 export type FetchHandler = (input: string | URL | Request, init?: RequestInit) => Response | Promise<Response>;
 

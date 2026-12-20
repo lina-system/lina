@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import type * as net from "node:net";
 import * as tls from "node:tls";
-import * as AIError from "@lina-engine/ai/error";
-import { AnthropicMessagesClient } from "@lina-engine/ai/providers/anthropic-client";
-import type { MessageCreateParamsStreaming } from "@lina-engine/ai/providers/anthropic-wire";
-import { coworkFetch } from "@lina-engine/ai/providers/cowork-fetch";
+import * as AIError from "@lina-agent-runtime/ai/error";
+import { AnthropicMessagesClient } from "@lina-agent-runtime/ai/providers/anthropic-client";
+import type { MessageCreateParamsStreaming } from "@lina-agent-runtime/ai/providers/anthropic-wire";
+import { coworkFetch } from "@lina-agent-runtime/ai/providers/cowork-fetch";
 
 // Self-signed for `localhost` and 127.0.0.1. The transport sends the URL host as
 // TLS SNI, which may not be an IP, so requests name `localhost` as the server.

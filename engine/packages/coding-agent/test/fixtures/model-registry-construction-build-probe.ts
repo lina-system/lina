@@ -1,10 +1,10 @@
 import { spyOn } from "bun:test";
 import * as path from "node:path";
-import * as buildModule from "@lina-engine/catalog/build";
-import { writeModelCache } from "@lina-engine/catalog/model-cache";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { TempDir } from "@lina-engine/utils";
+import * as buildModule from "@lina-agent-runtime/catalog/build";
+import { writeModelCache } from "@lina-agent-runtime/catalog/model-cache";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 const tempDir = TempDir.createSync("@model-registry-lazy-probe-");
 const authStorage = await AuthStorage.create(path.join(tempDir.path(), "auth.db"));

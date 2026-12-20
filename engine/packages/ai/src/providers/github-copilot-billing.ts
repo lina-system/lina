@@ -1,5 +1,5 @@
-import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
-import type { Api, Model, Usage } from "@lina-engine/catalog/types";
+import { resolveCatalogPolicy } from "@lina-agent-runtime/catalog/compat/catalog-policy";
+import type { Api, Model, Usage } from "@lina-agent-runtime/catalog/types";
 import type { AssistantMessage } from "../types";
 import { isRecord } from "../utils";
 

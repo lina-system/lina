@@ -5,8 +5,11 @@
  * below reports an out-of-band writer `onError` while `drain()` is gated open.
  */
 import { describe, expect, it } from "bun:test";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { MemorySessionStorage, type SessionStorageWriter } from "@lina-engine/coding-agent/session/session-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import {
+	MemorySessionStorage,
+	type SessionStorageWriter,
+} from "@lina-agent-runtime/coding-agent/session/session-storage";
 import { assistantMessage, sonnet } from "../helpers/agent-session-9";
 
 class BackgroundFailureStorage extends MemorySessionStorage {

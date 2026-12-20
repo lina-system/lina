@@ -1,9 +1,9 @@
-import type { AgentMessage, Tokenizer } from "@lina-engine/agent-core";
-import type { CompactionSettings } from "@lina-engine/agent-core/compaction";
-import { effectiveReserveTokens, resolveThresholdTokens } from "@lina-engine/agent-core/compaction";
-import type { Tool as AiTool, Model } from "@lina-engine/ai";
-import { renderToolExamples } from "@lina-engine/ai/dialect";
-import { stripSchemaDescriptions, toolWireSchema } from "@lina-engine/ai/utils/schema";
+import type { AgentMessage, Tokenizer } from "@lina-agent-runtime/agent-core";
+import type { CompactionSettings } from "@lina-agent-runtime/agent-core/compaction";
+import { effectiveReserveTokens, resolveThresholdTokens } from "@lina-agent-runtime/agent-core/compaction";
+import type { Tool as AiTool, Model } from "@lina-agent-runtime/ai";
+import { renderToolExamples } from "@lina-agent-runtime/ai/dialect";
+import { stripSchemaDescriptions, toolWireSchema } from "@lina-agent-runtime/ai/utils/schema";
 
 type ContextTool = Pick<AiTool, "name" | "description" | "parameters" | "examples">;
 

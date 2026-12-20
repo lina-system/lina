@@ -1,4 +1,4 @@
-import { isRecord } from "@lina-engine/utils";
+import { isRecord } from "@lina-agent-runtime/utils";
 import { areJsonValuesEqual } from "./equality";
 import { epochNext, once } from "./stamps";
 

@@ -1,5 +1,5 @@
 import { afterAll, expect, it } from "bun:test";
-import { logger } from "@lina-engine/utils";
+import { logger } from "@lina-agent-runtime/utils";
 import { logProviderTurnError } from "../../src/session/messages";
 import { assistant } from "../helpers/session-dirs-3";
 

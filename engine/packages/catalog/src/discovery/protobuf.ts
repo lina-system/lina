@@ -1,7 +1,7 @@
-import { isRecord } from "@lina-engine/utils";
+import { isRecord } from "@lina-agent-runtime/utils";
 
 /**
- * High-performance, zero-builder protobuf wire codecs for @lina-engine/catalog.
+ * High-performance, zero-builder protobuf wire codecs for @lina-agent-runtime/catalog.
  *
  * Schemas are declared as static IR descriptors with near-zero module load overhead
  * and lazy compilation on first encode/decode/create invocation.

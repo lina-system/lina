@@ -7,11 +7,11 @@
 import { afterEach, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import "@lina-engine/coding-agent/discovery";
-import { cfgExtensions } from "@lina-engine/coding-agent/extensibility/settings";
-import { setActiveSkills } from "@lina-engine/coding-agent/extensibility/skills";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { discoverAgents } from "@lina-engine/coding-agent/task/discovery";
+import "@lina-agent-runtime/coding-agent/discovery";
+import { cfgExtensions } from "@lina-agent-runtime/coding-agent/extensibility/settings";
+import { setActiveSkills } from "@lina-agent-runtime/coding-agent/extensibility/skills";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { discoverAgents } from "@lina-agent-runtime/coding-agent/task/discovery";
 import { type SessionOptions, useSessionHarness } from "./helpers/agent-session-9";
 
 const h = useSessionHarness();

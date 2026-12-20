@@ -1,4 +1,4 @@
-import type { AssistantMessage, Usage } from "@lina-engine/ai/types";
+import type { AssistantMessage, Usage } from "@lina-agent-runtime/ai/types";
 
 export function emptyUsage(): Usage {
 	return {

@@ -1,4 +1,4 @@
-# @lina-engine/schema
+# @lina-agent-runtime/schema
 
 Fast, ArkType-compatible schema validation for JavaScript and TypeScript.
 Schemas start with a small interpreter and lazily compile after repeated use,
@@ -7,9 +7,9 @@ keeping construction cheap without giving up hot-path validation speed.
 ## Installation
 
 ```sh
-npm install @lina-engine/schema
+npm install @lina-agent-runtime/schema
 # or
-bun add @lina-engine/schema
+bun add @lina-agent-runtime/schema
 ```
 
 Runs on Node 20+ (published as compiled ESM with bundled type declarations)
@@ -19,7 +19,7 @@ export condition). No runtime dependencies.
 ## Usage
 
 ```ts
-import { type } from "@lina-engine/schema";
+import { type } from "@lina-agent-runtime/schema";
 
 const Config = type({
 	name: "string",
@@ -74,8 +74,8 @@ options.
 TypeBox-style and Zod-style builders produce native omptype schemas:
 
 ```ts
-import { Type, type Static } from "@lina-engine/schema/typebox";
-import { z } from "@lina-engine/schema/zod";
+import { Type, type Static } from "@lina-agent-runtime/schema/typebox";
+import { z } from "@lina-agent-runtime/schema/zod";
 
 const TypeBoxUser = Type.Object({ name: Type.String() });
 type TypeBoxUser = Static<typeof TypeBoxUser>;
@@ -84,7 +84,7 @@ const ZodUser = z.object({ name: z.string() });
 const user = ZodUser.parse({ name: "Ada" });
 ```
 
-`@lina-engine/schema/ark` provides the repository's ArkType compatibility facade
+`@lina-agent-runtime/schema/ark` provides the repository's ArkType compatibility facade
 and re-exports the same `type` and `scope` implementations.
 
 ## JSON Schema import
@@ -95,7 +95,7 @@ validates exactly as drafts 2020-12 and 7 specify, including `$dynamicRef`,
 meta-schema vocabularies:
 
 ```ts
-import { fromJsonSchema } from "@lina-engine/schema";
+import { fromJsonSchema } from "@lina-agent-runtime/schema";
 
 const read = fromJsonSchema(mcpTool.inputSchema, {
 	draft: "2020-12", // semantics where a resource declares no `$schema` ("7" for draft 7)

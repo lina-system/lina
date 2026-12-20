@@ -5,10 +5,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { Markit } from "@lina-engine/coding-agent/markit";
-import { convertBufferWithMarkit, convertFileWithMarkit } from "@lina-engine/coding-agent/utils/markit";
-import { pruneMarkitConversionCache } from "@lina-engine/coding-agent/utils/markit-cache";
-import { __resetDirsFromEnvForTests, getAgentDir, setAgentDir, TempDir } from "@lina-engine/utils";
+import { Markit } from "@lina-agent-runtime/coding-agent/markit";
+import { convertBufferWithMarkit, convertFileWithMarkit } from "@lina-agent-runtime/coding-agent/utils/markit";
+import { pruneMarkitConversionCache } from "@lina-agent-runtime/coding-agent/utils/markit-cache";
+import { __resetDirsFromEnvForTests, getAgentDir, setAgentDir, TempDir } from "@lina-agent-runtime/utils";
 import { usePlatformEnv } from "../helpers/ucodingagen14";
 
 usePlatformEnv(["PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE", "XDG_CACHE_HOME"]);

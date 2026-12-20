@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type ContextFile, contextFileCapability } from "@lina-engine/coding-agent/capability/context-file";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { initializeWithSettings, loadCapability, resetCapabilityForTests } from "@lina-engine/coding-agent/discovery";
-import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
-import { __resetDirsFromEnvForTests, getProjectAgentDir, setAgentDir, TempDir } from "@lina-engine/utils";
+import { type ContextFile, contextFileCapability } from "@lina-agent-runtime/coding-agent/capability/context-file";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import {
+	initializeWithSettings,
+	loadCapability,
+	resetCapabilityForTests,
+} from "@lina-agent-runtime/coding-agent/discovery";
+import { AgentStorage } from "@lina-agent-runtime/coding-agent/session/agent-storage";
+import { __resetDirsFromEnvForTests, getProjectAgentDir, setAgentDir, TempDir } from "@lina-agent-runtime/utils";
 import { beginSettingsTest, restoreSettingsTestState, type SettingsTestState } from "../helpers/settings-test-state";
 import { writeFiles } from "../helpers/tcodingagen30-discovery-context";
 

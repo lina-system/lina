@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { isRecord } from "@lina-engine/utils";
-import { MCPTransportError } from "@lina-engine/coding-agent/mcp/errors";
+import { isRecord } from "@lina-agent-runtime/utils";
+import { MCPTransportError } from "@lina-agent-runtime/coding-agent/mcp/errors";
 import {
 	decodeHostError,
 	MCP_HOST_ERROR_CODE,
@@ -8,10 +8,10 @@ import {
 	MCP_RESTART_METHOD,
 	MCP_ROOTS_METHOD,
 	mcpIdentity,
-} from "@lina-engine/coding-agent/mcp/host/contract";
-import type { McpEndpoint } from "@lina-engine/coding-agent/mcp/host/endpoint";
-import { McpStore } from "@lina-engine/coding-agent/mcp/host/store";
-import type { JsonRpcError } from "@lina-engine/coding-agent/mcp/types";
+} from "@lina-agent-runtime/coding-agent/mcp/host/contract";
+import type { McpEndpoint } from "@lina-agent-runtime/coding-agent/mcp/host/endpoint";
+import { McpStore } from "@lina-agent-runtime/coding-agent/mcp/host/store";
+import type { JsonRpcError } from "@lina-agent-runtime/coding-agent/mcp/types";
 import {
 	attachLink,
 	type Message,

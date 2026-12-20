@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import * as path from "node:path";
-import { FileSessionStorage } from "@lina-engine/coding-agent/session/session-storage";
-import { TempDir } from "@lina-engine/utils";
+import { FileSessionStorage } from "@lina-agent-runtime/coding-agent/session/session-storage";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 it("deleteSessionWithArtifacts removes the session's own .bak siblings so the picker cannot resurrect it (#11499)", async () => {
 	await using dir = await TempDir.create("omp-delete-bak-");

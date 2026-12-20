@@ -1,12 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { getRoleInfo } from "@lina-engine/coding-agent/config/model-roles";
-import { formatModelStringWithRouting } from "@lina-engine/coding-agent/config/model-resolver";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { getRoleInfo } from "@lina-agent-runtime/coding-agent/config/model-roles";
+import { formatModelStringWithRouting } from "@lina-agent-runtime/coding-agent/config/model-resolver";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
 import {
 	collectOnlineTinyCandidates,
 	expandOnlineTinyModelFallbacks,
-} from "@lina-engine/coding-agent/tiny/online-candidates";
+} from "@lina-agent-runtime/coding-agent/tiny/online-candidates";
 
 const localTiny = getBundledModel("local", "lfm2.5-230m")!;
 const primary = getBundledModel("google", "gemini-3.5-flash")!;

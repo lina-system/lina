@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import * as path from "node:path";
-import { type CustomTool, toolCapability } from "@lina-engine/coding-agent/capability/tool";
-import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
-import { initializeWithSettings, loadCapability } from "@lina-engine/coding-agent/discovery";
+import { type CustomTool, toolCapability } from "@lina-agent-runtime/coding-agent/capability/tool";
+import { resetSettingsForTest, Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { initializeWithSettings, loadCapability } from "@lina-agent-runtime/coding-agent/discovery";
 import { useTempHome, writeFiles, writeRegistry } from "../helpers/tcodingagen30-discovery-plugins";
 
 const ctx = useTempHome("omp-claude-tools-");

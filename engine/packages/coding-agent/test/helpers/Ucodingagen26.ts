@@ -1,8 +1,8 @@
 import { vi } from "bun:test";
 import * as path from "node:path";
-import type { AgentToolResult } from "@lina-engine/agent-core";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import type { AgentToolResult } from "@lina-agent-runtime/agent-core";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
 
 export function fileToolSession(cwd: string, overrides: Partial<ToolSession> = {}): ToolSession {
 	return {

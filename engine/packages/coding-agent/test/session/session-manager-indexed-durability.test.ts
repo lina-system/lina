@@ -10,9 +10,9 @@ import {
 	IndexedSessionStorage,
 	type SessionStorageBackend,
 	type SessionStorageIndexEntry,
-} from "@lina-engine/coding-agent/session/indexed-session-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { SessionWriteConflictError } from "@lina-engine/coding-agent/session/session-storage";
+} from "@lina-agent-runtime/coding-agent/session/indexed-session-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { SessionWriteConflictError } from "@lina-agent-runtime/coding-agent/session/session-storage";
 import { createAssistantMessage } from "../helpers/agent-session-setup";
 
 const byteLength = (text: string) => Buffer.byteLength(text, "utf8");

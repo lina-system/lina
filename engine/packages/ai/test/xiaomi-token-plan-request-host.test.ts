@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import { resolveOpenAIRequestSetup } from "@lina-engine/ai/providers/openai-shared";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import { resolveOpenAIRequestSetup } from "@lina-agent-runtime/ai/providers/openai-shared";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { chatSse, recordingFetch } from "./helpers/tai12";
 import { userMessage } from "./helpers/uai7";
 

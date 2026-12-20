@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { extractRetryHint } from "@lina-engine/utils";
+import { extractRetryHint } from "@lina-agent-runtime/utils";
 
 it.each([
 	[{ "retry-after": "5" }, 5_000],

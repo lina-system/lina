@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import type { AssistantMessage } from "@lina-engine/ai";
-import { demoteInterruptedThinking } from "@lina-engine/coding-agent/session/messages";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import { demoteInterruptedThinking } from "@lina-agent-runtime/coding-agent/session/messages";
 
 type Content = AssistantMessage["content"];
 const signed = { type: "thinking", thinking: "Complete signed reasoning", thinkingSignature: "sig" } as const;

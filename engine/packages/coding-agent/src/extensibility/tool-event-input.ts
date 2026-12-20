@@ -1,4 +1,4 @@
-import { isNonBlankContext } from "@lina-engine/agent-core/tool-context";
+import { isNonBlankContext } from "@lina-agent-runtime/agent-core/tool-context";
 import { HL_FILE_PREFIX, HL_FILE_SUFFIX } from "../tools/hashline-format";
 import type { ToolCallEventResult } from "./shared-events";
 

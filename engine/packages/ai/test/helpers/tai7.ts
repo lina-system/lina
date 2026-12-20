@@ -1,5 +1,5 @@
-import type { AssistantMessage, AssistantMessageEvent, Usage } from "@lina-engine/ai/types";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import type { AssistantMessage, AssistantMessageEvent, Usage } from "@lina-agent-runtime/ai/types";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
 
 // ── Assistant messages and event streams ────────────────────────────────────
 

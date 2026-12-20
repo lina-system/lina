@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { stableStringifyJson, stringifyJson, stringifyJsonLine } from "@lina-engine/utils/json";
+import { stableStringifyJson, stringifyJson, stringifyJsonLine } from "@lina-agent-runtime/utils/json";
 
 describe("stableStringifyJson", () => {
 	it("canonicalizes nested object key order while preserving array order", () => {

@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { AssistantMessage, Context, Message, Model } from "@lina-engine/ai";
-import { transformMessages } from "@lina-engine/ai/providers/transform-messages";
-import { buildModel } from "@lina-engine/catalog/build";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import type { AssistantMessage, Context, Message, Model } from "@lina-agent-runtime/ai";
+import { transformMessages } from "@lina-agent-runtime/ai/providers/transform-messages";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import {
 	countContextOverrun,
 	fitOutputTokensToContextWindow,

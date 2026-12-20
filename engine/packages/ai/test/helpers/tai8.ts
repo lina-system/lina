@@ -1,5 +1,8 @@
 import { expect } from "bun:test";
-import { type OpenAICompletionsOptions, streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
+import {
+	type OpenAICompletionsOptions,
+	streamOpenAICompletions,
+} from "@lina-agent-runtime/ai/providers/openai-completions";
 import type {
 	AssistantMessage,
 	Context,
@@ -9,9 +12,9 @@ import type {
 	ModelSpec,
 	ToolResultMessage,
 	Usage,
-} from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import { getBundledModel } from "@lina-engine/catalog/models";
+} from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 
 /** Bundled `openai/gpt-4o-mini` forced onto the Chat Completions API. */
 export const gpt4oMini = {

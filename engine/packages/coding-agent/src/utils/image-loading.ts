@@ -8,10 +8,10 @@ import {
 	imageDecodeFailureReason,
 } from "./image-input";
 import * as path from "node:path";
-import type { Context, ImageContent, Message, Model, ProviderPayload, TextContent } from "@lina-engine/ai";
-import { rasterizeSvg } from "@lina-engine/natives";
-import { $which, isRecord, logger, readImageMetadata } from "@lina-engine/utils";
-import { LRUCache } from "@lina-engine/utils/lru";
+import type { Context, ImageContent, Message, Model, ProviderPayload, TextContent } from "@lina-agent-runtime/ai";
+import { rasterizeSvg } from "@lina-agent-runtime/natives";
+import { $which, isRecord, logger, readImageMetadata } from "@lina-agent-runtime/utils";
+import { LRUCache } from "@lina-agent-runtime/utils/lru";
 import { resolveReadPath } from "../tools/path-utils";
 import { formatDimensionNote, type ImageResizeOptions, resizeImage } from "./image-resize";
 import { decodeStillImageJpeg, VideoError } from "./video";

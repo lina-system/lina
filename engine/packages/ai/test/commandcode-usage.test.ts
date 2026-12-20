@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
-import { type } from "@lina-engine/schema";
-import type { FetchImpl } from "@lina-engine/ai/types";
+import { type } from "@lina-agent-runtime/schema";
+import type { FetchImpl } from "@lina-agent-runtime/ai/types";
 import {
 	type UsageFetchContext,
 	type UsageFetchParams,
@@ -9,8 +9,8 @@ import {
 	type UsageReport,
 	type UsageStatus,
 	usageReportSchema,
-} from "@lina-engine/ai/usage";
-import { commandCodeRankingStrategy, commandCodeUsageProvider } from "@lina-engine/ai/usage/commandcode";
+} from "@lina-agent-runtime/ai/usage";
+import { commandCodeRankingStrategy, commandCodeUsageProvider } from "@lina-agent-runtime/ai/usage/commandcode";
 
 type Route = { status?: number; body: unknown };
 type SeenRequest = { url: string; headers?: Record<string, string> };

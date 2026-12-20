@@ -1,5 +1,5 @@
-import type { RichTextAtom } from "@lina-engine/wire";
-import { logger } from "@lina-engine/utils";
+import type { RichTextAtom } from "@lina-agent-runtime/wire";
+import { logger } from "@lina-agent-runtime/utils";
 import { collectSecretIdsFromRichText } from "../atoms/transform";
 import { readSkillPromptDetails, SKILL_PROMPT_MESSAGE_TYPE } from "../session/messages";
 import type { Settings } from "../config/settings";

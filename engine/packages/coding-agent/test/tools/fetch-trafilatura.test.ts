@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import type { Api, AuthStorage, Model } from "@lina-engine/ai";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { cfgRetryFallbackChains } from "@lina-engine/coding-agent/session/settings";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { fetchReadUrl } from "@lina-engine/coding-agent/tools/fetch";
-import * as reader from "@lina-engine/coding-agent/web/read";
-import * as scraperUtils from "@lina-engine/coding-agent/web/scrapers/utils";
+import type { Api, AuthStorage, Model } from "@lina-agent-runtime/ai";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { cfgRetryFallbackChains } from "@lina-agent-runtime/coding-agent/session/settings";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { fetchReadUrl } from "@lina-agent-runtime/coding-agent/tools/fetch";
+import * as reader from "@lina-agent-runtime/coding-agent/web/read";
+import * as scraperUtils from "@lina-agent-runtime/coding-agent/web/scrapers/utils";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 import { mockFetch } from "../helpers/fetch-mock";
 

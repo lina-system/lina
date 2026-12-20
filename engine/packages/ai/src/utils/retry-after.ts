@@ -1,5 +1,5 @@
-import { retryResetTimezoneOffsetFor } from "@lina-engine/catalog/compat/behavior";
-import { extractRetryHint } from "@lina-engine/utils";
+import { retryResetTimezoneOffsetFor } from "@lina-agent-runtime/catalog/compat/behavior";
+import { extractRetryHint } from "@lina-agent-runtime/utils";
 
 export type HeadersLike = Headers | Record<string, string | undefined> | undefined | null;
 

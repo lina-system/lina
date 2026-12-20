@@ -1,7 +1,7 @@
 mod common;
 
 use common::{DiskWriter, Workspace};
-use omp_edit::{
+use lina_agent_runtime_edit::{
 	ApplyRequest, ArgSnapshot, EditMode, FileOp, ModeEngine, modes::sloppy::SloppyEngine,
 };
 use serde_json::json;

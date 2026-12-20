@@ -1,4 +1,4 @@
-import { toolIntentLabel } from "@lina-engine/wire";
+import { toolIntentLabel } from "@lina-agent-runtime/wire";
 
 /** A job's compact display name, never interpreting a command or a manually supplied label as intent. */
 export function jobDisplayLabel(job: { intent?: string; label: string }): string {

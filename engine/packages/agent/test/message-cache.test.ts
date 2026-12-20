@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type AgentMessage, Tokenizer } from "@lina-engine/agent-core";
+import { type AgentMessage, Tokenizer } from "@lina-agent-runtime/agent-core";
 import {
 	applyShakeRegion,
 	collectShakeRegions,
@@ -7,8 +7,8 @@ import {
 	invalidateMessageCache,
 	isEstimateCacheable,
 	pruneToolOutputs,
-} from "@lina-engine/agent-core/compaction";
-import type { AssistantMessage } from "@lina-engine/ai";
+} from "@lina-agent-runtime/agent-core/compaction";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
 import { createAssistantMessage } from "./helpers";
 import { messageEntry, toolResult, usage } from "./helpers/uagent2";
 

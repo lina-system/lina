@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
-import * as AIError from "@lina-engine/ai/error";
-import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
-import { COPILOT_GITHUB_HEADERS } from "@lina-engine/catalog/wire/github-copilot";
+import * as AIError from "@lina-agent-runtime/ai/error";
+import { streamAnthropic } from "@lina-agent-runtime/ai/providers/anthropic";
+import { COPILOT_GITHUB_HEADERS } from "@lina-agent-runtime/catalog/wire/github-copilot";
 import { captureFetch, copilotModel, jsonResponse } from "./helpers/tai10-copilot";
 
 // Regression: GitHub's `model_not_supported` 400 was rerolled as fleet skew and its body replaced (#7819). It now

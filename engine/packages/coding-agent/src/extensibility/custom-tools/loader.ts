@@ -1,16 +1,16 @@
 /**
  * Custom tool loader - loads TypeScript tool modules through the same loader
- * as extensions, so `@lina-engine/*` imports resolve to the host's bundled copy
+ * as extensions, so `@lina-agent-runtime/*` imports resolve to the host's bundled copy
  * (in the compiled binary there is no other copy to resolve).
  *
  * Dependencies are also injected through CustomToolAPI so tools loaded from
  * user directories need no workspace module resolution.
  */
 import * as path from "node:path";
-import { type } from "@lina-engine/schema";
-import * as zod from "@lina-engine/schema/zod";
-import type { AgentToolResult } from "@lina-engine/agent-core";
-import { logger } from "@lina-engine/utils";
+import { type } from "@lina-agent-runtime/schema";
+import * as zod from "@lina-agent-runtime/schema/zod";
+import type { AgentToolResult } from "@lina-agent-runtime/agent-core";
+import { logger } from "@lina-agent-runtime/utils";
 import { toolCapability } from "../../capability/tool";
 import type { EffectiveExtensionRoots } from "../../capability/types";
 import { type CustomTool, loadCapability } from "../../discovery";

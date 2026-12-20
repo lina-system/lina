@@ -1,15 +1,15 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { TempDir } from "@lina-engine/utils";
+import { TempDir } from "@lina-agent-runtime/utils";
 import {
 	connectToServer,
 	disconnectServer,
 	type HostedMCPConnection,
 	listResourceTemplates,
-} from "@lina-engine/coding-agent/mcp/client";
-import { disposeLocalMcpHost } from "@lina-engine/coding-agent/mcp/host/local";
-import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
-import type { MCPStdioServerConfig } from "@lina-engine/coding-agent/mcp/types";
+} from "@lina-agent-runtime/coding-agent/mcp/client";
+import { disposeLocalMcpHost } from "@lina-agent-runtime/coding-agent/mcp/host/local";
+import { MCPManager } from "@lina-agent-runtime/coding-agent/mcp/manager";
+import type { MCPStdioServerConfig } from "@lina-agent-runtime/coding-agent/mcp/types";
 import { RESOURCE_URIS } from "./fixtures/resources-no-templates-mcp";
 import { rejectionOf } from "./helpers/rejection";
 import { FakeHost } from "./mcp-host/link-fake-host";

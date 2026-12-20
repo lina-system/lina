@@ -1,6 +1,6 @@
-import type { FetchImpl } from "@lina-engine/ai";
-import type { ReaderHeader, ReaderResponse } from "@lina-engine/natives";
-import { AbortError } from "@lina-engine/utils/abortable";
+import type { FetchImpl } from "@lina-agent-runtime/ai";
+import type { ReaderHeader, ReaderResponse } from "@lina-agent-runtime/natives";
+import { AbortError } from "@lina-agent-runtime/utils/abortable";
 import { HttpSession } from "../../http-session";
 import { buildBrowserNavigationHeaders } from "./browser-headers";
 import { SEARCH_HARD_TIMEOUT_MS } from "./utils";

@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
-import { providerEntry } from "@lina-engine/catalog/compat/providers";
-import { Effort } from "@lina-engine/catalog/effort";
-import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
-import { getBundledModels } from "@lina-engine/catalog/models";
-import { isStepfunChatModelId, stepfunModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
+import { providerEntry } from "@lina-agent-runtime/catalog/compat/providers";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { resolveProviderModels } from "@lina-agent-runtime/catalog/model-manager";
+import { getBundledModels } from "@lina-agent-runtime/catalog/models";
+import {
+	isStepfunChatModelId,
+	stepfunModelManagerOptions,
+} from "@lina-agent-runtime/catalog/provider-models/openai-compat";
 import { discoverById, listFetch, withTempDir } from "./helpers/ucatalog2";
 
 /** StepFun's documented three-tier ladder; the relay-host default spans minimal…xhigh. */

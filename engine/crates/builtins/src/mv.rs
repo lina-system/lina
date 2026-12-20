@@ -10,7 +10,7 @@ use std::{
 };
 
 use clap::{Arg, ArgAction, ArgMatches, Command, builder::ValueParser, error::ErrorKind};
-use omp_vfs::{
+use lina_agent_runtime_vfs::{
 	BlockingFs, CanonicalizeOptions, MissingHandling, ResolveMode, child_path, file_name,
 	is_virtual_path, parent_path,
 };

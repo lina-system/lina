@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { type AgentMessage, ASIDE_MESSAGE_COMMIT, type CommittableAsideMessage } from "@lina-engine/agent-core";
-import { type YieldDispatcher, YieldQueue } from "@lina-engine/coding-agent/session/yield-queue";
+import { type AgentMessage, ASIDE_MESSAGE_COMMIT, type CommittableAsideMessage } from "@lina-agent-runtime/agent-core";
+import { type YieldDispatcher, YieldQueue } from "@lina-agent-runtime/coding-agent/session/yield-queue";
 import { liveAfterGc } from "../helpers/gc";
 
 type Entry = { id: string; stale?: boolean };

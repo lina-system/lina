@@ -1,9 +1,9 @@
 //! Native crash diagnostics.
 //!
 //! Installs Rust-side panic and allocation-error hooks the first time the
-//! native module loads, so any crash inside `omp-natives` writes an actionable
-//! record (thread, payload, backtrace) to disk and to stderr before the host
-//! process exits.
+//! native module loads, so any crash inside `lina-agent-runtime-natives` writes
+//! an actionable record (thread, payload, backtrace) to disk and to stderr
+//! before the host process exits.
 //!
 //! Without these hooks, Bun receives only the bare
 //! `memory allocation of N bytes failed` line and aborts with no stack —
@@ -20,7 +20,7 @@
 //! - Backtraces are captured via [`Backtrace::force_capture`], so they work
 //!   regardless of `RUST_BACKTRACE`.
 //! - The crash log path mirrors the JS side (`packages/utils/src/dirs.ts`):
-//!   `$XDG_STATE_HOME/lina-engine/logs/` on Linux / macOS when the user has
+//!   `$XDG_STATE_HOME/lina-agent-runtime/logs/` on Linux / macOS when the user has
 //!   migrated to XDG (i.e. that directory already exists and
 //!   `PI_CODING_AGENT_DIR` isn't pointed somewhere custom), otherwise
 //!   `<home>/<PI_CONFIG_DIR>/logs/` (defaulting to `~/.omp/logs/`).
@@ -52,10 +52,10 @@ use std::{
 /// `PI_CONFIG_DIR`, matching `packages/utils/src/dirs.ts`).
 const DEFAULT_CONFIG_DIR: &str = ".omp";
 
-/// App name used as the XDG-root subdirectory (`$XDG_STATE_HOME/lina-engine/`),
+/// App name used as the XDG-root subdirectory (`$XDG_STATE_HOME/lina-agent-runtime/`),
 /// matching the state directory in `packages/utils/src/dirs.ts`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-const APP_NAME: &str = "lina-engine";
+const APP_NAME: &str = "lina-agent-runtime";
 
 static INSTALL: Once = Once::new();
 static ALLOC_HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -143,7 +143,7 @@ fn blocking_task_panic_scope_active() -> bool {
 }
 
 fn panic_disposition() -> PanicDisposition {
-	if blocking_task_panic_scope_active() || omp_shell::panic_scope_active() {
+	if blocking_task_panic_scope_active() || lina_agent_runtime_shell::panic_scope_active() {
 		PanicDisposition::LoggedRecoverable
 	} else {
 		PanicDisposition::Fatal
@@ -209,8 +209,8 @@ fn report_header(kind: CrashKind) -> String {
 	let thread_name = thread::current().name().unwrap_or("<unnamed>").to_owned();
 	let now_ms = unix_millis();
 	let mut out = format!(
-		"omp-natives {kind} crash\npid:       {pid}\nthread:    {thread_name}\ntimestamp: {now_ms} \
-		 (unix ms)\n",
+		"lina-agent-runtime-natives {kind} crash\npid:       {pid}\nthread:    \
+		 {thread_name}\ntimestamp: {now_ms} (unix ms)\n",
 		kind = kind.as_str(),
 		pid = process::id(),
 	);
@@ -527,8 +527,11 @@ fn persist(report: &str, kind: CrashKind, echo_stderr: bool) {
 		let _ = f.flush();
 		let _ = f.sync_data();
 		if echo_stderr {
-			let _ =
-				writeln!(std::io::stderr(), "omp-natives crash report written to {}", path.display());
+			let _ = writeln!(
+				std::io::stderr(),
+				"lina-agent-runtime-natives crash report written to {}",
+				path.display()
+			);
 		}
 	}
 }
@@ -573,7 +576,7 @@ fn resolve_logs_dir(
 	xdg_state_logs: Option<PathBuf>,
 ) -> PathBuf {
 	// XDG takes precedence so users who migrated to
-	// `$XDG_STATE_HOME/lina-engine/logs/` see native crash reports in the same
+	// `$XDG_STATE_HOME/lina-agent-runtime/logs/` see native crash reports in the same
 	// directory the JS logger rotates.
 	if let Some(p) = xdg_state_logs {
 		return p;
@@ -587,7 +590,7 @@ fn resolve_logs_dir(
 
 /// Compute the XDG-state logs dir if the runtime environment matches the
 /// JS-side eligibility rules in `packages/utils/src/dirs.ts`: linux/macos,
-/// `$XDG_STATE_HOME` set, `$XDG_STATE_HOME/lina-engine` exists on disk, and
+/// `$XDG_STATE_HOME` set, `$XDG_STATE_HOME/lina-agent-runtime` exists on disk, and
 /// `PI_CODING_AGENT_DIR` is unset or pointing at the default agent dir.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn xdg_state_logs_from_env(home: &Path, config_dir_override: Option<&OsStr>) -> Option<PathBuf> {
@@ -610,7 +613,7 @@ fn xdg_state_logs_from_env(_home: &Path, _config_dir_override: Option<&OsStr>) -
 
 /// Pure XDG-eligibility computation extracted for unit testing — no env
 /// reads, no fs reads. `app_dir_exists` decides whether the candidate
-/// `<xdg_state_home>/lina-engine` actually lives on disk.
+/// `<xdg_state_home>/lina-agent-runtime` actually lives on disk.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn xdg_state_logs(
 	xdg_state_home: Option<&OsStr>,
@@ -710,7 +713,10 @@ mod tests {
 	fn alloc_report_contains_size_alignment_module_rvas_and_backtrace() {
 		let layout = Layout::from_size_align(7714, 8).unwrap();
 		let report = format_alloc_report(layout);
-		assert!(report.contains("omp-natives alloc crash"), "report missing header: {report}");
+		assert!(
+			report.contains("lina-agent-runtime-natives alloc crash"),
+			"report missing header: {report}"
+		);
 		assert!(report.contains("module:    "), "report missing module base header: {report}");
 		assert!(report.contains("(base 0x"), "report missing module hex base: {report}");
 		assert!(report.contains("size:      7714 bytes"), "report missing size: {report}");
@@ -832,7 +838,7 @@ mod tests {
 			Path::new("/tmp/pi-natives-test-home/.omp/agent"),
 			|_p| true,
 		);
-		assert_eq!(dir, Some(PathBuf::from("/xdg/state/lina-engine/logs")));
+		assert_eq!(dir, Some(PathBuf::from("/xdg/state/lina-agent-runtime/logs")));
 	}
 
 	#[test]
@@ -847,9 +853,9 @@ mod tests {
 		let dir = resolve_logs_dir(
 			Path::new("/tmp/pi-natives-test-home"),
 			None,
-			Some(PathBuf::from("/xdg/state/lina-engine/logs")),
+			Some(PathBuf::from("/xdg/state/lina-agent-runtime/logs")),
 		);
-		assert_eq!(dir, PathBuf::from("/xdg/state/lina-engine/logs"));
+		assert_eq!(dir, PathBuf::from("/xdg/state/lina-agent-runtime/logs"));
 	}
 
 	#[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -861,7 +867,7 @@ mod tests {
 			Path::new("/tmp/pi-natives-test-home/.omp/agent"),
 			|_p| true,
 		);
-		assert_eq!(dir, Some(PathBuf::from("/xdg/state/lina-engine/logs")));
+		assert_eq!(dir, Some(PathBuf::from("/xdg/state/lina-agent-runtime/logs")));
 	}
 
 	#[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -908,7 +914,7 @@ mod tests {
 			&default_agent,
 			|_p| true,
 		);
-		assert_eq!(dir, Some(PathBuf::from("/xdg/state/lina-engine/logs")));
+		assert_eq!(dir, Some(PathBuf::from("/xdg/state/lina-agent-runtime/logs")));
 	}
 
 	#[cfg(any(target_os = "linux", target_os = "macos"))]

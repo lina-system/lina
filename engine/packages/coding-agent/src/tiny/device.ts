@@ -1,4 +1,4 @@
-import { $env } from "@lina-engine/utils";
+import { $env } from "@lina-agent-runtime/utils";
 
 /** ONNX Runtime execution provider accepted by transformers.js pipelines. */
 export type TinyOnnxDevice =

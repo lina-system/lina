@@ -1,6 +1,6 @@
-import type { AgentMessage, Tokenizer } from "@lina-engine/agent-core";
-import type { AnthropicServerToolContent, AssistantMessage, ImageContent, TextContent } from "@lina-engine/ai";
-import { isSurvivingAssistant } from "@lina-engine/ai/providers/transform-messages";
+import type { AgentMessage, Tokenizer } from "@lina-agent-runtime/agent-core";
+import type { AnthropicServerToolContent, AssistantMessage, ImageContent, TextContent } from "@lina-agent-runtime/ai";
+import { isSurvivingAssistant } from "@lina-agent-runtime/ai/providers/transform-messages";
 import {
 	CONTEXT_CATEGORIES,
 	type ContextCategoryId,
@@ -16,7 +16,7 @@ import {
 	type SystemPromptSource,
 	toolSchemaFragments,
 } from "./context-usage";
-import { stringifyJson } from "@lina-engine/utils";
+import { stringifyJson } from "@lina-agent-runtime/utils";
 import type { AgentSession } from "./agent-session";
 import { computeSessionContextBreakdown } from "./context-usage-runtime";
 import { type ContextViewMessage, convertMessagesForContextView } from "./messages";

@@ -100,7 +100,7 @@ esac
         dirs,
         &mut given,
         None,
-        Path::new("/usr/bin/lina-engine"),
+        Path::new("/usr/bin/lina-agent-runtime"),
         &prepared,
         None,
     )

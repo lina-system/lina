@@ -12,12 +12,12 @@ use std::{
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use omp_shell::{
+use lina_agent_runtime_shell::{
 	ShellExecuteOptions, StreamSinks,
 	cancel::{AbortReason, CancelToken},
 	execute_shell_streams,
 };
-use omp_vfs::{
+use lina_agent_runtime_vfs::{
 	DirEntry, File, FileHandle, FileSystem, FileTime, Fs, Metadata, OpenOptions, Permissions,
 	ReadDir, join_path,
 };
@@ -48,7 +48,7 @@ async fn delay() {
 #[async_trait]
 impl FileSystem for DelayedFilesystem {
 	fn is_native_local(&self, path: &Path) -> bool {
-		!omp_vfs::is_virtual_path(path)
+		!lina_agent_runtime_vfs::is_virtual_path(path)
 	}
 
 	async fn backing_path(&self, path: &Path) -> io::Result<Option<PathBuf>> {
@@ -75,7 +75,7 @@ impl FileSystem for DelayedFilesystem {
 				.to_str()
 				.is_some_and(|path| path.starts_with("virtual://frozen"))
 		{
-			return Err(omp_vfs::read_only_filesystem());
+			return Err(lina_agent_runtime_vfs::read_only_filesystem());
 		}
 		Fs::native()
 			.access(self.path(path)?, read, write, execute)
@@ -132,7 +132,7 @@ impl FileSystem for DelayedFilesystem {
 
 	async fn create_dir(&self, path: &Path, mode: Option<u32>) -> io::Result<()> {
 		delay().await;
-		let mut options = omp_vfs::DirOptions::new();
+		let mut options = lina_agent_runtime_vfs::DirOptions::new();
 		if let Some(mode) = mode {
 			options = options.mode(mode);
 		}
@@ -145,8 +145,10 @@ impl FileSystem for DelayedFilesystem {
 	/// `mv` between the two must fall back to copying.
 	async fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
 		delay().await;
-		if !omp_vfs::is_virtual_path(from) || !omp_vfs::is_virtual_path(to) {
-			return Err(omp_vfs::crosses_devices());
+		if !lina_agent_runtime_vfs::is_virtual_path(from)
+			|| !lina_agent_runtime_vfs::is_virtual_path(to)
+		{
+			return Err(lina_agent_runtime_vfs::crosses_devices());
 		}
 		Fs::native().rename(self.path(from)?, self.path(to)?).await
 	}
@@ -233,7 +235,7 @@ impl FileHandle for DelayedFile {
 
 	async fn seek(&self, position: SeekFrom) -> io::Result<u64> {
 		if !self.seekable {
-			return Err(omp_vfs::unsupported("seeking"));
+			return Err(lina_agent_runtime_vfs::unsupported("seeking"));
 		}
 		delay().await;
 		self.file.seek_async(position).await
@@ -1013,11 +1015,11 @@ impl FileHandle for StalledFile {
 	}
 
 	async fn seek(&self, _position: SeekFrom) -> io::Result<u64> {
-		Err(omp_vfs::unsupported("seeking"))
+		Err(lina_agent_runtime_vfs::unsupported("seeking"))
 	}
 
 	async fn metadata(&self) -> io::Result<Metadata> {
-		Err(omp_vfs::unsupported("metadata"))
+		Err(lina_agent_runtime_vfs::unsupported("metadata"))
 	}
 }
 

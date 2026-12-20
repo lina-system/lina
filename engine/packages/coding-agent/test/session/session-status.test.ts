@@ -1,6 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { MemorySessionStorage } from "@lina-engine/coding-agent/session/session-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { MemorySessionStorage } from "@lina-agent-runtime/coding-agent/session/session-storage";
 
 const SESSION_DIR = "/sessions/status-proj";
 const line = (obj: unknown) => `${JSON.stringify(obj)}\n`;

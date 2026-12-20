@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { TempDir } from "@lina-engine/utils";
-import { registerArtifactsDir, sessionFilesFromDisk } from "@lina-engine/coding-agent/internal-urls/registry-helpers";
+import { TempDir } from "@lina-agent-runtime/utils";
+import {
+	registerArtifactsDir,
+	sessionFilesFromDisk,
+} from "@lina-agent-runtime/coding-agent/internal-urls/registry-helpers";
 
 const cleanups: Array<() => void> = [];
 

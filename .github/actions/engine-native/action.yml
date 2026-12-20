@@ -1,5 +1,5 @@
 name: Build engine native add-on and binary
-description: Build (or restore from cache) the native add-on and lina-engine binary for one target.
+description: Build (or restore from cache) the native add-on and lina-agent-runtime binary for one target.
 
 inputs:
   target:
@@ -39,14 +39,14 @@ runs:
       with:
         path: engine/packages/natives/native/pi_natives.${{ inputs.target }}.node
         key: ${{ steps.addon.outputs.cache-primary-key }}
-    - name: Build lina-engine
+    - name: Build lina-agent-runtime
       shell: bash
       working-directory: engine
       run: bun --cwd=packages/coding-agent run build
-    - name: Start lina-engine
+    - name: Start lina-agent-runtime
       shell: bash
       working-directory: engine
-      run: packages/coding-agent/dist/lina-engine --version
+      run: packages/coding-agent/dist/lina-agent-runtime --version
     - name: Keep the add-on for the tests
       if: inputs.upload-addon == 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

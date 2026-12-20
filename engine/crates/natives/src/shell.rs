@@ -15,13 +15,7 @@ use std::{
 	time::{Duration, UNIX_EPOCH},
 };
 
-use napi::{
-	Env, Result,
-	bindgen_prelude::*,
-	threadsafe_function::{ThreadsafeFunction, UnknownReturnValue},
-};
-use napi_derive::napi;
-use omp_shell::{
+use lina_agent_runtime_shell::{
 	MinimizerResult as CoreMinimizerResult, PipeTaps, Shell as CoreShell,
 	ShellExecuteOptions as CoreShellExecuteOptions, ShellOptions as CoreShellOptions,
 	ShellRunOptions as CoreShellRunOptions, ShellRunResult as CoreShellRunResult,
@@ -33,6 +27,12 @@ use omp_shell::{
 	bash::trace::viz::{self, model},
 	execute_shell as core_execute_shell, minimizer,
 };
+use napi::{
+	Env, Result,
+	bindgen_prelude::*,
+	threadsafe_function::{ThreadsafeFunction, UnknownReturnValue},
+};
+use napi_derive::napi;
 
 use self::{commands::ShellCommands, speech::ShellSpeech, vfs::ShellFilesystem};
 use crate::task;
@@ -166,7 +166,7 @@ impl ShellVisualization {
 pub fn expand_windows_long_path(path: String) -> String {
 	#[cfg(windows)]
 	{
-		omp_shell::expand_to_long_path(std::path::Path::new(&path))
+		lina_agent_runtime_shell::expand_to_long_path(std::path::Path::new(&path))
 			.into_string()
 			.unwrap_or(path)
 	}
@@ -182,7 +182,7 @@ pub fn expand_windows_long_path(path: String) -> String {
 pub fn get_windows_short_path(path: String) -> String {
 	#[cfg(windows)]
 	{
-		omp_shell::get_short_path(std::path::Path::new(&path))
+		lina_agent_runtime_shell::get_short_path(std::path::Path::new(&path))
 			.into_string()
 			.unwrap_or(path)
 	}
@@ -205,14 +205,16 @@ pub fn shell_builtins(session_env: Option<Object<'_>>) -> Vec<&'static str> {
 			.and_then(|env| env.get::<String>(name).ok().flatten())
 			.or_else(|| std::env::var(name).ok())
 	};
-	omp_shell::tools::builtins(|name| omp_shell::git::flag_on(var(name).as_deref()))
+	lina_agent_runtime_shell::tools::builtins(|name| {
+		lina_agent_runtime_shell::git::flag_on(var(name).as_deref())
+	})
 }
 
 /// Every name the engine resolves before a session command (reserved words,
 /// shell builtins, pi shell tools, in-process utilities, bash/sh/zsh).
 #[napi]
 pub fn shell_reserved_command_names() -> Vec<&'static str> {
-	omp_shell::reserved_command_names()
+	lina_agent_runtime_shell::reserved_command_names()
 }
 
 /// Repairs `\` continuations after here-document operators in `script`.
@@ -223,7 +225,8 @@ pub fn shell_reserved_command_names() -> Vec<&'static str> {
 /// through it.
 #[napi]
 pub fn repair_heredoc_continuations(script: String) -> Option<String> {
-	let fixed = omp_shell::bash::syntax::repair_heredoc_continuations(script.as_bytes())?;
+	let fixed =
+		lina_agent_runtime_shell::bash::syntax::repair_heredoc_continuations(script.as_bytes())?;
 	String::from_utf8(fixed).ok()
 }
 
@@ -429,7 +432,7 @@ pub struct ShellRunOptions<'env> {
 /// [`ShellRunOptions::deadline`]; pauses nest.
 #[napi]
 pub struct ShellDeadline {
-	inner: Arc<omp_shell::cancel::Deadline>,
+	inner: Arc<lina_agent_runtime_shell::cancel::Deadline>,
 }
 
 #[napi]
@@ -438,9 +441,9 @@ impl ShellDeadline {
 	#[napi(constructor)]
 	pub fn new(timeout_ms: u32) -> Self {
 		Self {
-			inner: Arc::new(omp_shell::cancel::Deadline::new(std::time::Duration::from_millis(
-				u64::from(timeout_ms),
-			))),
+			inner: Arc::new(lina_agent_runtime_shell::cancel::Deadline::new(
+				std::time::Duration::from_millis(u64::from(timeout_ms)),
+			)),
 		}
 	}
 
@@ -475,7 +478,7 @@ impl ShellDeadline {
 /// run is in flight and take [`RunTrace::snapshot`] when it changed.
 #[napi]
 pub struct RunTrace {
-	inner: Arc<omp_shell::bash::trace::RunTrace>,
+	inner: Arc<lina_agent_runtime_shell::bash::trace::RunTrace>,
 }
 
 #[napi]
@@ -483,7 +486,7 @@ impl RunTrace {
 	/// A trace of `script`, the exact command text about to run.
 	#[napi(constructor)]
 	pub fn new(script: String) -> Self {
-		Self { inner: Arc::new(omp_shell::bash::trace::RunTrace::new(script)) }
+		Self { inner: Arc::new(lina_agent_runtime_shell::bash::trace::RunTrace::new(script)) }
 	}
 
 	/// Revision of semantic events, assignments and visible output; unchanged
@@ -906,12 +909,14 @@ pub struct HeldProcess {
 #[napi]
 pub fn run_shell_main(argv: Vec<String>) -> i32 {
 	// On Windows pi's utilities stand in for the Unix tools `PATH` lacks.
-	let opts = omp_shell::process::ProcessOptions {
+	let opts = lina_agent_runtime_shell::process::ProcessOptions {
 		embedded: true,
-		extras:   cfg!(windows).then_some(omp_shell::process::ExtrasOrder::AfterPath),
+		extras:   cfg!(windows).then_some(lina_agent_runtime_shell::process::ExtrasOrder::AfterPath),
 	};
-	std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| omp_shell::process::main(argv, opts)))
-		.unwrap_or(101)
+	std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+		lina_agent_runtime_shell::process::main(argv, opts)
+	}))
+	.unwrap_or(101)
 }
 
 /// Execute a command in the embedded bash engine.
@@ -1132,7 +1137,7 @@ mod tests {
 	};
 
 	use flume;
-	use omp_shell::{
+	use lina_agent_runtime_shell::{
 		ShellRunOptions as CoreShellRunOptions,
 		cancel::{AbortReason, CancelToken},
 	};
@@ -1367,7 +1372,7 @@ mod tests {
 	}
 
 	mod child_session_action_tests {
-		use omp_shell::{ChildSessionAction, child_session_action};
+		use lina_agent_runtime_shell::{ChildSessionAction, child_session_action};
 
 		#[test]
 		fn interactive_with_terminal_stdin_takes_foreground() {

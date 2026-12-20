@@ -20,8 +20,8 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { getAgentDir, getTaskAgentsCachePath, logger } from "@lina-engine/utils";
-import { discoversFromDisk, isBunTestRuntime } from "@lina-engine/utils/env";
+import { getAgentDir, getTaskAgentsCachePath, logger } from "@lina-agent-runtime/utils";
+import { discoversFromDisk, isBunTestRuntime } from "@lina-agent-runtime/utils/env";
 import { isProviderEnabled } from "../capability";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import { findAllNearestProjectConfigDirs } from "../config";

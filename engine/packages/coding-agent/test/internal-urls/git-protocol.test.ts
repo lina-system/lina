@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { VcsGitRepo } from "@lina-engine/natives";
-import * as vcs from "@lina-engine/natives/vcs";
-import { GitProtocolHandler, InternalUrlRouter, listGitTags } from "@lina-engine/coding-agent/internal-urls";
-import { removeWithRetries } from "@lina-engine/utils";
+import type { VcsGitRepo } from "@lina-agent-runtime/natives";
+import * as vcs from "@lina-agent-runtime/natives/vcs";
+import { GitProtocolHandler, InternalUrlRouter, listGitTags } from "@lina-agent-runtime/coding-agent/internal-urls";
+import { removeWithRetries } from "@lina-agent-runtime/utils";
 
 function git(cwd: string, ...args: string[]): string {
 	const proc = Bun.spawnSync(["git", ...args], {

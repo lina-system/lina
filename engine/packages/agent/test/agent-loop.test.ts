@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { Agent } from "@lina-engine/agent-core";
+import { type } from "@lina-agent-runtime/schema";
+import { Agent } from "@lina-agent-runtime/agent-core";
 import {
 	agentLoop,
 	agentLoopContinue,
@@ -8,8 +8,8 @@ import {
 	resolveToolEffect,
 	TERMINAL_TOOL_RESULT_ABORT_REASON,
 	TOOL_INTERRUPT_ABORT_REASON,
-} from "@lina-engine/agent-core/agent-loop";
-import { SpeculativeOperationCoordinator } from "@lina-engine/agent-core/speculative-execution";
+} from "@lina-agent-runtime/agent-core/agent-loop";
+import { SpeculativeOperationCoordinator } from "@lina-agent-runtime/agent-core/speculative-execution";
 import type {
 	AgentContext,
 	AgentEvent,
@@ -22,8 +22,8 @@ import type {
 	ToolCallContext,
 	ToolChoiceDirective,
 	ToolSpeculationStreamSession,
-} from "@lina-engine/agent-core/types";
-import { ASIDE_MESSAGE_COMMIT, ASIDE_MESSAGE_DISCARD } from "@lina-engine/agent-core/types";
+} from "@lina-agent-runtime/agent-core/types";
+import { ASIDE_MESSAGE_COMMIT, ASIDE_MESSAGE_DISCARD } from "@lina-agent-runtime/agent-core/types";
 import type {
 	AssistantMessage,
 	AssistantMessageEvent,
@@ -33,19 +33,19 @@ import type {
 	ToolEffect,
 	ToolResultMessage,
 	TSchema,
-} from "@lina-engine/ai";
+} from "@lina-agent-runtime/ai";
 import {
 	createMockModel,
 	type MockModel,
 	type MockResponse,
 	type MockResponseSource,
-} from "@lina-engine/ai/providers/mock";
-import { transformMessages } from "@lina-engine/ai/providers/transform-messages";
-import { kCursorExecResolved, setStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
-import type { HarmonyDetection } from "@lina-engine/ai/utils/harmony-leak";
-import * as harmonyLeak from "@lina-engine/ai/utils/harmony-leak";
-import { INTENT_FIELD } from "@lina-engine/wire";
+} from "@lina-agent-runtime/ai/providers/mock";
+import { transformMessages } from "@lina-agent-runtime/ai/providers/transform-messages";
+import { kCursorExecResolved, setStreamingPartialJson } from "@lina-agent-runtime/ai/utils/block-symbols";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
+import type { HarmonyDetection } from "@lina-agent-runtime/ai/utils/harmony-leak";
+import * as harmonyLeak from "@lina-agent-runtime/ai/utils/harmony-leak";
+import { INTENT_FIELD } from "@lina-agent-runtime/wire";
 import {
 	createAssistantMessage,
 	createHarmonyMitigationModel,
@@ -54,7 +54,7 @@ import {
 	withToolCall,
 } from "./helpers";
 
-declare module "@lina-engine/agent-core/types" {
+declare module "@lina-agent-runtime/agent-core/types" {
 	interface CustomAgentMessages {
 		advisor: {
 			role: "custom";

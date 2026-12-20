@@ -2,7 +2,7 @@
 
 `services/browser` is LINA's browser host: a Playwright (Chromium) daemon that serves browser tools to an agent, one isolated run at a time ([Browser host](#browser-host-servicesbrowser)). `tests/browser` is a fixed task suite and scorer for it (#1070, #1078). Each task starts from local fixture pages, gives an agent one instruction, and checks the end state by machine. A capability counts only when its tasks pass. The suite needs no outside site and no real account.
 
-The suite is a Node package of its own: TypeScript that Node 24 runs directly, and `playwright-core` 1.64.1, the Playwright version of the slot image (`services/slot/Dockerfile`). It is not part of `lina-core` or `lina-engine`.
+The suite is a Node package of its own: TypeScript that Node 24 runs directly, and `playwright-core` 1.64.1, the Playwright version of the slot image (`services/slot/Dockerfile`). It is not part of `lina-core` or `lina-agent-runtime`.
 
 ## Capability groups
 
@@ -216,7 +216,7 @@ npm ci
 node src/main.ts --port 7300
 ```
 
-To serve `POST /v1/tasks`, name the engine and a model: `--engine <lina-engine> --model <id> --model-url <OpenAI-compatible base URL>`, with `--model-images` when the model takes images. Put the model's key, when it needs one, in `BROWSER_HOST_MODEL_KEY`. The engine unpacks its native add-on into `--engine-home` (default `/tmp/lina-engine-home`) and loads it from there, so that folder must allow execution. In the hardened container, `/tmp` is a `noexec` tmpfs: give the engine a tmpfs of its own, such as `--tmpfs /engine:rw,exec,size=768m,uid=1000,gid=1000` with `--engine-home /engine`, and mount the engine binary read-only.
+To serve `POST /v1/tasks`, name the engine and a model: `--engine <lina-agent-runtime> --model <id> --model-url <OpenAI-compatible base URL>`, with `--model-images` when the model takes images. Put the model's key, when it needs one, in `BROWSER_HOST_MODEL_KEY`. The engine unpacks its native add-on into `--engine-home` (default `/tmp/lina-agent-runtime-home`) and loads it from there, so that folder must allow execution. In the hardened container, `/tmp` is a `noexec` tmpfs: give the engine a tmpfs of its own, such as `--tmpfs /engine:rw,exec,size=768m,uid=1000,gid=1000` with `--engine-home /engine`, and mount the engine binary read-only.
 
 `npm run suite` starts the daemon on a free port, runs all ten groups against it with the `lina-host-tools` target, and stops it. Extra arguments go to the suite, such as `--shuffle s1`. Chromium's sandbox needs a container started with the flags above, so the suite cannot run in a container that forbids it.
 

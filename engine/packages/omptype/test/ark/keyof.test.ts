@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { scope, type } from "@lina-engine/schema/ark";
+import { scope, type } from "@lina-agent-runtime/schema/ark";
 
 const $ = scope({ ab: { a: "1", "b?": "1" }, bc: { b: "1", "c?": "1" } });
 

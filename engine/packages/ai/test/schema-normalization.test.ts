@@ -11,7 +11,7 @@ import {
 	schemaNeedsDraft202012Upgrade,
 	tryEnforceStrictSchema,
 	upgradeJsonSchemaTo202012,
-} from "@lina-engine/ai/utils/schema";
+} from "@lina-agent-runtime/ai/utils/schema";
 
 type Schema = Record<string, unknown>;
 type Case = [label: string, input: unknown, expected: unknown];

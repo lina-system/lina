@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { resolveUsedFraction, type UsageLimit } from "@lina-engine/ai";
+import { resolveUsedFraction, type UsageLimit } from "@lina-agent-runtime/ai";
 
 // The remaining-fraction fallback went missing in the TUI's local copy (#3317).
 it.each<[UsageLimit["amount"], number | undefined]>([

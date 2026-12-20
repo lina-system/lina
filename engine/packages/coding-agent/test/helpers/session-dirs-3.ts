@@ -2,11 +2,11 @@ import { afterEach, beforeEach } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AssistantMessage } from "@lina-engine/ai";
-import type { CreateAgentSessionOptions } from "@lina-engine/coding-agent/sdk";
-import { closeSessionIndex } from "@lina-engine/coding-agent/session/session-index";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { __saveDirsForTests, removeSyncWithRetries, setAgentDir } from "@lina-engine/utils";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import type { CreateAgentSessionOptions } from "@lina-agent-runtime/coding-agent/sdk";
+import { closeSessionIndex } from "@lina-agent-runtime/coding-agent/session/session-index";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { __saveDirsForTests, removeSyncWithRetries, setAgentDir } from "@lina-agent-runtime/utils";
 
 /**
  * Points the agent dir at a fresh temp dir (with a `project` cwd inside) for each test, then puts back the profile and

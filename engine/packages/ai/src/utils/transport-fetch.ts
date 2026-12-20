@@ -1,4 +1,4 @@
-import { resolveExtraCa, withExtraCaInit } from "@lina-engine/utils";
+import { resolveExtraCa, withExtraCaInit } from "@lina-agent-runtime/utils";
 import type * as CoworkFetchModule from "../providers/cowork-fetch";
 import { withInferenceUserAgent } from "../providers/inference-headers";
 

@@ -6,19 +6,19 @@
  * that would eliminate every result.
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import type { AuthStorage } from "@lina-engine/ai";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { resetSettingsForTest, Settings, settings } from "@lina-engine/coding-agent/config/settings";
-import { cfgRetryFallbackChains } from "@lina-engine/coding-agent/session/settings";
-import { runSearchQuery, type SearchQueryParams } from "@lina-engine/coding-agent/web/search";
-import type { SearchParams } from "@lina-engine/coding-agent/web/search/provider";
-import * as provider from "@lina-engine/coding-agent/web/search/provider";
+import type { AuthStorage } from "@lina-agent-runtime/ai";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { resetSettingsForTest, Settings, settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { cfgRetryFallbackChains } from "@lina-agent-runtime/coding-agent/session/settings";
+import { runSearchQuery, type SearchQueryParams } from "@lina-agent-runtime/coding-agent/web/search";
+import type { SearchParams } from "@lina-agent-runtime/coding-agent/web/search/provider";
+import * as provider from "@lina-agent-runtime/coding-agent/web/search/provider";
 import {
 	type SearchProviderId,
 	SearchProviderError,
 	type SearchResponse,
 	type SearchSource,
-} from "@lina-engine/coding-agent/web/search/types";
+} from "@lina-agent-runtime/coding-agent/web/search/types";
 import { createInMemoryAuthStorage } from "../../helpers/agent-session-setup";
 
 const SOURCES: SearchSource[] = [

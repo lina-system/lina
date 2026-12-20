@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { parseXUrl, type XTarget } from "@lina-engine/coding-agent/web/x";
+import { parseXUrl, type XTarget } from "@lina-agent-runtime/coding-agent/web/x";
 
 describe("parseXUrl", () => {
 	it.each<[string, XTarget | null]>([

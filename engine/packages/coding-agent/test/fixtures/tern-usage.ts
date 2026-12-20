@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@lina-engine/coding-agent/extensibility/extensions/types";
+import type { ExtensionAPI } from "@lina-agent-runtime/coding-agent/extensibility/extensions/types";
 
 /** Offline quota reports for testing the real Usage sheet with more rows than fit in a short pane. */
 export default function ternUsage(pi: ExtensionAPI): void {

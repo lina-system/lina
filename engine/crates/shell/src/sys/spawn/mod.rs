@@ -76,9 +76,9 @@ use crate::{
 /// Where a spawned tree reports writes its syscalls make.
 pub enum SpawnChanges {
 	/// The spawner owns the collector and flushes it when the child exits.
-	Child(omp_vfs::ChangeCollector),
+	Child(lina_agent_runtime_vfs::ChangeCollector),
 	/// The caller owns the collector and flushes it alongside other writers.
-	Shared(omp_vfs::ChangeCollector),
+	Shared(lina_agent_runtime_vfs::ChangeCollector),
 }
 
 /// Tell the spawners that the process changed a signal's disposition.
@@ -171,10 +171,10 @@ pub enum Sessions {
 	/// terminal never stops it with `SIGTTIN`/`SIGTTOU`, and it cannot grab
 	/// the host's foreground. `PgroupSpec::Join` stages lead their own
 	/// sessions too: a process can never `setpgid`-join a leader in another
-	/// session (`EPERM`, the omp-shell lesson). On Windows no external shares
-	/// the host's console: an owned job gets a pseudoconsole the spawner holds
-	/// while its processes run, a released (`nohup`) one a hidden console of
-	/// its own. The default, for agent hosts.
+	/// session (`EPERM`, the lina-agent-runtime-shell lesson). On Windows no
+	/// external shares the host's console: an owned job gets a pseudoconsole the
+	/// spawner holds while its processes run, a released (`nohup`) one a hidden
+	/// console of its own. The default, for agent hosts.
 	#[default]
 	Detach,
 	/// Bash job-control layout: `PgroupSpec::New` leads a process group in the

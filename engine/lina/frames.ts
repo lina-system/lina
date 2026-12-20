@@ -1,11 +1,11 @@
 /** Wire protocol framing between core and engine (docs/core/engine.md). */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { ToolLoadMode, ToolTier } from "@lina-engine/agent-core";
-import type { ImageContent } from "@lina-engine/ai";
-import type { Effort as CatalogEffort } from "@lina-engine/catalog/effort";
-import type { TokenField } from "@lina-engine/catalog/types";
-import { stringifyJsonLine } from "@lina-engine/utils";
+import type { ToolLoadMode, ToolTier } from "@lina-agent-runtime/agent-core";
+import type { ImageContent } from "@lina-agent-runtime/ai";
+import type { Effort as CatalogEffort } from "@lina-agent-runtime/catalog/effort";
+import type { TokenField } from "@lina-agent-runtime/catalog/types";
+import { stringifyJsonLine } from "@lina-agent-runtime/utils";
 import levels from "../../crates/lina-core/efforts.json" with { type: "json" };
 import type { FailureKind } from "./failure";
 

@@ -4,9 +4,9 @@
  * Lives outside `stream.ts` so auth code (AuthStorage, credential cascade,
  * usage) can resolve env keys without importing the whole provider stack.
  */
-import { providerEntries } from "@lina-engine/catalog/compat/providers";
-import { UNREGISTERED_PROVIDERS } from "@lina-engine/catalog/compat/unregistered-providers";
-import { $env, $pickenv } from "@lina-engine/utils";
+import { providerEntries } from "@lina-agent-runtime/catalog/compat/providers";
+import { UNREGISTERED_PROVIDERS } from "@lina-agent-runtime/catalog/compat/unregistered-providers";
+import { $env, $pickenv } from "@lina-agent-runtime/utils";
 import { PROVIDER_REGISTRY } from "./registry";
 
 type KeyResolver = string | (() => string | undefined);

@@ -17,7 +17,7 @@ use super::{Harness, TaskOpts};
 /// the engine ends one with the line of its tool result. It keeps the first message and every later frame it is sent.
 const WORKER: &str = r#"#!/bin/sh
 case "${1:-}" in
---version) echo 'lina-engine/test'; exit 0;;
+--version) echo 'lina-agent-runtime/test'; exit 0;;
 lina) ;;
 *) exit 1;;
 esac
@@ -102,7 +102,7 @@ async fn held(h: &Harness, run: RunId) -> Option<String> {
 impl Run {
     async fn start(name: &str) -> Self {
         let h = Harness::with_args(name, &["--lease", "90"]).await;
-        h.install("lina-engine", WORKER);
+        h.install("lina-agent-runtime", WORKER);
         let opts = TaskOpts {
             tool: Some("lina-engine"),
             ..Default::default()

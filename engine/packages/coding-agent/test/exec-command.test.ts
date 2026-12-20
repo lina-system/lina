@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import { describe, expect, it } from "bun:test";
-import { TempDir } from "@lina-engine/utils";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { execCommand } from "../src/exec/exec";
 
 const HANG = ["-e", "setTimeout(() => {}, 30_000)"];

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { coworkFetch } from "@lina-engine/ai/providers/cowork-fetch";
+import { coworkFetch } from "@lina-agent-runtime/ai/providers/cowork-fetch";
 
 /**
  * `coworkFetch` runs on `node:https`, whose Bun shim ignores

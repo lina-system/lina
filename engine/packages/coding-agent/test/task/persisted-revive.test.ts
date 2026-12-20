@@ -1,56 +1,63 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type } from "@lina-engine/schema";
-import { Agent, type AgentTool } from "@lina-engine/agent-core";
-import { resolveThresholdTokens, shouldCompact } from "@lina-engine/agent-core/compaction";
-import type { Model } from "@lina-engine/ai";
-import { createMockModel, type MockResponse, type MockResponseSource } from "@lina-engine/ai/providers/mock";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
-import type { EffectiveExtensionRoots } from "@lina-engine/coding-agent/capability/types";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { parseModelPattern } from "@lina-engine/coding-agent/config/model-resolver";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { ExtensionRunner, PreparedExtension } from "@lina-engine/coding-agent/extensibility/extensions";
-import { IrcBus } from "@lina-engine/coding-agent/irc/bus";
-import type { IrcMessage } from "@lina-engine/coding-agent/irc/irc-types";
-import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, type SubagentLifecyclePayload } from "@lina-engine/coding-agent/task/types";
+import { type } from "@lina-agent-runtime/schema";
+import { Agent, type AgentTool } from "@lina-agent-runtime/agent-core";
+import { resolveThresholdTokens, shouldCompact } from "@lina-agent-runtime/agent-core/compaction";
+import type { Model } from "@lina-agent-runtime/ai";
+import { createMockModel, type MockResponse, type MockResponseSource } from "@lina-agent-runtime/ai/providers/mock";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { MCPManager } from "@lina-agent-runtime/coding-agent/mcp/manager";
+import type { EffectiveExtensionRoots } from "@lina-agent-runtime/coding-agent/capability/types";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { parseModelPattern } from "@lina-agent-runtime/coding-agent/config/model-resolver";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { ExtensionRunner, PreparedExtension } from "@lina-agent-runtime/coding-agent/extensibility/extensions";
+import { IrcBus } from "@lina-agent-runtime/coding-agent/irc/bus";
+import type { IrcMessage } from "@lina-agent-runtime/coding-agent/irc/irc-types";
+import {
+	TASK_SUBAGENT_LIFECYCLE_CHANNEL,
+	type SubagentLifecyclePayload,
+} from "@lina-agent-runtime/coding-agent/task/types";
 import {
 	AgentLifecycleManager,
 	type PersistedSubagentReviverFactory,
-} from "@lina-engine/coding-agent/registry/agent-lifecycle";
-import { type AgentRef, AgentRegistry, type RegisterInput } from "@lina-engine/coding-agent/registry/agent-registry";
-import { registerPersistedSubagents } from "@lina-engine/coding-agent/registry/persisted-agents";
-import type { CreateAgentSessionOptions, CreateAgentSessionResult } from "@lina-engine/coding-agent/sdk";
-import * as sdkModule from "@lina-engine/coding-agent/sdk";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { cfgCompaction } from "@lina-engine/coding-agent/session/context-settings";
-import { type CustomMessage, convertToLlm } from "@lina-engine/coding-agent/session/messages";
-import { ModelMentionRegistry } from "@lina-engine/coding-agent/session/model-mentions";
+} from "@lina-agent-runtime/coding-agent/registry/agent-lifecycle";
+import {
+	type AgentRef,
+	AgentRegistry,
+	type RegisterInput,
+} from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import { registerPersistedSubagents } from "@lina-agent-runtime/coding-agent/registry/persisted-agents";
+import type { CreateAgentSessionOptions, CreateAgentSessionResult } from "@lina-agent-runtime/coding-agent/sdk";
+import * as sdkModule from "@lina-agent-runtime/coding-agent/sdk";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { cfgCompaction } from "@lina-agent-runtime/coding-agent/session/context-settings";
+import { type CustomMessage, convertToLlm } from "@lina-agent-runtime/coding-agent/session/messages";
+import { ModelMentionRegistry } from "@lina-agent-runtime/coding-agent/session/model-mentions";
 import {
 	findRetryFallbackCandidates,
 	getRetryFallbackChains,
 	type RetryFallbackResolutionContext,
 	resolveRetryFallbackChainKey,
-} from "@lina-engine/coding-agent/session/retry-fallback-chains";
-import type { SessionEntryBase, SessionInitEntry } from "@lina-engine/coding-agent/session/session-entries";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { FileSessionStorage } from "@lina-engine/coding-agent/session/session-storage";
-import * as discoveryModule from "@lina-engine/coding-agent/task/discovery";
-import * as executorModule from "@lina-engine/coding-agent/task/executor";
-import { buildWakeRelayBody } from "@lina-engine/coding-agent/task/executor";
-import { PerCallModelError, PerCallModelUnavailableError } from "@lina-engine/coding-agent/task/model-approval";
-import { createPersistedSubagentReviverFactory } from "@lina-engine/coding-agent/task/persisted-revive";
-import { cfgTaskMaxEffort } from "@lina-engine/coding-agent/task/settings";
-import type { SingleResult } from "@lina-engine/coding-agent/task/task-details";
-import type { AgentDefinition } from "@lina-engine/coding-agent/task/types";
-import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
-import type { ConfiguredThinkingLevel } from "@lina-engine/coding-agent/utils/render-utils";
-import { TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/session/retry-fallback-chains";
+import type { SessionEntryBase, SessionInitEntry } from "@lina-agent-runtime/coding-agent/session/session-entries";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { FileSessionStorage } from "@lina-agent-runtime/coding-agent/session/session-storage";
+import * as discoveryModule from "@lina-agent-runtime/coding-agent/task/discovery";
+import * as executorModule from "@lina-agent-runtime/coding-agent/task/executor";
+import { buildWakeRelayBody } from "@lina-agent-runtime/coding-agent/task/executor";
+import { PerCallModelError, PerCallModelUnavailableError } from "@lina-agent-runtime/coding-agent/task/model-approval";
+import { createPersistedSubagentReviverFactory } from "@lina-agent-runtime/coding-agent/task/persisted-revive";
+import { cfgTaskMaxEffort } from "@lina-agent-runtime/coding-agent/task/settings";
+import type { SingleResult } from "@lina-agent-runtime/coding-agent/task/task-details";
+import type { AgentDefinition } from "@lina-agent-runtime/coding-agent/task/types";
+import { EventBus } from "@lina-agent-runtime/coding-agent/utils/event-bus";
+import type { ConfiguredThinkingLevel } from "@lina-agent-runtime/coding-agent/utils/render-utils";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { createAssistantMessage } from "../helpers/agent-session-setup";
 import { localSession } from "../helpers/local-session";
 import { createSessionDefaults } from "../helpers/session-defaults";

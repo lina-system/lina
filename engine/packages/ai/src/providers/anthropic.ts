@@ -3,16 +3,16 @@ import {
 	isAnthropicSigningProxyUrl,
 	isOfficialAnthropicApiUrl,
 	resolveAnthropicApiVersion,
-} from "@lina-engine/catalog/compat/anthropic";
-import { isKimiCodeEndpoint } from "@lina-engine/catalog/compat/kimi-code";
-import { hostMatchesUrl, isVertexRawPredictUrl, modelMatchesHost } from "@lina-engine/catalog/hosts";
-import type { Effort } from "@lina-engine/catalog/effort";
-import { mapEffortToAnthropicAdaptiveEffort } from "@lina-engine/catalog/model-thinking";
-import { buildModel } from "@lina-engine/catalog/build";
-import type { ModelSpec } from "@lina-engine/catalog/types";
-import { calculateCost, getBundledModel } from "@lina-engine/catalog/models";
-import { parseGitHubCopilotApiKey, resolveCopilotTokenBilling } from "@lina-engine/catalog/wire/github-copilot";
-import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
+} from "@lina-agent-runtime/catalog/compat/anthropic";
+import { isKimiCodeEndpoint } from "@lina-agent-runtime/catalog/compat/kimi-code";
+import { hostMatchesUrl, isVertexRawPredictUrl, modelMatchesHost } from "@lina-agent-runtime/catalog/hosts";
+import type { Effort } from "@lina-agent-runtime/catalog/effort";
+import { mapEffortToAnthropicAdaptiveEffort } from "@lina-agent-runtime/catalog/model-thinking";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import type { ModelSpec } from "@lina-agent-runtime/catalog/types";
+import { calculateCost, getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { parseGitHubCopilotApiKey, resolveCopilotTokenBilling } from "@lina-agent-runtime/catalog/wire/github-copilot";
+import { resolveCatalogPolicy } from "@lina-agent-runtime/catalog/compat/catalog-policy";
 import {
 	$env,
 	$flag,
@@ -20,7 +20,7 @@ import {
 	parseJsonWithRepair,
 	parseStreamingJsonThrottled,
 	readSseEvents,
-} from "@lina-engine/utils";
+} from "@lina-agent-runtime/utils";
 import { NO_AUTH_SENTINEL } from "../auth-retry";
 import { renderDemotedThinking } from "../dialect/demotion";
 import * as AIError from "../error";

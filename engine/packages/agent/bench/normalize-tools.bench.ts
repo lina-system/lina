@@ -7,7 +7,7 @@
  *
  * Run: bun packages/agent/bench/normalize-tools.bench.ts
  */
-import { type } from "@lina-engine/schema";
+import { type } from "@lina-agent-runtime/schema";
 import { normalizeTools } from "../src/agent-loop";
 import type { AgentTool } from "../src/types";
 

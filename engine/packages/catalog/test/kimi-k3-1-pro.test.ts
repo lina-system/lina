@@ -1,12 +1,12 @@
 import { expect, it } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import { carriesReasoning } from "@lina-engine/catalog/compat/reasoning-carry";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { carriesReasoning } from "@lina-agent-runtime/catalog/compat/reasoning-carry";
 import {
 	kimiCodeModelManagerOptions,
 	modelsDevCatalogFallback,
 	moonshotModelManagerOptions,
-} from "@lina-engine/catalog/provider-models/openai-compat";
-import type { FetchImpl } from "@lina-engine/catalog/types";
+} from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
 
 const pro = "k3.1-pro";
 const highspeed = "k3.1-pro-highspeed";

@@ -2,9 +2,9 @@ import type { ModelIdentity } from "./compat/types";
 import type { Effort } from "./effort";
 import type { DatedCostCard } from "./pricing";
 
-// Re-exported from @lina-engine/utils so the whole workspace shares one
+// Re-exported from @lina-agent-runtime/utils so the whole workspace shares one
 // `fetch`-compatible signature (tls-fetch's wrappers produce/accept it).
-export type { FetchImpl } from "@lina-engine/utils";
+export type { FetchImpl } from "@lina-agent-runtime/utils";
 
 export type KnownApi =
 	| "openai-completions"

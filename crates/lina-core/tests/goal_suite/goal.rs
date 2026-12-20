@@ -1445,7 +1445,7 @@ async fn prepare_driver(
     let cs = Store::connect(&db.app_dsn(), 8).await.unwrap();
     let model = lina_core::model::Magpie::new(&m.base_url(), "synthetic-magpie-key").unwrap();
     let home = temp_dir(name);
-    let engine = std::env::var_os("LINA_ENGINE")
+    let engine = std::env::var_os("LINA_AGENT_RUNTIME")
         .map(PathBuf::from)
         .unwrap_or_else(|| stand_in_engine(&home));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

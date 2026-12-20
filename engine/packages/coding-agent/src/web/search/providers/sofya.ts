@@ -5,7 +5,7 @@
  * `sofya` credential).
  * Docs: https://sofya.co/docs#search
  */
-import { type AuthStorage, withAuth } from "@lina-engine/ai";
+import { type AuthStorage, withAuth } from "@lina-agent-runtime/ai";
 import type { StructuredQuery } from "../query";
 import { parseSearchQuery } from "../query";
 import type { SearchResponse, SearchSource } from "../types";

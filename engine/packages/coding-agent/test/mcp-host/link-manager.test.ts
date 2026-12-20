@@ -14,14 +14,14 @@ import {
 	MCP_RESTART_METHOD,
 	MCP_STATUS_METHOD,
 	OmpMeta,
-} from "@lina-engine/coding-agent/mcp/host/contract";
-import { HostLink } from "@lina-engine/coding-agent/mcp/link";
-import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
-import { reconnectMcpManagerServer } from "@lina-engine/coding-agent/mcp/oauth-reauth";
-import type { McpConnectionStatusEvent } from "@lina-engine/coding-agent/mcp/startup-events";
-import type { MCPTool } from "@lina-engine/coding-agent/mcp/tool-bridge";
-import type { MCPHttpServerConfig } from "@lina-engine/coding-agent/mcp/types";
-import { removeSyncWithRetries } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/mcp/host/contract";
+import { HostLink } from "@lina-agent-runtime/coding-agent/mcp/link";
+import { MCPManager } from "@lina-agent-runtime/coding-agent/mcp/manager";
+import { reconnectMcpManagerServer } from "@lina-agent-runtime/coding-agent/mcp/oauth-reauth";
+import type { McpConnectionStatusEvent } from "@lina-agent-runtime/coding-agent/mcp/startup-events";
+import type { MCPTool } from "@lina-agent-runtime/coding-agent/mcp/tool-bridge";
+import type { MCPHttpServerConfig } from "@lina-agent-runtime/coding-agent/mcp/types";
+import { removeSyncWithRetries } from "@lina-agent-runtime/utils";
 import { FakeHost, type FakeTunnel, type Message, metaOf, paramsOf, settled, unauthorized } from "./link-fake-host";
 
 const TIMEOUT_ENV = "OMP_MCP_TIMEOUT_MS";

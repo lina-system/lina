@@ -1,0 +1,38 @@
+# Module names
+
+[Documentation map](../README.md) · [Development](README.md)
+
+This table maps the ten product modules proposed in #2184 to current source files, packages, programs and release archives. A program can combine several modules. The source paths describe this checkout. The four aliases appear only in documentation.
+
+| Module | Alias | Responsibility | Source today | Packages | Binaries | Shipped in |
+| --- | --- | --- | --- | --- | --- | --- |
+| `core` | | Identity, access, source records, work state and verification | `crates/lina-core`. The server still keeps identity in `world` and source-backed memory in `memory`. `channels/mod.rs` is a placeholder. See [record ownership](#record-ownership). | Cargo `lina-core` | `lina-core` | `lina-server` archive |
+| `agents` | | General agent behaviour: the shared rules and the worker roles | No folder yet. The shared rules are in `library/base` and the worker roles in `library/workers` until lina#2187 moves them | None | None | `skills/` of the `lina-server` archive, with the library |
+| `agent-runtime` | Icarus | Runs sessions, model calls and tools | `engine/` | `lina-agent-runtime`, `@lina-agent-runtime/*` and `lina-agent-runtime-<role>` for Rust | `lina-agent-runtime` | `lina-server` archive (Linux), `lina-agent-runtime` archive (macOS arm64) |
+| `cognition-engine` | Moirai | Cognition | No folder or package. Related code and proposals: the server’s `memory` code, [learning](../core/learn.md) and the [ontology proposal](../core/ontology.md) | None | None | None |
+| `world-engine` | Cradle | World simulation | No folder or package. The server’s `world` code (`crates/lina-core/src/world`) keeps identity access when simulation is off ([world](../core/world.md)) | None | None | None |
+| `storage` | Mnemosyne | Storage and recovery | `services/store` (schemas, migrations) and the core's store, backup and check commands (`crates/lina-core/src/store.rs`, `storage_backup.rs`, `storage_check.rs`) | None of its own | Commands of `lina-core` | `store/` of the `lina-server` archive |
+| `apps` | | The owner's clients | `app/` (web app), `app/native` (native skeleton) | npm `lina-app`; Cargo `lina-native-app`, `lina-native-client` | `lina-proto`, `lina-proto-ios` | `app/` of the `lina-server` archive |
+| `services` | | Nodes, the device helper and the channel bridges, and the hosts they use | The node program and the Telegram bridge (`crates/lina-core/src/bin/lina-node`, `lina-telegram.rs`), `helper/macos` (LINA Helper), `services/browser`, `services/slot`, `services/server` (install and service unit), `crates/lina-mock-magpie` (development gateway) | Built today from other packages: `lina-node` and `lina-telegram` from Cargo `lina-core`. Own: npm `lina-browser-host`, Cargo `lina-mock-magpie` | `lina-node`, `lina-telegram`, `lina-helper`, `lina-mock-magpie` | `lina-node`, `lina-telegram`, `install.sh`, `install-node.sh` and `lina-server.service` of the `lina-server` archive |
+| `contracts` | | The shared contracts | `docs/api/*.yaml` (`talk`, `goals`, `world`, `permissions`, `platform`, `platform-node`; `channels.yaml` is a placeholder, and `memory` has no file), the runtime frames (`engine/lina/frames.ts`, `crates/lina-core/src/wire/frame.rs`), the generated app types (`app/src/api/*.generated.ts`) | None | None | None |
+| `library` | | Workflows, work kits, skills and official scenarios | `library/`, with the skills' helper tools under `library/skills/*/scripts` | npm `@lina-skill/*` (private helper tools: `@lina-skill/statechart`, `@lina-skill/follow-playbook-tools`) | None | `skills/` of the `lina-server` archive |
+
+## Record ownership
+
+In the current server, [conversation code](../core/talk.md) records turns and [goal code](../core/goals.md) records work and evidence. [Permissions](../core/permissions.md) enforces grants. [Channel handling](../core/channels.md) spans several files. Capture outside conversations has a separate source contract (#1965, #2039). These are implementation details of the core.
+
+Under the proposed split, a shared event belongs to the world engine. The cognition engine interprets an agent’s permitted observations. The core checks access and provenance and commits or withdraws the record. Storage preserves the resulting data. Stopping simulation leaves identity and work available.
+
+## Compatibility and history
+
+- **The tool `lina-engine`.** Runs, settings (`worker.runners`), node reports and kit manifests store the tool identifier `lina-engine`. Its program is `lina-agent-runtime`. A node whose `PATH` has no `lina-agent-runtime` runs
+  `lina-engine`, the program's name before the rename ([nodes.md](../core/nodes.md#worker-engine-protocol)).
+- **State and variables from before the rename.** The runtime moves `state/lina-engine` to `state/lina-agent-runtime`,
+  and reads `LINA_ENGINE_HOME` and `LINA_ENGINE_NATIVES_DIR` when the current names are unset. The core and nodes pass
+  both names ([engine.md](../core/engine.md#engine-state)).
+- **`lina-core`** names the server crate and binary only. The native apps' platform-free crate is `lina-native-client`.
+- **Names of vendors, the add-on and history.** LINA's own Rust crates under `engine/crates` are named
+  `lina-agent-runtime-<role>`. The vendored crates under `engine/crates/vendor` keep their upstream names, and the
+  native add-on keeps its ABI names. The `~/.omp` data and cache roots and the `OMP_*` and `PI_*` variables stay
+  ([engine/AGENTS.md](../../engine/AGENTS.md)). `CHANGELOG.md`, `docs/releases/`, applied migrations and
+  `scripts/rename-engine.mjs` keep the names they recorded.

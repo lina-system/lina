@@ -1,12 +1,12 @@
 import { describe, expect, test, vi } from "bun:test";
-import { type Api, Effort, type Model, type ModelSpec } from "@lina-engine/ai";
-import { buildModel } from "@lina-engine/catalog/build";
-import { setRuntimeProviderRule } from "@lina-engine/catalog/compat/cascade";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { DEFAULT_MODEL_PER_PROVIDER } from "@lina-engine/catalog/provider-models";
-import type { ThinkingConfig } from "@lina-engine/catalog/types";
-import { logger } from "@lina-engine/utils";
-import { parseModelString } from "@lina-engine/coding-agent/config/model-selector";
+import { type Api, Effort, type Model, type ModelSpec } from "@lina-agent-runtime/ai";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { setRuntimeProviderRule } from "@lina-agent-runtime/catalog/compat/cascade";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { DEFAULT_MODEL_PER_PROVIDER } from "@lina-agent-runtime/catalog/provider-models";
+import type { ThinkingConfig } from "@lina-agent-runtime/catalog/types";
+import { logger } from "@lina-agent-runtime/utils";
+import { parseModelString } from "@lina-agent-runtime/coding-agent/config/model-selector";
 import {
 	expandRoleAlias,
 	extractExplicitThinkingSelector,
@@ -35,12 +35,15 @@ import {
 	rolePriorityDefaults,
 	resolveProviderModelReference,
 	formatModelStringWithRouting,
-} from "@lina-engine/coding-agent/config/model-resolver";
-import { DEFAULT_MODEL_ROLE_ALIAS, LEGACY_MODEL_ROLE_ALIAS_PREFIX } from "@lina-engine/coding-agent/config/model-roles";
-import { kNoAuth, ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import type { ConfiguredThinkingLevel } from "@lina-engine/coding-agent/utils/render-utils";
+} from "@lina-agent-runtime/coding-agent/config/model-resolver";
+import {
+	DEFAULT_MODEL_ROLE_ALIAS,
+	LEGACY_MODEL_ROLE_ALIAS_PREFIX,
+} from "@lina-agent-runtime/coding-agent/config/model-roles";
+import { kNoAuth, ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import type { ConfiguredThinkingLevel } from "@lina-agent-runtime/coding-agent/utils/render-utils";
 
 type Level = ConfiguredThinkingLevel | undefined;
 type Roles = Record<string, string | string[]>;

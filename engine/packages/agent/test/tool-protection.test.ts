@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { Tokenizer } from "@lina-engine/agent-core";
-import { DEFAULT_PRUNE_CONFIG, pruneToolOutputs } from "@lina-engine/agent-core/compaction/pruning";
-import { AGGRESSIVE_SHAKE_CONFIG, collectShakeRegions } from "@lina-engine/agent-core/compaction/shake";
-import type { TextContent } from "@lina-engine/ai";
+import { Tokenizer } from "@lina-agent-runtime/agent-core";
+import { DEFAULT_PRUNE_CONFIG, pruneToolOutputs } from "@lina-agent-runtime/agent-core/compaction/pruning";
+import { AGGRESSIVE_SHAKE_CONFIG, collectShakeRegions } from "@lina-agent-runtime/agent-core/compaction/shake";
+import type { TextContent } from "@lina-agent-runtime/ai";
 import { createAssistantMessage } from "./helpers";
 import { messageEntry, toolResult } from "./helpers/uagent2";
 

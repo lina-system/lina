@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { PROVIDER_DESCRIPTORS, resolveModelCacheProviderId } from "@lina-engine/catalog/provider-models";
-import { openaiCodexModelManagerOptions } from "@lina-engine/catalog/provider-models/special";
-import { getCodexClientVersion } from "@lina-engine/catalog/wire/codex-version";
+import { PROVIDER_DESCRIPTORS, resolveModelCacheProviderId } from "@lina-agent-runtime/catalog/provider-models";
+import { openaiCodexModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/special";
+import { getCodexClientVersion } from "@lina-agent-runtime/catalog/wire/codex-version";
 
 const scope = (providerId: string, apiKey?: string, baseUrl?: string) =>
 	resolveModelCacheProviderId(providerId, { apiKey, baseUrl });

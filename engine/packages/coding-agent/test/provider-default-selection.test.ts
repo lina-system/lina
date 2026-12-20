@@ -1,15 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import type { Api, Model } from "@lina-engine/ai";
-import { buildModel } from "@lina-engine/catalog/build";
-import { fetchCursorUsableModels } from "@lina-engine/catalog/discovery/cursor";
+import type { Api, Model } from "@lina-agent-runtime/ai";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { fetchCursorUsableModels } from "@lina-agent-runtime/catalog/discovery/cursor";
 import {
 	AvailableModelsResponse_ModelDetailsSchema,
 	AvailableModelsResponseSchema,
 	GetDefaultModelForCliResponseSchema,
 	GetUsableModelsResponseSchema,
 	ModelDetailsSchema,
-} from "@lina-engine/catalog/discovery/cursor-proto";
-import { fetchDevinModels } from "@lina-engine/catalog/discovery/devin";
+} from "@lina-agent-runtime/catalog/discovery/cursor-proto";
+import { fetchDevinModels } from "@lina-agent-runtime/catalog/discovery/devin";
 import {
 	type ClientModelConfig,
 	ClientModelConfigSchema,
@@ -18,11 +18,11 @@ import {
 	ModelFamilyMetadataEntrySchema,
 	ModelFamilyMetadataSchema,
 	ModelFamilyMetadataValueSchema,
-} from "@lina-engine/catalog/discovery/devin-proto";
-import { create, toBinary } from "@lina-engine/catalog/discovery/protobuf";
-import { getBundledModel, getBundledModels } from "@lina-engine/catalog/models";
-import { DEFAULT_MODEL_PER_PROVIDER } from "@lina-engine/catalog/provider-models";
-import { pickDefaultAvailableModel } from "@lina-engine/coding-agent/config/model-resolver";
+} from "@lina-agent-runtime/catalog/discovery/devin-proto";
+import { create, toBinary } from "@lina-agent-runtime/catalog/discovery/protobuf";
+import { getBundledModel, getBundledModels } from "@lina-agent-runtime/catalog/models";
+import { DEFAULT_MODEL_PER_PROVIDER } from "@lina-agent-runtime/catalog/provider-models";
+import { pickDefaultAvailableModel } from "@lina-agent-runtime/coding-agent/config/model-resolver";
 
 /** One `GetCliModelConfigs` row; `effort` files it as a lane of a server-declared family. */
 function devinConfig(

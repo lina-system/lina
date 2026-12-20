@@ -16,12 +16,12 @@ import {
 	type FetchImpl,
 	type Usage,
 	withOAuthAccess,
-} from "@lina-engine/ai";
-import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import { streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
-import { buildModel } from "@lina-engine/catalog/build";
-import type { Model, ModelSpec } from "@lina-engine/catalog/types";
-import { $env, asRecord, readSseJson, tryParseJson } from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai";
+import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import { streamOpenAIResponses } from "@lina-agent-runtime/ai/providers/openai-responses";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import type { Model, ModelSpec } from "@lina-agent-runtime/catalog/types";
+import { $env, asRecord, readSseJson, tryParseJson } from "@lina-agent-runtime/utils";
 import type { PerplexityRequest, PerplexitySearchResult } from "../../../web/search/types";
 import type { SearchCitation, SearchResponse, SearchSource } from "../types";
 import { SearchProviderError } from "../../../web/search/types";

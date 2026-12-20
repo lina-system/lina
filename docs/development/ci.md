@@ -42,12 +42,12 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Library script tests** | `ci.yml` | `check_library_tests.py` passes, and `node --test`, `bun test`, and `statechart` (with pinned TLC and Lean) pass when `library/`, `scripts/ci/check_library_tests.py`, `ci.yml`, or `.github/actions/` change. |
 | **LINA Helper (macOS)** | `ci.yml` | Swift tests, `unlock` native checks, and helper app build pass when `helper/`, `ci.yml`, or `.github/actions/` change in a merge-queue entry or a `dev-red-fix` pull request. [Skipped on a pull request](#macos-jobs-run-in-the-merge-queue). |
 | **App (build, test and capture)** | `ci.yml` | In `app/`: `check:personal`, `npm run generate` (clean git diff on `src/api`), `npm test`, `npm run build`, and Playwright captures pass. |
-| **Engine contract** | `ci.yml` | Requires both parallel jobs. One runs `engine_talk`, the other runs `python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only` for `node_suite`, `calendar_reader`, `worker_engine` and `transfer_general`. Each builds its own `lina-engine`. |
-| **Engine contract (goal)** | `ci.yml` | All three partitions of `goal_suite`, `voice`, `engine_contract`, `contract`, `engine_api` and `todo_suite` must pass against a built `lina-engine`. |
+| **Engine contract** | `ci.yml` | Requires both parallel jobs. One runs `engine_talk`, the other runs `python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only` for `node_suite`, `calendar_reader`, `worker_engine` and `transfer_general`. Each builds its own `lina-agent-runtime`. |
+| **Engine contract (goal)** | `ci.yml` | All three partitions of `goal_suite`, `voice`, `engine_contract`, `contract`, `engine_api` and `todo_suite` must pass against a built `lina-agent-runtime`. |
 | **Engine checks** | `ci.yml` | `bun lina/checks/provider-login.ts` and `bun run check:ts` pass when `engine/`, `crates/lina-mock-magpie/`, `ci.yml`, or `.github/actions/` change. |
-| **Engine add-on and binary (linux-x64)** | `ci.yml` | Native add-on and `lina-engine` build and `--version` check pass on `ubuntu-24.04` when the `engine` lane is on (also warms the `dev` cache on `dev` push). |
+| **Engine add-on and binary (linux-x64)** | `ci.yml` | Native add-on and `lina-agent-runtime` build and `--version` check pass on `ubuntu-24.04` when the `engine` lane is on (also warms the `dev` cache on `dev` push). |
 | **Engine add-on and binary (linux-arm64)** | `ci.yml` | Same on `ubuntu-24.04-arm`. |
-| **Engine add-on and binary (darwin-arm64)** | `ci.yml` | On `macos-15`, build the native add-on and package `lina-node` and `lina-engine`. Every run of this job checks both unpacked binaries for arm64 support and runs both `--version` commands. Only the [nightly run](#nightly-run) and manual runs upload the archive; a `dev` push skips this job. [Skipped on a pull request](#macos-jobs-run-in-the-merge-queue). |
+| **Engine add-on and binary (darwin-arm64)** | `ci.yml` | On `macos-15`, build the native add-on and package `lina-node` and `lina-agent-runtime`. Every run of this job checks both unpacked binaries for arm64 support and runs both `--version` commands. Only the [nightly run](#nightly-run) and manual runs upload the archive; a `dev` push skips this job. [Skipped on a pull request](#macos-jobs-run-in-the-merge-queue). |
 | **Engine tests (lina)** | `ci.yml` | `bun test lina/test` passes against `lina-mock-magpie` when the `engine` lane is on. |
 | **Engine tests (workspace)** | `ci.yml` | `bun run ci:test:ts:workspace` passes when the `engine` lane is on. |
 | **Engine tests (native packages)** | `ci.yml` | `bun run ci:test:ts:native` passes when the `engine` lane is on. |
@@ -88,7 +88,7 @@ skip for a push, an inactive contract lane or an identical tree that passed `Eng
 A failure, cancellation or single skip fails the check. If detection fails on a PR or queue
 entry, both parts run. A previous success for just one part cannot skip either runner.
 
-With `LINA_ENGINE` set to the built binary, `--engine-only` compares each target's `--list` output
+With `LINA_AGENT_RUNTIME` set to the built binary, `--engine-only` compares each target's `--list` output
 with and without the `engine` feature. It passes only the additional names to `--exact` and checks
 that every one passed. An empty difference fails the job. The workspace run still exercises the
 default cases with the stand-in engine. The runner looks for `feature = "engine"` in
@@ -116,7 +116,7 @@ The `dev` merge queue verifies every merge commit before it lands on `dev`, so `
 
 - **Pull request and `merge_group`** run the affected required and [advisory checks](#advisory-checks) above. In `merge_group`, `scripts/ci/queue_tested.py` skips jobs already passed on an identical pull-request tree.
 - **Push to `dev`** skips the merge-queue tests. `Engine contract` verifies both parts skipped. The Linux engine targets warm caches when the `engine` lane changes. `Test image cache (x64)` saves the Postgres image.
-- Only nightly and manual runs upload `lina-darwin-arm64`. Extract `lina-darwin-arm64.tar.gz` from the download and unpack it with `tar -xzf lina-darwin-arm64.tar.gz`. The archive preserves executable permissions. Run `./lina-node --version` and `./lina-engine --version` to check the pair before use.
+- Only nightly and manual runs upload `lina-darwin-arm64`. Extract `lina-darwin-arm64.tar.gz` from the download and unpack it with `tar -xzf lina-darwin-arm64.tar.gz`. The archive preserves executable permissions. Run `./lina-node --version` and `./lina-agent-runtime --version` to check the pair before use.
 - **`workflow_dispatch`:** runs every suite in full.
 - **Nightly (`schedule`):** see [Nightly run](#nightly-run).
 
@@ -154,7 +154,7 @@ If the same jobs fail again, the repository App opens a draft `dev-red-fix` PR r
 - Every workflow runs on GitHub-hosted runners only (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-latest`, and `macos-15`).
 - Rust toolchains are pinned per workspace: `rust-toolchain.toml` (`1.100.1`) for the core workspace, `engine/rust-toolchain.toml` (`nightly-2026-11-08`) for the engine, and `app/native/rust-toolchain.toml` (`1.99.1`) for the native app skeleton. `check_rust_toolchain_pin.sh` fails if a workflow or script overrides the toolchain with `cargo +...`, `rustup toolchain install <version>`, or `RUSTUP_TOOLCHAIN=...`.
 - Release notes and public text check: `node app/scripts/check-personal-data.ts --files README.md CHANGELOG.md`.
-- Release archives in `release.yml`: `lina-server-<version>-linux-x86_64.tar.gz` and `lina-server-<version>-linux-arm64.tar.gz` (`lina-core`, `lina-node`, `lina-telegram`, `lina-engine`, `install.sh`, `lina-server.service`, `app/`, `skills/`, `store/`, `licenses/`, laid out by `scripts/release/pack_server.sh`) and `lina-engine-<version>-macos-arm64.tar.gz` (`lina-engine`, `licenses/`), plus `SHA256SUMS` and build provenance attestations.
+- Release archives in `release.yml`: `lina-server-<version>-linux-x86_64.tar.gz` and `lina-server-<version>-linux-arm64.tar.gz` (`lina-core`, `lina-node`, `lina-telegram`, `lina-agent-runtime`, `install.sh`, `lina-server.service`, `app/`, `skills/`, `store/`, `licenses/`, laid out by `scripts/release/pack_server.sh`) and `lina-agent-runtime-<version>-macos-arm64.tar.gz` (`lina-agent-runtime`, `licenses/`), plus `SHA256SUMS` and build provenance attestations.
 - `Install (linux-x86_64)` and `Install (linux-arm64)` in `release.yml` run `scripts/release/check_install.sh` on that run's archives. Each verifies a clean install, a first answered message and an unchanged second install. The tag-only release page needs both. The Release workflow runs every night at 17:17 UTC, manually and on PRs changing `release.yml`, `scripts/release/`, `LICENSES/release-notices.txt` or the two installers, service unit or AppArmor profile under `services/server/`. A pull request leaves out the macOS engine, which the nightly run builds (lina#2055). A red nightly Release run opens its own issue (`nightly-ci.yml`); the tag check reads `ci.yml`'s nightly runs.
 
 ## Domain boundaries

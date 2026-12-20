@@ -1,4 +1,4 @@
-import { type } from "@lina-engine/schema";
+import { type } from "@lina-agent-runtime/schema";
 
 export const replaceEditSchema = type({
 	path: "string",

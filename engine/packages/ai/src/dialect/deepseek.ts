@@ -1,4 +1,4 @@
-import { classifyJsonPrefix, parseJsonWithRepair } from "@lina-engine/utils";
+import { classifyJsonPrefix, parseJsonWithRepair } from "@lina-agent-runtime/utils";
 import type { Message, ToolCall } from "../types";
 import { parseToolCallArguments } from "../utils/tool-call-arguments";
 import { asRecord, mintToolCallId, partialSuffixOverlapAny } from "./coercion";

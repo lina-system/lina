@@ -1,17 +1,17 @@
 // Re-registering an essential built-in without `loadMode` must not demote it to `discoverable`: with
 // `tools.commands` on that unmounts it from the top-level schema and breaks the `bash` command transport.
 import { expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { CustomToolAdapter } from "@lina-engine/coding-agent/extensibility/custom-tools/wrapper";
-import { extensionToolSourceInfo } from "@lina-engine/coding-agent/extensibility/extensions/loader";
-import type { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions/runner";
-import { RegisteredToolAdapter } from "@lina-engine/coding-agent/extensibility/extensions/wrapper";
-import { BUILTIN_TOOLS } from "@lina-engine/coding-agent/tools";
+import { type } from "@lina-agent-runtime/schema";
+import { CustomToolAdapter } from "@lina-agent-runtime/coding-agent/extensibility/custom-tools/wrapper";
+import { extensionToolSourceInfo } from "@lina-agent-runtime/coding-agent/extensibility/extensions/loader";
+import type { ExtensionRunner } from "@lina-agent-runtime/coding-agent/extensibility/extensions/runner";
+import { RegisteredToolAdapter } from "@lina-agent-runtime/coding-agent/extensibility/extensions/wrapper";
+import { BUILTIN_TOOLS } from "@lina-agent-runtime/coding-agent/tools";
 import {
 	defaultLoadModeForToolName,
 	ESSENTIAL_BUILTIN_TOOL_NAMES,
-} from "@lina-engine/coding-agent/tools/essential-tools";
-import { isMountableAsToolCommand } from "@lina-engine/coding-agent/tools/tool-commands";
+} from "@lina-agent-runtime/coding-agent/tools/essential-tools";
+import { isMountableAsToolCommand } from "@lina-agent-runtime/coding-agent/tools/tool-commands";
 import { toolSession } from "../helpers/tcodingagen12";
 
 function definition(name: string) {

@@ -1,34 +1,37 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
 import { scheduler } from "node:timers/promises";
-import { Agent, AgentBusyError, type AgentMessage } from "@lina-engine/agent-core";
-import { CompactionCancelledError } from "@lina-engine/agent-core/compaction";
-import type { AssistantMessage } from "@lina-engine/ai";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { ExtensionRuntime, loadExtensionFromFactory } from "@lina-engine/coding-agent/extensibility/extensions/loader";
-import { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions/runner";
-import { MAIN_AGENT_ID } from "@lina-engine/coding-agent/registry/agent-registry";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { Agent, AgentBusyError, type AgentMessage } from "@lina-agent-runtime/agent-core";
+import { CompactionCancelledError } from "@lina-agent-runtime/agent-core/compaction";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import {
+	ExtensionRuntime,
+	loadExtensionFromFactory,
+} from "@lina-agent-runtime/coding-agent/extensibility/extensions/loader";
+import { ExtensionRunner } from "@lina-agent-runtime/coding-agent/extensibility/extensions/runner";
+import { MAIN_AGENT_ID } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
 import {
 	cfgCompactionAutoContinue,
 	cfgCompactionKeepRecentTokens,
-} from "@lina-engine/coding-agent/session/context-settings";
-import { SessionMaintenance } from "@lina-engine/coding-agent/session/session-maintenance";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+} from "@lina-agent-runtime/coding-agent/session/context-settings";
+import { SessionMaintenance } from "@lina-agent-runtime/coding-agent/session/session-maintenance";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import {
 	cfgRetryBaseDelayMs,
 	cfgRetryFallbackChains,
 	cfgRetryMaxDelayMs,
 	cfgRetryMaxRetries,
 	cfgRetryModelFallback,
-} from "@lina-engine/coding-agent/session/settings";
-import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
-import * as imageLoading from "@lina-engine/coding-agent/utils/image-loading";
-import { TempDir, withTimeout } from "@lina-engine/utils";
-import * as logger from "@lina-engine/utils/logger";
+} from "@lina-agent-runtime/coding-agent/session/settings";
+import { EventBus } from "@lina-agent-runtime/coding-agent/utils/event-bus";
+import * as imageLoading from "@lina-agent-runtime/coding-agent/utils/image-loading";
+import { TempDir, withTimeout } from "@lina-agent-runtime/utils";
+import * as logger from "@lina-agent-runtime/utils/logger";
 import { activateTodoTool } from "./helpers/agent-session-setup";
 import { flush as flushEventLoop, until } from "./helpers/fake-clock";
 import { mockSchedulerWaitWithClock } from "./helpers/mock-scheduler-clock";

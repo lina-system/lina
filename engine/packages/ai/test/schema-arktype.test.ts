@@ -1,8 +1,8 @@
 import { expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import type { Tool } from "@lina-engine/ai/types";
-import { isArkSchema, toolWireSchema } from "@lina-engine/ai/utils/schema";
-import { validateToolArguments } from "@lina-engine/ai/utils/validation";
+import { type } from "@lina-agent-runtime/schema";
+import type { Tool } from "@lina-agent-runtime/ai/types";
+import { isArkSchema, toolWireSchema } from "@lina-agent-runtime/ai/utils/schema";
+import { validateToolArguments } from "@lina-agent-runtime/ai/utils/validation";
 
 const plain: Tool = {
 	name: "ark-plain",

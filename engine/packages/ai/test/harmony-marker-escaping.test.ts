@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import type { ResponseInput } from "@lina-engine/ai/providers/openai-responses-wire";
-import { buildResponsesInput } from "@lina-engine/ai/providers/openai-shared";
-import type { AssistantMessage, Message, Model, ModelSpec } from "@lina-engine/ai/types";
-import { createOpenAIResponsesHistoryPayload } from "@lina-engine/ai/utils";
+import type { ResponseInput } from "@lina-agent-runtime/ai/providers/openai-responses-wire";
+import { buildResponsesInput } from "@lina-agent-runtime/ai/providers/openai-shared";
+import type { AssistantMessage, Message, Model, ModelSpec } from "@lina-agent-runtime/ai/types";
+import { createOpenAIResponsesHistoryPayload } from "@lina-agent-runtime/ai/utils";
 import { assistantMessage, testModel, toolResultMessage } from "./helpers/uai2";
 
 // Literal Harmony analysis-channel marker. gpt-oss rejects any request whose input carries this

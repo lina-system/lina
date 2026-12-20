@@ -1,4 +1,4 @@
-import type { Tool } from "@lina-engine/ai";
+import type { Tool } from "@lina-agent-runtime/ai";
 
 /**
  * Every {@link Tool} field and nothing else: `satisfies` stops compiling when `Tool` gains or drops a field, so a

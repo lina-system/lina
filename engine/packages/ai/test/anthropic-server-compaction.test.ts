@@ -4,10 +4,18 @@ import {
 	convertAnthropicMessages,
 	streamAnthropic,
 	supportsAnthropicCompaction,
-} from "@lina-engine/ai/providers/anthropic";
-import type { AssistantMessage, Context, Message, Model, ModelSpec, Tool, UserMessage } from "@lina-engine/ai/types";
-import { requestBodyText } from "@lina-engine/ai/utils/request-body";
-import { buildModel } from "@lina-engine/catalog/build";
+} from "@lina-agent-runtime/ai/providers/anthropic";
+import type {
+	AssistantMessage,
+	Context,
+	Message,
+	Model,
+	ModelSpec,
+	Tool,
+	UserMessage,
+} from "@lina-agent-runtime/ai/types";
+import { requestBodyText } from "@lina-agent-runtime/ai/utils/request-body";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 import { withEnv, withOfficialAnthropicEndpoint } from "./helpers";
 
 const spec: ModelSpec<"anthropic-messages"> = {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { htmlToPaste } from "@lina-engine/coding-agent/utils/html-paste";
+import { htmlToPaste } from "@lina-agent-runtime/coding-agent/utils/html-paste";
 
 const PNG = "iVBORw0KGgo=";
 

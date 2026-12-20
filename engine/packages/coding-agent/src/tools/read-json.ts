@@ -1,8 +1,8 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentToolResult } from "@lina-engine/agent-core";
-import { Shell } from "@lina-engine/natives";
+import type { AgentToolResult } from "@lina-agent-runtime/agent-core";
+import { Shell } from "@lina-agent-runtime/natives";
 import type { ReadToolDetails } from "./details/read";
 import {
 	DEFAULT_MAX_BYTES,
@@ -20,8 +20,8 @@ import {
 	parseImageMetadata,
 	sanitizeText,
 	TempDir,
-} from "@lina-engine/utils";
-import { peekFile } from "@lina-engine/utils/peek-file";
+} from "@lina-agent-runtime/utils";
+import { peekFile } from "@lina-agent-runtime/utils/peek-file";
 import type { ToolSession } from "../sdk";
 import { quotePosixArgument } from "../utils/shell-quote";
 import { resolveArtifactSpillThreshold } from "./output-meta";

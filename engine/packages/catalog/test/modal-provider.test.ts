@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { Effort } from "@lina-engine/catalog/effort";
-import { modalModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { modalModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
 import { discoverById, listFetch } from "./helpers/ucatalog2";
 
 const GATEWAY_URL = "https://inference.us-west.modal.direct/v1";

@@ -1,6 +1,6 @@
 import { Settings } from "../../src/config/settings.ts";
 import { runPrintMode } from "../../src/modes/print-mode.ts";
-import { postmortem } from "@lina-engine/utils";
+import { postmortem } from "@lina-agent-runtime/utils";
 
 postmortem.installProcessHandlers();
 

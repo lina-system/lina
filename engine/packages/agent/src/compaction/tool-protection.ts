@@ -1,5 +1,5 @@
-import type { ToolResultMessage } from "@lina-engine/ai";
-import { parseSpillUrl } from "@lina-engine/utils";
+import type { ToolResultMessage } from "@lina-agent-runtime/ai";
+import { parseSpillUrl } from "@lina-agent-runtime/utils";
 import type { AgentMessage, AgentToolCall } from "../types";
 import type { SessionEntry } from "./entries";
 

@@ -2,15 +2,15 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { InternalUrlRouter } from "@lina-engine/coding-agent/internal-urls/router";
-import type { ClientBridge } from "@lina-engine/coding-agent/session/client-bridge";
-import { getConflictHistory } from "@lina-engine/coding-agent/tools/conflict-detect";
-import { wrapToolWithMetaNotice } from "@lina-engine/coding-agent/tools/output-meta";
-import { ReadTool } from "@lina-engine/coding-agent/tools/read";
-import { formatTruncationMetaNotice } from "@lina-engine/coding-agent/tools/output-meta-format";
-import { DEFAULT_MAX_BYTES } from "@lina-engine/coding-agent/tools/streaming-output";
-import { writeArchive } from "@lina-engine/utils/ar";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { InternalUrlRouter } from "@lina-agent-runtime/coding-agent/internal-urls/router";
+import type { ClientBridge } from "@lina-agent-runtime/coding-agent/session/client-bridge";
+import { getConflictHistory } from "@lina-agent-runtime/coding-agent/tools/conflict-detect";
+import { wrapToolWithMetaNotice } from "@lina-agent-runtime/coding-agent/tools/output-meta";
+import { ReadTool } from "@lina-agent-runtime/coding-agent/tools/read";
+import { formatTruncationMetaNotice } from "@lina-agent-runtime/coding-agent/tools/output-meta-format";
+import { DEFAULT_MAX_BYTES } from "@lina-agent-runtime/coding-agent/tools/streaming-output";
+import { writeArchive } from "@lina-agent-runtime/utils/ar";
 
 import { resultText as getTextOutput, toolSession } from "../helpers/Ucodingagen5";
 

@@ -1,5 +1,5 @@
-import type { ThinkingLevel } from "@lina-engine/agent-core";
-import type { Model } from "@lina-engine/ai";
+import type { ThinkingLevel } from "@lina-agent-runtime/agent-core";
+import type { Model } from "@lina-agent-runtime/ai";
 import type { ModelRegistry } from "../config/model-registry";
 import { cfgModelRoles } from "../config/model-settings";
 import { formatModelSelectorValue, parseModelString } from "../config/model-selector";

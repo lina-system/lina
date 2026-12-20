@@ -8,7 +8,7 @@ import {
 	installRuntimeModuleResolver,
 	resolveRuntimeModule,
 	runAsBun,
-} from "@lina-engine/utils";
+} from "@lina-agent-runtime/utils";
 import type { ProgressInfo } from "./transformers-types";
 
 /**

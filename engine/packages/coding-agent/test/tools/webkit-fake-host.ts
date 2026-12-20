@@ -11,7 +11,7 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { isEnoent } from "@lina-engine/utils";
+import { isEnoent } from "@lina-agent-runtime/utils";
 
 /**
  * How the fake behaves:

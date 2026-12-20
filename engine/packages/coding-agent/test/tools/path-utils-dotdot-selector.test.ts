@@ -1,8 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import { splitPathAndSel } from "@lina-engine/coding-agent/tools/details/read";
-import { parseLineRangeChunk, parseLineRanges } from "@lina-engine/coding-agent/tools/line-ranges";
-import { isFilesystemSourcePath, normalizeWindowsDriveAliasPath } from "@lina-engine/coding-agent/tools/path-utils";
-import { ToolError } from "@lina-engine/coding-agent/tools/tool-errors";
+import { splitPathAndSel } from "@lina-agent-runtime/coding-agent/tools/details/read";
+import { parseLineRangeChunk, parseLineRanges } from "@lina-agent-runtime/coding-agent/tools/line-ranges";
+import {
+	isFilesystemSourcePath,
+	normalizeWindowsDriveAliasPath,
+} from "@lina-agent-runtime/coding-agent/tools/path-utils";
+import { ToolError } from "@lina-agent-runtime/coding-agent/tools/tool-errors";
 
 describe("`..` range selector alias", () => {
 	it("parses `N..M` and `N..` exactly like `N-M` and `N-`, mixable across chunks and peelable off a path", () => {

@@ -1,7 +1,13 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { Agent, AgentBusyError, type AgentMessage, type AgentOptions, type AgentTool } from "@lina-engine/agent-core";
-import { createMockModel, type MockModel } from "@lina-engine/ai/providers/mock";
+import { type } from "@lina-agent-runtime/schema";
+import {
+	Agent,
+	AgentBusyError,
+	type AgentMessage,
+	type AgentOptions,
+	type AgentTool,
+} from "@lina-agent-runtime/agent-core";
+import { createMockModel, type MockModel } from "@lina-agent-runtime/ai/providers/mock";
 import { createAssistantMessage, createUserMessage as user } from "./helpers";
 
 function userTexts(messages: readonly AgentMessage[]): string[] {

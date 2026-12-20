@@ -1,4 +1,4 @@
-import { $env } from "@lina-engine/utils";
+import { $env } from "@lina-agent-runtime/utils";
 
 /** ONNX quantization / precision for local tiny models (transformers.js `dtype`). */
 export type TinyModelDtype =

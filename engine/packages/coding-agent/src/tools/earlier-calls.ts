@@ -12,9 +12,9 @@
  * ```
  */
 import * as path from "node:path";
-import type { AgentToolContext, EarlierToolCall, ToolCallContext } from "@lina-engine/agent-core";
-import { effectWaitsFor, type ToolEffect } from "@lina-engine/ai";
-import { untilAborted } from "@lina-engine/utils";
+import type { AgentToolContext, EarlierToolCall, ToolCallContext } from "@lina-agent-runtime/agent-core";
+import { effectWaitsFor, type ToolEffect } from "@lina-agent-runtime/ai";
+import { untilAborted } from "@lina-agent-runtime/utils";
 import { approvalCacheKeyForPath, approvalDirectoryKey } from "./approval-cache";
 
 /** The earlier calls a call doing each effect waits for. */
@@ -48,7 +48,7 @@ export function isFileTouching(tool: unknown): tool is FileTouchingTool {
 /**
  * Whether any target returned by `touchedFiles()` addresses `local://` or lies inside `artifactsDir`.
  * Both sides are normalized with `approvalCacheKeyForPath` so symlinked parent directories (such as
- * `/var` -> `/private/var` or a linked `LINA_ENGINE_HOME`) compare consistently.
+ * `/var` -> `/private/var` or a linked `LINA_AGENT_RUNTIME_HOME`) compare consistently.
  */
 export function touchesArtifactsDir(touched: readonly string[] | undefined, artifactsDir: string | null): boolean {
 	if (artifactsDir === null || !touched || touched.length === 0) return false;

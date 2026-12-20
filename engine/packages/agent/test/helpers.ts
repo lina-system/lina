@@ -1,6 +1,6 @@
-import type { AgentToolContext, ToolCallContext } from "@lina-engine/agent-core/types";
-import type { AssistantMessage, Model, Usage, UserMessage } from "@lina-engine/ai";
-import { buildModel } from "@lina-engine/catalog/build";
+import type { AgentToolContext, ToolCallContext } from "@lina-agent-runtime/agent-core/types";
+import type { AssistantMessage, Model, Usage, UserMessage } from "@lina-agent-runtime/ai";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 
 /** Creates a Codex model whose provider policy enables Harmony leak mitigation. */
 export function createHarmonyMitigationModel(): Model<"openai-codex-responses"> {

@@ -26,7 +26,8 @@ export function entries(node, current) {
     .map((child) => {
       const dir = child.dir;
       const active = current?.path.startsWith(dir);
-      return `<li class="branch"><details data-dir="${esc(dir)}" open${active ? ' class="parent"' : ''}><summary id="${esc(folderId(dir))}">${icon('folder')}<b>${esc(path.basename(dir))}/</b><small>${child.total}</small></summary>${entries(child, current)}</details></li>`;
+      const target = current ? '' : ` id="${esc(folderId(dir))}"`;
+      return `<li class="branch"><details data-dir="${esc(dir)}" open${active ? ' class="parent"' : ''}><summary${target}>${icon('folder')}<b>${esc(path.basename(dir))}/</b><small>${child.total}</small></summary>${entries(child, current)}</details></li>`;
     })
     .join('')}</ul>`;
 }

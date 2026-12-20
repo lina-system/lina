@@ -1,7 +1,7 @@
 import type { Stats } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { errorMessage, getDocumentConversionCacheDir, isEnoent, logger } from "@lina-engine/utils";
+import { errorMessage, getDocumentConversionCacheDir, isEnoent, logger } from "@lina-agent-runtime/utils";
 import packageJson from "../../package.json" with { type: "json" };
 
 /**

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import type { AgentMessage, StreamFn } from "@lina-engine/agent-core";
-import type { AssistantMessage } from "@lina-engine/ai";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import type { AgentMessage, StreamFn } from "@lina-agent-runtime/agent-core";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
 import { assistantMessage, sonnet, useSessionHarness } from "./helpers/agent-session-9";
 
 // A well-formed `start`, then a `done` whose message drops `content`, as a proxy-wrapped stream did.

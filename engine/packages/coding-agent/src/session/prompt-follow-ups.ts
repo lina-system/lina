@@ -1,6 +1,6 @@
-import type { AgentMessage } from "@lina-engine/agent-core";
-import type { ImageContent, TextContent } from "@lina-engine/ai";
-import type { RichTextPart } from "@lina-engine/wire";
+import type { AgentMessage } from "@lina-agent-runtime/agent-core";
+import type { ImageContent, TextContent } from "@lina-agent-runtime/ai";
+import type { RichTextPart } from "@lina-agent-runtime/wire";
 import type { PromptFollowUp } from "./agent-session-types";
 
 /** A queue item prepared before its owning turn is allowed to dispatch. */

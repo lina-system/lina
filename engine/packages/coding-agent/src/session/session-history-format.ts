@@ -8,10 +8,10 @@
  * result pairs collapsed to single lines, thinking elided, custom messages
  * as one-liners. No system prompt, no tool catalog, no config sections.
  */
-import type { AgentMessage } from "@lina-engine/agent-core";
-import type { AssistantMessage, ImageContent, TextContent, ToolResultMessage } from "@lina-engine/ai";
-import { countNewlines, escapeXmlText, isRecord } from "@lina-engine/utils";
-import { INTENT_FIELD } from "@lina-engine/wire";
+import type { AgentMessage } from "@lina-agent-runtime/agent-core";
+import type { AssistantMessage, ImageContent, TextContent, ToolResultMessage } from "@lina-agent-runtime/ai";
+import { countNewlines, escapeXmlText, isRecord } from "@lina-agent-runtime/utils";
+import { INTENT_FIELD } from "@lina-agent-runtime/wire";
 import type {
 	BashExecutionMessage,
 	BranchSummaryMessage,

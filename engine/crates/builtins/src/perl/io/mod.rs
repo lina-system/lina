@@ -34,7 +34,7 @@ use std::{
 	time::Instant,
 };
 
-use omp_vfs::{Metadata, OpenOptions};
+use lina_agent_runtime_vfs::{Metadata, OpenOptions};
 
 use crate::{host::{Host, StreamWriter}, openfile::{Fd, OpenFile}};
 
@@ -287,7 +287,7 @@ impl Handle {
 	}
 
 	/// Wrap a VFS file already opened with flags (for `sysopen` and File::Temp).
-	pub fn from_file(mut file: omp_vfs::File, mode: OpenMode, layers: Layers) -> Self {
+	pub fn from_file(mut file: lina_agent_runtime_vfs::File, mode: OpenMode, layers: Layers) -> Self {
 		let offset = if mode.append { file.seek(SeekFrom::End(0)).unwrap_or(0) } else { 0 };
 		let mut handle = Self::new(Resource::Owned(Device::File(file)), mode, layers, None, mode.write);
 		handle.set_position(offset);

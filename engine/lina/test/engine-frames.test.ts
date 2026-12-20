@@ -772,9 +772,9 @@ describe("a frame the engine cannot take ends the session with a named error", (
 		expect(await engine.exited).not.toBe(0);
 	}, 60_000);
 
-	test("a missing LINA_ENGINE_HOME gives failed, and the end of input exits 0", async () => {
+	test("a missing LINA_AGENT_RUNTIME_HOME gives failed, and the end of input exits 0", async () => {
 		const layout = await makeLayout();
-		const homeless = await h.start(layout, { LINA_ENGINE_HOME: undefined });
+		const homeless = await h.start(layout, { LINA_AGENT_RUNTIME_HOME: undefined });
 		expect(await homeless.next()).toMatchObject({ type: "error", name: "failed" });
 		expect(await homeless.exited).not.toBe(0);
 		const engine = await h.open(layout);

@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { loadSessionFile } from "@lina-engine/coding-agent/session/session-loader";
-import { MemorySessionStorage } from "@lina-engine/coding-agent/session/session-storage";
+import { loadSessionFile } from "@lina-agent-runtime/coding-agent/session/session-loader";
+import { MemorySessionStorage } from "@lina-agent-runtime/coding-agent/session/session-storage";
 
 /** Storage whose stat lags its content, simulating an interleaving appender. */
 class SkewedStorage extends MemorySessionStorage {

@@ -3,8 +3,8 @@
  * and clean up deterministically when the session ends.
  */
 import * as os from "node:os";
-import { FdStream, Process, reapChild, spawnRaw } from "@lina-engine/natives";
-import { logger } from "@lina-engine/utils";
+import { FdStream, Process, reapChild, spawnRaw } from "@lina-agent-runtime/natives";
+import { logger } from "@lina-agent-runtime/utils";
 
 /** Exit of a child process. */
 export interface ChildExit {

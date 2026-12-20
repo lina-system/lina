@@ -1,6 +1,6 @@
 //! Linux container slot execution and one-sweep reclaim (docs/core/machines.md, docs/core/nodes.md, lina#1039).
 //!
-//! When container slot mode is enabled, each worker run (`lina-engine` or external tool), its tools,
+//! When container slot mode is enabled, each worker run (`lina-agent-runtime` or external tool), its tools,
 //! preview server, and any spawned descendants execute inside one container with the slot's memory
 //! and CPU limits, `#1035` owner labels (`lina.run`, `lina.goal`, `lina.expires`), write-ahead
 //! ledger recording (`ledger.jsonl`), an empty per-run home, and no published host ports.
@@ -1308,7 +1308,7 @@ esac
             secret_env: vec![("API_KEY".to_owned(), "super-secret-value".to_owned())],
             gpu: None,
             user: Some("1000:1000".to_owned()),
-            command: vec!["lina-engine".to_owned(), "lina".to_owned()],
+            command: vec!["lina-agent-runtime".to_owned(), "lina".to_owned()],
         };
         let (_, _, argv) = spec.to_object_spec().build_args(&owner).unwrap();
         let joined = argv.join(" ");

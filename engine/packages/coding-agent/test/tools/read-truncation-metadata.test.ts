@@ -3,14 +3,14 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test"
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentToolResult } from "@lina-engine/agent-core";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "@lina-engine/coding-agent/tools/streaming-output";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import type { ReadToolDetails, ReadTruncationStats } from "@lina-engine/coding-agent/tools/details/read";
-import { formatTruncationMetaNotice } from "@lina-engine/coding-agent/tools/output-meta-format";
-import { ReadTool } from "@lina-engine/coding-agent/tools/read";
-import { writeArchive } from "@lina-engine/utils/ar";
+import type { AgentToolResult } from "@lina-agent-runtime/agent-core";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "@lina-agent-runtime/coding-agent/tools/streaming-output";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import type { ReadToolDetails, ReadTruncationStats } from "@lina-agent-runtime/coding-agent/tools/details/read";
+import { formatTruncationMetaNotice } from "@lina-agent-runtime/coding-agent/tools/output-meta-format";
+import { ReadTool } from "@lina-agent-runtime/coding-agent/tools/read";
+import { writeArchive } from "@lina-agent-runtime/utils/ar";
 
 function textOutput(result: AgentToolResult<ReadToolDetails>): string {
 	return result.content.flatMap(block => (block.type === "text" ? [block.text] : [])).join("\n");

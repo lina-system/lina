@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { buildXAICliBillingUrl } from "@lina-engine/ai/oauth/xai-oauth";
-import type { FetchImpl } from "@lina-engine/ai/types";
-import type { UsageFetchParams } from "@lina-engine/ai/usage";
-import { xaiOauthRankingStrategy, xaiOauthUsageProvider } from "@lina-engine/ai/usage/xai-oauth";
+import { buildXAICliBillingUrl } from "@lina-agent-runtime/ai/oauth/xai-oauth";
+import type { FetchImpl } from "@lina-agent-runtime/ai/types";
+import type { UsageFetchParams } from "@lina-agent-runtime/ai/usage";
+import { xaiOauthRankingStrategy, xaiOauthUsageProvider } from "@lina-agent-runtime/ai/usage/xai-oauth";
 import { isUsageLimitReached, reserveUsageLimits } from "../src/auth/usage-report";
 
 const USER_ID = "cf12ecb5-cca4-4ba0-9f02-298071a2d052";

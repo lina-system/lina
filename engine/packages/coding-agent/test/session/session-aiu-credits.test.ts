@@ -1,15 +1,15 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { Agent } from "@lina-engine/agent-core";
-import type { AssistantMessage, StopReason, Usage } from "@lina-engine/ai";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { CURRENT_SESSION_VERSION } from "@lina-engine/coding-agent/session/session-entries";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { TempDir } from "@lina-engine/utils";
+import { Agent } from "@lina-agent-runtime/agent-core";
+import type { AssistantMessage, StopReason, Usage } from "@lina-agent-runtime/ai";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { CURRENT_SESSION_VERSION } from "@lina-agent-runtime/coding-agent/session/session-entries";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 
 /** Usage carrying a billing frame (`aiuNano`), a recorded miss (`missing`), or neither (a legacy transcript). */

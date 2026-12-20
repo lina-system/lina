@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { untilAborted } from "@lina-engine/utils/abortable";
-import * as postmortem from "@lina-engine/utils/postmortem";
+import { untilAborted } from "@lina-agent-runtime/utils/abortable";
+import * as postmortem from "@lina-agent-runtime/utils/postmortem";
 import { isThenable } from "../utils/ipc";
 import { throwIfAborted } from "./tool-errors";
 import { ToolError } from "./tool-errors";

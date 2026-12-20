@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { type OpenAIResponsesOptions, streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
-import { openAIResponsesReplaysNativeHistory } from "@lina-engine/ai/providers/openai-responses-state";
+import { type } from "@lina-agent-runtime/schema";
+import { type OpenAIResponsesOptions, streamOpenAIResponses } from "@lina-agent-runtime/ai/providers/openai-responses";
+import { openAIResponsesReplaysNativeHistory } from "@lina-agent-runtime/ai/providers/openai-responses-state";
 import {
 	type BuildResponsesInputOptions,
 	buildResponsesInput,
 	convertResponsesAssistantMessage,
 	SYNTHETIC_REASONING_REPLAY_PLACEHOLDER,
-} from "@lina-engine/ai/providers/openai-shared";
+} from "@lina-agent-runtime/ai/providers/openai-shared";
 import type {
 	AssistantMessage,
 	Context,
@@ -19,16 +19,16 @@ import type {
 	Tool,
 	ToolResultMessage,
 	UserMessage,
-} from "@lina-engine/ai/types";
+} from "@lina-agent-runtime/ai/types";
 import {
 	createOpenAIResponsesHistoryPayload as historyPayload,
 	sanitizeOpenAIResponsesHistoryItemsForReplay,
 	syncOpenAIResponsesHistoryTexts,
-} from "@lina-engine/ai/utils";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
-import { type GeneratedProvider, getBundledModel } from "@lina-engine/catalog/models";
-import * as piUtils from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai/utils";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { type GeneratedProvider, getBundledModel } from "@lina-agent-runtime/catalog/models";
+import * as piUtils from "@lina-agent-runtime/utils";
 
 beforeEach(() => {
 	vi.spyOn(piUtils, "getInstallId").mockReturnValue("00000000-0000-4000-8000-000000000001");

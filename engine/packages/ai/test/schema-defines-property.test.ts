@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { schemaDefinesProperty } from "@lina-engine/ai/utils/schema/json-schema-validator";
+import { schemaDefinesProperty } from "@lina-agent-runtime/ai/utils/schema/json-schema-validator";
 
 // The answer is memoized per schema: a cache keyed by the property name alone (or one shared entry)
 // would hand one schema's answer to another, or one property's answer to another, on repeated calls.

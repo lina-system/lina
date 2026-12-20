@@ -1,17 +1,17 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { type AgentMessage, agentLoop } from "@lina-engine/agent-core";
-import type { AssistantMessage, Model } from "@lina-engine/ai";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import type { ExtensionFactory } from "@lina-engine/coding-agent/extensibility/extensions/types";
+import { type AgentMessage, agentLoop } from "@lina-agent-runtime/agent-core";
+import type { AssistantMessage, Model } from "@lina-agent-runtime/ai";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import type { ExtensionFactory } from "@lina-agent-runtime/coding-agent/extensibility/extensions/types";
 import {
 	type CustomMessage,
 	convertToLlm,
 	INTERRUPTED_THINKING_MESSAGE_TYPE,
 	USER_INTERRUPT_LABEL,
-} from "@lina-engine/coding-agent/session/messages";
-import type { SessionEntry } from "@lina-engine/coding-agent/session/session-entries";
-import type { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+} from "@lina-agent-runtime/coding-agent/session/messages";
+import type { SessionEntry } from "@lina-agent-runtime/coding-agent/session/session-entries";
+import type { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
 import {
 	createExtensionSession,

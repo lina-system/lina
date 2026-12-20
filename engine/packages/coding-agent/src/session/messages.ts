@@ -4,7 +4,7 @@
  * Extends the base AgentMessage type with coding-agent specific message types,
  * and provides a transformer to convert them to LLM-compatible messages.
  */
-import { type AgentMessage, toProviderReplayMessage } from "@lina-engine/agent-core";
+import { type AgentMessage, toProviderReplayMessage } from "@lina-agent-runtime/agent-core";
 import {
 	isUserInterruptAbort,
 	isCustomMessageContent,
@@ -56,18 +56,18 @@ export {
 	isUserInvokedSkillPrompt,
 	isUserTurnInitiator,
 } from "./transcript/messages";
-import { calculateContextTokens } from "@lina-engine/agent-core/compaction";
+import { calculateContextTokens } from "@lina-agent-runtime/agent-core/compaction";
 import {
 	invalidateMessageCache,
 	registerMessageCacheInvalidator,
-} from "@lina-engine/agent-core/compaction/message-cache";
-import { convertMessageToLlm } from "@lina-engine/agent-core/compaction/messages";
-import type { AssistantMessage, ImageContent, Message, Model, TextContent, UserMessage } from "@lina-engine/ai";
-import { copyPerCallContextMessage } from "@lina-engine/ai/utils/block-symbols";
-import { providerErrorForLog } from "@lina-engine/ai/utils/http-inspector";
-import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
-import { isRecord, logger, prompt } from "@lina-engine/utils";
-import { COLLAB_PROMPT_MESSAGE_TYPE, type RichText } from "@lina-engine/wire";
+} from "@lina-agent-runtime/agent-core/compaction/message-cache";
+import { convertMessageToLlm } from "@lina-agent-runtime/agent-core/compaction/messages";
+import type { AssistantMessage, ImageContent, Message, Model, TextContent, UserMessage } from "@lina-agent-runtime/ai";
+import { copyPerCallContextMessage } from "@lina-agent-runtime/ai/utils/block-symbols";
+import { providerErrorForLog } from "@lina-agent-runtime/ai/utils/http-inspector";
+import { resolveCatalogPolicy } from "@lina-agent-runtime/catalog/compat/catalog-policy";
+import { isRecord, logger, prompt } from "@lina-agent-runtime/utils";
+import { COLLAB_PROMPT_MESSAGE_TYPE, type RichText } from "@lina-agent-runtime/wire";
 import { richTextToLlmText } from "../atoms/format";
 import type { SecretObfuscator } from "../secrets/obfuscator";
 import userInterjectionTemplate from "../prompts/steering/user-interjection.md" with { type: "text" };
@@ -83,7 +83,7 @@ export {
 	createBranchSummaryMessage,
 	createCompactionSummaryMessage,
 	createCustomMessage,
-} from "@lina-engine/agent-core/compaction/messages";
+} from "@lina-agent-runtime/agent-core/compaction/messages";
 
 import { formatExitCodeNotice } from "../tools/details/bash";
 import { formatOutputNotice } from "../tools/output-meta-format";

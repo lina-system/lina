@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { clearCustomApis, registerCustomApi } from "@lina-engine/ai/api-registry";
-import { stream, streamSimple } from "@lina-engine/ai/stream";
-import type { FetchImpl } from "@lina-engine/ai/types";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
-import { createRequestDebugSession } from "@lina-engine/ai/utils/request-debug";
-import { transportFetch } from "@lina-engine/ai/utils/transport-fetch";
+import { clearCustomApis, registerCustomApi } from "@lina-agent-runtime/ai/api-registry";
+import { stream, streamSimple } from "@lina-agent-runtime/ai/stream";
+import type { FetchImpl } from "@lina-agent-runtime/ai/types";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
+import { createRequestDebugSession } from "@lina-agent-runtime/ai/utils/request-debug";
+import { transportFetch } from "@lina-agent-runtime/ai/utils/transport-fetch";
 import { removeWithRetries } from "../../utils/src/temp";
 import { assistantMessage, testModel } from "./helpers/uai2";
 

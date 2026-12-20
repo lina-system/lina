@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { streamSimple } from "@lina-engine/ai/stream";
-import type { Model } from "@lina-engine/ai/types";
-import { Effort } from "@lina-engine/catalog/effort";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import { streamSimple } from "@lina-agent-runtime/ai/stream";
+import type { Model } from "@lina-agent-runtime/ai/types";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { sseResponse, userContext } from "./helpers/tai8";
 
 describe("issue #19729 - stream replay vs transport retries", () => {

@@ -31,10 +31,10 @@ import {
 	readSalvageableRows,
 	sqliteFileIdentity,
 	type SqliteFileIdentity,
-} from "@lina-engine/utils";
-import { getHistoryDbPath } from "@lina-engine/utils/dirs";
-import { getDbBusyTimeoutMs, isBunTestRuntime } from "@lina-engine/utils/env";
-import * as logger from "@lina-engine/utils/logger";
+} from "@lina-agent-runtime/utils";
+import { getHistoryDbPath } from "@lina-agent-runtime/utils/dirs";
+import { getDbBusyTimeoutMs, isBunTestRuntime } from "@lina-agent-runtime/utils/env";
+import * as logger from "@lina-agent-runtime/utils/logger";
 import type { TimeWindow } from "./time-window";
 
 const SESSION_INDEX_DDL = `

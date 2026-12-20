@@ -13,9 +13,9 @@
  * revived subagent sends its earlier turns with the reminders they were sent
  * with instead of today's.
  */
-import type { Context, Message, UserMessage } from "@lina-engine/ai";
-import { isPerCallContextMessage, markPerCallContextMessage } from "@lina-engine/ai/utils/block-symbols";
-import { isRecord, prompt } from "@lina-engine/utils";
+import type { Context, Message, UserMessage } from "@lina-agent-runtime/ai";
+import { isPerCallContextMessage, markPerCallContextMessage } from "@lina-agent-runtime/ai/utils/block-symbols";
+import { isRecord, prompt } from "@lina-agent-runtime/utils";
 import dateCwdReminderTemplate from "../prompts/system/date-cwd-reminder.md" with { type: "text" };
 import type { SessionEntry } from "./session-entries";
 

@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { scope, type } from "@lina-engine/schema/ark";
+import { scope, type } from "@lina-agent-runtime/schema/ark";
 
 const multiSwitch = () =>
 	scope({ a: { foo: "string" }, b: { foo: "number" }, c: { foo: "Function" }, d: "a|b|c" }).export().d;

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { HistoryStorage } from "@lina-engine/coding-agent/session/history-storage";
-import { TempDir } from "@lina-engine/utils";
+import { HistoryStorage } from "@lina-agent-runtime/coding-agent/session/history-storage";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 let tempDir: TempDir | null = null;
 

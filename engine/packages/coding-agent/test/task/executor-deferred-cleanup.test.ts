@@ -13,9 +13,9 @@
  * teardown and a zero grace, so no wall-clock timers are needed.
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import type { AssistantMessage } from "@lina-engine/ai";
-import type { AgentSession, AgentSessionEvent } from "@lina-engine/coding-agent/session/agent-session";
-import { runSubprocess } from "@lina-engine/coding-agent/task/executor";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import type { AgentSession, AgentSessionEvent } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { runSubprocess } from "@lina-agent-runtime/coding-agent/task/executor";
 import {
 	assistantStop,
 	childSessionDefaults,

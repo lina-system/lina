@@ -1,11 +1,11 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { EditTool } from "@lina-engine/coding-agent/edit";
-import { WriteTool } from "@lina-engine/coding-agent/tools/write";
-import { TempDir } from "@lina-engine/utils";
-import type { AgentToolContext } from "@lina-engine/agent-core";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { EditTool } from "@lina-agent-runtime/coding-agent/edit";
+import { WriteTool } from "@lina-agent-runtime/coding-agent/tools/write";
+import { TempDir } from "@lina-agent-runtime/utils";
+import type { AgentToolContext } from "@lina-agent-runtime/agent-core";
 import { rejectionOf } from "./helpers/rejection";
 
 import { fileToolSession, textOutput } from "./helpers/Ucodingagen26";

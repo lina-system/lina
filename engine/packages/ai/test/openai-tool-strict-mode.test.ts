@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import { streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
+import { type } from "@lina-agent-runtime/schema";
+import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import { streamOpenAIResponses } from "@lina-agent-runtime/ai/providers/openai-responses";
 import type {
 	Context,
 	FetchImpl,
@@ -10,9 +10,9 @@ import type {
 	OpenAICompat,
 	ProviderSessionState,
 	Tool,
-} from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import { getBundledModel } from "@lina-engine/catalog/models";
+} from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { type Body, bodyFetch, capturePayload, chatSse, jsonResponse, responsesSse } from "./helpers/tai12";
 
 type Api = "openai-completions" | "openai-responses";

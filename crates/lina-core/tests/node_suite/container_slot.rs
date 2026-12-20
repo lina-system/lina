@@ -548,7 +548,7 @@ async fn container_slot_fetches_uncached_large_file_via_host_for_external_and_en
         r#"#!/bin/sh
 set -eu
 case "${{1:-}}" in
-  --version) echo "lina-engine/test"; exit 0 ;;
+  --version) echo "lina-agent-runtime/test"; exit 0 ;;
   lina) ;;
   *) exit 1 ;;
 esac
@@ -569,7 +569,7 @@ read -r _close || exit 0
 "#,
         len_eng = payload_eng.len(),
     );
-    h.install("lina-engine", &engine_script);
+    h.install("lina-agent-runtime", &engine_script);
 
     let state_dir = scratch.0.join("rt_state");
     let log_file = scratch.0.join("rt.log");

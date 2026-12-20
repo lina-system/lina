@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
-import type { AgentMessage } from "@lina-engine/agent-core";
+import type { AgentMessage } from "@lina-agent-runtime/agent-core";
 import {
 	canReplayRemoteCompactionFrom,
 	DEFAULT_COMPACTION_SETTINGS,
@@ -7,11 +7,11 @@ import {
 	generateSummary,
 	prepareCompaction,
 	type SessionEntry,
-} from "@lina-engine/agent-core/compaction";
-import { Tokenizer } from "@lina-engine/agent-core/tokenizer";
-import type { Context, Model } from "@lina-engine/ai";
-import * as ai from "@lina-engine/ai";
-import { getBundledModel } from "@lina-engine/catalog/models";
+} from "@lina-agent-runtime/agent-core/compaction";
+import { Tokenizer } from "@lina-agent-runtime/agent-core/tokenizer";
+import type { Context, Model } from "@lina-agent-runtime/ai";
+import * as ai from "@lina-agent-runtime/ai";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { sonnet, spyComplete, textReply } from "./helpers/tagent2";
 
 const model = (contextWindow: number): Model => ({ ...sonnet(), contextWindow });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cerebrasModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
+import { cerebrasModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
 import { discoverById, listFetch } from "./helpers/ucatalog2";
 
 describe("Cerebras provider discovery", () => {

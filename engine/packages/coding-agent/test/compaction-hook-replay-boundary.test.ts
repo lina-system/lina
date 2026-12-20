@@ -1,13 +1,13 @@
 import { afterAll, expect, it } from "bun:test";
-import { Agent } from "@lina-engine/agent-core";
-import type { CompactionPreparation } from "@lina-engine/agent-core/compaction";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import type { CompactionEntry } from "@lina-engine/coding-agent/session/session-entries";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { Agent } from "@lina-agent-runtime/agent-core";
+import type { CompactionPreparation } from "@lina-agent-runtime/agent-core/compaction";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import type { CompactionEntry } from "@lina-agent-runtime/coding-agent/session/session-entries";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import { assistantMsg } from "./utilities";
 
 const authStorage = await AuthStorage.create(":memory:");

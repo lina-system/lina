@@ -12,7 +12,7 @@ use std::{
 	path::Path,
 };
 
-use omp_ast::{SupportLang, block::standalone_block_at};
+use lina_agent_runtime_ast::{SupportLang, block::standalone_block_at};
 
 use super::{
 	parse::{

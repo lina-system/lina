@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import * as blobs from "@lina-engine/coding-agent/session/blob-store";
-import { TempDir } from "@lina-engine/utils";
+import * as blobs from "@lina-agent-runtime/coding-agent/session/blob-store";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 const data = Buffer.from("image-bytes");
 

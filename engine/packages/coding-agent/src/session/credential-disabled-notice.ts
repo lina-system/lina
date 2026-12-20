@@ -1,5 +1,5 @@
-import { type CredentialDisabledEvent, getOAuthProviders } from "@lina-engine/ai";
-import { sanitizeText } from "@lina-engine/utils";
+import { type CredentialDisabledEvent, getOAuthProviders } from "@lina-agent-runtime/ai";
+import { sanitizeText } from "@lina-agent-runtime/utils";
 
 /** `notice` source of an automatic credential disable; print mode writes these to stderr. */
 export const CREDENTIAL_DISABLED_NOTICE_SOURCE = "auth";

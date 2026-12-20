@@ -4,17 +4,17 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Agent } from "@lina-engine/agent-core";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions";
-import type { SecretObfuscator } from "@lina-engine/coding-agent/secrets/obfuscator";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { createTools, type ToolSession } from "@lina-engine/coding-agent/tools";
-import { Snowflake } from "@lina-engine/utils";
+import { Agent } from "@lina-agent-runtime/agent-core";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { ExtensionRunner } from "@lina-agent-runtime/coding-agent/extensibility/extensions";
+import type { SecretObfuscator } from "@lina-agent-runtime/coding-agent/secrets/obfuscator";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { createTools, type ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { Snowflake } from "@lina-agent-runtime/utils";
 import { e2eApiKey } from "../../ai/test/oauth";
 
 export { e2eApiKey };

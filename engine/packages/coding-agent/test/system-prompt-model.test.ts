@@ -2,16 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, spyOn, vi } from "bun:test
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Agent } from "@lina-engine/agent-core";
-import type { Model } from "@lina-engine/ai";
-import { resolveDelegationBias } from "@lina-engine/catalog/compat/delegation";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { buildSystemPrompt } from "@lina-engine/coding-agent/system-prompt";
-import { removeSyncWithRetries } from "@lina-engine/utils";
+import { Agent } from "@lina-agent-runtime/agent-core";
+import type { Model } from "@lina-agent-runtime/ai";
+import { resolveDelegationBias } from "@lina-agent-runtime/catalog/compat/delegation";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { buildSystemPrompt } from "@lina-agent-runtime/coding-agent/system-prompt";
+import { removeSyncWithRetries } from "@lina-agent-runtime/utils";
 import { cleanupTempHome } from "./helpers/temp-home-cleanup";
 
 describe("system prompt workstation block", () => {

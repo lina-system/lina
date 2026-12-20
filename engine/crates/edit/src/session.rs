@@ -110,7 +110,7 @@ pub struct FileOutcome {
 	pub warnings:           Vec<String>,
 	/// Rendered model-facing text for this file.
 	pub text:               String,
-	/// `before` parsed and `after` does not (`omp_ast` summary).
+	/// `before` parsed and `after` does not (`lina_agent_runtime_ast` summary).
 	pub parse_regressed:    bool,
 }
 
@@ -586,7 +586,7 @@ pub fn source_parses(code: &str, path: &str) -> bool {
 		return false;
 	}
 	let code = if code.is_empty() { "\n" } else { code };
-	omp_ast::summary::parse_code_status(code, None, Some(path))
+	lina_agent_runtime_ast::summary::parse_code_status(code, None, Some(path))
 		.is_ok_and(|language| language.is_some())
 }
 

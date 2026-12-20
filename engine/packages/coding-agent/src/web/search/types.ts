@@ -1,4 +1,4 @@
-import type { WebSearchGrounding } from "@lina-engine/catalog/types";
+import type { WebSearchGrounding } from "@lina-agent-runtime/catalog/types";
 import type { SearchProviderId, SearchResponse } from "./provider-types";
 
 export * from "./provider-types";

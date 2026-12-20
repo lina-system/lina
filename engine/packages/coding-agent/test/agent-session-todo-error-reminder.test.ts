@@ -3,11 +3,11 @@
  * unrelated mutations must not discard it or replay its old list snapshot.
  */
 import { describe, expect, it } from "bun:test";
-import type { MockResponse } from "@lina-engine/ai/providers/mock";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
-import { isSessionSettled } from "@lina-engine/coding-agent/session/session-settle";
-import { TodoTool } from "@lina-engine/coding-agent/tools";
+import type { MockResponse } from "@lina-agent-runtime/ai/providers/mock";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { convertToLlm } from "@lina-agent-runtime/coding-agent/session/messages";
+import { isSessionSettled } from "@lina-agent-runtime/coding-agent/session/session-settle";
+import { TodoTool } from "@lina-agent-runtime/coding-agent/tools";
 import { messageTexts, toolCallResponse, useSessionHarness } from "./helpers/agent-session-8";
 
 const REMINDER_MARKER = "todo failed, so todo progress is not visible to the user.";

@@ -2,7 +2,7 @@
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import * as path from "node:path";
-import { readLines } from "@lina-engine/utils/stream";
+import { readLines } from "@lina-agent-runtime/utils/stream";
 
 export interface RecordedRequest { method: string; url: string; host: string | undefined; id?: string; by?: string }
 interface ScriptedCall { name: string; arguments: Record<string, unknown> }

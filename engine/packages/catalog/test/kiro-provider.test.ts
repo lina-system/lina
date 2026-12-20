@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
-import { fetchKiroModels, resolveKiroApiKeyRegion } from "@lina-engine/catalog/discovery/kiro";
-import { Effort } from "@lina-engine/catalog/effort";
-import { resolveModelCacheProviderId } from "@lina-engine/catalog/provider-models";
-import type { FetchImpl } from "@lina-engine/catalog/types";
-import { encodeKiroCredential, type KiroCredential } from "@lina-engine/catalog/wire/kiro";
-import { logger } from "@lina-engine/utils";
+import { fetchKiroModels, resolveKiroApiKeyRegion } from "@lina-agent-runtime/catalog/discovery/kiro";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { resolveModelCacheProviderId } from "@lina-agent-runtime/catalog/provider-models";
+import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
+import { encodeKiroCredential, type KiroCredential } from "@lina-agent-runtime/catalog/wire/kiro";
+import { logger } from "@lina-agent-runtime/utils";
 
 const PROFILE_ARN = "arn:aws:codewhisperer:us-east-1:123456789012:profile/kiro-default";
 const OAUTH: KiroCredential = { kind: "oauth", token: "access", region: "us-east-1", loginId: "login-a" };

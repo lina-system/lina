@@ -4,8 +4,8 @@
  * Discovers, connects to, and manages MCP servers.
  * Handles tool loading and lifecycle.
  */
-import type { TSchema } from "@lina-engine/ai";
-import { logger, untilAborted } from "@lina-engine/utils";
+import type { TSchema } from "@lina-agent-runtime/ai";
+import { logger, untilAborted } from "@lina-agent-runtime/utils";
 import type { EffectiveExtensionRoots, SourceMeta } from "../capability/types";
 import { invalidateCommandConfig, isCommandConfigValue, resolveConfigValue } from "../config/resolve-config-value";
 import type { CustomTool } from "../extensibility/custom-tools/types";

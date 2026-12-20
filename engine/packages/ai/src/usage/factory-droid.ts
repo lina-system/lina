@@ -1,7 +1,7 @@
-import { quotaTierFor } from "@lina-engine/catalog/compat/behavior";
-import type { FetchImpl } from "@lina-engine/catalog/types";
-import { toNumber } from "@lina-engine/catalog/utils";
-import { factoryDroidApiBaseUrl, factoryDroidClientHeaders } from "@lina-engine/catalog/wire/factory-droid";
+import { quotaTierFor } from "@lina-agent-runtime/catalog/compat/behavior";
+import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
+import { toNumber } from "@lina-agent-runtime/catalog/utils";
+import { factoryDroidApiBaseUrl, factoryDroidClientHeaders } from "@lina-agent-runtime/catalog/wire/factory-droid";
 import { ProviderHttpError } from "../error";
 import type {
 	CredentialRankingContext,

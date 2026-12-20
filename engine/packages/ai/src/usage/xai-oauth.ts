@@ -9,8 +9,8 @@
  * product and must never be sent here.
  */
 
-import { toNumber } from "@lina-engine/catalog/utils";
-import { slugify } from "@lina-engine/utils";
+import { toNumber } from "@lina-agent-runtime/catalog/utils";
+import { slugify } from "@lina-agent-runtime/utils";
 import { isUsageLimitExhausted } from "../auth/usage-report";
 import {
 	buildXAICliBillingUrl,

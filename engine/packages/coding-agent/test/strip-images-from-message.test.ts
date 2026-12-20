@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import type { AgentMessage } from "@lina-engine/agent-core";
-import type { ImageContent, TextContent } from "@lina-engine/ai";
-import { convertToLlm, stripImagesFromMessage } from "@lina-engine/coding-agent/session/messages";
+import type { AgentMessage } from "@lina-agent-runtime/agent-core";
+import type { ImageContent, TextContent } from "@lina-agent-runtime/ai";
+import { convertToLlm, stripImagesFromMessage } from "@lina-agent-runtime/coding-agent/session/messages";
 
 const png = (data: string = "iVBORw0KGgo"): ImageContent => ({ type: "image", data, mimeType: "image/png" });
 const text = (value: string): TextContent => ({ type: "text", text: value });

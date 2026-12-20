@@ -1,4 +1,4 @@
-import type { AgentToolResult } from "@lina-engine/agent-core";
+import type { AgentToolResult } from "@lina-agent-runtime/agent-core";
 import type { CoordinationDetails } from "../tools/details/wait";
 import type { Settings } from "../config/settings";
 import { IrcBus } from "./bus";

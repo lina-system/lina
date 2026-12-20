@@ -9,8 +9,8 @@ import {
 	type EndpointObservations,
 	type EndpointTypeDetection,
 	endpointProbePlan,
-} from "@lina-engine/catalog/compat/endpoint-detection";
-import type { FetchImpl } from "@lina-engine/catalog/types";
+} from "@lina-agent-runtime/catalog/compat/endpoint-detection";
+import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
 import { withModelDiscoveryTimeout } from "./model-provider-discovery";
 
 /** Per-GET budget: a reachable engine answers its listing in milliseconds; a slow host stays untyped. */

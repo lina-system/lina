@@ -3,26 +3,26 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, test, vi } from
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Api, FetchImpl, Model } from "@lina-engine/ai";
-import type { OAuthCredentials } from "@lina-engine/ai/oauth/types";
-import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import { resolveOpenAIRequestSetup } from "@lina-engine/ai/providers/openai-shared";
-import { streamSimple } from "@lina-engine/ai/stream";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort, THINKING_EFFORTS } from "@lina-engine/catalog/effort";
-import * as bundledReferences from "@lina-engine/catalog/identity/bundled";
-import { buildModelReferenceIndex } from "@lina-engine/catalog/identity/reference";
-import { writeModelCache } from "@lina-engine/catalog/model-cache";
-import { fingerprintStaticModels } from "@lina-engine/catalog/model-manager";
-import { getBundledModel, getBundledModels } from "@lina-engine/catalog/models";
+import type { Api, FetchImpl, Model } from "@lina-agent-runtime/ai";
+import type { OAuthCredentials } from "@lina-agent-runtime/ai/oauth/types";
+import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import { resolveOpenAIRequestSetup } from "@lina-agent-runtime/ai/providers/openai-shared";
+import { streamSimple } from "@lina-agent-runtime/ai/stream";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort, THINKING_EFFORTS } from "@lina-agent-runtime/catalog/effort";
+import * as bundledReferences from "@lina-agent-runtime/catalog/identity/bundled";
+import { buildModelReferenceIndex } from "@lina-agent-runtime/catalog/identity/reference";
+import { writeModelCache } from "@lina-agent-runtime/catalog/model-cache";
+import { fingerprintStaticModels } from "@lina-agent-runtime/catalog/model-manager";
+import { getBundledModel, getBundledModels } from "@lina-agent-runtime/catalog/models";
 import {
 	cursorModelManagerOptions,
 	resolveModelCacheProviderId,
 	resolveOllamaModelCacheProviderId,
-} from "@lina-engine/catalog/provider-models";
-import type { ModelKind, ModelSpec, OpenAICompat } from "@lina-engine/catalog/types";
-import { CODEX_CLIENT_VERSION } from "@lina-engine/catalog/wire/codex";
-import { encodeKiroCredential } from "@lina-engine/catalog/wire/kiro";
+} from "@lina-agent-runtime/catalog/provider-models";
+import type { ModelKind, ModelSpec, OpenAICompat } from "@lina-agent-runtime/catalog/types";
+import { CODEX_CLIENT_VERSION } from "@lina-agent-runtime/catalog/wire/codex";
+import { encodeKiroCredential } from "@lina-agent-runtime/catalog/wire/kiro";
 import {
 	DISCOVERY_DEFAULT_CONTEXT_WINDOW,
 	type DiscoveryProviderConfig,
@@ -32,14 +32,14 @@ import {
 	discoverOpenAIModelsList,
 	discoverProxyModels,
 	discoveryProbeTimeoutMs,
-} from "@lina-engine/coding-agent/config/model-discovery";
-import { kNoAuth, ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { resolveCliModel } from "@lina-engine/coding-agent/config/model-resolver";
-import { ProviderDiscoverySchema } from "@lina-engine/coding-agent/config/models-config-schema";
-import { resetSettingsForTest } from "@lina-engine/coding-agent/config/settings";
-import { resolveDialect } from "@lina-engine/coding-agent/sdk";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { logger, removeSyncWithRetries, Snowflake } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/config/model-discovery";
+import { kNoAuth, ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { resolveCliModel } from "@lina-agent-runtime/coding-agent/config/model-resolver";
+import { ProviderDiscoverySchema } from "@lina-agent-runtime/coding-agent/config/models-config-schema";
+import { resetSettingsForTest } from "@lina-agent-runtime/coding-agent/config/settings";
+import { resolveDialect } from "@lina-agent-runtime/coding-agent/sdk";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { logger, removeSyncWithRetries, Snowflake } from "@lina-agent-runtime/utils";
 
 type Json = Record<string, unknown>;
 interface FetchCall {

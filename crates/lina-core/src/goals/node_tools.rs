@@ -75,7 +75,11 @@ pub enum Proof {
 
 pub const VERSION: &str = "--version";
 pub const UPDATE: &str = "update";
+/// The engine's tool name, which runs, settings and node reports store. It stays `lina-engine` after the program's
+/// rename to `lina-agent-runtime`.
 pub const ENGINE: &str = "lina-engine";
+/// The engine's program from before the rename, which a node runs while its `PATH` has no `lina-agent-runtime`.
+const FORMER_ENGINE_BINARY: &str = "lina-engine";
 pub const SHELL: &str = "shell";
 pub const OMO: &str = "omo";
 /// Put in an argument or a home file: the run's model, and the base URL of the run's relay.
@@ -167,7 +171,7 @@ const fn gpu(
 pub const TOOLS: &[Tool] = &[
     Tool {
         name: ENGINE,
-        binary: "lina-engine",
+        binary: "lina-agent-runtime",
         args: &["lina"],
         web: false,
         unconfined: None,
@@ -491,6 +495,11 @@ pub fn found() -> Vec<(&'static Tool, PathBuf)> {
     let dirs: Vec<PathBuf> = env::var_os("PATH")
         .map(|p| env::split_paths(&p).collect())
         .unwrap_or_default();
+    found_in(&dirs)
+}
+
+/// The tools whose program one of `dirs` holds. The engine's current program anywhere on the path wins over the former.
+fn found_in(dirs: &[PathBuf]) -> Vec<(&'static Tool, PathBuf)> {
     let ok = |p: &Path| {
         p.metadata()
             .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -498,9 +507,10 @@ pub fn found() -> Vec<(&'static Tool, PathBuf)> {
     TOOLS
         .iter()
         .filter_map(|tool| {
-            dirs.iter()
-                .map(|d| d.join(tool.binary))
-                .find(|p| ok(p))
+            let former = (tool.name == ENGINE).then_some(FORMER_ENGINE_BINARY);
+            std::iter::once(tool.binary)
+                .chain(former)
+                .find_map(|binary| dirs.iter().map(|d| d.join(binary)).find(|p| ok(p)))
                 .map(|p| (tool, p))
         })
         .collect()
@@ -509,8 +519,38 @@ pub fn found() -> Vec<(&'static Tool, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Brief, ENGINE, Kind, Mode, OMO, SHELL, TOOLS, default_of, for_new_work, is_machine, outside,
+        Brief, ENGINE, Kind, Mode, OMO, SHELL, TOOLS, default_of, for_new_work, found_in,
+        is_machine, outside,
     };
+
+    #[test]
+    fn a_node_runs_the_renamed_engine_and_else_the_one_from_before_the_rename() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("node-tools-{}", std::process::id()));
+        let (first, second) = (root.join("first"), root.join("second"));
+        for dir in [&first, &second] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let install = |dir: &std::path::Path, name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let engine = |dirs: &[std::path::PathBuf]| {
+            found_in(dirs)
+                .into_iter()
+                .find(|(t, _)| t.name == ENGINE)
+                .map(|(_, p)| p)
+        };
+        let dirs = [first.clone(), second.clone()];
+        assert_eq!(engine(&dirs), None);
+        let former = install(&first, "lina-engine");
+        assert_eq!(engine(&dirs), Some(former));
+        let renamed = install(&second, "lina-agent-runtime");
+        assert_eq!(engine(&dirs), Some(renamed));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     // A run claimed again after its usage limit counts the answers its claim gives as read (crate::goals::answers),
     // which holds only while a continued session gets the brief, and with it the answers file, as a new one does.

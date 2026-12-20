@@ -1,11 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { CustomToolContext } from "@lina-engine/coding-agent/extensibility/custom-tools";
-import { MCPTool, type MCPToolDefinition } from "@lina-engine/coding-agent/mcp";
-import type { MCPServerConnection } from "@lina-engine/coding-agent/mcp/types";
-import { TempDir } from "@lina-engine/utils";
-import { INTENT_FIELD } from "@lina-engine/wire";
+import type { CustomToolContext } from "@lina-agent-runtime/coding-agent/extensibility/custom-tools";
+import { MCPTool, type MCPToolDefinition } from "@lina-agent-runtime/coding-agent/mcp";
+import type { MCPServerConnection } from "@lina-agent-runtime/coding-agent/mcp/types";
+import { TempDir } from "@lina-agent-runtime/utils";
+import { INTENT_FIELD } from "@lina-agent-runtime/wire";
 import { createMockConnection, createMockTransport } from "./mcp-test-utils";
 
 type CapturedRequest = {

@@ -8,13 +8,13 @@
  * widget source).
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { AgentSession, AgentSessionEvent } from "@lina-engine/coding-agent/session/agent-session";
-import * as probeModule from "@lina-engine/coding-agent/task/completion-probe";
-import { runSubprocess, type SubagentToolResult } from "@lina-engine/coding-agent/task/executor";
-import type { AgentDefinition } from "@lina-engine/coding-agent/task/types";
-import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
-import type { AgentProgress } from "@lina-engine/coding-agent/task/task-details";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { AgentSession, AgentSessionEvent } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import * as probeModule from "@lina-agent-runtime/coding-agent/task/completion-probe";
+import { runSubprocess, type SubagentToolResult } from "@lina-agent-runtime/coding-agent/task/executor";
+import type { AgentDefinition } from "@lina-agent-runtime/coding-agent/task/types";
+import { EventBus } from "@lina-agent-runtime/coding-agent/utils/event-bus";
+import type { AgentProgress } from "@lina-agent-runtime/coding-agent/task/task-details";
 import { childSessionDefaults, executorOptions, mockCreateAgentSession, sessionEvents } from "../helpers/Ucodingagen10";
 
 const agent: AgentDefinition = { name: "task", description: "test", systemPrompt: "test", source: "bundled" };

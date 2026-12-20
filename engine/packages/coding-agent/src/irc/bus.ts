@@ -10,7 +10,7 @@
  */
 
 import { type IrcDeliveryReceipt, type IrcMessage } from "./irc-types";
-import { logger, Snowflake } from "@lina-engine/utils";
+import { logger, Snowflake } from "@lina-agent-runtime/utils";
 import { type AgentLifecycleApi, AgentLifecycleManager } from "../registry/agent-lifecycle";
 import { AgentRegistry, type AgentRegistryApi, MAIN_AGENT_ID } from "../registry/agent-registry";
 import type { CustomMessage } from "../session/messages";

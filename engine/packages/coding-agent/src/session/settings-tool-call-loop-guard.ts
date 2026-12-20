@@ -1,5 +1,5 @@
-import type { AgentTurnEndContext } from "@lina-engine/agent-core";
-import { type RepeatedToolCallDetection, ToolCallLoopGuard } from "@lina-engine/ai/utils/tool-call-loop-guard";
+import type { AgentTurnEndContext } from "@lina-agent-runtime/agent-core";
+import { type RepeatedToolCallDetection, ToolCallLoopGuard } from "@lina-agent-runtime/ai/utils/tool-call-loop-guard";
 import type { Settings } from "../config/settings";
 import { toolCommandCallName } from "../tools/tool-commands";
 import {

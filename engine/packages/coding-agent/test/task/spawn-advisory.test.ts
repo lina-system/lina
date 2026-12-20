@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "bun:test";
-import { buildSpecializationAdvisory, TaskTool } from "@lina-engine/coding-agent/task";
-import * as executorModule from "@lina-engine/coding-agent/task/executor";
+import { buildSpecializationAdvisory, TaskTool } from "@lina-agent-runtime/coding-agent/task";
+import * as executorModule from "@lina-agent-runtime/coding-agent/task/executor";
 import { mockDiscovery, taskResult, taskSession, taskText, testAgent, useJobManagers } from "../helpers/Ucodingagen10";
 
 describe("buildSpecializationAdvisory", () => {

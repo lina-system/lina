@@ -3,23 +3,23 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentToolContext, AgentToolResult } from "@lina-engine/agent-core";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
-import { type InternalUrl, VaultProtocolHandler } from "@lina-engine/coding-agent/internal-urls";
-import { InternalUrlRouter } from "@lina-engine/coding-agent/internal-urls/router";
-import type { ProtocolHandler } from "@lina-engine/coding-agent/internal-urls/types";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { postProcessToolResult, wrapToolWithMetaNotice } from "@lina-engine/coding-agent/tools/output-meta";
-import { ReadTool, SNAPSHOT_MAX_BYTES } from "@lina-engine/coding-agent/tools/read";
-import * as pdfRead from "@lina-engine/coding-agent/tools/read-pdf";
-import { ternShowsMedia } from "@lina-engine/coding-agent/tools/tern-media";
-import { ToolAbortError, ToolError } from "@lina-engine/coding-agent/tools/tool-errors";
-import { hasFsCode, removeSyncWithRetries, spillUrl, spillUrlIds } from "@lina-engine/utils";
-import * as ar from "@lina-engine/utils/ar";
+import type { AgentToolContext, AgentToolResult } from "@lina-agent-runtime/agent-core";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { resetSettingsForTest, Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { type InternalUrl, VaultProtocolHandler } from "@lina-agent-runtime/coding-agent/internal-urls";
+import { InternalUrlRouter } from "@lina-agent-runtime/coding-agent/internal-urls/router";
+import type { ProtocolHandler } from "@lina-agent-runtime/coding-agent/internal-urls/types";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { postProcessToolResult, wrapToolWithMetaNotice } from "@lina-agent-runtime/coding-agent/tools/output-meta";
+import { ReadTool, SNAPSHOT_MAX_BYTES } from "@lina-agent-runtime/coding-agent/tools/read";
+import * as pdfRead from "@lina-agent-runtime/coding-agent/tools/read-pdf";
+import { ternShowsMedia } from "@lina-agent-runtime/coding-agent/tools/tern-media";
+import { ToolAbortError, ToolError } from "@lina-agent-runtime/coding-agent/tools/tool-errors";
+import { hasFsCode, removeSyncWithRetries, spillUrl, spillUrlIds } from "@lina-agent-runtime/utils";
+import * as ar from "@lina-agent-runtime/utils/ar";
 
 const PNG = Buffer.from(
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",

@@ -12,8 +12,8 @@
  * confidence sweep over N reproduced 16–18 plans and split 23–25 coupled pairs; pairs reproduced all
  * 34 and split none.
  */
-import { type Answer, judgeQuestions, type Questions, renderQuestion } from "@lina-engine/ai";
-import { truncate } from "@lina-engine/utils";
+import { type Answer, judgeQuestions, type Questions, renderQuestion } from "@lina-agent-runtime/ai";
+import { truncate } from "@lina-agent-runtime/utils";
 import questionFile from "../prompts/judge/auto-parallel.json" with { type: "json" };
 import { cleanTinyMessage } from "../tiny/message-preproc";
 

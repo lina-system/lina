@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { postmortem } from "@lina-engine/utils";
+import { postmortem } from "@lina-agent-runtime/utils";
 import { extractUriScheme } from "../internal-urls/parse";
 import { InternalUrlRouter } from "../internal-urls/router";
 import { expandPath } from "../tools/path-utils";

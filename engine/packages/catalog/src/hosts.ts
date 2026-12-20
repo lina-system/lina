@@ -11,7 +11,7 @@
  * parse the URL and compare the hostname themselves.
  */
 
-import { $env } from "@lina-engine/utils";
+import { $env } from "@lina-agent-runtime/utils";
 
 interface HostClassSpec {
 	/** Provider ids that imply this host class regardless of baseUrl. */

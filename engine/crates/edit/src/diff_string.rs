@@ -2,8 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use omp_ast::block::{EnclosingBoundaryOptions, LineRange, enclosing_block_boundaries};
-use omp_diff::HunkLine;
+use lina_agent_runtime_ast::block::{
+	EnclosingBoundaryOptions, LineRange, enclosing_block_boundaries,
+};
+use lina_agent_runtime_diff::HunkLine;
 
 use crate::{
 	error::EditError,
@@ -253,7 +255,7 @@ pub struct LineDiff<'a> {
 	new:        &'a str,
 	old_tokens: Vec<&'a str>,
 	new_tokens: Vec<&'a str>,
-	runs:       Vec<omp_diff::Run>,
+	runs:       Vec<lina_agent_runtime_diff::Run>,
 }
 
 impl<'a> LineDiff<'a> {
@@ -266,10 +268,10 @@ impl<'a> LineDiff<'a> {
 	/// Skip a preview whose diff needs more than `max_edits` added or removed
 	/// lines.
 	pub fn within(old: &'a str, new: &'a str, max_edits: usize) -> Option<Self> {
-		let old_tokens = omp_diff::line_tokens_str(old);
-		let new_tokens = omp_diff::line_tokens_str(new);
-		let (old_ids, new_ids) = omp_diff::intern(&old_tokens, &new_tokens);
-		let runs = omp_diff::myers_diff_within(&old_ids, &new_ids, max_edits)?;
+		let old_tokens = lina_agent_runtime_diff::line_tokens_str(old);
+		let new_tokens = lina_agent_runtime_diff::line_tokens_str(new);
+		let (old_ids, new_ids) = lina_agent_runtime_diff::intern(&old_tokens, &new_tokens);
+		let runs = lina_agent_runtime_diff::myers_diff_within(&old_ids, &new_ids, max_edits)?;
 		Some(Self { old, new, old_tokens, new_tokens, runs })
 	}
 
@@ -393,7 +395,7 @@ impl<'a> LineDiff<'a> {
 		source: &BlockContextSource<'_>,
 	) -> DiffOutput {
 		let context_lines = context_lines.unwrap_or(3);
-		let hunks = omp_diff::structured_patch_hunk_rows(
+		let hunks = lina_agent_runtime_diff::structured_patch_hunk_rows(
 			Some(u32::try_from(context_lines).unwrap_or(u32::MAX)),
 			&self.old_tokens,
 			&self.new_tokens,

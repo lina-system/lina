@@ -1,7 +1,7 @@
 /** Derives per-label output-schema section shapes for incremental yield assembly. */
-import { dereferenceJsonSchema } from "@lina-engine/ai/utils/schema";
+import { dereferenceJsonSchema } from "@lina-agent-runtime/ai/utils/schema";
 import type { YieldSectionShapes } from "./yield-sections";
-import { isRecord } from "@lina-engine/utils";
+import { isRecord } from "@lina-agent-runtime/utils";
 import { buildOutputValidator } from "../tools/output-schema-validator";
 
 /** True when `value` is a JSON-schema node whose instances are arrays. */

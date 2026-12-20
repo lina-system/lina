@@ -4,9 +4,9 @@ import {
 	type AgentMessage,
 	type AgentTurnEndContext,
 	createToolScopedAbortReason,
-} from "@lina-engine/agent-core";
-import type { RepeatedToolCallDetection } from "@lina-engine/ai/utils/tool-call-loop-guard";
-import { logger, prompt } from "@lina-engine/utils";
+} from "@lina-agent-runtime/agent-core";
+import type { RepeatedToolCallDetection } from "@lina-agent-runtime/ai/utils/tool-call-loop-guard";
+import { logger, prompt } from "@lina-agent-runtime/utils";
 import type { Settings } from "../config/settings";
 import streamingEditRecoveryTemplate from "../prompts/system/streaming-edit-recovery.md" with { type: "text" };
 import type { CustomMessage } from "./messages";

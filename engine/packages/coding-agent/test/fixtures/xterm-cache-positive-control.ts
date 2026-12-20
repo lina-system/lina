@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import "@lina-engine/utils/vterm";
+import "@lina-agent-runtime/utils/vterm";
 
 const paths = Object.keys(require.cache)
 	.filter(modulePath => modulePath.replaceAll("\\", "/").includes("/packages/utils/src/vterm"))

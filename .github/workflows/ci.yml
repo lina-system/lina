@@ -315,7 +315,7 @@ jobs:
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: ${{ steps.addon.outputs.cache-primary-key }}
-      - name: Build lina-engine
+      - name: Build lina-agent-runtime
         working-directory: engine
         run: bun --cwd=packages/coding-agent run build
       - name: Install the Rust toolchain
@@ -329,13 +329,13 @@ jobs:
       - name: Run the contract test
         if: github.job == 'engine_talk'
         env:
-          LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
+          LINA_AGENT_RUNTIME: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-agent-runtime
         # Engine contract (goal) runs the other six engine-required targets in parallel.
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_talk
       - name: Run engine-only cases from the default test targets
         if: github.job == 'engine_only'
         env:
-          LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
+          LINA_AGENT_RUNTIME: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-agent-runtime
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only
 
   engine_only:
@@ -401,7 +401,7 @@ jobs:
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: ${{ steps.addon.outputs.cache-primary-key }}
-      - name: Build lina-engine
+      - name: Build lina-agent-runtime
         working-directory: engine
         run: bun --cwd=packages/coding-agent run build
       - name: Install the Rust toolchain
@@ -417,7 +417,7 @@ jobs:
       - name: Run the goal, voice, to-do and API contract tests
         env:
           TEST_PARTITION: ${{ matrix.partition }}
-          LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
+          LINA_AGENT_RUNTIME: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-agent-runtime
         # The `engine` feature builds the tests that start the engine. Through the script, so a
         # test reported as ignored fails the job here as in the Rust lane.
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test contract --test engine_api --test goal_suite --test todo_suite --test voice
@@ -859,7 +859,7 @@ jobs:
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: ${{ steps.addon.outputs.cache-primary-key }}
-      - name: Build lina-engine
+      - name: Build lina-agent-runtime
         working-directory: engine
         run: bun --cwd=packages/coding-agent run build
       - name: Install the Rust toolchain
@@ -901,7 +901,7 @@ jobs:
         run: npm run build
       - name: Run core-talk.spec.ts against a core per script
         env:
-          LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
+          LINA_AGENT_RUNTIME: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-agent-runtime
         # One project and one worker: the scripted model answers one conversation. A skipped test fails the step, so
         # a core that lacks the token or the store cannot pass by skipping.
         run: |
@@ -1115,11 +1115,11 @@ jobs:
           cargo build --release --locked --bin lina-node
       - name: Check the unpacked worker and engine
         run: |
-          tar -czf lina-darwin-arm64.tar.gz -C "$PWD/target/release" lina-node -C "$PWD/engine/packages/coding-agent/dist" lina-engine
+          tar -czf lina-darwin-arm64.tar.gz -C "$PWD/target/release" lina-node -C "$PWD/engine/packages/coding-agent/dist" lina-agent-runtime
           mkdir "$RUNNER_TEMP/worker"
           tar -xzf lina-darwin-arm64.tar.gz -C "$RUNNER_TEMP/worker"
           cd "$RUNNER_TEMP/worker"
-          for bin in lina-node lina-engine; do
+          for bin in lina-node lina-agent-runtime; do
             lipo "$bin" -verify_arch arm64
             version=$("./$bin" --version)
             test -n "$version"

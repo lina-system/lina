@@ -1,4 +1,4 @@
-import { type } from "@lina-engine/schema";
+import { type } from "@lina-agent-runtime/schema";
 import type { EffectiveTokenCost, ModelCost, TimeBasedCost, TokenCost } from "./types";
 import { isRecord, utcInstant } from "./utils";
 

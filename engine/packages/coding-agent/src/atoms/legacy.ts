@@ -1,4 +1,4 @@
-import { flattenRichText, type RichText, type RichTextAtom, type RichTextPart } from "@lina-engine/wire";
+import { flattenRichText, type RichText, type RichTextAtom, type RichTextPart } from "@lina-agent-runtime/wire";
 import { SKILL_TOKEN_RE } from "../extensibility/skill-tokens";
 import type { SecretObfuscator } from "../secrets/obfuscator";
 import { MODEL_MENTION_TAG_RE } from "../session/model-mention-syntax";

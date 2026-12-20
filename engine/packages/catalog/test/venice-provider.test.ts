@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import { veniceModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { veniceModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
 import { listFetch } from "./helpers/ucatalog2";
 
 it("caps discovered Kimi K2.7 Code at its context-sized output budget", async () => {

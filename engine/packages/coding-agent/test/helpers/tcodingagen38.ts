@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { removeWithRetries } from "@lina-engine/utils";
+import { removeWithRetries } from "@lina-agent-runtime/utils";
 
 const tempDirs: string[] = [];
 

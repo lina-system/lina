@@ -7,11 +7,11 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { ReadTool } from "@lina-engine/coding-agent/tools/read";
-import { $which, removeWithRetries } from "@lina-engine/utils";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { ReadTool } from "@lina-agent-runtime/coding-agent/tools/read";
+import { $which, removeWithRetries } from "@lina-agent-runtime/utils";
 
 const hasFfmpeg = Boolean($which("ffmpeg") && $which("ffprobe"));
 

@@ -1459,10 +1459,18 @@ mod tests {
 	/// instead of one directory, skipping anything over 64 KiB.
 	async fn repo_files(byte_budget: Option<usize>) -> Vec<PathBuf> {
 		let root = Path::new("../..").canonicalize().expect("repository root");
-		let opts = omp_xfs::walk::Options { gitignore: true, skip_git: true, ..Default::default() };
-		let walked =
-			omp_xfs::walk::collect(&omp_xfs::Fs::native(), &root, &opts, false, |_, entry| {
-				let wanted = entry.file_type == omp_xfs::FileType::File
+		let opts = lina_agent_runtime_xfs::walk::Options {
+			gitignore: true,
+			skip_git: true,
+			..Default::default()
+		};
+		let walked = lina_agent_runtime_xfs::walk::collect(
+			&lina_agent_runtime_xfs::Fs::native(),
+			&root,
+			&opts,
+			false,
+			|_, entry| {
+				let wanted = entry.file_type == lina_agent_runtime_xfs::FileType::File
 					&& matches!(
 						entry
 							.rel_path()
@@ -1471,13 +1479,14 @@ mod tests {
 						Some("ts" | "py" | "rs")
 					);
 				if wanted {
-					omp_xfs::walk::Action::Continue
+					lina_agent_runtime_xfs::walk::Action::Continue
 				} else {
-					omp_xfs::walk::Action::Skip
+					lina_agent_runtime_xfs::walk::Action::Skip
 				}
-			})
-			.await
-			.expect("repository should walk");
+			},
+		)
+		.await
+		.expect("repository should walk");
 		let mut files: Vec<PathBuf> = walked
 			.iter()
 			.map(|entry| root.join(entry.rel_path()))
@@ -1543,8 +1552,8 @@ mod tests {
 	}
 
 	#[tokio::test(flavor = "multi_thread")]
-	#[ignore = "full repository sweep; run with `cargo nextest run --release -p omp-ast \
-	            --run-ignored ignored-only`"]
+	#[ignore = "full repository sweep; run with `cargo nextest run --release -p \
+	            lina-agent-runtime-ast --run-ignored ignored-only`"]
 	async fn pruned_walk_matches_unpruned_on_full_repo_corpus() {
 		let files = repo_files(None).await;
 		assert!(files.len() > 3000, "expected the whole corpus, got {}", files.len());

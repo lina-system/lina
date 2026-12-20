@@ -9,7 +9,7 @@
  *
  * Run: bun packages/agent/bench/stable-prefix.bench.ts
  */
-import { type } from "@lina-engine/schema";
+import { type } from "@lina-agent-runtime/schema";
 import { StablePrefix } from "../src/append-only-context";
 import type { AgentTool } from "../src/types";
 

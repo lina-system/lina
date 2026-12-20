@@ -3,7 +3,7 @@
  * `choose file` on macOS, zenity or kdialog on Linux. Unavailable over SSH and
  * without a display, where the dialog would open on a screen nobody sees.
  */
-import { $which } from "@lina-engine/utils";
+import { $which } from "@lina-agent-runtime/utils";
 import { $ } from "bun";
 
 /** What the dialog came back with. */

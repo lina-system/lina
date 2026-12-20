@@ -1,4 +1,4 @@
-import { untilAborted, withTimeout } from "@lina-engine/utils";
+import { untilAborted, withTimeout } from "@lina-agent-runtime/utils";
 import { MCPManager, type MCPManagerApi } from "../mcp/manager";
 import type { MCPElicitHandler, MCPResourceReadResult } from "../mcp/types";
 import mcpDoc from "../prompts/internal-urls/mcp.md" with { type: "text" };

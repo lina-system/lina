@@ -1,5 +1,5 @@
 import { scheduler } from "node:timers/promises";
-import { authPolicyFor } from "@lina-engine/catalog/compat/auth";
+import { authPolicyFor } from "@lina-agent-runtime/catalog/compat/auth";
 import { getEnvApiKey } from "../env-api-key";
 import * as AIError from "../error";
 import { isUsageLimitOutcome } from "../error/rate-limit";

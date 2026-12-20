@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { authPolicyFor } from "@lina-engine/catalog/compat/auth";
+import { authPolicyFor } from "@lina-agent-runtime/catalog/compat/auth";
 
 it("uses a port-flexible IPv4 loopback redirect", () => {
 	const login = authPolicyFor("stencil")?.login;

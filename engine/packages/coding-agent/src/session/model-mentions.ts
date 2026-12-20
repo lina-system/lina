@@ -1,6 +1,6 @@
-import type { Model } from "@lina-engine/ai";
-import { getSupportedEfforts } from "@lina-engine/catalog/model-thinking";
-import { isRecord, prompt } from "@lina-engine/utils";
+import type { Model } from "@lina-agent-runtime/ai";
+import { getSupportedEfforts } from "@lina-agent-runtime/catalog/model-thinking";
+import { isRecord, prompt } from "@lina-agent-runtime/utils";
 import type { ModelRegistry } from "../config/model-registry";
 import { formatModelString } from "../config/model-resolver";
 import modelMentionDescription from "../prompts/agents/model-mention.md" with { type: "text" };

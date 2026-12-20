@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { complete, stream } from "@lina-engine/ai/stream";
-import type { Api, Context, Model, OptionsForApi } from "@lina-engine/ai/types";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import { complete, stream } from "@lina-agent-runtime/ai/stream";
+import type { Api, Context, Model, OptionsForApi } from "@lina-agent-runtime/ai/types";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { e2eApiKey } from "./oauth";
 import { userMessage } from "./helpers/uai7";
 

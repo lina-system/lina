@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { downloadFile } from "@lina-engine/coding-agent/downloads/file";
-import { TempDir } from "@lina-engine/utils";
+import { downloadFile } from "@lina-agent-runtime/coding-agent/downloads/file";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { asGlobalFetch } from "./helpers/fetch-mock";
 
 function mockDownloadResponse(response: Response): void {

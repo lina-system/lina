@@ -17,7 +17,7 @@ use std::{
 };
 
 use futures::StreamExt;
-use omp_xfs::{Detail, FileType, Fs, walk};
+use lina_agent_runtime_xfs::{Detail, FileType, Fs, walk};
 
 struct Args {
 	mode:   String,

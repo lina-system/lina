@@ -3,8 +3,8 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Process } from "@lina-engine/natives";
-import { AbortError, type ChildProcess, exec, spawn } from "@lina-engine/utils/ptree";
+import { Process } from "@lina-agent-runtime/natives";
+import { AbortError, type ChildProcess, exec, spawn } from "@lina-agent-runtime/utils/ptree";
 
 const BLOCK_FOREVER = `${JSON.stringify(process.execPath)} -e 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)'`;
 const IDLE = [process.execPath, "-e", "console.log('ready'); setInterval(() => {}, 1000)"];

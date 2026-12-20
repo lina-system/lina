@@ -13,15 +13,15 @@ import {
 	type SimpleStreamOptions,
 	type StopReason,
 	type ToolCall,
-} from "@lina-engine/ai";
+} from "@lina-agent-runtime/ai";
 import {
 	clearStreamingPartialJson,
 	kStreamingPartialJson,
 	type StreamingPartialJsonCarrier,
 	setStreamingPartialJson,
-} from "@lina-engine/ai/utils/block-symbols";
-import { parseToolCallArguments } from "@lina-engine/ai/utils/tool-call-arguments";
-import { parseStreamingJsonThrottled, readSseJson } from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai/utils/block-symbols";
+import { parseToolCallArguments } from "@lina-agent-runtime/ai/utils/tool-call-arguments";
+import { parseStreamingJsonThrottled, readSseJson } from "@lina-agent-runtime/utils";
 
 // Event stream adapter for proxy SSE events
 export class ProxyMessageEventStream extends EventStream<AssistantMessageEvent, AssistantMessage> {

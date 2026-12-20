@@ -8,7 +8,7 @@
  * and every remote send fails with a clear receipt.
  */
 import type { IrcDeliveryReceipt } from "./irc-types";
-import { isRecord, logger, toError } from "@lina-engine/utils";
+import { isRecord, logger, toError } from "@lina-agent-runtime/utils";
 import type { AgentSession } from "../session/agent-session";
 import { AgentRegistry, MAIN_AGENT_ID } from "../registry/agent-registry";
 

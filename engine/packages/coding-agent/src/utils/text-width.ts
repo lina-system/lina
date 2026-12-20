@@ -3,8 +3,8 @@ import {
 	truncateToWidth as nativeTruncateToWidth,
 	visibleWidth as nativeVisibleWidth,
 	wrapTextWithAnsi as nativeWrapTextWithAnsi,
-} from "@lina-engine/natives";
-import { DEFAULT_TAB_WIDTH } from "@lina-engine/utils";
+} from "@lina-agent-runtime/natives";
+import { DEFAULT_TAB_WIDTH } from "@lina-agent-runtime/utils";
 
 const SGR_SEQUENCE = /\x1b\[([0-9:;]*)m/g;
 

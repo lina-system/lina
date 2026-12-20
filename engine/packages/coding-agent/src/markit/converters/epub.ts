@@ -1,9 +1,9 @@
 // Adapted from markit-ai (MIT). See ../NOTICE.
 
-import { renderHtml } from "@lina-engine/natives";
+import { renderHtml } from "@lina-agent-runtime/natives";
 import { type ConversionResult, type Converter, type StreamInfo, streamMatches } from "../types";
 import { createConverterXmlParser } from "./xml";
-import { ZipPackage } from "@lina-engine/utils/ar";
+import { ZipPackage } from "@lina-agent-runtime/utils/ar";
 
 const EXTENSIONS = [".epub"];
 const MIMETYPES = ["application/epub", "application/epub+zip", "application/x-epub+zip"];

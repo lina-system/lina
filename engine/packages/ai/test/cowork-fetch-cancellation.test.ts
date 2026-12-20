@@ -3,8 +3,8 @@ import * as http from "node:http";
 import * as https from "node:https";
 import * as net from "node:net";
 import * as zlib from "node:zlib";
-import { coworkFetch } from "@lina-engine/ai/providers/cowork-fetch";
-import * as AIError from "@lina-engine/ai/error";
+import { coworkFetch } from "@lina-agent-runtime/ai/providers/cowork-fetch";
+import * as AIError from "@lina-agent-runtime/ai/error";
 
 class StubClientRequest extends http.ClientRequest {
 	constructor() {

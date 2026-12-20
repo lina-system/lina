@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { __resetProxyCache } from "@lina-engine/ai/utils/proxy";
-import { requestBodyText } from "@lina-engine/ai/utils/request-body";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { createAgentSession } from "@lina-engine/coding-agent/sdk";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { TempDir } from "@lina-engine/utils";
+import { __resetProxyCache } from "@lina-agent-runtime/ai/utils/proxy";
+import { requestBodyText } from "@lina-agent-runtime/ai/utils/request-body";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { createAgentSession } from "@lina-agent-runtime/coding-agent/sdk";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { assistantMessage, userMessage } from "./helpers/agent-session-8";
 import { asGlobalFetch } from "./helpers/fetch-mock";
 

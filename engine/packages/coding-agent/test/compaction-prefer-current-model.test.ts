@@ -1,20 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
-import { Agent } from "@lina-engine/agent-core";
-import * as compactionModule from "@lina-engine/agent-core/compaction";
-import * as ai from "@lina-engine/ai";
-import type { Context, Model } from "@lina-engine/ai";
-import * as AIError from "@lina-engine/ai/error";
-import { retryTransientCompletion } from "@lina-engine/ai/oneshot-retry";
-import { buildModel } from "@lina-engine/catalog/build";
-import { type GeneratedProvider, getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { cfgRetryBaseDelayMs, cfgRetryEnabled, cfgRetryMaxRetries } from "@lina-engine/coding-agent/session/settings";
-import { TempDir } from "@lina-engine/utils";
+import { Agent } from "@lina-agent-runtime/agent-core";
+import * as compactionModule from "@lina-agent-runtime/agent-core/compaction";
+import * as ai from "@lina-agent-runtime/ai";
+import type { Context, Model } from "@lina-agent-runtime/ai";
+import * as AIError from "@lina-agent-runtime/ai/error";
+import { retryTransientCompletion } from "@lina-agent-runtime/ai/oneshot-retry";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { type GeneratedProvider, getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import {
+	cfgRetryBaseDelayMs,
+	cfgRetryEnabled,
+	cfgRetryMaxRetries,
+} from "@lina-agent-runtime/coding-agent/session/settings";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { mockSchedulerWaitWithClock } from "./helpers/mock-scheduler-clock";
 import { getTestModel } from "./helpers/model-fixtures";
 import { assistantMsg, userMsg } from "./utilities";

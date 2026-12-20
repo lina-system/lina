@@ -1,13 +1,13 @@
-import type { Agent, AgentMessage, Tokenizer } from "@lina-engine/agent-core";
+import type { Agent, AgentMessage, Tokenizer } from "@lina-agent-runtime/agent-core";
 import {
 	calculatePromptTokens,
 	findTranscriptUsageAnchor,
 	isTranscriptUsageAnchor,
 	type SessionMessageEntry,
 	usageTailStart,
-} from "@lina-engine/agent-core/compaction";
-import type { AssistantMessage, Model, ProviderResponseMetadata, Usage } from "@lina-engine/ai";
-import { type } from "@lina-engine/schema";
+} from "@lina-agent-runtime/agent-core/compaction";
+import type { AssistantMessage, Model, ProviderResponseMetadata, Usage } from "@lina-agent-runtime/ai";
+import { type } from "@lina-agent-runtime/schema";
 import type { ModelRegistry } from "../config/model-registry";
 import type { Settings } from "../config/settings";
 

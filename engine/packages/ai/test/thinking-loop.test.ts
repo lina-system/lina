@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { scheduler } from "node:timers/promises";
-import { clearCustomApis, registerCustomApi } from "@lina-engine/ai/api-registry";
-import * as AIError from "@lina-engine/ai/error";
-import { createMockModel, type MockContent, registerMockApi } from "@lina-engine/ai/providers/mock";
-import { stream, streamSimple } from "@lina-engine/ai/stream";
+import { clearCustomApis, registerCustomApi } from "@lina-agent-runtime/ai/api-registry";
+import * as AIError from "@lina-agent-runtime/ai/error";
+import { createMockModel, type MockContent, registerMockApi } from "@lina-agent-runtime/ai/providers/mock";
+import { stream, streamSimple } from "@lina-agent-runtime/ai/stream";
 import type {
 	Api,
 	AssistantMessage,
@@ -12,9 +12,9 @@ import type {
 	Model,
 	ModelSpec,
 	ThinkingContent,
-} from "@lina-engine/ai/types";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
-import { wrapLeakedThinkingStream } from "@lina-engine/ai/utils/leaked-thinking-stream";
+} from "@lina-agent-runtime/ai/types";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
+import { wrapLeakedThinkingStream } from "@lina-agent-runtime/ai/utils/leaked-thinking-stream";
 import {
 	GEMINI_HEADER_RUNAWAY_THRESHOLD,
 	GeminiHeaderRunDetector,
@@ -23,11 +23,11 @@ import {
 	THINKING_LOOP_ERROR_MARKER,
 	ThinkingLoopDetector,
 	withThinkingLoopGuard,
-} from "@lina-engine/ai/utils/thinking-loop";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
-import { classifyModel } from "@lina-engine/catalog/compat/taxonomy";
-import { isRetryableError } from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai/utils/thinking-loop";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { classifyModel } from "@lina-agent-runtime/catalog/compat/taxonomy";
+import { isRetryableError } from "@lina-agent-runtime/utils";
 import { sseResponse } from "./helpers/tai12";
 
 function context(): Context {

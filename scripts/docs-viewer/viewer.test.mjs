@@ -208,3 +208,14 @@ test('an edit inside a paragraph or code block opens its containing passage on b
     }
   });
 });
+
+test('folder links target the index and leave document heading anchors unambiguous', () => {
+  repository({ 'docs/guide.md': '# Guide\n\n## Docs\n\n[Jump](#docs)\n' }, (build) => {
+    const site = build('site');
+    const page = site.read('doc-docs--guide.html');
+    expect(site.read('index.html')).toContain('<summary id="docs">');
+    expect(page).toContain('href="index.html#docs"');
+    expect(page).toContain('<h2 id="docs"');
+    expect(page).not.toContain('<summary id="docs">');
+  });
+});

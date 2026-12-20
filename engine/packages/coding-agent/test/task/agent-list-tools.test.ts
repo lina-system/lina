@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { TaskTool } from "@lina-engine/coding-agent/task";
-import * as discoveryModule from "@lina-engine/coding-agent/task/discovery";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { TaskTool } from "@lina-agent-runtime/coding-agent/task";
+import * as discoveryModule from "@lina-agent-runtime/coding-agent/task/discovery";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
 
 describe("task description agent tool grants", () => {
 	afterEach(() => {

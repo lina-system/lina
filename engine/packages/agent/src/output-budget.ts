@@ -1,6 +1,6 @@
-import type { Context, Model, Tool } from "@lina-engine/ai";
-import { stopsOutputAtContextWindow } from "@lina-engine/catalog/compat/output-limits";
-import { stringifyJson } from "@lina-engine/utils";
+import type { Context, Model, Tool } from "@lina-agent-runtime/ai";
+import { stopsOutputAtContextWindow } from "@lina-agent-runtime/catalog/compat/output-limits";
+import { stringifyJson } from "@lina-agent-runtime/utils";
 import { findRequestUsageAnchor, usageTailStart } from "./compaction/transcript-tokens";
 import type { Tokenizer } from "./tokenizer";
 

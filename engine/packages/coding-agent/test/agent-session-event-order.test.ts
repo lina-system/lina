@@ -6,11 +6,11 @@
  * error. Subscribers must see events in emission order.
  */
 import { afterEach, expect, it, vi } from "bun:test";
-import type { ToolCall } from "@lina-engine/ai";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions/runner";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { TodoTool } from "@lina-engine/coding-agent/tools";
+import type { ToolCall } from "@lina-agent-runtime/ai";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { ExtensionRunner } from "@lina-agent-runtime/coding-agent/extensibility/extensions/runner";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { TodoTool } from "@lina-agent-runtime/coding-agent/tools";
 import { useSessionHarness } from "./helpers/agent-session-9";
 
 const h = useSessionHarness();

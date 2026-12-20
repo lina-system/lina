@@ -3,7 +3,7 @@
  *
  * Types for the Exa MCP client and tool implementations.
  */
-import type { TSchema } from "@lina-engine/ai";
+import type { TSchema } from "@lina-agent-runtime/ai";
 
 /** MCP tool definition from server */
 export interface MCPTool {

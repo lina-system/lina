@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { stream } from "@lina-engine/ai";
-import type { AssistantMessage, Context, Model } from "@lina-engine/ai/types";
+import { stream } from "@lina-agent-runtime/ai";
+import type { AssistantMessage, Context, Model } from "@lina-agent-runtime/ai/types";
 import { inspectPayload, modelFixture } from "./helpers/uai9";
 
 // Gemini 4 Neon ends ~half of the requests that close on a user message right

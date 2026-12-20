@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, it } from "bun:test";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { fetchReadUrl } from "@lina-engine/coding-agent/tools/fetch";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { fetchReadUrl } from "@lina-agent-runtime/coding-agent/tools/fetch";
 import { toolSession } from "../helpers/ucodingagen7";
 
 const filler = "Page content that a reader must not silently replace with a site-wide alternate. ".repeat(6);

@@ -1,8 +1,8 @@
 import { expect, it } from "bun:test";
-import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
-import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import { streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
-import { Effort } from "@lina-engine/catalog/effort";
+import { streamAnthropic } from "@lina-agent-runtime/ai/providers/anthropic";
+import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import { streamOpenAIResponses } from "@lina-agent-runtime/ai/providers/openai-responses";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
 import { bodyFetch } from "./helpers/tai12";
 import { testModel, userMessage } from "./helpers/uai7";
 import { capturePayload } from "./helpers/uai8";

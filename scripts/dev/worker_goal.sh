@@ -6,7 +6,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 brief=${1:?one-sentence task file}
 out=${2:?new absolute output folder outside the checkout}
 forge=${3:?absolute folder of local bare repositories}
-engine=${LINA_ENGINE:?path to the worker engine}
+engine=${LINA_AGENT_RUNTIME:?path to the worker engine}
 : "${LINA_STORE_DSN:?}" "${LINA_STORE_OWNER_DSN:?}" "${MAGPIE_API_KEY:?}" "${MAGPIE_BASE_URL:?}" "${MODEL:?}"
 [[ $out = /* && $forge = /* && $engine = /* && -x $engine ]]
 [[ -f $brief && -d $forge/brain.git && -d $forge/inbox.git ]]

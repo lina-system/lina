@@ -2,8 +2,8 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { type } from "@lina-engine/schema";
-import { $which, isEnoent, TempDir } from "@lina-engine/utils";
+import { type } from "@lina-agent-runtime/schema";
+import { $which, isEnoent, TempDir } from "@lina-agent-runtime/utils";
 import { $ } from "bun";
 import { quotePosixArgv } from "../src/utils/shell-quote";
 

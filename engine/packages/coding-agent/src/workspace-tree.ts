@@ -1,10 +1,10 @@
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { FileType, type GlobMatch, listWorkspace } from "@lina-engine/natives";
+import { FileType, type GlobMatch, listWorkspace } from "@lina-agent-runtime/natives";
 import { sanitizeDisplayWarning, TRUNCATE_LENGTHS } from "./utils/render-utils";
 import { truncateToWidth } from "./utils/text-width";
-import { formatAge, formatBytes } from "@lina-engine/utils";
+import { formatAge, formatBytes } from "@lina-agent-runtime/utils";
 
 /** Defaults for the workspace tree shown in the system prompt. */
 const WORKSPACE_DEFAULTS = {

@@ -1,10 +1,10 @@
 import { toolResult, sseResponse, deltaChunk, runStream } from "./helpers/tai8";
 import { testModel } from "./helpers/uai2";
 import { describe, expect, it } from "bun:test";
-import type { Context, Model, ModelSpec, Tool } from "@lina-engine/ai/types";
-import { Effort } from "@lina-engine/catalog/effort";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import type { OpenAICompletionsOptions } from "@lina-engine/ai/providers/openai-completions";
+import type { Context, Model, ModelSpec, Tool } from "@lina-agent-runtime/ai/types";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import type { OpenAICompletionsOptions } from "@lina-agent-runtime/ai/providers/openai-completions";
 
 // Keep Cline free-tier and retired Qwen shapes independent of catalog membership.
 function clineModel(id: string, spec: Partial<ModelSpec<"openai-completions">>) {

@@ -17,7 +17,7 @@
  * request or a forwarded resource subscription reached it, it carries session
  * state and stays up until the unit stops. A restarted upstream starts clean.
  */
-import { isRecord, logger, stableStringifyJson } from "@lina-engine/utils";
+import { isRecord, logger, stableStringifyJson } from "@lina-agent-runtime/utils";
 import type { ChildSpawn, ManagedChild, ManagedChildState } from "../spawn-child";
 import { type MCPTransportKind, MCPTransportError, normalizeMCPTransportError } from "../errors";
 import {

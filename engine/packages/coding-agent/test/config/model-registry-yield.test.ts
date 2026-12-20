@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as path from "node:path";
-import type { Api, Model } from "@lina-engine/ai";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { TempDir } from "@lina-engine/utils";
+import type { Api, Model } from "@lina-agent-runtime/ai";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 const PROVIDER = "bulk";
 const BASE_URL = "http://bulk.test/v1";

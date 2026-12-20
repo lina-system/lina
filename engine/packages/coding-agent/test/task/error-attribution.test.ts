@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { attributeSubagentError } from "@lina-engine/coding-agent/task/error-attribution";
+import { attributeSubagentError } from "@lina-agent-runtime/coding-agent/task/error-attribution";
 
 describe("attributeSubagentError", () => {
 	it.each([

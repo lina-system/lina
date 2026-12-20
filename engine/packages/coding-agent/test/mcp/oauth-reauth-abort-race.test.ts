@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { raceAbortSignal } from "@lina-engine/coding-agent/mcp/oauth-reauth";
+import { raceAbortSignal } from "@lina-agent-runtime/coding-agent/mcp/oauth-reauth";
 
 const unhandled: unknown[] = [];
 const onUnhandled = (reason: unknown): void => {

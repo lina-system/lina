@@ -6,8 +6,8 @@
  * validators see the same JSON Schema dialect.
  */
 
-import type { Type } from "@lina-engine/schema";
-import { isRecord, structuredCloneJSON } from "@lina-engine/utils";
+import type { Type } from "@lina-agent-runtime/schema";
+import { isRecord, structuredCloneJSON } from "@lina-agent-runtime/utils";
 import type { Tool, TSchema } from "../../types";
 import { upgradeJsonSchemaTo202012 } from "./draft";
 import { stamp } from "./stamps";

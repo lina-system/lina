@@ -12,7 +12,7 @@ use clap::{
 	Arg, ArgAction, ArgMatches, Command,
 	builder::{TypedValueParser, ValueParserFactory},
 };
-use omp_vfs::{BlockingFs, CanonicalizeOptions, MissingHandling, ResolveMode, relative_path};
+use lina_agent_runtime_vfs::{BlockingFs, CanonicalizeOptions, MissingHandling, ResolveMode, relative_path};
 use uucore::{display::Quotable, line_ending::LineEnding};
 
 use crate::host::{Host, Utility, format_usage, matches_parser, os_bytes, strip_errno};

@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { Agent, agentLoop, agentPauseGate } from "@lina-engine/agent-core";
-import type { AgentLoopConfig, AgentMessage, AgentTool } from "@lina-engine/agent-core/types";
-import type { Message } from "@lina-engine/ai";
-import { createMockModel, type MockModel } from "@lina-engine/ai/providers/mock";
+import { type } from "@lina-agent-runtime/schema";
+import { Agent, agentLoop, agentPauseGate } from "@lina-agent-runtime/agent-core";
+import type { AgentLoopConfig, AgentMessage, AgentTool } from "@lina-agent-runtime/agent-core/types";
+import type { Message } from "@lina-agent-runtime/ai";
+import { createMockModel, type MockModel } from "@lina-agent-runtime/ai/providers/mock";
 import { createUserMessage } from "./helpers";
 
 function identityConverter(messages: AgentMessage[]): Message[] {

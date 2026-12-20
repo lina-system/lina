@@ -1,25 +1,25 @@
 import { describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { AssistantMessage } from "@lina-engine/ai";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
 import {
 	IndexedSessionStorage,
 	type SessionStorageBackend,
-} from "@lina-engine/coding-agent/session/indexed-session-storage";
-import type { SessionEntry } from "@lina-engine/coding-agent/session/session-entries";
+} from "@lina-agent-runtime/coding-agent/session/indexed-session-storage";
+import type { SessionEntry } from "@lina-agent-runtime/coding-agent/session/session-entries";
 import {
 	SessionManager,
 	SessionPersistenceIndeterminateError,
 	type SessionPersistenceNotice,
-} from "@lina-engine/coding-agent/session/session-manager";
+} from "@lina-agent-runtime/coding-agent/session/session-manager";
 import {
 	FileSessionStorage,
 	MemorySessionStorage,
 	type SessionStorageWriter,
 	type WriteTextAtomicOptions,
-} from "@lina-engine/coding-agent/session/session-storage";
-import type { SessionTitleUpdate } from "@lina-engine/coding-agent/session/session-title-slot";
-import { TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/session/session-storage";
+import type { SessionTitleUpdate } from "@lina-agent-runtime/coding-agent/session/session-title-slot";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
 

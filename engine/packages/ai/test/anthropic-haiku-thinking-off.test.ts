@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
-import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
-import type { AssistantMessage, Message } from "@lina-engine/ai/types";
-import { Effort } from "@lina-engine/catalog/effort";
+import { streamAnthropic } from "@lina-agent-runtime/ai/providers/anthropic";
+import type { AssistantMessage, Message } from "@lina-agent-runtime/ai/types";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
 import { inspectPayload, modelFixture } from "./helpers/uai9";
 
 const MODEL = modelFixture({

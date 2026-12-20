@@ -5,7 +5,9 @@
 mod common;
 
 use common::{DiskWriter, Workspace};
-use omp_edit::{ApplyRequest, EditError, EditMode, FileOp, UrlAnswer, session::PreviewBatch};
+use lina_agent_runtime_edit::{
+	ApplyRequest, EditError, EditMode, FileOp, UrlAnswer, session::PreviewBatch,
+};
 
 const SOURCE: &str = "fn main() {\n    let x = 1;\n    println!(\"{x}\");\n}\n";
 
@@ -443,7 +445,7 @@ async fn hashline_rem_removes_invalid_utf8_file() {
 
 #[tokio::test]
 async fn hashline_rem_streaming_preview_does_not_error_on_invalid_utf8() {
-	use omp_edit::{
+	use lina_agent_runtime_edit::{
 		EditStore, PathPolicy,
 		session::{Session, SessionConfig},
 	};

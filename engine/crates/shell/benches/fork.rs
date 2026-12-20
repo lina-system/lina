@@ -18,7 +18,7 @@
 //! - **store clone**: `MemStore::clone` of the populated store (a session's
 //!   published image), per clone.
 //!
-//! Run (release): `cargo bench -p omp-shell --bench fork`.
+//! Run (release): `cargo bench -p lina-agent-runtime-shell --bench fork`.
 //! Output: one `fork <row>: N=… …µs, N=… …µs (×r, target ≤ ×…) PASS|MISS`
 //! line per row.
 
@@ -35,7 +35,7 @@ use std::{
 };
 
 use bstr::BString;
-use omp_shell::{
+use lina_agent_runtime_shell::{
 	bash::{
 		Cx, Engine, EngineConfig, EventMask, MemStore, Platform, Script, Shell, Signal, Step, Task,
 	},

@@ -1,4 +1,4 @@
-import { stringifyJson as stringifyJsonValue } from "@lina-engine/utils";
+import { stringifyJson as stringifyJsonValue } from "@lina-agent-runtime/utils";
 import type { AssistantMessage, Message, ToolCall, ToolResultMessage } from "../types";
 import { buildArgShapes, type ToolArgShape } from "./coercion";
 import type { DialectRenderOptions, DialectToolResult } from "./types";

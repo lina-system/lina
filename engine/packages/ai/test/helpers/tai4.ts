@@ -1,5 +1,5 @@
-import { buildParams, type OpenAIResponsesOptions } from "@lina-engine/ai/providers/openai-responses";
-import { streamSimple } from "@lina-engine/ai/stream";
+import { buildParams, type OpenAIResponsesOptions } from "@lina-agent-runtime/ai/providers/openai-responses";
+import { streamSimple } from "@lina-agent-runtime/ai/stream";
 import type {
 	Api,
 	AssistantMessage,
@@ -12,8 +12,8 @@ import type {
 	SimpleStreamOptions,
 	TextContent,
 	ToolResultMessage,
-} from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
+} from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 import { sse, textEvents } from "../fixtures/openai-responses-server";
 
 export type WireItem = Record<string, unknown>;

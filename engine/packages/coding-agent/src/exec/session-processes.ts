@@ -20,7 +20,7 @@ import {
 	listProcessesWithEnvPrefix,
 	processInfo,
 	type TaggedProcess,
-} from "@lina-engine/natives";
+} from "@lina-agent-runtime/natives";
 
 /** Environment variable naming the agent session whose bash tool call started a process. */
 export const BASH_SESSION_ENV = "OMP_BASH_SESSION";

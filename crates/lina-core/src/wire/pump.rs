@@ -114,11 +114,23 @@ fn confine_engine(cmd: &mut Command, launch: &Launch, grant: Option<&Path>) -> i
 
 pub const HELLO_LIMIT: Duration = Duration::from_secs(60);
 
+/// The variables naming the agent runtime's home and the folder of its native add-on. The runtime reads the first name
+/// of each pair; the second is the one a runtime from before the rename to `lina-agent-runtime` reads, which a node
+/// still starts while its `PATH` holds only the earlier `lina-engine`.
+pub fn runtime_env<'a>(home: &'a Path, natives: &'a Path) -> [(&'static str, &'a Path); 4] {
+    [
+        ("LINA_AGENT_RUNTIME_HOME", home),
+        ("LINA_ENGINE_HOME", home),
+        ("LINA_AGENT_RUNTIME_NATIVES_DIR", natives),
+        ("LINA_ENGINE_NATIVES_DIR", natives),
+    ]
+}
+
 pub fn isolate(cmd: &mut Command, home: &Path) {
+    let natives = home.join("natives");
     cmd.env_clear()
         .env("HOME", home)
-        .env("LINA_ENGINE_HOME", home)
-        .env("LINA_ENGINE_NATIVES_DIR", home.join("natives"))
+        .envs(runtime_env(home, &natives))
         .env("PATH", WORKER_PATH);
 }
 
@@ -323,9 +335,9 @@ pub fn start(
         isolate(&mut cmd, &launch.home);
         cmd.envs(launch.variables.iter().map(|(key, value)| (*key, value)));
     } else {
+        let natives = launch.home.join("natives");
         cmd.env_clear()
-            .env("LINA_ENGINE_HOME", &launch.home)
-            .env("LINA_ENGINE_NATIVES_DIR", launch.home.join("natives"))
+            .envs(runtime_env(&launch.home, &natives))
             .envs(
                 INHERITED
                     .iter()
@@ -922,7 +934,7 @@ mod tests {
         std::fs::write(&script, concat!(
             "#!/bin/sh\n",
             "printf '{\"type\":\"hello\",\"version\":1}\\n'\n",
-            "printf '{\"type\":\"line\",\"line\":\"%s|%s|%s|%s|%s|%s\"}\\n' \"$(pwd -P)\" \"$1\" \"$HOME\" \"$LINA_ENGINE_HOME\" \"$PATH\" \"$TMPDIR${USER-}${LANG-}\"\n",
+            "printf '{\"type\":\"line\",\"line\":\"%s|%s|%s|%s|%s|%s\"}\\n' \"$(pwd -P)\" \"$1\" \"$HOME\" \"$LINA_AGENT_RUNTIME_HOME\" \"$PATH\" \"$TMPDIR${USER-}${LANG-}\"\n",
             "IFS= read -r _\n",
         )).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();

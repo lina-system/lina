@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { complete } from "@lina-engine/ai/stream";
-import type { Api, Context, Model } from "@lina-engine/ai/types";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import { type } from "@lina-agent-runtime/schema";
+import { complete } from "@lina-agent-runtime/ai/stream";
+import type { Api, Context, Model } from "@lina-agent-runtime/ai/types";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { e2eApiKey, resolveApiKey } from "./oauth";
 
 const [anthropicOAuthToken, githubCopilotToken, openaiCodexToken] = await Promise.all([

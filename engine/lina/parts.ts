@@ -1,6 +1,6 @@
-import type { AssistantMessage } from "@lina-engine/ai";
-import * as AIError from "@lina-engine/ai/error";
-import { extractRetryHint, prompt, sleepLong } from "@lina-engine/utils";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import * as AIError from "@lina-agent-runtime/ai/error";
+import { extractRetryHint, prompt, sleepLong } from "@lina-agent-runtime/utils";
 import type { SingleResult, TaskSize } from "../packages/coding-agent/src/task/task-details";
 import { type HostedParts, type PartPlan, PartRefused, type PartSpot } from "../packages/coding-agent/src/task/types";
 import { failureKind, recordedKind } from "./failure";

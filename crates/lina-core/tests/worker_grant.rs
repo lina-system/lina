@@ -178,7 +178,7 @@ echo '{{"type":"settled","says":1,"outcome":"completed"}}'
 "#,
         out = out.display()
     );
-    let path = task.at("lina-engine");
+    let path = task.at("lina-agent-runtime");
     fs::write(&path, body).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     path

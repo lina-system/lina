@@ -10,8 +10,8 @@ import type {
 	CompiledDeadGrant,
 	CompiledOAuthRequest,
 	CompiledUserinfo,
-} from "@lina-engine/catalog/compat/types";
-import { $env, isRecord } from "@lina-engine/utils";
+} from "@lina-agent-runtime/catalog/compat/types";
+import { $env, isRecord } from "@lina-agent-runtime/utils";
 import * as AIError from "../../error";
 import type { FetchImpl } from "../../types";
 import { HOOKS } from "../hooks";

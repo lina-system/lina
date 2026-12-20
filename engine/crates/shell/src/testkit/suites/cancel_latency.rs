@@ -9,9 +9,10 @@
 //! Latency (the `cancel` call on another thread to `Step::Done` on the
 //! stepping thread) is printed, never asserted: it measures the machine as
 //! much as the engine. For representative numbers run in release:
-//! `cango test --release -p omp-shell --lib testkit::suites::cancel_latency --
-//! --nocapture --test-threads 1`. Each test prints `cancel(TERM) latency
-//! <case> over N runs: p50 …, p99 …, max …`. Events are off (see below).
+//! `cango test --release -p lina-agent-runtime-shell --lib
+//! testkit::suites::cancel_latency -- --nocapture --test-threads 1`. Each test
+//! prints `cancel(TERM) latency <case> over N runs: p50 …, p99 …, max …`.
+//! Events are off (see below).
 
 use std::{
 	sync::{

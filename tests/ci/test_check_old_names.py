@@ -48,6 +48,11 @@ def test_the_new_names_pass(tmp_path: Path):
         "src/a.rs": 'const Q: &str = "SELECT name FROM goals.nodes"; // lina-node polls /api/lina/node\n',
         "docs/a.md": "A LINA worker is a run in one of a node's slots. A web search engine is not ours.\n",
         "app/a.ts": 'headers["X-Lina-Token"] = token; settings.devices?.nodes;\n',
+        "src/tool.rs": 'r.tool = \'lina-engine\'; // the stored tool name; its program is dist/lina-agent-runtime\n',
+        "docs/m.md": "The cognition engine (`cognition-engine`, Moirai) and the world engine (`world-engine`, Cradle) are "
+                     "modules; Icarus is the agent runtime and Mnemosyne the storage.\n",
+        "engine/package.json": '{"name": "lina-agent-runtime"}\n',
+        "src/run.ts": 'import { logger } from "@lina-agent-runtime/utils"; // LINA_AGENT_RUNTIME_HOME\n',
     })
     assert proc.returncode == 0, proc.stderr
 
@@ -64,13 +69,22 @@ def test_the_new_names_pass(tmp_path: Path):
     ("settings.devices?.workers ?? {}", "settings key"),
     ("use crate::work::RunId;", "module"),
     ("The memory engine keeps the pages.", "engine"),
+    ("Lachesis spins the thread.", "engine"),
     ('import { Agent } from "@oh-my-pi/pi-agent-core";', "engine package"),
     ('import "@oh-my-pi/omptype";', "engine package"),
     ('"name": "omp"', "engine package"),
     ("process.env.PI_NATIVES_DIR", "engine variable"),
     ("OMP_NATIVE_CARGO_PROFILE: ci", "engine variable"),
-    ("$LINA_ENGINE_HOME/state/omp", "engine state"),
+    ("$LINA_AGENT_RUNTIME_HOME/state/omp", "engine state"),
     ('path.join(state, "omp")', "engine state"),
+    ("$LINA_AGENT_RUNTIME_HOME/state/lina-engine", "engine state"),
+    ('import { logger } from "@lina-engine/utils";', "runtime package"),
+    ('{"name": "lina-engine"}', "runtime package"),
+    ("process.env.LINA_ENGINE_HOME", "runtime variable"),
+    ("LINA_ENGINE=$PWD/x cargo test", "runtime variable"),
+    ("packages/coding-agent/dist/lina-engine --version", "runtime program"),
+    ("lina-core serve --engine <lina-engine>", "runtime program"),
+    ('name="lina-engine-$VERSION-macos-arm64"', "runtime program"),
     ("Copy ${HERMES_SKILL_DIR}/templates/notes.md.", "placeholder"),
     ("echo X=1 > $HERMES_HOME/.env", "home"),
     ("cat ~/.hermes/config.yaml", "home"),
@@ -92,8 +106,8 @@ def test_engine_lockfile_is_checked_and_notices_are_preserved(tmp_path: Path):
     proc = _check(tmp_path, {
         "engine/bun.lock": old,
         "engine/packages/natives/THIRD-PARTY-NOTICES.txt": old,
-        "engine/package.json": '{"name":"lina-engine"}',
-        "engine/src/run.ts": 'import "@lina-engine/ai";',
+        "engine/package.json": '{"name":"lina-agent-runtime"}',
+        "engine/src/run.ts": 'import "@lina-agent-runtime/ai";',
     })
     assert proc.returncode == 1
     assert "engine/bun.lock:1: old engine package name" in proc.stderr

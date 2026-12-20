@@ -2,8 +2,8 @@ import { describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { recordSessionTitle } from "@lina-engine/coding-agent/session/session-index";
-import { getHistoryDbPath, openSqliteDatabaseSync } from "@lina-engine/utils";
+import { recordSessionTitle } from "@lina-agent-runtime/coding-agent/session/session-index";
+import { getHistoryDbPath, openSqliteDatabaseSync } from "@lina-agent-runtime/utils";
 import { useTempAgentDir } from "../helpers/session-dirs-3";
 
 /**

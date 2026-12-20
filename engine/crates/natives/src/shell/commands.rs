@@ -2,7 +2,7 @@
 //!
 //! JavaScript passes the names and one async handler; this module adapts the
 //! handler to [`SessionCommandHandler`], which the shell calls for every
-//! invocation of one of the names (see `omp_shell::commands`).
+//! invocation of one of the names (see `lina_agent_runtime_shell::commands`).
 //!
 //! # Bridge
 //! - Every invocation is one handler round trip, awaited without blocking a
@@ -17,12 +17,12 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use napi::{Status, bindgen_prelude::Promise, threadsafe_function::ThreadsafeFunction};
-use napi_derive::napi;
-use omp_shell::{
+use lina_agent_runtime_shell::{
 	SessionCommandFuture, SessionCommandHandler, SessionCommandRequest, SessionCommandResult,
 	SessionCommands,
 };
+use napi::{Status, bindgen_prelude::Promise, threadsafe_function::ThreadsafeFunction};
+use napi_derive::napi;
 
 /// One invocation of a host-provided session command in the embedded shell.
 #[napi(object, object_from_js = false)]

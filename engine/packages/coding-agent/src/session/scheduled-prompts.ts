@@ -7,8 +7,8 @@
  * newest one in the session file wins, whatever branch it sits on, so a
  * scheduled prompt follows the session rather than one branch of it.
  */
-import { formatDuration, sanitizeText } from "@lina-engine/utils";
-import { resolveUsedFraction, type UsageLimit } from "@lina-engine/ai";
+import { formatDuration, sanitizeText } from "@lina-agent-runtime/utils";
+import { resolveUsedFraction, type UsageLimit } from "@lina-agent-runtime/ai";
 import { TRUNCATE_LENGTHS } from "../utils/render-utils";
 import { singleLine, truncateToWidth } from "../utils/text-width";
 import { formatSlowModeResetClock } from "./anthropic-slow-mode";

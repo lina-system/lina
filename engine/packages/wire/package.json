@@ -1,6 +1,6 @@
 {
   "type": "module",
-  "name": "@lina-engine/wire",
+  "name": "@lina-agent-runtime/wire",
   "version": "19.4.6",
   "description": "Shared wire protocol types for omp packages",
   "homepage": "https://omp.sh",

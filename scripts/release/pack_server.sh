@@ -5,7 +5,7 @@
 # ~/lina-server. This script is the only definition of its layout; release.yml calls it and a build host can run it
 # by hand. The archive holds one folder of the same name:
 #
-#   lina-core lina-node lina-telegram lina-engine   mode 755
+#   lina-core lina-node lina-telegram lina-agent-runtime   mode 755
 #   install.sh install-node.sh                      mode 755
 #   lina-node.apparmor
 #   lina-server.service
@@ -14,7 +14,7 @@
 #   store/compose.yaml store/initdb/                from services/store
 #   licenses/                                       LICENSES/release-notices.txt for lina-server, and both notice files
 #
-# BINARIES is a folder with lina-core, lina-node and lina-telegram. ENGINE is the lina-engine binary. APP is the
+# BINARIES is a folder with lina-core, lina-node and lina-telegram. ENGINE is the lina-agent-runtime binary. APP is the
 # web app's build folder. Fails when a part is missing, so an archive never ships short.
 #
 # PACK_SERVER_SOURCE names the tree that holds services/ and library/skills (default: this repository). Only the
@@ -57,7 +57,7 @@ mkdir -p "$root/store" "$root/licenses" "$out"
 out="$(cd "$out" && pwd)"
 
 cp "$binaries/lina-core" "$binaries/lina-node" "$binaries/lina-telegram" "$root/"
-cp "$engine" "$root/lina-engine"
+cp "$engine" "$root/lina-agent-runtime"
 cp "$source/services/server/install.sh" "$source/services/server/lina-server.service" "$root/"
 install -m 755 "$source/services/server/install-node.sh" "$root/"
 install -m 644 "$source/services/server/lina-node.apparmor" "$root/"
@@ -68,7 +68,7 @@ cp -R "$source/services/store/initdb" "$root/store/"
 cp "$crate_notices" "$npm_notices" "$root/licenses/"
 "$here/add_notices.sh" lina-server "$root"
 
-chmod 755 "$root"/lina-core "$root"/lina-node "$root"/lina-telegram "$root"/lina-engine "$root"/install.sh
+chmod 755 "$root"/lina-core "$root"/lina-node "$root"/lina-telegram "$root"/lina-agent-runtime "$root"/install.sh
 
 # COPYFILE_DISABLE: on macOS, tar adds a ._ entry for every file with extended attributes.
 COPYFILE_DISABLE=1 tar -C "$stage" -czf "$out/$name.tar.gz" --owner=0 --group=0 --numeric-owner "$name"

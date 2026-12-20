@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { type } from "@lina-engine/schema/ark";
+import { type } from "@lina-agent-runtime/schema/ark";
 
 it("preserves the original references if no morphs are present", () => {
 	const T = type({ foo: "string" });

@@ -1,18 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { AuthStorage } from "@lina-engine/ai";
-import { AXES } from "@lina-engine/catalog/compat/axes";
-import { OmpErrors } from "@lina-engine/schema";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { AuthStorage } from "@lina-agent-runtime/ai";
+import { AXES } from "@lina-agent-runtime/catalog/compat/axes";
+import { OmpErrors } from "@lina-agent-runtime/schema";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
 import {
 	ModelsConfigFile,
 	type ProviderValidationConfig,
 	validateProviderConfiguration,
-} from "@lina-engine/coding-agent/config/models-config";
-import { getModelsConfigSchema } from "@lina-engine/coding-agent/config/models-config-schema-bundle";
-import { type ModelsConfig, ModelsConfigSchema } from "@lina-engine/coding-agent/config/models-config-schema";
-import { TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/config/models-config";
+import { getModelsConfigSchema } from "@lina-agent-runtime/coding-agent/config/models-config-schema-bundle";
+import { type ModelsConfig, ModelsConfigSchema } from "@lina-agent-runtime/coding-agent/config/models-config-schema";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 const baseUrl = "https://api.example.invalid/v1";
 const providerWith = (provider: Record<string, unknown>) => ({

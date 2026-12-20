@@ -8,8 +8,8 @@ import {
 	resolveLocalRoot,
 	listLocalFiles,
 	resolveLocalUrlToPath,
-} from "@lina-engine/coding-agent/internal-urls";
-import { TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/internal-urls";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 describe("LocalProtocolHandler", () => {
 	let tmp: TempDir;

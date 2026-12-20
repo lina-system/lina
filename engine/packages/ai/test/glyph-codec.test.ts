@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { clearCustomApis } from "@lina-engine/ai/api-registry";
-import { createMockModel, registerMockApi } from "@lina-engine/ai/providers/mock";
-import { streamSimple } from "@lina-engine/ai/stream";
-import type { Context, CursorExecHandlers, ToolCall, ToolResultMessage } from "@lina-engine/ai/types";
-import { getStreamingPartialJson, setStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
-import { applyGlyphCodec, decodeGlyphText, encodeGlyphText } from "@lina-engine/ai/utils/glyph-codec";
-import { buildModel } from "@lina-engine/catalog/build";
-import { PiEditExecArgsSchema, PiEditReplacementSchema } from "@lina-engine/catalog/discovery/cursor-proto";
-import { create } from "@lina-engine/catalog/discovery/protobuf";
+import { clearCustomApis } from "@lina-agent-runtime/ai/api-registry";
+import { createMockModel, registerMockApi } from "@lina-agent-runtime/ai/providers/mock";
+import { streamSimple } from "@lina-agent-runtime/ai/stream";
+import type { Context, CursorExecHandlers, ToolCall, ToolResultMessage } from "@lina-agent-runtime/ai/types";
+import { getStreamingPartialJson, setStreamingPartialJson } from "@lina-agent-runtime/ai/utils/block-symbols";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
+import { applyGlyphCodec, decodeGlyphText, encodeGlyphText } from "@lina-agent-runtime/ai/utils/glyph-codec";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { PiEditExecArgsSchema, PiEditReplacementSchema } from "@lina-agent-runtime/catalog/discovery/cursor-proto";
+import { create } from "@lina-agent-runtime/catalog/discovery/protobuf";
 
 import { assistant } from "./helpers/uai5";
 

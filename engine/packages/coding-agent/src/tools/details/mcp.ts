@@ -1,4 +1,4 @@
-import { flattenLine, sanitizeText } from "@lina-engine/utils";
+import { flattenLine, sanitizeText } from "@lina-agent-runtime/utils";
 import type { MCPProgress } from "../mcp-progress";
 import type { OutputMeta } from "../output-meta-format";
 import { shortenEmbeddedPaths } from "../../utils/render-utils";

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import * as path from "node:path";
-import { TempDir } from "@lina-engine/utils";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 interface ProbeResult {
 	retainedHeapNodes: number;

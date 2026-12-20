@@ -1,19 +1,22 @@
-import { Agent, type AgentMessage, type AgentOptions, type AgentTool } from "@lina-engine/agent-core";
-import type { Model } from "@lina-engine/ai";
-import { createMockModel, type MockModel, type MockModelOptions } from "@lina-engine/ai/providers/mock";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { ExtensionRuntime, loadExtensionFromFactory } from "@lina-engine/coding-agent/extensibility/extensions/loader";
-import { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions/runner";
-import type { ExtensionFactory } from "@lina-engine/coding-agent/extensibility/extensions/types";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import type { AgentSessionConfig } from "@lina-engine/coding-agent/session/agent-session-types";
-import type { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { TodoTool } from "@lina-engine/coding-agent/tools";
-import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
-import { TempDir } from "@lina-engine/utils";
+import { Agent, type AgentMessage, type AgentOptions, type AgentTool } from "@lina-agent-runtime/agent-core";
+import type { Model } from "@lina-agent-runtime/ai";
+import { createMockModel, type MockModel, type MockModelOptions } from "@lina-agent-runtime/ai/providers/mock";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import {
+	ExtensionRuntime,
+	loadExtensionFromFactory,
+} from "@lina-agent-runtime/coding-agent/extensibility/extensions/loader";
+import { ExtensionRunner } from "@lina-agent-runtime/coding-agent/extensibility/extensions/runner";
+import type { ExtensionFactory } from "@lina-agent-runtime/coding-agent/extensibility/extensions/types";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import type { AgentSessionConfig } from "@lina-agent-runtime/coding-agent/session/agent-session-types";
+import type { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { TodoTool } from "@lina-agent-runtime/coding-agent/tools";
+import { EventBus } from "@lina-agent-runtime/coding-agent/utils/event-bus";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { createAssistantMessage, createInMemoryAuthStorage } from "./agent-session-setup";
 
 let temp: TempDir | undefined;

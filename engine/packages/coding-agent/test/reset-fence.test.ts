@@ -1,8 +1,8 @@
 import { expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { withResetFence } from "@lina-engine/coding-agent/session/reset-fence";
-import { TempDir } from "@lina-engine/utils";
+import { withResetFence } from "@lina-agent-runtime/coding-agent/session/reset-fence";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 it("returns a spent reset when the marker write after it fails", async () => {
 	using tempDir = TempDir.createSync("@pi-reset-fence-");

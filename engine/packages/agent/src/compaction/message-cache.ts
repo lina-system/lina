@@ -24,7 +24,7 @@
  *    anywhere; the convert cache lives in another package and subscribes via
  *    {@link registerMessageCacheInvalidator}.
  */
-import type { AssistantMessage } from "@lina-engine/ai";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
 import type { AgentMessage } from "../types";
 
 /** External cache invalidators (e.g. the coding-agent `convertToLlm` memo). */

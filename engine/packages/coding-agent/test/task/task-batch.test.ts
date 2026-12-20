@@ -14,22 +14,26 @@
  *    runtime for internal callers.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { Agent, type AgentTool, validateAgentToolArguments } from "@lina-engine/agent-core";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { toolWireSchema } from "@lina-engine/ai/utils/schema";
-import { AsyncJobManager } from "@lina-engine/coding-agent/async/job-manager";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
-import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
-import { TaskTool } from "@lina-engine/coding-agent/task";
-import * as discoveryModule from "@lina-engine/coding-agent/task/discovery";
-import * as executorModule from "@lina-engine/coding-agent/task/executor";
-import type { ExecutorOptions } from "@lina-engine/coding-agent/task/executor";
-import { cfgTaskDisabledAgents, cfgTaskEnableEffort, cfgTaskStructured } from "@lina-engine/coding-agent/task/settings";
-import type { SingleResult, TaskParams } from "@lina-engine/coding-agent/task/task-details";
-import type { AgentDefinition } from "@lina-engine/coding-agent/task/types";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { isRecord } from "@lina-engine/utils";
+import { Agent, type AgentTool, validateAgentToolArguments } from "@lina-agent-runtime/agent-core";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { toolWireSchema } from "@lina-agent-runtime/ai/utils/schema";
+import { AsyncJobManager } from "@lina-agent-runtime/coding-agent/async/job-manager";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentLifecycleManager } from "@lina-agent-runtime/coding-agent/registry/agent-lifecycle";
+import { AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import { TaskTool } from "@lina-agent-runtime/coding-agent/task";
+import * as discoveryModule from "@lina-agent-runtime/coding-agent/task/discovery";
+import * as executorModule from "@lina-agent-runtime/coding-agent/task/executor";
+import type { ExecutorOptions } from "@lina-agent-runtime/coding-agent/task/executor";
+import {
+	cfgTaskDisabledAgents,
+	cfgTaskEnableEffort,
+	cfgTaskStructured,
+} from "@lina-agent-runtime/coding-agent/task/settings";
+import type { SingleResult, TaskParams } from "@lina-agent-runtime/coding-agent/task/task-details";
+import type { AgentDefinition } from "@lina-agent-runtime/coding-agent/task/types";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { isRecord } from "@lina-agent-runtime/utils";
 
 const taskAgent: AgentDefinition = {
 	name: "task",

@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Process } from "@lina-engine/natives";
+import { Process } from "@lina-agent-runtime/natives";
 import { isParentWatchdogRequest } from "../src/subprocess/parent-watchdog";
 
 const FIXTURE = path.join(import.meta.dir, "fixtures", "parent-watchdog-orphan.ts");

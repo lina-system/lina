@@ -1,4 +1,4 @@
-import { untilAborted } from "@lina-engine/utils";
+import { untilAborted } from "@lina-agent-runtime/utils";
 import type { Api, Model } from "../types";
 
 /**

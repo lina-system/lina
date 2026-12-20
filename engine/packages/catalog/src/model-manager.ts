@@ -1,5 +1,5 @@
-import { type } from "@lina-engine/schema";
-import { logger, VERSION } from "@lina-engine/utils";
+import { type } from "@lina-agent-runtime/schema";
+import { logger, VERSION } from "@lina-agent-runtime/utils";
 import { buildModel } from "./build";
 import { collapseBuiltVariants } from "./compat/collapse";
 import { applyCatalogMetrics, CatalogMetricsIndex } from "./identity/metrics";

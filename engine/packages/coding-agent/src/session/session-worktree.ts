@@ -1,9 +1,9 @@
 /** Session relocation and exit policy for worktrees created by `/wt`. */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import * as vcs from "@lina-engine/natives/vcs";
+import * as vcs from "@lina-agent-runtime/natives/vcs";
 import { sanitizeDisplayLines, sanitizeDisplayWarnings, shortenPath } from "../utils/render-utils";
-import { $which, logger } from "@lina-engine/utils";
+import { $which, logger } from "@lina-agent-runtime/utils";
 import type { SettingValueOf } from "../config/registry";
 import type { Settings } from "../config/settings";
 import { cfgWorktreeCleanSource, type cfgWorktreeOnExit } from "../task/settings";

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import { resolveResponsesWebSocketPreference as prefer } from "@lina-engine/catalog/compat/responses-websocket";
-import type { Api, ModelSpec } from "@lina-engine/catalog/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { resolveResponsesWebSocketPreference as prefer } from "@lina-agent-runtime/catalog/compat/responses-websocket";
+import type { Api, ModelSpec } from "@lina-agent-runtime/catalog/types";
 import { spec } from "./helpers/ucatalog2";
 
 const responses = (overrides: Partial<ModelSpec<Api>> = {}) =>

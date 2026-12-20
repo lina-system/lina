@@ -8,11 +8,11 @@
  * anything timestamp-shaped is a seek position.
  */
 import * as path from "node:path";
-import { rasterizeSvg } from "@lina-engine/natives";
+import { rasterizeSvg } from "@lina-agent-runtime/natives";
 import { isVideoPath } from "./video-preview";
-import { untilAborted } from "@lina-engine/utils/abortable";
-import { TempDir } from "@lina-engine/utils/temp";
-import { $which } from "@lina-engine/utils/which";
+import { untilAborted } from "@lina-agent-runtime/utils/abortable";
+import { TempDir } from "@lina-agent-runtime/utils/temp";
+import { $which } from "@lina-agent-runtime/utils/which";
 
 const VIDEO_MIME_BY_EXT: Record<string, string> = {
 	".mp4": "video/mp4",

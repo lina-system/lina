@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { $which, untilAborted } from "@lina-engine/utils";
+import { $which, untilAborted } from "@lina-agent-runtime/utils";
 import { ToolError } from "../tools/tool-errors";
 import { REJECT_PROMPT_COMMAND } from "../exec/non-interactive-env";
 import { ToolAbortError, throwIfAborted } from "../tools/tool-errors";

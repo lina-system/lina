@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import type { Subprocess } from "bun";
 import { useSessionHarness } from "./helpers/agent-session-9";
 

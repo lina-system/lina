@@ -35,10 +35,10 @@ use std::{
 };
 
 use futures::FutureExt;
+use lina_agent_runtime_shell::cancel as core_cancel;
+pub use lina_agent_runtime_shell::cancel::{AbortReason, AbortToken};
+use lina_agent_runtime_vfs::{BlockingFs, Fs};
 use napi::{Env, Error, Result, Status, Task, bindgen_prelude::*};
-use omp_shell::cancel as core_cancel;
-pub use omp_shell::cancel::{AbortReason, AbortToken};
-use omp_vfs::{BlockingFs, Fs};
 use tokio::task::JoinHandle;
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
@@ -163,9 +163,10 @@ impl CancelToken {
 	}
 }
 
-/// The N-API error for a omp-xfs walk whose root could not be read.
-pub fn walk_failure(err: omp_xfs::walk::WalkError) -> Error {
-	let omp_xfs::walk::WalkError::Root { path, error } = err;
+/// The N-API error for a lina-agent-runtime-xfs walk whose root could not be
+/// read.
+pub fn walk_failure(err: lina_agent_runtime_xfs::walk::WalkError) -> Error {
+	let lina_agent_runtime_xfs::walk::WalkError::Root { path, error } = err;
 	Error::from_reason(format!("Native directory scan failed for {}: {error}", path.display()))
 }
 
@@ -523,10 +524,10 @@ where
 ///
 /// Separate from the addon's scheduler pool on purpose, and the separation has
 /// to be a *runtime* rather than a thread: the walkers spawn their own tasks
-/// for directory work (`omp_xfs`'s root scan and per-directory workers,
-/// grep's executor and feeder), and a spawned task runs on the runtime it was
-/// spawned from. Driving the parent elsewhere — on a blocking thread, say —
-/// moves nothing, because `Handle::current()` inside it is still the host
+/// for directory work (`lina_agent_runtime_xfs`'s root scan and per-directory
+/// workers, grep's executor and feeder), and a spawned task runs on the runtime
+/// it was spawned from. Driving the parent elsewhere — on a blocking thread,
+/// say — moves nothing, because `Handle::current()` inside it is still the host
 /// runtime and every child lands back on the host's workers. Spawning the
 /// parent here makes the whole descendant tree inherit this runtime.
 ///
@@ -580,7 +581,7 @@ where
 	// do for long, so the walks ran on after their callers had timed out.
 	// Every walk the work starts reads this flag at its next directory
 	// instead.
-	let stop = omp_xfs::walk::Stop::new();
+	let stop = lina_agent_runtime_xfs::walk::Stop::new();
 	let _stop_on_exit = stop.clone().on_drop();
 	let spawned = FS_RUNTIME.spawn(async move {
 		let _work = native_work();

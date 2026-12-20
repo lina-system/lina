@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { type MCPServer, mcpCapability } from "@lina-engine/coding-agent/capability/mcp";
-import { loadCapability } from "@lina-engine/coding-agent/discovery";
-import { TempDir } from "@lina-engine/utils";
+import { type MCPServer, mcpCapability } from "@lina-agent-runtime/coding-agent/capability/mcp";
+import { loadCapability } from "@lina-agent-runtime/coding-agent/discovery";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { restoreEnvValue } from "../helpers/settings-test-state";
 import { writeFiles } from "../helpers/tcodingagen30-discovery-context";
 

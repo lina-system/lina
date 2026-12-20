@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@lina-engine/schema/ark";
+import { type } from "@lina-agent-runtime/schema/ark";
 
 const objectSchema = (foo: object) => ({ type: "object", properties: { foo }, required: ["foo"] });
 const draft2020 = "https://json-schema.org/draft/2020-12/schema";

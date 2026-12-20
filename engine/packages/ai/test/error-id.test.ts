@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import type { AssistantMessage } from "@lina-engine/ai";
-import * as AIError from "@lina-engine/ai/error";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import * as AIError from "@lina-agent-runtime/ai/error";
 
 import { assistant } from "./helpers/tai7";
 

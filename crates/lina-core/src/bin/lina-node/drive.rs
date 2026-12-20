@@ -870,7 +870,12 @@ async fn engine_probe_slot(
         readonly: false,
     }];
     mounts.extend(mount);
-    let path = home.to_string_lossy().into_owned();
+    let natives = home.join("natives");
+    let mut env = vec![("HOME".to_owned(), home.to_string_lossy().into_owned())];
+    env.extend(
+        lina_core::wire::pump::runtime_env(&home, &natives)
+            .map(|(k, v)| (k.to_owned(), v.to_string_lossy().into_owned())),
+    );
     let spec = SlotSpec {
         reservation: None,
         name: slot::container_name(Uuid::new_v4()),
@@ -879,14 +884,7 @@ async fn engine_probe_slot(
         cpus: cfg.cpus,
         workdir: home.clone(),
         mounts,
-        env: vec![
-            ("HOME".into(), path.clone()),
-            ("LINA_ENGINE_HOME".into(), path),
-            (
-                "LINA_ENGINE_NATIVES_DIR".into(),
-                home.join("natives").to_string_lossy().into_owned(),
-            ),
-        ],
+        env,
         secret_env: vec![],
         gpu: None,
         user: Some(slot::current_uid_gid()),
@@ -2252,7 +2250,7 @@ case "$*" in
   *--help*) echo '  --label list   Set metadata labels';;
   'image inspect '*stable) echo sha256:retained;;
   'image inspect '*sha256:retained) echo sha256:retained;;
-  'create '*"sha256:retained lina-engine-test-652 lina") touch created; echo slot;;
+  'create '*"sha256:retained lina-agent-runtime-test-652 lina") touch created; echo slot;;
   'start -a -i '*) test -f created; echo '{"type":"hello","build":"image-engine","version":1}'; read -r line;;
   'rm '*) rm -f created;;
   *) exit 1;;
@@ -2280,7 +2278,7 @@ esac
             None,
         ));
         let folder = Folder::open(root, task).unwrap();
-        let binary = Path::new("/usr/local/bin/lina-engine-test-652");
+        let binary = Path::new("/usr/local/bin/lina-agent-runtime-test-652");
         let home = root.join("home");
         fs::create_dir(&home).unwrap();
         let owner = Owner::for_run(given.run, given.goal, Duration::from_secs(90)).unwrap();

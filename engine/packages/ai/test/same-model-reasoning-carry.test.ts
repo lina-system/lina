@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { convertMessages } from "@lina-engine/ai/providers/openai-completions";
-import { streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
-import { stream } from "@lina-engine/ai/stream";
-import type { Api, AssistantMessage, Message, Model, ModelSpec } from "@lina-engine/ai/types";
+import { convertMessages } from "@lina-agent-runtime/ai/providers/openai-completions";
+import { streamOpenAIResponses } from "@lina-agent-runtime/ai/providers/openai-responses";
+import { stream } from "@lina-agent-runtime/ai/stream";
+import type { Api, AssistantMessage, Message, Model, ModelSpec } from "@lina-agent-runtime/ai/types";
 import { mockFetch } from "./helpers/fetch-mock";
 import { deltaChunk, sseResponse } from "./helpers/tai8";
 import { testModel } from "./helpers/uai2";

@@ -14,8 +14,8 @@
  * journal?.(message, userPrompt);
  * ```
  */
-import type { AssistantMessage } from "@lina-engine/ai";
-import { logger } from "@lina-engine/utils";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import { logger } from "@lina-agent-runtime/utils";
 import type { CompletionRecord } from "./session-entries";
 import type { SessionManager } from "./session-manager";
 

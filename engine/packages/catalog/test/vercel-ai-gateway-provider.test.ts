@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { vercelAiGatewayModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
+import { vercelAiGatewayModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
 import { discoverById, jsonFetch, listFetch } from "./helpers/ucatalog2";
 
 describe("Vercel AI Gateway provider", () => {

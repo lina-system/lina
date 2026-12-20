@@ -1,17 +1,17 @@
-import type { AgentMessage } from "@lina-engine/agent-core";
+import type { AgentMessage } from "@lina-agent-runtime/agent-core";
 import { customMessageEntryMessage, isUserRequestEntry, textContent } from "./transcript/transcript-entry";
 import {
 	canReplayRemoteCompaction,
 	getAnthropicCompactionPayload,
 	isTurnStartEntry,
-} from "@lina-engine/agent-core/compaction";
+} from "@lina-agent-runtime/agent-core/compaction";
 import {
 	coerceServiceTierByFamily,
 	type Model,
 	type OpenAIResponsesHistoryPayload,
 	type ServiceTierByFamily,
-} from "@lina-engine/ai";
-import { isRecord } from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai";
+import { isRecord } from "@lina-agent-runtime/utils";
 import {
 	createBranchSummaryMessage,
 	createCompactionSummaryMessage,

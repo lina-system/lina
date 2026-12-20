@@ -1,6 +1,6 @@
-import { type Api, type AuthStorage, type Model, withAuth } from "@lina-engine/ai";
+import { type Api, type AuthStorage, type Model, withAuth } from "@lina-agent-runtime/ai";
 import type { SearchCitation, SearchResponse, SearchSource, SearchUsage } from "../types";
-import { asRecord } from "@lina-engine/utils";
+import { asRecord } from "@lina-agent-runtime/utils";
 import { SearchProviderError } from "../../../web/search/types";
 import type { SearchParams } from "./base";
 import { SearchProvider } from "./base";

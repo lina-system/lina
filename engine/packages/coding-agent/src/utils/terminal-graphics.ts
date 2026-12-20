@@ -1,12 +1,12 @@
 import type * as Zlib from "node:zlib";
-import type { ImageContent } from "@lina-engine/ai";
+import type { ImageContent } from "@lina-agent-runtime/ai";
 
 let zlibCache: typeof Zlib | undefined;
 function inflateSync(buf: Zlib.InputType, options?: Zlib.ZlibOptions): Buffer {
 	if (!zlibCache) zlibCache = require("node:zlib") as typeof Zlib;
 	return zlibCache.inflateSync(buf, options);
 }
-import { decodeSixelToPngAsync } from "@lina-engine/natives";
+import { decodeSixelToPngAsync } from "@lina-agent-runtime/natives";
 import { MAX_IMAGE_INPUT_BYTES } from "./image-input";
 import { convertImageToPng } from "./png-conversion";
 import { encodeRawPng, PNG_SIGNATURE } from "./png-encode";

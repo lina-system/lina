@@ -1,11 +1,11 @@
 import { expect, it } from "bun:test";
-import { isFastModeUnsupported } from "@lina-engine/ai/error";
+import { isFastModeUnsupported } from "@lina-agent-runtime/ai/error";
 import {
 	clearAnthropicFastModeFallback,
 	isAnthropicFastModeFallbackDisabled,
 	streamAnthropic,
-} from "@lina-engine/ai/providers/anthropic";
-import type { Model, ProviderSessionState, ServiceTier } from "@lina-engine/ai/types";
+} from "@lina-agent-runtime/ai/providers/anthropic";
+import type { Model, ProviderSessionState, ServiceTier } from "@lina-agent-runtime/ai/types";
 import { withOfficialAnthropicEndpoint } from "./helpers";
 import { testModel, userMessage } from "./helpers/uai7";
 import { capturePayload } from "./helpers/uai8";

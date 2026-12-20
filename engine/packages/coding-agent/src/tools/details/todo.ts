@@ -1,6 +1,6 @@
-import { romanNumeral, sanitizeText } from "@lina-engine/utils";
+import { romanNumeral, sanitizeText } from "@lina-agent-runtime/utils";
 import { formatMoreItems } from "../../utils/render-utils";
-import { pluralize } from "@lina-engine/utils";
+import { pluralize } from "@lina-agent-runtime/utils";
 import { replaceTabs } from "../../utils/text-width";
 
 // =============================================================================

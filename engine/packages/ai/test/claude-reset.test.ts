@@ -4,9 +4,9 @@ import {
 	consumeClaudeResetCredit,
 	listClaudeResetCredits,
 	type UsageResetCredit,
-} from "@lina-engine/ai";
-import type { FetchImpl } from "@lina-engine/ai/types";
-import { claudeUsageProvider } from "@lina-engine/ai/usage/claude";
+} from "@lina-agent-runtime/ai";
+import type { FetchImpl } from "@lina-agent-runtime/ai/types";
+import { claudeUsageProvider } from "@lina-agent-runtime/ai/usage/claude";
 
 interface CapturedCall {
 	url: string;

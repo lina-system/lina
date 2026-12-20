@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use omp_vfs::Metadata;
+use lina_agent_runtime_vfs::Metadata;
 use uucore::fsext::MetadataTimeField;
 
 /// Formats provider mode bits for `ls`, `stat`, and `find` without requiring native metadata.

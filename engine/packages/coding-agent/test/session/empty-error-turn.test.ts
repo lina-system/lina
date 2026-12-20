@@ -1,6 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import type { AssistantMessage } from "@lina-engine/ai";
-import { isEmptyErrorTurn, sanitizeAssistantForReparentedHistory } from "@lina-engine/coding-agent/session/messages";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import {
+	isEmptyErrorTurn,
+	sanitizeAssistantForReparentedHistory,
+} from "@lina-agent-runtime/coding-agent/session/messages";
 import { assistant } from "../helpers/session-dirs-3";
 
 describe("isEmptyErrorTurn", () => {

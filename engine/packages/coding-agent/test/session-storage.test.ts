@@ -8,14 +8,14 @@ import {
 	IndexedSessionStorage,
 	type SessionStorageBackend,
 	type SessionStorageIndexEntry,
-} from "@lina-engine/coding-agent/session/indexed-session-storage";
+} from "@lina-agent-runtime/coding-agent/session/indexed-session-storage";
 import {
 	FileSessionStorage,
 	SessionLockError,
 	SessionWriteConflictError,
 	type WriteTextAtomicOptions,
-} from "@lina-engine/coding-agent/session/session-storage";
-import { serializeTitleSlot } from "@lina-engine/coding-agent/session/session-title-slot";
+} from "@lina-agent-runtime/coding-agent/session/session-storage";
+import { serializeTitleSlot } from "@lina-agent-runtime/coding-agent/session/session-title-slot";
 
 /** A backend whose every operation is a no-op unless overridden. */
 function stubBackend(overrides: Partial<SessionStorageBackend> = {}): SessionStorageBackend {

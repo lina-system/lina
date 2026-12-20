@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { TraversalError, type } from "@lina-engine/schema/ark";
+import { TraversalError, type } from "@lina-agent-runtime/schema/ark";
 
 it("errors can be thrown", () => {
 	const result = type("number")("invalid");

@@ -7,23 +7,23 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type } from "@lina-engine/schema";
-import type { AgentToolResult } from "@lina-engine/agent-core";
-import { buildOpenAiNativeHistory } from "@lina-engine/agent-core/compaction";
-import type { AssistantMessage, Context, ImageContent, Message } from "@lina-engine/ai";
-import { buildParams } from "@lina-engine/ai/providers/openai-responses";
+import { type } from "@lina-agent-runtime/schema";
+import type { AgentToolResult } from "@lina-agent-runtime/agent-core";
+import { buildOpenAiNativeHistory } from "@lina-agent-runtime/agent-core/compaction";
+import type { AssistantMessage, Context, ImageContent, Message } from "@lina-agent-runtime/ai";
+import { buildParams } from "@lina-agent-runtime/ai/providers/openai-responses";
 import type {
 	ResponseFileSearchToolCall,
 	ResponseFunctionWebSearch,
 	ResponseInputItem,
 	ResponseToolSearchOutputItemParam,
-} from "@lina-engine/ai/providers/openai-responses-wire";
-import { buildResponsesInput } from "@lina-engine/ai/providers/openai-shared";
-import { isJsonSchemaValueValid } from "@lina-engine/ai/utils/schema/json-schema-validator";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { richTextFromProviderText, richTextToMarkdownView } from "@lina-engine/coding-agent/atoms/format";
-import type { AsyncJob } from "@lina-engine/coding-agent/async";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
+} from "@lina-agent-runtime/ai/providers/openai-responses-wire";
+import { buildResponsesInput } from "@lina-agent-runtime/ai/providers/openai-shared";
+import { isJsonSchemaValueValid } from "@lina-agent-runtime/ai/utils/schema/json-schema-validator";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { richTextFromProviderText, richTextToMarkdownView } from "@lina-agent-runtime/coding-agent/atoms/format";
+import type { AsyncJob } from "@lina-agent-runtime/coding-agent/async";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
 import {
 	buildSecretObfuscator,
 	builtinCredentialSecretEntries,
@@ -32,7 +32,7 @@ import {
 	getSecretPlaceholderKey,
 	getSecretPlaceholderKeySync,
 	loadSecrets,
-} from "@lina-engine/coding-agent/secrets";
+} from "@lina-agent-runtime/coding-agent/secrets";
 import {
 	collectNativeReplayRegexSecretValues,
 	deobfuscateToolArguments,
@@ -41,21 +41,21 @@ import {
 	obfuscateProviderContext,
 	obfuscateToolArguments,
 	obfuscateToolResult,
-} from "@lina-engine/coding-agent/secrets/message-transform";
-import { type SecretEntry, SecretObfuscator } from "@lina-engine/coding-agent/secrets/obfuscator";
+} from "@lina-agent-runtime/coding-agent/secrets/message-transform";
+import { type SecretEntry, SecretObfuscator } from "@lina-agent-runtime/coding-agent/secrets/obfuscator";
 import {
 	sanitizeSecretFriendlyName,
 	secretEntriesNeedPlaceholderKey,
 	secretEntryNeedsPlaceholderKey,
 	stripPendingSecretPlaceholderSuffix,
-} from "@lina-engine/coding-agent/secrets/placeholder";
-import { compileSecretRegex } from "@lina-engine/coding-agent/secrets/regex";
-import { regexRematchesInContext } from "@lina-engine/coding-agent/secrets/replacement";
-import { cfgSecretsEnabled } from "@lina-engine/coding-agent/secrets/settings";
-import { buildAsyncResultBatchMessage } from "@lina-engine/coding-agent/session/async-job-delivery";
-import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
-import { TempDir } from "@lina-engine/utils";
-import { getActiveProfile, getAgentDir, setProfile } from "@lina-engine/utils/dirs";
+} from "@lina-agent-runtime/coding-agent/secrets/placeholder";
+import { compileSecretRegex } from "@lina-agent-runtime/coding-agent/secrets/regex";
+import { regexRematchesInContext } from "@lina-agent-runtime/coding-agent/secrets/replacement";
+import { cfgSecretsEnabled } from "@lina-agent-runtime/coding-agent/secrets/settings";
+import { buildAsyncResultBatchMessage } from "@lina-agent-runtime/coding-agent/session/async-job-delivery";
+import { convertToLlm } from "@lina-agent-runtime/coding-agent/session/messages";
+import { TempDir } from "@lina-agent-runtime/utils";
+import { getActiveProfile, getAgentDir, setProfile } from "@lina-agent-runtime/utils/dirs";
 
 type AssistantContent = AssistantMessage["content"][number];
 

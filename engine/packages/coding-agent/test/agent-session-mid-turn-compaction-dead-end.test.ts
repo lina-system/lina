@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "bun:test";
-import * as compactionModule from "@lina-engine/agent-core/compaction";
-import { createMockModel, type MockModelOptions, type MockResponse } from "@lina-engine/ai/providers/mock";
-import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { cfgCompaction } from "@lina-engine/coding-agent/session/context-settings";
+import * as compactionModule from "@lina-agent-runtime/agent-core/compaction";
+import { createMockModel, type MockModelOptions, type MockResponse } from "@lina-agent-runtime/ai/providers/mock";
+import { convertToLlm } from "@lina-agent-runtime/coding-agent/session/messages";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { cfgCompaction } from "@lina-agent-runtime/coding-agent/session/context-settings";
 import {
 	compactionResult,
 	inlineExtensionRunner,

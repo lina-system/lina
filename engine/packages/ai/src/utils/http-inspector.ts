@@ -1,6 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { getLogsDir, isBunTestRuntime, isEnoent, isRecord, logger } from "@lina-engine/utils";
+import { getLogsDir, isBunTestRuntime, isEnoent, isRecord, logger } from "@lina-agent-runtime/utils";
 import * as AIError from "../error/flags";
 import { appendRetryAfterHint, errorMessageText, getHeadersFromError } from "./retry-after.js";
 

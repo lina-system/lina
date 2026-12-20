@@ -1,7 +1,7 @@
-import type { Dialect as CatalogDialect } from "@lina-engine/catalog/identity";
+import type { Dialect as CatalogDialect } from "@lina-agent-runtime/catalog/identity";
 import type { Context, Message, ToolCall } from "../types";
 
-export type { Dialect } from "@lina-engine/catalog/identity";
+export type { Dialect } from "@lina-agent-runtime/catalog/identity";
 
 export type InbandScanEvent =
 	| { type: "text"; text: string }

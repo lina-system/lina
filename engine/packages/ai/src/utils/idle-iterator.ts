@@ -1,4 +1,4 @@
-import { $env } from "@lina-engine/utils";
+import { $env } from "@lina-agent-runtime/utils";
 import * as AIError from "../error";
 import type { LocalWorkSource } from "./event-stream";
 

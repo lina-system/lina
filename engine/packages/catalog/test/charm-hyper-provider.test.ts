@@ -1,13 +1,13 @@
 import { afterEach, beforeAll, describe, expect, test, vi } from "bun:test";
-import { getProviderDefinition } from "@lina-engine/ai/registry";
-import { getOAuthProviders } from "@lina-engine/ai/registry/oauth";
-import { getEnvApiKey } from "@lina-engine/ai/env-api-key";
-import { buildModel } from "@lina-engine/catalog/build";
-import { normalizeCharmHyperBaseUrl } from "@lina-engine/catalog/wire/charm-hyper";
-import { isCatalogDescriptor, resolveModelCacheProviderId } from "@lina-engine/catalog/provider-models";
-import { PROVIDER_DESCRIPTORS } from "@lina-engine/catalog/provider-models/descriptors";
-import { charmHyperModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
-import type { FetchImpl, Model, ModelSpec } from "@lina-engine/catalog/types";
+import { getProviderDefinition } from "@lina-agent-runtime/ai/registry";
+import { getOAuthProviders } from "@lina-agent-runtime/ai/registry/oauth";
+import { getEnvApiKey } from "@lina-agent-runtime/ai/env-api-key";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { normalizeCharmHyperBaseUrl } from "@lina-agent-runtime/catalog/wire/charm-hyper";
+import { isCatalogDescriptor, resolveModelCacheProviderId } from "@lina-agent-runtime/catalog/provider-models";
+import { PROVIDER_DESCRIPTORS } from "@lina-agent-runtime/catalog/provider-models/descriptors";
+import { charmHyperModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { FetchImpl, Model, ModelSpec } from "@lina-agent-runtime/catalog/types";
 
 function row(
 	id: string,

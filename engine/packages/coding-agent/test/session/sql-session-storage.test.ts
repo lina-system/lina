@@ -4,8 +4,11 @@
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
-import { serializeTitleSlot } from "@lina-engine/coding-agent/session/session-title-slot";
-import { SqlSessionStorage, type SqlSessionStorageClient } from "@lina-engine/coding-agent/session/sql-session-storage";
+import { serializeTitleSlot } from "@lina-agent-runtime/coding-agent/session/session-title-slot";
+import {
+	SqlSessionStorage,
+	type SqlSessionStorageClient,
+} from "@lina-agent-runtime/coding-agent/session/sql-session-storage";
 import { SQL } from "bun";
 
 const SCHEMA = `CREATE TABLE omp_session_files (path TEXT PRIMARY KEY, content TEXT NOT NULL, mtime_ms INTEGER NOT NULL, title TEXT, title_source TEXT, title_updated_at TEXT)`;

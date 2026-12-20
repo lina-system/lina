@@ -6,7 +6,7 @@ import {
 	formatAllValidationIssues,
 	formatValidationIssueHeadline,
 	summarizeValidationFailure,
-} from "@lina-engine/coding-agent/tools/output-schema-validator";
+} from "@lina-agent-runtime/coding-agent/tools/output-schema-validator";
 
 describe("buildOutputValidator", () => {
 	it("distinguishes absent, unconstrained, and reject-all schemas", () => {

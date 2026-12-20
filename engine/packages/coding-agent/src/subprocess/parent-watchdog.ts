@@ -1,4 +1,4 @@
-import { workerHostEntry } from "@lina-engine/utils/worker-host";
+import { workerHostEntry } from "@lina-agent-runtime/utils/worker-host";
 
 const PARENT_WATCHDOG_WORKER_ARG = "--parent-watchdog-worker";
 

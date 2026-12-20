@@ -1,4 +1,4 @@
-import type { ImageContent } from "@lina-engine/ai";
+import type { ImageContent } from "@lina-agent-runtime/ai";
 
 /** Converts an image to PNG, rejecting when the runtime cannot decode or encode it. */
 export async function convertImageToPng(image: ImageContent): Promise<ImageContent> {

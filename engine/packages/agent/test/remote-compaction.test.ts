@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import type { ServerWebSocket } from "bun";
-import { ThinkingLevel, Tokenizer } from "@lina-engine/agent-core";
+import { ThinkingLevel, Tokenizer } from "@lina-agent-runtime/agent-core";
 import {
 	type CompactionPreparation,
 	compact,
@@ -11,7 +11,7 @@ import {
 	prepareCompaction,
 	type SessionEntry,
 	type SummaryOptions,
-} from "@lina-engine/agent-core/compaction";
+} from "@lina-agent-runtime/agent-core/compaction";
 import {
 	buildCompactionV2Request,
 	buildOpenAiNativeHistory,
@@ -24,10 +24,10 @@ import {
 	shouldUseCompactionV2Streaming,
 	shouldUseOpenAiRemoteCompaction,
 	trimRemoteCompactionInputToContextWindow,
-} from "@lina-engine/agent-core/compaction/openai";
-import * as ai from "@lina-engine/ai";
-import { NO_AUTH_SENTINEL } from "@lina-engine/ai/auth-retry";
-import * as AIError from "@lina-engine/ai/error";
+} from "@lina-agent-runtime/agent-core/compaction/openai";
+import * as ai from "@lina-agent-runtime/ai";
+import { NO_AUTH_SENTINEL } from "@lina-agent-runtime/ai/auth-retry";
+import * as AIError from "@lina-agent-runtime/ai/error";
 import type {
 	AssistantMessage,
 	FetchImpl,
@@ -36,12 +36,12 @@ import type {
 	SimpleStreamOptions,
 	ToolResultMessage,
 	UserMessage,
-} from "@lina-engine/ai/types";
-import { __resetProxyCache } from "@lina-engine/ai/utils/proxy";
-import { buildModel } from "@lina-engine/catalog/build";
-import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
-import type { Api, ModelSpec } from "@lina-engine/catalog/types";
-import * as piUtils from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai/types";
+import { __resetProxyCache } from "@lina-agent-runtime/ai/utils/proxy";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { resolveCatalogPolicy } from "@lina-agent-runtime/catalog/compat/catalog-policy";
+import type { Api, ModelSpec } from "@lina-agent-runtime/catalog/types";
+import * as piUtils from "@lina-agent-runtime/utils";
 
 const { isRecord } = piUtils;
 const TEST_INSTALLATION_ID = "00000000-0000-4000-8000-000000000001";

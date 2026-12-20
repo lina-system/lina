@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import { fetchWithRetry, ptree } from "@lina-engine/utils";
+import { fetchWithRetry, ptree } from "@lina-agent-runtime/utils";
 
 const TOOL_DOWNLOAD_TIMEOUT_MS = 120_000;
 

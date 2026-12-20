@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { type AgentMessage, Tokenizer } from "@lina-engine/agent-core";
-import type { ShakeConfig } from "@lina-engine/agent-core/compaction";
+import { type AgentMessage, Tokenizer } from "@lina-agent-runtime/agent-core";
+import type { ShakeConfig } from "@lina-agent-runtime/agent-core/compaction";
 import {
 	AGGRESSIVE_SHAKE_CONFIG,
 	applyShakeRegion,
 	applyShakeRegions,
 	collectShakeRegions,
 	RESCUE_SHAKE_CONFIG,
-} from "@lina-engine/agent-core/compaction";
-import type { AssistantMessage, ImageContent, TextContent } from "@lina-engine/ai";
+} from "@lina-agent-runtime/agent-core/compaction";
+import type { AssistantMessage, ImageContent, TextContent } from "@lina-agent-runtime/ai";
 import { convertMessageToLlm } from "../src/compaction/messages";
 import { createAssistantMessage } from "./helpers";
 import { messageEntry, toolResult } from "./helpers/uagent2";

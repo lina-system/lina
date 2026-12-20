@@ -1,17 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import type { Api, Context, completeSimple, ImageContent, Model } from "@lina-engine/ai";
-import type { ModelSpec, SimpleStreamOptions } from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import { cfgOffline } from "@lina-engine/coding-agent/config/auxiliary-model-policy";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { CostGate } from "@lina-engine/coding-agent/session/cost-gate";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import type { Api, Context, completeSimple, ImageContent, Model } from "@lina-agent-runtime/ai";
+import type { ModelSpec, SimpleStreamOptions } from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { cfgOffline } from "@lina-agent-runtime/coding-agent/config/auxiliary-model-policy";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { CostGate } from "@lina-agent-runtime/coding-agent/session/cost-gate";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import {
 	type DescribeAttachedImagesDeps,
 	describeAttachedImagesForTextModel,
 	ImageDescriptions,
-} from "@lina-engine/coding-agent/utils/image-vision-fallback";
-import { TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/utils/image-vision-fallback";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { assistantMessage } from "../helpers/ucodingagen14";
 
 // 1x1 transparent PNG, and a second, distinct 1x1 red PNG.

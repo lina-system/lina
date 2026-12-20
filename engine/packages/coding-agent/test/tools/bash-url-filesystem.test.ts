@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { AsyncJobManager } from "@lina-engine/coding-agent/async";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { resolveLocalRoot } from "@lina-engine/coding-agent/internal-urls";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { BashTool } from "@lina-engine/coding-agent/tools/bash";
+import { AsyncJobManager } from "@lina-agent-runtime/coding-agent/async";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { resolveLocalRoot } from "@lina-agent-runtime/coding-agent/internal-urls";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { BashTool } from "@lina-agent-runtime/coding-agent/tools/bash";
 
 let tempDir: string;
 let localRoot: string;

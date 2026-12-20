@@ -1,4 +1,4 @@
-import { HeaderGenerator } from "@lina-engine/utils/headers";
+import { HeaderGenerator } from "@lina-agent-runtime/utils/headers";
 
 const generator = new HeaderGenerator({
 	browserListQuery: "last 3 versions",

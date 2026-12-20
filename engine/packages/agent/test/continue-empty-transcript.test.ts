@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { Agent } from "@lina-engine/agent-core";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { Agent } from "@lina-agent-runtime/agent-core";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
 
 // Regression #6344: a message queued on an empty transcript must open the turn; leaving it queued made the
 // RPC idle-drain re-arm `continue()` on every microtask until the process was OOM-killed.

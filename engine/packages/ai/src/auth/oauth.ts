@@ -1,5 +1,5 @@
-import { providerAccessOff } from "@lina-engine/catalog/compat/auth";
-import { untilAborted } from "@lina-engine/utils";
+import { providerAccessOff } from "@lina-agent-runtime/catalog/compat/auth";
+import { untilAborted } from "@lina-agent-runtime/utils";
 import * as AIError from "../error";
 import { getProviderDefinition, PASTE_CODE_LOGIN_PROVIDERS } from "../registry";
 import { assertProviderEnabled, loginRiskWarning } from "../registry/oauth";

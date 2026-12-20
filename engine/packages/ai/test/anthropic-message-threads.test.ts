@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
-import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
-import type { ContentBlockParam, MessageCreateParams } from "@lina-engine/ai/providers/anthropic-wire";
-import type { AnthropicOptions } from "@lina-engine/ai/providers/anthropic";
+import { streamAnthropic } from "@lina-agent-runtime/ai/providers/anthropic";
+import type { ContentBlockParam, MessageCreateParams } from "@lina-agent-runtime/ai/providers/anthropic-wire";
+import type { AnthropicOptions } from "@lina-agent-runtime/ai/providers/anthropic";
 import type {
 	AssistantMessage,
 	Context,
@@ -9,10 +9,10 @@ import type {
 	Message,
 	ProviderSessionState,
 	TextContent,
-} from "@lina-engine/ai/types";
-import { markPerCallContextMessage } from "@lina-engine/ai/utils/block-symbols";
-import { requestBodyText } from "@lina-engine/ai/utils/request-body";
-import { buildModel } from "@lina-engine/catalog/build";
+} from "@lina-agent-runtime/ai/types";
+import { markPerCallContextMessage } from "@lina-agent-runtime/ai/utils/block-symbols";
+import { requestBodyText } from "@lina-agent-runtime/ai/utils/request-body";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 import { withOfficialAnthropicEndpoint } from "./helpers";
 
 const THREADS_BETA = "message-threads-2026-08-12";

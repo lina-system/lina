@@ -1,5 +1,5 @@
-//! `omp_shell::process` command-line behavior and interactive prompts,
-//! with zsh parity checked against `/bin/zsh`.
+//! `lina_agent_runtime_shell::process` command-line behavior and interactive
+//! prompts, with zsh parity checked against `/bin/zsh`.
 
 #![cfg(unix)]
 
@@ -7,7 +7,7 @@ mod pty_support;
 
 use std::{io, os::unix::process::CommandExt, path::Path, process::Command};
 
-use omp_shell::sys::proc::{self, ProcState};
+use lina_agent_runtime_shell::sys::proc::{self, ProcState};
 use pty_support::{Spawn, TIMEOUT};
 
 fn run(program: &str, args: &[&str]) -> (Vec<u8>, Vec<u8>, Option<i32>) {

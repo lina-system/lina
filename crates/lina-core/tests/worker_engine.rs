@@ -21,7 +21,7 @@ impl Task {
     }
 
     fn script(&self, body: &str) -> PathBuf {
-        let path = self.0.join("lina-engine");
+        let path = self.0.join("lina-agent-runtime");
         let script = format!(
             "#!/bin/sh\nset -eu\ntest \"$1\" = lina\necho '{{\"type\":\"hello\",\"version\":1}}'\n{body}\n"
         );
@@ -294,7 +294,7 @@ async fn the_engine_resumes_after_a_failed_request_without_repeating_a_completed
     use serde_json::json;
 
     let task = Task::new();
-    let program = PathBuf::from(std::env::var_os("LINA_ENGINE").unwrap());
+    let program = PathBuf::from(std::env::var_os("LINA_AGENT_RUNTIME").unwrap());
     let model = Magpie::start(vec![
         Reply::Calls(vec![("once".into(), "save_receipt".into(), json!({}))]),
         Reply::Status(503, "Try later".into()),

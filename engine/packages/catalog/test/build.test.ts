@@ -3,20 +3,20 @@ import { describe, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { buildDiscoveredModel, buildModel } from "@lina-engine/catalog/build";
-import { isOfficialAnthropicApiUrl } from "@lina-engine/catalog/compat/anthropic";
-import { resolveModelPolicy } from "@lina-engine/catalog/compat/resolve";
-import { Effort } from "@lina-engine/catalog/effort";
-import { defaultSupportedEffort } from "@lina-engine/catalog/model-thinking";
-import { readModelCache, writeModelCache } from "@lina-engine/catalog/model-cache";
-import { fingerprintStaticModels, resolveProviderModels } from "@lina-engine/catalog/model-manager";
-import * as bundled from "@lina-engine/catalog/models";
-import { toModelSpec } from "@lina-engine/catalog/provider-models/bundled-references";
+import { buildDiscoveredModel, buildModel } from "@lina-agent-runtime/catalog/build";
+import { isOfficialAnthropicApiUrl } from "@lina-agent-runtime/catalog/compat/anthropic";
+import { resolveModelPolicy } from "@lina-agent-runtime/catalog/compat/resolve";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { defaultSupportedEffort } from "@lina-agent-runtime/catalog/model-thinking";
+import { readModelCache, writeModelCache } from "@lina-agent-runtime/catalog/model-cache";
+import { fingerprintStaticModels, resolveProviderModels } from "@lina-agent-runtime/catalog/model-manager";
+import * as bundled from "@lina-agent-runtime/catalog/models";
+import { toModelSpec } from "@lina-agent-runtime/catalog/provider-models/bundled-references";
 import {
 	deepinfraModelManagerOptions,
 	openrouterModelManagerOptions,
-} from "@lina-engine/catalog/provider-models/openai-compat";
-import type { Api, Model, ModelSpec } from "@lina-engine/catalog/types";
+} from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { Api, Model, ModelSpec } from "@lina-agent-runtime/catalog/types";
 
 const { getBundledModel, getBundledModels, getBundledModelSlice } = bundled;
 

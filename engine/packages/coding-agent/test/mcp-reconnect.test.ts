@@ -6,21 +6,21 @@ import {
 	createMCPJsonRpcError,
 	MCPTransportError,
 	normalizeMCPTransportError,
-} from "@lina-engine/coding-agent/mcp/errors";
-import { disposeLocalMcpHost } from "@lina-engine/coding-agent/mcp/host/local";
-import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
-import type { MCPReconnect } from "@lina-engine/coding-agent/mcp/tool-bridge";
+} from "@lina-agent-runtime/coding-agent/mcp/errors";
+import { disposeLocalMcpHost } from "@lina-agent-runtime/coding-agent/mcp/host/local";
+import { MCPManager } from "@lina-agent-runtime/coding-agent/mcp/manager";
+import type { MCPReconnect } from "@lina-agent-runtime/coding-agent/mcp/tool-bridge";
 import {
 	createLegacyMCPToolName,
 	createMCPToolName,
 	deduplicateMCPToolsByName,
 	isRetriableConnectionError,
 	MCPTool,
-} from "@lina-engine/coding-agent/mcp/tool-bridge";
-import type { MCPImageContent } from "@lina-engine/coding-agent/tools/details/mcp";
-import type { MCPServerConnection, MCPToolCallResult, MCPTransport } from "@lina-engine/coding-agent/mcp/types";
-import { ToolAbortError } from "@lina-engine/coding-agent/tools/tool-errors";
-import { logger, removeWithRetries } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/mcp/tool-bridge";
+import type { MCPImageContent } from "@lina-agent-runtime/coding-agent/tools/details/mcp";
+import type { MCPServerConnection, MCPToolCallResult, MCPTransport } from "@lina-agent-runtime/coding-agent/mcp/types";
+import { ToolAbortError } from "@lina-agent-runtime/coding-agent/tools/tool-errors";
+import { logger, removeWithRetries } from "@lina-agent-runtime/utils";
 import { asGlobalFetch } from "./helpers/fetch-mock";
 
 /** Create a minimal mock transport where `request` is controlled by the caller. */

@@ -1,8 +1,11 @@
 import { describe, expect, it, test } from "bun:test";
-import { nativeLibraryPathOverlay, workerEnvFromParent } from "@lina-engine/coding-agent/subprocess/worker-client";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { cfgProvidersTinyModelDevice } from "@lina-engine/coding-agent/session/settings";
-import { tinyWorkerEnvOverlay } from "@lina-engine/coding-agent/tiny/title-client";
+import {
+	nativeLibraryPathOverlay,
+	workerEnvFromParent,
+} from "@lina-agent-runtime/coding-agent/subprocess/worker-client";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { cfgProvidersTinyModelDevice } from "@lina-agent-runtime/coding-agent/session/settings";
+import { tinyWorkerEnvOverlay } from "@lina-agent-runtime/coding-agent/tiny/title-client";
 
 describe("workerEnvFromParent", () => {
 	it("drops inherited git repo-location overrides but keeps an explicit overlay", () => {

@@ -1,5 +1,5 @@
-import { USER_AGENT, getInstallId, untilAborted } from "@lina-engine/utils";
-import * as logger from "@lina-engine/utils/logger";
+import { USER_AGENT, getInstallId, untilAborted } from "@lina-agent-runtime/utils";
+import * as logger from "@lina-agent-runtime/utils/logger";
 import { toClinePassPublicModelId } from "../cline-pass-model-id";
 import {
 	apiRouteExactModelIds,

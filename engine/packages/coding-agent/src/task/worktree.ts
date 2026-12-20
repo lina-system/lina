@@ -3,10 +3,18 @@ import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { VcsCommitAuthor, VcsGitRepo } from "@lina-engine/natives";
-import * as natives from "@lina-engine/natives";
-import * as vcs from "@lina-engine/natives/vcs";
-import { errorMessage, formatBytes, getWorktreeDir, isEnoent, isEnotdir, logger, Snowflake } from "@lina-engine/utils";
+import type { VcsCommitAuthor, VcsGitRepo } from "@lina-agent-runtime/natives";
+import * as natives from "@lina-agent-runtime/natives";
+import * as vcs from "@lina-agent-runtime/natives/vcs";
+import {
+	errorMessage,
+	formatBytes,
+	getWorktreeDir,
+	isEnoent,
+	isEnotdir,
+	logger,
+	Snowflake,
+} from "@lina-agent-runtime/utils";
 import type { SettingValueOf } from "../config/registry";
 
 import { patchSectionPaths, splitPatchSections } from "../utils/git-diff-paths";

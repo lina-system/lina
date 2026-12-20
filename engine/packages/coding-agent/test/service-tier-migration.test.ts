@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { ServiceTierByFamily } from "@lina-engine/ai";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import type { ServiceTierByFamily } from "@lina-agent-runtime/ai";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import {
 	resolveAgentServiceTierOverride,
 	validateAgentServiceTierOverrides,
-} from "@lina-engine/coding-agent/config/service-tier";
-import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
-import { getProjectAgentDir, TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/config/service-tier";
+import { resetSettingsForTest, Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentStorage } from "@lina-agent-runtime/coding-agent/session/agent-storage";
+import { getProjectAgentDir, TempDir } from "@lina-agent-runtime/utils";
 import { YAML } from "bun";
 import { beginSettingsTest, restoreSettingsTestState, type SettingsTestState } from "./helpers/settings-test-state";
 
@@ -19,7 +19,7 @@ import {
 	cfgTierGoogle,
 	cfgTierOpenai,
 	cfgTierSubagent,
-} from "@lina-engine/coding-agent/session/settings";
+} from "@lina-agent-runtime/coding-agent/session/settings";
 
 const openAIModel = getBundledModel("openai-codex", "gpt-5.6-sol");
 const anthropicModel = getBundledModel("anthropic", "claude-sonnet-4-5");

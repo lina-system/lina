@@ -1,32 +1,35 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
-import { ASYNC_JOB_MANAGER_SHUTDOWN_REASON, AsyncJobManager } from "@lina-engine/coding-agent/async";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { IrcBus } from "@lina-engine/coding-agent/irc/bus";
-import type { IrcMessage } from "@lina-engine/coding-agent/irc/irc-types";
+import { ASYNC_JOB_MANAGER_SHUTDOWN_REASON, AsyncJobManager } from "@lina-agent-runtime/coding-agent/async";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { IrcBus } from "@lina-agent-runtime/coding-agent/irc/bus";
+import type { IrcMessage } from "@lina-agent-runtime/coding-agent/irc/irc-types";
 import type {
 	AgentDefinition,
 	SubagentLifecyclePayload,
 	SubagentProgressPayload,
-} from "@lina-engine/coding-agent/task/types";
-import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, TASK_SUBAGENT_PROGRESS_CHANNEL } from "@lina-engine/coding-agent/task/types";
-import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
-import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
-import { registerPersistedSubagents } from "@lina-engine/coding-agent/registry/persisted-agents";
-import type { CreateAgentSessionOptions } from "@lina-engine/coding-agent/sdk";
-import { INTERRUPTED_TURN_ERROR } from "@lina-engine/coding-agent/session/exit-diagnostics";
-import type { CustomMessage } from "@lina-engine/coding-agent/session/messages";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+} from "@lina-agent-runtime/coding-agent/task/types";
+import {
+	TASK_SUBAGENT_LIFECYCLE_CHANNEL,
+	TASK_SUBAGENT_PROGRESS_CHANNEL,
+} from "@lina-agent-runtime/coding-agent/task/types";
+import { AgentLifecycleManager } from "@lina-agent-runtime/coding-agent/registry/agent-lifecycle";
+import { AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import { registerPersistedSubagents } from "@lina-agent-runtime/coding-agent/registry/persisted-agents";
+import type { CreateAgentSessionOptions } from "@lina-agent-runtime/coding-agent/sdk";
+import { INTERRUPTED_TURN_ERROR } from "@lina-agent-runtime/coding-agent/session/exit-diagnostics";
+import type { CustomMessage } from "@lina-agent-runtime/coding-agent/session/messages";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import {
 	attachIrcWakeTurnMonitor,
 	buildBudgetNotice,
 	type ExecutorOptions,
 	resolveSoftRequestBudget,
 	runSubprocess,
-} from "@lina-engine/coding-agent/task/executor";
-import { cfgTaskAgentSoftRequestBudget } from "@lina-engine/coding-agent/task/settings";
-import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
-import { TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/task/executor";
+import { cfgTaskAgentSoftRequestBudget } from "@lina-agent-runtime/coding-agent/task/settings";
+import { EventBus } from "@lina-agent-runtime/coding-agent/utils/event-bus";
+import { TempDir } from "@lina-agent-runtime/utils";
 import {
 	assistantText,
 	executorOptions,

@@ -4,12 +4,12 @@
  * consumed handoff.
  */
 import { expect, it, vi } from "bun:test";
-import { Effort } from "@lina-engine/ai";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
-import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
-import { runSubprocess } from "@lina-engine/coding-agent/task/executor";
+import { Effort } from "@lina-agent-runtime/ai";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { AgentLifecycleManager } from "@lina-agent-runtime/coding-agent/registry/agent-lifecycle";
+import { AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import { runSubprocess } from "@lina-agent-runtime/coding-agent/task/executor";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 import { localSession } from "../helpers/local-session";
 import {

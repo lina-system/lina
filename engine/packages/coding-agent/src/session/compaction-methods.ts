@@ -3,9 +3,9 @@
 import {
 	type CompactionSettings as EngineCompactionSettings,
 	shouldUseProviderNativeCompaction,
-} from "@lina-engine/agent-core/compaction";
-import type { Model } from "@lina-engine/ai";
-import { sendsImageInputOnWire } from "@lina-engine/ai/providers/vision-guard";
+} from "@lina-agent-runtime/agent-core/compaction";
+import type { Model } from "@lina-agent-runtime/ai";
+import { sendsImageInputOnWire } from "@lina-agent-runtime/ai/providers/vision-guard";
 import type { CompactionSettings } from "./context-settings";
 
 /** Choices presented by the ordered compaction-method setting. */

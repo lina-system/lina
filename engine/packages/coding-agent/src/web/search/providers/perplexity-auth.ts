@@ -1,5 +1,5 @@
-import type { AuthStorage, OAuthAccess } from "@lina-engine/ai";
-import { $env } from "@lina-engine/utils";
+import type { AuthStorage, OAuthAccess } from "@lina-agent-runtime/ai";
+import { $env } from "@lina-agent-runtime/utils";
 
 export const PERPLEXITY_CHAT_BASE_URL = "https://api.perplexity.ai";
 export const PERPLEXITY_RESPONSES_BASE_URL = "https://api.perplexity.ai/v1";

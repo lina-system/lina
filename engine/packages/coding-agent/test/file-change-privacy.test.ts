@@ -1,12 +1,12 @@
 import { expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { getFileChangePrivacy } from "@lina-engine/coding-agent/exec/file-change-privacy";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { type FileChangePrivacy, TouchSession } from "@lina-engine/natives";
-import { __saveDirsForTests, setAgentDir, setProfile } from "@lina-engine/utils/dirs";
-import { TempDir } from "@lina-engine/utils/temp";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { getFileChangePrivacy } from "@lina-agent-runtime/coding-agent/exec/file-change-privacy";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { type FileChangePrivacy, TouchSession } from "@lina-agent-runtime/natives";
+import { __saveDirsForTests, setAgentDir, setProfile } from "@lina-agent-runtime/utils/dirs";
+import { TempDir } from "@lina-agent-runtime/utils/temp";
 import { withEnv } from "./helpers/Ucodingagen4";
 import { initRepo } from "./helpers/tcodingagen38";
 import { trackedFilesPrefix } from "./helpers/tracked-files";
@@ -142,7 +142,7 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
 	async () => {
 		await using temp = await TempDir.create(trackedFilesPrefix("omp-touch-xdg-"));
 		await initRepo(temp.path());
-		const roots = [temp.join("data", "omp"), temp.join("state", "lina-engine"), temp.join("cache", "omp")];
+		const roots = [temp.join("data", "omp"), temp.join("state", "lina-agent-runtime"), temp.join("cache", "omp")];
 		for (const root of roots) await fs.mkdir(path.join(root, "profiles", "touch-test"), { recursive: true });
 		const restore = __saveDirsForTests();
 		try {

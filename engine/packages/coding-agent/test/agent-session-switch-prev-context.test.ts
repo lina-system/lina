@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
-import type { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions";
-import { buildSessionContextView } from "@lina-engine/coding-agent/session/context-view";
-import type { BuildSessionContextOptions } from "@lina-engine/coding-agent/session/session-context";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import type { ExtensionRunner } from "@lina-agent-runtime/coding-agent/extensibility/extensions";
+import { buildSessionContextView } from "@lina-agent-runtime/coding-agent/session/context-view";
+import type { BuildSessionContextOptions } from "@lina-agent-runtime/coding-agent/session/session-context";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import { createTestSession, disposeTestSessions, harnessDir } from "./helpers/t-agent-session-7";
 
 function dir(name: string): string {

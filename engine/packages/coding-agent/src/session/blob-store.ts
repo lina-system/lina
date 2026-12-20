@@ -7,8 +7,8 @@ import {
 	BLOB_PREFIX,
 	isBlobRef,
 	parseBlobRef as parseCanonicalBlobRef,
-} from "@lina-engine/ai/utils/blob-ref";
-import { isEexist, isEnoent, logger, Snowflake } from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai/utils/blob-ref";
+import { isEexist, isEnoent, logger, Snowflake } from "@lina-agent-runtime/utils";
 
 export interface LazyFrameData {
 	bytes: number;
@@ -305,7 +305,7 @@ export class BlobStore {
  * single choke point that keeps every resolution path confined to the blob dir:
  * `get`/`getSync` feed this value into `path.join(this.dir, hash)`, so an
  * unvalidated `../` suffix would otherwise escape the store and read arbitrary files.
- * The prefix and hash grammar come from `@lina-engine/ai/utils/blob-ref`.
+ * The prefix and hash grammar come from `@lina-agent-runtime/ai/utils/blob-ref`.
  */
 export function parseBlobRef(data: string): string | null {
 	if (!isBlobRef(data)) return null;

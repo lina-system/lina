@@ -1,5 +1,5 @@
 {
-	"name": "@lina-engine/ai",
+	"name": "@lina-agent-runtime/ai",
 	"version": "19.4.6",
 	"description": "Unified LLM API with automatic model discovery and provider configuration",
 	"keywords": [
@@ -109,11 +109,11 @@
 		"fmt": "oxfmt --no-error-on-unmatched-pattern 'src/**/*.{ts,tsx}' '{test,bench,examples,scripts}/**/*.ts' '*.ts'"
 	},
 	"dependencies": {
-		"@lina-engine/schema": "catalog:",
-		"@lina-engine/catalog": "catalog:",
-		"@lina-engine/natives": "catalog:",
-		"@lina-engine/utils": "catalog:",
-		"@lina-engine/wire": "catalog:"
+		"@lina-agent-runtime/schema": "catalog:",
+		"@lina-agent-runtime/catalog": "catalog:",
+		"@lina-agent-runtime/natives": "catalog:",
+		"@lina-agent-runtime/utils": "catalog:",
+		"@lina-agent-runtime/wire": "catalog:"
 	},
 	"devDependencies": {
 		"@types/bun": "catalog:"

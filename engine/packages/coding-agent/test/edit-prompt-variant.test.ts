@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { editDescription } from "@lina-engine/natives";
-import { resolveEditToolDescription } from "@lina-engine/coding-agent/edit";
+import { editDescription } from "@lina-agent-runtime/natives";
+import { resolveEditToolDescription } from "@lina-agent-runtime/coding-agent/edit";
 
 describe("resolveEditToolDescription", () => {
 	test("renders the compact prompt for models whose catalog policy selects it", () => {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "bun:test";
 import * as path from "node:path";
-import { type AgentMessage, Tokenizer } from "@lina-engine/agent-core";
+import { type AgentMessage, Tokenizer } from "@lina-agent-runtime/agent-core";
 import {
 	type CompactionPreparation,
 	type CompactionSettings,
@@ -15,12 +15,12 @@ import {
 	resolveThresholdTokens,
 	shouldCompact,
 	type SummaryOptions,
-} from "@lina-engine/agent-core/compaction/compaction";
-import * as ai from "@lina-engine/ai";
-import { encodeTextSignatureV1 } from "@lina-engine/ai/providers/openai-shared";
-import type { AssistantMessage, Model, ProviderPayload, Usage } from "@lina-engine/ai/types";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { buildSessionContext } from "@lina-engine/coding-agent/session/session-context";
+} from "@lina-agent-runtime/agent-core/compaction/compaction";
+import * as ai from "@lina-agent-runtime/ai";
+import { encodeTextSignatureV1 } from "@lina-agent-runtime/ai/providers/openai-shared";
+import type { AssistantMessage, Model, ProviderPayload, Usage } from "@lina-agent-runtime/ai/types";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { buildSessionContext } from "@lina-agent-runtime/coding-agent/session/session-context";
 import type {
 	BranchSummaryEntry,
 	CompactionEntry,
@@ -30,9 +30,9 @@ import type {
 	SessionEntry,
 	SessionMessageEntry,
 	ThinkingLevelChangeEntry,
-} from "@lina-engine/coding-agent/session/session-entries";
-import { parseSessionEntries } from "@lina-engine/coding-agent/session/session-loader";
-import { migrateSessionEntries } from "@lina-engine/coding-agent/session/session-migrations";
+} from "@lina-agent-runtime/coding-agent/session/session-entries";
+import { parseSessionEntries } from "@lina-agent-runtime/coding-agent/session/session-loader";
+import { migrateSessionEntries } from "@lina-agent-runtime/coding-agent/session/session-migrations";
 import { mockFetch } from "./helpers/fetch-mock";
 import { e2eApiKey } from "./utilities";
 

@@ -1,5 +1,5 @@
-import { executeShell } from "@lina-engine/natives";
-import { $envExact, directoryIsEnterable, getProjectDir, logger, ptree, untilAborted } from "@lina-engine/utils";
+import { executeShell } from "@lina-agent-runtime/natives";
+import { $envExact, directoryIsEnterable, getProjectDir, logger, ptree, untilAborted } from "@lina-agent-runtime/utils";
 
 const COMMAND_FAILURE_RETRY_MS = 30_000;
 const commandResultCache = new Map<string, string>();

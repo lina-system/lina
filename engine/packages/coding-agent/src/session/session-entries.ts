@@ -1,8 +1,8 @@
-import type { AgentMessage } from "@lina-engine/agent-core";
+import type { AgentMessage } from "@lina-agent-runtime/agent-core";
 import type {
 	BranchSummaryEntry as CoreBranchSummaryEntry,
 	CompactionEntry as CoreCompactionEntry,
-} from "@lina-engine/agent-core/compaction/entries";
+} from "@lina-agent-runtime/agent-core/compaction/entries";
 import type {
 	ImageContent,
 	MessageAttribution,
@@ -11,7 +11,7 @@ import type {
 	StopReason,
 	TextContent,
 	Usage,
-} from "@lina-engine/ai";
+} from "@lina-agent-runtime/ai";
 import type { AiuTotals } from "./aiu-billing";
 import type { StructuredSubagentSchemaMode } from "../task/task-details";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
@@ -412,7 +412,7 @@ export interface TitleChangeEntry extends SessionEntryBase {
 	trigger?: string;
 }
 
-declare module "@lina-engine/agent-core/compaction/entries" {
+declare module "@lina-agent-runtime/agent-core/compaction/entries" {
 	interface CustomCompactionSessionEntries {
 		titleChange: TitleChangeEntry;
 		credentialPin: CredentialPinEntry;

@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { type } from "@lina-engine/schema";
-import type { AgentTool } from "@lina-engine/agent-core";
-import * as compactionModule from "@lina-engine/agent-core/compaction";
-import type { Model, SimpleStreamOptions } from "@lina-engine/ai";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
-import { TodoTool, USER_TODO_EDIT_CUSTOM_TYPE } from "@lina-engine/coding-agent/tools";
-import { cfgTodoEnabled } from "@lina-engine/coding-agent/tools/settings";
+import { type } from "@lina-agent-runtime/schema";
+import type { AgentTool } from "@lina-agent-runtime/agent-core";
+import * as compactionModule from "@lina-agent-runtime/agent-core/compaction";
+import type { Model, SimpleStreamOptions } from "@lina-agent-runtime/ai";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { convertToLlm } from "@lina-agent-runtime/coding-agent/session/messages";
+import { TodoTool, USER_TODO_EDIT_CUSTOM_TYPE } from "@lina-agent-runtime/coding-agent/tools";
+import { cfgTodoEnabled } from "@lina-agent-runtime/coding-agent/tools/settings";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
 import {
 	createTestSession,

@@ -3,8 +3,8 @@ import {
 	isMCPTimeoutEnabled,
 	resolveMCPRequestDeadline,
 	resolveMCPTimeoutMs,
-} from "@lina-engine/coding-agent/mcp/timeout";
-import { logger } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/mcp/timeout";
+import { logger } from "@lina-agent-runtime/utils";
 
 const ORIGINAL_TIMEOUT = process.env.OMP_MCP_TIMEOUT_MS;
 

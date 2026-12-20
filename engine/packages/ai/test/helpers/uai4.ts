@@ -1,5 +1,5 @@
-import { streamSimple } from "@lina-engine/ai/stream";
-import type { Api, Context, Model, SimpleStreamOptions } from "@lina-engine/ai/types";
+import { streamSimple } from "@lina-agent-runtime/ai/stream";
+import type { Api, Context, Model, SimpleStreamOptions } from "@lina-agent-runtime/ai/types";
 
 export async function simplePayload<T, TApi extends Api = Api>(
 	model: Model<TApi>,

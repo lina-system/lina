@@ -1,12 +1,20 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { renderDemotedThinking } from "@lina-engine/ai/dialect";
-import { convertMessages, streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import type { AssistantMessage, Context, FetchImpl, Model, ModelSpec, Tool, ToolCall } from "@lina-engine/ai/types";
-import { removeDsmlToolMarkupLeak } from "@lina-engine/ai/utils/dsml-leak";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import { type } from "@lina-agent-runtime/schema";
+import { renderDemotedThinking } from "@lina-agent-runtime/ai/dialect";
+import { convertMessages, streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import type {
+	AssistantMessage,
+	Context,
+	FetchImpl,
+	Model,
+	ModelSpec,
+	Tool,
+	ToolCall,
+} from "@lina-agent-runtime/ai/types";
+import { removeDsmlToolMarkupLeak } from "@lina-agent-runtime/ai/utils/dsml-leak";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 
 function deepseekModel(overrides: Partial<ModelSpec<"openai-completions">>): Model<"openai-completions"> {
 	const base = getBundledModel("openai", "gpt-4o-mini");

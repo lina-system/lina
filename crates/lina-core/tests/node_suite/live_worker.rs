@@ -166,7 +166,7 @@ async fn start_with_files(
     let scratch = Scratch::new(name);
     let bin = lina_node::stand_in(&scratch.0);
     let engine = fs::canonicalize(super::server::engine()).unwrap();
-    std::os::unix::fs::symlink(engine, bin.join("lina-engine")).unwrap();
+    std::os::unix::fs::symlink(engine, bin.join("lina-agent-runtime")).unwrap();
     let h = Harness {
         db,
         magpie,
@@ -384,7 +384,7 @@ fn engine_groups(folder: &Path) -> Vec<i32> {
             let program = r.3.split_whitespace().next().unwrap_or("");
             Path::new(program)
                 .file_name()
-                .is_some_and(|n| n == "lina-engine")
+                .is_some_and(|n| n == "lina-agent-runtime")
         })
         .filter(|r| below_a_node(r))
         .map(|r| r.2)

@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ImageContent } from "@lina-engine/ai";
-import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ImageContent } from "@lina-agent-runtime/ai";
+import { resetSettingsForTest, Settings } from "@lina-agent-runtime/coding-agent/config/settings";
 import {
 	applyDirenvPreflight,
 	type BashExecutorOptions,
@@ -12,23 +12,23 @@ import {
 	isPersistentShellCdCommand,
 	releaseShellSessions,
 	setCommandRunGuard,
-} from "@lina-engine/coding-agent/exec/bash-executor";
-import * as direnvModule from "@lina-engine/coding-agent/exec/direnv";
-import { cfgBashDirenvLoadTimeoutMs, cfgShellPath } from "@lina-engine/coding-agent/exec/settings";
+} from "@lina-agent-runtime/coding-agent/exec/bash-executor";
+import * as direnvModule from "@lina-agent-runtime/coding-agent/exec/direnv";
+import { cfgBashDirenvLoadTimeoutMs, cfgShellPath } from "@lina-agent-runtime/coding-agent/exec/settings";
 import {
 	attachedShellVisualization,
 	defaultShellVizPreferences,
 	persistedShellTrace,
 	readShellPresentation,
-} from "@lina-engine/coding-agent/tools/shell-viz";
-import { DEFAULT_MAX_BYTES } from "@lina-engine/coding-agent/tools/streaming-output";
-import { saveImagesToTemp } from "@lina-engine/coding-agent/utils/image-temp";
-import * as shellSnapshot from "@lina-engine/coding-agent/utils/shell-snapshot";
-import { encodeTerminalImage } from "@lina-engine/coding-agent/utils/terminal-graphics";
-import type { Shell, ShellRunResult } from "@lina-engine/natives";
-import * as piNatives from "@lina-engine/natives";
-import { $which, removeSyncWithRetries } from "@lina-engine/utils";
-import { isShellTrace, type ShellTrace } from "@lina-engine/wire";
+} from "@lina-agent-runtime/coding-agent/tools/shell-viz";
+import { DEFAULT_MAX_BYTES } from "@lina-agent-runtime/coding-agent/tools/streaming-output";
+import { saveImagesToTemp } from "@lina-agent-runtime/coding-agent/utils/image-temp";
+import * as shellSnapshot from "@lina-agent-runtime/coding-agent/utils/shell-snapshot";
+import { encodeTerminalImage } from "@lina-agent-runtime/coding-agent/utils/terminal-graphics";
+import type { Shell, ShellRunResult } from "@lina-agent-runtime/natives";
+import * as piNatives from "@lina-agent-runtime/natives";
+import { $which, removeSyncWithRetries } from "@lina-agent-runtime/utils";
+import { isShellTrace, type ShellTrace } from "@lina-agent-runtime/wire";
 import { liveAfterGc } from "./helpers/gc";
 
 // Schema default for `tools.artifactHeadBytes` (20 KB) used by the output sink.

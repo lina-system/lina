@@ -1,4 +1,4 @@
-import * as vcs from "@lina-engine/natives/vcs";
+import * as vcs from "@lina-agent-runtime/natives/vcs";
 import { throwIfAborted } from "../tools/tool-errors";
 
 // Git uses O_EXCL lock files (`index.lock`, `packed-refs.lock`, …) with no

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import type { ModelSpec } from "@lina-engine/catalog/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import type { ModelSpec } from "@lina-agent-runtime/catalog/types";
 import { buildGeneratedModel } from "../scripts/generate-models";
 import { modelSpec } from "./helpers/tcatalog2";
 

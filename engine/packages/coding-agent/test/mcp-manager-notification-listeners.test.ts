@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
-import type { MCPServerConfig, MCPStdioServerConfig } from "@lina-engine/coding-agent/mcp/types";
-import { isRecord, removeSyncWithRetries } from "@lina-engine/utils";
+import { MCPManager } from "@lina-agent-runtime/coding-agent/mcp/manager";
+import type { MCPServerConfig, MCPStdioServerConfig } from "@lina-agent-runtime/coding-agent/mcp/types";
+import { isRecord, removeSyncWithRetries } from "@lina-agent-runtime/utils";
 import { CUSTOM_NOTIFICATION_METHOD, CUSTOM_NOTIFICATION_PAYLOAD } from "./fixtures/notifications-mcp";
 
 const FIXTURE_PATH = path.join(import.meta.dir, "fixtures", "notifications-mcp.ts");

@@ -2,16 +2,16 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentToolContext } from "@lina-engine/agent-core";
-import { closeModelCache } from "@lina-engine/catalog/model-cache";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { createAgentSession } from "@lina-engine/coding-agent/sdk";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { removeSyncWithRetries, Snowflake } from "@lina-engine/utils";
+import type { AgentToolContext } from "@lina-agent-runtime/agent-core";
+import { closeModelCache } from "@lina-agent-runtime/catalog/model-cache";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { createAgentSession } from "@lina-agent-runtime/coding-agent/sdk";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { AgentStorage } from "@lina-agent-runtime/coding-agent/session/agent-storage";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { removeSyncWithRetries, Snowflake } from "@lina-agent-runtime/utils";
 import { resultText } from "../helpers/Ucodingagen5";
 
 const BASE_SETTINGS = {

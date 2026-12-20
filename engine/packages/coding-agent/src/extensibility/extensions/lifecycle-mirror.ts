@@ -23,8 +23,8 @@
  * `willContinue` (and `awaitingAsyncWork` when only outside work resumes the
  * run), the session's `agent_end` (the run's end) to a plain `agent_end`.
  */
-import { logger } from "@lina-engine/utils";
-import type { AgentMessage } from "@lina-engine/agent-core";
+import { logger } from "@lina-agent-runtime/utils";
+import type { AgentMessage } from "@lina-agent-runtime/agent-core";
 import type { AgentSessionEvent } from "../../session/agent-session";
 import type { ExtensionRunner } from "./runner";
 import type {

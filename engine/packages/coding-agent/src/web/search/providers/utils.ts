@@ -1,10 +1,10 @@
-import type { Api, Model } from "@lina-engine/ai";
-import { mapOpenAIReasoningEffort } from "@lina-engine/ai/providers/openai-shared";
-import { clampThinkingLevelForModel } from "@lina-engine/catalog/model-thinking";
+import type { Api, Model } from "@lina-agent-runtime/ai";
+import { mapOpenAIReasoningEffort } from "@lina-agent-runtime/ai/providers/openai-shared";
+import { clampThinkingLevelForModel } from "@lina-agent-runtime/catalog/model-thinking";
 import { type ConfiguredThinkingLevel } from "../../../utils/render-utils";
 import { concreteThinkingLevel, toReasoningEffort } from "../../../thinking/levels";
-import { readBoundedBody } from "@lina-engine/utils/bounded-json";
-import { debug } from "@lina-engine/utils/logger";
+import { readBoundedBody } from "@lina-agent-runtime/utils/bounded-json";
+import { debug } from "@lina-agent-runtime/utils/logger";
 import type { AgentStorageApi } from "../../../session/agent-storage";
 import { DEFAULT_WEB_SEARCH_TIMEOUT_SECONDS, SearchProviderError } from "../../../web/search/types";
 import { SEARCH_PROVIDER_LABELS, type SearchProviderId, type SearchSource } from "../types";

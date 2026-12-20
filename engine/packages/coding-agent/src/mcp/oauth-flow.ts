@@ -5,12 +5,12 @@
  * by providing authorization URL, token URL, and client credentials.
  */
 
-import type { OAuthCallbackFlowOptions } from "@lina-engine/ai/oauth/callback-server";
-import { OAuthCallbackFlow } from "@lina-engine/ai/oauth/callback-server";
-import type { OAuthController, OAuthCredentials } from "@lina-engine/ai/oauth/types";
-import type { FetchImpl } from "@lina-engine/ai/types";
-import { getActiveProfile } from "@lina-engine/utils/dirs";
-import { wrapFetchForExtraCa } from "@lina-engine/utils";
+import type { OAuthCallbackFlowOptions } from "@lina-agent-runtime/ai/oauth/callback-server";
+import { OAuthCallbackFlow } from "@lina-agent-runtime/ai/oauth/callback-server";
+import type { OAuthController, OAuthCredentials } from "@lina-agent-runtime/ai/oauth/types";
+import type { FetchImpl } from "@lina-agent-runtime/ai/types";
+import { getActiveProfile } from "@lina-agent-runtime/utils/dirs";
+import { wrapFetchForExtraCa } from "@lina-agent-runtime/utils";
 import type { OAuthCredential } from "../session/auth-storage";
 import { buildWellKnownUrls } from "./oauth-discovery";
 

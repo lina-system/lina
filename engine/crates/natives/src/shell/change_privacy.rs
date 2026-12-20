@@ -5,8 +5,8 @@ use std::{
 	path::{Component, Path, PathBuf},
 };
 
+use lina_agent_runtime_vfs::{canonical_host_path, change_path};
 use napi_derive::napi;
-use omp_vfs::{canonical_host_path, change_path};
 
 /// Host storage excluded from automatic shell and eval snapshots, including
 /// relocated session files.

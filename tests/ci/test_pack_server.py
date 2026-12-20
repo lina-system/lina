@@ -35,7 +35,7 @@ def _parts(root: Path) -> dict[str, Path]:
     built = root / "built"
     for name in BINARIES:
         _write(built / "core" / name, "binary\n", 0o644)
-    _write(built / "lina-engine", "engine\n", 0o644)
+    _write(built / "lina-agent-runtime", "engine\n", 0o644)
     _write(built / "app/index.html", "<html></html>\n")
     _write(built / "app/assets/index.js", "js\n")
     _write(built / "CRATE-NOTICES.txt")
@@ -43,7 +43,7 @@ def _parts(root: Path) -> dict[str, Path]:
     return {
         "source": source,
         "binaries": built / "core",
-        "engine": built / "lina-engine",
+        "engine": built / "lina-agent-runtime",
         "app": built / "app",
         "crate": built / "CRATE-NOTICES.txt",
         "npm": built / "NPM-NOTICES.txt",
@@ -71,13 +71,13 @@ def test_the_archive_holds_one_folder_with_the_layout_the_installer_unpacks(tmp_
         return members[f"{NAME}/{path}"]
 
     for path in (
-        "lina-core", "lina-node", "lina-telegram", "lina-engine", "install.sh", "lina-server.service",
+        "lina-core", "lina-node", "lina-telegram", "lina-agent-runtime", "install.sh", "lina-server.service",
         "app/index.html", "app/assets/index.js", "skills/recall/SKILL.md", "store/compose.yaml",
         "store/initdb/01-roles.sh", "licenses/CRATE-NOTICES.txt", "licenses/NPM-NOTICES.txt", "licenses/LICENSE",
         "licenses/LICENSES/Apache-2.0.txt", "licenses/LICENSES/prompt-kit-MIT.txt", "licenses/LICENSES/Hermes-MIT.txt",
     ):
         assert f"{NAME}/{path}" in members, path
-    for path in ("lina-core", "lina-node", "lina-telegram", "lina-engine", "install.sh"):
+    for path in ("lina-core", "lina-node", "lina-telegram", "lina-agent-runtime", "install.sh"):
         assert entry(path).mode == 0o755, path
     assert entry("lina-server.service").mode == 0o644
     assert entry("install-node.sh").mode == 0o755
@@ -88,14 +88,14 @@ def test_the_archive_holds_one_folder_with_the_layout_the_installer_unpacks(tmp_
 
 @pytest.mark.parametrize(
     "part",
-    ["lina-core", "lina-engine", "app/index.html", "CRATE-NOTICES.txt", "NPM-NOTICES.txt", "install.sh",
+    ["lina-core", "lina-agent-runtime", "app/index.html", "CRATE-NOTICES.txt", "NPM-NOTICES.txt", "install.sh",
      "install-node.sh", "lina-node.apparmor", "initdb", "skills"],
 )
 def test_a_missing_part_stops_the_pack_and_leaves_no_archive(tmp_path, part):
     parts = _parts(tmp_path)
     victim = {
         "lina-core": parts["binaries"] / "lina-core",
-        "lina-engine": parts["engine"],
+        "lina-agent-runtime": parts["engine"],
         "app/index.html": parts["app"] / "index.html",
         "CRATE-NOTICES.txt": parts["crate"],
         "NPM-NOTICES.txt": parts["npm"],

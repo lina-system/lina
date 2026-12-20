@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import type { AssistantMessage } from "@lina-engine/ai";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { TempDir } from "@lina-engine/utils";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { writeJsonl } from "../helpers/session-dirs-3";
 
 function writeAssistantSession(dir: string, message: object): Promise<string> {

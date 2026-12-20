@@ -5,10 +5,10 @@
  * the process, and a revived subagent silently inherits the old shell state.
  */
 import { expect, it, vi } from "bun:test";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
-import { runSubprocess } from "@lina-engine/coding-agent/task/executor";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { AgentLifecycleManager } from "@lina-agent-runtime/coding-agent/registry/agent-lifecycle";
+import { runSubprocess } from "@lina-agent-runtime/coding-agent/task/executor";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 import { quietWorkerSettings, useMockWorkspace } from "../helpers/Ucodingagen10";
 

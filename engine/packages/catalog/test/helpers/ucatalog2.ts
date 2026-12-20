@@ -2,9 +2,9 @@ import { afterEach } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Api, FetchImpl, ModelSpec, Provider } from "@lina-engine/catalog/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import { removeWithRetries } from "@lina-engine/utils";
+import type { Api, FetchImpl, ModelSpec, Provider } from "@lina-agent-runtime/catalog/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { removeWithRetries } from "@lina-agent-runtime/utils";
 import { compileCompatRules } from "../../scripts/compat-compiler";
 
 export interface FetchCall {

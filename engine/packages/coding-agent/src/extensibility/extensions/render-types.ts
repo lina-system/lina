@@ -1,5 +1,5 @@
-import type { AssistantMessage } from "@lina-engine/ai";
-import type { TspText } from "@lina-engine/wire";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import type { TspText } from "@lina-agent-runtime/wire";
 
 export interface Theme {
 	readonly name?: string;

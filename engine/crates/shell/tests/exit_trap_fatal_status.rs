@@ -7,7 +7,7 @@
 //! row depends on a Bash-version split.
 #![cfg(unix)]
 
-use omp_shell::{
+use lina_agent_runtime_shell::{
 	cancel::CancelToken,
 	shell::{ShellExecuteOptions, execute_shell},
 };

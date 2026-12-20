@@ -8,7 +8,7 @@ import type {
 	ServiceTierByFamily,
 	TextContent,
 	Usage,
-} from "@lina-engine/ai";
+} from "@lina-agent-runtime/ai";
 import {
 	$env,
 	directoryIsEnterable,
@@ -27,7 +27,7 @@ import {
 	stringifyJson,
 	toError,
 	withLoopPhase,
-} from "@lina-engine/utils";
+} from "@lina-agent-runtime/utils";
 import { isTaskToolDetails } from "../task/task-details";
 import { isUserRequestEntry } from "./transcript/transcript-entry";
 import { sessionHeaderFromPrefix } from "./session-header-id";

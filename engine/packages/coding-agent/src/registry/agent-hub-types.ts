@@ -1,5 +1,5 @@
-import type { AgentMessage, ThinkingLevel } from "@lina-engine/agent-core";
-import type { Model } from "@lina-engine/ai";
+import type { AgentMessage, ThinkingLevel } from "@lina-agent-runtime/agent-core";
+import type { Model } from "@lina-agent-runtime/ai";
 import type { AiuTotals } from "../session/aiu-billing";
 
 /** Identity of the ambient main session in the agent roster. */

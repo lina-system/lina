@@ -57,7 +57,7 @@ async function main(): Promise<void> {
 		process.platform === "darwin" &&
 		(!crossBuild || crossBuild.platform === "darwin") &&
 		Bun.env.BUN_NO_CODESIGN_MACHO_BINARY !== "1";
-	const outName = crossBuild ? `lina-engine-${crossBuild.id}` : "lina-engine";
+	const outName = crossBuild ? `lina-agent-runtime-${crossBuild.id}` : "lina-agent-runtime";
 	const outputPath = path.join(packageDir, "dist", outName);
 	await compileCodingAgent({
 		repoRoot,

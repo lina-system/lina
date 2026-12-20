@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { ThinkingLevel } from "@lina-engine/agent-core";
-import { type CompactionSettings, compact, type SummaryOptions } from "@lina-engine/agent-core/compaction";
-import { type AssistantMessage, Effort, type Model } from "@lina-engine/ai";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import { ThinkingLevel } from "@lina-agent-runtime/agent-core";
+import { type CompactionSettings, compact, type SummaryOptions } from "@lina-agent-runtime/agent-core/compaction";
+import { type AssistantMessage, Effort, type Model } from "@lina-agent-runtime/ai";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { createAssistantMessage } from "./helpers";
 import { makePreparation, sonnet, textReply } from "./helpers/tagent2";
 

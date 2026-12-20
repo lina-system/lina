@@ -1,38 +1,38 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { Agent, type AgentMessage, type AgentTool } from "@lina-engine/agent-core";
-import type { Message } from "@lina-engine/ai";
-import { createMockModel, type MockResponseSource } from "@lina-engine/ai/providers/mock";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { CustomTool } from "@lina-engine/coding-agent/extensibility/custom-tools/types";
-import type { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions";
-import type { Skill } from "@lina-engine/coding-agent/extensibility/skills";
-import { cfgStartupQuiet } from "@lina-engine/coding-agent/session/settings";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import type { AgentSessionConfig } from "@lina-engine/coding-agent/session/agent-session-types";
-import { type CustomMessage, convertToLlm } from "@lina-engine/coding-agent/session/messages";
-import { SessionMaintenance } from "@lina-engine/coding-agent/session/session-maintenance";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { type } from "@lina-agent-runtime/schema";
+import { Agent, type AgentMessage, type AgentTool } from "@lina-agent-runtime/agent-core";
+import type { Message } from "@lina-agent-runtime/ai";
+import { createMockModel, type MockResponseSource } from "@lina-agent-runtime/ai/providers/mock";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { CustomTool } from "@lina-agent-runtime/coding-agent/extensibility/custom-tools/types";
+import type { ExtensionRunner } from "@lina-agent-runtime/coding-agent/extensibility/extensions";
+import type { Skill } from "@lina-agent-runtime/coding-agent/extensibility/skills";
+import { cfgStartupQuiet } from "@lina-agent-runtime/coding-agent/session/settings";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import type { AgentSessionConfig } from "@lina-agent-runtime/coding-agent/session/agent-session-types";
+import { type CustomMessage, convertToLlm } from "@lina-agent-runtime/coding-agent/session/messages";
+import { SessionMaintenance } from "@lina-agent-runtime/coding-agent/session/session-maintenance";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import {
 	collectMountedMCPToolRoutes,
 	projectMountedMCPToolCommandGuidance,
-} from "@lina-engine/coding-agent/session/session-tools";
-import { cfgSkillful } from "@lina-engine/coding-agent/session/settings";
-import { GlobTool } from "@lina-engine/coding-agent/tools/glob";
-import type { ToolSession } from "@lina-engine/coding-agent/tools/index";
+} from "@lina-agent-runtime/coding-agent/session/session-tools";
+import { cfgSkillful } from "@lina-agent-runtime/coding-agent/session/settings";
+import { GlobTool } from "@lina-agent-runtime/coding-agent/tools/glob";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools/index";
 import {
 	cfgToolsCommandDocs,
 	cfgToolsCommandInline,
 	cfgToolsCommandNotices,
-} from "@lina-engine/coding-agent/tools/settings";
+} from "@lina-agent-runtime/coding-agent/tools/settings";
 import {
 	listToolCommands,
 	TOOL_COMMAND_EXTERNAL_DESCRIPTION_CAP,
 	type ToolCommandState,
-} from "@lina-engine/coding-agent/tools/tool-commands";
-import { logger } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/tools/tool-commands";
+import { logger } from "@lina-agent-runtime/utils";
 
 // Cache-stability invariant: when MCP servers reconnect with byte-identical tool
 // definitions, `refreshMCPTools` must not rebuild the system prompt. A rebuild

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { formatLocalRefPointer, parseLocalRefPointer, type } from "@lina-engine/schema";
-import type { Tool } from "@lina-engine/ai/types";
+import { formatLocalRefPointer, parseLocalRefPointer, type } from "@lina-agent-runtime/schema";
+import type { Tool } from "@lina-agent-runtime/ai/types";
 import {
 	adaptSchemaForStrict,
 	arkToWireSchema,
@@ -12,8 +12,8 @@ import {
 	sanitizeSchemaForStrictMode,
 	toolWireSchema,
 	tryEnforceStrictSchema,
-} from "@lina-engine/ai/utils/schema";
-import { validateToolArguments } from "@lina-engine/ai/utils/validation";
+} from "@lina-agent-runtime/ai/utils/schema";
+import { validateToolArguments } from "@lina-agent-runtime/ai/utils/validation";
 
 type Schema = Record<string, unknown>;
 type Props = Record<string, Schema>;

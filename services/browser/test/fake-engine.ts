@@ -1,4 +1,4 @@
-// A stand-in for `lina-engine lina` that plays one scripted turn over the wire protocol, so the host's agent can be
+// A stand-in for `lina-agent-runtime lina` that plays one scripted turn over the wire protocol, so the host's agent can be
 // tested without a model or an engine build. The host clears the engine's environment, so its script comes as
 // arguments: `fake-engine.ts <log> <answer> <outcome> lina`. It writes every frame it receives to `<log>`.
 // Like the real engine it waits for each reply it needs (a verdict, a masked text) before it goes on, so a host that

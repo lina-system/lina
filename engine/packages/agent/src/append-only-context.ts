@@ -15,8 +15,8 @@
  */
 
 import type { AgentTool } from "./types";
-import type { Context, Message, Tool } from "@lina-engine/ai";
-import { toolWireSchema } from "@lina-engine/ai";
+import type { Context, Message, Tool } from "@lina-agent-runtime/ai";
+import { toolWireSchema } from "@lina-agent-runtime/ai";
 import { normalizeTools } from "./agent-loop";
 import type { InheritedToolDescriptions } from "./inherited-tool-descriptions";
 import { messageEstimateVersion } from "./compaction/message-cache";

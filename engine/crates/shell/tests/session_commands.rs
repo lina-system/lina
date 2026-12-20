@@ -11,7 +11,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use omp_shell::{
+use lina_agent_runtime_shell::{
 	SessionCommandFuture, SessionCommandHandler, SessionCommandRequest, SessionCommandResult,
 	SessionCommands, Shell, ShellRunOptions, ShellRunResult, cancel::CancelToken,
 	reserved_command_names,

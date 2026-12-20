@@ -7,7 +7,7 @@ use std::{fmt::Write as _, fs, path::PathBuf};
 #[cfg(unix)]
 use std::{os::unix::process::CommandExt, time::UNIX_EPOCH};
 
-use omp_shell::testkit::golden;
+use lina_agent_runtime_shell::testkit::golden;
 
 use crate::obash_support::{command, obash, output};
 
@@ -261,7 +261,10 @@ fn ir_flag_disassembles_without_running() {
 		text.contains(" ForIn ") && text.contains(" ForNext ") && text.contains(" Exec "),
 		"{text}"
 	);
-	assert!(omp_shell::bash::ir::asm::asm(&text).is_ok(), "the disassembly assembles back");
+	assert!(
+		lina_agent_runtime_shell::bash::ir::asm::asm(&text).is_ok(),
+		"the disassembly assembles back"
+	);
 }
 
 #[test]

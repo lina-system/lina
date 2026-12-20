@@ -2,7 +2,7 @@ import { deserialize, serialize } from "bun:jsc";
 import { type BigIntStats, constants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { FrontmatterError, isRecord, logger } from "@lina-engine/utils";
+import { FrontmatterError, isRecord, logger } from "@lina-agent-runtime/utils";
 import packageJson from "../../package.json" with { type: "json" };
 import { parseConfiguredThinkingLevel } from "../thinking/levels";
 import { replaceFileAtomically } from "../utils/atomic-file";

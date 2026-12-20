@@ -9,9 +9,9 @@
  * base is `https://api.kimi.ai/coding/v1` (global) or
  * `https://api.kimi.com/coding/v1` (mainland China).
  */
-import { type ApiKey, type AuthStorage, type FetchImpl, withAuth } from "@lina-engine/ai";
-import { $env } from "@lina-engine/utils";
-import { providerBaseUrl } from "@lina-engine/catalog/compat/providers";
+import { type ApiKey, type AuthStorage, type FetchImpl, withAuth } from "@lina-agent-runtime/ai";
+import { $env } from "@lina-agent-runtime/utils";
+import { providerBaseUrl } from "@lina-agent-runtime/catalog/compat/providers";
 
 import type { SearchResponse, SearchSource } from "../types";
 import { SearchProviderError } from "../../../web/search/types";

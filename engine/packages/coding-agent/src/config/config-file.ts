@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { OmpErrors, type Type } from "@lina-engine/schema";
-import { getAgentDir, isEnoent, logger, stringifyYamlConfig } from "@lina-engine/utils";
+import { OmpErrors, type Type } from "@lina-agent-runtime/schema";
+import { getAgentDir, isEnoent, logger, stringifyYamlConfig } from "@lina-agent-runtime/utils";
 import { JSONC, YAML } from "bun";
 import { writeFileAtomicallySync } from "../utils/atomic-file";
 

@@ -1,4 +1,4 @@
-import { toError } from "@lina-engine/utils";
+import { toError } from "@lina-agent-runtime/utils";
 import { runExtensionCompact, runExtensionSetModel } from "./compact-handler";
 import { getSessionSlashCommands } from "./get-commands-handler";
 import type { ExtensionError, ExtensionMode, ExtensionUIContext } from "./types";

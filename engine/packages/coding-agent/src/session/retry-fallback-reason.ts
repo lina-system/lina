@@ -1,5 +1,5 @@
-import type { AssistantMessage, ModelUsageHealth } from "@lina-engine/ai";
-import { formatDuration } from "@lina-engine/utils";
+import type { AssistantMessage, ModelUsageHealth } from "@lina-agent-runtime/ai";
+import { formatDuration } from "@lina-agent-runtime/utils";
 import type { ModelFallbackCause } from "./session-entries";
 
 /** A fallback cause before the switch adds the model it leaves. */

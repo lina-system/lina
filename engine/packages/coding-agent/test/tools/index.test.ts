@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { toolCommandNames } from "@lina-engine/coding-agent/exec/tool-command-host";
-import { createTools, type ToolSession } from "@lina-engine/coding-agent/tools";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { toolCommandNames } from "@lina-agent-runtime/coding-agent/exec/tool-command-host";
+import { createTools, type ToolSession } from "@lina-agent-runtime/coding-agent/tools";
 
 function createTestSession(overrides: Partial<ToolSession> = {}, settings: Record<string, unknown> = {}): ToolSession {
 	return {

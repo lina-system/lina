@@ -1,6 +1,6 @@
-import { promptBudgetTokens, resolveThresholdTokens } from "@lina-engine/agent-core/compaction";
-import type { Model } from "@lina-engine/ai";
-import { isRecord } from "@lina-engine/utils";
+import { promptBudgetTokens, resolveThresholdTokens } from "@lina-agent-runtime/agent-core/compaction";
+import type { Model } from "@lina-agent-runtime/ai";
+import { isRecord } from "@lina-agent-runtime/utils";
 
 export interface ModelCompactionPoint {
 	tokens: number | undefined;

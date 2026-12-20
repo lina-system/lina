@@ -325,13 +325,13 @@ async fn command_v_iterates_all_operands() {
 	let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// Every utility `omp-builtins` offers must actually be dispatchable in
-/// process, under the name it is registered as.
+/// Every utility `lina-agent-runtime-builtins` offers must actually be
+/// dispatchable in process, under the name it is registered as.
 ///
-/// The registry (`omp_builtins::extras::extras()`, its
-/// [`omp_builtins::extras::ExtraKind::Utility`] rows) maps a name to an
-/// implementation, and each renders its help from its own `clap` command.
-/// Wiring a name to the wrong module — easy to do, since the
+/// The registry (`lina_agent_runtime_builtins::extras::extras()`, its
+/// [`lina_agent_runtime_builtins::extras::ExtraKind::Utility`] rows) maps a
+/// name to an implementation, and each renders its help from its own `clap`
+/// command. Wiring a name to the wrong module — easy to do, since the
 /// mapping is written by hand — still compiles and still runs; the only
 /// visible symptom is that `NAME --help` describes some other utility. With
 /// `PATH` emptied there is no binary to fall back on, so this also proves
@@ -463,8 +463,10 @@ async fn every_utility_builtin_is_registered_under_its_own_name() {
 		"xdg-open",
 		"yes",
 	];
-	let mut names: Vec<&'static str> = omp_builtins::extras::extras()
-		.filter(|(_, kind)| matches!(kind, omp_builtins::extras::ExtraKind::Utility { .. }))
+	let mut names: Vec<&'static str> = lina_agent_runtime_builtins::extras::extras()
+		.filter(|(_, kind)| {
+			matches!(kind, lina_agent_runtime_builtins::extras::ExtraKind::Utility { .. })
+		})
 		.map(|(name, _)| name)
 		.collect();
 	names.sort_unstable();
@@ -512,13 +514,13 @@ async fn every_utility_builtin_is_registered_under_its_own_name() {
 }
 
 /// Every process builtin pi offers must be installed and dispatch in
-/// process: `omp-builtins`' process extras and the engine tools `nohup` and
-/// `timeout` (`src/tools`).
+/// process: `lina-agent-runtime-builtins`' process extras and the engine tools
+/// `nohup` and `timeout` (`src/tools`).
 ///
-/// `omp_builtins::extras` maps each name to a struct by hand, so a mis-wire
-/// compiles and runs — and with `PATH` emptied there is no binary to silently
-/// fall back to, which is the failure this catches. Each command gets an
-/// invocation that is benign but must reach the builtin: exit 127 means the
+/// `lina_agent_runtime_builtins::extras` maps each name to a struct by hand, so
+/// a mis-wire compiles and runs — and with `PATH` emptied there is no binary to
+/// silently fall back to, which is the failure this catches. Each command gets
+/// an invocation that is benign but must reach the builtin: exit 127 means the
 /// name never resolved.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_process_builtin_is_installed_and_dispatches() {
@@ -567,9 +569,10 @@ async fn every_process_builtin_is_installed_and_dispatches() {
 	// `kill` is the engine's own intrinsic (with pi's refusal policy), so it
 	// is checked alongside but not listed here even when the table carries it.
 	let tools = ["nohup", "timeout"];
-	let mut registered: Vec<&'static str> = omp_builtins::extras::extras()
+	let mut registered: Vec<&'static str> = lina_agent_runtime_builtins::extras::extras()
 		.filter(|(name, kind)| {
-			*name != "kill" && !matches!(kind, omp_builtins::extras::ExtraKind::Utility { .. })
+			*name != "kill"
+				&& !matches!(kind, lina_agent_runtime_builtins::extras::ExtraKind::Utility { .. })
 		})
 		.map(|(name, _)| name)
 		.collect();

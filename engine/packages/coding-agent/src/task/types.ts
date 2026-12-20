@@ -1,11 +1,11 @@
 import type { AgentSource, SingleResult, TaskSize } from "./task-details";
 export { TASK_SUBAGENT_PROGRESS_CHANNEL, TASK_SUBAGENT_LIFECYCLE_CHANNEL } from "./session-observer-registry";
 export type { SubagentProgressPayload, SubagentLifecyclePayload, SubagentRunEnd } from "./session-observer-registry";
-import { type BaseType, type FluentType, type } from "@lina-engine/schema";
-import { $env, isRecord } from "@lina-engine/utils";
+import { type BaseType, type FluentType, type } from "@lina-agent-runtime/schema";
+import { $env, isRecord } from "@lina-agent-runtime/utils";
 
-import type { Agent, AgentPreModelCallStop, AgentToolResult } from "@lina-engine/agent-core";
-import type { Tool } from "@lina-engine/ai";
+import type { Agent, AgentPreModelCallStop, AgentToolResult } from "@lina-agent-runtime/agent-core";
+import type { Tool } from "@lina-agent-runtime/ai";
 import type { ServiceTierInheritSettingValue } from "../config/service-tier";
 import type { CustomTool } from "../extensibility/custom-tools/types";
 import type { AgentSessionEvent } from "../session/agent-session";

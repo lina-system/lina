@@ -6,27 +6,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentTool, AgentToolContext, ToolTier } from "@lina-engine/agent-core";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { ExtensionRuntime } from "@lina-engine/coding-agent/extensibility/extensions/loader";
-import { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions/runner";
-import type { ExtensionUIContext } from "@lina-engine/coding-agent/extensibility/extensions/types";
-import { ExtensionToolWrapper } from "@lina-engine/coding-agent/extensibility/extensions/wrapper";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import type { AgentTool, AgentToolContext, ToolTier } from "@lina-agent-runtime/agent-core";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { ExtensionRuntime } from "@lina-agent-runtime/coding-agent/extensibility/extensions/loader";
+import { ExtensionRunner } from "@lina-agent-runtime/coding-agent/extensibility/extensions/runner";
+import type { ExtensionUIContext } from "@lina-agent-runtime/coding-agent/extensibility/extensions/types";
+import { ExtensionToolWrapper } from "@lina-agent-runtime/coding-agent/extensibility/extensions/wrapper";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import {
 	type ApprovalRestrictions,
 	resolveApproval,
 	sessionApprovalScope,
-} from "@lina-engine/coding-agent/tools/approval";
+} from "@lina-agent-runtime/coding-agent/tools/approval";
 import {
 	approvalDirectoryKey,
 	approvalGrantKey,
 	getApprovalGrants,
-} from "@lina-engine/coding-agent/tools/approval-cache";
-import { approvalTargetKey, approvalTreeSearchKey } from "@lina-engine/coding-agent/tools/approval-targets";
-import { getAgentDir, isRecord, setAgentDir, TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/tools/approval-cache";
+import { approvalTargetKey, approvalTreeSearchKey } from "@lina-agent-runtime/coding-agent/tools/approval-targets";
+import { getAgentDir, isRecord, setAgentDir, TempDir } from "@lina-agent-runtime/utils";
 
 const executed = async () => ({ content: [{ type: "text" as const, text: "executed" }] });
 

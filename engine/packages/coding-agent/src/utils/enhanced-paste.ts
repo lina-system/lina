@@ -1,4 +1,4 @@
-import type { ImageContent } from "@lina-engine/ai";
+import type { ImageContent } from "@lina-agent-runtime/ai";
 import { OMP_RICHTEXT_MIME } from "../atoms/clipboard";
 
 const OSC5522_PREFIX = "\x1b]5522;";

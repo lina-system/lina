@@ -1,4 +1,4 @@
-import { APP_NAME, getActiveProfile } from "@lina-engine/utils";
+import { APP_NAME, getActiveProfile } from "@lina-agent-runtime/utils";
 
 /**
  * Build the shell command that resumes a session by id.

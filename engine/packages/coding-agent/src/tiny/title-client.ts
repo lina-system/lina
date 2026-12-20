@@ -10,7 +10,7 @@
  * message-level `chat` requests.
  */
 import * as os from "node:os";
-import { $env, logger, prompt } from "@lina-engine/utils";
+import { $env, logger, prompt } from "@lina-agent-runtime/utils";
 import type { Setting } from "../config/registry";
 import { isSettingsInitialized, settings } from "../config/settings";
 import { ModelDownloadActivity } from "../downloads/model-downloads";

@@ -1,7 +1,7 @@
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "bun:test";
-import type { ImageContent } from "@lina-engine/ai";
-import { TerminalGraphicsDecoder, encodeTerminalImage } from "@lina-engine/coding-agent/utils/terminal-graphics";
+import type { ImageContent } from "@lina-agent-runtime/ai";
+import { TerminalGraphicsDecoder, encodeTerminalImage } from "@lina-agent-runtime/coding-agent/utils/terminal-graphics";
 
 const RED_1X1_PNG_BASE64 =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";

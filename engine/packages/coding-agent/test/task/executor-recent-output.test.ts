@@ -16,14 +16,14 @@
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as os from "node:os";
-import type { AssistantMessage, AssistantMessageEvent, TextContent, ToolCall } from "@lina-engine/ai";
-import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
-import type { AgentSession, AgentSessionEvent } from "@lina-engine/coding-agent/session/agent-session";
-import { type ExecutorOptions, runSubprocess } from "@lina-engine/coding-agent/task/executor";
-import type { AgentProgress, AgentStreaming } from "@lina-engine/coding-agent/task/task-details";
-import { TASK_SUBAGENT_PROGRESS_CHANNEL } from "@lina-engine/coding-agent/task/types";
-import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
-import { TRUNCATE_LENGTHS } from "@lina-engine/coding-agent/utils/render-utils";
+import type { AssistantMessage, AssistantMessageEvent, TextContent, ToolCall } from "@lina-agent-runtime/ai";
+import { AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import type { AgentSession, AgentSessionEvent } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { type ExecutorOptions, runSubprocess } from "@lina-agent-runtime/coding-agent/task/executor";
+import type { AgentProgress, AgentStreaming } from "@lina-agent-runtime/coding-agent/task/task-details";
+import { TASK_SUBAGENT_PROGRESS_CHANNEL } from "@lina-agent-runtime/coding-agent/task/types";
+import { EventBus } from "@lina-agent-runtime/coding-agent/utils/event-bus";
+import { TRUNCATE_LENGTHS } from "@lina-agent-runtime/coding-agent/utils/render-utils";
 import { executorOptions, fakeSession, mockCreateAgentSession, yieldEnd } from "../helpers/ucodingagen9";
 
 const TAIL_BYTES = 8 * 1024;

@@ -1,8 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Agent, AgentMessage, AgentTool, AgentToolContext } from "@lina-engine/agent-core";
-import type { Model } from "@lina-engine/ai";
-import { resolveDelegationBias } from "@lina-engine/catalog/compat/delegation";
-import { isRecord, logger, prompt, stringProperty, structuredCloneJSON, untilAborted } from "@lina-engine/utils";
+import type { Agent, AgentMessage, AgentTool, AgentToolContext } from "@lina-agent-runtime/agent-core";
+import type { Model } from "@lina-agent-runtime/ai";
+import { resolveDelegationBias } from "@lina-agent-runtime/catalog/compat/delegation";
+import { isRecord, logger, prompt, stringProperty, structuredCloneJSON, untilAborted } from "@lina-agent-runtime/utils";
 import { reset as resetCapabilities } from "../capability";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import { shouldInlineToolDescriptors } from "../config/inline-tool-descriptors-mode";

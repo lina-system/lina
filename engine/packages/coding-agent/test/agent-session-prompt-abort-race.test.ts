@@ -3,12 +3,12 @@
  * prompt must be dropped (handed to setPromptDropped) instead of starting a turn or entering a queue afterward.
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import type { ImageContent } from "@lina-engine/ai";
-import type { MockHandler, MockResponse } from "@lina-engine/ai/providers/mock";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import type { ClientBridge } from "@lina-engine/coding-agent/session/client-bridge";
-import { USER_INTERRUPT_LABEL } from "@lina-engine/coding-agent/session/messages";
-import * as imageLoading from "@lina-engine/coding-agent/utils/image-loading";
+import type { ImageContent } from "@lina-agent-runtime/ai";
+import type { MockHandler, MockResponse } from "@lina-agent-runtime/ai/providers/mock";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import type { ClientBridge } from "@lina-agent-runtime/coding-agent/session/client-bridge";
+import { USER_INTERRUPT_LABEL } from "@lina-agent-runtime/coding-agent/session/messages";
+import * as imageLoading from "@lina-agent-runtime/coding-agent/utils/image-loading";
 import { createExtensionSession, createTestSession, disposeTestSessions, onDispose } from "./helpers/t-agent-session-7";
 
 // Normalization is always held by a spy, so the payload is never decoded.

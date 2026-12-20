@@ -6,7 +6,7 @@
  * The search pipeline routes queries scoped to `site:news.ycombinator.com`
  * here first.
  */
-import { tryParseJson } from "@lina-engine/utils";
+import { tryParseJson } from "@lina-agent-runtime/utils";
 import { formatQuery, parseSearchQuery, type QuerySyntax, type StructuredQuery } from "../query";
 import { SearchProviderError, type SearchResponse, type SearchSource } from "../types";
 import { clampNumResults, dateToAgeSeconds, recencyAfterDate } from "../utils";

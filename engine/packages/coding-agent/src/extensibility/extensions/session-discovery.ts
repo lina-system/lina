@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import * as logger from "@lina-engine/utils/logger";
+import * as logger from "@lina-agent-runtime/utils/logger";
 import type { EffectiveExtensionRoots } from "../../capability/types";
 import type { Settings } from "../../config/settings";
 import { cfgTodoBackend } from "../../tools/settings";

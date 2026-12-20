@@ -6,10 +6,10 @@
  * the event loop alive until the threshold expires; the fix clears it, so the
  * process must exit promptly. The parent test measures wall-clock exit time.
  */
-import { AsyncJobManager } from "@lina-engine/coding-agent/async";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { BashTool } from "@lina-engine/coding-agent/tools/bash";
+import { AsyncJobManager } from "@lina-agent-runtime/coding-agent/async";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { BashTool } from "@lina-agent-runtime/coding-agent/tools/bash";
 
 const THRESHOLD_MS = 30_000;
 

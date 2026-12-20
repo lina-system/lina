@@ -1,7 +1,8 @@
 //! Fuzzy file path discovery for autocomplete and @-mention resolution.
 //!
 //! Searches for files and directories whose paths match a query string via
-//! subsequence scoring. Uses `omp-xfs` for directory traversal and caching.
+//! subsequence scoring. Uses `lina-agent-runtime-xfs` for directory traversal
+//! and caching.
 
 use std::{cmp::Ordering, collections::BinaryHeap, path::Path};
 
@@ -321,7 +322,7 @@ struct FuzzyFindConfig {
 }
 
 fn score_entries(
-	entries: &omp_xfs::walk::Collection,
+	entries: &lina_agent_runtime_xfs::walk::Collection,
 	query: &FuzzyQuery,
 	max_results: usize,
 	ct: &task::CancelToken,
@@ -330,7 +331,7 @@ fn score_entries(
 	let mut scratch = ScoreScratch::default();
 	for entry in entries.iter() {
 		ct.heartbeat()?;
-		let is_directory = entry.file_type == omp_xfs::FileType::Dir;
+		let is_directory = entry.file_type == lina_agent_runtime_xfs::FileType::Dir;
 		let path = entry.path_lossy();
 		let score = score_fuzzy_path(&path, is_directory, query, &mut scratch);
 		if score > 0 {
@@ -341,11 +342,11 @@ fn score_entries(
 }
 
 async fn fuzzy_find_async(
-	fs: &omp_vfs::Fs,
+	fs: &lina_agent_runtime_vfs::Fs,
 	config: FuzzyFindConfig,
 	ct: task::CancelToken,
 ) -> Result<FuzzyFindResult> {
-	let root = omp_xfs::fs::resolve_dir(fs, std::path::Path::new(&config.path))
+	let root = lina_agent_runtime_xfs::fs::resolve_dir(fs, std::path::Path::new(&config.path))
 		.await
 		.map_err(task::walk_failure)?;
 	let max_results = config.max_results.unwrap_or(100) as usize;
@@ -358,7 +359,7 @@ async fn fuzzy_find_async(
 		return Ok(FuzzyFindResult { matches: Vec::new(), total_matches: 0 });
 	}
 
-	let opts = omp_xfs::walk::Options {
+	let opts = lina_agent_runtime_xfs::walk::Options {
 		hidden: config.hidden.unwrap_or(false),
 		gitignore: config.gitignore.unwrap_or(true),
 		skip_git: true,
@@ -367,15 +368,20 @@ async fn fuzzy_find_async(
 		cache: config.cache.unwrap_or(false),
 		..Default::default()
 	};
-	let entries =
-		omp_xfs::walk::collect(&omp_xfs::Fs::new(fs, &root), &root, &opts, false, |_, entry| {
-			match entry.file_type {
-				omp_xfs::FileType::File | omp_xfs::FileType::Dir => omp_xfs::walk::Action::Continue,
-				omp_xfs::FileType::Symlink => omp_xfs::walk::Action::Skip,
-			}
-		})
-		.await
-		.map_err(task::walk_failure)?;
+	let entries = lina_agent_runtime_xfs::walk::collect(
+		&lina_agent_runtime_xfs::Fs::new(fs, &root),
+		&root,
+		&opts,
+		false,
+		|_, entry| match entry.file_type {
+			lina_agent_runtime_xfs::FileType::File | lina_agent_runtime_xfs::FileType::Dir => {
+				lina_agent_runtime_xfs::walk::Action::Continue
+			},
+			lina_agent_runtime_xfs::FileType::Symlink => lina_agent_runtime_xfs::walk::Action::Skip,
+		},
+	)
+	.await
+	.map_err(task::walk_failure)?;
 	let scored = score_entries(&entries, &query, max_results, &ct)?;
 
 	let total_matches = scored.total_matches();
@@ -394,9 +400,13 @@ pub fn fuzzy_find<'env>(
 	let ct = task::CancelToken::new(timeout_ms, signal);
 	let config = FuzzyFindConfig { query, path, hidden, gitignore, max_results, cache };
 	let cancel = ct.clone();
-	task::filesystem_future(env, "fuzzy_find", ct, omp_vfs::Fs::native(), move |fs| async move {
-		fuzzy_find_async(&fs, config, cancel).await
-	})
+	task::filesystem_future(
+		env,
+		"fuzzy_find",
+		ct,
+		lina_agent_runtime_vfs::Fs::native(),
+		move |fs| async move { fuzzy_find_async(&fs, config, cancel).await },
+	)
 }
 
 #[cfg(test)]
@@ -417,7 +427,7 @@ mod tests {
 
 	#[cfg(unix)]
 	async fn find(config: FuzzyFindConfig, ct: task::CancelToken) -> napi::Result<FuzzyFindResult> {
-		fuzzy_find_async(&omp_vfs::Fs::native(), config, ct).await
+		fuzzy_find_async(&lina_agent_runtime_vfs::Fs::native(), config, ct).await
 	}
 
 	#[cfg(unix)]

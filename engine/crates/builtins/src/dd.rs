@@ -17,7 +17,7 @@ use std::{
 
 use crate::openfile::{OpenFile, espipe};
 use clap::{Arg, ArgMatches, Command};
-use omp_vfs::{File, OpenOptions};
+use lina_agent_runtime_vfs::{File, OpenOptions};
 use uucore::{
 	display::Quotable,
 	format::num_format::{Float, FloatVariant, Formatter},
@@ -603,7 +603,7 @@ impl FileStat {
 	/// A pipe or in-process stream: no usable size.
 	const STREAM: Self = Self { regular: false, directory: false, size: 0 };
 
-	fn of_vfs(metadata: &omp_vfs::Metadata) -> Self {
+	fn of_vfs(metadata: &lina_agent_runtime_vfs::Metadata) -> Self {
 		Self { regular: metadata.is_file(), directory: metadata.is_dir(), size: metadata.len() }
 	}
 }
@@ -1064,7 +1064,7 @@ impl<'h> Copier<'h> {
 						== Some(windows_sys::Win32::Foundation::ERROR_INVALID_FUNCTION as i32)
 					&& file.metadata().is_ok_and(|meta| meta.is_dir())
 				{
-					return Err(omp_vfs::is_a_directory());
+					return Err(lina_agent_runtime_vfs::is_a_directory());
 				}
 				result
 			},

@@ -1,5 +1,5 @@
-import { asRecord } from "@lina-engine/utils";
-import { extractRetryHint } from "@lina-engine/utils/fetch-retry";
+import { asRecord } from "@lina-agent-runtime/utils";
+import { extractRetryHint } from "@lina-agent-runtime/utils/fetch-retry";
 
 /**
  * Rate limit reason classification and backoff calculation utilities.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
+import { type } from "@lina-agent-runtime/schema";
 import { renderToolInventory } from "../src/dialect/inventory";
 import type { InbandTool } from "../src/dialect/types";
 

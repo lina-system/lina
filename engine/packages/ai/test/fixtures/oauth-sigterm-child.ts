@@ -1,6 +1,6 @@
-import { AuthStorage, SqliteAuthCredentialStore } from "@lina-engine/ai/auth-storage";
-import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
-import { postmortem } from "@lina-engine/utils";
+import { AuthStorage, SqliteAuthCredentialStore } from "@lina-agent-runtime/ai/auth-storage";
+import { AgentStorage } from "@lina-agent-runtime/coding-agent/session/agent-storage";
+import { postmortem } from "@lina-agent-runtime/utils";
 
 const db = process.argv[2];
 const release = process.argv[3];

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { serializeConversation, serializeConversationForSummary } from "@lina-engine/agent-core/compaction";
-import type { AssistantMessage, Message, ToolResultMessage } from "@lina-engine/ai";
+import { serializeConversation, serializeConversationForSummary } from "@lina-agent-runtime/agent-core/compaction";
+import type { AssistantMessage, Message, ToolResultMessage } from "@lina-agent-runtime/ai";
 import { createAssistantMessage } from "./helpers";
 
 const assistant = (...content: AssistantMessage["content"]): Message => createAssistantMessage(content);

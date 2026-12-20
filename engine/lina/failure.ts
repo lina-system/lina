@@ -1,5 +1,5 @@
-import type { AssistantMessage } from "@lina-engine/ai";
-import * as AIError from "@lina-engine/ai/error";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import * as AIError from "@lina-agent-runtime/ai/error";
 
 /** How a failed model request failed (lina#166). A part's move reads it (`parts.ts`), and its `usage` frame carries it. */
 export type FailureKind =

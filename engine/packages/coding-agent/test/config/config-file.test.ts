@@ -6,9 +6,9 @@ import { afterEach, describe, expect, test, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { ConfigFile } from "@lina-engine/coding-agent/config/config-file";
-import { getModelsConfigSchema } from "@lina-engine/coding-agent/config/models-config-schema-bundle";
-import { removeSyncWithRetries } from "@lina-engine/utils";
+import { ConfigFile } from "@lina-agent-runtime/coding-agent/config/config-file";
+import { getModelsConfigSchema } from "@lina-agent-runtime/coding-agent/config/models-config-schema-bundle";
+import { removeSyncWithRetries } from "@lina-agent-runtime/utils";
 
 const API_KEY = "sk-live-secret";
 

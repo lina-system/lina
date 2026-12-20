@@ -1,4 +1,4 @@
-import type { Tool } from "@lina-engine/ai";
+import type { Tool } from "@lina-agent-runtime/ai";
 
 /**
  * Tool descriptions a fork sends in its owner's wording, so its requests open

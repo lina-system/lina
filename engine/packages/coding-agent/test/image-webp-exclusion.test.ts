@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import type { Api, ImageContent, Message, Model, UserMessage } from "@lina-engine/ai";
-import { buildResponsesInput } from "@lina-engine/ai/providers/openai-shared";
-import { buildModel } from "@lina-engine/catalog/build";
-import { getBundledModels } from "@lina-engine/catalog/models";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { CustomMessage } from "@lina-engine/coding-agent/session/messages";
-import { SessionProviderBoundary } from "@lina-engine/coding-agent/session/session-provider-boundary";
+import type { Api, ImageContent, Message, Model, UserMessage } from "@lina-agent-runtime/ai";
+import { buildResponsesInput } from "@lina-agent-runtime/ai/providers/openai-shared";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { getBundledModels } from "@lina-agent-runtime/catalog/models";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { CustomMessage } from "@lina-agent-runtime/coding-agent/session/messages";
+import { SessionProviderBoundary } from "@lina-agent-runtime/coding-agent/session/session-provider-boundary";
 import {
 	normalizeModelContextImages,
 	normalizeModelContextMessages,
-} from "@lina-engine/coding-agent/utils/image-loading";
-import { modelLacksWebpSupport, webpExclusionForModel } from "@lina-engine/coding-agent/utils/image-input";
+} from "@lina-agent-runtime/coding-agent/utils/image-loading";
+import { modelLacksWebpSupport, webpExclusionForModel } from "@lina-agent-runtime/coding-agent/utils/image-input";
 
 // 1x1 red PNG seed, upscaled + re-encoded as WebP at test time so no binary
 // fixture is checked in. Bun.Image sniffs format from bytes.

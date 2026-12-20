@@ -13,7 +13,7 @@ use memchr::memchr2;
 use thiserror::Error;
 use uucore::{display::Quotable, fast_inc::fast_inc_one};
 
-use omp_vfs::BlockingFs;
+use lina_agent_runtime_vfs::BlockingFs;
 
 use crate::host::{Host, Utility, format_usage, matches_parser, strip_errno};
 

@@ -4,7 +4,7 @@
 use std::{hint::black_box, io, sync::Arc};
 
 use bstr::{BStr, BString, ByteSlice};
-use omp_shell::{
+use lina_agent_runtime_shell::{
 	bash::{
 		Budget, Cx, Deadline, Engine, Event, File, Fs, Host, Invocation, MemStore, ModeId, NativeRef,
 		ResolveCtx, Resolved, Script, Shell, SpawnFuture, SpawnSpec, StdFd, Step, SystemTimeLike,

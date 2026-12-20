@@ -1,16 +1,16 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
-import { sendsImageInputOnWire } from "@lina-engine/ai/providers/vision-guard";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
+import { sendsImageInputOnWire } from "@lina-agent-runtime/ai/providers/vision-guard";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
 import {
 	type FetchLiteLLMRichModelsOptions,
 	fetchLiteLLMRichModels,
 	litellmModelManagerOptions,
 	resolveLiteLLMApi,
-} from "@lina-engine/catalog/provider-models/openai-compat";
-import type { Api, FetchImpl, ModelSpec } from "@lina-engine/catalog/types";
-import * as logger from "@lina-engine/utils/logger";
-import { resolveOpenAICompatPolicy } from "@lina-engine/ai/providers/openai-shared";
+} from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { Api, FetchImpl, ModelSpec } from "@lina-agent-runtime/catalog/types";
+import * as logger from "@lina-agent-runtime/utils/logger";
+import { resolveOpenAICompatPolicy } from "@lina-agent-runtime/ai/providers/openai-shared";
 
 const ORIGINAL_LITELLM_BASE_URL = Bun.env.LITELLM_BASE_URL;
 const MODELS_DEV_URL = "https://catalog.stencil.so/models.json.zstd";

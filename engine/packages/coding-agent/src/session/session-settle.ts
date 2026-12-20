@@ -3,7 +3,7 @@
  * the run is over (its `agent_end` was published) and nothing is live, admitted, queued or
  * scheduled that would start another.
  */
-import { logger } from "@lina-engine/utils";
+import { logger } from "@lina-agent-runtime/utils";
 import type { AgentSession, AgentSessionEvent } from "./agent-session";
 
 /** Session surface the settle predicate reads. */

@@ -5,15 +5,15 @@
  */
 import { afterEach, beforeEach, describe, expect, it, type Mock, spyOn } from "bun:test";
 import * as os from "node:os";
-import { AuthStorage } from "@lina-engine/ai";
-import { closeModelCache } from "@lina-engine/catalog/model-cache";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import * as sdkModule from "@lina-engine/coding-agent/sdk";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { __resetDirsFromEnvForTests, getAgentDir, setAgentDir, TempDir } from "@lina-engine/utils";
+import { AuthStorage } from "@lina-agent-runtime/ai";
+import { closeModelCache } from "@lina-agent-runtime/catalog/model-cache";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import * as sdkModule from "@lina-agent-runtime/coding-agent/sdk";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { __resetDirsFromEnvForTests, getAgentDir, setAgentDir, TempDir } from "@lina-agent-runtime/utils";
 
 /** The agent of the first session's explicit extension root (`<root>/agents/*.md`). */
 const EXPLICIT_AGENT = "explicit-root-agent";

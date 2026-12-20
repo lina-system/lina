@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { convertAnthropicMessages } from "@lina-engine/ai/providers/anthropic";
-import type { Message } from "@lina-engine/ai/types";
+import { convertAnthropicMessages } from "@lina-agent-runtime/ai/providers/anthropic";
+import type { Message } from "@lina-agent-runtime/ai/types";
 import { testModel, userMessage } from "./helpers/uai7";
 import { assistantTurn } from "./helpers/uai8";
 

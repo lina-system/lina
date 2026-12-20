@@ -8,9 +8,9 @@ publish = false
 # The test seams: the vault stand-in and the test binaries below. Only the dev-dependency turns it on, so `cargo test`
 # builds the binary with them and every other build leaves them out.
 test-tools = []
-# Enables tests that launch the real `lina-engine` binary named by `LINA_ENGINE`. Kept behind a feature so lanes
+# Enables tests that launch the real `lina-agent-runtime` binary named by `LINA_AGENT_RUNTIME`. Kept behind a feature so lanes
 # without an engine build skip compiling those targets. With this feature enabled, `tests/server/mod.rs` serves
-# every test core on `lina-engine`.
+# every test core on `lina-agent-runtime`.
 engine = []
 # Opt-in test against a real S3 large-file store (tests/node_suite/large_files.rs names its variables).
 real-large-files = []

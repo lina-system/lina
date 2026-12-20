@@ -1,5 +1,5 @@
-import { type NarrowContext, type } from "@lina-engine/schema";
-import { AXES } from "@lina-engine/catalog/compat/axes";
+import { type NarrowContext, type } from "@lina-agent-runtime/schema";
+import { AXES } from "@lina-agent-runtime/catalog/compat/axes";
 import {
 	MODEL_KINDS,
 	MODEL_TOKENIZERS,
@@ -7,8 +7,8 @@ import {
 	type OpenAIReasoningFormat,
 	RUNNER_API_KINDS,
 	SPEECH_FORMATS,
-} from "@lina-engine/catalog/types";
-import { once } from "@lina-engine/utils";
+} from "@lina-agent-runtime/catalog/types";
+import { once } from "@lina-agent-runtime/utils";
 import { PROVIDER_ENDPOINT_TYPES } from "./provider-endpoint-type";
 
 /** String vocabulary a catalog axis declares; `T` is the catalog type over that vocabulary. */

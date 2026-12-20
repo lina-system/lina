@@ -22,11 +22,11 @@ During the alpha, fixes ship in the next alpha `v0.1.0-alpha.N`; there are no fi
 ### In scope
 
 - Core (`crates/lina-core` and `services/store/`).
-- Agent engine (`engine/`, built as `lina-engine`).
+- Agent engine (`engine/`, built as `lina-agent-runtime`).
 - Node program (`crates/lina-core/src/bin/lina-node`, built as `lina-node`).
 - Web app (`app/`).
 - macOS helper (`helper/macos/`).
-- Release archives published on the [releases page](https://github.com/lina-system/lina/releases) (`lina-server-*.tar.gz`, `lina-engine-*.tar.gz`, `SHA256SUMS`, and their build attestations).
+- Release archives published on the [releases page](https://github.com/lina-system/lina/releases) (`lina-server-*.tar.gz`, `lina-agent-runtime-*.tar.gz`, `SHA256SUMS`, and their build attestations).
 
 ### Out of scope
 

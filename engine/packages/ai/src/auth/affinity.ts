@@ -1,5 +1,5 @@
-import { logger } from "@lina-engine/utils";
-import { LRUCache } from "@lina-engine/utils/lru";
+import { logger } from "@lina-agent-runtime/utils";
+import { LRUCache } from "@lina-agent-runtime/utils/lru";
 import { getEnvApiKey } from "../env-api-key";
 import type { AuthCredential, OAuthCredential, SessionRestrictionLease, SessionsApi } from "./types";
 import type { AuthCredentialStore } from "./store";

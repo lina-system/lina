@@ -1,5 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { classifyJsonPrefix, parseJsonWithRepair, parseStreamingJson, repairJson } from "@lina-engine/utils/json-parse";
+import {
+	classifyJsonPrefix,
+	parseJsonWithRepair,
+	parseStreamingJson,
+	repairJson,
+} from "@lina-agent-runtime/utils/json-parse";
 
 it.each([
 	[

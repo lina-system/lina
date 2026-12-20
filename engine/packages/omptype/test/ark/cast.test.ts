@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { type } from "@lina-engine/schema/ark";
+import { type } from "@lina-agent-runtime/schema/ark";
 
 it("as and readonly are type-only casts returning the same instance", () => {
 	const Pattern = type("/^foo.*$/");

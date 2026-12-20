@@ -16,7 +16,7 @@ use std::{
 
 use async_trait::async_trait;
 use bstr::{BStr, BString};
-use omp_vfs::{
+use lina_agent_runtime_vfs::{
 	CanonicalizeOptions, DirEntry, FileHandle, FileSystem, FileType, Metadata, OpenOptions,
 	Permissions, ReadDir,
 };
@@ -116,9 +116,9 @@ async fn delay() {
 
 fn meta_of(node: &Node) -> Metadata {
 	let (kind, len, mode) = match node {
-		Node::File(data) => (omp_vfs::FileKind::File, data.lock().len() as u64, 0o644),
-		Node::Dir => (omp_vfs::FileKind::Dir, 0, 0o755),
-		Node::Link(_) => (omp_vfs::FileKind::Symlink, 0, 0o777),
+		Node::File(data) => (lina_agent_runtime_vfs::FileKind::File, data.lock().len() as u64, 0o644),
+		Node::Dir => (lina_agent_runtime_vfs::FileKind::Dir, 0, 0o755),
+		Node::Link(_) => (lina_agent_runtime_vfs::FileKind::Symlink, 0, 0o777),
 	};
 	Metadata::new(FileType::from_kind(kind), len, Permissions::from_mode(mode))
 		.with_modified(UNIX_EPOCH + Duration::from_secs(MTIME_SECS))
@@ -127,10 +127,14 @@ fn meta_of(node: &Node) -> Metadata {
 #[async_trait]
 impl FileSystem for MemFs {
 	fn is_native_local(&self, path: &Path) -> bool {
-		!omp_vfs::is_virtual_path(path)
+		!lina_agent_runtime_vfs::is_virtual_path(path)
 	}
 
-	async fn open(&self, path: &Path, options: &OpenOptions) -> io::Result<omp_vfs::File> {
+	async fn open(
+		&self,
+		path: &Path,
+		options: &OpenOptions,
+	) -> io::Result<lina_agent_runtime_vfs::File> {
 		delay().await;
 		let data = {
 			let mut nodes = self.nodes.lock();
@@ -150,9 +154,9 @@ impl FileSystem for MemFs {
 		if options.is_truncate() {
 			data.lock().clear();
 		}
-		let seekable =
-			!omp_vfs::file_name(path).is_some_and(|name| name.to_string_lossy().starts_with("stream"));
-		Ok(omp_vfs::File::from_handle(MemHandle {
+		let seekable = !lina_agent_runtime_vfs::file_name(path)
+			.is_some_and(|name| name.to_string_lossy().starts_with("stream"));
+		Ok(lina_agent_runtime_vfs::File::from_handle(MemHandle {
 			data,
 			pos: Mutex::new(0),
 			append: options.is_append(),
@@ -180,9 +184,11 @@ impl FileSystem for MemFs {
 			.nodes
 			.lock()
 			.iter()
-			.filter(|(child, _)| omp_vfs::parent_path(child) == Some(path))
+			.filter(|(child, _)| lina_agent_runtime_vfs::parent_path(child) == Some(path))
 			.map(|(child, node)| {
-				let name = omp_vfs::file_name(child).unwrap_or_default().into_owned();
+				let name = lina_agent_runtime_vfs::file_name(child)
+					.unwrap_or_default()
+					.into_owned();
 				let listed = !name.to_string_lossy().starts_with("untyped");
 				let kind = listed.then(|| meta_of(node).file_type());
 				Ok(DirEntry::new(child.clone(), name, kind))
@@ -330,7 +336,7 @@ fn runtime() -> Runtime {
 }
 
 fn vfs(rt: &Runtime, provider: Arc<MemFs>) -> VfsFs {
-	VfsFs::new(omp_vfs::Fs::new(provider), rt.handle().clone())
+	VfsFs::new(lina_agent_runtime_vfs::Fs::new(provider), rt.handle().clone())
 }
 
 fn p(path: &str) -> &BStr {

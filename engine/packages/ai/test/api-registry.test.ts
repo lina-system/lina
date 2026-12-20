@@ -5,8 +5,8 @@ import {
 	getCustomApi,
 	registerCustomApi,
 	unregisterCustomApis,
-} from "@lina-engine/ai/api-registry";
-import type { AssistantMessageEventStream } from "@lina-engine/ai/types";
+} from "@lina-agent-runtime/ai/api-registry";
+import type { AssistantMessageEventStream } from "@lina-agent-runtime/ai/types";
 
 afterEach(() => {
 	clearCustomApis();

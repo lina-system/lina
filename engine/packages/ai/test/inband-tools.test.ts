@@ -1,8 +1,8 @@
 import { toolResult as replayedToolResult } from "./helpers/tai8";
 import { assistant as replayedAssistant } from "./helpers/tai7";
 import { describe, expect, it } from "bun:test";
-import type { AssistantMessage, Context, ToolCall, ToolResultMessage } from "@lina-engine/ai";
-import { validateToolArguments } from "@lina-engine/ai/utils/validation";
+import type { AssistantMessage, Context, ToolCall, ToolResultMessage } from "@lina-agent-runtime/ai";
+import { validateToolArguments } from "@lina-agent-runtime/ai/utils/validation";
 import {
 	createInbandScanner,
 	type Dialect,
@@ -11,7 +11,7 @@ import {
 	getDialectDefinition,
 	type InbandScanEvent,
 	parseInbandToolMessage,
-} from "@lina-engine/ai/dialect";
+} from "@lina-agent-runtime/ai/dialect";
 
 describe("final in-band JSON arguments", () => {
 	const raw = '{"path":"repaired.txt","content":"hello';

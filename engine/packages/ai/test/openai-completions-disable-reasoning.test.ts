@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import type { OpenAICompletionsOptions } from "@lina-engine/ai/providers/openai-completions";
-import type { Context, Model, ModelSpec } from "@lina-engine/ai/types";
-import { Effort } from "@lina-engine/catalog/effort";
-import { getSupportedEfforts } from "@lina-engine/catalog/model-thinking";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import type { OpenAICompletionsOptions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import type { Context, Model, ModelSpec } from "@lina-agent-runtime/ai/types";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { getSupportedEfforts } from "@lina-agent-runtime/catalog/model-thinking";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { capturePayload, completionsModel, expectFields, userContext } from "./helpers/tai8";
 
 const custom = (spec: Partial<ModelSpec<"openai-completions">>) =>

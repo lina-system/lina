@@ -1,4 +1,4 @@
-//! `omp-shell`: pi's embedded bash.
+//! `lina-agent-runtime-shell`: pi's embedded bash.
 //!
 //! One crate, in layers:
 //!
@@ -8,14 +8,14 @@
 //!   through the [`bash::Host`] seam.
 //! - [`sys`]: the OS pieces of a host (process spawning and groups, the
 //!   `std::fs` filesystem, readiness, parking).
-//! - pi's host: [`vfs::VfsFs`] (the engine's filesystem over `omp-vfs`),
-//!   [`host::PiHost`], [`session::Session`] (a persistent shell driven by a
-//!   task on the caller's runtime), [`commands`] (the host's session commands
-//!   of a run), [`tools`] (`timeout`, `nohup`, `git` and the command-running
-//!   extras as host callouts), [`extras`] (pi's utilities from `omp-builtins`
-//!   as engine commands) and [`git`] (the guard and in-process worktree
-//!   layers).
-//! - The API omp-natives uses: [`Shell`], [`execute_shell`],
+//! - pi's host: [`vfs::VfsFs`] (the engine's filesystem over
+//!   `lina-agent-runtime-vfs`), [`host::PiHost`], [`session::Session`] (a
+//!   persistent shell driven by a task on the caller's runtime), [`commands`]
+//!   (the host's session commands of a run), [`tools`] (`timeout`, `nohup`,
+//!   `git` and the command-running extras as host callouts), [`extras`] (pi's
+//!   utilities from `lina-agent-runtime-builtins` as engine commands) and
+//!   [`git`] (the guard and in-process worktree layers).
+//! - The API lina-agent-runtime-natives uses: [`Shell`], [`execute_shell`],
 //!   [`execute_shell_streams`], [`minimizer`], [`taps`], [`cancel`],
 //!   [`proctree`].
 //! - [`process`]: the engine as a process shell (`obash`, `omp zsh|bash|sh`):
@@ -81,9 +81,10 @@ pub use commands::{
 	SessionCommandFuture, SessionCommandHandler, SessionCommandRequest, SessionCommandResult,
 	SessionCommands, reserved_command_names,
 };
-// Re-exported for `omp-natives`: the builtins live in `omp-builtins`,
-// but the native layer only ever depends on the shell.
-pub use omp_builtins::{
+// Re-exported for `lina-agent-runtime-natives`: the builtins live in
+// `lina-agent-runtime-builtins`, but the native layer only ever depends on the
+// shell.
+pub use lina_agent_runtime_builtins::{
 	extras::{SpeechAudio, SpeechHost, SpeechOutcome, SpeechRequest, SpeechVoice},
 	panic_scope_active, rayon_global_pool_available, set_rayon_global_pool_available,
 };

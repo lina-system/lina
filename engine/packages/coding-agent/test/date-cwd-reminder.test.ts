@@ -1,21 +1,21 @@
 import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
-import type { Api, AssistantMessage, Context, Message, Model, ModelSpec } from "@lina-engine/ai";
-import { clearCustomApis, registerCustomApi } from "@lina-engine/ai";
-import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
-import type { MessageCreateParams } from "@lina-engine/ai/providers/anthropic-wire";
-import { isPerCallContextMessage, markPerCallContextMessage } from "@lina-engine/ai/utils/block-symbols";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
-import { requestBodyText } from "@lina-engine/ai/utils/request-body";
-import { buildModel } from "@lina-engine/catalog/build";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { Api, AssistantMessage, Context, Message, Model, ModelSpec } from "@lina-agent-runtime/ai";
+import { clearCustomApis, registerCustomApi } from "@lina-agent-runtime/ai";
+import { streamAnthropic } from "@lina-agent-runtime/ai/providers/anthropic";
+import type { MessageCreateParams } from "@lina-agent-runtime/ai/providers/anthropic-wire";
+import { isPerCallContextMessage, markPerCallContextMessage } from "@lina-agent-runtime/ai/utils/block-symbols";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
+import { requestBodyText } from "@lina-agent-runtime/ai/utils/request-body";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
 import {
 	type CreateAgentSessionOptions,
 	createAgentSession,
 	type ExtensionFactory,
-} from "@lina-engine/coding-agent/sdk";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+} from "@lina-agent-runtime/coding-agent/sdk";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
 import {
 	createSessionDateCwdReminderJournal,
 	DateCwdReminderInjector,
@@ -23,11 +23,11 @@ import {
 	type DateCwdReminderPlacement,
 	isDateCwdReminderControl,
 	renderDateCwdReminder,
-} from "@lina-engine/coding-agent/session/date-cwd-reminder";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { formatLocalCalendarDate } from "@lina-engine/coding-agent/utils/local-date";
-import { normalizePromptPath } from "@lina-engine/coding-agent/utils/prompt-path";
-import { TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/session/date-cwd-reminder";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { formatLocalCalendarDate } from "@lina-agent-runtime/coding-agent/utils/local-date";
+import { normalizePromptPath } from "@lina-agent-runtime/coding-agent/utils/prompt-path";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { createAssistantMessage as ai } from "./helpers/agent-session-setup";
 
 const D14 = "2026-08-14";

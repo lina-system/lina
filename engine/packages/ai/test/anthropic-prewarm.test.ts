@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
-import type { Context, Model } from "@lina-engine/ai/types";
+import { streamAnthropic } from "@lina-agent-runtime/ai/providers/anthropic";
+import type { Context, Model } from "@lina-agent-runtime/ai/types";
 import { withOfficialAnthropicEndpoint } from "./helpers";
 import { captureFetch, modelFixture } from "./helpers/uai9";
 

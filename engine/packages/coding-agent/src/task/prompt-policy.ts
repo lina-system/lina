@@ -1,4 +1,4 @@
-import { type DelegationBias, resolveDelegationBias } from "@lina-engine/catalog/compat/delegation";
+import { type DelegationBias, resolveDelegationBias } from "@lina-agent-runtime/catalog/compat/delegation";
 import type { ToolSession } from "..";
 
 /**

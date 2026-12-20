@@ -1,5 +1,5 @@
 {
-  "name": "@cursor-skill/statechart",
+  "name": "@lina-skill/statechart",
   "private": true,
   "type": "module",
   "scripts": {

@@ -21,7 +21,7 @@ The receipt sums `public.model_calls` for every run of the goal and every turn i
 
 ## Goal sessions and the driver loop
 
-A goal owns a dedicated `goal` session (`crates/lina-core/src/goals/{goal,drive}.rs`) that plans tasks, reviews outcomes, and writes reports without executing work directly. Each goal wake opens an empty `lina-engine` session with a fresh `[LINA goal]` status digest (`goal_stand`, decisions, tasks/runs, proven node tools, open/answered to-dos, recent owner chat context, and `Why you are woken`).
+A goal owns a dedicated `goal` session (`crates/lina-core/src/goals/{goal,drive}.rs`) that plans tasks, reviews outcomes, and writes reports without executing work directly. Each goal wake opens an empty `lina-agent-runtime` session with a fresh `[LINA goal]` status digest (`goal_stand`, decisions, tasks/runs, proven node tools, open/answered to-dos, recent owner chat context, and `Why you are woken`).
 
 A goal carries its expected line (lina#1080): one concrete example of what done looks like, with real figures or names from the request. The goal session sets it with `plan`'s `expected` when it first plans, and replaces it the same way when the person corrects what done looks like; the line it replaces stays as a row of `goals.goal_expected`, and the same line again writes nothing. The line is `goals.goals.expected` and appears in the item's `goal.expected` and in every digest of the goal session, as `Expected: <line>` under the direction. A goal whose session has not set it and a part handed to another agent have none.
 

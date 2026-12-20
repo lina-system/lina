@@ -9,8 +9,8 @@ import {
 	getInstallId,
 	setAgentDir,
 	setProfile,
-} from "@lina-engine/utils/dirs";
-import { Snowflake } from "@lina-engine/utils/snowflake";
+} from "@lina-agent-runtime/utils/dirs";
+import { Snowflake } from "@lina-agent-runtime/utils/snowflake";
 import { saveEnv } from "./helpers/Uutils2";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

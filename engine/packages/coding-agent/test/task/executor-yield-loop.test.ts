@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { AsyncJobManager } from "@lina-engine/coding-agent/async";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
-import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
+import { AsyncJobManager } from "@lina-agent-runtime/coding-agent/async";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentLifecycleManager } from "@lina-agent-runtime/coding-agent/registry/agent-lifecycle";
+import { AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
 import {
 	type AgentSession,
 	type AgentSessionEvent,
 	PromptDroppedError,
 	type PromptOptions,
-} from "@lina-engine/coding-agent/session/agent-session";
-import { runSubprocess } from "@lina-engine/coding-agent/task/executor";
-import { TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { runSubprocess } from "@lina-agent-runtime/coding-agent/task/executor";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { drive } from "../helpers/fake-clock";
 import {
 	assistantStop,

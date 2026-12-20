@@ -5,8 +5,8 @@
  */
 import { afterEach, describe, expect, it } from "bun:test";
 import { scheduler as eventLoop } from "node:timers/promises";
-import type { UsageLimit } from "@lina-engine/ai";
-import type { MockResponse } from "@lina-engine/ai/providers/mock";
+import type { UsageLimit } from "@lina-agent-runtime/ai";
+import type { MockResponse } from "@lina-agent-runtime/ai/providers/mock";
 import {
 	BUSY_RETRY_MS,
 	PromptScheduler,
@@ -16,8 +16,8 @@ import {
 	type ScheduledPromptsEntryData,
 	resolveRateLimitResetAt,
 	resolveScheduleWhen,
-} from "@lina-engine/coding-agent/session/scheduled-prompts";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+} from "@lina-agent-runtime/coding-agent/session/scheduled-prompts";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import { createTestSession, disposeTestSessions } from "./helpers/t-agent-session-7";
 
 afterEach(disposeTestSessions);

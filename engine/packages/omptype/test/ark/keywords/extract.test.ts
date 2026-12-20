@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { scope, type } from "@lina-engine/schema/ark";
+import { scope, type } from "@lina-agent-runtime/schema/ark";
 
 it("Extract parsed and chained", () => {
 	const types = scope({ from: "0 | 1", actual: "Extract<from, 1>" }).export();

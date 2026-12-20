@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { resolveBuiltinToolPlan } from "@lina-engine/coding-agent/tools";
-import { BUILTIN_TOOL_HELP, BUILTIN_TOOL_NAMES } from "@lina-engine/coding-agent/tools/builtin-names";
+import { resolveBuiltinToolPlan } from "@lina-agent-runtime/coding-agent/tools";
+import { BUILTIN_TOOL_HELP, BUILTIN_TOOL_NAMES } from "@lina-agent-runtime/coding-agent/tools/builtin-names";
 import { toolSession } from "../helpers/tcodingagen12";
 
 // `omp --help` groups tools by this map; it must match what a default session actually gets.

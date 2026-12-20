@@ -130,7 +130,7 @@ rust_library(
         "src/rsync/sender/testdata/*",
     ]),
     crate_features = _BUILTINS_FEATURES,
-    crate_name = "omp_builtins",
+    crate_name = "lina_agent_runtime_builtins",
     edition = "2024",
     proc_macro_deps = all_crate_deps(proc_macro = True),
     version = "0.2.0",

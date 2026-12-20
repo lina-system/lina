@@ -8,9 +8,9 @@
  * invalidates everything captured before it: timers, the settling check and an in-flight recap, so
  * a late reply can never be announced.
  */
-import type { AgentMessage } from "@lina-engine/agent-core";
-import { isPromptCachePersistent } from "@lina-engine/catalog/compat/prompt-cache-persistent";
-import { logger, prompt } from "@lina-engine/utils";
+import type { AgentMessage } from "@lina-agent-runtime/agent-core";
+import { isPromptCachePersistent } from "@lina-agent-runtime/catalog/compat/prompt-cache-persistent";
+import { logger, prompt } from "@lina-agent-runtime/utils";
 import { combine } from "../config/registry";
 import idleRecapPrompt from "../prompts/system/recap-user.md" with { type: "text" };
 import { nextActionableTask } from "../tools/todo";

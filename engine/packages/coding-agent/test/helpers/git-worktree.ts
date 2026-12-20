@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import * as vcs from "@lina-engine/natives/vcs";
-import type { TempDir } from "@lina-engine/utils";
+import * as vcs from "@lina-agent-runtime/natives/vcs";
+import type { TempDir } from "@lina-agent-runtime/utils";
 
 export interface WorktreeSpec {
 	name: string;

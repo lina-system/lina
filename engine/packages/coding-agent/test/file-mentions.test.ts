@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { EditStore } from "@lina-engine/natives";
-import { encodeArchive } from "@lina-engine/utils/ar";
-import { extractFileMentions, generateFileMentionMessages } from "@lina-engine/coding-agent/utils/file-mentions";
-import { __resetDirsFromEnvForTests, removeWithRetries, setAgentDir } from "@lina-engine/utils";
+import { EditStore } from "@lina-agent-runtime/natives";
+import { encodeArchive } from "@lina-agent-runtime/utils/ar";
+import { extractFileMentions, generateFileMentionMessages } from "@lina-agent-runtime/coding-agent/utils/file-mentions";
+import { __resetDirsFromEnvForTests, removeWithRetries, setAgentDir } from "@lina-agent-runtime/utils";
 import { restoreEnvValue } from "./helpers/settings-test-state";
 
 const tempDirs: string[] = [];

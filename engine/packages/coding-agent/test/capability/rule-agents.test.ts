@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { buildRuleFromMarkdown, createSourceMeta } from "@lina-engine/coding-agent/discovery/helpers";
+import { buildRuleFromMarkdown, createSourceMeta } from "@lina-agent-runtime/coding-agent/discovery/helpers";
 
 describe("agents frontmatter normalization", () => {
 	it.each([

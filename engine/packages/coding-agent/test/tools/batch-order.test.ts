@@ -2,17 +2,17 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type AgentMessage, type AgentTool, type AgentToolContext, agentLoop } from "@lina-engine/agent-core";
-import { type } from "@lina-engine/schema";
-import type { Message, ToolCall, ToolResultMessage } from "@lina-engine/ai";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { BashTool } from "@lina-engine/coding-agent/tools/bash";
-import { approvalTargetKey } from "@lina-engine/coding-agent/tools/approval-targets";
-import type { FileTouchingTool } from "@lina-engine/coding-agent/tools/earlier-calls";
-import { WriteTool } from "@lina-engine/coding-agent/tools/write";
-import { removeWithRetries } from "@lina-engine/utils";
+import { type AgentMessage, type AgentTool, type AgentToolContext, agentLoop } from "@lina-agent-runtime/agent-core";
+import { type } from "@lina-agent-runtime/schema";
+import type { Message, ToolCall, ToolResultMessage } from "@lina-agent-runtime/ai";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { BashTool } from "@lina-agent-runtime/coding-agent/tools/bash";
+import { approvalTargetKey } from "@lina-agent-runtime/coding-agent/tools/approval-targets";
+import type { FileTouchingTool } from "@lina-agent-runtime/coding-agent/tools/earlier-calls";
+import { WriteTool } from "@lina-agent-runtime/coding-agent/tools/write";
+import { removeWithRetries } from "@lina-agent-runtime/utils";
 
 const temporaryDirectories: string[] = [];
 

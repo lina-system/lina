@@ -1,6 +1,6 @@
 import { vi } from "bun:test";
-import { resetSettingsForTest } from "@lina-engine/coding-agent/config/settings";
-import { getAgentDir, getProjectDir, setAgentDir, setProjectDir } from "@lina-engine/utils";
+import { resetSettingsForTest } from "@lina-agent-runtime/coding-agent/config/settings";
+import { getAgentDir, getProjectDir, setAgentDir, setProjectDir } from "@lina-agent-runtime/utils";
 
 export interface SettingsTestState {
 	agentDir: string;

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { convertMessages } from "@lina-engine/ai/providers/openai-completions";
-import { NON_VISION_IMAGE_PLACEHOLDER } from "@lina-engine/ai/providers/vision-guard";
-import type { ImageContent, Message, Model, ToolCall } from "@lina-engine/ai/types";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import { convertMessages } from "@lina-agent-runtime/ai/providers/openai-completions";
+import { NON_VISION_IMAGE_PLACEHOLDER } from "@lina-agent-runtime/ai/providers/vision-guard";
+import type { ImageContent, Message, Model, ToolCall } from "@lina-agent-runtime/ai/types";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { assistantMessage, completionsModel, genericCompat, gpt4oMini, toolResult } from "./helpers/tai8";
 
 const vision: Model<"openai-completions"> = { ...gpt4oMini, input: ["text", "image"] };

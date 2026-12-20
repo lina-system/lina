@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
-import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
-import { otariModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
+import { resolveProviderModels } from "@lina-agent-runtime/catalog/model-manager";
+import { otariModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
 import { discoverById, listFetch, withTempDir } from "./helpers/ucatalog2";
 
 const BASE_URL = "https://api.otari.ai/api/v1";

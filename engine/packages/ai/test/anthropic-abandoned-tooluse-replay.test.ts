@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { convertAnthropicMessages } from "@lina-engine/ai/providers/anthropic";
-import type { AssistantMessage, Message, Model } from "@lina-engine/ai/types";
+import { convertAnthropicMessages } from "@lina-agent-runtime/ai/providers/anthropic";
+import type { AssistantMessage, Message, Model } from "@lina-agent-runtime/ai/types";
 import { assistantMessage, testModel, toolResultMessage, type WireBlock } from "./helpers/uai2";
 
 // Anthropic 400s on thinking blocks without a valid signature. The latest assistant turn must

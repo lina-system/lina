@@ -1,5 +1,5 @@
-import { authPolicyFor } from "@lina-engine/catalog/compat/auth";
-import { $env, $envExact, logger } from "@lina-engine/utils";
+import { authPolicyFor } from "@lina-agent-runtime/catalog/compat/auth";
+import { $env, $envExact, logger } from "@lina-agent-runtime/utils";
 import {
 	type ApiKeyResolver,
 	createOAuthProvenance,
@@ -37,7 +37,7 @@ type StoredApiKeyChoice = { selection: ApiKeySelection; serviceTierUnavailable: 
 
 /**
  * Default config value resolver that checks env vars and treats as literal.
- * Does NOT support "!command" syntax (that requires omp-natives).
+ * Does NOT support "!command" syntax (that requires lina-agent-runtime-natives).
  */
 async function defaultConfigValueResolver(config: string): Promise<string | undefined> {
 	const envValue = $envExact(config);

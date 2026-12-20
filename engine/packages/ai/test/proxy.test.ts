@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import * as AIError from "@lina-engine/ai/error";
-import type { FetchImpl } from "@lina-engine/ai/types";
+import * as AIError from "@lina-agent-runtime/ai/error";
+import type { FetchImpl } from "@lina-agent-runtime/ai/types";
 import {
 	__resetGlobalProxyFetch,
 	__resetProxyCache,
@@ -14,9 +14,9 @@ import {
 	isLocalOrMetadataHost,
 	shouldBypassProxy,
 	wrapFetchForProxy,
-} from "@lina-engine/ai/utils/proxy";
-import { transportFetch } from "@lina-engine/ai/utils/transport-fetch";
-import { buildModel } from "@lina-engine/catalog/build";
+} from "@lina-agent-runtime/ai/utils/proxy";
+import { transportFetch } from "@lina-agent-runtime/ai/utils/transport-fetch";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 
 const PROXY = "http://127.0.0.1:24560";
 

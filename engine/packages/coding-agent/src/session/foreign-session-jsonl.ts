@@ -1,4 +1,4 @@
-import { isRecord, readLines } from "@lina-engine/utils";
+import { isRecord, readLines } from "@lina-agent-runtime/utils";
 
 /** One readable object record from a foreign JSONL transcript. */
 export interface ForeignJsonRecord {

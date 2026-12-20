@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
+import { type } from "@lina-agent-runtime/schema";
 import {
 	Agent,
 	AgentBusyError,
@@ -10,9 +10,9 @@ import {
 	ThinkingLevel,
 	TOOL_RESULT_ADDITIONAL_CONTEXT,
 	type ToolResultWithAdditionalContext,
-} from "@lina-engine/agent-core";
-import { agentLoop } from "@lina-engine/agent-core/agent-loop";
-import type { AgentMessage, AgentState, StreamFn } from "@lina-engine/agent-core/types";
+} from "@lina-agent-runtime/agent-core";
+import { agentLoop } from "@lina-agent-runtime/agent-core/agent-loop";
+import type { AgentMessage, AgentState, StreamFn } from "@lina-agent-runtime/agent-core/types";
 import {
 	type AssistantMessage,
 	type Context,
@@ -23,12 +23,12 @@ import {
 	streamSimple,
 	type ToolCall,
 	type ToolResultMessage,
-} from "@lina-engine/ai";
-import * as AIError from "@lina-engine/ai/error";
-import { createMockModel, type MockHandler } from "@lina-engine/ai/providers/mock";
-import { kCursorExecResolved } from "@lina-engine/ai/utils/block-symbols";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
-import { getBundledModel } from "@lina-engine/catalog/models";
+} from "@lina-agent-runtime/ai";
+import * as AIError from "@lina-agent-runtime/ai/error";
+import { createMockModel, type MockHandler } from "@lina-agent-runtime/ai/providers/mock";
+import { kCursorExecResolved } from "@lina-agent-runtime/ai/utils/block-symbols";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { createAssistantMessage, createUserMessage, earlierSettledOf, withToolCall } from "./helpers";
 
 const baseModel = createMockModel({ responses: [] }).model;

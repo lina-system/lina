@@ -11,7 +11,7 @@
 
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
-use omp_xfs::{
+use lina_agent_runtime_xfs::{
 	Fs,
 	glob::{self, GlobOptions},
 	grep::{self, Engine, GrepOptions},

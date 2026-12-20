@@ -1,5 +1,5 @@
-import type { Model } from "@lina-engine/ai";
-import type { Effort } from "@lina-engine/catalog/effort";
+import type { Model } from "@lina-agent-runtime/ai";
+import type { Effort } from "@lina-agent-runtime/catalog/effort";
 import { formatWireXmlTag, modelAgentRefNumber } from "../atoms/wire-reference";
 import { type ModelSpeed, parseModelSpeed } from "../config/service-tier";
 import { AUTO_THINKING, parseEffort } from "../thinking/levels";

@@ -1,5 +1,5 @@
 [package]
-name = "omp-edit"
+name = "lina-agent-runtime-edit"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,9 +13,9 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 parking_lot.workspace = true
-omp-ast.workspace = true
-omp-diff.workspace = true
-omp-xfs.workspace = true
+lina-agent-runtime-ast.workspace = true
+lina-agent-runtime-diff.workspace = true
+lina-agent-runtime-xfs.workspace = true
 # Parse notebook metadata decimals without losing precision to double rounding.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror.workspace = true

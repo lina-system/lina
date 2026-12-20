@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { type AssistantMessage, type Context, createAssistantMessageEventStream } from "@lina-engine/ai";
-import * as AIError from "@lina-engine/ai/error";
+import { type AssistantMessage, type Context, createAssistantMessageEventStream } from "@lina-agent-runtime/ai";
+import * as AIError from "@lina-agent-runtime/ai/error";
 import { assistantMessage, stubTool, useSessionHarness } from "./helpers/agent-session-9";
 
 // A stream that died after the reply's text rendered used to end the session on the stall

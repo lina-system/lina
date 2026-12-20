@@ -46,7 +46,7 @@ The [documentation map](docs/README.md) connects the product design to implement
 | Path | What lives here |
 | --- | --- |
 | `crates/` | Two crates: `lina-core` builds three binaries (the core, `lina-node`, `lina-telegram`); `lina-mock-magpie` is the mock gateway |
-| `engine/` | Agent execution engine (`lina-engine`), built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
+| `engine/` | Agent execution engine (`lina-agent-runtime`), built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
 | `app/` | Web app and glasses client |
 | `helper/macos/` | macOS helper (`lina-helper`) and screen/accessibility driver |
 | `services/` | `server/`: the install command and the `lina-server` service unit; `store/`: PostgreSQL + `pgvector` schema migrations and row-level security |

@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { resolveModelPolicy } from "@lina-engine/catalog/compat/resolve";
+import { resolveModelPolicy } from "@lina-agent-runtime/catalog/compat/resolve";
 
 it.each([
 	["openai", "https://my-proxy.example.com/v1", false],

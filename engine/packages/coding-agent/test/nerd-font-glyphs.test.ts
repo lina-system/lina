@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { canonicalNerdFontName } from "@lina-engine/coding-agent/utils/nerd-font-glyphs";
+import { canonicalNerdFontName } from "@lina-agent-runtime/coding-agent/utils/nerd-font-glyphs";
 
 describe("canonicalNerdFontName", () => {
 	it.each([

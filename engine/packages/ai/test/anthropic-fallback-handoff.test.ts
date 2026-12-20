@@ -1,8 +1,8 @@
 // A declining model's output must never reach the final turn, gateway client, or replay.
 import { describe, expect, it } from "bun:test";
-import { type AnthropicOptions, streamAnthropic } from "@lina-engine/ai/providers/anthropic";
-import type { MessageParam } from "@lina-engine/ai/providers/anthropic-wire";
-import type { AssistantMessageEvent, FetchImpl } from "@lina-engine/ai/types";
+import { type AnthropicOptions, streamAnthropic } from "@lina-agent-runtime/ai/providers/anthropic";
+import type { MessageParam } from "@lina-agent-runtime/ai/providers/anthropic-wire";
+import type { AssistantMessageEvent, FetchImpl } from "@lina-agent-runtime/ai/types";
 import { type AnthropicEvent, textBlock, thinkingBlock, toolUseBlock, wholeBlock } from "./helpers/tai10-anthropic";
 import { toolResult } from "./helpers/tai8";
 import { testModel, userMessage } from "./helpers/uai7";

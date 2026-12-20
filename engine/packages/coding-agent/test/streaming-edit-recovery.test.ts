@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { Agent, AgentEvent } from "@lina-engine/agent-core";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { StreamingEditGuard } from "@lina-engine/coding-agent/session/stream-guards";
-import type { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import type { Agent, AgentEvent } from "@lina-agent-runtime/agent-core";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { StreamingEditGuard } from "@lina-agent-runtime/coding-agent/session/stream-guards";
+import type { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 
 const failure: AgentEvent = {
 	type: "tool_stream_update",

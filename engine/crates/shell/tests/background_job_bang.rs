@@ -3,7 +3,7 @@
 //! its parent's, not the subshell's.
 #![cfg(unix)]
 
-use omp_shell::{Shell, ShellRunOptions, cancel::CancelToken};
+use lina_agent_runtime_shell::{Shell, ShellRunOptions, cancel::CancelToken};
 
 /// Runs each script in a fresh shell and asserts the expected output and
 /// exit status 0, reporting every row that differs.

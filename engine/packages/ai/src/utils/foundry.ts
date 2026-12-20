@@ -1,4 +1,4 @@
-import { $env } from "@lina-engine/utils";
+import { $env } from "@lina-agent-runtime/utils";
 
 export function isFoundryEnabled(): boolean {
 	const value = $env.CLAUDE_CODE_USE_FOUNDRY;

@@ -11,9 +11,9 @@
  *
  * Copies from omp and Tern may carry exact RichText atoms alongside the external HTML fallback.
  */
-import type { ImageContent } from "@lina-engine/ai";
-import TurndownService, { gfm, parseHtmlFragment, type TurndownNode } from "@lina-engine/utils/turndown";
-import { flattenRichText, type RichText } from "@lina-engine/wire";
+import type { ImageContent } from "@lina-agent-runtime/ai";
+import TurndownService, { gfm, parseHtmlFragment, type TurndownNode } from "@lina-agent-runtime/utils/turndown";
+import { flattenRichText, type RichText } from "@lina-agent-runtime/wire";
 import { decodeClipboardImage, decodeRichTextClipboardHtml } from "../atoms/clipboard";
 import { richTextToPlainCopy } from "../atoms/format";
 

@@ -1,5 +1,5 @@
-import { deriveClaudeDeviceId } from "@lina-engine/ai";
-import { getInstallId } from "@lina-engine/utils";
+import { deriveClaudeDeviceId } from "@lina-agent-runtime/ai";
+import { getInstallId } from "@lina-agent-runtime/utils";
 import type { AuthStorage } from "./auth-storage";
 
 /**

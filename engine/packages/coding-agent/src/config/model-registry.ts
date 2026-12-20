@@ -1,15 +1,15 @@
 import { deserialize, serialize } from "bun:jsc";
 import * as path from "node:path";
-import type { ApiKeyResolver, FetchImpl, ResolvedApiKey, UsageProvider } from "@lina-engine/ai";
-import { type AuthApiKeyOptions, type AuthPeekOptions, oauthAccountKey } from "@lina-engine/ai/auth-storage";
-import { registerCustomApi, unregisterCustomApis } from "@lina-engine/ai/api-registry";
-import { getProviderHooks, type ProviderHooks, setProviderHooks } from "@lina-engine/ai/provider-hooks";
-import { registerOAuthProvider, unregisterOAuthProvider, unregisterOAuthProviders } from "@lina-engine/ai/oauth";
-import type { OAuthCredentials, OAuthLoginCallbacks } from "@lina-engine/ai/oauth/types";
-import { getProviderDefinition } from "@lina-engine/ai/registry";
-import { getEnvApiKey } from "@lina-engine/ai/env-api-key";
-import { OAuthRefreshUnavailableError } from "@lina-engine/ai/error";
-import { serviceTierOffersByAccount } from "@lina-engine/ai/types";
+import type { ApiKeyResolver, FetchImpl, ResolvedApiKey, UsageProvider } from "@lina-agent-runtime/ai";
+import { type AuthApiKeyOptions, type AuthPeekOptions, oauthAccountKey } from "@lina-agent-runtime/ai/auth-storage";
+import { registerCustomApi, unregisterCustomApis } from "@lina-agent-runtime/ai/api-registry";
+import { getProviderHooks, type ProviderHooks, setProviderHooks } from "@lina-agent-runtime/ai/provider-hooks";
+import { registerOAuthProvider, unregisterOAuthProvider, unregisterOAuthProviders } from "@lina-agent-runtime/ai/oauth";
+import type { OAuthCredentials, OAuthLoginCallbacks } from "@lina-agent-runtime/ai/oauth/types";
+import { getProviderDefinition } from "@lina-agent-runtime/ai/registry";
+import { getEnvApiKey } from "@lina-agent-runtime/ai/env-api-key";
+import { OAuthRefreshUnavailableError } from "@lina-agent-runtime/ai/error";
+import { serviceTierOffersByAccount } from "@lina-agent-runtime/ai/types";
 import type {
 	Api,
 	Context,
@@ -19,28 +19,35 @@ import type {
 	SimpleStreamOptions,
 	StreamOptions,
 	ThinkingConfig,
-} from "@lina-engine/ai/types";
-import type { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
-import { litellmUsageProvider } from "@lina-engine/ai/usage/litellm";
-import { buildDiscoveredModel, buildModel, nextBuildPriceChange } from "@lina-engine/catalog/build";
+} from "@lina-agent-runtime/ai/types";
+import type { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
+import { litellmUsageProvider } from "@lina-agent-runtime/ai/usage/litellm";
+import { buildDiscoveredModel, buildModel, nextBuildPriceChange } from "@lina-agent-runtime/catalog/build";
 import {
 	cascadeRulesRevision,
 	catalogAxisProviders,
 	hasRuntimeProviderRules,
 	setRuntimeProviderRule,
-} from "@lina-engine/catalog/compat/cascade";
+} from "@lina-agent-runtime/catalog/compat/cascade";
 import { setFallbackProviderImageBudget } from "../session/provider-image-budget";
-import { collapseBuiltVariants, reviewedCollapseTable } from "@lina-engine/catalog/compat/collapse";
-import { readEndpointTypeDetection, writeEndpointTypeDetection } from "@lina-engine/catalog/compat/endpoint-detection";
-import { UNREGISTERED_PROVIDERS } from "@lina-engine/catalog/compat/unregistered-providers";
+import { collapseBuiltVariants, reviewedCollapseTable } from "@lina-agent-runtime/catalog/compat/collapse";
+import {
+	readEndpointTypeDetection,
+	writeEndpointTypeDetection,
+} from "@lina-agent-runtime/catalog/compat/endpoint-detection";
+import { UNREGISTERED_PROVIDERS } from "@lina-agent-runtime/catalog/compat/unregistered-providers";
 import {
 	clampCodexContextWindow,
 	clampsContextOverride,
 	resolveMaxContextWindow,
-} from "@lina-engine/catalog/compat/context-window";
-import { hasVertexUrlTemplate, vertexUrlTemplateValues } from "@lina-engine/catalog/hosts";
-import { getBundledModelReferenceIndex } from "@lina-engine/catalog/identity/bundled";
-import { applyCatalogMetrics, CatalogMetricsIndex, catalogMetricsOf } from "@lina-engine/catalog/identity/metrics";
+} from "@lina-agent-runtime/catalog/compat/context-window";
+import { hasVertexUrlTemplate, vertexUrlTemplateValues } from "@lina-agent-runtime/catalog/hosts";
+import { getBundledModelReferenceIndex } from "@lina-agent-runtime/catalog/identity/bundled";
+import {
+	applyCatalogMetrics,
+	CatalogMetricsIndex,
+	catalogMetricsOf,
+} from "@lina-agent-runtime/catalog/identity/metrics";
 import {
 	areModelCacheRowsAbsent,
 	type CacheEntry,
@@ -54,7 +61,7 @@ import {
 	retainModelCacheConnection,
 	staticCatalogSources,
 	writeComposedCatalog,
-} from "@lina-engine/catalog/model-cache";
+} from "@lina-agent-runtime/catalog/model-cache";
 import {
 	createModelManager,
 	DEFAULT_CACHE_TTL_MS,
@@ -63,13 +70,13 @@ import {
 	type ModelRefreshStrategy,
 	resolveProviderModels,
 	shouldFetchRemoteSources,
-} from "@lina-engine/catalog/model-manager";
+} from "@lina-agent-runtime/catalog/model-manager";
 import {
 	getBundledCatalogHash,
 	getBundledModels,
 	getBundledModelSlice,
 	getBundledProviders,
-} from "@lina-engine/catalog/models";
+} from "@lina-agent-runtime/catalog/models";
 import {
 	isCredentialScopedModelCacheProvider,
 	kiroModelManagerOptions,
@@ -82,12 +89,12 @@ import {
 	resolveModelCacheProviderId,
 	resolveOllamaModelCacheProviderId,
 	resolvePiNativeModelCacheProviderId,
-} from "@lina-engine/catalog/provider-models";
-import { toModelSpec } from "@lina-engine/catalog/provider-models/bundled-references";
-import { withThinkingCapability } from "@lina-engine/catalog/thinking-capability";
-import { apiServesKind, modelKind, type ModelKind } from "@lina-engine/catalog/types";
-import { isOfficialCodexApiUrl } from "@lina-engine/catalog/wire/codex";
-import { getAgentDir, isBunTestRuntime, logger, wrapFetchForExtraCa } from "@lina-engine/utils";
+} from "@lina-agent-runtime/catalog/provider-models";
+import { toModelSpec } from "@lina-agent-runtime/catalog/provider-models/bundled-references";
+import { withThinkingCapability } from "@lina-agent-runtime/catalog/thinking-capability";
+import { apiServesKind, modelKind, type ModelKind } from "@lina-agent-runtime/catalog/types";
+import { isOfficialCodexApiUrl } from "@lina-agent-runtime/catalog/wire/codex";
+import { getAgentDir, isBunTestRuntime, logger, wrapFetchForExtraCa } from "@lina-agent-runtime/utils";
 import { groupModelCandidates, resolveProviderModelReference } from "../config/model-resolver";
 import type { AuthStorage } from "../session/auth-storage";
 import { redactUrlForLog } from "../utils/redact-url";

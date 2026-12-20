@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, spyOn, vi } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import * as cascade from "@lina-engine/catalog/compat/cascade";
-import { resolveDelegationBias } from "@lina-engine/catalog/compat/delegation";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import * as cascade from "@lina-agent-runtime/catalog/compat/cascade";
+import { resolveDelegationBias } from "@lina-agent-runtime/catalog/compat/delegation";
 import { spec } from "./helpers/ucatalog2";
 
 const openAiModel = (id: string) => buildModel(spec("openai-responses", "openai", id, { reasoning: true }));

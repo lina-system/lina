@@ -438,6 +438,8 @@ async fn the_engine_sees_only_the_inherited_six_and_its_home() {
             "LANG",
             "LC_ALL",
             "TMPDIR",
+            "LINA_AGENT_RUNTIME_HOME",
+            "LINA_AGENT_RUNTIME_NATIVES_DIR",
             "LINA_ENGINE_HOME",
             "LINA_ENGINE_NATIVES_DIR",
         ]
@@ -454,11 +456,13 @@ async fn the_engine_sees_only_the_inherited_six_and_its_home() {
             .filter_map(|l| l.split_once('=').map(|(n, _)| n))
             .collect();
         assert!(names.is_subset(&allowed), "{names:?}");
-        assert!(seen.contains(&format!("LINA_ENGINE_HOME={}", dir.join("home").display())));
-        assert!(seen.contains(&format!(
-            "LINA_ENGINE_NATIVES_DIR={}",
-            dir.join("home/natives").display()
-        )));
+        for name in ["LINA_AGENT_RUNTIME", "LINA_ENGINE"] {
+            assert!(seen.contains(&format!("{name}_HOME={}", dir.join("home").display())));
+            assert!(seen.contains(&format!(
+                "{name}_NATIVES_DIR={}",
+                dir.join("home/natives").display()
+            )));
+        }
     })
     .await;
 }

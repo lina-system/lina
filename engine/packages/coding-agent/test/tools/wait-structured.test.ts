@@ -4,12 +4,16 @@
  * handle (PR #10625 review).
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { buildJobResult } from "@lina-engine/coding-agent/async/job-control";
-import { type AsyncJob, AsyncJobManager, type AsyncJobRunResult } from "@lina-engine/coding-agent/async/job-manager";
-import { IrcBus } from "@lina-engine/coding-agent/irc/bus";
-import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
-import type { StructuredSubagentOutput } from "@lina-engine/coding-agent/task/task-details";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { buildJobResult } from "@lina-agent-runtime/coding-agent/async/job-control";
+import {
+	type AsyncJob,
+	AsyncJobManager,
+	type AsyncJobRunResult,
+} from "@lina-agent-runtime/coding-agent/async/job-manager";
+import { IrcBus } from "@lina-agent-runtime/coding-agent/irc/bus";
+import { AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import type { StructuredSubagentOutput } from "@lina-agent-runtime/coding-agent/task/task-details";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
 
 const SELF_ID = "Main";
 let manager: AsyncJobManager;

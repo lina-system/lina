@@ -2,11 +2,11 @@ import { afterAll, beforeAll, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Skill } from "@lina-engine/coding-agent/extensibility/skills";
-import { parseInternalUrl } from "@lina-engine/coding-agent/internal-urls/parse";
-import { SkillProtocolHandler } from "@lina-engine/coding-agent/internal-urls/skill-protocol";
-import { InternalUrlFilesystem } from "@lina-engine/coding-agent/internal-urls/url-filesystem";
-import { ShellFsOp, type ShellFsResponse } from "@lina-engine/natives";
+import type { Skill } from "@lina-agent-runtime/coding-agent/extensibility/skills";
+import { parseInternalUrl } from "@lina-agent-runtime/coding-agent/internal-urls/parse";
+import { SkillProtocolHandler } from "@lina-agent-runtime/coding-agent/internal-urls/skill-protocol";
+import { InternalUrlFilesystem } from "@lina-agent-runtime/coding-agent/internal-urls/url-filesystem";
+import { ShellFsOp, type ShellFsResponse } from "@lina-agent-runtime/natives";
 
 let tempDir: string;
 let pluginRoot: string;

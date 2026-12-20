@@ -3,8 +3,8 @@
  *
  * Agents are embedded at build time via Bun's import with { type: "text" }.
  */
-import { Effort } from "@lina-engine/ai";
-import { parseFrontmatter, prompt, SourceParseError } from "@lina-engine/utils";
+import { Effort } from "@lina-agent-runtime/ai";
+import { parseFrontmatter, prompt, SourceParseError } from "@lina-agent-runtime/utils";
 import { parseAgentFields } from "../discovery/helpers";
 // Embed agent markdown files at build time
 import agentFrontmatterTemplate from "../prompts/agents/frontmatter.md" with { type: "text" };

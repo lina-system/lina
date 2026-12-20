@@ -4,8 +4,8 @@
  * Lightweight utilities for calling MCP servers directly via HTTP
  * without maintaining persistent connections.
  */
-import type { FetchImpl } from "@lina-engine/ai";
-import { isRecord, logger, readSseEvents } from "@lina-engine/utils";
+import type { FetchImpl } from "@lina-agent-runtime/ai";
+import { isRecord, logger, readSseEvents } from "@lina-agent-runtime/utils";
 import { redactUrlForLog } from "../utils/redact-url";
 import type { JsonRpcResponse } from "./types";
 

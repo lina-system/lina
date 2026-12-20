@@ -1,4 +1,4 @@
-import { type Type, type } from "@lina-engine/schema";
+import { type Type, type } from "@lina-agent-runtime/schema";
 import type {
 	ForkSessionResponse,
 	LoadSessionResponse,

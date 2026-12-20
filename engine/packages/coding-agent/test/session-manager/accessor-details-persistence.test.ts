@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { MemorySessionStorage } from "@lina-engine/coding-agent/session/session-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { MemorySessionStorage } from "@lina-agent-runtime/coding-agent/session/session-storage";
 import { makeAssistantMessage } from "./helpers";
 
 // Firecrawl `SearchData` carries a non-enumerable `data` getter that throws; JSON.stringify never reads it and neither may persistence.

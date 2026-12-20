@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { ProviderHttpError } from "@lina-engine/ai/error";
-import type { UsageFetchParams, UsageReport } from "@lina-engine/ai/usage";
-import { litellmUsageProvider } from "@lina-engine/ai/usage/litellm";
+import { ProviderHttpError } from "@lina-agent-runtime/ai/error";
+import type { UsageFetchParams, UsageReport } from "@lina-agent-runtime/ai/usage";
+import { litellmUsageProvider } from "@lina-agent-runtime/ai/usage/litellm";
 import { withEnv } from "./helpers";
 
 type Routes = Record<string, Response | undefined>;

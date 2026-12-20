@@ -1,14 +1,14 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { Agent, type AgentMessage, type AgentOptions, type AgentTool } from "@lina-engine/agent-core";
-import type { AssistantMessage } from "@lina-engine/ai";
-import { createMockModel, type MockModel, type MockResponse } from "@lina-engine/ai/providers/mock";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { convertToLlm, USER_INTERRUPT_LABEL } from "@lina-engine/coding-agent/session/messages";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { type } from "@lina-agent-runtime/schema";
+import { Agent, type AgentMessage, type AgentOptions, type AgentTool } from "@lina-agent-runtime/agent-core";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import { createMockModel, type MockModel, type MockResponse } from "@lina-agent-runtime/ai/providers/mock";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { convertToLlm, USER_INTERRUPT_LABEL } from "@lina-agent-runtime/coding-agent/session/messages";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import { createAssistantMessage, createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 
 const model = getBundledModel("anthropic", "claude-sonnet-4-5");

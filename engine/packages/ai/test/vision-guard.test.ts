@@ -1,12 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { convertAnthropicMessages } from "@lina-engine/ai/providers/anthropic";
-import { convertMessages as convertOpenAICompletionsMessages } from "@lina-engine/ai/providers/openai-completions";
+import { convertAnthropicMessages } from "@lina-agent-runtime/ai/providers/anthropic";
+import { convertMessages as convertOpenAICompletionsMessages } from "@lina-agent-runtime/ai/providers/openai-completions";
 import {
 	appendResponsesToolResultMessages,
 	convertResponsesInputContent,
-} from "@lina-engine/ai/providers/openai-shared";
-import { NON_VISION_IMAGE_PLACEHOLDER as PLACEHOLDER } from "@lina-engine/ai/providers/vision-guard";
-import type { Api, Context, ImageContent, Model, ToolResultMessage } from "@lina-engine/ai/types";
+} from "@lina-agent-runtime/ai/providers/openai-shared";
+import { NON_VISION_IMAGE_PLACEHOLDER as PLACEHOLDER } from "@lina-agent-runtime/ai/providers/vision-guard";
+import type { Api, Context, ImageContent, Model, ToolResultMessage } from "@lina-agent-runtime/ai/types";
 import { assistantMessage, testModel, toolResultMessage } from "./helpers/uai2";
 
 const IMAGE: ImageContent = { type: "image", mimeType: "image/png", data: "ZmFrZQ==" };

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { isEnoent } from "@lina-engine/utils";
+import { isEnoent } from "@lina-agent-runtime/utils";
 import { HOST_SEARCH, makeLayout, say, useHarness } from "./engine-process";
 
 const CANARY = "CANARY-245-USER-TEXT",

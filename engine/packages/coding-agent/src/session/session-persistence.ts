@@ -1,6 +1,6 @@
-import type { CursorHistoryPayload } from "@lina-engine/ai";
-import { isAnthropicServerToolHistoryBlock } from "@lina-engine/ai/providers/anthropic-wire";
-import { countNewlines, isRecord, stringifyJson } from "@lina-engine/utils";
+import type { CursorHistoryPayload } from "@lina-agent-runtime/ai";
+import { isAnthropicServerToolHistoryBlock } from "@lina-agent-runtime/ai/providers/anthropic-wire";
+import { countNewlines, isRecord, stringifyJson } from "@lina-agent-runtime/utils";
 import {
 	type BlobStore,
 	externalizeImageDataSync,

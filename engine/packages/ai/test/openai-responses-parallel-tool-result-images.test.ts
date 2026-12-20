@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
-import type { ResponseInput } from "@lina-engine/ai/providers/openai-responses-wire";
-import { buildResponsesInput } from "@lina-engine/ai/providers/openai-shared";
-import type { Context, Model } from "@lina-engine/ai/types";
+import type { ResponseInput } from "@lina-agent-runtime/ai/providers/openai-responses-wire";
+import { buildResponsesInput } from "@lina-agent-runtime/ai/providers/openai-shared";
+import type { Context, Model } from "@lina-agent-runtime/ai/types";
 import { assistantMessage, responsesModel, toolResult } from "./helpers/tai4";
 
 function makeContext(model: Model): Context {

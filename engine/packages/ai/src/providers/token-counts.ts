@@ -1,4 +1,4 @@
-import type { CacheEvidence, TokenField } from "@lina-engine/catalog/types";
+import type { CacheEvidence, TokenField } from "@lina-agent-runtime/catalog/types";
 
 export function tokenCount(value: unknown): value is number {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;

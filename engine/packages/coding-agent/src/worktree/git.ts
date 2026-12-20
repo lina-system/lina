@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import * as vcs from "@lina-engine/natives/vcs";
-import { getWorktreeDir, hashPath } from "@lina-engine/utils";
+import * as vcs from "@lina-agent-runtime/natives/vcs";
+import { getWorktreeDir, hashPath } from "@lina-agent-runtime/utils";
 import { cfgIsolationBackend, cfgWorktreeClone } from "../task/settings";
 import { parseIsolationBackend } from "../task/worktree";
 import type { WorktreeBackend } from "./backend";

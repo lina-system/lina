@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { completionsDropsOwnThinking, convertMessages } from "@lina-engine/ai/providers/openai-completions";
-import { withCredentialRedaction } from "@lina-engine/ai/providers/transform-messages";
-import type { AssistantMessage, Model } from "@lina-engine/ai/types";
-import { removeDsmlToolMarkupLeak } from "@lina-engine/ai/utils/dsml-leak";
+import { completionsDropsOwnThinking, convertMessages } from "@lina-agent-runtime/ai/providers/openai-completions";
+import { withCredentialRedaction } from "@lina-agent-runtime/ai/providers/transform-messages";
+import type { AssistantMessage, Model } from "@lina-agent-runtime/ai/types";
+import { removeDsmlToolMarkupLeak } from "@lina-agent-runtime/ai/utils/dsml-leak";
 import {
 	assistantMessage,
 	chunk,

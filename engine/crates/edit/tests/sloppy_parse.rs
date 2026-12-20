@@ -1,7 +1,7 @@
 mod common;
 
 use common::{DiskWriter, Workspace};
-use omp_edit::{
+use lina_agent_runtime_edit::{
 	EditMode, ModeEngine,
 	files::FileCache,
 	modes::sloppy::{

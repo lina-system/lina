@@ -1,4 +1,4 @@
-import { XMLParser } from "@lina-engine/utils/xml";
+import { XMLParser } from "@lina-agent-runtime/utils/xml";
 
 /**
  * XML parser for the zip-based converters (EPUB, PPTX, XLSX): attributes under `@_`, text under

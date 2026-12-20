@@ -1,4 +1,4 @@
-import type { ServerSentEvent } from "@lina-engine/utils";
+import type { ServerSentEvent } from "@lina-agent-runtime/utils";
 import type { RawSseEvent } from "../types";
 
 type RawSseObserver = (event: RawSseEvent) => void;

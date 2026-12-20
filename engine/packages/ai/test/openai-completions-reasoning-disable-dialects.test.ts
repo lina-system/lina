@@ -1,7 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { type OpenAICompletionsOptions, streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import type { Model, OpenAICompat } from "@lina-engine/ai/types";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import {
+	type OpenAICompletionsOptions,
+	streamOpenAICompletions,
+} from "@lina-agent-runtime/ai/providers/openai-completions";
+import type { Model, OpenAICompat } from "@lina-agent-runtime/ai/types";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { capturePayload, completionsModel, expectFields, fromGpt4oMini, userContext } from "./helpers/tai8";
 
 // Each reasoning dialect carries "thinking is on" on a different wire field. The
