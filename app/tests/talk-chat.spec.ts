@@ -136,6 +136,8 @@ test.describe("core-backed chat window", () => {
     const [core, talk, phone] = [await openTalkCore(page), page.getByTestId("agent-talk"), phoneViewport(page)];
     const scroller = phone ? page.locator(".phone-main") : talk.locator(".agent-talk-turns");
     const gap = () => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+    // WebKit can expose the last reply one frame before the initial scroll to the end.
+    await scroller.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
     expect(await gap()).toBeLessThanOrEqual(48);
     await sendChat(talk, "배포 전에 한 번 더 알려 주세요");
     await expect(talk.getByTestId("talk-mine").last()).toHaveAttribute("data-state", "sending");
