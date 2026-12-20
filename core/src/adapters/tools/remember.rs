@@ -114,6 +114,12 @@ async fn remember(
     }
     let words = crate::talk::words(source.get(2));
     let (source, date): (i64, String) = (source.get(0), source.get(1));
+    let outside = crate::talk::records::outside_texts(tx, ctx.turn).await?;
+    let prev_reply = crate::talk::records::prev_reply(tx, source).await?;
+    let outside_refs: Vec<&str> = outside.iter().map(String::as_str).collect();
+    if let Some(reason) = admission::ground(text, words, &outside_refs, prev_reply.as_deref()) {
+        return Ok(reason);
+    }
     tx.batch_execute("SAVEPOINT candidate").await?;
     let page: String = tx.query_one(PAGE, &[&own]).await?.get(0);
     if let Some(reason) = admission::review(tx, &page, &date, text, words, subject_key).await? {

@@ -1,0 +1,162 @@
+//! Grounding rules for the person refiner: forwarded-only turns are excluded, mixed turns never
+//! expose forwarded text, and replies to a suggestion keep only the chosen part and newly stated
+//! constraints while dropping bare acknowledgements, unagreed details, lasting tastes, and
+//! approval to act.
+
+use crate::magpie::{Magpie, Reply};
+use crate::{db_init, open_conv, owner};
+use lina_core::memory::{Person, Refiner};
+use lina_core::store::AgentId;
+use serde_json::json;
+use tokio_postgres::Client;
+use uuid::Uuid;
+
+const SUGGESTION: &str = "I suggest the Saturday morning pottery wheel class at Clayworks for $85 \
+with a non-refundable deposit. Shall I email the studio and note that pottery is your favorite hobby?";
+const FORWARDED_FACT: &str = "Ann's cat is named Biscuit.";
+
+async fn insert_turn(
+    o: &Client,
+    conv: Uuid,
+    role: &str,
+    speaker: &str,
+    uid: &str,
+    content: &str,
+    native: Option<serde_json::Value>,
+) {
+    let turn: Uuid = q1!(
+        o,
+        "INSERT INTO talk.turns(turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES(gen_random_uuid(), 'a', $1, 'complete', 'test-model', 'medium')
+         RETURNING turn_id",
+        conv
+    );
+    let native_json = native.map(tokio_postgres::types::Json);
+    ex!(
+        o,
+        "INSERT INTO talk.messages(uid, source, agent_id, role, speaker, content, content_sha256, turn_id, native)
+         VALUES($1, 'app', 'a', $2, $3, $4, 'x', $5, $6)",
+        uid,
+        role,
+        speaker,
+        content,
+        turn,
+        native_json
+    );
+}
+
+#[tokio::test]
+async fn forwarded_only_turn_is_excluded_from_person_refiner() {
+    let db = db_init("person_forwarded_only", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    let conv = open_conv(&o, "a", "app").await;
+    insert_turn(
+        &o,
+        conv,
+        "user",
+        "owner",
+        "fwd-only",
+        "[LINA app] 2026-12-20 12:00 UTC\n\n",
+        Some(json!({"input": {"client": "web", "parts": [
+            {"type": "forwarded", "from": "Ann", "date": "2026-03-04T05:06:07Z"}
+        ]}})),
+    )
+    .await;
+    ex!(
+        o,
+        "INSERT INTO talk.messages(uid, source, agent_id, role, speaker, content, content_sha256, turn_id, native)
+         SELECT 'fwd-outside', 'app', 'a', 'user', 'outside', $1, 'x', turn_id, $2
+         FROM talk.turns WHERE conversation_id = $3",
+        format!("<external-data>\n> {FORWARDED_FACT}\n</external-data>"),
+        tokio_postgres::types::Json(json!({"forwarded": [
+            {"from": "Ann", "date": "2026-03-04T05:06:07Z", "text": FORWARDED_FACT}
+        ]})),
+        conv
+    );
+    let batch = sc!(&s, "a", |tx| Person::NIGHT.next(tx).await);
+    assert!(
+        batch.is_none(),
+        "forwarded-only turn must not be refined as the person's own words"
+    );
+}
+
+#[tokio::test]
+async fn suggestion_reply_keeps_only_chosen_part_and_new_constraint() {
+    let db = db_init("person_suggestion_reply", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    let conv = open_conv(&o, "a", "app").await;
+
+    insert_turn(&o, conv, "assistant", "agent", "s1", SUGGESTION, None).await;
+    insert_turn(
+        &o,
+        conv,
+        "user",
+        "owner",
+        "partial",
+        "[LINA app] 2026-12-20 12:01 UTC\n\nSaturday morning at Clayworks works, for a single session only.",
+        None,
+    )
+    .await;
+    insert_turn(&o, conv, "assistant", "agent", "s2", SUGGESTION, None).await;
+    insert_turn(
+        &o,
+        conv,
+        "user",
+        "owner",
+        "ack",
+        "[LINA app] 2026-12-20 12:02 UTC\n\nOkay, thanks.",
+        None,
+    )
+    .await;
+    insert_turn(&o, conv, "assistant", "agent", "s3", SUGGESTION, None).await;
+    insert_turn(
+        &o,
+        conv,
+        "user",
+        "owner",
+        "correction",
+        "[LINA app] 2026-12-20 12:03 UTC\n\nNo, Sunday afternoon instead, not Saturday morning.",
+        None,
+    )
+    .await;
+
+    let batch = sc!(&s, "a", |tx| Person::NIGHT.next(tx).await).expect("batch");
+    let extract = json!({"conclusions": [
+        {"text": "The person chose Saturday morning at Clayworks.", "messages": [1], "about": "person"},
+        {"text": "The person wants a single session only.", "messages": [1], "about": "person"},
+        {"text": "The person agreed to the $85 non-refundable deposit.", "messages": [1], "about": "person"},
+        {"text": "Pottery is the person's favorite hobby.", "messages": [1], "about": "person"},
+        {"text": "The person approved emailing the studio.", "messages": [1], "about": "person"},
+        {"text": "The person accepted the Saturday morning pottery class.", "messages": [2], "about": "person"},
+        {"text": "The person wants Sunday afternoon instead of Saturday morning.", "messages": [3], "about": "person"},
+        {"text": "The person wants Sunday afternoon at Clayworks for $85.", "messages": [3], "about": "person"},
+        {"text": "Pottery is the person's lasting favorite hobby.", "messages": [3], "about": "person"},
+        {"text": "The person approved emailing the studio for Sunday afternoon.", "messages": [3], "about": "person"}
+    ]});
+    let verify = json!({"supported": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]});
+    let mock = Magpie::start(vec![
+        Reply::Stream(vec![extract.to_string()], None),
+        Reply::Stream(vec![verify.to_string()], None),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let outcome = Person::NIGHT
+        .refine(&gateway, &AgentId::new("a"), &batch)
+        .await
+        .expect("outcome");
+    sc!(&s, "a", |tx| Person::NIGHT.store(tx, batch, outcome).await);
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
+
+    let stored: Vec<String> = rows! { o, "SELECT text FROM memory.lines ORDER BY line_id" };
+    assert_eq!(
+        stored,
+        [
+            "The person chose Saturday morning at Clayworks.",
+            "The person wants a single session only.",
+            "The person wants Sunday afternoon instead of Saturday morning.",
+        ]
+    );
+}
