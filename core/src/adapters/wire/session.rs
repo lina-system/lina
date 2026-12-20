@@ -184,7 +184,7 @@ impl Session {
         let emit = |e| vec![Act::Emit(e)];
         match frame {
             FromEngine::Error { name, message } => self.end(End::Engine { name, message }),
-            FromEngine::Hello { version } => self.hello(version),
+            FromEngine::Hello { version, .. } => self.hello(version),
             _ if matches!(self.phase, Phase::Starting { .. }) => self.end(End::OutOfOrder),
             FromEngine::Line { line } => emit(Event::Line(line)),
             FromEngine::Rewrite { from, lines, size } => emit(Event::Rewrite { from, lines, size }),
@@ -358,10 +358,10 @@ mod tests {
     use super::*;
     use crate::wire::frame::{CommandEnv, Effort};
 
-    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: crate::talk::subagent::LIMITS, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, request_ids: false } }
+    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: crate::talk::subagent::LIMITS, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false } }
     fn started(env: CommandEnv) -> Session {
         let (mut s, _) = Session::start(Open { env, ..open() }, vec![]);
-        s.frame(FromEngine::Hello { version: VERSION });
+        s.frame(FromEngine::Hello { version: VERSION, build: None });
         s
     }
 
@@ -371,13 +371,13 @@ mod tests {
     fn startup_queuing_and_stop_before_hello() {
         let (mut s, _) = Session::start(open(), vec![]);
         assert!(s.say("hi", When::Now, None).is_empty());
-        let acts = s.frame(FromEngine::Hello { version: VERSION });
+        let acts = s.frame(FromEngine::Hello { version: VERSION, build: None });
         let sent: Vec<_> = acts.iter().filter_map(|a| match a { Act::Send(f) => Some(f), _ => None }).collect();
         assert!(matches!(sent[0], ToEngine::Open { .. }) && matches!(sent[1], ToEngine::Say { .. }) && s.stop().len() == 2);
 
         let (mut s, _) = Session::start(open(), vec!["stored".into()]);
         assert!(s.retry(None).is_empty());
-        let acts = s.frame(FromEngine::Hello { version: VERSION });
+        let acts = s.frame(FromEngine::Hello { version: VERSION, build: None });
         assert!(matches!(acts[..], [Act::Disarm, Act::Send(ToEngine::Line { .. }), Act::Send(ToEngine::Open { .. }), Act::Send(ToEngine::Retry { images: None, may_end_empty: false })]));
         assert_eq!(s.stop().len(), 2);
 
@@ -385,13 +385,13 @@ mod tests {
         let (mut s, _) = Session::start(open(), vec!["stored".into()]);
         s.may_end_empty();
         assert!(s.retry(None).is_empty());
-        let acts = s.frame(FromEngine::Hello { version: VERSION });
+        let acts = s.frame(FromEngine::Hello { version: VERSION, build: None });
         assert!(matches!(acts.last(), Some(Act::Send(ToEngine::Retry { images: None, may_end_empty: true }))));
 
         let (mut s, _) = Session::start(open(), vec![]);
         s.retry(None); s.say("more", When::Now, None);
         assert_eq!(s.stop(), vec![Act::Emit(Event::Settled { says: 2, outcome: Outcome::Stopped })]);
-        assert_eq!(s.frame(FromEngine::Hello { version: VERSION }).len(), 2);
+        assert_eq!(s.frame(FromEngine::Hello { version: VERSION, build: None }).len(), 2);
         assert!(s.stop().is_empty());
     }
 
@@ -474,7 +474,7 @@ mod tests {
         let (mut s, _) = Session::start(open(), vec![]);
         assert_eq!(s.frame(FromEngine::ToolCall(call("c1"))), vec![Act::End(End::OutOfOrder)]);
         let mut s = started(CommandEnv::default());
-        assert_eq!(s.frame(FromEngine::Hello { version: VERSION }), vec![Act::End(End::OutOfOrder)]);
+        assert_eq!(s.frame(FromEngine::Hello { version: VERSION, build: None }), vec![Act::End(End::OutOfOrder)]);
 
         let mut s = started(CommandEnv::default());
         assert!(s.tool_result("c1".into(), "x".into(), false, None).is_empty());
@@ -491,7 +491,7 @@ mod tests {
         let mut s = started(CommandEnv::default());
         assert!(s.stop().is_empty());
         assert_eq!(s.hang_up(), vec![Act::End(End::Closed)]);
-        assert!(s.frame(FromEngine::Hello { version: VERSION }).is_empty());
+        assert!(s.frame(FromEngine::Hello { version: VERSION, build: None }).is_empty());
         assert!(s.say("hi", When::Now, None).is_empty());
         assert!(s.output_closed().is_empty());
     }
