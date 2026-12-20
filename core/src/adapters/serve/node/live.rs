@@ -21,7 +21,7 @@ impl Live {
     }
 }
 
-pub(in crate::serve) struct Reports {
+pub(in crate::adapters::serve) struct Reports {
     recorded_since: f64,
     current: HashMap<Uuid, (SystemTime, Option<Offer>)>,
     pub(super) idle: HashMap<Uuid, super::wait::Idle>,
@@ -57,7 +57,7 @@ impl Reports {
         })
     }
 
-    pub(in crate::serve) fn new(hold: std::time::Duration) -> Self {
+    pub(in crate::adapters::serve) fn new(hold: std::time::Duration) -> Self {
         let started = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap();
@@ -87,12 +87,12 @@ impl Reports {
             .collect()
     }
 
-    pub(in crate::serve) fn forget(&mut self, machine: MachineId) {
+    pub(in crate::adapters::serve) fn forget(&mut self, machine: MachineId) {
         self.idle.remove(&machine.0);
         self.current.remove(&machine.0);
     }
 
-    pub(in crate::serve) fn timestamps(&self) -> serde_json::Value {
+    pub(in crate::adapters::serve) fn timestamps(&self) -> serde_json::Value {
         let mut times: serde_json::Value = self
             .current
             .iter()
@@ -114,7 +114,7 @@ impl Reports {
         times
     }
 
-    pub(in crate::serve) fn contacts(&self) -> crate::nodes::Contacts {
+    pub(in crate::adapters::serve) fn contacts(&self) -> crate::nodes::Contacts {
         self.current
             .iter()
             .map(|(&id, (at, live))| (id, (*at, live.is_some())))

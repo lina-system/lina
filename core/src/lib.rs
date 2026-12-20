@@ -3,43 +3,36 @@
 /// The version this build reports: `--version`, the status read and the app (docs/development/versioning.md).
 pub const VERSION: &str = env!("LINA_VERSION");
 
+pub mod adapters;
+pub mod application;
 pub mod artifacts;
 pub mod channels;
-mod events;
 pub mod forge;
 pub mod goals;
-pub mod grade;
-mod host;
-#[cfg(feature = "test-tools")]
-pub use {host::Host, tools::Tools};
-pub mod intake;
-pub mod judge;
-pub mod kits;
-pub use lina_storage::large_files;
 pub mod memory;
-pub mod model;
-pub mod nodes;
-pub mod outgoing;
 pub mod permissions;
-mod playbook;
-mod process;
-mod prompt;
-pub mod push;
-mod quoted;
-pub mod removal;
-pub mod scheduler;
-pub mod serve;
-mod services;
-pub mod settings;
-pub mod skills;
+pub mod platform;
 pub mod store;
 pub mod talk;
+pub mod world;
+
+pub use adapters::{push, serve, wire};
+pub(crate) use adapters::tools;
+pub use application::evaluation::{grade, voice};
+pub use application::intake;
+pub(crate) use application::services;
+pub(crate) use application::sessions::{host, prompt};
+pub use application::upkeep::removal;
+pub use lina_storage::large_files;
+pub use platform::assets::{kits, skills};
+pub(crate) use platform::assets::playbook;
+pub(crate) use platform::events;
+pub use platform::models::{judge, model};
+pub use platform::{nodes, outgoing, scheduler, settings, views};
+pub(crate) use platform::{process, quoted, text};
+
+#[cfg(feature = "test-tools")]
+pub use {host::Host, tools::Tools};
 pub use talk::calculate;
 pub use talk::figures;
-mod text;
-mod tools;
 pub use tools::RESULT_MAX;
-pub mod views;
-pub mod voice;
-pub mod wire;
-pub mod world;

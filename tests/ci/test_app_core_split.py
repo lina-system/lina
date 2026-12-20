@@ -75,7 +75,7 @@ def test_a_failed_detect_skips_neither_required_side():
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 def test_a_talk_route_change_starts_the_real_core_browser_test_and_no_app_job(event):
-    started = _started(["core/src/serve/talk.rs"], event)
+    started = _started(["core/src/adapters/serve/talk.rs"], event)
     assert {"rust", "core-talk-smoke"} <= started
     assert not started & _APP_JOBS
 

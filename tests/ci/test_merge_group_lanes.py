@@ -53,8 +53,8 @@ def test_empty_queue_diff_fails_open():
 @pytest.mark.parametrize("path", [
     "services/node/src/probe.rs",
     "core/src/goals/check.rs",
-    "core/src/serve/oauth.rs",
-    "core/src/wire/worker.rs",
+    "core/src/adapters/serve/oauth.rs",
+    "core/src/adapters/wire/worker.rs",
     "core/tests/engine_local/precheck.rs",
     "core/src/locale.rs",
     "core/src/platform/linux.rs",

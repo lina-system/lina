@@ -6,7 +6,7 @@ Cross-module schemas, data formats, and versions owned by the `contracts` produc
 
 ## Ownership and boundaries
 
-- Owns OpenAPI HTTP/WebSocket specifications (`openapi/`), shared model effort constants (`models/efforts.json`), runtime frame contracts (`agent-runtime/lina/frames.ts` and `core/src/wire/frame.rs` in this checkout), and generated client types (`apps/client/src/api/*.generated.ts`).
+- Owns OpenAPI HTTP/WebSocket specifications (`openapi/`), shared model effort constants (`models/efforts.json`), runtime frame contracts (`agent-runtime/lina/frames.ts` and `core/src/adapters/wire/frame.rs` in this checkout), and generated client types (`apps/client/src/api/*.generated.ts`).
 - Allowed outbound module dependencies: none. Shared contracts never depend on another module's implementation.
 
 ## Physical entry points

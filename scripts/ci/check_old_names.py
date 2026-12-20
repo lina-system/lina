@@ -102,9 +102,9 @@ ALLOWED = {
     "agent-runtime/lina/test/legacy-natives.test.ts": {"engine variable", "runtime variable"},
     "docs/core/engine.md": {"engine state", "runtime variable"},
     # Launchers also pass the runtime's variables under their names before the rename, and the runtime reads them.
-    "core/src/wire/pump.rs": {"runtime variable"},
+    "core/src/adapters/wire/pump.rs": {"runtime variable"},
     "core/src/permissions/policy.rs": {"runtime variable"},
-    "core/src/skills.rs": {"runtime variable"},
+    "core/src/platform/assets/skills.rs": {"runtime variable"},
     "core/tests/engine_local/wire.rs": {"runtime variable"},
     "services/browser/src/agent.ts": {"runtime variable"},
     "services/browser/test/agent.test.ts": {"runtime variable"},
@@ -134,7 +134,7 @@ ALLOWED = {
     "core/tests/memory_suite/data_report.rs": {"store", "events source"},
     # The core moves each agent's folder once, and the notes say where it was.
     "core/src/world/folders.rs": {"agent folder"},
-    "core/src/serve.rs": {"agent folder"},
+    "core/src/adapters/serve.rs": {"agent folder"},
     "docs/core/README.md": {"agent folder"},
     # The migration renames the events' source, and its test seeds the old one.
     "storage/postgres/migrations/0212_events_source_goals.sql": {"events source"},

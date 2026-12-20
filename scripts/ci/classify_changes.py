@@ -22,7 +22,7 @@ _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
 _CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/", "core/tests/", "core/Cargo.toml")
 # The talk routes of the core and what the real-core browser test starts them with (apps/web/tests/core-talk.spec.ts).
-_TALK_PATHS = ("core/src/talk", "core/src/serve/talk", "tests/mock-gateway/", "scripts/mock-core.sh")
+_TALK_PATHS = ("core/src/talk", "core/src/adapters/serve/talk", "tests/mock-gateway/", "scripts/mock-core.sh")
 _ENGINE_PATHS = (_ENGINE, "tests/mock-gateway/", *_WIDE_PATHS)
 _LIBRARY_PATHS = ("library/", "scripts/ci/check_library_tests.py", *_WIDE_PATHS)
 _CORE_DOCS = frozenset({"docs/core/engine.md"})
@@ -44,28 +44,28 @@ _PLATFORM_CORE_PATHS = (
     "services/node/",
     "services/telegram/",
     "core/src/goals",
-    "core/src/serve/node",
-    "core/src/nodes",
+    "core/src/adapters/serve/node",
+    "core/src/platform/nodes",
     "core/tests/node_suite",
     "core/tests/goals_suite",
     "core/tests/goal_suite",
     "core/tests/lina_node/",
-    "core/src/serve/goal_",
-    "core/src/tools/goal_",
-    "core/src/wire/landlock.rs",
-    "core/src/wire/worker.rs",
+    "core/src/adapters/serve/goal_",
+    "core/src/adapters/tools/goal_",
+    "core/src/adapters/wire/landlock.rs",
+    "core/src/adapters/wire/worker.rs",
     "core/tests/worker_",
-    "core/src/judge/check.rs",
-    "core/src/judge/tests.rs",
-    "core/src/scheduler/script",
+    "core/src/platform/models/judge/check.rs",
+    "core/src/platform/models/judge/tests.rs",
+    "core/src/platform/scheduler/script",
     "core/tests/engine_local/goal.rs",
     "core/tests/engine_local/precheck.rs",
     # Keep the other inputs from skipped entries narrow, especially under tests/talk/ (#2071).
     "core/src/memory/pages/history.rs",
     "core/src/memory/reembed.rs",
-    "core/src/model/parts.rs",
-    "core/src/serve/oauth.rs",
-    "core/src/tools/skill_view.rs",
+    "core/src/platform/models/model/parts.rs",
+    "core/src/adapters/serve/oauth.rs",
+    "core/src/adapters/tools/skill_view.rs",
     "core/tests/engine_local/reembed.rs",
     "core/tests/talk/secrets",
 )

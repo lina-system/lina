@@ -1,9 +1,7 @@
 #![cfg_attr(not(test), warn(clippy::allow_attributes_without_reason))]
 
-mod data_report;
-mod read_back;
-mod storage_backup;
-mod storage_check;
+mod cli;
+use cli::{data_report, read_back, storage_backup, storage_check};
 
 use std::error::Error as _;
 use std::path::{Path, PathBuf};

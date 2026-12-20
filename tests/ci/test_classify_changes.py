@@ -63,7 +63,7 @@ CASES = {
     "browser setup": (["scripts/ci/browser-apt.sh"], _lanes("ci_scripts", "browser", "glasses")),
     "mock model → engine + talk": (["tests/mock-gateway/src/lib.rs"], _lanes("engine", "talk")),
     # The real-core browser test follows the app and the core's talk routes, and nothing else of the core.
-    "talk routes → talk": (["core/src/serve/talk.rs", "core/src/talk/history.rs", "scripts/mock-core.sh"],
+    "talk routes → talk": (["core/src/adapters/serve/talk.rs", "core/src/talk/history.rs", "scripts/mock-core.sh"],
                            _lanes("talk")),
     "store migration → nothing": (["storage/postgres/migrations/0001_memory_messages.sql"], _lanes()),
     "storage crate → core + contract": (["storage/src/store.rs"], _lanes()),
@@ -142,7 +142,7 @@ def test_main_splits_the_app_from_the_core(monkeypatch, capsys, paths, core, app
 
 @pytest.mark.parametrize("paths,core,contract", [
     (["agent-runtime/lina/entry.ts"], "false", "true"),
-    (["core/src/wire/session.rs"], "true", "true"),
+    (["core/src/adapters/wire/session.rs"], "true", "true"),
     (["core/src/store.rs"], "true", "true"),
     (["apps/web/src/app.tsx"], "false", "false"),
     ([], "true", "true"),

@@ -378,17 +378,17 @@ core/src/goals/session.rs use crate::talk::set_prompt_rules
 core/src/goals/session.rs use crate::talk::stalls_quoted
 core/src/goals/session.rs use crate::talk::uid
 core/src/goals/session.rs use crate::talk::words
-core/src/host.rs read talk.tool_calls
-core/src/host.rs write talk.tool_calls 5
-core/src/intake/exchange.rs read goals.goals
-core/src/intake/exchange.rs read talk.conversations 2
-core/src/intake/store.rs read goals.goals 5
-core/src/intake/store.rs read goals.runs
-core/src/intake/store.rs read goals.todos 5
-core/src/intake/store.rs read public.nodes
-core/src/intake/store.rs read talk.notices
-core/src/intake/store.rs read talk.turns
-core/src/intake/store.rs read world.agent_list
+core/src/application/sessions/host.rs read talk.tool_calls
+core/src/application/sessions/host.rs write talk.tool_calls 5
+core/src/application/intake/exchange.rs read goals.goals
+core/src/application/intake/exchange.rs read talk.conversations 2
+core/src/application/intake/store.rs read goals.goals 5
+core/src/application/intake/store.rs read goals.runs
+core/src/application/intake/store.rs read goals.todos 5
+core/src/application/intake/store.rs read public.nodes
+core/src/application/intake/store.rs read talk.notices
+core/src/application/intake/store.rs read talk.turns
+core/src/application/intake/store.rs read world.agent_list
 core/src/main.rs read goals.goals
 core/src/main.rs read talk.turns
 core/src/main.rs read world.agent_list
@@ -397,9 +397,9 @@ core/src/main.rs write world.person
 core/src/memory/channel_notice.rs use crate::talk::Notice::ChannelFailing
 core/src/memory/channel_notice.rs use crate::talk::Notice::ChannelSilent
 core/src/memory/channel_notice.rs use crate::talk::notice_add
-core/src/model.rs read goals.goals
-core/src/model.rs read talk.conversations
-core/src/model.rs read talk.turns
+core/src/platform/models/model.rs read goals.goals
+core/src/platform/models/model.rs read talk.conversations
+core/src/platform/models/model.rs read talk.turns
 core/src/permissions/ask/todo.rs use crate::goals::EndedBy::Core
 core/src/permissions/ask/todo.rs use crate::goals::EndedBy::Person
 core/src/permissions/ask/todo.rs use crate::goals::Ending::Heard
@@ -415,157 +415,157 @@ core/src/permissions/ask/todo.rs use crate::goals::todo_wait
 core/src/permissions/ask/todo.rs use crate::goals::todos_raised
 core/src/permissions/ask/todo.rs use crate::talk::point::card
 core/src/permissions/ask/todo.rs use crate::talk::point::card_asked_in
-core/src/push.rs read goals.goals
-core/src/push.rs read goals.items
-core/src/push.rs read goals.todos 2
-core/src/push.rs read world.agent_list 2
-core/src/read_back.rs read talk.conversations
-core/src/read_back.rs read talk.messages
-core/src/read_back.rs read talk.session_lines
-core/src/read_back.rs read talk.turns
-core/src/read_back.rs read world.agents
-core/src/serve/device_sign_in.rs read public.node_asks
-core/src/serve/device_sign_in.rs read public.nodes
-core/src/serve/devices.rs read permissions.connections
-core/src/serve/goal_sources.rs read goals.artifacts
-core/src/serve/goal_sources.rs read goals.goals 2
-core/src/serve/goal_sources.rs read goals.runs 3
-core/src/serve/goal_sources.rs read goals.tasks 3
-core/src/serve/goal_sources.rs read public.nodes 2
-core/src/serve/goal_sources.rs read talk.messages 3
-core/src/serve/goal_sources.rs write talk.messages
-core/src/serve/items.rs read goals.goals
-core/src/serve/items.rs read goals.report_item_images
-core/src/serve/items.rs read goals.report_items 2
-core/src/serve/items.rs read goals.todos 2
-core/src/serve/items.rs read permissions.decisions 2
-core/src/serve/items.rs read permissions.mcp_registrations
-core/src/serve/items.rs read permissions.mcp_results
-core/src/serve/items.rs read talk.conversations
-core/src/serve/items.rs read talk.messages
-core/src/serve/items.rs read talk.notices 5
-core/src/serve/items.rs read world.agents
-core/src/serve/items.rs write permissions.mcp_results
-core/src/serve/magpie.rs read talk.conversations
-core/src/serve/magpie.rs read talk.turns
-core/src/serve/mail_period.rs read memory.channel_passes
-core/src/serve/mail_period.rs read memory.channel_rooms
-core/src/serve/mail_period.rs read memory.routine_bindings
-core/src/serve/mail_period.rs read public.fires 2
-core/src/serve/mail_period.rs read talk.messages
-core/src/serve/mail_period.rs read talk.notices
-core/src/serve/mail_recovery.rs read memory.channel_passes
-core/src/serve/mail_recovery.rs read talk.notices
-core/src/serve/mail_recovery.rs write memory.channel_passes
-core/src/serve/node.rs read goals.goals 2
-core/src/serve/node.rs read goals.runs 4
-core/src/serve/node.rs read goals.tasks 3
-core/src/serve/node.rs read memory.reads
-core/src/serve/node.rs write goals.runs
-core/src/serve/node/act.rs read goals.runs
-core/src/serve/node/check.rs read goals.end_reports
-core/src/serve/node/kept.rs read permissions.decisions 2
-core/src/serve/node/kept.rs read public.nodes
-core/src/serve/node/kept.rs write permissions.decisions
-core/src/serve/node/model.rs read goals.runs 2
-core/src/serve/node/usage.rs read goals.goals
-core/src/serve/node/usage.rs read goals.runs
-core/src/serve/node/usage.rs read goals.tasks
-core/src/serve/oauth.rs read world.agents
-core/src/serve/preview.rs read goals.runs 3
-core/src/serve/preview.rs read goals.tasks 2
-core/src/serve/receipt.rs call goals.goal_receipts
-core/src/serve/talk.rs read goals.goals
-core/src/serve/talk.rs read goals.items
-core/src/serve/talk.rs read goals.todos
-core/src/serve/talk.rs read talk.messages
-core/src/serve/talk.rs read talk.turns
-core/src/serve/work_search.rs read goals.artifacts
-core/src/serve/work_search.rs read goals.goals
-core/src/serve/work_search.rs read goals.items
-core/src/serve/work_search.rs read goals.report_items
-core/src/serve/work_search.rs read goals.runs
-core/src/serve/work_search.rs read goals.tasks
-core/src/serve/work_search.rs read goals.todos
-core/src/serve/work_search.rs read memory.pages
-core/src/serve/work_search.rs read world.agent_list
-core/src/services/mcp.rs write permissions.mcp_results
-core/src/skills.rs read talk.messages
-core/src/tools/goal_open.rs read talk.messages
-core/src/tools/goal_open.rs write talk.messages
-core/src/tools/goal_set.rs read goals.goals 2
-core/src/tools/goal_set.rs read goals.runs 2
-core/src/tools/goal_set.rs read goals.tasks 2
-core/src/tools/goal_tell.rs read goals.goals 2
-core/src/tools/goal_tell.rs read talk.messages
-core/src/tools/goal_tell.rs write talk.messages
-core/src/tools/mcp.rs read talk.messages
-core/src/tools/open.rs call memory.line_channel_refs
-core/src/tools/open.rs call memory.open_channel_message
-core/src/tools/open.rs call memory.read_span
-core/src/tools/open.rs call memory.span_readable
-core/src/tools/open.rs read goals.decisions
-core/src/tools/open.rs read goals.goals 2
-core/src/tools/open.rs read goals.todos
-core/src/tools/open.rs read memory.line_sources
-core/src/tools/open.rs read memory.lines 2
-core/src/tools/open.rs read memory.pages
-core/src/tools/open.rs read memory.sources
-core/src/tools/open.rs read memory.spans
-core/src/tools/open.rs read talk.messages 3
-core/src/tools/open.rs read talk.summaries
-core/src/tools/open.rs read talk.turns
-core/src/tools/plan.rs read goals.decisions
-core/src/tools/plan.rs read goals.goals 2
-core/src/tools/plan.rs read goals.tasks 6
-core/src/tools/plan.rs read goals.todos
-core/src/tools/plan.rs read public.nodes
-core/src/tools/plan.rs read talk.messages 2
-core/src/tools/remember.rs call memory.page_of
-core/src/tools/remember.rs call memory.remember_line
-core/src/tools/remember.rs read memory.lines
-core/src/tools/remember.rs read talk.messages
-core/src/tools/remember.rs read world.agents
-core/src/tools/rule.rs call memory.record_standing_rule
-core/src/tools/rule.rs call memory.rule_reason
-core/src/tools/rule.rs read memory.corrections
-core/src/tools/rule.rs read memory.standing_rules 3
-core/src/tools/rule.rs read talk.messages
-core/src/tools/rule.rs write memory.corrections 2
-core/src/tools/run_note.rs read goals.runs
-core/src/tools/search.rs call memory.fold
-core/src/tools/search.rs call memory.search
-core/src/tools/search.rs call memory.search_channels
-core/src/tools/search.rs call memory.term
-core/src/tools/search.rs read memory.line_sources
-core/src/tools/search.rs read memory.lines
-core/src/tools/search.rs read memory.pages
-core/src/tools/search.rs read talk.messages 2
-core/src/tools/todo_close.rs read goals.todo_evidence
-core/src/tools/todo_close.rs read goals.todos 2
-core/src/tools/todo_close.rs read talk.messages
-core/src/tools/todo_open.rs read goals.goals
-core/src/tools/todo_open.rs read goals.todos
-core/src/tools/todo_open.rs read talk.messages
-core/src/tools/verify.rs read goals.runs 3
-core/src/tools/verify.rs read goals.tasks
-core/src/tools/work_list.rs read goals.goals
-core/src/tools/work_list.rs read goals.items 2
-core/src/tools/work_list.rs read goals.tasks
-core/src/tools/work_list.rs read goals.todos
-core/src/tools/work_list.rs read world.agent_list
-core/src/tools/work_list.rs read world.person
-core/src/voice.rs read goals.items
-core/src/voice.rs read goals.todos
-core/src/voice.rs read talk.conversations
-core/src/wire/before.rs call memory.search
-core/src/wire/before.rs read talk.conversations
-core/src/wire/before.rs read talk.messages
-core/src/wire/before.rs read talk.summaries
-core/src/wire/before.rs read talk.turns
-core/src/wire/lines.rs read talk.session_lines 4
-core/src/wire/lines.rs write talk.messages 2
-core/src/wire/lines.rs write talk.session_lines 4
+core/src/adapters/push.rs read goals.goals
+core/src/adapters/push.rs read goals.items
+core/src/adapters/push.rs read goals.todos 2
+core/src/adapters/push.rs read world.agent_list 2
+core/src/cli/read_back.rs read talk.conversations
+core/src/cli/read_back.rs read talk.messages
+core/src/cli/read_back.rs read talk.session_lines
+core/src/cli/read_back.rs read talk.turns
+core/src/cli/read_back.rs read world.agents
+core/src/adapters/serve/device_sign_in.rs read public.node_asks
+core/src/adapters/serve/device_sign_in.rs read public.nodes
+core/src/adapters/serve/devices.rs read permissions.connections
+core/src/adapters/serve/goal_sources.rs read goals.artifacts
+core/src/adapters/serve/goal_sources.rs read goals.goals 2
+core/src/adapters/serve/goal_sources.rs read goals.runs 3
+core/src/adapters/serve/goal_sources.rs read goals.tasks 3
+core/src/adapters/serve/goal_sources.rs read public.nodes 2
+core/src/adapters/serve/goal_sources.rs read talk.messages 3
+core/src/adapters/serve/goal_sources.rs write talk.messages
+core/src/adapters/serve/items.rs read goals.goals
+core/src/adapters/serve/items.rs read goals.report_item_images
+core/src/adapters/serve/items.rs read goals.report_items 2
+core/src/adapters/serve/items.rs read goals.todos 2
+core/src/adapters/serve/items.rs read permissions.decisions 2
+core/src/adapters/serve/items.rs read permissions.mcp_registrations
+core/src/adapters/serve/items.rs read permissions.mcp_results
+core/src/adapters/serve/items.rs read talk.conversations
+core/src/adapters/serve/items.rs read talk.messages
+core/src/adapters/serve/items.rs read talk.notices 5
+core/src/adapters/serve/items.rs read world.agents
+core/src/adapters/serve/items.rs write permissions.mcp_results
+core/src/adapters/serve/magpie.rs read talk.conversations
+core/src/adapters/serve/magpie.rs read talk.turns
+core/src/adapters/serve/mail_period.rs read memory.channel_passes
+core/src/adapters/serve/mail_period.rs read memory.channel_rooms
+core/src/adapters/serve/mail_period.rs read memory.routine_bindings
+core/src/adapters/serve/mail_period.rs read public.fires 2
+core/src/adapters/serve/mail_period.rs read talk.messages
+core/src/adapters/serve/mail_period.rs read talk.notices
+core/src/adapters/serve/mail_recovery.rs read memory.channel_passes
+core/src/adapters/serve/mail_recovery.rs read talk.notices
+core/src/adapters/serve/mail_recovery.rs write memory.channel_passes
+core/src/adapters/serve/node.rs read goals.goals 2
+core/src/adapters/serve/node.rs read goals.runs 4
+core/src/adapters/serve/node.rs read goals.tasks 3
+core/src/adapters/serve/node.rs read memory.reads
+core/src/adapters/serve/node.rs write goals.runs
+core/src/adapters/serve/node/act.rs read goals.runs
+core/src/adapters/serve/node/check.rs read goals.end_reports
+core/src/adapters/serve/node/kept.rs read permissions.decisions 2
+core/src/adapters/serve/node/kept.rs read public.nodes
+core/src/adapters/serve/node/kept.rs write permissions.decisions
+core/src/adapters/serve/node/model.rs read goals.runs 2
+core/src/adapters/serve/node/usage.rs read goals.goals
+core/src/adapters/serve/node/usage.rs read goals.runs
+core/src/adapters/serve/node/usage.rs read goals.tasks
+core/src/adapters/serve/oauth.rs read world.agents
+core/src/adapters/serve/preview.rs read goals.runs 3
+core/src/adapters/serve/preview.rs read goals.tasks 2
+core/src/adapters/serve/receipt.rs call goals.goal_receipts
+core/src/adapters/serve/talk.rs read goals.goals
+core/src/adapters/serve/talk.rs read goals.items
+core/src/adapters/serve/talk.rs read goals.todos
+core/src/adapters/serve/talk.rs read talk.messages
+core/src/adapters/serve/talk.rs read talk.turns
+core/src/adapters/serve/work_search.rs read goals.artifacts
+core/src/adapters/serve/work_search.rs read goals.goals
+core/src/adapters/serve/work_search.rs read goals.items
+core/src/adapters/serve/work_search.rs read goals.report_items
+core/src/adapters/serve/work_search.rs read goals.runs
+core/src/adapters/serve/work_search.rs read goals.tasks
+core/src/adapters/serve/work_search.rs read goals.todos
+core/src/adapters/serve/work_search.rs read memory.pages
+core/src/adapters/serve/work_search.rs read world.agent_list
+core/src/application/services/mcp.rs write permissions.mcp_results
+core/src/platform/assets/skills.rs read talk.messages
+core/src/adapters/tools/goal_open.rs read talk.messages
+core/src/adapters/tools/goal_open.rs write talk.messages
+core/src/adapters/tools/goal_set.rs read goals.goals 2
+core/src/adapters/tools/goal_set.rs read goals.runs 2
+core/src/adapters/tools/goal_set.rs read goals.tasks 2
+core/src/adapters/tools/goal_tell.rs read goals.goals 2
+core/src/adapters/tools/goal_tell.rs read talk.messages
+core/src/adapters/tools/goal_tell.rs write talk.messages
+core/src/adapters/tools/mcp.rs read talk.messages
+core/src/adapters/tools/open.rs call memory.line_channel_refs
+core/src/adapters/tools/open.rs call memory.open_channel_message
+core/src/adapters/tools/open.rs call memory.read_span
+core/src/adapters/tools/open.rs call memory.span_readable
+core/src/adapters/tools/open.rs read goals.decisions
+core/src/adapters/tools/open.rs read goals.goals 2
+core/src/adapters/tools/open.rs read goals.todos
+core/src/adapters/tools/open.rs read memory.line_sources
+core/src/adapters/tools/open.rs read memory.lines 2
+core/src/adapters/tools/open.rs read memory.pages
+core/src/adapters/tools/open.rs read memory.sources
+core/src/adapters/tools/open.rs read memory.spans
+core/src/adapters/tools/open.rs read talk.messages 3
+core/src/adapters/tools/open.rs read talk.summaries
+core/src/adapters/tools/open.rs read talk.turns
+core/src/adapters/tools/plan.rs read goals.decisions
+core/src/adapters/tools/plan.rs read goals.goals 2
+core/src/adapters/tools/plan.rs read goals.tasks 6
+core/src/adapters/tools/plan.rs read goals.todos
+core/src/adapters/tools/plan.rs read public.nodes
+core/src/adapters/tools/plan.rs read talk.messages 2
+core/src/adapters/tools/remember.rs call memory.page_of
+core/src/adapters/tools/remember.rs call memory.remember_line
+core/src/adapters/tools/remember.rs read memory.lines
+core/src/adapters/tools/remember.rs read talk.messages
+core/src/adapters/tools/remember.rs read world.agents
+core/src/adapters/tools/rule.rs call memory.record_standing_rule
+core/src/adapters/tools/rule.rs call memory.rule_reason
+core/src/adapters/tools/rule.rs read memory.corrections
+core/src/adapters/tools/rule.rs read memory.standing_rules 3
+core/src/adapters/tools/rule.rs read talk.messages
+core/src/adapters/tools/rule.rs write memory.corrections 2
+core/src/adapters/tools/run_note.rs read goals.runs
+core/src/adapters/tools/search.rs call memory.fold
+core/src/adapters/tools/search.rs call memory.search
+core/src/adapters/tools/search.rs call memory.search_channels
+core/src/adapters/tools/search.rs call memory.term
+core/src/adapters/tools/search.rs read memory.line_sources
+core/src/adapters/tools/search.rs read memory.lines
+core/src/adapters/tools/search.rs read memory.pages
+core/src/adapters/tools/search.rs read talk.messages 2
+core/src/adapters/tools/todo_close.rs read goals.todo_evidence
+core/src/adapters/tools/todo_close.rs read goals.todos 2
+core/src/adapters/tools/todo_close.rs read talk.messages
+core/src/adapters/tools/todo_open.rs read goals.goals
+core/src/adapters/tools/todo_open.rs read goals.todos
+core/src/adapters/tools/todo_open.rs read talk.messages
+core/src/adapters/tools/verify.rs read goals.runs 3
+core/src/adapters/tools/verify.rs read goals.tasks
+core/src/adapters/tools/work_list.rs read goals.goals
+core/src/adapters/tools/work_list.rs read goals.items 2
+core/src/adapters/tools/work_list.rs read goals.tasks
+core/src/adapters/tools/work_list.rs read goals.todos
+core/src/adapters/tools/work_list.rs read world.agent_list
+core/src/adapters/tools/work_list.rs read world.person
+core/src/application/evaluation/voice.rs read goals.items
+core/src/application/evaluation/voice.rs read goals.todos
+core/src/application/evaluation/voice.rs read talk.conversations
+core/src/adapters/wire/before.rs call memory.search
+core/src/adapters/wire/before.rs read talk.conversations
+core/src/adapters/wire/before.rs read talk.messages
+core/src/adapters/wire/before.rs read talk.summaries
+core/src/adapters/wire/before.rs read talk.turns
+core/src/adapters/wire/lines.rs read talk.session_lines 4
+core/src/adapters/wire/lines.rs write talk.messages 2
+core/src/adapters/wire/lines.rs write talk.session_lines 4
 storage/postgres/migrations/0206_domain_schemas.sql:memory.check_sources read talk.messages
 storage/postgres/migrations/0206_domain_schemas.sql:memory.record_standing_rule read talk.messages
 storage/postgres/migrations/0206_domain_schemas.sql:world.taste_check_evidence read talk.messages
@@ -643,22 +643,22 @@ storage/postgres/migrations/0323_rule_feedback.sql:memory.check_decline read per
 # In 0281, permissions.withdraw_grounds enforces the same source integrity through the transition table gone.
 core/src/main.rs read talk.conversations  # permanent: data lines restores missing session lines
 core/src/main.rs read talk.session_lines  # permanent: data lines restores missing session lines
-core/src/removal.rs call talk.stored_files  # permanent: removal checks stored references before deleting files
-core/src/removal.rs read goals.artifacts 2  # permanent: removal checks stored references before deleting files
-core/src/removal.rs read goals.runs 2  # permanent: removal checks stored references before deleting files
-core/src/storage_check.rs call talk.stored_files  # permanent: storage checks verify references across schemas
-core/src/storage_check.rs read goals.artifacts  # permanent: storage checks verify references across schemas
-core/src/storage_check.rs read goals.pull_request_checks  # permanent: storage checks verify references across schemas
-core/src/storage_check.rs read goals.pull_requests  # permanent: storage checks verify references across schemas
-core/src/storage_check.rs read goals.runs 2  # permanent: storage checks verify references across schemas
+core/src/application/upkeep/removal.rs call talk.stored_files  # permanent: removal checks stored references before deleting files
+core/src/application/upkeep/removal.rs read goals.artifacts 2  # permanent: removal checks stored references before deleting files
+core/src/application/upkeep/removal.rs read goals.runs 2  # permanent: removal checks stored references before deleting files
+core/src/cli/storage_check.rs call talk.stored_files  # permanent: storage checks verify references across schemas
+core/src/cli/storage_check.rs read goals.artifacts  # permanent: storage checks verify references across schemas
+core/src/cli/storage_check.rs read goals.pull_request_checks  # permanent: storage checks verify references across schemas
+core/src/cli/storage_check.rs read goals.pull_requests  # permanent: storage checks verify references across schemas
+core/src/cli/storage_check.rs read goals.runs 2  # permanent: storage checks verify references across schemas
 core/src/store.rs call talk.recover_turns  # permanent: startup settles interrupted turns under the core lock
-core/src/voice.rs write goals.todos  # permanent: voice check prepares and retires fixtures
-core/src/voice.rs write memory.lines  # permanent: voice check prepares and retires fixtures
-core/src/voice.rs write memory.pages  # permanent: voice check prepares and retires fixtures
-core/src/voice.rs write talk.conversations  # permanent: voice check prepares and retires fixtures
-core/src/voice.rs write talk.messages 2  # permanent: voice check prepares and retires fixtures
-core/src/voice.rs write talk.turns  # permanent: voice check prepares and retires fixtures
-core/src/voice.rs write world.agents 3  # permanent: voice check prepares and retires fixtures
+core/src/application/evaluation/voice.rs write goals.todos  # permanent: voice check prepares and retires fixtures
+core/src/application/evaluation/voice.rs write memory.lines  # permanent: voice check prepares and retires fixtures
+core/src/application/evaluation/voice.rs write memory.pages  # permanent: voice check prepares and retires fixtures
+core/src/application/evaluation/voice.rs write talk.conversations  # permanent: voice check prepares and retires fixtures
+core/src/application/evaluation/voice.rs write talk.messages 2  # permanent: voice check prepares and retires fixtures
+core/src/application/evaluation/voice.rs write talk.turns  # permanent: voice check prepares and retires fixtures
+core/src/application/evaluation/voice.rs write world.agents 3  # permanent: voice check prepares and retires fixtures
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.channel_messages  # permanent: the trigger locks cited sources like a foreign key
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.lines  # permanent: the trigger locks cited sources like a foreign key
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.sources  # permanent: the trigger locks cited sources like a foreign key

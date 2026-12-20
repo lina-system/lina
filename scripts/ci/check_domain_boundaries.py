@@ -98,7 +98,11 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
     domains = {owner: RustPaths() for owner in DOMAINS}
     for path in sorted(root.rglob("*.rs")):
         rel_src = path.relative_to(root)
-        owner = rel_src.parts[0].removesuffix(".rs")
+        owner = (
+            rel_src.parts[1].removesuffix(".rs")
+            if rel_src.parts[0] == "platform" and len(rel_src.parts) >= 2
+            else rel_src.parts[0].removesuffix(".rs")
+        )
         if path.name == "tests.rs" or "tests" in rel_src.parts[:-1]:
             continue
         foreign = objects | (owned - PLATFORM.get(owner, set()))

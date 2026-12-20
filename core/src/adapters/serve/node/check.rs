@@ -260,7 +260,7 @@ async fn deliver(
     Ok(response)
 }
 
-pub(in crate::serve) async fn recover(
+pub(in crate::adapters::serve) async fn recover(
     app: &Arc<App>,
     after: &mut (std::time::SystemTime, Uuid, Uuid),
 ) {

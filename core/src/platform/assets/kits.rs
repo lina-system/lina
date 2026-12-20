@@ -461,23 +461,23 @@ pub fn bundled() -> &'static [Manifest] {
         [
             (
                 "code",
-                include_str!("../../library/kits/code/manifest.yaml"),
+                include_str!("../../../../library/kits/code/manifest.yaml"),
             ),
             (
                 "image",
-                include_str!("../../library/kits/image/manifest.yaml"),
+                include_str!("../../../../library/kits/image/manifest.yaml"),
             ),
             (
                 "operations",
-                include_str!("../../library/kits/operations/manifest.yaml"),
+                include_str!("../../../../library/kits/operations/manifest.yaml"),
             ),
             (
                 "research",
-                include_str!("../../library/kits/research/manifest.yaml"),
+                include_str!("../../../../library/kits/research/manifest.yaml"),
             ),
             (
                 "transcribe",
-                include_str!("../../library/kits/transcribe/manifest.yaml"),
+                include_str!("../../../../library/kits/transcribe/manifest.yaml"),
             ),
         ]
         .into_iter()

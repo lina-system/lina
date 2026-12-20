@@ -174,8 +174,8 @@ def crossings(out: str) -> list[str]:
 
 
 @pytest.mark.parametrize(("file", "source", "finding"), [
-    ("core/src/serve/talk.rs", '"SELECT 1 FROM goals.goals"', "read goals.goals"),
-    ("core/src/tools/open.rs", '"SELECT id FROM talk.messages"', "read talk.messages"),
+    ("core/src/adapters/serve/talk.rs", '"SELECT 1 FROM goals.goals"', "read goals.goals"),
+    ("core/src/adapters/tools/open.rs", '"SELECT id FROM talk.messages"', "read talk.messages"),
     ("core/src/other/new.rs", '"SELECT id FROM channels.rooms"', "read channels.rooms"),
     ("services/node/src/main.rs", "lina_core::goals::drive()", "use lina_core::goals::drive"),
     ("services/node/src/job.rs", "use lina_core::goals::{contract, drive as d}", "use lina_core::goals::drive"),
@@ -611,7 +611,7 @@ def test_sql_names_any_object_a_migration_gave_a_domain_schema(tmp_path: Path, m
     assert crossings(run(repo)[1]) == [f"{memory} {line}" for line in expected]
 
 
-SCHEDULER = "core/src/scheduler/tick.rs"
+SCHEDULER = "core/src/platform/scheduler/tick.rs"
 
 
 def test_the_scheduler_calls_any_domain_and_owns_its_tables(tmp_path: Path) -> None:
@@ -621,14 +621,14 @@ def test_the_scheduler_calls_any_domain_and_owns_its_tables(tmp_path: Path) -> N
             'const A: &str = "INSERT INTO public.fires (id) VALUES (1)";\n'
             'const B: &str = "UPDATE public.routines SET id = 2 FROM public.events";\n'
         ),
-        "core/src/scheduler.rs": 'const C: &str = "SELECT id FROM public.routines";\n',
+        "core/src/platform/scheduler.rs": 'const C: &str = "SELECT id FROM public.routines";\n',
     })
     assert run(repo) == (0, "check_domain_boundaries: 0 known crossing(s), 0 new, 0 gone\n")
 
 
 @pytest.mark.parametrize(("path", "code", "found"), [
     (SCHEDULER, 'const Q: &str = "SELECT id FROM talk.messages";', "read talk.messages"),
-    ("core/src/scheduler.rs", 'const Q: &str = "DELETE FROM goals.todos";', "write goals.todos"),
+    ("core/src/platform/scheduler.rs", 'const Q: &str = "DELETE FROM goals.todos";', "write goals.todos"),
     (GOALS, 'const Q: &str = "UPDATE public.routines SET id = 1";', "write public.routines"),
     (TALK, 'const Q: &str = "SELECT id FROM public.fires";', "read public.fires"),
     (GOALS, "use crate::talk::Turn;", "use crate::talk::Turn"),
@@ -638,7 +638,7 @@ def test_direct_access_across_the_scheduler_fails(tmp_path: Path, path: str, cod
     assert code_ == 1 and f"new crossing: {path} {found}" in out, out
 
 
-NODES = "core/src/nodes.rs"
+NODES = "core/src/platform/nodes.rs"
 
 
 def test_the_node_registry_calls_any_domain_and_alone_writes_its_tables(tmp_path: Path) -> None:

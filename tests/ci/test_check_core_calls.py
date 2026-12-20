@@ -35,7 +35,7 @@ impl Refiner for Summary {
 
 
 def tree(tmp_path: Path, files: dict[str, str]) -> Path:
-    for rel, text in {f"{SRC}/lib.rs": "pub mod model;\n", f"{SRC}/model/magpie.rs": GATE, **files}.items():
+    for rel, text in {f"{SRC}/lib.rs": "pub mod model;\n", f"{SRC}/platform/models/model/magpie.rs": GATE, **files}.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(text, encoding="utf-8")
     return tmp_path
@@ -54,9 +54,9 @@ def test_one_shot_calls_pass(tmp_path: Path) -> None:
 
 def test_a_planted_tool_fails(tmp_path: Path) -> None:
     planted = GATE.replace('"model": request.model,', '"model": request.model,\n        "tools": request.tools,')
-    code, out = run(tree(tmp_path, {f"{SRC}/model/magpie.rs": planted}))
+    code, out = run(tree(tmp_path, {f"{SRC}/platform/models/model/magpie.rs": planted}))
     assert code == 1
-    assert f'{SRC}/model/magpie.rs:5: tools: "tools": request.tools,' in out
+    assert f'{SRC}/platform/models/model/magpie.rs:5: tools: "tools": request.tools,' in out
 
 
 def test_an_earlier_answer_sent_back_fails(tmp_path: Path) -> None:
@@ -64,8 +64,8 @@ def test_an_earlier_answer_sent_back_fails(tmp_path: Path) -> None:
         '{"role": "user", "content": request.input},',
         '{"role": "user", "content": request.input},\n            {"role": "assistant", "content": request.answer},',
     )
-    code, out = run(tree(tmp_path, {f"{SRC}/model/magpie.rs": planted}))
-    assert code == 1 and f"{SRC}/model/magpie.rs:8: tools:" in out
+    code, out = run(tree(tmp_path, {f"{SRC}/platform/models/model/magpie.rs": planted}))
+    assert code == 1 and f"{SRC}/platform/models/model/magpie.rs:8: tools:" in out
 
 
 def test_a_planted_loop_that_sends_the_reply_back_fails(tmp_path: Path) -> None:
@@ -218,7 +218,7 @@ async fn review(model: &Magpie, mut text: String) {
     }
 }
 """
-    code, out = run(tree(tmp_path, {f"{SRC}/grade.rs": review}))
+    code, out = run(tree(tmp_path, {f"{SRC}/application/evaluation/grade.rs": review}))
     assert code == 1 and "loop: fn review:" in out
 
 
@@ -254,10 +254,10 @@ async fn ask(&self, request: Request<'_>) -> Result<Value, String> {
     Err(String::new())
 }
 """
-    assert run(tree(tmp_path, {f"{SRC}/voice.rs": retry}))[0] == 0
-    assert run(tree(tmp_path, {f"{SRC}/grade.rs": retry.replace("fn ask", "fn review")})) == (0, "")
-    code, out = run(tree(tmp_path, {f"{SRC}/voice.rs": retry.replace("fn ask", "fn ask_more")}))
-    assert code == 1 and f"{SRC}/voice.rs:4: loop: fn ask_more:" in out
+    assert run(tree(tmp_path, {f"{SRC}/application/evaluation/voice.rs": retry}))[0] == 0
+    assert run(tree(tmp_path, {f"{SRC}/application/evaluation/grade.rs": retry.replace("fn ask", "fn review")})) == (0, "")
+    code, out = run(tree(tmp_path, {f"{SRC}/application/evaluation/voice.rs": retry.replace("fn ask", "fn ask_more")}))
+    assert code == 1 and f"{SRC}/application/evaluation/voice.rs:4: loop: fn ask_more:" in out
 
 
 def test_a_chat_endpoint_outside_the_gate_fails(tmp_path: Path) -> None:

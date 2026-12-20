@@ -431,7 +431,7 @@ async fn keep(store: &Store, run: Uuid, id: Uuid, seen: Option<Value>) {
 }
 
 /// Writes the rows of the requests that runs left behind when they ended, at the start and then every [`TICK`].
-pub(in crate::serve) async fn settling(app: Arc<App>) {
+pub(in crate::adapters::serve) async fn settling(app: Arc<App>) {
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {

@@ -93,7 +93,7 @@ fn dollars(micro: u64) -> String {
 
 /// Sends the day's one alert when it is on and the known rewrite cost of the person's local day has passed the
 /// threshold. The `once_key` holds it to one a day whatever runs it: a replay, a restart, two checks at once.
-pub(in crate::serve) async fn alert(store: &Store) -> Result<bool, StoreError> {
+pub(in crate::adapters::serve) async fn alert(store: &Store) -> Result<bool, StoreError> {
     let wanted = store
         .shared(async |tx| settings::cache_break_alert(tx).await)
         .await?;

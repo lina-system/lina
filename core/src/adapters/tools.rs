@@ -197,7 +197,7 @@ pub(super) async fn goal_chat(tx: &Transaction<'_>, agent: &AgentId) -> Result<U
         .ok_or_else(|| err(session::UNSERVED).into())
 }
 
-pub(super) fn decision<'a>(
+pub(crate) fn decision<'a>(
     content: Content<'a>,
     origin: Origin,
     tier: Option<i16>,
@@ -571,7 +571,7 @@ mod tests {
                 if let Some(prev) = found.insert(tool.name, step.clone()) { assert_eq!(prev, step); }
             }
         }
-        let yaml: Value = serde_norway::from_str(include_str!("../../contracts/openapi/talk.yaml")).unwrap();
+        let yaml: Value = serde_norway::from_str(include_str!("../../../contracts/openapi/talk.yaml")).unwrap();
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
