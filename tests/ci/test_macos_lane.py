@@ -27,6 +27,12 @@ _spec.loader.exec_module(_mod)
     "core/src/darwin_path.rs",
     "core/src/launchd_agent.rs",
     "core/src/keychain_store.rs",
+    "storage/Cargo.toml",
+    "cognition-engine/Cargo.toml",
+    "services/node/Cargo.toml",
+    "services/telegram/Cargo.toml",
+    "storage/src/linux_path.rs",
+    "cognition-engine/src/platform_note.rs",
 ])
 def test_a_macos_specific_change_runs_the_lane(changed):
     assert _mod.platform_lane([changed])
@@ -35,6 +41,8 @@ def test_a_macos_specific_change_runs_the_lane(changed):
 @pytest.mark.parametrize("changed", [
     "core/src/lib.rs",
     "README.md",
+    "services/helper/macos/README.md",
+    "core/README.md",
     "storage/postgres/migrations/0001_memory_messages.sql",
     # A workflow the macOS job is not part of cannot change its result.
     ".github/workflows/codex-review-gate.yml",
