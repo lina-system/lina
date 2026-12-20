@@ -1,6 +1,6 @@
 # API schemas
 
-[Documentation map](../README.md) · [Core domains](../README.md#core-domains) · [Client-core UX contract](../README.md#client-core-ux-contract)
+[Documentation map](../README.md) · [Core](../README.md#core) · [Apps](../README.md#apps)
 
 Use the OpenAPI schema for paths, parameters, and response fields. The core reference explains how the server handles the request.
 

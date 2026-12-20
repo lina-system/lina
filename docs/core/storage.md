@@ -1,8 +1,8 @@
 # Storage, backups, and consistency checks
 
-> Architecture: [Storage layout](../ARCHITECTURE.md#storage-layout), [Work, knowledge, and client contract](../ARCHITECTURE.md#work-knowledge-and-client-contract)
+> Architecture: [Storage](../ARCHITECTURE.md#storage) · [Authority and recovery](../ARCHITECTURE.md#authority-and-recovery)
 
-`lina-core` owns placement across three stores ([ARCHITECTURE.md](../ARCHITECTURE.md#storage-layout)): the PostgreSQL database ([docs/store.md](../store.md)), the Forge, and the large-file store. Local `LINA_HOME` folders (`artifacts/`, `desk/inbox/`, `forge/`, `scratch/`, `tool-results/`, `work/`) are caches and staging only, never source of truth. The one exception is `large-files/`, which holds the built-in large-file store.
+`lina-core` owns placement across three stores ([ARCHITECTURE.md](../ARCHITECTURE.md#storage)): the PostgreSQL database ([docs/store.md](../store.md)), the Forge, and the large-file store. Local `LINA_HOME` folders (`artifacts/`, `desk/inbox/`, `forge/`, `scratch/`, `tool-results/`, `work/`) are caches and staging only, never source of truth. The one exception is `large-files/`, which holds the built-in large-file store.
 
 ## Addresses at startup
 

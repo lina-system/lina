@@ -1,6 +1,6 @@
 # 에이전트에게 역할을 맡기는 예시
 
-> Architecture: [Core domains](../ARCHITECTURE.md#core-domains)
+> Architecture: [Agents](../ARCHITECTURE.md#agents)
 
 [LINA에서 각 에이전트가 맡는 일](../AGENT-ROLES.ko.md) · [English](agent-roles-guide.md)
 

@@ -1,6 +1,6 @@
 # Web app design and M4 review
 
-> Architecture: [Client-core UX contract](../ARCHITECTURE.md#client-core-ux-contract)
+> Architecture: [Apps](../ARCHITECTURE.md#apps)
 
 ## Invariant
 

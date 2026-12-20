@@ -1,6 +1,6 @@
 # Views (`views`)
 
-> Architecture: [Work, knowledge, and client contract](../ARCHITECTURE.md#work-knowledge-and-client-contract)
+> Architecture: [Core](../ARCHITECTURE.md#core) · [Apps](../ARCHITECTURE.md#apps)
 
 A view is a small tool an agent builds for the person from a fixed toolkit and keeps in the Desk: a list to fill in, a choice among files, notes on them, a status filter (`crates/lina-core/src/views.rs`, lina#26). The person opens it in the app and the agent with its `view` tool, and both read and change the same records.
 

@@ -1,6 +1,6 @@
 # LINA web app
 
-> Architecture: [Runtime layout](../docs/ARCHITECTURE.md#runtime-layout)
+> Architecture: [Apps](../docs/ARCHITECTURE.md#apps)
 
 UI changes start by updating the canonical prototype in docs/design/prototype/ and passing its checker before porting to app/src/.
 

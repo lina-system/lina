@@ -1,6 +1,6 @@
 # Proposal for a personal and shared ontology
 
-> Architecture: [Core domains](../ARCHITECTURE.md#core-domains)
+> Architecture: [Cognition engine](../ARCHITECTURE.md#cognition-engine)
 
 > Design proposal for review. The types, calls, and checks below describe proposed behavior. This document changes no runtime behavior.
 
@@ -10,7 +10,7 @@ An ontology defines which things exist in a domain, how they relate, and what a 
 
 ## Ownership and existing behavior
 
-Follow [Core domains](../ARCHITECTURE.md#core-domains). Keep one authority for each change.
+Follow [Cognition engine](../ARCHITECTURE.md#cognition-engine). Keep one authority for each change.
 
 | Owner | Existing responsibility | Proposed connection |
 | --- | --- | --- |

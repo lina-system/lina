@@ -1,6 +1,6 @@
 # Model choices for goals and direct subagents
 
-> Architecture: [Core domains](../ARCHITECTURE.md#core-domains)
+> Architecture: [Agent runtime](../ARCHITECTURE.md#agent-runtime)
 
 An agent can use a different model and reasoning effort for goals. The goal override applies to all agents. Each agent keeps its own defaults for ordinary conversations and for notices that a goal has ended.
 

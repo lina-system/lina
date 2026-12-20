@@ -1,8 +1,8 @@
 # Memory, Brain, briefing, and refiners
 
-> Architecture: [Core domains](../ARCHITECTURE.md#core-domains), [Work, knowledge, and client contract](../ARCHITECTURE.md#work-knowledge-and-client-contract)
+> Architecture: [Cognition engine](../ARCHITECTURE.md#cognition-engine)
 
-The `memory` domain reads the owner's conversations through [`talk::records`](talk.md#turn-lifecycle-steering-compaction-and-crash-recovery) and maintains two layers ([ARCHITECTURE.md](../ARCHITECTURE.md#work-knowledge-and-client-contract)):
+The `memory` domain reads the owner's conversations through [`talk::records`](talk.md#turn-lifecycle-steering-compaction-and-crash-recovery) and maintains two layers ([ARCHITECTURE.md](../ARCHITECTURE.md#cognition-engine)):
 - **Refined records:** agent-private memories, source links and a summary tree for each conversation. `talk` decides when to compact and places summaries from that same tree in context.
 - **Brain layer:** shared knowledge and compiled truths (`memory.pages`, `memory.lines`, `memory.line_sources`, `memory.aliases`) synced between the `brain` Forge Git repository (`*.md`) and database indexes, plus pages about people and agents that live only in the database.
 

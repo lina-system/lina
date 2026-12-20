@@ -2,7 +2,7 @@
 
 [Documentation map](../README.md) · [Development](README.md)
 
-This table maps the ten product modules proposed in #2184 to current source files, packages, programs and release archives. A program can combine several modules. The source paths describe this checkout. The four aliases appear only in documentation.
+The [architecture](../ARCHITECTURE.md#product-modules) defines ten product modules. This table maps them to current source files, packages, programs and release archives (#2184). A program can combine several modules. The source paths describe this checkout. The four aliases appear only in documentation.
 
 | Module | Alias | Responsibility | Source today | Packages | Binaries | Shipped in |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -21,7 +21,7 @@ This table maps the ten product modules proposed in #2184 to current source file
 
 In the current server, [conversation code](../core/talk.md) records turns and [goal code](../core/goals.md) records work and evidence. [Permissions](../core/permissions.md) enforces grants. [Channel handling](../core/channels.md) spans several files. Capture outside conversations has a separate source contract (#1965, #2039). These are implementation details of the core.
 
-Under the proposed split, a shared event belongs to the world engine. The cognition engine interprets an agent’s permitted observations. The core checks access and provenance and commits or withdraws the record. Storage preserves the resulting data. Stopping simulation leaves identity and work available.
+A shared event belongs to the world engine. The cognition engine interprets an agent’s permitted observations. The core checks access and provenance and commits or withdraws the record. Storage preserves the resulting data. Stopping simulation leaves identity and work available.
 
 ## Compatibility and history
 

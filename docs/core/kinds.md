@@ -1,8 +1,8 @@
 # Request kinds
 
-> Architecture: [Core domains](../ARCHITECTURE.md#core-domains)
+> Architecture: [Agents](../ARCHITECTURE.md#agents)
 
-`talk` sorts a person's request by two independent parts ([ARCHITECTURE.md](../ARCHITECTURE.md#core-domains)):
+`talk` sorts a person's request by two independent parts ([ARCHITECTURE.md](../ARCHITECTURE.md#agents)):
 
 - `how`: the method, meaning what the person wants done.
 - `what`: the target the method applies to. Optional: left out when neither the message nor the conversation names a target. There is no "other" target.

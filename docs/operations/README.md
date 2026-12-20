@@ -1,6 +1,6 @@
 # Server operations
 
-[Documentation map](../README.md) · [Runtime layout](../README.md#runtime-layout) · [Release notes](../releases/README.md)
+[Documentation map](../README.md) · [Services](../README.md#services) · [Release notes](../releases/README.md)
 
 | Task | Start here |
 | --- | --- |

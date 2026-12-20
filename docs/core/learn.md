@@ -1,6 +1,6 @@
 # Learning
 
-> Architecture: [Core domains](../ARCHITECTURE.md#core-domains)
+> Architecture: [Cognition engine](../ARCHITECTURE.md#cognition-engine)
 
 ## Learning review gate
 
