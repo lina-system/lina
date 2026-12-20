@@ -45,8 +45,6 @@ use crate::{
 
 const FINISHED: i64 = 50;
 const NEWEST_NOTICES: i64 = 100;
-/// The person's date now, in their time zone.
-const LOCAL_DAY: &str = "SELECT to_char(now() AT TIME ZONE $1::text, 'YYYY-MM-DD')";
 
 macro_rules! report_summary {
     () => {
@@ -202,13 +200,11 @@ async fn for_the_person(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
         let zone = drive::person_zone(&app.services.store)
             .await
             .map_err(Refusal::store)?;
-        let day: String = app
-            .shared(async |tx| Ok(tx.query_one(LOCAL_DAY, &[&zone]).await?.get(0)))
+        let start_hour = app
+            .shared(async |tx| crate::settings::day_start_hour(tx).await)
             .await?;
-        Some(
-            day.parse::<NaiveDate>()
-                .expect("to_char gives the date as YYYY-MM-DD"),
-        )
+        let today = crate::day::person_day_in(crate::outgoing::now_utc(), &zone, start_hour);
+        Some(today)
     } else {
         None
     };

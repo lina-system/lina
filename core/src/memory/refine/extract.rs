@@ -120,9 +120,25 @@ pub enum Outcome {
 
 const CLAIM: &str = "UPDATE memory.extraction_jobs SET claim = $3, due_at = now() + interval '10 minutes'
     WHERE kind = $1 AND item = $2 AND outcome IS NULL AND due_at <= now() RETURNING shortened, invalid";
-const TAKE: &str = "INSERT INTO memory.extraction_calls (day, calls) VALUES ((now() AT TIME ZONE $1::text)::date, 1)
-    ON CONFLICT (day) DO UPDATE SET calls = memory.extraction_calls.calls + 1
-    WHERE memory.extraction_calls.calls < 2000 RETURNING calls";
+const TAKE_LOCK: &str = "SELECT pg_advisory_xact_lock(hashtext('memory.extraction_calls'))";
+const TAKE: &str = "WITH used AS (
+        SELECT CASE
+            WHEN $4::bool THEN (SELECT count(*) FROM memory.extraction_call_events WHERE at >= $2::timestamptz AND at < $3::timestamptz)
+            ELSE greatest(
+                (SELECT count(*) FROM memory.extraction_call_events WHERE at >= $2::timestamptz AND at < $3::timestamptz),
+                coalesce((SELECT calls FROM memory.extraction_calls WHERE day = $1::text::date), 0)
+            )
+        END AS n
+    ),
+    ev AS (
+        INSERT INTO memory.extraction_call_events (at)
+        SELECT $5::timestamptz FROM used WHERE used.n < 2000
+        RETURNING call_id
+    )
+    INSERT INTO memory.extraction_calls (day, calls)
+    SELECT $1::text::date, 1 FROM ev
+    ON CONFLICT (day) DO UPDATE SET calls = least(2000, memory.extraction_calls.calls + 1)
+    RETURNING calls";
 const HOLD: &str =
     "SELECT FROM memory.extraction_jobs WHERE kind = $1 AND item = $2 AND claim = $3 FOR UPDATE";
 const DONE: &str =
@@ -131,12 +147,15 @@ const RETRY: &str = "UPDATE memory.extraction_jobs SET claim = NULL,
     shortened = shortened OR $3, invalid = invalid + $4, failures = failures + $5,
     due_at = now() + CASE WHEN $5 = 0 THEN interval '0' ELSE interval '1 minute' * power(5, failures) END,
     outcome = CASE WHEN failures + $5 >= 5 THEN 'failed' END WHERE kind = $1 AND item = $2 RETURNING outcome IS NOT NULL";
-const BUDGET_EXHAUSTED: &str = "SELECT coalesce((
-    SELECT calls >= 2000 FROM memory.extraction_calls
-    WHERE day = (now() AT TIME ZONE $1::text)::date
-), false)";
+const BUDGET_EXHAUSTED: &str = "SELECT CASE
+        WHEN $4::bool THEN (SELECT count(*) FROM memory.extraction_call_events WHERE at >= $2::timestamptz AND at < $3::timestamptz)
+        ELSE greatest(
+            (SELECT count(*) FROM memory.extraction_call_events WHERE at >= $2::timestamptz AND at < $3::timestamptz),
+            coalesce((SELECT calls FROM memory.extraction_calls WHERE day = $1::text::date), 0)
+        )
+    END >= 2000";
 const SOURCE_WAIT: &str = "SELECT extract(epoch FROM min(
-        CASE WHEN $3::bool THEN greatest(j.due_at, ((now() AT TIME ZONE $1::text)::date + 1)::timestamp AT TIME ZONE $1::text)
+        CASE WHEN $3::bool THEN greatest(j.due_at, $1::timestamptz)
              ELSE j.due_at END
     ) - now())::float8
     FROM memory.extraction_jobs j
@@ -146,7 +165,7 @@ const SOURCE_WAIT: &str = "SELECT extract(epoch FROM min(
         AND memory.source_is_live(s.source_id)
         AND (j.due_at > coalesce($2::timestamptz, now()) OR $3::bool)";
 const ITEM_WAIT: &str = "SELECT extract(epoch FROM (
-        CASE WHEN $4::bool THEN greatest(due_at, ((now() AT TIME ZONE $3::text)::date + 1)::timestamp AT TIME ZONE $3::text)
+        CASE WHEN $4::bool THEN greatest(due_at, $3::timestamptz)
              ELSE due_at END
     ) - now())::float8
     FROM memory.extraction_jobs
@@ -166,12 +185,23 @@ pub(super) async fn due_wait(store: &Store, opened: Option<SystemTime>) -> Optio
                 let Some((_, model)) = refine::current_agent(tx).await? else {
                     return Ok(None);
                 };
+                let now = crate::outgoing::now_utc();
+                let tz = crate::day::parse_zone(&model.timezone);
+                let window = crate::settings::extraction_day_window(tx, now, tz).await?;
                 let exhausted: bool = tx
-                    .query_one(BUDGET_EXHAUSTED, &[&model.timezone])
+                    .query_one(
+                        BUDGET_EXHAUSTED,
+                        &[
+                            &window.day,
+                            &window.window_start,
+                            &window.next_start,
+                            &window.legacy_carried,
+                        ],
+                    )
                     .await?
                     .get(0);
                 let mut wait: Option<f64> = tx
-                    .query_one(SOURCE_WAIT, &[&model.timezone, &opened, &exhausted])
+                    .query_one(SOURCE_WAIT, &[&window.next_start, &opened, &exhausted])
                     .await?
                     .try_get(0)?;
                 for (kind, sql) in [("kept", NEXT.as_str()), ("channel", CHANNEL_NEXT)] {
@@ -180,7 +210,7 @@ pub(super) async fn due_wait(store: &Store, opened: Option<SystemTime>) -> Optio
                         if let Some(secs) = tx
                             .query_opt(
                                 ITEM_WAIT,
-                                &[&kind, &id, &model.timezone, &exhausted, &opened],
+                                &[&kind, &id, &window.next_start, &exhausted, &opened],
                             )
                             .await?
                             .and_then(|r| r.get::<_, Option<f64>>(0))
@@ -259,11 +289,29 @@ impl Refiner for Extract {
         let Some(job) = tx.query_opt(CLAIM, &[&source.key(), &id, &claim]).await? else {
             return Ok(None);
         };
-        if !matches!(source, Source::Original { prior: Some(_), .. })
-            && tx.query_opt(TAKE, &[&model.timezone]).await?.is_none()
-        {
-            tx.execute("UPDATE memory.extraction_jobs SET claim = NULL, due_at = now() WHERE kind = $1 AND item = $2", &[&source.key(), &id]).await?;
-            return Ok(None);
+        let now = crate::outgoing::now_utc();
+        let tz = crate::day::parse_zone(&model.timezone);
+        let window = crate::settings::extraction_day_window(tx, now, tz).await?;
+        let now_sys = crate::day::to_sys(now);
+        if !matches!(source, Source::Original { prior: Some(_), .. }) {
+            tx.execute(TAKE_LOCK, &[]).await?;
+            if tx
+                .query_opt(
+                    TAKE,
+                    &[
+                        &window.day,
+                        &window.window_start,
+                        &window.next_start,
+                        &window.legacy_carried,
+                        &now_sys,
+                    ],
+                )
+                .await?
+                .is_none()
+            {
+                tx.execute("UPDATE memory.extraction_jobs SET claim = NULL, due_at = now() WHERE kind = $1 AND item = $2", &[&source.key(), &id]).await?;
+                return Ok(None);
+            }
         }
         Ok(Some(Batch {
             source,

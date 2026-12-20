@@ -16,16 +16,21 @@ pub struct ClassifyInput {
     pub failed_or_stopped_run: bool,
     pub now: DateTime<Utc>,
     pub zone: Tz,
+    pub day_start_hour: u8,
 }
 
-/// Returns true when `due_at` is today or already past in `zone`.
-pub fn is_due_today_or_past(due_at: Option<DateTime<Utc>>, now: DateTime<Utc>, zone: Tz) -> bool {
+/// Returns true when `due_at` is today or already past in `zone` for a day beginning at `day_start_hour`.
+pub fn is_due_today_or_past(
+    due_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    zone: Tz,
+    day_start_hour: u8,
+) -> bool {
     let Some(due) = due_at else {
         return false;
     };
-    let due_day = due.with_timezone(&zone).date_naive();
-    let today = now.with_timezone(&zone).date_naive();
-    due_day <= today
+    crate::day::person_day(due, zone, day_start_hour)
+        <= crate::day::person_day(now, zone, day_start_hour)
 }
 
 /// Single classification table for all outgoing records.
@@ -42,8 +47,12 @@ pub fn classify(input: &ClassifyInput) -> Class {
         Kind::Question | Kind::Approval | Kind::HandOver => {
             if !input.blocking {
                 Class::Listed
-            } else if is_due_today_or_past(input.due_at, input.now, input.zone)
-                || input.irreversible_loss_on_wait
+            } else if is_due_today_or_past(
+                input.due_at,
+                input.now,
+                input.zone,
+                input.day_start_hour,
+            ) || input.irreversible_loss_on_wait
             {
                 Class::Now
             } else {

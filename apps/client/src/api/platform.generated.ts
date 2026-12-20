@@ -1483,6 +1483,12 @@ export interface components {
             channels?: {
                 [key: string]: boolean;
             };
+            /** @description Local hour (0-23) when the owner's day begins for due checks, daily limits, usage by day, and daily alerts. Defaults to 0 (midnight) when unset. Clock times do not move. */
+            day_start_hour?: number;
+            /** @description Per-person day-start hours (0-23), keyed by person id. One person's hour does not change another's day. */
+            day_start_hours?: {
+                [key: string]: number;
+            };
             devices?: {
                 nodes?: {
                     [key: string]: components["schemas"]["Device"];

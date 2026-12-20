@@ -139,6 +139,7 @@ pub async fn dispatch_due(
         .map(|r| r.settings.clone())
         .unwrap_or_else(|| json!({}));
     let dnd = DndState::from_settings(&settings_val);
+    let day_start_hour = settings::day_start_hour_from(&settings_val);
     let tz = dnd.resolved_zone(zone);
     let dnd_active = dnd.is_active(now, zone);
     batch.dnd_active = dnd_active;
@@ -160,7 +161,7 @@ pub async fn dispatch_due(
                 continue;
             }
             let blocking = is_blocking(&row);
-            let allowed = if dnd_allows(row.kind, blocking, row.due_at, now, tz) {
+            let allowed = if dnd_allows(row.kind, blocking, row.due_at, now, tz, day_start_hour) {
                 true
             } else if row.class == Class::Now && row.kind != Kind::ReachOut {
                 consult_notify_or_wait(judge, &row, now, tz, quiet_ends.as_deref()).await

@@ -373,7 +373,7 @@ const PROMOTE_DUE_TODAY: &str = "UPDATE public.outgoing
       AND class = 'later'
       AND kind IN ('question', 'approval', 'hand_over')
       AND due_at IS NOT NULL
-      AND (due_at AT TIME ZONE $2)::date <= ($1::timestamptz AT TIME ZONE $2)::date
+      AND due_at < $2::timestamptz
     RETURNING id";
 
 const SYNC_FOR_ITEM: &str = "UPDATE public.outgoing
@@ -386,7 +386,7 @@ const SYNC_FOR_ITEM: &str = "UPDATE public.outgoing
             WHEN kind IN ('question', 'approval', 'hand_over')
                  AND (class = 'later' OR ($11 AND class = 'listed'))
                  AND $7::timestamptz IS NOT NULL
-                 AND ($7::timestamptz AT TIME ZONE $9)::date <= ($8::timestamptz AT TIME ZONE $9)::date
+                 AND $7::timestamptz < $9::timestamptz
             THEN 'now'
             WHEN kind IN ('question', 'approval', 'hand_over')
                  AND $11
@@ -401,7 +401,7 @@ const SYNC_FOR_ITEM: &str = "UPDATE public.outgoing
                  AND class = 'later'
                  AND kind IN ('question', 'approval', 'hand_over')
                  AND $7::timestamptz IS NOT NULL
-                 AND ($7::timestamptz AT TIME ZONE $9)::date <= ($8::timestamptz AT TIME ZONE $9)::date
+                 AND $7::timestamptz < $9::timestamptz
             THEN 'pending'
             ELSE state
         END,
@@ -470,6 +470,7 @@ pub async fn record(
     .await?;
 
     let tz = dispatch::parse_zone(zone);
+    let day_start_hour = crate::settings::day_start_hour(tx).await?;
     let class = classify(&ClassifyInput {
         kind: new.kind,
         blocking: new.blocking,
@@ -479,6 +480,7 @@ pub async fn record(
         failed_or_stopped_run: new.failed_or_stopped_run,
         now,
         zone: tz,
+        day_start_hour,
     });
 
     insert_row(
@@ -663,8 +665,18 @@ pub async fn promote_due_today(
     zone: &str,
 ) -> Result<Vec<OutgoingId>, StoreError> {
     let now_sys = SystemTime::from(now);
+    let tz = dispatch::parse_zone(zone);
+    let day_start_hour = crate::settings::day_start_hour(tx).await?;
+    let day_end = crate::day::to_sys(
+        crate::day::day_bounds(
+            crate::day::person_day(now, tz, day_start_hour),
+            tz,
+            day_start_hour,
+        )
+        .1,
+    );
     Ok(tx
-        .query(PROMOTE_DUE_TODAY, &[&now_sys, &zone])
+        .query(PROMOTE_DUE_TODAY, &[&now_sys, &day_end])
         .await?
         .iter()
         .map(|row| OutgoingId(row.get(0)))
@@ -697,6 +709,16 @@ pub async fn sync_for_item(
         .map_err(|e| OutgoingError::InvalidAttention(e.to_string()))?;
     let due_sys = sync.due_at.map(SystemTime::from);
     let now_sys = SystemTime::from(now);
+    let tz = dispatch::parse_zone(zone);
+    let day_start_hour = crate::settings::day_start_hour(tx).await?;
+    let day_end = crate::day::to_sys(
+        crate::day::day_bounds(
+            crate::day::person_day(now, tz, day_start_hour),
+            tz,
+            day_start_hour,
+        )
+        .1,
+    );
     Ok(tx
         .execute(
             SYNC_FOR_ITEM,
@@ -709,7 +731,7 @@ pub async fn sync_for_item(
                 &attention_json,
                 &due_sys,
                 &now_sys,
-                &zone,
+                &day_end,
                 &sync.requeue,
                 &sync.promote_blocking,
             ],

@@ -13,7 +13,7 @@ mod tests;
 
 use std::collections::{BTreeMap, HashSet};
 
-use chrono::{DateTime, Datelike as _, NaiveDate, TimeZone as _, Utc};
+use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
 use chrono_tz::Tz;
 
 pub use read::{day_of, evidence, zone};
@@ -343,11 +343,16 @@ impl Day {
 
 pub const DATE_WRITTEN: &str = "date is a day written YYYY-MM-DD";
 
-/// The day asked for: `date`, or today in `zone` when none is given.
-pub fn asked_day(zone: Tz, date: Option<&str>) -> Result<NaiveDate, &'static str> {
+/// The day asked for: `date`, or today in `zone` (with days starting at `day_start_hour`) when none is given.
+pub fn asked_day(
+    zone: Tz,
+    day_start_hour: u8,
+    date: Option<&str>,
+) -> Result<NaiveDate, &'static str> {
     let Some(text) = date else {
         return Ok(local_day(
             zone,
+            day_start_hour,
             crate::outgoing::now_utc().timestamp_millis(),
         ));
     };
@@ -359,39 +364,30 @@ pub fn asked_day(zone: Tz, date: Option<&str>) -> Result<NaiveDate, &'static str
         .ok_or(DATE_WRITTEN)
 }
 
-/// The local day of an instant in `zone`.
-pub fn local_day(zone: Tz, at: i64) -> NaiveDate {
-    DateTime::<Utc>::from_timestamp_millis(at)
-        .expect("a stored time is in chrono's range")
-        .with_timezone(&zone)
-        .date_naive()
+/// The person's local day of an instant in `zone` when days start at `day_start_hour`.
+pub fn local_day(zone: Tz, day_start_hour: u8, at: i64) -> NaiveDate {
+    let instant =
+        DateTime::<Utc>::from_timestamp_millis(at).expect("a stored time is in chrono's range");
+    crate::day::person_day(instant, zone, day_start_hour)
 }
 
-/// The instants `[start, end)` of a local day in `zone`, in epoch milliseconds.
-pub fn day_bounds(zone: Tz, day: NaiveDate) -> (i64, i64) {
-    let start = |d: NaiveDate| {
-        let midnight = d.and_hms_opt(0, 0, 0).expect("midnight exists");
-        // A zone that skips midnight starts the day at the first instant it has.
-        zone.from_local_datetime(&midnight)
-            .earliest()
-            .or_else(|| {
-                zone.from_local_datetime(&(midnight + chrono::Duration::hours(1)))
-                    .earliest()
-            })
-            .expect("a day has a first hour")
-            .timestamp_millis()
-    };
-    (
-        start(day),
-        start(day.succ_opt().expect("a next day exists")),
-    )
+/// The instants `[start, end)` of a person's local day in `zone`, in epoch milliseconds.
+pub fn day_bounds(zone: Tz, day_start_hour: u8, day: NaiveDate) -> (i64, i64) {
+    let (start, end) = crate::day::day_bounds(day, zone, day_start_hour);
+    (start.timestamp_millis(), end.timestamp_millis())
 }
 
 /// The breaks and undecided requests of `days`, from `calls` that may reach back before them: the first request of a
 /// day is assessed against the last one of its stream before it, whenever that was. A break is kept when it began on
 /// one of `days` or has a rewrite on one: a turn held for days keeps its first day, and its later rewrites still count
 /// in the cost of their own days.
-pub fn ledger(calls: &[Call], events: &[Event], zone: Tz, days: &[NaiveDate]) -> Ledger {
+pub fn ledger(
+    calls: &[Call],
+    events: &[Event],
+    zone: Tz,
+    day_start_hour: u8,
+    days: &[NaiveDate],
+) -> Ledger {
     let mut seen = HashSet::new();
     let mut streams: BTreeMap<(&str, &str, &str), Vec<&Call>> = BTreeMap::new();
     for call in calls {
@@ -415,7 +411,7 @@ pub fn ledger(calls: &[Call], events: &[Event], zone: Tz, days: &[NaiveDate]) ->
             match assess(previous, current, events) {
                 Assessment::Intact => {}
                 Assessment::Insufficient => {
-                    if days.contains(&local_day(zone, current.started_at)) {
+                    if days.contains(&local_day(zone, day_start_hour, current.started_at)) {
                         out.insufficient.push(current.id.clone());
                     }
                 }
@@ -435,7 +431,7 @@ pub fn ledger(calls: &[Call], events: &[Event], zone: Tz, days: &[NaiveDate]) ->
                     turns
                         .entry(key)
                         .or_insert_with(|| Break {
-                            day: local_day(zone, current.started_at),
+                            day: local_day(zone, day_start_hour, current.started_at),
                             agent: current.agent.clone(),
                             conversation: current.conversation.clone(),
                             purpose: current.purpose.clone(),
@@ -456,7 +452,7 @@ pub fn ledger(calls: &[Call], events: &[Event], zone: Tz, days: &[NaiveDate]) ->
             days.contains(&b.day)
                 || b.charges
                     .iter()
-                    .any(|c| days.contains(&local_day(zone, c.at)))
+                    .any(|c| days.contains(&local_day(zone, day_start_hour, c.at)))
         })
         .collect();
     out.breaks
@@ -469,13 +465,14 @@ pub fn ledger(calls: &[Call], events: &[Event], zone: Tz, days: &[NaiveDate]) ->
 pub fn crossing(
     breaks: &[Break],
     zone: Tz,
+    day_start_hour: u8,
     day: NaiveDate,
     threshold: Picodollars,
 ) -> Option<&Charge> {
     let mut charges: Vec<&Charge> = breaks
         .iter()
         .flat_map(|b| &b.charges)
-        .filter(|c| c.cost.is_some() && local_day(zone, c.at) == day)
+        .filter(|c| c.cost.is_some() && local_day(zone, day_start_hour, c.at) == day)
         .collect();
     charges.sort_by_key(|c| c.at);
     let mut sum = 0u128;

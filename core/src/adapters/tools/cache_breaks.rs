@@ -29,10 +29,15 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         |ctx, args, _| async move {
             let date = parse_args::<Arguments>("cache_breaks", args)?.date;
             let zone = cache::zone(&ctx.store).await.map_err(store_err)?;
-            let date = cache::asked_day(zone, date.as_deref()).map_err(err)?;
+            let start_hour = ctx
+                .store
+                .shared(async |tx| crate::settings::day_start_hour(tx).await)
+                .await
+                .map_err(store_err)?;
+            let date = cache::asked_day(zone, start_hour, date.as_deref()).map_err(err)?;
             Ok(ctx
                 .tx(async |tx| {
-                    let day = Day::of(date, cache::day_of(tx, zone, date).await?);
+                    let day = Day::of(date, cache::day_of(tx, zone, start_hour, date).await?);
                     Ok(answer(zone, &day))
                 })
                 .await)

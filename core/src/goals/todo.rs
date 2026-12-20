@@ -862,8 +862,9 @@ pub(crate) async fn tomorrow(
     keeper: &AgentId,
 ) -> Result<NaiveDate, StoreError> {
     let zone = super::drive::zone_in_tx(tx, keeper).await?;
-    let today = outgoing::now_utc().with_timezone(&outgoing::dispatch::parse_zone(&zone));
-    Ok(today.date_naive() + chrono::Days::new(1))
+    let start_hour = crate::settings::day_start_hour(tx).await?;
+    let today = crate::day::person_day_in(outgoing::now_utc(), &zone, start_hour);
+    Ok(today + chrono::Days::new(1))
 }
 
 /// Moves an open to-do's due day, and its notification with it.

@@ -46,6 +46,8 @@ mod acts;
 mod branch;
 #[path = "goals_suite/cors.rs"]
 mod cors;
+#[path = "goals_suite/day_start.rs"]
+mod day_start;
 #[path = "goals_suite/decisions.rs"]
 mod decisions;
 #[path = "goals_suite/desk.rs"]

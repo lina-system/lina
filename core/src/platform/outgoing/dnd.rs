@@ -245,11 +245,12 @@ pub fn dnd_allows(
     due_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
     zone: Tz,
+    day_start_hour: u8,
 ) -> bool {
     match kind {
         Kind::Risk => true,
         Kind::Question | Kind::Approval | Kind::HandOver => {
-            blocking && is_due_today_or_past(due_at, now, zone)
+            blocking && is_due_today_or_past(due_at, now, zone, day_start_hour)
         }
         Kind::GoalEnd
         | Kind::Monitor

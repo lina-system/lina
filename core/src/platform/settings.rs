@@ -4,7 +4,10 @@ mod check;
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::time::SystemTime;
 
+use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio_postgres::Row;
@@ -22,6 +25,15 @@ const REVISION: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, se
 const NEWEST: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM public.settings ORDER BY rev DESC LIMIT 1";
 const PREVIOUS: &str =
     "SELECT settings FROM public.settings WHERE rev < $1 ORDER BY rev DESC LIMIT 1";
+const DAY_START_REVISIONS: &str = "WITH recent AS (
+        SELECT rev, at, settings FROM public.settings WHERE at >= $1::timestamptz
+    ), prior AS (
+        SELECT rev, at, settings FROM public.settings WHERE at < $1::timestamptz ORDER BY rev DESC LIMIT 1
+    )
+    SELECT rev, at, settings FROM recent
+    UNION ALL
+    SELECT rev, at, settings FROM prior
+    ORDER BY rev DESC";
 const INSERT: &str = "INSERT INTO public.settings (rev, by, base, settings, changes, rollback_of)
     VALUES ($1, $2, $3, $4, $5, $6)
     RETURNING rev, extract(epoch FROM at)::float8, by, base, settings";
@@ -192,6 +204,234 @@ impl Default for CacheBreakAlert {
 pub async fn cache_break_alert(tx: &Transaction<'_>) -> Result<CacheBreakAlert, StoreError> {
     let current = newest(tx).await?;
     Ok(serde_json::from_value(current.settings["cache_break_alert"].clone()).unwrap_or_default())
+}
+
+/// Reads the owner's day-start hour (`0..=23`) from a settings JSON object, defaulting to midnight (`0`).
+pub fn day_start_hour_from(settings: &Value) -> u8 {
+    day_start_hour_for(settings, crate::day::OWNER_PERSON)
+}
+
+/// Reads a specific person's day-start hour (`0..=23`) from a settings JSON object.
+/// Only `"owner"` falls back to top-level `day_start_hour`; other people default to midnight (`0`)
+/// so one person's hour never changes another's day.
+pub fn day_start_hour_for(settings: &Value, person_id: &str) -> u8 {
+    let valid = |v: &Value| {
+        v.as_u64()
+            .filter(|&h| h < 24)
+            .and_then(|h| u8::try_from(h).ok())
+    };
+    if let Some(hour) = settings
+        .get("day_start_hours")
+        .and_then(Value::as_object)
+        .and_then(|map| map.get(person_id))
+        .and_then(valid)
+    {
+        return hour;
+    }
+    if person_id == crate::day::OWNER_PERSON
+        && let Some(hour) = settings.get("day_start_hour").and_then(valid)
+    {
+        return hour;
+    }
+    crate::day::DEFAULT_DAY_START_HOUR
+}
+
+/// Local hour (`0..=23`) when the owner's day begins; midnight (`0`) when unset.
+pub async fn day_start_hour(tx: &Transaction<'_>) -> Result<u8, StoreError> {
+    day_start_hour_for_person(tx, crate::day::OWNER_PERSON).await
+}
+
+/// Local hour (`0..=23`) when `person_id`'s day begins; midnight (`0`) when unset.
+pub async fn day_start_hour_for_person(
+    tx: &Transaction<'_>,
+    person_id: &str,
+) -> Result<u8, StoreError> {
+    let current = newest(tx).await?;
+    Ok(day_start_hour_for(&current.settings, person_id))
+}
+
+/// Computes `(day_start, month_start)` for spending caps, preserving consumed daily allowance
+/// when `day_start_hour` moves later during the active `person_day` (e.g. `00:00 -> 06:00` at noon).
+/// Computes `(day_start, month_start)` for spending caps, preserving consumed daily and monthly
+/// allowance when `day_start_hour` moves later during the active day or month.
+pub async fn spend_period_starts(
+    tx: &Transaction<'_>,
+    now: DateTime<Utc>,
+    zone: Tz,
+) -> Result<(DateTime<Utc>, DateTime<Utc>), StoreError> {
+    let current_hour = day_start_hour(tx).await?;
+    let (_, _, naive_month_start) = crate::day::period_starts(now, zone, current_hour);
+    let revs = day_start_revisions(tx, naive_month_start - chrono::Duration::days(1)).await?;
+    Ok(effective_spend_period_starts(
+        now,
+        zone,
+        current_hour,
+        &revs,
+    ))
+}
+
+/// Active accounting window for memory extraction calls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtractionDayWindow {
+    pub day: String,
+    pub window_start: SystemTime,
+    pub next_start: SystemTime,
+    pub legacy_carried: bool,
+}
+
+/// Computes the active memory extraction window, carrying consumed calls across mid-window
+/// `day_start_hour` changes while keeping the next rollover's counter separate from carried usage.
+pub async fn extraction_day_window(
+    tx: &Transaction<'_>,
+    now: DateTime<Utc>,
+    zone: Tz,
+) -> Result<ExtractionDayWindow, StoreError> {
+    let current_hour = day_start_hour(tx).await?;
+    let today = crate::day::person_day(now, zone, current_hour);
+    let (naive_day_start, next_start) = crate::day::day_bounds(today, zone, current_hour);
+    let revs = day_start_revisions(tx, naive_day_start - chrono::Duration::days(1)).await?;
+    let (window_start, legacy_carried) =
+        effective_extraction_window(now, zone, current_hour, &revs);
+    Ok(ExtractionDayWindow {
+        day: today.to_string(),
+        window_start: crate::day::to_sys(window_start),
+        next_start: crate::day::to_sys(next_start),
+        legacy_carried,
+    })
+}
+
+async fn day_start_revisions(
+    tx: &Transaction<'_>,
+    since: DateTime<Utc>,
+) -> Result<Vec<(i32, DateTime<Utc>, u8)>, StoreError> {
+    let lookback = crate::day::to_sys(since);
+    let rows = tx.query(DAY_START_REVISIONS, &[&lookback]).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let rev: i32 = row.get(0);
+            let at: SystemTime = row.get(1);
+            let settings: Value = row.get(2);
+            (
+                rev,
+                DateTime::<Utc>::from(at),
+                day_start_hour_from(&settings),
+            )
+        })
+        .collect())
+}
+
+/// Pure helper pulling the active day and month lower bounds back across any `day_start_hour`
+/// revisions (newest-first `(rev, at, owner_hour)`) so already-settled daily, monthly, and standing
+/// spending is never discarded when the start hour moves later.
+pub fn effective_spend_period_starts(
+    now: DateTime<Utc>,
+    zone: Tz,
+    current_hour: u8,
+    revs_desc: &[(i32, DateTime<Utc>, u8)],
+) -> (DateTime<Utc>, DateTime<Utc>) {
+    let today = crate::day::person_day(now, zone, current_hour);
+    let current_month = (today.year(), today.month());
+    let first_of_month =
+        NaiveDate::from_ymd_opt(today.year(), today.month(), 1).expect("first of month exists");
+    let (mut day_start, _, mut month_start) = crate::day::period_starts(now, zone, current_hour);
+    let revs: Vec<_> = revs_desc
+        .iter()
+        .copied()
+        .filter(|(_, at, _)| *at <= now)
+        .collect();
+    let mut apply = |rev_at: DateTime<Utc>, prev_hour: u8| {
+        if rev_at < month_start {
+            return;
+        }
+        let prev_day = crate::day::person_day(rev_at, zone, prev_hour);
+        if rev_at >= day_start && prev_day == today {
+            let prev_start = crate::day::day_start(today, zone, prev_hour);
+            if prev_start < day_start {
+                day_start = prev_start;
+            }
+        }
+        if (prev_day.year(), prev_day.month()) == current_month {
+            let prev_month_start = crate::day::day_start(first_of_month, zone, prev_hour);
+            if prev_month_start < month_start {
+                month_start = prev_month_start;
+            }
+        }
+    };
+    for pair in revs.windows(2) {
+        apply(pair[0].1, pair[1].2);
+    }
+    if let Some((1, first_at, _)) = revs.last() {
+        apply(*first_at, crate::day::DEFAULT_DAY_START_HOUR);
+    }
+    (day_start, month_start.min(day_start))
+}
+
+/// Computes `(window_start, legacy_carried)` for memory extraction calls.
+/// `window_start` pulls back across any same-day `day_start_hour` increase so calls already made
+/// stay counted in the active window; `legacy_carried` is true when an earlier revision on the
+/// same `today` date already ran before `day_start` (e.g. `0 -> 6` at `02:00` once `06:00` arrives),
+/// so `memory.extraction_calls` rows from the prior window never block the new rollover.
+pub fn effective_extraction_window(
+    now: DateTime<Utc>,
+    zone: Tz,
+    current_hour: u8,
+    revs_desc: &[(i32, DateTime<Utc>, u8)],
+) -> (DateTime<Utc>, bool) {
+    let today = crate::day::person_day(now, zone, current_hour);
+    let naive_day_start = crate::day::day_start(today, zone, current_hour);
+    let (window_start, _) = effective_spend_period_starts(now, zone, current_hour, revs_desc);
+    let revs: Vec<_> = revs_desc
+        .iter()
+        .copied()
+        .filter(|(_, at, _)| *at <= now)
+        .collect();
+    let mut legacy_carried = false;
+    let mut check = |rev_at: DateTime<Utc>, prev_hour: u8| {
+        if rev_at < naive_day_start && crate::day::person_day(rev_at, zone, prev_hour) == today {
+            legacy_carried = true;
+        }
+    };
+    for pair in revs.windows(2) {
+        check(pair[0].1, pair[1].2);
+    }
+    if let Some((1, first_at, _)) = revs.last() {
+        check(*first_at, crate::day::DEFAULT_DAY_START_HOUR);
+    }
+    (window_start, legacy_carried)
+}
+
+/// Writes the owner's `day_start_hour` (`0..=23`, or `None` to reset to midnight) to `public.settings`.
+pub async fn write_day_start_hour(
+    tx: &Transaction<'_>,
+    hour: Option<u8>,
+    by: &Value,
+) -> Result<SettingsWrite, StoreError> {
+    write_day_start_hour_for(tx, crate::day::OWNER_PERSON, hour, by).await
+}
+
+/// Writes `person_id`'s day-start hour (`0..=23`, or `None` to reset to midnight) to `public.settings`.
+pub async fn write_day_start_hour_for(
+    tx: &Transaction<'_>,
+    person_id: &str,
+    hour: Option<u8>,
+    by: &Value,
+) -> Result<SettingsWrite, StoreError> {
+    let current = newest(tx).await?;
+    let current_person = person(tx).await?;
+    let expect = current.etag_with(&current_person, false);
+    let value = hour.map_or(Value::Null, |h| json!(h));
+    let patch = if person_id == crate::day::OWNER_PERSON {
+        // Clear any redundant per-person owner entry so top-level `day_start_hour` is the single value for owner.
+        if current.settings.pointer("/day_start_hours/owner").is_some() {
+            json!({ "day_start_hour": value, "day_start_hours": { "owner": Value::Null } })
+        } else {
+            json!({ "day_start_hour": value })
+        }
+    } else {
+        json!({ "day_start_hours": { person_id: value } })
+    };
+    settings_write(tx, &expect, SettingsEdit::Patch(&patch), by, false).await
 }
 
 pub async fn channel_readers(

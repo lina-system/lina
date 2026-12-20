@@ -106,13 +106,18 @@ async fn remaining(
     zone: &str,
 ) -> Result<Room, StoreError> {
     let caps = caps(tx).await?;
-    let row = tx.query_one("WITH periods AS (SELECT date_trunc('day',now(),$3) AS day, date_trunc('month',now(),$3) AS month),
+    let tz = crate::day::parse_zone(zone);
+    let (day_start, month_start) =
+        crate::settings::spend_period_starts(tx, crate::outgoing::now_utc(), tz).await?;
+    let day_sys = crate::day::to_sys(day_start);
+    let month_sys = crate::day::to_sys(month_start);
+    let row = tx.query_one("WITH periods AS (SELECT $3::timestamptz AS day, $4::timestamptz AS month),
         charges AS (SELECT coalesce(actual,estimate) AS cost, started_at, actual, standing, service, day FROM goals.paid_calls, periods WHERE started_at >= month OR actual IS NULL)
         SELECT coalesce((SELECT budget - used - reserved FROM goals.goal_spend WHERE goal_id = $1),0)::bigint,
-            ($4::bigint - coalesce(sum(cost) FILTER (WHERE started_at >= day OR actual IS NULL),0))::bigint,
-            ($5::bigint - coalesce(sum(cost),0))::bigint,
+            ($5::bigint - coalesce(sum(cost) FILTER (WHERE started_at >= day OR actual IS NULL),0))::bigint,
+            ($6::bigint - coalesce(sum(cost),0))::bigint,
             (coalesce((SELECT amount FROM goals.spend_cards WHERE kind = 'standing' AND service = $2 AND approved ORDER BY answered_at DESC LIMIT 1),0)
-             - coalesce(sum(cost) FILTER (WHERE standing AND service = $2),0))::bigint FROM charges", &[&goal.0,&service,&zone,&caps.day,&caps.month]).await?;
+             - coalesce(sum(cost) FILTER (WHERE standing AND service = $2),0))::bigint FROM charges", &[&goal.0,&service,&day_sys,&month_sys,&caps.day,&caps.month]).await?;
     Ok(Room {
         goal: row.get(0),
         day: row.get(1),

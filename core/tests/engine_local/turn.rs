@@ -396,6 +396,7 @@ fn arguments(tool: &str) -> Value {
         "clarify" => {
             json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "The room is free on Monday."})
         }
+        "day_start" => json!({"hour": 6}),
         "forget" => json!({"refs": ["line:1"]}),
         "goal_open" => {
             json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries", "how": "organize"})

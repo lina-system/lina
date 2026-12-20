@@ -1,4 +1,5 @@
 pub mod assets;
+pub mod day;
 pub(crate) mod events;
 pub mod models;
 pub mod nodes;

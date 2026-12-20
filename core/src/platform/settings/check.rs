@@ -165,6 +165,8 @@ const SETTINGS: Object = obj!(true, [], [
     "channels" => Shape::Names(&Shape::Bool, None),
     "channel_readers" => Shape::Fields(&CHANNEL_READERS),
     "devices" => Shape::Fields(&DEVICES),
+    "day_start_hour" => Shape::Whole(Some(0)),
+    "day_start_hours" => Shape::Names(&Shape::Whole(Some(0)), Some(256)),
     "dnd" => Shape::Fields(&DND),
     "intake" => Shape::Fields(&INTAKE),
     "todos" => Shape::Fields(&TODOS), "worker" => Shape::Fields(&WORKER),
@@ -176,6 +178,7 @@ pub(super) fn check(settings: &Value) -> Vec<(String, String)> {
     runners_named(settings, &mut faults);
     times_named(settings, &mut faults);
     dnd_named(settings, &mut faults);
+    day_start_named(settings, &mut faults);
     faults
 }
 
@@ -349,6 +352,30 @@ fn dnd_named(settings: &Value, faults: &mut Vec<(String, String)>) {
         && let Err(msg) = state.validate()
     {
         faults.push(("dnd".to_owned(), msg));
+    }
+}
+
+fn day_start_named(settings: &Value, faults: &mut Vec<(String, String)>) {
+    let check_hour = |path: String, value: &Value, faults: &mut Vec<(String, String)>| {
+        if let Some(h) = value.as_i64()
+            && !(0..=23).contains(&h)
+        {
+            faults.push((path, "must be a whole number from 0 to 23".to_owned()));
+        }
+    };
+    if let Some(v) = settings.get("day_start_hour") {
+        check_hour("day_start_hour".to_owned(), v, faults);
+    }
+    if let Some(map) = settings.get("day_start_hours").and_then(Value::as_object) {
+        for (person, v) in map {
+            if !person.chars().any(|c| !c.is_whitespace()) {
+                faults.push((
+                    child("day_start_hours", person),
+                    "person id must not be blank".to_owned(),
+                ));
+            }
+            check_hour(child("day_start_hours", person), v, faults);
+        }
     }
 }
 
