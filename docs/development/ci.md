@@ -187,7 +187,7 @@ Not checked, and why:
 
 ## Anti-slop lint rules
 
-`scripts/ci/check_anti_slop.py` scans TypeScript tests (`apps/{client,web,glasses}/src/**/*.test.{ts,tsx}`, `apps/web/tests/**/*.test.{ts,tsx}`, `agent-runtime/lina/test/**/*.test.{ts,tsx}`), TypeScript product code (`apps/{client,web,glasses}/src/**/*.{ts,tsx}` excluding `apps/client/src/api/` and `apps/web/src/kit/`, and `agent-runtime/lina/**/*.{ts,tsx}` excluding `agent-runtime/lina/test/`), and Rust sources (`core/**/*.rs`, `services/{node,telegram}/**/*.rs`) in the `Lint` job.
+`scripts/ci/check_anti_slop.py` scans TypeScript tests (`apps/{client,web,glasses}/src/**/*.test.{ts,tsx}`, `apps/web/tests/**/*.test.{ts,tsx}`, `agent-runtime/lina/test/**/*.test.{ts,tsx}`), TypeScript product code (`apps/{client,web,glasses}/src/**/*.{ts,tsx}` excluding `apps/client/src/api/` and `apps/web/src/kit/`, and `agent-runtime/lina/**/*.{ts,tsx}` excluding `agent-runtime/lina/test/`), and Rust sources (`core/**/*.rs`, `storage/**/*.rs`, `services/{node,telegram}/**/*.rs`) in the `Lint` job.
 
 - **Two-tier severity:** use `error` only for patterns with zero honest counter-examples (focused `.only` tests, snapshot assertions, `#[ignore]` in Rust); use `warn` for judgment calls (`sleep-in-test`, `unannotated-skip`, `broad-module-mock`, `empty-catch`, `unsafe-any-cast`). Pass `--strict` locally to fail on warnings as well.
 - **Adding a rule:** when a recurring PR review finding warrants automation, add a typed `Rule` entry to `RULES` in `scripts/ci/check_anti_slop.py` and add paired positive (must-catch) and negative (must-allow) fixtures to `RULE_FIXTURES` in `tests/ci/test_check_anti_slop.py`. `pytest tests/ci` enforces that every rule ID in `RULES` carries both fixture kinds.

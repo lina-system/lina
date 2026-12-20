@@ -362,12 +362,12 @@ impl LargeFiles {
         UsingGuard { _guard: guard }
     }
 
-    pub(crate) async fn begin_gc(&self) {
+    pub async fn begin_gc(&self) {
         let _gate = self.gc_gate.write().await;
         self.lock_pinned().clear();
     }
 
-    pub(crate) async fn delete_if_unpinned(
+    pub async fn delete_if_unpinned(
         &self,
         bucket: Bucket,
         key: &str,
@@ -581,7 +581,7 @@ impl BuiltIn {
         hex(&hmac(&self.key, &signed))
     }
 
-    pub(crate) fn address(
+    pub fn address(
         &self,
         bucket: Bucket,
         sha256: &Sha256,

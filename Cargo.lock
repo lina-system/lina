@@ -1257,6 +1257,7 @@ dependencies = [
  "libc",
  "lina-core",
  "lina-mock-magpie",
+ "lina-storage",
  "num-bigint 0.5.1",
  "p256",
  "pulldown-cmark",
@@ -1320,6 +1321,29 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots",
+]
+
+[[package]]
+name = "lina-storage"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "deadpool-postgres",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hmac",
+ "regex",
+ "reqwest",
+ "serde",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "url",
+ "uuid",
 ]
 
 [[package]]

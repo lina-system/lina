@@ -66,6 +66,7 @@ CASES = {
     "talk routes → talk": (["core/src/serve/talk.rs", "core/src/talk/history.rs", "scripts/mock-core.sh"],
                            _lanes("talk")),
     "store migration → nothing": (["storage/postgres/migrations/0001_memory_messages.sql"], _lanes()),
+    "storage crate → core + contract": (["storage/src/store.rs"], _lanes()),
     "LINA Helper source → helper": (["services/helper/macos/app/Sources/HelperApp/main.swift"], _lanes("helper")),
     "CI script → ci_scripts": (["scripts/ci/classify_changes.py"], _lanes("ci_scripts")),
     "library check → ci_scripts + library": (["scripts/ci/check_library_tests.py"],

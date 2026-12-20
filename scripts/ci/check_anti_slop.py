@@ -134,7 +134,7 @@ def _has_skipped_dir(parts: tuple[str, ...]) -> bool:
 
 def _is_rust_prod(rel: Path) -> bool:
     parts = rel.parts
-    if len(parts) >= 3 and parts[0] == "core" and parts[1] == "src":
+    if len(parts) >= 3 and parts[0] in ("core", "storage") and parts[1] == "src":
         rest = parts[2:-1]
     elif len(parts) >= 4 and parts[:2] in (("tests", "mock-gateway"), ("services", "node"), ("services", "telegram")) and parts[2] == "src":
         rest = parts[3:-1]
@@ -195,7 +195,7 @@ def collect_files(root: Path) -> dict[Scope, list[Path]]:
             elif path.suffix in _TS_EXTS and ".test." not in path.name:
                 scoped["ts_prod"].append(path)
 
-    for rs_root in (root / "core", root / "services" / "node", root / "services" / "telegram", root / "tests" / "mock-gateway"):
+    for rs_root in (root / "core", root / "storage", root / "services" / "node", root / "services" / "telegram", root / "tests" / "mock-gateway"):
         if not rs_root.is_dir():
             continue
         for path in rs_root.rglob("*.rs"):

@@ -15,7 +15,7 @@ pub use {host::Host, tools::Tools};
 pub mod intake;
 pub mod judge;
 pub mod kits;
-pub mod large_files;
+pub use lina_storage::large_files;
 pub mod memory;
 pub mod model;
 pub mod nodes;

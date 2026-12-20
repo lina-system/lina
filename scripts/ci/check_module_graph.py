@@ -29,6 +29,7 @@ EXPECTED_MODULES = frozenset({
 
 _CARGO_MANIFESTS = (
     ("core", "core/Cargo.toml"),
+    ("storage", "storage/Cargo.toml"),
     ("agent-runtime", "agent-runtime/Cargo.toml"),
     ("apps", "apps/native/Cargo.toml"),
     ("services", "services/node/Cargo.toml"),

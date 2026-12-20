@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "services/node", "services/telegram", "tests/mock-gateway"]
+members = ["core", "storage", "services/node", "services/telegram", "tests/mock-gateway"]
 resolver = "3"
 
 # The one version of everything this repository ships (docs/development/versioning.md).
