@@ -499,4 +499,100 @@ describe("GrepTool shared scan deadline", () => {
 		expect(textOf(timedOut)).toContain("needle shared");
 		expect(textOf(timedOut)).toContain("Grep timed out after 0.1s (1 of 2 targets finished");
 	});
+
+	it("applies per-file retention before charging the shared cap so a hot ranged file does not skip peers", async () => {
+		const hotFile = path.join(root, "hot.txt");
+		const peerFile = path.join(root, "peer.txt");
+		await Bun.write(hotFile, Array.from({ length: 3000 }, (_, i) => `needle hot line ${i + 1}`).join("\n"));
+		await Bun.write(peerFile, "needle peer hit\n");
+
+		const tool = new GrepTool(makeSession(root), {
+			nativeGrep: async options => {
+				if (options.path === hotFile) {
+					const count = Math.min(options.maxCount ?? 3000, 3000);
+					return {
+						matches: Array.from({ length: count }, (_, i) => ({
+							path: hotFile,
+							lineNumber: i + 1,
+							line: `needle hot line ${i + 1}`,
+						})),
+						totalMatches: count,
+						filesWithMatches: 1,
+						filesSearched: 1,
+						limitReached: false,
+					};
+				}
+				return hit(peerFile, 1, "needle peer hit");
+			},
+		});
+
+		const result = await tool.execute("hot-ranged", {
+			pattern: "needle",
+			path: "hot.txt:1-3000; peer.txt",
+		});
+		const text = textOf(result);
+		expect(result.details?.files).toEqual(["hot.txt", "peer.txt"]);
+		expect(text).toContain("needle peer hit");
+		expect(text).toContain(`More than ${MULTI_FILE_PER_FILE_MATCHES} matches in hot.txt`);
+		expect(text).not.toContain("Match cap (2000)");
+	});
+
+	it("allows overlapping duplicate hits without starving unseen files in a parent target", async () => {
+		const parent = path.join(root, "a");
+		const sub = path.join(parent, "sub");
+		await Bun.write(path.join(sub, "seed.txt"), "needle\n");
+		await Bun.write(path.join(parent, "top.txt"), "needle\n");
+
+		const subMatches = Array.from({ length: 1650 }, (_, i) => {
+			const fileIdx = Math.floor(i / 10);
+			const line = (i % 10) + 1;
+			return {
+				path: `f${String(fileIdx).padStart(3, "0")}.txt`,
+				lineNumber: line,
+				line: `needle sub ${i}`,
+			};
+		});
+		const parentDuplicates = subMatches.map(match => ({
+			...match,
+			path: path.join("sub", match.path),
+		}));
+		const parentNew = Array.from({ length: 330 }, (_, i) => {
+			const fileIdx = Math.floor(i / 10);
+			const line = (i % 10) + 1;
+			return {
+				path: `top-${String(fileIdx).padStart(2, "0")}.txt`,
+				lineNumber: line,
+				line: `needle top ${i}`,
+			};
+		});
+		const allParent = [...parentDuplicates, ...parentNew];
+		const seenMaxCounts: number[] = [];
+
+		const tool = new GrepTool(makeSession(root), {
+			nativeGrep: async options => {
+				seenMaxCounts.push(options.maxCount ?? -1);
+				const list = options.path === sub ? subMatches : allParent;
+				const sliced = list.slice(0, options.maxCount ?? list.length);
+				return {
+					matches: sliced,
+					totalMatches: sliced.length,
+					filesWithMatches: new Set(sliced.map(entry => entry.path)).size,
+					filesSearched: list.length,
+					limitReached: sliced.length < list.length,
+				};
+			},
+		});
+
+		const result = await tool.execute("overlap-cap", {
+			pattern: "needle",
+			path: `${sub}/*.txt; ${parent}`,
+			skip: 165,
+		});
+		const text = textOf(result);
+		expect(seenMaxCounts).toEqual([2000, 2000]);
+		expect(result.details?.fileCount).toBe(20);
+		expect(text).toContain("Showing files 166-185 of 198. Use skip=185 for the next page");
+		expect(result.details?.files).toContain("a/top-00.txt");
+		expect(text).not.toContain("Match cap (2000)");
+	});
 });

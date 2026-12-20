@@ -961,6 +961,8 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 				try {
 					if (exactFilePaths || multiTargets) {
 						const matches: GrepMatch[] = [];
+						const matchAbsPaths: string[] = [];
+						const keptPerFile = new Map<string, number>();
 						const seenMatchKeys = new Set<string>();
 						let limitReached = false;
 						let totalMatches = 0;
@@ -1016,13 +1018,30 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 								? Math.max(perFileMatchCap + 1, lineRangeFetchCapFromRanges(targetRanges, perFileMatchCap + 1))
 								: perFileMatchCap + 1;
 							const isExactTarget = Boolean(exactFilePaths) || ownRanges !== undefined;
+							// Allow duplicates from already-scanned overlapping roots without
+							// spending the remaining unique-match allowance.
+							let overlapHits = 0;
+							if (idx > 0 && matchAbsPaths.length > 0) {
+								const urlPrefix = router.canHandle(targetAbs) ? `${targetAbs.replace(/\/+$/, "")}/` : undefined;
+								for (const prevAbs of matchAbsPaths) {
+									if (
+										prevAbs === targetAbs ||
+										(urlPrefix !== undefined
+											? prevAbs.startsWith(urlPrefix)
+											: !router.canHandle(prevAbs) && relativeInside(targetAbs, prevAbs) !== undefined)
+									) {
+										overlapHits++;
+									}
+								}
+							}
+							const scanBudget = remainingBudget + overlapHits;
 							const targetMaxCount = hasTargetRanges
 								? isExactTarget
 									? targetMaxCountPerFile
-									: Math.ceil(remainingBudget / (perFileMatchCap + 1)) * targetMaxCountPerFile
+									: Math.ceil(scanBudget / (perFileMatchCap + 1)) * targetMaxCountPerFile
 								: isExactTarget
-									? Math.min(targetMaxCountPerFile, remainingBudget)
-									: remainingBudget;
+									? Math.min(targetMaxCountPerFile, scanBudget)
+									: scanBudget;
 							let targetResult: GrepResult;
 							try {
 								targetResult = await this.#nativeGrep(
@@ -1070,7 +1089,7 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 							limitReached = limitReached || Boolean(targetResult.limitReached);
 							const hitTargetGlobalCap = hasTargetRanges
 								? !isExactTarget && targetResult.matches.length >= targetMaxCount
-								: targetResult.matches.length >= remainingBudget;
+								: targetResult.matches.length >= scanBudget;
 							if (hitTargetGlobalCap) {
 								totalCapReached = true;
 							}
@@ -1079,10 +1098,8 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 							for (const match of targetResult.matches) {
 								const absolute = resolveSearchResultPath(target.basePath, match.path);
 								const rangeKey = path.isAbsolute(absolute) ? path.resolve(absolute) : absolute;
-								const ranges =
-									rangeFilteredInLoop && !absolute.toLowerCase().endsWith(".ipynb")
-										? rangesByAbsPath.get(rangeKey)
-										: undefined;
+								const isNotebook = absolute.toLowerCase().endsWith(".ipynb");
+								const ranges = rangeFilteredInLoop && !isNotebook ? rangesByAbsPath.get(rangeKey) : undefined;
 								let keptMatch = match;
 								if (ranges) {
 									const filtered = filterLineRangeMatch(match, ranges);
@@ -1095,9 +1112,17 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 								// Overlapping targets (a directory plus a file nested
 								// inside it) surface the same physical line twice;
 								// keep the first occurrence.
-								const matchKey = `${absolute}\0${keptMatch.lineNumber}`;
+								const matchKey = `${rangeKey}\0${keptMatch.lineNumber}`;
 								if (seenMatchKeys.has(matchKey)) {
 									totalMatches = Math.max(0, totalMatches - 1);
+									continue;
+								}
+								// Retain at most perFileMatchCap + 1 in-range matches per file
+								// (preserving the overflow sentinel for the per-file warning)
+								// so one hot ranged file cannot consume the shared cap and skip peers.
+								const keptForFile = keptPerFile.get(rangeKey) ?? 0;
+								if (!isNotebook && keptForFile >= perFileMatchCap + 1) {
+									limitReached = true;
 									continue;
 								}
 								if (matches.length >= INTERNAL_TOTAL_CAP) {
@@ -1106,11 +1131,13 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 									break;
 								}
 								seenMatchKeys.add(matchKey);
+								if (!isNotebook) keptPerFile.set(rangeKey, keptForFile + 1);
 								const stored: GrepMatch = {
 									...keptMatch,
 									path: relativeSearchResultPath(searchPath, absolute),
 								};
 								matches.push(stored);
+								matchAbsPaths.push(rangeKey);
 								if (ranges) rangesByMatch.set(stored, ranges);
 							}
 							if (matches.length >= INTERNAL_TOTAL_CAP && idx + 1 < targets.length) {
