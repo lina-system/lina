@@ -19,7 +19,7 @@ CREATE FUNCTION talk.lowest(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;
 
 
 def tree(tmp_path: Path, files: dict[str, str], allowlist: str = "", migrations: dict[str, str] | None = None) -> Path:
-    for rel, text in {**{f"services/store/migrations/{k}": v for k, v in (migrations or {"0001_a.sql": MIGRATION}).items()},
+    for rel, text in {**{f"storage/postgres/migrations/{k}": v for k, v in (migrations or {"0001_a.sql": MIGRATION}).items()},
                       **files, ".github/domain-boundary-allowlist.txt": allowlist}.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(text, encoding="utf-8")
@@ -284,8 +284,8 @@ def test_conditional_creation_preserves_live_relations_and_their_source(tmp_path
     })
     code, out = run(repo)
     assert code == 1 and crossings(out) == [
-        "services/store/migrations/0001_a.sql:memory.v read talk.messages",
-        "services/store/migrations/0002_b.sql:memory.fresh read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.v read talk.messages",
+        "storage/postgres/migrations/0002_b.sql:memory.fresh read talk.messages",
     ], out
 
 
@@ -303,8 +303,8 @@ def test_only_explicit_replacement_changes_an_existing_definition(tmp_path: Path
     """})
     code, out = run(repo)
     assert code == 1 and crossings(out) == [
-        "services/store/migrations/0001_a.sql:memory.recreated read goals.todos",
-        "services/store/migrations/0001_a.sql:memory.v read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.recreated read goals.todos",
+        "storage/postgres/migrations/0001_a.sql:memory.v read talk.messages",
     ], out
 
 
@@ -331,9 +331,9 @@ def test_only_live_domain_definitions_crossing_tables_fail(tmp_path: Path) -> No
     })
     code, out = run(repo)
     assert code == 1 and crossings(out) == [
-        "services/store/migrations/0001_a.sql:memory.f read talk.messages",
-        "services/store/migrations/0002_b.sql:memory.f read talk.turns",
-        "services/store/migrations/0002_b.sql:memory.v read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.f read talk.messages",
+        "storage/postgres/migrations/0002_b.sql:memory.f read talk.turns",
+        "storage/postgres/migrations/0002_b.sql:memory.v read talk.messages",
     ], out
 
 
@@ -365,7 +365,7 @@ def test_routine_bodies_report_crossings(tmp_path: Path, declaration: str) -> No
     sql = MIGRATION + "CREATE TABLE talk.turns (id int);" + declaration
     repo = tree(tmp_path, {}, migrations={"0001_a.sql": sql})
     code, out = run(repo)
-    assert code == 1 and crossings(out) == ["services/store/migrations/0001_a.sql:memory.f read talk.turns"], out
+    assert code == 1 and crossings(out) == ["storage/postgres/migrations/0001_a.sql:memory.f read talk.turns"], out
 
 
 def test_atomic_body_stops_before_replacement_and_ignores_quoted_ddl(tmp_path: Path) -> None:
@@ -427,7 +427,7 @@ def test_relation_grammar(tmp_path: Path, schema: str, query: str, rule: str) ->
         CREATE PROCEDURE memory.p() LANGUAGE sql AS $$ {query.format(s=schema)} $$;
     """
     code, out = run(tree(tmp_path, {}, migrations={"0001_a.sql": sql}))
-    expected = [f"services/store/migrations/0001_a.sql:memory.p {rule} talk.messages"] if rule else []
+    expected = [f"storage/postgres/migrations/0001_a.sql:memory.p {rule} talk.messages"] if rule else []
     assert code == int(bool(expected)) and crossings(out) == expected, out
 
 
@@ -449,7 +449,7 @@ def test_relation_cte_shadows_only_unqualified_names(tmp_path: Path, recursive: 
             second AS (SELECT * FROM messages) SELECT * FROM {schema}messages;
     """
     code, out = run(tree(tmp_path, {}, migrations={"0001_a.sql": sql}))
-    expected = ["services/store/migrations/0001_a.sql:memory.v read talk.messages"] if schema else []
+    expected = ["storage/postgres/migrations/0001_a.sql:memory.v read talk.messages"] if schema else []
     assert code == int(bool(schema)) and crossings(out) == expected, out
 
 
@@ -470,7 +470,7 @@ def test_relation_cte_shadows_only_unqualified_names(tmp_path: Path, recursive: 
 def test_relation_types_and_plpgsql(tmp_path: Path, schema: str, definition: str) -> None:
     sql = MIGRATION + "SET search_path TO memory, talk; CREATE " + definition.format(s=schema) + ";"
     code, out = run(tree(tmp_path, {}, migrations={"0001_a.sql": sql}))
-    assert code == 1 and crossings(out) == ["services/store/migrations/0001_a.sql:memory.f read talk.messages"], out
+    assert code == 1 and crossings(out) == ["storage/postgres/migrations/0001_a.sql:memory.f read talk.messages"], out
 
 
 def test_search_path_tracks_unqualified_definitions_in_statement_order(tmp_path: Path) -> None:
@@ -496,9 +496,9 @@ def test_search_path_tracks_unqualified_definitions_in_statement_order(tmp_path:
     })
     code, out = run(repo)
     assert code == 1 and crossings(out) == [
-        "services/store/migrations/0001_a.sql:goals.p write talk.messages",
-        "services/store/migrations/0001_a.sql:memory.f read talk.turns",
-        "services/store/migrations/0001_a.sql:memory.history read goals.todos",
+        "storage/postgres/migrations/0001_a.sql:goals.p write talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.f read talk.turns",
+        "storage/postgres/migrations/0001_a.sql:memory.history read goals.todos",
     ], out
 
 
@@ -521,10 +521,10 @@ def test_search_path_resolves_body_relations_and_routine_overrides(tmp_path: Pat
     """})
     code, out = run(repo)
     assert code == 1 and crossings(out) == [
-        "services/store/migrations/0001_a.sql:memory.f read talk.messages",
-        "services/store/migrations/0001_a.sql:memory.g read talk.messages",
-        "services/store/migrations/0001_a.sql:memory.p write goals.todos",
-        "services/store/migrations/0001_a.sql:memory.v read talk.turns",
+        "storage/postgres/migrations/0001_a.sql:memory.f read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.g read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.p write goals.todos",
+        "storage/postgres/migrations/0001_a.sql:memory.v read talk.turns",
     ], out
 
 
@@ -547,8 +547,8 @@ def test_local_paths_and_routine_reset_preserve_the_original_lookup(tmp_path: Pa
     """})
     code, out = run(repo)
     assert code == 1 and crossings(out) == [
-        "services/store/migrations/0001_a.sql:memory.f read talk.messages",
-        "services/store/migrations/0001_a.sql:world.history read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.f read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:world.history read talk.messages",
     ], out
 
 
@@ -561,7 +561,7 @@ def test_multiword_overloads_keep_independent_bodies(tmp_path: Path) -> None:
             $$ SELECT 1 $$ LANGUAGE sql;
     """})
     code, out = run(repo)
-    assert code == 1 and crossings(out) == ["services/store/migrations/0001_a.sql:memory.f read talk.turns"], out
+    assert code == 1 and crossings(out) == ["storage/postgres/migrations/0001_a.sql:memory.f read talk.turns"], out
 
 
 def test_moved_and_renamed_definitions_use_the_live_owner_and_name(tmp_path: Path) -> None:
@@ -581,8 +581,8 @@ def test_moved_and_renamed_definitions_use_the_live_owner_and_name(tmp_path: Pat
     })
     code, out = run(repo)
     assert code == 1 and crossings(out) == [
-        "services/store/migrations/0001_a.sql:memory.lookup read talk.messages",
-        "services/store/migrations/0001_a.sql:world.history read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.lookup read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:world.history read talk.messages",
     ], out
 
 

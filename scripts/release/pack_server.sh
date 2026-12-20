@@ -11,7 +11,7 @@
 #   lina-server.service
 #   app/                                            the web app's build
 #   skills/                                         library/skills
-#   store/compose.yaml store/initdb/                from services/store
+#   store/compose.yaml store/initdb/                from storage/postgres
 #   licenses/                                       LICENSES/release-notices.txt for lina-server, and both notice files
 #
 # BINARIES is a folder with lina-core, lina-node and lina-telegram. ENGINE is the lina-agent-runtime binary. APP is the
@@ -39,10 +39,10 @@ done
 for file in "$engine" "$app/index.html" "$crate_notices" "$npm_notices" \
     "$source/deploy/server/install.sh" "$source/deploy/server/lina-server.service" \
     "$source/deploy/server/install-node.sh" "$source/deploy/server/lina-node.apparmor" \
-    "$source/services/store/compose.yaml"; do
+    "$source/storage/postgres/compose.yaml"; do
     [[ -f "$file" ]] || missing+=("$file")
 done
-for dir in "$source/services/store/initdb" "$source/library/skills"; do
+for dir in "$source/storage/postgres/initdb" "$source/library/skills"; do
     [[ -d "$dir" ]] || missing+=("$dir")
 done
 if ((${#missing[@]} > 0)); then
@@ -63,8 +63,8 @@ install -m 755 "$source/deploy/server/install-node.sh" "$root/"
 install -m 644 "$source/deploy/server/lina-node.apparmor" "$root/"
 cp -R "$app" "$root/app"
 cp -R "$source/library/skills" "$root/skills"
-cp "$source/services/store/compose.yaml" "$root/store/"
-cp -R "$source/services/store/initdb" "$root/store/"
+cp "$source/storage/postgres/compose.yaml" "$root/store/"
+cp -R "$source/storage/postgres/initdb" "$root/store/"
 cp "$crate_notices" "$npm_notices" "$root/licenses/"
 "$here/add_notices.sh" lina-server "$root"
 

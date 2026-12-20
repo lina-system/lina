@@ -869,7 +869,7 @@ jobs:
           shared-key: engine-contract
           save-if: ${{ github.event_name == 'push' }}
       # scripts/mock-core.sh starts its own throwaway Postgres from the runner's server. The store needs the pgvector
-      # of services/store/compose.yaml (the distribution's package is older), built from its release tarball.
+      # of storage/postgres/compose.yaml (the distribution's package is older), built from its release tarball.
       - name: Build pgvector for the runner's Postgres
         env:
           PGVECTOR_VERSION: 0.8.7

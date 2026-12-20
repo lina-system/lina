@@ -45,7 +45,7 @@ Entering the queue is not merging. Confirm the result later with `gh pr view "$p
 From 2026-12-17 the owner trials this rule: do not merge `main` into a branch just to be current. Merge `main` into it only when:
 
 1. it conflicts with `main`;
-2. a migration number must move above `main`'s ([Store migrations](../../services/store/migrations/README.md));
+2. a migration number must move above `main`'s ([Store migrations](../../storage/postgres/migrations/README.md));
 3. `main` carries a fix or change the branch needs;
 4. the branch depends on a change that just merged.
 

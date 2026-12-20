@@ -115,7 +115,7 @@ fn image() -> String {
     }
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../services/store/compose.yaml"
+        "/../../storage/postgres/compose.yaml"
     ))
     .lines()
     .find_map(|line| {
@@ -132,7 +132,7 @@ fn initdb() -> PathBuf {
         .ancestors()
         .nth(2)
         .unwrap()
-        .join("services/store/initdb")
+        .join("storage/postgres/initdb")
 }
 
 fn watchdog<S: AsRef<OsStr>>(script: &str, args: &[S]) -> Child {

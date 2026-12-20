@@ -26,9 +26,9 @@ DROPPED_FROM_A_DOMAIN = {"CONSTRAINT", "DEFAULT", "NOT NULL"}
 # Migrations whose pull request reviewed, object by object, what their DROP statements remove. The mark covers the
 # named file's DROPs only: CASCADE, DELETE and TRUNCATE are refused there as anywhere.
 REVIEWED_DROPS = frozenset({
-    "services/store/migrations/0204_unread_tables.sql",
-    "services/store/migrations/0205_test_only_tables.sql",
-    "services/store/migrations/0206_domain_schemas.sql",
+    "storage/postgres/migrations/0204_unread_tables.sql",
+    "storage/postgres/migrations/0205_test_only_tables.sql",
+    "storage/postgres/migrations/0206_domain_schemas.sql",
 })
 
 _DOLLAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
@@ -166,9 +166,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     repo = args.repo.resolve()
     try:
-        base_paths = {item.path for item in migrations_at(repo, args.base)}
+        base_names = {item.path.rsplit("/", 1)[-1] for item in migrations_at(repo, args.base)}
         head = _commit(repo, args.head)
-        added = [item.path for item in migrations_at(repo, head) if item.path not in base_paths]
+        added = [item.path for item in migrations_at(repo, head) if item.path.rsplit("/", 1)[-1] not in base_names]
         found = [f for path in added for f in judge(path, _git(repo, "show", f"{head}:{path}"))]
     except GitError as exc:
         print(f"check_migration_data: {exc}", file=sys.stderr)

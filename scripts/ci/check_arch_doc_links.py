@@ -31,6 +31,7 @@ COMPONENT_DOCS = frozenset({
     "library/README.md",
     "services/README.md",
     "services/helper/README.md",
+    "storage/README.md",
 })
 
 NON_ARCH_DOCS = frozenset({

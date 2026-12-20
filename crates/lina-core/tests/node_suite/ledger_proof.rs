@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 #[tokio::test]
 async fn verify_actual_database() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../services/store/migrations");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../storage/postgres/migrations");
     let mut files: Vec<_> = fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())

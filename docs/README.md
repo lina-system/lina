@@ -54,7 +54,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 
 ### Storage (Mnemosyne)
 
-- **Primary:** [Files and backup](core/storage.md) · [Database](store.md)
+- **Primary:** [Storage module](../storage/README.md) · [Files and backup](core/storage.md) · [Database](store.md)
 - [Architecture](ARCHITECTURE.md#storage-mnemosyne) · [Deployment](operations/install.md)
 
 ### Apps

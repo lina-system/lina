@@ -13,7 +13,7 @@
 #   docker run --rm --init --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" lina-slot-build cargo nextest run
 FROM ubuntu:26.04
 
-# The store's major version and pgvector release (services/store/compose.yaml), from the PostgreSQL project's apt
+# The store's major version and pgvector release (storage/postgres/compose.yaml), from the PostgreSQL project's apt
 # repository, whose packages match its Docker image.
 ARG PG_MAJOR=15
 ARG PGVECTOR_VERSION=0.8.7-2.pgdg26.04+1

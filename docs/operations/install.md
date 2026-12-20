@@ -154,7 +154,7 @@ upgrade command with automated rollback is tracked in #554.
    ```
 
    `data report --before` exits `0` only on `only additions` (a reviewed drop migration such as `0204` lists its dropped
-   tables under `missing`; verify any mismatch against `services/store/migrations/`). A store that `migrate` took past
+   tables under `missing`; verify any mismatch against `storage/postgres/migrations/`). A store that `migrate` took past
    `0212` lists `public.events` as `rewritten by a migration`: `0212` renames the source of the goals domain's events
    from `work` to `goals`, and the report accepts exactly the rows that migration wrote, with nothing else changed.
    `data read-back` starts the engine from a folder in `TMPDIR` (`/tmp` when unset); where `/tmp` does not allow
@@ -222,13 +222,13 @@ nodes, back up the store, compare every table's row count before and after, chec
 ### Moving an older install (`~/lina` and `lina-db`)
 
 Earlier installs (such as `v0.0.1-alpha.1`) used `~/lina` (with `LINA_HOME=~/lina/home` and `~/lina/forge`) and a
-database container and volume named `lina-db` (or `lina-store-pgdata` in `services/store/compose.yaml`), whereas new
+database container and volume named `lina-db` (or `lina-store-pgdata` in `storage/postgres/compose.yaml`), whereas new
 installs use `~/lina-server` and `lina-server-pgdata`. Switching container or volume names without moving data creates
 an empty database. Choose one path:
 
 - **Keep existing paths and volume.** Keep using `~/lina` and attach your existing volume with the same method that
   created it: with `docker run`, keep `-v lina-db:/var/lib/postgresql/data`; if you started the store with
-  `services/store/compose.yaml`, set `LINA_STORE_VOLUME=lina-store-pgdata`. Do not point `services/store/compose.yaml`
+  `storage/postgres/compose.yaml`, set `LINA_STORE_VOLUME=lina-store-pgdata`. Do not point `storage/postgres/compose.yaml`
   at a `lina-db` volume created by `docker run`, because `compose.yaml` sets `PGDATA=/var/lib/postgresql/data/pgdata`
   and will initialize an empty cluster in that subfolder.
 - **Move to `~/lina-server` and `lina-server-pgdata`.** Stop the old server, run

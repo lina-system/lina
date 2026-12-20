@@ -1,4 +1,4 @@
-//! Compiles the store's migration files into the binary, so services/store/migrations stays the one list.
+//! Compiles the store's migration files into the binary, so storage/postgres/migrations stays the one list.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -164,7 +164,7 @@ fn main() -> std::io::Result<()> {
         )
         .unwrap();
     }
-    let directory = fs::canonicalize(manifest.join("../../services/store/migrations")).unwrap();
+    let directory = fs::canonicalize(manifest.join("../../storage/postgres/migrations")).unwrap();
     println!("cargo:rerun-if-changed={}", directory.display());
 
     let mut names: Vec<String> = fs::read_dir(&directory)

@@ -9,7 +9,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "ci" / "check_migration_numbers.py"
-DIR = "services/store/migrations"
+DIR = "storage/postgres/migrations"
 
 
 def _env() -> dict[str, str]:

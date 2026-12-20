@@ -24,7 +24,7 @@ python3 scripts/ci/check_release_migrations.py
 python3 scripts/ci/check_old_names.py
 ```
 
-If any released SQL file under `services/store/migrations/` changed, revert it and ship a new
+If any released SQL file under `storage/postgres/migrations/` changed, revert it and ship a new
 forward migration instead.
 
 ### 2. Schema upgrade and rollback readiness
@@ -39,11 +39,11 @@ cargo test --locked --package lina-core --test store_rules
 
 Confirm before tagging:
 
-1. Any renamed store table or column is recorded in `services/store/renames.tsv` so
+1. Any renamed store table or column is recorded in `storage/postgres/renames.tsv` so
    `data report --before` accounts for moved rows.
 2. Any reviewed `DROP` in a new migration is explicitly listed in `REVIEWED_DROPS` in
    `scripts/ci/check_migration_data.py` with no `CASCADE`, `DELETE`, or `TRUNCATE`.
-3. Rollback readiness: PostgreSQL migrations in `services/store/migrations/` are forward-only;
+3. Rollback readiness: PostgreSQL migrations in `storage/postgres/migrations/` are forward-only;
    verify release notes call out taking a database dump before upgrading whenever schema changes
    cannot be served by the previous binary.
 

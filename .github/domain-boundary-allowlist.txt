@@ -566,78 +566,78 @@ crates/lina-core/src/wire/before.rs read talk.turns
 crates/lina-core/src/wire/lines.rs read talk.session_lines 4
 crates/lina-core/src/wire/lines.rs write talk.messages 2
 crates/lina-core/src/wire/lines.rs write talk.session_lines 4
-services/store/migrations/0206_domain_schemas.sql:memory.check_sources read talk.messages
-services/store/migrations/0206_domain_schemas.sql:memory.record_standing_rule read talk.messages
-services/store/migrations/0206_domain_schemas.sql:world.taste_check_evidence read talk.messages
-services/store/migrations/0254_channel_confirmation.sql:memory.confirm_line read talk.messages
-services/store/migrations/0254_channel_confirmation.sql:memory.promotion_evidence read talk.messages
-services/store/migrations/0269_extraction_outbox.sql:memory.expand_turns read talk.messages
-services/store/migrations/0269_extraction_outbox.sql:memory.kept_for_source read talk.messages
-services/store/migrations/0269_extraction_outbox.sql:memory.source_is_live read talk.messages
-services/store/migrations/0274_brain_history.sql:memory.shared_line_forgotten read talk.messages
-services/store/migrations/0276_memory_reads.sql:memory.check_read_sources read talk.messages
-services/store/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.goals
-services/store/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.runs
-services/store/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.tasks
-services/store/migrations/0276_memory_reads.sql:memory.goal_rule_reads read talk.turns
-services/store/migrations/0276_memory_reads.sql:memory.line_readable read talk.messages
-services/store/migrations/0276_memory_reads.sql:memory.rule_readable read talk.messages
-services/store/migrations/0276_memory_reads.sql:memory.span_readable read talk.messages
-services/store/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_accounts
-services/store/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_messages
-services/store/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_passes
-services/store/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_rooms
-services/store/migrations/0287_routine_outcomes.sql:world.agent_list read talk.conversations
-services/store/migrations/0287_routine_outcomes.sql:world.agent_list read talk.messages
-services/store/migrations/0287_routine_outcomes.sql:world.agent_list read talk.turns
-services/store/migrations/0292_contested_facts.sql:memory.line_trust_evidence read talk.messages
-services/store/migrations/0308_owner_report.sql:talk.settle_mail_report read memory.channel_passes
-services/store/migrations/0308_owner_report.sql:talk.settle_mail_report read memory.routine_bindings
-services/store/migrations/0309_goal_handoff.sql:goals.request_change read world.agents
-services/store/migrations/0311_embeddings_2048.sql:memory.put_vector read talk.messages
-services/store/migrations/0311_embeddings_2048.sql:memory.put_vector read talk.summaries
-services/store/migrations/0312_search_width_cast.sql:memory.search read goals.decisions
-services/store/migrations/0312_search_width_cast.sql:memory.search read goals.goals
-services/store/migrations/0312_search_width_cast.sql:memory.search read goals.todos
-services/store/migrations/0312_search_width_cast.sql:memory.search read talk.messages
-services/store/migrations/0312_search_width_cast.sql:memory.search read talk.summaries
-services/store/migrations/0313_handoff_work.sql:goals.bound_display read talk.conversations
-services/store/migrations/0313_handoff_work.sql:goals.bound_display read talk.messages
-services/store/migrations/0313_handoff_work.sql:goals.bound_display read talk.turns
-services/store/migrations/0313_handoff_work.sql:goals.handoff_view read memory.standing_rules
-services/store/migrations/0313_handoff_work.sql:goals.handoff_view read talk.messages
-services/store/migrations/0313_handoff_work.sql:goals.handoff_view read world.agents
-services/store/migrations/0317_agent_pages.sql:memory.write_line read talk.messages
-services/store/migrations/0320_receipt_tokens_at_least.sql:goals.goal_receipts read talk.turns
-services/store/migrations/0321_forget_source.sql:memory.forget_check_order read talk.messages
-services/store/migrations/0321_forget_source.sql:memory.forget_check_order read talk.turns
-services/store/migrations/0321_forget_source.sql:memory.forget_line read talk.messages
-services/store/migrations/0321_forget_source.sql:memory.forget_order_context read talk.messages
-services/store/migrations/0321_forget_source.sql:memory.forget_order_context read talk.turns
-services/store/migrations/0321_forget_source.sql:memory.forget_page read talk.messages
-services/store/migrations/0321_forget_source.sql:memory.forget_source read talk.messages
-services/store/migrations/0321_forget_source.sql:memory.forget_span read talk.messages
-services/store/migrations/0321_forget_source.sql:memory.index read talk.messages
-services/store/migrations/0321_forget_source.sql:memory.line_sources_prevent_forgotten read talk.messages
-services/store/migrations/0321_forget_source.sql:memory.lock_extraction_message read talk.messages
-services/store/migrations/0321_forget_source.sql:memory.messages_forgotten_cascade read permissions.decisions
-services/store/migrations/0321_forget_source.sql:memory.messages_forgotten_cascade read talk.turns
-services/store/migrations/0321_forget_source.sql:memory.messages_forgotten_cascade write permissions.decisions
-services/store/migrations/0321_forget_source.sql:memory.messages_forgotten_cascade write talk.conversations
-services/store/migrations/0321_forget_source.sql:memory.messages_forgotten_cascade write talk.summaries
-services/store/migrations/0321_forget_source.sql:memory.store_summary read talk.conversations
-services/store/migrations/0321_forget_source.sql:memory.store_summary read talk.messages
-services/store/migrations/0321_forget_source.sql:memory.store_summary read talk.summaries
-services/store/migrations/0321_forget_source.sql:memory.store_summary read talk.turns
-services/store/migrations/0321_forget_source.sql:memory.store_summary write talk.summaries
-services/store/migrations/0321_forget_source.sql:talk.forget_message read memory.forgotten
-services/store/migrations/0321_forget_source.sql:talk.forget_message read memory.line_sources
-services/store/migrations/0321_forget_source.sql:talk.forget_message read memory.lines
-services/store/migrations/0321_forget_source.sql:talk.forget_message read memory.pages
-services/store/migrations/0321_forget_source.sql:talk.forget_message write memory.forgotten
-services/store/migrations/0321_forget_source.sql:talk.forget_message write memory.line_sources
-services/store/migrations/0321_forget_source.sql:talk.forget_message write memory.sources
-services/store/migrations/0323_rule_feedback.sql:memory.check_decline read permissions.decisions
+storage/postgres/migrations/0206_domain_schemas.sql:memory.check_sources read talk.messages
+storage/postgres/migrations/0206_domain_schemas.sql:memory.record_standing_rule read talk.messages
+storage/postgres/migrations/0206_domain_schemas.sql:world.taste_check_evidence read talk.messages
+storage/postgres/migrations/0254_channel_confirmation.sql:memory.confirm_line read talk.messages
+storage/postgres/migrations/0254_channel_confirmation.sql:memory.promotion_evidence read talk.messages
+storage/postgres/migrations/0269_extraction_outbox.sql:memory.expand_turns read talk.messages
+storage/postgres/migrations/0269_extraction_outbox.sql:memory.kept_for_source read talk.messages
+storage/postgres/migrations/0269_extraction_outbox.sql:memory.source_is_live read talk.messages
+storage/postgres/migrations/0274_brain_history.sql:memory.shared_line_forgotten read talk.messages
+storage/postgres/migrations/0276_memory_reads.sql:memory.check_read_sources read talk.messages
+storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.goals
+storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.runs
+storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.tasks
+storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read talk.turns
+storage/postgres/migrations/0276_memory_reads.sql:memory.line_readable read talk.messages
+storage/postgres/migrations/0276_memory_reads.sql:memory.rule_readable read talk.messages
+storage/postgres/migrations/0276_memory_reads.sql:memory.span_readable read talk.messages
+storage/postgres/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_accounts
+storage/postgres/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_messages
+storage/postgres/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_passes
+storage/postgres/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_rooms
+storage/postgres/migrations/0287_routine_outcomes.sql:world.agent_list read talk.conversations
+storage/postgres/migrations/0287_routine_outcomes.sql:world.agent_list read talk.messages
+storage/postgres/migrations/0287_routine_outcomes.sql:world.agent_list read talk.turns
+storage/postgres/migrations/0292_contested_facts.sql:memory.line_trust_evidence read talk.messages
+storage/postgres/migrations/0308_owner_report.sql:talk.settle_mail_report read memory.channel_passes
+storage/postgres/migrations/0308_owner_report.sql:talk.settle_mail_report read memory.routine_bindings
+storage/postgres/migrations/0309_goal_handoff.sql:goals.request_change read world.agents
+storage/postgres/migrations/0311_embeddings_2048.sql:memory.put_vector read talk.messages
+storage/postgres/migrations/0311_embeddings_2048.sql:memory.put_vector read talk.summaries
+storage/postgres/migrations/0312_search_width_cast.sql:memory.search read goals.decisions
+storage/postgres/migrations/0312_search_width_cast.sql:memory.search read goals.goals
+storage/postgres/migrations/0312_search_width_cast.sql:memory.search read goals.todos
+storage/postgres/migrations/0312_search_width_cast.sql:memory.search read talk.messages
+storage/postgres/migrations/0312_search_width_cast.sql:memory.search read talk.summaries
+storage/postgres/migrations/0313_handoff_work.sql:goals.bound_display read talk.conversations
+storage/postgres/migrations/0313_handoff_work.sql:goals.bound_display read talk.messages
+storage/postgres/migrations/0313_handoff_work.sql:goals.bound_display read talk.turns
+storage/postgres/migrations/0313_handoff_work.sql:goals.handoff_view read memory.standing_rules
+storage/postgres/migrations/0313_handoff_work.sql:goals.handoff_view read talk.messages
+storage/postgres/migrations/0313_handoff_work.sql:goals.handoff_view read world.agents
+storage/postgres/migrations/0317_agent_pages.sql:memory.write_line read talk.messages
+storage/postgres/migrations/0320_receipt_tokens_at_least.sql:goals.goal_receipts read talk.turns
+storage/postgres/migrations/0321_forget_source.sql:memory.forget_check_order read talk.messages
+storage/postgres/migrations/0321_forget_source.sql:memory.forget_check_order read talk.turns
+storage/postgres/migrations/0321_forget_source.sql:memory.forget_line read talk.messages
+storage/postgres/migrations/0321_forget_source.sql:memory.forget_order_context read talk.messages
+storage/postgres/migrations/0321_forget_source.sql:memory.forget_order_context read talk.turns
+storage/postgres/migrations/0321_forget_source.sql:memory.forget_page read talk.messages
+storage/postgres/migrations/0321_forget_source.sql:memory.forget_source read talk.messages
+storage/postgres/migrations/0321_forget_source.sql:memory.forget_span read talk.messages
+storage/postgres/migrations/0321_forget_source.sql:memory.index read talk.messages
+storage/postgres/migrations/0321_forget_source.sql:memory.line_sources_prevent_forgotten read talk.messages
+storage/postgres/migrations/0321_forget_source.sql:memory.lock_extraction_message read talk.messages
+storage/postgres/migrations/0321_forget_source.sql:memory.messages_forgotten_cascade read permissions.decisions
+storage/postgres/migrations/0321_forget_source.sql:memory.messages_forgotten_cascade read talk.turns
+storage/postgres/migrations/0321_forget_source.sql:memory.messages_forgotten_cascade write permissions.decisions
+storage/postgres/migrations/0321_forget_source.sql:memory.messages_forgotten_cascade write talk.conversations
+storage/postgres/migrations/0321_forget_source.sql:memory.messages_forgotten_cascade write talk.summaries
+storage/postgres/migrations/0321_forget_source.sql:memory.store_summary read talk.conversations
+storage/postgres/migrations/0321_forget_source.sql:memory.store_summary read talk.messages
+storage/postgres/migrations/0321_forget_source.sql:memory.store_summary read talk.summaries
+storage/postgres/migrations/0321_forget_source.sql:memory.store_summary read talk.turns
+storage/postgres/migrations/0321_forget_source.sql:memory.store_summary write talk.summaries
+storage/postgres/migrations/0321_forget_source.sql:talk.forget_message read memory.forgotten
+storage/postgres/migrations/0321_forget_source.sql:talk.forget_message read memory.line_sources
+storage/postgres/migrations/0321_forget_source.sql:talk.forget_message read memory.lines
+storage/postgres/migrations/0321_forget_source.sql:talk.forget_message read memory.pages
+storage/postgres/migrations/0321_forget_source.sql:talk.forget_message write memory.forgotten
+storage/postgres/migrations/0321_forget_source.sql:talk.forget_message write memory.line_sources
+storage/postgres/migrations/0321_forget_source.sql:talk.forget_message write memory.sources
+storage/postgres/migrations/0323_rule_feedback.sql:memory.check_decline read permissions.decisions
 
 # Permanent allowances. Keep each scoped to the listed operation and count.
 # In 0281, permissions.withdraw_grounds enforces the same source integrity through the transition table gone.
@@ -659,8 +659,8 @@ crates/lina-core/src/voice.rs write talk.conversations  # permanent: voice check
 crates/lina-core/src/voice.rs write talk.messages 2  # permanent: voice check prepares and retires fixtures
 crates/lina-core/src/voice.rs write talk.turns  # permanent: voice check prepares and retires fixtures
 crates/lina-core/src/voice.rs write world.agents 3  # permanent: voice check prepares and retires fixtures
-services/store/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.channel_messages  # permanent: the trigger locks cited sources like a foreign key
-services/store/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.lines  # permanent: the trigger locks cited sources like a foreign key
-services/store/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.sources  # permanent: the trigger locks cited sources like a foreign key
-services/store/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.spans  # permanent: the trigger locks cited sources like a foreign key
-services/store/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read talk.messages  # permanent: the trigger locks cited sources like a foreign key
+storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.channel_messages  # permanent: the trigger locks cited sources like a foreign key
+storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.lines  # permanent: the trigger locks cited sources like a foreign key
+storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.sources  # permanent: the trigger locks cited sources like a foreign key
+storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.spans  # permanent: the trigger locks cited sources like a foreign key
+storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read talk.messages  # permanent: the trigger locks cited sources like a foreign key

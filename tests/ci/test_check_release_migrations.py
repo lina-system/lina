@@ -9,7 +9,8 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "ci" / "check_release_migrations.py"
-DIR = "services/store/migrations"
+DIR = "storage/postgres/migrations"
+LEGACY_DIR = "services/store/migrations"
 
 
 def _env() -> dict[str, str]:
@@ -216,3 +217,44 @@ def test_real_repository_checkout_passes():
     proc = _run(REPO)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "unchanged" in proc.stdout
+
+
+def test_moving_released_migrations_from_legacy_dir_preserves_immutability_checks(tmp_path: Path):
+    root = tmp_path / "legacy_repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    _commit(root, {f"{LEGACY_DIR}/0001_init.sql": "SELECT 1;\n"}, "legacy release")
+    _git(root, "tag", "v0.1.0-alpha.1")
+
+    _commit(
+        root,
+        {
+            f"{LEGACY_DIR}/0001_init.sql": None,
+            f"{DIR}/0001_init.sql": "SELECT 1;\n",
+        },
+        "move verbatim",
+    )
+    moved_ok = _run(root)
+    assert moved_ok.returncode == 0, moved_ok.stdout + moved_ok.stderr
+    assert "0 added" in moved_ok.stdout
+
+    _commit(root, {f"{DIR}/0001_init.sql": "SELECT 1;\n-- edited\n"}, "modify moved")
+    modified = _run(root)
+    assert modified.returncode == 1, modified.stdout + modified.stderr
+    assert f"::error file={DIR}/0001_init.sql::" in modified.stdout
+    assert "modified" in modified.stdout
+
+    _commit(
+        root,
+        {
+            f"{DIR}/0001_init.sql": None,
+            f"{DIR}/0001_renamed.sql": "SELECT 1;\n",
+        },
+        "rename moved",
+    )
+    renamed = _run(root)
+    assert renamed.returncode == 1, renamed.stdout + renamed.stderr
+    assert f"::error file={LEGACY_DIR}/0001_init.sql::" in renamed.stdout
+    assert "deleted or renamed" in renamed.stdout

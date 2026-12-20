@@ -65,7 +65,7 @@ CASES = {
     # The real-core browser test follows the app and the core's talk routes, and nothing else of the core.
     "talk routes → talk": (["crates/lina-core/src/serve/talk.rs", "crates/lina-core/src/talk/history.rs", "scripts/mock-core.sh"],
                            _lanes("talk")),
-    "store migration → nothing": (["services/store/migrations/0001_memory_messages.sql"], _lanes()),
+    "store migration → nothing": (["storage/postgres/migrations/0001_memory_messages.sql"], _lanes()),
     "LINA Helper source → helper": (["services/helper/app/Sources/HelperApp/main.swift"], _lanes("helper")),
     "CI script → ci_scripts": (["scripts/ci/classify_changes.py"], _lanes("ci_scripts")),
     "library check → ci_scripts + library": (["scripts/ci/check_library_tests.py"],
@@ -110,7 +110,7 @@ def _main_output(monkeypatch, capsys, paths: list[str]) -> list[str]:
 
 @pytest.mark.parametrize("paths,ci_scripts", [
     (["crates/lina-core/src/lib.rs", "Cargo.lock", "rust-toolchain.toml"], "false"),
-    (["services/store/migrations/0004_work.sql", "services/store/compose.yaml"], "false"),
+    (["storage/postgres/migrations/0004_work.sql", "storage/postgres/compose.yaml"], "false"),
     ([".github/workflows/ci.yml"], "true"),
     (["tests/ci/test_classify_changes.py"], "true"),
 ], ids=["rust-only", "store-only", "workflow", "ci-test"])

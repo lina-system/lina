@@ -42,7 +42,7 @@ def blocker(run: Run, history: Iterable[Run], merge: Merge) -> str | None:
         return "Ambiguous culprit. Several merges or no comparable CI run on the first parent."
     if previous["conclusion"] != "success":
         return "Ambiguous culprit. The previous CI run on the first parent did not pass."
-    if any(path.startswith("services/store/migrations/") for path in merge.paths):
+    if any(path.startswith("storage/postgres/migrations/") for path in merge.paths):
         return "Store migrations require manual recovery."
     if not merge.paths:
         return "No change to revert cleanly."

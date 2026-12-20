@@ -59,7 +59,7 @@ def calls(fake: Path) -> list[str]:
 
 
 def test_the_pinned_image_is_the_db_services_line_with_its_digest():
-    compose = (Path(test_image.ROOT) / "services/store/compose.yaml").read_text(encoding="utf-8")
+    compose = (Path(test_image.ROOT) / "storage/postgres/compose.yaml").read_text(encoding="utf-8")
     assert f"image: {PINNED}" in compose
     assert DIGEST.startswith("sha256:") and LOCAL == "lina-test-postgres:" + DIGEST[7:23]
 

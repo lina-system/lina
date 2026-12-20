@@ -3,7 +3,7 @@
 
     python3 scripts/ci/check_old_names.py [--root <checkout>]
 
-The old names are the store names of services/store/renames.tsv and the rules below: the work machine program, the
+The old names are the store names of storage/postgres/renames.tsv and the rules below: the work machine program, the
 header, the routes and API fields, the settings key, the module paths, engines other than lina-agent-runtime, and the
 engine program's names before lina-agent-runtime. The engine's stored tool name stays lina-engine and is no old name.
 Migrations that already ran, the changelog, release notes, the frozen ARCHITECTURE and MANIFESTO and the map itself
@@ -19,8 +19,8 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-MAP = "services/store/renames.tsv"
-MIGRATIONS = "services/store/migrations/"
+MAP = "storage/postgres/renames.tsv"
+MIGRATIONS = "storage/postgres/migrations/"
 # The last migration written with the old names. A later one is checked.
 LAST_OLD_MIGRATION = 208
 STORE_KINDS = {"table", "view", "sequence", "function", "type"}
@@ -87,7 +87,7 @@ STORE_USE = "the store name is the one in the third column of " + MAP
 SKIPPED = re.compile(
     r"^(CHANGELOG\.md|.*/CHANGELOG\.md|changelog\.d/.*|docs/releases/.*|LICENSES/.*"
     r"|(?:docs/)?(?:ARCHITECTURE|MANIFESTO)(?:\.ko)?\.md"
-    r"|.*\.lock|.*lock\.json|.*\.generated\.ts|services/store/renames\.tsv"
+    r"|.*\.lock|.*lock\.json|.*\.generated\.ts|storage/postgres/renames\.tsv"
     r"|scripts/ci/check_old_names\.py|tests/ci/test_check_old_names\.py)$"
 )
 
@@ -137,10 +137,10 @@ ALLOWED = {
     "crates/lina-core/src/serve.rs": {"agent folder"},
     "docs/core/README.md": {"agent folder"},
     # The migration renames the events' source, and its test seeds the old one.
-    "services/store/migrations/0212_events_source_goals.sql": {"events source"},
+    "storage/postgres/migrations/0212_events_source_goals.sql": {"events source"},
     # An applied migration names the node table where it was, and 0220 moves the platform tables to public.
-    "services/store/migrations/0213_todo_default.sql": {"store"},
-    "services/store/migrations/0220_platform_tables.sql": {"store"},
+    "storage/postgres/migrations/0213_todo_default.sql": {"store"},
+    "storage/postgres/migrations/0220_platform_tables.sql": {"store"},
     # The upgrade notes name what an installed server still holds and what its clients still send.
     "docs/operations/upgrade-domain-names.md": {
         "program", "settings key", "header", "route", "agent folder", "events source", "tool field", "placeholder", "home",

@@ -35,7 +35,7 @@ def test_a_macos_specific_change_runs_the_lane(changed):
 @pytest.mark.parametrize("changed", [
     "crates/lina-core/src/lib.rs",
     "README.md",
-    "services/store/migrations/0001_memory_messages.sql",
+    "storage/postgres/migrations/0001_memory_messages.sql",
     # A workflow the macOS job is not part of cannot change its result.
     ".github/workflows/codex-review-gate.yml",
     ".github/blob-size-allowlist.txt",

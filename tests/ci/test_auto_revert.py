@@ -33,7 +33,7 @@ def test_only_the_previous_run_of_the_same_kind_can_clear_the_first_parent():
 @pytest.mark.parametrize(("change", "reason"), [
     ({"parents": ("parent",)}, "merge"), ({"pulls": ()}, "PR"), ({"pulls": (42, 43)}, "PR"),
     ({"tip": "later"}, "depend"), ({"paths": ()}, "clean"),
-    ({"paths": ("new.sql", "services/store/migrations/old.sql")}, "migration"),
+    ({"paths": ("new.sql", "storage/postgres/migrations/old.sql")}, "migration"),
 ])
 def test_no_candidate_when_unsafe(change, reason):
     assert reason in blocker(RUN, [GREEN], replace(MERGE, **change))

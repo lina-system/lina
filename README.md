@@ -69,7 +69,7 @@ To change things from the app, register your own device: set `LINA_SERVE_FLAGS=-
 ## Repository
 
 `main` is the default branch and the one trunk; a release is a `v*` tag on it. Every component of `lina-server` and its clients lives in this
-repository: the Rust core (`crates/`), the agent engine (`engine/`), database migrations (`services/store/`), the install command (`deploy/server/`), the web
+repository: the Rust core (`crates/`), the agent engine (`engine/`), database migrations (`storage/postgres/`), the install command (`deploy/server/`), the web
 and glasses client (`app/`), macOS helper (`services/helper/`), the built-in library (`library/`), and docs (`docs/`).
 
 ## License and contributions

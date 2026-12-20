@@ -69,7 +69,7 @@ pub(crate) const DROPPED: &[&str] = &[
 fn moved(table: &str) -> String {
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../services/store/renames.tsv"
+        "/../../storage/postgres/renames.tsv"
     ))
     .lines()
     .map(|line| line.split('\t').collect::<Vec<_>>())
@@ -103,7 +103,7 @@ async fn counts(c: &Client) -> BTreeMap<String, i64> {
 }
 
 fn migrations() -> Vec<(String, String)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services/store/migrations");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../storage/postgres/migrations");
     let mut files: Vec<String> = fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())

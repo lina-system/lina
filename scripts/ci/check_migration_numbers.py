@@ -14,7 +14,8 @@ import sys
 from collections import namedtuple
 from pathlib import Path
 
-DIR = "services/store/migrations"
+DIR = "storage/postgres/migrations"
+LEGACY_DIRS = ("services/store/migrations",)
 _NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 
 class GitError(RuntimeError):
@@ -39,15 +40,29 @@ def _commit(repo: Path, rev: str) -> str:
         raise GitError(f"not a commit: {rev}")
     return got
 
-def migrations_at(repo: Path, rev: str) -> tuple[Migration, ...]:
-    out = _git(repo, "ls-tree", "-r", "--name-only", _commit(repo, rev), "--", DIR)
+def _list_migrations(repo: Path, commit: str, directory: str) -> tuple[Migration, ...]:
+    out = _git(repo, "ls-tree", "-r", "--name-only", commit, "--", directory)
     return tuple(Migration(m.group(1), p) for p in out.splitlines() if (m := _NAME.fullmatch(p.rsplit("/", 1)[-1])))
 
+def migrations_at(repo: Path, rev: str) -> tuple[Migration, ...]:
+    commit = _commit(repo, rev)
+    found = _list_migrations(repo, commit, DIR)
+    if found:
+        return found
+    for legacy in LEGACY_DIRS:
+        found = _list_migrations(repo, commit, legacy)
+        if found:
+            return found
+    return ()
+
+def _filename(path: str) -> str:
+    return path.rsplit("/", 1)[-1]
+
 def judge(base: tuple[Migration, ...], head: tuple[Migration, ...]) -> tuple[Below | Shared, ...]:
-    base_paths = {item.path for item in base}
+    base_names = {_filename(item.path) for item in base}
     highest = max((item.number for item in base), default=None)
     below = tuple(sorted(
-        (Below(i.path, i.number, highest) for i in head if i.path not in base_paths and highest is not None and i.number <= highest),
+        (Below(i.path, i.number, highest) for i in head if _filename(i.path) not in base_names and highest is not None and i.number <= highest),
         key=lambda item: item.path,
     ))
     by_number: dict[str, list[str]] = {}
