@@ -232,13 +232,9 @@ fn selected_option_index(own_words: &str) -> Option<usize> {
         .unwrap()
     });
     let caps = SELECTED.captures(own_words)?;
-    for idx in 0..4 {
-        if caps.get(idx + 1).is_some() || caps.get(idx + 5).is_some() || caps.get(idx + 9).is_some()
-        {
-            return Some(idx);
-        }
-    }
-    None
+    (0..4).find(|&idx| {
+        caps.get(idx + 1).is_some() || caps.get(idx + 5).is_some() || caps.get(idx + 9).is_some()
+    })
 }
 
 fn selected_option_text(reply: &str, own_words: &str) -> Option<String> {
