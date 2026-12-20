@@ -20,7 +20,36 @@ _GLASSES_FILES = {
 }
 _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
-_CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/", "core/tests/", "core/Cargo.toml")
+_CI_SCRIPT_PATHS = (
+    "tests/ci/", "scripts/ci/", ".github/", "core/tests/", "core/Cargo.toml",
+    "storage/Cargo.toml", "cognition-engine/Cargo.toml", "services/node/Cargo.toml", "services/telegram/Cargo.toml",
+)
+# Standalone gate/maintenance scripts that core and engine tests never run.
+_CI_ONLY_SCRIPTS = frozenset({
+    "scripts/ci/auto_revert.py",
+    "scripts/ci/cancel_dequeued.py",
+    "scripts/ci/codex_review_gate.py",
+    "scripts/ci/flaky_checks.py",
+    "scripts/ci/nightly_issue.py",
+    "scripts/ci/queue_tested.py",
+    "scripts/ci/queue_trend.py",
+})
+_MODULE_READMES = frozenset({
+    "agent-runtime/README.md",
+    "agents/README.md",
+    "apps/README.md",
+    "apps/native/README.md",
+    "cognition-engine/README.md",
+    "contracts/README.md",
+    "core/README.md",
+    "library/README.md",
+    "library/kits/README.md",
+    "services/README.md",
+    "services/helper/macos/README.md",
+    "services/helper/macos/unlock/README.md",
+    "storage/README.md",
+    "storage/postgres/migrations/README.md",
+})
 # The talk routes of the core and what the real-core browser test starts them with (apps/web/tests/core-talk.spec.ts).
 _TALK_PATHS = ("core/src/talk", "core/src/adapters/serve/talk", "tests/mock-gateway/", "scripts/mock-core.sh")
 _ENGINE_PATHS = (_ENGINE, "tests/mock-gateway/", *_WIDE_PATHS)
@@ -29,7 +58,8 @@ _CORE_DOCS = frozenset({"docs/core/engine.md"})
 RED_FIX_LABELS = frozenset({"dev-red-fix", "main-red-fix"})
 _PLATFORM_PREFIXES = (
     *_WIDE_PATHS, "services/helper/", "rust-toolchain.toml", ".cargo/", "Cargo.toml", "Cargo.lock",
-    "core/Cargo.toml", "core/build.rs", "scripts/release/pack_server.sh",
+    "core/Cargo.toml", "core/build.rs", "storage/Cargo.toml", "cognition-engine/Cargo.toml",
+    "services/node/Cargo.toml", "services/telegram/Cargo.toml", "scripts/release/pack_server.sh",
     # Native add-on inputs and the worker package are shared by the platform builds.
     "agent-runtime/Cargo.toml", "agent-runtime/Cargo.lock", "agent-runtime/rust-toolchain.toml", "agent-runtime/.cargo/",
     "agent-runtime/crates/", "agent-runtime/packages/natives/", "agent-runtime/scripts/bazel-natives.ts",
@@ -75,11 +105,20 @@ def _is_plain_doc(path: str) -> bool:
     """Markdown or changelog text that Rust and engine tests never read."""
     if path in _CORE_DOCS or (path.startswith("contracts/openapi/") and path.endswith(".yaml")):
         return False
-    if path.startswith("changelog.d/"):
+    if path in _MODULE_READMES or path.startswith("changelog.d/"):
         return True
     if not path.endswith(".md"):
         return False
     return "/" not in path or path.startswith(("docs/", ".agents/"))
+
+
+def _is_ci_only(path: str) -> bool:
+    """Lint checks, merge-gate scripts, and CI unit tests that core and engine tests never run."""
+    if path.startswith("tests/ci/") or path in _CI_ONLY_SCRIPTS:
+        return True
+    if path == "scripts/ci/check_library_tests.py":
+        return False
+    return path.startswith("scripts/ci/check_") and path.endswith((".py", ".sh"))
 
 
 def _is_non_wide_github(path: str) -> bool:
@@ -91,30 +130,38 @@ def classify(files: list[str]) -> dict[str, bool]:
     every = not files
     wide = every or any(f.startswith(_WIDE_PATHS) for f in files)
     schema = any(f.startswith("contracts/openapi/") and f.endswith(".yaml") for f in files)
-    app = every or schema or any(f.startswith((_APP, *_WIDE_PATHS)) for f in files)
+    app = every or schema or any(f.startswith((_APP, *_WIDE_PATHS)) and not _is_plain_doc(f) for f in files)
     return {
-        "helper": wide or any(f.startswith("services/helper/") for f in files),
+        "helper": wide or any(f.startswith("services/helper/") and not _is_plain_doc(f) for f in files),
         "macos": wide,
         "arm64": wide,
         "ci_scripts": every or any(f.startswith(_CI_SCRIPT_PATHS) for f in files),
         "core": every or any(
-            not f.startswith((_APP, _ENGINE, _BROWSER)) and not _is_plain_doc(f) and not _is_non_wide_github(f)
+            not f.startswith((_APP, _ENGINE, _BROWSER))
+            and not _is_plain_doc(f)
+            and not _is_non_wide_github(f)
+            and not _is_ci_only(f)
             for f in files
         ),
         "app": app,
-        "glasses": every or schema or any(f.startswith(_GLASSES_PATHS) or f in _GLASSES_FILES for f in files),
+        "glasses": every or schema or any((f.startswith(_GLASSES_PATHS) or f in _GLASSES_FILES) and not _is_plain_doc(f) for f in files),
         "talk": app or any(f.startswith(_TALK_PATHS) for f in files),
         "contract": every or any(
-            not f.startswith((_APP, _BROWSER)) and not _is_plain_doc(f) and not _is_non_wide_github(f)
+            not f.startswith((_APP, _BROWSER))
+            and not _is_plain_doc(f)
+            and not _is_non_wide_github(f)
+            and not _is_ci_only(f)
             for f in files
         ),
-        "engine": every or any(f.startswith(_ENGINE_PATHS) for f in files),
-        "library": every or any(f.startswith(_LIBRARY_PATHS) for f in files),
+        "engine": every or any(f.startswith(_ENGINE_PATHS) and not _is_plain_doc(f) for f in files),
+        "library": every or any(f.startswith(_LIBRARY_PATHS) and not _is_plain_doc(f) for f in files),
         # The browser task suite is a Node package of its own that no Rust or engine test reads.
         "browser": every or any(f.startswith(_BROWSER) or f == _BROWSER_SETUP for f in files),
     }
 
 def _platform_path(path: str) -> bool:
+    if _is_plain_doc(path):
+        return False
     if path.startswith((*_PLATFORM_PREFIXES, *_PLATFORM_CORE_PATHS)):
         return True
     if path.startswith("agent-runtime/packages/"):
@@ -123,7 +170,7 @@ def _platform_path(path: str) -> bool:
         return False
     name = path.lower()
     return any(t in name for t in _MACOS_NAME_TOKENS) or (
-        path.startswith("core/") and any(t in name for t in _RUST_PLATFORM_TOKENS)
+        path.startswith(("core/", "storage/", "cognition-engine/", "services/")) and any(t in name for t in _RUST_PLATFORM_TOKENS)
     )
 
 
