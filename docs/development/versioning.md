@@ -73,11 +73,10 @@ LINA is developed on one trunk, `main`:
 - A tag `v<version>` is made for a release only. Tags are never moved or deleted: the repository's `release tags`
   ruleset refuses to update or delete any `v*` tag, with no bypass.
 
-Before the switch the trunk was named `dev`, and the branch then named `main` was an older line that nothing merged
-into. The switch came after M3.6 closed, on a day with no release and an empty merge queue: it kept that older line
-as a tag, removed it and renamed `dev` to `main`. The next release comes on a later day, once a nightly run on `main`
-is green. The Release workflow and its check still accept a commit of either name, so a commit tagged across the
-rename is judged like any other ([CI](ci.md#the-switch-from-dev-to-main)).
+The former trunk, `dev`, becomes `main` when its last push passes CI and the merge queue is empty. The
+`legacy-import` tag preserves the older history that previously occupied `main`. The next release waits until a
+nightly run on `main` passes on a later day. The Release workflow accepts trunk commits under either name to cover
+tags created across the [switch](ci.md#the-switch-from-dev-to-main).
 
 ## From a change to the core
 

@@ -137,7 +137,8 @@ If the same jobs fail again, the repository App opens a draft `<trunk>-red-fix` 
 
 ### The switch from `dev` to `main`
 
-The trunk was renamed from `dev` to `main` with an empty merge queue. The change that prepared it landed on `dev` just before the rename, so both names work across it:
+Land the transition on `dev` first. Once its push checks pass and the queue is empty, rename the trunk to `main`.
+The following checks stay in effect throughout the switch.
 
 - The pull request, merge-queue, push and Release pull request filters name both branches. Jobs that act on the trunk (Auto revert, the nightly report, the merge gates and the advisories) compare a run's branch with the repository's default branch, and the scripts take the default branch from the event or `origin/HEAD`, falling back to `main` (`scripts/trunk.py`).
 - The merge gate posts one verdict as both `main green` and `dev green`, and takes `main-red-fix`/`dev-red-fix` and `main-red-approved`/`dev-red-approved` as the same labels, so the ruleset can move from `dev green` to `main green` without a gap.
