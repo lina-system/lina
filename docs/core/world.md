@@ -59,6 +59,16 @@ Eligibility is decided by request and reader, never by surface.
 | Another agent | Only the published part of a Timeline post it actually read (through the Timeline's published-post interface) and what it heard within scope. Each becomes that agent's own separate experience with source and validity. | The first agent's private events, private interpretations, originals, private reasons, and any real-world authority. |
 | Worker direct read | Open decision. | How far a worker may read World content directly beyond labelled clues in a goal brief is undecided. |
 
+### Per-request private state slot
+
+`core/src/world/context.rs` defines the ephemeral slot assembled at turn launch (`talk::run`) right before sending `open.system_prompt` to `lina-agent-runtime`. It appends after the redacted frozen prompt, preserving the prefix cache, and never writes into `talk.messages`, `talk.conversations.system_prompt`, `talk.session_lines`, or summary inputs.
+
+- **Default:** `world::context::Disabled` keeps the slot empty while World simulation is off or unconfigured.
+- **Eligible social requests:** receive permitted labelled World event recall plus the agent's private feeling state (`## Private state`: mood, held lines, and inner text) when World is enabled, the reader owns the snapshot, and every cited `talk.messages` source is still live and matches its recorded `message_id:xmin` revision.
+- **Same-agent goal requests:** receive only labelled World event recall (`## World recall (fictional)`), never mood, held lines, or inner text.
+- **Excluded requests:** protected work turns (`native` containing `ref`, `answers`, or `kind`), routines, quiet reset replies, unanswered-carry wakes, handoff reviews, goal final records, worker briefs, worker runs, and other agents receive neither.
+- **Withdrawal and restart:** because nothing is persisted in the conversation, a correction (changed revision), a forgotten source (`forgotten_at` set), World being turned off, compaction, or a restart removes the state from the next request immediately. Mid-turn steers, tool continuations, and retries re-evaluate the loaded slot and reopen the runtime without it if eligibility or source state changes.
+
 ### Originals, correction, forgetting, and excluded rooms
 
 World records every original it uses by source identity and revision through the owning domain's interface (`talk::records` for conversation messages and `channels` for outside messages and rooms, currently transitioning from `memory.channel_*` under #1915).

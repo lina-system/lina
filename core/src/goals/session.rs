@@ -250,6 +250,15 @@ pub(super) async fn fresh_conversation(
     Ok(conv)
 }
 
+#[cfg(feature = "test-tools")]
+pub(crate) async fn system_prompt(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
+    system(tx, agent, row).await
+}
+
 async fn system(
     tx: &Transaction<'_>,
     agent: &AgentId,

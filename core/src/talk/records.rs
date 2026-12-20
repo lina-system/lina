@@ -1,11 +1,32 @@
 //! Conversation records for memory. The projections join refinement state in the caller's
 //! statement so the records and the cursor come from the same snapshot.
 
+use std::collections::HashMap;
+
 use tokio_postgres::Row;
 
 use crate::store::{StoreError, Transaction};
 
 pub(crate) use super::{Turn, agent};
+
+/// Returns the current `message_id:xmin` revision for each non-forgotten message visible to the caller's scope.
+pub(crate) async fn live_revisions(
+    tx: &Transaction<'_>,
+    message_ids: &[i64],
+) -> Result<HashMap<i64, String>, StoreError> {
+    if message_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = tx
+        .query(
+            "SELECT message_id, message_id::text || ':' || xmin::text
+             FROM talk.messages
+             WHERE message_id = ANY($1) AND forgotten_at IS NULL",
+            &[&message_ids],
+        )
+        .await?;
+    Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+}
 
 pub(crate) async fn forget(
     tx: &Transaction<'_>,

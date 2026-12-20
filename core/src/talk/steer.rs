@@ -355,6 +355,7 @@ mod tests {
             steers: Steers::default(),
             store: Store::unconnected(),
             tool_limit: Duration::from_secs(1),
+            world_state: std::sync::Arc::new(crate::world::context::Disabled),
         }
     }
 

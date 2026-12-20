@@ -77,6 +77,11 @@ const OUTSIDE: &str = "UPDATE talk.turns SET outside_tool = $2, outside_call = $
      WHERE turn_id = $1 AND outside_call IS NULL";
 const NOTES: &str = "SELECT content FROM talk.messages
     WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note', 'kinds'] ORDER BY message_id";
+const PROTECTED_WORK: &str = "SELECT EXISTS (
+    SELECT FROM talk.messages
+    WHERE turn_id = $1 AND speaker = 'owner'
+      AND (native ? 'ref' OR native ? 'answers' OR native ? 'kind')
+)";
 const GOAL_WORK: &str = "This call did not run: a goal session never does the work itself. Hand the work to a worker \
                          with plan.";
 pub(super) const NO_OWN_TOOLS: &str = "This tool is not available here.";
@@ -160,6 +165,18 @@ fn take_heard(heard: &mut Vec<String>, text: &str) -> bool {
     }
 }
 
+/// Matches the text `agent-runtime` persists for the turn opener (`say.notes` + `\n\n` + `say.text`).
+fn opener_missing(notes: &str, text: &str, heard: &mut Vec<String>) -> bool {
+    let full = format!("{notes}\n\n{text}");
+    !take_heard(heard, &full)
+}
+
+/// Defers a World-slot reopen when host tool/approval futures or an existing hold are still settling
+/// against the current runtime, so `c`/`a` reply IDs never cross to a replacement engine.
+fn should_defer_world_reopen(answers_in_flight: bool, holding: bool) -> bool {
+    answers_in_flight || holding
+}
+
 fn preview(command: &str) -> String {
     let masked = redact::file_content(command, true);
     let line = masked.lines().next().unwrap_or_default();
@@ -231,13 +248,14 @@ impl Retries {
 
 enum Answer {
     Result {
-        forget: bool,
+        hold: bool,
         id: String,
         text: String,
         is_error: bool,
         note: Option<String>,
     },
     Verdict {
+        hold: bool,
         id: String,
         call: String,
         verdict: frame::Verdict,
@@ -289,8 +307,15 @@ struct Setup {
     reset_reply: bool,
     digest: Option<Value>,
     notes: String,
+    /// Redacted World slot currently loaded into the running engine, if any.
+    world_slot_sent: Option<String>,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
+}
+
+struct Steered {
+    count: u32,
+    reopened: bool,
 }
 
 struct Stream<'a> {
@@ -1027,6 +1052,125 @@ async fn record_prompt_reads(
     .map_err(Failure::store)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "turn prompt assembly takes the frozen prompt and independent eligibility flags"
+)]
+pub(super) async fn assemble_open_prompt(
+    store: &crate::store::Store,
+    world_state: &dyn crate::world::context::Provider,
+    turn: &Turn,
+    stored_prompt: &str,
+    kind: Kind,
+    talk: bool,
+    awaiting: bool,
+    reset_reply: bool,
+    final_record: bool,
+) -> Result<(String, Option<String>), Failure> {
+    let base = crate::permissions::redact::stored(stored_prompt);
+    let slot = world_slot(
+        store,
+        world_state,
+        turn,
+        kind,
+        talk,
+        awaiting,
+        reset_reply,
+        final_record,
+    )
+    .await?;
+    let redacted_slot = slot.as_deref().map(crate::permissions::redact::stored);
+    let prompt = crate::world::context::append_slot(&base, redacted_slot.as_deref());
+    Ok((prompt, redacted_slot))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the independent eligibility gates evaluated per request"
+)]
+pub(super) async fn world_slot_changed(
+    store: &crate::store::Store,
+    world_state: &dyn crate::world::context::Provider,
+    turn: &Turn,
+    sent: Option<&str>,
+    kind: Kind,
+    talk: bool,
+    awaiting: bool,
+    reset_reply: bool,
+    final_record: bool,
+) -> Result<bool, Failure> {
+    let Some(sent) = sent else {
+        return Ok(false);
+    };
+    let current = world_slot(
+        store,
+        world_state,
+        turn,
+        kind,
+        talk,
+        awaiting,
+        reset_reply,
+        final_record,
+    )
+    .await?
+    .as_deref()
+    .map(crate::permissions::redact::stored);
+    Ok(current.as_deref() != Some(sent))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the independent eligibility gates evaluated per request"
+)]
+async fn world_slot(
+    store: &crate::store::Store,
+    world_state: &dyn crate::world::context::Provider,
+    turn: &Turn,
+    kind: Kind,
+    talk: bool,
+    awaiting: bool,
+    reset_reply: bool,
+    final_record: bool,
+) -> Result<Option<String>, Failure> {
+    let snapshot = world_state.snapshot(turn.agent.as_str());
+    if !snapshot.has_candidates() {
+        return Ok(None);
+    }
+    let handoff_review = super::transfer_show::review(turn);
+    let ids = crate::world::context::source_message_ids(&snapshot);
+    turn.scoped(store, async |tx| {
+        let protected_work = if kind == Kind::App {
+            tx.query_one(PROTECTED_WORK, &[&turn.id])
+                .await?
+                .get::<_, bool>(0)
+        } else {
+            false
+        };
+        let req_kind = crate::world::context::request_kind(
+            kind == Kind::Goal,
+            talk,
+            turn.routine,
+            reset_reply,
+            awaiting,
+            final_record,
+            handoff_review,
+            protected_work,
+        );
+        let live = super::records::live_revisions(tx, &ids).await?;
+        Ok(crate::world::context::render_slot(
+            &snapshot,
+            turn.agent.as_str(),
+            req_kind,
+            |src| {
+                live.get(&src.message_id)
+                    .is_some_and(|rev| rev == &src.revision)
+            },
+        ))
+    })
+    .await
+    .map_err(Failure::store)
+}
+
 async fn launch(
     services: &Services,
     engine: &Engine,
@@ -1134,7 +1278,20 @@ async fn launch(
     }
     refresh_setup_prompt(services, turn, setup).await?;
     record_prompt_reads(services, turn, setup).await?;
-    open.system_prompt = crate::permissions::redact::stored(&setup.prompt);
+    let (prompt, slot_sent) = assemble_open_prompt(
+        &services.store,
+        &*services.world_state,
+        turn,
+        &setup.prompt,
+        setup.kind,
+        setup.talk,
+        setup.awaiting,
+        setup.reset_reply,
+        setup.final_record,
+    )
+    .await?;
+    setup.world_slot_sent = slot_sent;
+    open.system_prompt = prompt;
     let started = match setup.kind {
         Kind::App => kept::start(&services.store, session, Some(rows), open, launch).await,
         Kind::Goal => {
@@ -1283,6 +1440,7 @@ async fn setup(
         reset_reply: turn.reset_for.is_some(),
         digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
+        world_slot_sent: None,
         mcp: row.get(10),
         servers: Vec::new(),
     })
@@ -1336,12 +1494,16 @@ impl<'a> Conversing<'a, '_> {
         let (mut course, mut pending) = (Course::Running, 1u32);
         let mut pushes = self.services.steers.pushes();
         let mut answers: FuturesUnordered<BoxFuture<'_, (Answer, Heard)>> = FuturesUnordered::new();
-        match self.steers().await {
-            Ok(said) => pending += said,
+        let mut init_length = Length::Idle;
+        match self.steers(&host.tools, false, &mut init_length).await {
+            Ok(Steered { count, reopened }) => {
+                pending = if reopened { count } else { pending + count };
+            }
             Err(failure) => return Ended::Failed(failure),
         }
         let mut retries = Retries::default();
-        let (mut again, mut length) = (None::<Instant>, Length::Idle);
+        let (mut again, mut length, mut held_waiting_for_answers) =
+            (None::<Instant>, init_length, false);
         loop {
             tokio::select! {
                 () = &mut stop, if course == Course::Running => {
@@ -1352,10 +1514,10 @@ impl<'a> Conversing<'a, '_> {
                     self.handle.ender().end(End::Unsettled);
                     return Ended::Stopped;
                 }
-                Ok(()) = pushes.changed(), if course == Course::Running => match self.steers().await {
-                    Ok(said) if said > 0 => {
+                Ok(()) = pushes.changed(), if course == Course::Running => match self.steers(&host.tools, !answers.is_empty(), &mut length).await {
+                    Ok(Steered { count, reopened }) if count > 0 => {
                         self.stream.end_drafts(DraftEnd::Steered);
-                        pending += said;
+                        pending = if reopened { count } else { pending + count };
                         let refused = matches!(length, Length::Refused { .. });
                         if refused { length = Length::Idle; }
                         if again.take().is_some() || refused { retries.tried = 0; }
@@ -1387,18 +1549,36 @@ impl<'a> Conversing<'a, '_> {
                         Length::Idle | Length::Long | Length::Holding => unreachable!("only a cover ends"),
                     }
                 }
-                Some((answer, heard)) = answers.next() => {
+                Some((mut answer, heard)) = answers.next() => {
+                    // Recheck the loaded World slot before any tool result or verdict continuation so
+                    // classification, World-off, or source withdrawal takes effect before the next request.
+                    let stale_world = match self.recheck_world_for_answer(&mut answer).await {
+                        Ok(changed) => changed,
+                        Err(failure) => return Ended::Failed(failure),
+                    };
                     match heard {
                         Ok(Some(note)) if course == Course::Running => {
                             let note = Words::from(note);
-                            self.handle.say(note.clone(), When::Now, None);
+                            if !stale_world
+                                && !held_waiting_for_answers
+                                && !matches!(length, Length::Holding)
+                            {
+                                self.handle.say(note.clone(), When::Now, None);
+                                pending += 1;
+                            }
                             self.steered.push(note);
-                            pending += 1;
                         }
                         Ok(_) => {}
                         Err(e) => return Ended::Failed(Failure::store(e)),
                     }
                     self.deliver(answer, &mut length);
+                    if held_waiting_for_answers && answers.is_empty() {
+                        held_waiting_for_answers = false;
+                        match self.reopen(&host.tools, retries.stripped, &mut stop, None).await {
+                            Ok(n) => pending = n,
+                            Err(ended) => return ended,
+                        }
+                    }
                 }
                 report = self.reports.recv() => match report {
                     Some(Report::Event(Event::ToolCall(call))) => {
@@ -1407,15 +1587,21 @@ impl<'a> Conversing<'a, '_> {
                         match gate {
                             Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
-                                self.deliver(Answer::Result { forget: false, id: call.id, text, is_error: true, note: None }, &mut length);
+                                let mut answer = Answer::Result { hold: false, id: call.id, text, is_error: true, note: None };
+                                if let Err(failure) = self.recheck_world_for_answer(&mut answer).await {
+                                    return Ended::Failed(failure);
+                                }
+                                self.deliver(answer, &mut length);
                             }
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let (text, is_error) = host.tool_call(&call).await;
-                                Answer::Result { forget: call.tool == "forget", id: call.id, text, is_error, note }
+                                Answer::Result { hold: call.tool == "forget", id: call.id, text, is_error, note }
                             }),
                             Gate::Shut { reason, ends } => {
-                                let answer = Answer::Result { forget: false, id: call.id, text: reason, is_error: true, note: None };
-                                self.shut(answer, ends, &mut length, &mut course);
+                                let answer = Answer::Result { hold: false, id: call.id, text: reason, is_error: true, note: None };
+                                if let Err(failure) = self.shut(answer, ends, &mut length, &mut course).await {
+                                    return Ended::Failed(failure);
+                                }
                             }
                         }
                     }
@@ -1438,11 +1624,13 @@ impl<'a> Conversing<'a, '_> {
                                     None => host.ask(&ask).await,
                                 };
                                 let (verdict, note) = noted(verdict, note);
-                                Answer::Verdict { id: ask.id, call: ask.call, verdict, note }
+                                Answer::Verdict { hold: false, id: ask.id, call: ask.call, verdict, note }
                             }),
                             Gate::Shut { reason, ends } => {
-                                let answer = Answer::Verdict { id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None };
-                                self.shut(answer, ends, &mut length, &mut course);
+                                let answer = Answer::Verdict { hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None };
+                                if let Err(failure) = self.shut(answer, ends, &mut length, &mut course).await {
+                                    return Ended::Failed(failure);
+                                }
                             }
                         }
                     }
@@ -1547,9 +1735,14 @@ impl<'a> Conversing<'a, '_> {
                     Some(Report::Event(Event::Held)) => {
                         if course != Course::Running { return Ended::Stopped; }
                         length = Length::Idle;
-                        match self.reopen(&host.tools, retries.stripped, &mut stop, None).await {
-                            Ok(n) => pending = n,
-                            Err(ended) => return ended,
+                        if !answers.is_empty() {
+                            held_waiting_for_answers = true;
+                        } else {
+                            held_waiting_for_answers = false;
+                            match self.reopen(&host.tools, retries.stripped, &mut stop, None).await {
+                                Ok(n) => pending = n,
+                                Err(ended) => return ended,
+                            }
                         }
                     }
                     Some(Report::End(end)) => return match course {
@@ -1616,14 +1809,46 @@ impl<'a> Conversing<'a, '_> {
     /// A turn the repeats end gets `hold` first, then the refusal, then `stop`. The refusal goes before the stop,
     /// which would cancel the engine's wait for it, and the engine may start its next model request once it has
     /// the refusal, before it reads the stop: the hold is what that request waits at.
-    fn shut(&mut self, answer: Answer, ends: bool, length: &mut Length<'_>, course: &mut Course) {
+    async fn recheck_world_for_answer(&mut self, answer: &mut Answer) -> Result<bool, Failure> {
+        if self.setup.world_slot_sent.is_none() {
+            return Ok(false);
+        }
+        let changed = world_slot_changed(
+            &self.services.store,
+            &*self.services.world_state,
+            self.turn,
+            self.setup.world_slot_sent.as_deref(),
+            self.setup.kind,
+            self.setup.talk,
+            self.setup.awaiting,
+            self.setup.reset_reply,
+            self.setup.final_record,
+        )
+        .await?;
+        if changed {
+            match answer {
+                Answer::Result { hold, .. } | Answer::Verdict { hold, .. } => *hold = true,
+            }
+        }
+        Ok(changed)
+    }
+
+    async fn shut(
+        &mut self,
+        mut answer: Answer,
+        ends: bool,
+        length: &mut Length<'_>,
+        course: &mut Course,
+    ) -> Result<(), Failure> {
         if ends {
             self.handle.hold();
             self.answer(answer);
             self.stop_turn(length, course);
         } else {
+            self.recheck_world_for_answer(&mut answer).await?;
             self.deliver(answer, length);
         }
+        Ok(())
     }
 
     fn push_answer(
@@ -1678,25 +1903,29 @@ impl<'a> Conversing<'a, '_> {
     fn answer(&mut self, answer: Answer) {
         match answer {
             Answer::Result {
-                forget,
+                hold,
                 id,
                 text,
                 is_error,
                 note,
             } => {
-                // A repository error can follow a committed withdrawal. Hold before the
-                // result unblocks the next request, then reopen from the saved tool result.
-                if forget {
+                // Hold before the result unblocks the next request (after a committed forget or
+                // World-slot invalidation before a tool continuation), then reopen from the saved result.
+                if hold {
                     self.handle.hold();
                 }
                 self.handle.tool_result(id, text, is_error, note);
             }
             Answer::Verdict {
+                hold,
                 id,
                 call,
                 verdict,
                 note,
             } => {
+                if hold {
+                    self.handle.hold();
+                }
                 self.stream
                     .verdict(&call, matches!(verdict, frame::Verdict::Allow));
                 self.handle.verdict(id, verdict, note);
@@ -1756,7 +1985,20 @@ impl<'a> Conversing<'a, '_> {
         tools: &Tools,
         without_images: bool,
     ) -> Result<u32, Failure> {
-        if refresh_setup_prompt(self.services, self.turn, &mut self.setup).await? {
+        if refresh_setup_prompt(self.services, self.turn, &mut self.setup).await?
+            || world_slot_changed(
+                &self.services.store,
+                &*self.services.world_state,
+                self.turn,
+                self.setup.world_slot_sent.as_deref(),
+                self.setup.kind,
+                self.setup.talk,
+                self.setup.awaiting,
+                self.setup.reset_reply,
+                self.setup.final_record,
+            )
+            .await?
+        {
             self.handle.ender().end(End::Reopened);
             while let Some(report) = self.reports.recv().await {
                 if let Report::End(end @ (End::Size | End::Store)) = report {
@@ -1777,6 +2019,8 @@ impl<'a> Conversing<'a, '_> {
                 .await
                 .map_err(Failure::store)?
         };
+        let opening_missing = self.setup.kind == Kind::App
+            && opener_missing(&self.setup.notes, &self.setup.said.text, &mut heard);
         (self.handle, self.reports) = launch(
             self.services,
             self.engine,
@@ -1785,7 +2029,19 @@ impl<'a> Conversing<'a, '_> {
             tools,
         )
         .await?;
-        self.retry(stripped);
+        if opening_missing {
+            if self.setup.awaiting || self.turn.routine {
+                self.handle.may_end_empty();
+            }
+            let mut said = self.setup.said.clone();
+            if stripped {
+                said.images.clear();
+            }
+            self.handle
+                .say(said, When::Now, Some(self.setup.notes.clone()));
+        } else {
+            self.retry(stripped);
+        }
         let mut said = 1;
         for steer in &self.steered {
             if !take_heard(&mut heard, &steer.text) {
@@ -1796,17 +2052,73 @@ impl<'a> Conversing<'a, '_> {
         Ok(said)
     }
 
-    async fn steers(&mut self) -> Result<u32, Failure> {
+    async fn steers(
+        &mut self,
+        tools: &Tools,
+        answers_in_flight: bool,
+        length: &mut Length<'_>,
+    ) -> Result<Steered, Failure> {
         if self.turn.routine || self.setup.reset_reply || super::transfer_show::review(self.turn) {
-            return Ok(0);
+            return Ok(Steered {
+                count: 0,
+                reopened: false,
+            });
         }
         let stored = steer::take(self.services, self.turn, &self.setup.timezone).await?;
+        if stored.is_empty() {
+            return Ok(Steered {
+                count: 0,
+                reopened: false,
+            });
+        }
+        // A steer can turn a social turn into protected work (`ref`/`answers`/`kind`) or arrive
+        // after World is disabled or a source changes, so reopen without the stale slot before delivery.
+        if world_slot_changed(
+            &self.services.store,
+            &*self.services.world_state,
+            self.turn,
+            self.setup.world_slot_sent.as_deref(),
+            self.setup.kind,
+            self.setup.talk,
+            self.setup.awaiting,
+            self.setup.reset_reply,
+            self.setup.final_record,
+        )
+        .await?
+        {
+            self.steered.extend(stored);
+            // Never replace the runtime while tool/approval futures still hold its `c`/`a` IDs.
+            if should_defer_world_reopen(answers_in_flight, matches!(*length, Length::Holding)) {
+                self.handle.hold();
+                if let Length::Covering { kept, .. } = mem::replace(length, Length::Holding) {
+                    self.flush_kept(kept);
+                }
+                return Ok(Steered {
+                    count: 0,
+                    reopened: false,
+                });
+            }
+            self.handle.ender().end(End::Reopened);
+            while let Some(report) = self.reports.recv().await {
+                if let Report::End(end @ (End::Size | End::Store)) = report {
+                    return Err(ended_early(&end));
+                }
+            }
+            let count = self.resume(tools, false).await?;
+            return Ok(Steered {
+                count,
+                reopened: true,
+            });
+        }
         for words in &stored {
             self.handle.say(words.clone(), When::Now, None);
         }
-        let said = u32::try_from(stored.len()).unwrap_or(u32::MAX);
+        let count = u32::try_from(stored.len()).unwrap_or(u32::MAX);
         self.steered.extend(stored);
-        Ok(said)
+        Ok(Steered {
+            count,
+            reopened: false,
+        })
     }
 
     async fn keep_reads(&mut self, host: &Host<'_>, line: &str) {
@@ -2218,5 +2530,28 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
             crate::store::report(&error);
             turn.message.clone()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{opener_missing, should_defer_world_reopen};
+
+    #[test]
+    fn opener_missing_matches_notes_plus_text_and_consumes_only_once() {
+        let mut persisted = vec!["head".to_owned(), "head\n\nhello".to_owned()];
+        assert!(!opener_missing("head", "hello", &mut persisted));
+        // Once consumed, a steer with the same body cannot pass as the opener.
+        assert!(opener_missing("head", "hello", &mut persisted));
+        let mut unpersisted = vec!["other".to_owned()];
+        assert!(opener_missing("head", "hello", &mut unpersisted));
+    }
+
+    #[test]
+    fn world_reopen_defers_while_answers_or_hold_are_active() {
+        assert!(!should_defer_world_reopen(false, false));
+        assert!(should_defer_world_reopen(true, false));
+        assert!(should_defer_world_reopen(false, true));
+        assert!(should_defer_world_reopen(true, true));
     }
 }
