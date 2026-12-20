@@ -1278,3 +1278,48 @@ async fn os_only_node_skips_generic_and_mismatched_tasks_and_takes_matching_os_t
     eq! { cl_linux.run, run_linux };
     ok! { r.end(run_linux, cl_linux.claim).await };
 }
+
+#[tokio::test]
+async fn notices_owed_uses_goal_title_skips_active_turn_and_falls_back_to_owner_words() {
+    use lina_core::talk::{self, Notice, Reference};
+
+    let r = Rec::new("notices_owed_split", 2).await;
+    let busy_goal = r.goal("Busy goal").await;
+    let idle_goal = r.goal("Idle goal").await;
+    let busy_conv: Uuid =
+        q1! { &r.s, "SELECT conversation_id FROM goals.goals WHERE goal_id = $1", busy_goal.0 };
+    let app_conv = Uuid::new_v4();
+    let data = json!({"machine": "box", "tools": []});
+    let (busy_notice, idle_notice, plain_notice) = sc! { &r.s, "alpha", |tx| {
+        tx.execute("INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES ($1, 'alpha', $2, 'running', 'm', 'low')", &[&Uuid::new_v4(), &busy_conv]).await?;
+        tx.execute("INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules) VALUES ($1, 'alpha', 'app', '', '[]'::jsonb)", &[&app_conv]).await?;
+        tx.execute("INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, scope, content, content_sha256, ts) VALUES ('u1', 'app', 'alpha', $1, $1, 'user', 'owner', 'agent', 'Last words', 'sha', now())", &[&app_conv.to_string()]).await?;
+        Ok((
+            talk::notice_add(tx, &r.agent, Notice::ToolFailing(&data), Some(busy_goal.0)).await?,
+            talk::notice_add(tx, &r.agent, Notice::ToolFailing(&data), Some(idle_goal.0)).await?,
+            talk::notice_add(tx, &r.agent, Notice::ToolFailing(&data), None).await?,
+        ))
+    }};
+
+    let mut owed = sc! { &r.s, "alpha", |tx| talk::notices_owed(tx, &r.agent).await };
+    owed.sort_by_key(|n| n.notice.0);
+    let mut got: Vec<_> = owed.into_iter().map(|n| (n.notice, n.reference)).collect();
+    let mut expected = vec![
+        (idle_notice, Reference::Title("Idle goal".into())),
+        (plain_notice, Reference::Words("Last words".into())),
+    ];
+    expected.sort_by_key(|(id, _)| id.0);
+    eq! { got, expected };
+    let second = sc! { &r.s, "alpha", |tx| talk::notices_owed(tx, &r.agent).await };
+    assert!(second.is_empty());
+
+    sc! { &r.s, "alpha", |tx| {
+        tx.execute("UPDATE talk.turns SET state = 'complete' WHERE conversation_id = $1", &[&busy_conv]).await?;
+        Ok(())
+    }};
+    got = sc! { &r.s, "alpha", |tx| talk::notices_owed(tx, &r.agent).await }
+        .into_iter()
+        .map(|n| (n.notice, n.reference))
+        .collect();
+    eq! { got, vec![(busy_notice, Reference::Title("Busy goal".into()))] };
+}

@@ -336,7 +336,9 @@ async fn one_instruction_survives_a_refused_push_and_links_only_the_committed_re
 
 #[tokio::test]
 async fn moving_a_goal_keeps_a_revoked_source_private_and_the_original_report_readable() {
-    use lina_core::talk::point::{NewReport, report_save};
+    use lina_core::goals::{self, NewReport};
+    use lina_core::store::AgentId;
+    use lina_core::talk::point;
 
     let d = Desk::open(
         "goal_source_move",
@@ -357,11 +359,15 @@ async fn moving_a_goal_keeps_a_revoked_source_private_and_the_original_report_re
         summary: "List reviewed",
         body: "Two entries remain.",
         images: &[],
-        line: "Read the review.",
         item: Some(d.goal.0),
     };
-    let saved = sc! { &d.s, "alpha", |tx| report_save(tx, conv, &report).await };
-    let path = format!("/reports/{}?version=1", saved.report);
+    let saved = sc! { &d.s, "alpha", |tx| {
+        let agent = AgentId::new("alpha");
+        let report_id = goals::report_save(tx, &agent, conv, &report).await?;
+        point::report_message(tx, conv, &report_id, "Read the review.").await?;
+        Ok(report_id)
+    }};
+    let path = format!("/reports/{saved}?version=1");
     let original = ok_json(d.raw(Method::GET, &path, vec![]).await).await;
     assert_eq!(original["body"], report.body);
 
