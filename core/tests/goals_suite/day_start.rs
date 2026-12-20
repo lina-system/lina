@@ -365,10 +365,7 @@ async fn outgoing_promotion_and_midday_change_respect_day_start_hour() {
     assert_eq!(at_06, vec![id]);
 
     // Mid-day change in extraction_calls: 0 -> 6 at 02:00 neither skips a day nor resets or double-counts 2026-12-21.
-    let take_for = |at: DateTime<Utc>, hour: u8| {
-        let day = person_day(at, Tz::UTC, hour).to_string();
-        day
-    };
+    let take_for = |at: DateTime<Utc>, hour: u8| person_day(at, Tz::UTC, hour).to_string();
     let d1 = take_for(utc("2026-12-21T01:00:00Z"), 0);
     let d2 = take_for(utc("2026-12-21T02:00:00Z"), 6);
     let d3 = take_for(utc("2026-12-21T06:00:00Z"), 6);
@@ -416,4 +413,52 @@ async fn outgoing_promotion_and_midday_change_respect_day_start_hour() {
         .with_timezone(&Utc);
     assert_eq!(person_day(dst_before, ny, 6), d("2026-03-07"));
     assert_eq!(person_day(dst_after, ny, 0), d("2026-03-08"));
+}
+
+#[tokio::test]
+async fn midday_start_hour_change_preserves_consumed_daily_spend_allowance() {
+    let db = support::database("day_start_spend_preserve");
+    let s = store(&db, 1).await;
+
+    // Pure boundary test: 0 -> 6 at 12:00Z keeps 00:00Z lower bound; 0 -> 6 -> 12 keeps 00:00Z;
+    // next day at 06:00Z rolls over cleanly to 2026-12-22T06:00Z.
+    let r1 = (1, utc("2026-12-21T12:00:00Z"), 6);
+    assert_eq!(
+        settings::effective_spend_day_start(utc("2026-12-21T13:00:00Z"), Tz::UTC, 6, &[r1]),
+        utc("2026-12-21T00:00:00Z")
+    );
+    let r2 = (2, utc("2026-12-21T14:00:00Z"), 12);
+    assert_eq!(
+        settings::effective_spend_day_start(utc("2026-12-21T15:00:00Z"), Tz::UTC, 12, &[r2, r1]),
+        utc("2026-12-21T00:00:00Z")
+    );
+    assert_eq!(
+        settings::effective_spend_day_start(utc("2026-12-22T06:00:00Z"), Tz::UTC, 6, &[r1]),
+        utc("2026-12-22T06:00:00Z")
+    );
+
+    // Real DB test against public.settings revision history.
+    shared(&s, async |tx| {
+        settings::write_day_start_hour(tx, Some(6), &by_owner()).await?;
+        Ok(())
+    })
+    .await;
+    db.sh("psql --dbname day_start_spend_preserve --command \"UPDATE public.settings SET at = '2026-12-21T12:00:00Z'::timestamptz WHERE rev = 1\"");
+    let (day_start, month_start) = shared(&s, async |tx| {
+        settings::spend_period_starts(tx, utc("2026-12-21T13:00:00Z"), Tz::UTC).await
+    })
+    .await;
+    assert_eq!(day_start, utc("2026-12-21T00:00:00Z"));
+    assert_eq!(month_start, utc("2026-12-01T06:00:00Z"));
+
+    // A settled call from 02:00Z (before the noon change 0 -> 6) remains inside the active daily window.
+    let early_call = utc("2026-12-21T02:00:00Z");
+    assert!(early_call >= day_start);
+
+    let (next_day_start, _) = shared(&s, async |tx| {
+        settings::spend_period_starts(tx, utc("2026-12-22T06:00:00Z"), Tz::UTC).await
+    })
+    .await;
+    assert_eq!(next_day_start, utc("2026-12-22T06:00:00Z"));
+    assert!(early_call < next_day_start);
 }

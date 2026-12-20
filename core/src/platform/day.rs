@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use chrono::{DateTime, Datelike, NaiveDate, TimeZone as _, Timelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, TimeZone as _, Utc};
 use chrono_tz::{GapInfo, Tz};
 
 /// The hour (`0..=23`) when a person's day begins when unset (midnight).
@@ -13,10 +13,14 @@ pub const DEFAULT_DAY_START_HOUR: u8 = 0;
 pub const OWNER_PERSON: &str = "owner";
 
 /// The single canonical function giving a person's day at `at` in `zone` when their day begins at `start_hour` (`0..=23`).
+/// Compares `at` against resolved [`day_start`] boundaries so the day never moves backwards across a DST fold.
 pub fn person_day(at: DateTime<Utc>, zone: Tz, start_hour: u8) -> NaiveDate {
-    let local = at.with_timezone(&zone);
-    let date = local.date_naive();
-    if local.hour() < u32::from(clamp_hour(start_hour)) {
+    let date = at.with_timezone(&zone).date_naive();
+    if let Some(next) = date.succ_opt()
+        && at >= day_start(next, zone, start_hour)
+    {
+        next
+    } else if at < day_start(date, zone, start_hour) {
         date.pred_opt().unwrap_or(date)
     } else {
         date
@@ -215,6 +219,33 @@ mod tests {
             d("2026-10-04")
         );
         assert_eq!(person_day(le, lh, 2), d("2026-10-05"));
+
+        // 2-hour fall-back crossing start_hour=2 in Antarctica/Troll: 2026-10-25 00:00Z is 02:00 +02,
+        // 01:00Z falls back to 00:00 +00, 01:30Z is 00:30 +00, 03:00Z is 02:00 +00. Day must not move backwards.
+        let troll: Tz = "Antarctica/Troll".parse().unwrap();
+        let (ts, te) = day_bounds(d("2026-10-25"), troll, 2);
+        assert_eq!(ts, utc("2026-10-25T00:00:00Z"));
+        assert_eq!(
+            person_day(utc("2026-10-24T23:59:59Z"), troll, 2),
+            d("2026-10-24")
+        );
+        assert_eq!(
+            person_day(utc("2026-10-25T00:30:00Z"), troll, 2),
+            d("2026-10-25")
+        );
+        assert_eq!(
+            person_day(utc("2026-10-25T01:30:00Z"), troll, 2),
+            d("2026-10-25")
+        );
+        assert_eq!(
+            person_day(utc("2026-10-25T02:30:00Z"), troll, 2),
+            d("2026-10-25")
+        );
+        assert_eq!(
+            person_day(te - chrono::Duration::seconds(1), troll, 2),
+            d("2026-10-25")
+        );
+        assert_eq!(person_day(te, troll, 2), d("2026-10-26"));
     }
 
     #[test]

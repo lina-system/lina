@@ -106,10 +106,9 @@ async fn remaining(
     zone: &str,
 ) -> Result<Room, StoreError> {
     let caps = caps(tx).await?;
-    let start_hour = crate::settings::day_start_hour(tx).await?;
     let tz = crate::day::parse_zone(zone);
-    let (day_start, _, month_start) =
-        crate::day::period_starts(crate::outgoing::now_utc(), tz, start_hour);
+    let (day_start, month_start) =
+        crate::settings::spend_period_starts(tx, crate::outgoing::now_utc(), tz).await?;
     let day_sys = crate::day::to_sys(day_start);
     let month_sys = crate::day::to_sys(month_start);
     let row = tx.query_one("WITH periods AS (SELECT $3::timestamptz AS day, $4::timestamptz AS month),

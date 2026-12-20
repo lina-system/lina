@@ -4,7 +4,10 @@ mod check;
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::time::SystemTime;
 
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio_postgres::Row;
@@ -22,6 +25,15 @@ const REVISION: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, se
 const NEWEST: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM public.settings ORDER BY rev DESC LIMIT 1";
 const PREVIOUS: &str =
     "SELECT settings FROM public.settings WHERE rev < $1 ORDER BY rev DESC LIMIT 1";
+const DAY_START_REVISIONS: &str = "WITH recent AS (
+        SELECT rev, at, settings FROM public.settings WHERE at >= $1::timestamptz
+    ), prior AS (
+        SELECT rev, at, settings FROM public.settings WHERE at < $1::timestamptz ORDER BY rev DESC LIMIT 1
+    )
+    SELECT rev, at, settings FROM recent
+    UNION ALL
+    SELECT rev, at, settings FROM prior
+    ORDER BY rev DESC";
 const INSERT: &str = "INSERT INTO public.settings (rev, by, base, settings, changes, rollback_of)
     VALUES ($1, $2, $3, $4, $5, $6)
     RETURNING rev, extract(epoch FROM at)::float8, by, base, settings";
@@ -236,6 +248,74 @@ pub async fn day_start_hour_for_person(
 ) -> Result<u8, StoreError> {
     let current = newest(tx).await?;
     Ok(day_start_hour_for(&current.settings, person_id))
+}
+
+/// Computes `(day_start, month_start)` for spending caps, preserving consumed daily allowance
+/// when `day_start_hour` moves later during the active `person_day` (e.g. `00:00 -> 06:00` at noon).
+pub async fn spend_period_starts(
+    tx: &Transaction<'_>,
+    now: DateTime<Utc>,
+    zone: Tz,
+) -> Result<(DateTime<Utc>, DateTime<Utc>), StoreError> {
+    let current_hour = day_start_hour(tx).await?;
+    let (naive_day_start, _, month_start) = crate::day::period_starts(now, zone, current_hour);
+    let lookback = crate::day::to_sys(naive_day_start - chrono::Duration::days(1));
+    let rows = tx.query(DAY_START_REVISIONS, &[&lookback]).await?;
+    let revs: Vec<(i32, DateTime<Utc>, u8)> = rows
+        .into_iter()
+        .map(|row| {
+            let rev: i32 = row.get(0);
+            let at: SystemTime = row.get(1);
+            let settings: Value = row.get(2);
+            (
+                rev,
+                DateTime::<Utc>::from(at),
+                day_start_hour_from(&settings),
+            )
+        })
+        .collect();
+    let day_start = effective_spend_day_start(now, zone, current_hour, &revs);
+    Ok((day_start, month_start.min(day_start)))
+}
+
+/// Pure helper pulling the active day's lower bound back across any same-day `day_start_hour`
+/// revisions (newest-first `(rev, at, owner_hour)`) so already-settled spending is never discarded.
+pub fn effective_spend_day_start(
+    now: DateTime<Utc>,
+    zone: Tz,
+    current_hour: u8,
+    revs_desc: &[(i32, DateTime<Utc>, u8)],
+) -> DateTime<Utc> {
+    let today = crate::day::person_day(now, zone, current_hour);
+    let mut day_start = crate::day::day_start(today, zone, current_hour);
+    let revs: Vec<_> = revs_desc
+        .iter()
+        .copied()
+        .filter(|(_, at, _)| *at <= now)
+        .collect();
+    for pair in revs.windows(2) {
+        let (_, rev_at, _) = pair[0];
+        let (_, _, prev_hour) = pair[1];
+        if rev_at < day_start {
+            break;
+        }
+        if crate::day::person_day(rev_at, zone, prev_hour) == today {
+            let prev_start = crate::day::day_start(today, zone, prev_hour);
+            if prev_start < day_start {
+                day_start = prev_start;
+            }
+        }
+    }
+    if let Some((1, first_at, _)) = revs.last()
+        && *first_at >= day_start
+        && crate::day::person_day(*first_at, zone, crate::day::DEFAULT_DAY_START_HOUR) == today
+    {
+        let r0_start = crate::day::day_start(today, zone, crate::day::DEFAULT_DAY_START_HOUR);
+        if r0_start < day_start {
+            day_start = r0_start;
+        }
+    }
+    day_start
 }
 
 /// Writes the owner's `day_start_hour` (`0..=23`, or `None` to reset to midnight) to `public.settings`.
