@@ -51,12 +51,11 @@ export function MermaidBlock({ source }: { source: string }) {
     void (async () => {
       try {
         const lib = await mermaid();
-        lib.initialize({ startOnLoad: false, securityLevel: "strict", theme: "base", themeVariables: themeVariables(), flowchart: { htmlLabels: false } });
+        lib.initialize({ startOnLoad: false, securityLevel: "strict", theme: "base", themeVariables: themeVariables() });
         const { svg } = await lib.render(id, source);
         const width = Number(/viewBox="[\d.-]+ [\d.-]+ ([\d.]+)/.exec(svg)?.[1] ?? 0);
         if (live) setDrawing({ svg, width });
       } catch (error) {
-        document.getElementById(`d${id}`)?.remove();
         if (live) setDrawing({ error: oneLine(error) });
       }
     })();
