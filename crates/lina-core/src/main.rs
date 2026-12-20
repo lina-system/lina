@@ -128,7 +128,7 @@ enum Error {
     #[error("{0}")]
     Model(String),
     #[error(
-        "migration {0} is numbered below {1}, the highest this store has applied; renumber it above every migration on dev"
+        "migration {0} is numbered below {1}, the highest this store has applied; renumber it above every migration on main"
     )]
     MigrationBelow(&'static str, String),
     #[error("{0}")]

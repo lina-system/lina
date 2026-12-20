@@ -11,8 +11,8 @@ Every job of `ci.yml` belongs to stages, and each stage has a time budget:
 | --- | --- | --- | --- |
 | Pull request | `pull_request` | Affected Linux checks, including talk smoke and targeted lens and browser checks | 30 min |
 | Merge queue | `merge_group` | Affected checks plus macOS, with identical-tree reuse | 35 min |
-| After a merge | `push` to `dev` | Detection, contract skip verification and Linux cache warming | 30 min |
-| Nightly | `schedule` on `dev` | Full talk, ARM, lens, Linux binaries and macOS sweep. Only browser self-tests skip | 60 min |
+| After a merge | `push` to `main` | Detection, contract skip verification and Linux cache warming | 30 min |
+| Nightly | `schedule` on `main` | Full talk, ARM, lens, Linux binaries and macOS sweep. Only browser self-tests skip | 60 min |
 
 `.github/ci-stages.yml` names each job's stages and expected minutes (the p90 of its passing runs). `tests/ci/test_ci_stages.py`, part of the required **CI script tests**, fails when a job of `ci.yml` has no row there, when its row's stages differ from the events its `if:` starts it on, when a stage's longest chain of jobs along `needs` passes its budget, or when a pull request would start a macOS job. To add or move a check, add its row with the stage and the expected minutes in the same change. A check that does not fit its stage's budget goes to a later stage, not into a larger budget.
 
@@ -20,16 +20,16 @@ Every Monday at 03:43 UTC, `queue-trend.yml` checks completed, non-cancelled `me
 
 GitHub Actions workflows live in `.github/workflows/`.
 
-- `ci.yml` ("CI"): runs on pull requests into `dev` and `main`, merge-queue entries (`merge_group`), pushes to `dev`, and `workflow_dispatch`. The first job (`detect`) runs `scripts/ci/classify_changes.py` so unaffected lanes skip cleanly (plain Markdown docs and `changelog.d/` changes skip Rust, engine, and contract lanes, except `docs/core/engine.md` and `docs/api/*.yaml`; `tests/browser/` changes run only the `browser` lane; wide fan-out triggers on `.github/workflows/ci.yml` and `.github/actions/`), and `scripts/ci/queue_tested.py` so a merge-queue entry skips jobs that already passed on an identical pull-request tree.
+- `ci.yml` ("CI"): runs on pull requests into `main`, merge-queue entries (`merge_group`), pushes to `main`, and `workflow_dispatch`. Its branch filters, and those of the other workflows, still name `dev` too, so the pull request, queue and push events of the trunk keep working on either name while `dev` is renamed to `main`. The first job (`detect`) runs `scripts/ci/classify_changes.py` so unaffected lanes skip cleanly (plain Markdown docs and `changelog.d/` changes skip Rust, engine, and contract lanes, except `docs/core/engine.md` and `docs/api/*.yaml`; `tests/browser/` changes run only the `browser` lane; wide fan-out triggers on `.github/workflows/ci.yml` and `.github/actions/`), and `scripts/ci/queue_tested.py` so a merge-queue entry skips jobs that already passed on an identical pull-request tree.
 - `app-native.yml` ("App native"): checks the `app/native/` workspace skeleton on macOS.
 - `cargo-deny.yml` ("Rust dependency policy"): checks `deny.toml` bans and sources on pull requests touching Cargo manifests, lockfiles, `deny.toml`, or the workflow, and checks advisories daily or on lockfile changes.
 - `codeql-swift.yml` ("Swift static analysis"): static Swift analysis for `helper/macos/` (non-required).
-- `codex-review-gate.yml` ("Merge gates") and `merge-gate-signal.yml` ("Merge gate signal"): set the `Automated review`, `Linked issue`, `dev green`, and `Manifesto freeze` commit statuses via `scripts/ci/codex_review_gate.py`.
+- `codex-review-gate.yml` ("Merge gates") and `merge-gate-signal.yml` ("Merge gate signal"): set the `Automated review`, `Linked issue`, `main green` (also posted as `dev green`), and `Manifesto freeze` commit statuses via `scripts/ci/codex_review_gate.py`.
 - `ui-qa.yml` ("UI QA"): runs browser QA against `app/.agents/skills/verify-lina-app/` on `ui`-labelled pull requests.
-- `flaky-checks.yml` ("Flaky checks", not required): after each CI run that passed, `scripts/ci/flaky_checks.py` compares it with the run's earlier attempts and, for a merge-queue or `dev` push run, with the failed or cancelled merge-queue and push runs of the last 7 days that have the same tree (a pull request's run is compared only with its own attempts: its record names the branch head, not the merge it tested). Each check that failed there and then passed here gets one comment in the open issue "CI: checks that failed and then passed on the same tree", naming the failed and passed runs and the tests its failed log names (cargo, pytest, bun, Playwright, `node --test` in TAP or spec form). A test recorded twice within 7 days, under any check, or a check whose log names none, gets one `Upkeep (rolling)` issue. It checks out only that script from `dev` and never runs a pull request's code.
+- `flaky-checks.yml` ("Flaky checks", not required): after each CI run that passed, `scripts/ci/flaky_checks.py` compares it with the run's earlier attempts and, for a merge-queue or `main` push run, with the failed or cancelled merge-queue and push runs of the last 7 days that have the same tree (a pull request's run is compared only with its own attempts: its record names the branch head, not the merge it tested). Each check that failed there and then passed here gets one comment in the open issue "CI: checks that failed and then passed on the same tree", naming the failed and passed runs and the tests its failed log names (cargo, pytest, bun, Playwright, `node --test` in TAP or spec form). A test recorded twice within 7 days, under any check, or a check whose log names none, gets one `Upkeep (rolling)` issue. It checks out only that script from the default branch and never runs a pull request's code.
 - `cancel-dequeued-runs.yml` ("Cancel dequeued runs", not required): when the merge queue deletes a group's `gh-readonly-queue/` branch, `scripts/ci/cancel_dequeued.py` cancels the `merge_group` runs still going on it. The queue rebuilds the groups behind a failed entry and leaves their old runs going on a tree nobody will merge.
 
-## Required checks on `dev` and `main`
+## Required checks on `main`
 
 Skipped checks count as passed so unrelated diffs do not block. The ruleset requires these 23 checks by exact name.
 
@@ -40,14 +40,14 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Rust tests (macOS)** | `ci.yml` | `cargo test --locked --package lina-core` on macOS (Homebrew Postgres with pgvector, no locale) for [selected queue paths](#macos-jobs-run-in-the-merge-queue), repair PRs, manual runs and every [nightly run](#nightly-run). |
 | **CI script tests** | `ci.yml` | `pytest tests/ci` passes when `tests/ci/`, `scripts/ci/`, `.github/`, `crates/lina-core/tests/` or `crates/lina-core/Cargo.toml` change. |
 | **Library script tests** | `ci.yml` | `check_library_tests.py` passes, and `node --test`, `bun test`, and `statechart` (with pinned TLC and Lean) pass when `library/`, `scripts/ci/check_library_tests.py`, `ci.yml`, or `.github/actions/` change. |
-| **LINA Helper (macOS)** | `ci.yml` | Swift tests, `unlock` native checks, and helper app build pass when `helper/`, `ci.yml`, or `.github/actions/` change in a merge-queue entry or a `dev-red-fix` pull request. [Skipped on a pull request](#macos-jobs-run-in-the-merge-queue). |
+| **LINA Helper (macOS)** | `ci.yml` | Swift tests, `unlock` native checks, and helper app build pass when `helper/`, `ci.yml`, or `.github/actions/` change in a merge-queue entry or a `main-red-fix` (or `dev-red-fix`) pull request. [Skipped on a pull request](#macos-jobs-run-in-the-merge-queue). |
 | **App (build, test and capture)** | `ci.yml` | In `app/`: `check:personal`, `npm run generate` (clean git diff on `src/api`), `npm test`, `npm run build`, and Playwright captures pass. |
 | **Engine contract** | `ci.yml` | Requires both parallel jobs. One runs `engine_talk`, the other runs `python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only` for `node_suite`, `calendar_reader`, `worker_engine` and `transfer_general`. Each builds its own `lina-engine`. |
 | **Engine contract (goal)** | `ci.yml` | All three partitions of `goal_suite`, `voice`, `engine_contract`, `contract`, `engine_api` and `todo_suite` must pass against a built `lina-engine`. |
 | **Engine checks** | `ci.yml` | `bun lina/checks/provider-login.ts` and `bun run check:ts` pass when `engine/`, `crates/lina-mock-magpie/`, `ci.yml`, or `.github/actions/` change. |
-| **Engine add-on and binary (linux-x64)** | `ci.yml` | Native add-on and `lina-engine` build and `--version` check pass on `ubuntu-24.04` when the `engine` lane is on (also warms the `dev` cache on `dev` push). |
+| **Engine add-on and binary (linux-x64)** | `ci.yml` | Native add-on and `lina-engine` build and `--version` check pass on `ubuntu-24.04` when the `engine` lane is on (also warms the `main` cache on `main` push). |
 | **Engine add-on and binary (linux-arm64)** | `ci.yml` | Same on `ubuntu-24.04-arm`. |
-| **Engine add-on and binary (darwin-arm64)** | `ci.yml` | On `macos-15`, build the native add-on and package `lina-node` and `lina-engine`. Every run of this job checks both unpacked binaries for arm64 support and runs both `--version` commands. Only the [nightly run](#nightly-run) and manual runs upload the archive; a `dev` push skips this job. [Skipped on a pull request](#macos-jobs-run-in-the-merge-queue). |
+| **Engine add-on and binary (darwin-arm64)** | `ci.yml` | On `macos-15`, build the native add-on and package `lina-node` and `lina-engine`. Every run of this job checks both unpacked binaries for arm64 support and runs both `--version` commands. Only the [nightly run](#nightly-run) and manual runs upload the archive; a `main` push skips this job. [Skipped on a pull request](#macos-jobs-run-in-the-merge-queue). |
 | **Engine tests (lina)** | `ci.yml` | `bun test lina/test` passes against `lina-mock-magpie` when the `engine` lane is on. |
 | **Engine tests (workspace)** | `ci.yml` | `bun run ci:test:ts:workspace` passes when the `engine` lane is on. |
 | **Engine tests (native packages)** | `ci.yml` | `bun run ci:test:ts:native` passes when the `engine` lane is on. |
@@ -56,7 +56,7 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Engine tests (coding-agent native)** | `ci.yml` | `bun run ci:test:coding-agent:native` passes when the `engine` lane is on. |
 | **Automated review** | `codex-review-gate.yml` | No unresolved P0 or P1 automated review findings on the current head. |
 | **Linked issue** | `codex-review-gate.yml` | Pull request body closes an open issue in this repository or carries the `no-issue` label. |
-| **dev green** | `codex-review-gate.yml` | Latest `dev` push CI run passed, or the pull request carries `dev-red-fix` (fixing dev's red without adding new failures) or `dev-red-approved`. |
+| **main green** | `codex-review-gate.yml` | Latest `main` push CI run passed, or the pull request carries `main-red-fix` (fixing main's red without adding new failures) or `main-red-approved`. The gate posts the same verdict as `dev green` too, and takes `dev-red-fix` and `dev-red-approved` as the same labels. Until `main` has its first push run, the latest finished `dev` push run of `ci.yml` counts only when it passed on main's exact head ([switch](#the-switch-from-dev-to-main)). |
 | **Manifesto freeze** | `codex-review-gate.yml` | The administrator [records the owner's decision](#protected-document-review) for each changed document. The queue checks the reviewed editions again. |
 
 ### Advisory checks
@@ -70,11 +70,11 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Linux binaries (x64)** and **Linux binaries (arm64)** | Skip | Upload both native builds for seven days |
 | **Browser task suite** | `tests/browser/` (including its fixture target) or `scripts/ci/browser-apt.sh` | Manual only |
 
-The lens and browser paths also apply to CI edits. An unknown diff runs both. The stage table describes ordinary runs without `dev-red-fix`.
+The lens and browser paths also apply to CI edits. An unknown diff runs both. The stage table describes ordinary runs without a red-fix label.
 
 ### Linux workspace and goal partitions
 
-Each runner builds with the dependency cache warmed on `dev`. `cargo nextest list --partition` assigns
+Each runner builds with the dependency cache warmed on `main`. `cargo nextest list --partition` assigns
 tests by binary and test name. `scripts/ci/cargo_test_parallel.py` runs the selected cases together
 with `--exact` so they share one Postgres cluster per binary. An ignored or missing case fails the
 run. The forge timing test runs alone at the end of its partition. Only the required aggregate
@@ -110,34 +110,43 @@ Only the owner approves the text. One explicit reply in conversation can cover s
 
 GitHub verifies the current administrator, label event, comment author, revision and queued file contents. It cannot verify the private conversation or distinguish people using the same account. The delegate is responsible for recording the owner's actual decision and checking it again before enqueueing.
 
-## Merge queue and `dev` push split
+## Merge queue and `main` push split
 
-The `dev` merge queue verifies every merge commit before it lands on `dev`, so `ci.yml` splits work across events instead of running the same jobs twice.
+The `main` merge queue verifies every merge commit before it lands on `main`, so `ci.yml` splits work across events instead of running the same jobs twice.
 
 - **Pull request and `merge_group`** run the affected required and [advisory checks](#advisory-checks) above. In `merge_group`, `scripts/ci/queue_tested.py` skips jobs already passed on an identical pull-request tree.
-- **Push to `dev`** skips the merge-queue tests. `Engine contract` verifies both parts skipped. The Linux engine targets warm caches when the `engine` lane changes. `Test image cache (x64)` saves the Postgres image.
+- **Push to `main`** skips the merge-queue tests. `Engine contract` verifies both parts skipped. The Linux engine targets warm caches when the `engine` lane changes. `Test image cache (x64)` saves the Postgres image.
 - Only nightly and manual runs upload `lina-darwin-arm64`. Extract `lina-darwin-arm64.tar.gz` from the download and unpack it with `tar -xzf lina-darwin-arm64.tar.gz`. The archive preserves executable permissions. Run `./lina-node --version` and `./lina-engine --version` to check the pair before use.
 - **`workflow_dispatch`:** runs every suite in full.
 - **Nightly (`schedule`):** see [Nightly run](#nightly-run).
 
 ### Nightly run
 
-Every night at 17:17 UTC (02:17 KST) `ci.yml` runs on `dev` with full talk in place of smoke and without browser package self-tests. It has a concurrency group of its own, so a push to `dev` does not replace it while it waits.
+Every night at 17:17 UTC (02:17 KST) `ci.yml` runs on the default branch, `main`, with full talk in place of smoke and without browser package self-tests. It has a concurrency group of its own, so a push to `main` does not replace it while it waits.
 
-At 17:17 UTC the Release workflow runs on `dev` as well: the whole release build with its macOS engine, which a pull request leaves out ([lina#2055](https://github.com/lina-system/lina/issues/2055)).
+At 17:17 UTC the Release workflow runs on `main` as well: the whole release build with its macOS engine, which a pull request leaves out ([lina#2055](https://github.com/lina-system/lina/issues/2055)).
 
-- **A red night:** `nightly-ci.yml` ("Nightly CI report") opens the issue "CI: the nightly CI run on dev is red" or "CI: the nightly Release run on dev is red" with the failed jobs, or comments on it when it is open. The next green nightly run of the same workflow closes it.
-- **A release:** the Release workflow fails a tag while the trunk's last finished full run, nightly or manual (`workflow_dispatch`), is red or none has finished yet (the trunk is the default branch, `dev` or `main`), or while the tagged commit has no nightly or manual CI run that passed (`scripts/release/ci_passed.py`). Push and merge-queue runs never count: they skip the macOS checks. To release without waiting for the night, run `gh workflow run ci.yml --ref <trunk>` on the head to tag and tag it once that run passes; otherwise start one with `gh workflow run ci.yml --ref <tag>` and re-run the release.
+- **A red night:** `nightly-ci.yml` ("Nightly CI report") opens the issue "CI: the nightly CI run on main is red" or "CI: the nightly Release run on main is red" with the failed jobs, or comments on it when it is open. The next green nightly run of the same workflow closes it. An issue still titled "on dev" from before the switch is the same issue.
+- **A release:** the Release workflow fails a tag while the trunk's last finished full run, nightly or manual (`workflow_dispatch`), is red or none has finished yet (the trunk is the default branch, `main`), or while the tagged commit has no nightly or manual CI run that passed (`scripts/release/ci_passed.py`). Push and merge-queue runs never count: they skip the macOS checks. To release without waiting for the night, run `gh workflow run ci.yml --ref <trunk>` on the head to tag and tag it once that run passes; otherwise start one with `gh workflow run ci.yml --ref <tag>` and re-run the release.
 
 ### Automatic revert proposals
 
-After the first failed `dev` push or nightly CI attempt, `auto-revert.yml` records the failure in a push issue or the existing nightly issue. It retries failed jobs once only if the previous run of the same kind passed on the merge's first parent, one merged PR matches and `dev` still points at that merge. Store migrations always need manual recovery. An ambiguous history, a later change that may depend on the merge, a flaky retry or a failed publication leaves the reason on the issue.
+After the first failed push or nightly CI attempt on the default branch, `auto-revert.yml` records the failure in a push issue or the existing nightly issue. It retries failed jobs once only if the previous run of the same kind passed on the merge's first parent, one merged PR matches and the default branch still points at that merge. Store migrations always need manual recovery. An ambiguous history, a later change that may depend on the merge, a flaky retry or a failed publication leaves the reason on the issue.
 
-If the same jobs fail again, the repository App opens a draft `dev-red-fix` PR restoring the first parent's tree. Check the linked attempts and coordinate with the [repair owner](delivery.md#when-dev-turns-red). A maintainer verifies that the failure is fixed and normal PR checks are green before marking it ready and [enqueueing it](delivery.md#enqueue). If the failing job skipped, verify it separately. The workflow never approves, enqueues or pushes to `dev`.
+If the same jobs fail again, the repository App opens a draft `<trunk>-red-fix` PR (`main-red-fix` after the switch) restoring the first parent's tree. Check the linked attempts and coordinate with the [repair owner](delivery.md#when-main-turns-red). A maintainer verifies that the failure is fixed and normal PR checks are green before marking it ready and [enqueueing it](delivery.md#enqueue). If the failing job skipped, verify it separately. The workflow never approves, enqueues or pushes to the trunk.
+
+### The switch from `dev` to `main`
+
+Land the transition on `dev` first. Once its push checks pass and the queue is empty, rename the trunk to `main`.
+The following checks stay in effect throughout the switch.
+
+- The pull request, merge-queue, push and Release pull request filters name both branches. Jobs that act on the trunk (Auto revert, the nightly report, the merge gates and the advisories) compare a run's branch with the repository's default branch, and the scripts take the default branch from the event or `origin/HEAD`, falling back to `main` (`scripts/trunk.py`).
+- The merge gate posts one verdict as both `main green` and `dev green`, and takes `main-red-fix`/`dev-red-fix` and `main-red-approved`/`dev-red-approved` as the same labels, so the ruleset can move from `dev green` to `main green` without a gap.
+- Right after the rename `main` has no push run, and the merge that would start one waits for `main green`. Only while `ci.yml` has no push run on `main` at all (running, cancelled or finished), and only when the default branch is `main`, `scripts/ci/codex_review_gate.py` reads main's head commit and passes `main green` if every `ci.yml` push run of this repository on `dev` at that exact commit finished and passed. A missing, running, red, cancelled or mismatched run (another commit, branch, event, workflow or repository) leaves the gate pending. The first push run on `main` ends this for good.
 
 ### macOS jobs run in the merge queue
 
-`platform_lane()` in `scripts/ci/classify_changes.py` sets both `macos` and `arm64`. Queue entries run Rust tests on macOS and Clippy and Rust tests on Linux arm64 for these changes, or when detection fails. Each job can reuse its own successful result on the same tree. Both run nightly, on manual runs and on repair PRs labeled `dev-red-fix` or `main-red-fix`. Both skip ordinary PRs and pushes.
+`platform_lane()` in `scripts/ci/classify_changes.py` sets both `macos` and `arm64`. Queue entries run Rust tests on macOS and Clippy and Rust tests on Linux arm64 for these changes, or when detection fails. Each job can reuse its own successful result on the same tree. Both run nightly, on manual runs and on repair PRs labeled `main-red-fix` or `dev-red-fix`. Both skip ordinary PRs and pushes.
 
 - Node capacity, placement, goals, workers, judge checks, scheduler scripts and their selected tests. Under `crates/lina-core/`, `_PLATFORM_CORE_PATHS` also includes `src/memory/pages/history.rs`, `src/memory/reembed.rs`, `src/model/parts.rs`, `src/serve/oauth.rs`, `src/tools/skill_view.rs`, `tests/engine_local/reembed.rs` and the `tests/talk/secrets` prefix.
 - Locale and platform paths under `crates/`, `helper/`, and paths containing `macos`, `darwin`, `launchd` or `keychain` outside `app/`, `engine/` and `tests/browser/`.
@@ -147,7 +156,7 @@ If the same jobs fail again, the repository App opens a draft `dev-red-fix` PR r
 
 ## The tests' Postgres image
 
-`Rust tests (Linux)`, `Rust tests (Linux arm64)`, both parts of `Engine contract`, `Engine contract (goal)` and `App (build, test and capture)` (for `app/tests/oauth.spec.ts`) start Postgres from the pinned `pgvector/pgvector` image of `services/store/compose.yaml`. Before their tests, `.github/actions/test-image` (`scripts/ci/test_image.py`) loads it from the Actions cache, keyed by OS, architecture and the pinned digest, and keeps it only when its id is the one recorded when it was pulled by that digest. On a miss it pulls the image by its digest, up to five times with 15, 30, 60 and 120 seconds between attempts, each failure a warning that names the pull, and checks the digest. It names the image `lina-test-postgres:<digest>` in `LINA_TEST_IMAGE`, which the tests' `support` module runs instead of pulling. `Test image cache (x64)` saves it on push to `dev`. `Rust tests (Linux arm64)` saves the ARM copy nightly.
+`Rust tests (Linux)`, `Rust tests (Linux arm64)`, both parts of `Engine contract`, `Engine contract (goal)` and `App (build, test and capture)` (for `app/tests/oauth.spec.ts`) start Postgres from the pinned `pgvector/pgvector` image of `services/store/compose.yaml`. Before their tests, `.github/actions/test-image` (`scripts/ci/test_image.py`) loads it from the Actions cache, keyed by OS, architecture and the pinned digest, and keeps it only when its id is the one recorded when it was pulled by that digest. On a miss it pulls the image by its digest, up to five times with 15, 30, 60 and 120 seconds between attempts, each failure a warning that names the pull, and checks the digest. It names the image `lina-test-postgres:<digest>` in `LINA_TEST_IMAGE`, which the tests' `support` module runs instead of pulling. `Test image cache (x64)` saves it on push to `main`. `Rust tests (Linux arm64)` saves the ARM copy nightly.
 
 ## Runners and toolchain
 

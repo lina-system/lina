@@ -1,7 +1,8 @@
 name: Merge gates
 
 # Sets four merge gates on a pull request's head commit. During the rename, the trunk gate
-# posts both "dev green" and "main green". The dev ruleset requires the former.
+# posts both "dev green" and "main green". The ruleset requires "dev green" until the switch
+# and "main green" after it.
 # The latest trunk push must pass unless a fix removes failures without introducing new
 # ones or an administrator approves the merge. Both dev- and main-prefixed red labels work.
 # The other gates are "Automated review", "Linked issue" and "Manifesto freeze".
@@ -13,8 +14,8 @@ name: Merge gates
 # public repositories. A pull request's opened, synchronize, reopened, edited, labeled and
 # unlabeled events start Merge gate signal, which has no token and runs nothing. This
 # workflow runs from the default branch when that signal completes, checks out the gate
-# script from the default branch, and judges that one pull request. A finished dev push CI
-# run changes both trunk statuses for every open pull request, so it sets those two on them
+# script from the default branch, and judges that one pull request. A finished CI push run of the
+# default branch changes both trunk statuses for every open pull request, so it sets those two on them
 # all. A pull request's own finished CI run judges that pull request alone, and a merge
 # group's CI run judges nothing here: its merge_group event does (#451: a sweep for every
 # CI run spent the job token's hourly API limit). Codex edits one summary comment per
@@ -29,7 +30,7 @@ on:
     workflows: [CI, "Merge gate signal"]
     types: [completed]
   # The merge queue waits for every required check on its own merge commit.
-  # The script still checks itself out from dev, so the queued change cannot rewrite the verdict.
+  # The script still checks itself out from the default branch, so the queued change cannot rewrite the verdict.
   merge_group:
     types: [checks_requested]
     branches: [dev, main]
@@ -39,7 +40,7 @@ permissions: {}
 concurrency:
   # A signal run queues with its own pull request, and so does a pull request's CI run: a
   # newer run of the group replaces a pending one, which judges the same pull request. Only a
-  # dev push's CI run sweeps, in `all`. A CI run that judges nothing gets a group of its own,
+  # default branch push's CI run sweeps, in `all`. A CI run that judges nothing gets a group of its own,
   # so it never replaces a pending sweep or a pull request's run (#451).
   group: merge-gates-${{ github.event.merge_group.head_ref || github.event.pull_request.number || github.event.issue.number || (github.event.workflow_run.name == 'Merge gate signal' && (github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_branch)) || (github.event.workflow_run.name == 'CI' && (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == github.event.repository.default_branch && 'all' || github.event.workflow_run.pull_requests[0].number || format('none-{0}', github.run_id))) || 'all' }}
   cancel-in-progress: false
@@ -77,7 +78,7 @@ jobs:
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
           TRIGGER_WORKFLOW: ${{ github.event.workflow_run.name }}
           TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
-          # A dev push sweeps; a CI run of a pull request names it; any other CI run is neither.
+          # A push to the default branch sweeps; a CI run of a pull request names it; any other CI run is neither.
           CI_SWEEP: ${{ github.event.workflow_run.name == 'CI' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == github.event.repository.default_branch }}
           CI_PR: ${{ github.event.workflow_run.name == 'CI' && github.event.workflow_run.pull_requests[0].number || '' }}
           # Empty unless this run was started by Merge gate signal and the event named the pull request.
@@ -86,12 +87,12 @@ jobs:
           QUEUE_SHA: ${{ github.event.merge_group.head_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          # The gate script comes from dev. Until the pull request that adds it has merged, a review
-          # or comment event on that pull request finds no script on dev: say so and post nothing.
-          # Once it is on dev a missing script cannot pass anything, since the required statuses
+          # The gate script comes from the default branch. Until the pull request that adds it has merged, a
+          # review or comment event on that pull request finds no script there: say so and post nothing.
+          # Once it is there a missing script cannot pass anything, since the required statuses
           # then never arrive and the pull request waits.
           if [ ! -f scripts/ci/codex_review_gate.py ]; then
-            echo "::notice::scripts/ci/codex_review_gate.py is not on dev yet; no statuses posted"
+            echo "::notice::scripts/ci/codex_review_gate.py is not on the default branch yet; no statuses posted"
             exit 0
           fi
           # Use the pull request number from the event. When that value is missing or not a
@@ -112,7 +113,7 @@ jobs:
           if [ -z "$PR" ] && [ "$TRIGGER_WORKFLOW" = "CI" ] && [ "$CI_SWEEP" != "true" ]; then
             case "$CI_PR" in
               ''|*[!0-9]*)
-                echo "::notice::CI run ${TRIGGER_RUN_ID} is neither a dev push nor a pull request's; no statuses posted"
+                echo "::notice::CI run ${TRIGGER_RUN_ID} is neither a push to the default branch nor a pull request's; no statuses posted"
                 exit 0
                 ;;
             esac

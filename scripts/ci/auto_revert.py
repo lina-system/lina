@@ -1,4 +1,4 @@
-"""Decide whether a failed dev CI run warrants a revert pull request."""
+"""Decide whether a failed CI run of the trunk warrants a revert pull request."""
 
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -25,7 +25,7 @@ class Merge:
     paths: tuple[str, ...]
 
 
-MOVED = "Later changes on dev may depend on this merge. Check them before reverting."
+MOVED = "Later changes on the trunk may depend on this merge. Check them before reverting."
 
 
 def blocker(run: Run, history: Iterable[Run], merge: Merge) -> str | None:
@@ -34,8 +34,8 @@ def blocker(run: Run, history: Iterable[Run], merge: Merge) -> str | None:
     if len(merge.parents) != 2:
         return "Ambiguous culprit. Expected one two-parent merge."
     if len(merge.pulls) != 1:
-        return "Ambiguous culprit. Expected one merged PR into dev."
-    earlier = (item for item in history if item["head_branch"] == "dev" and item["event"] == run["event"]
+        return "Ambiguous culprit. Expected one merged PR into the trunk."
+    earlier = (item for item in history if item["head_branch"] == run["head_branch"] and item["event"] == run["event"]
                and item["run_number"] < run["run_number"])
     previous = max(earlier, key=lambda item: item["run_number"], default=None)
     if not previous or previous["head_sha"] != merge.parents[0]:

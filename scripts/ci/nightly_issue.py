@@ -1,10 +1,11 @@
-"""Keep one issue open per workflow while its nightly run on dev is red.
+"""Keep one issue open per workflow while its nightly run on the trunk is red.
 
 Usage: nightly_issue.py <run id>   (GH_TOKEN, REPO; the Nightly CI report workflow runs it after each nightly run)
 
 A failed nightly run of a workflow (CI, Release) opens that workflow's issue (title()), or comments on it when it is
 open, naming the failed jobs. A passed nightly run of the same workflow closes it; another workflow's run leaves it. The
-nightly runs carry the macOS checks a push to dev and a pull request skip (docs/development/ci.md).
+nightly runs carry the macOS checks a push to the trunk and a pull request skip (docs/development/ci.md). The issue
+names the branch the night ran on; one opened while the trunk was still named dev is commented on and closed too.
 """
 
 from __future__ import annotations
@@ -17,8 +18,17 @@ from collections.abc import Callable
 
 Api = Callable[..., object]
 
-def title(workflow: str) -> str:
-    return f"CI: the nightly {workflow} run on dev is red"
+FORMER_TRUNK = "dev"
+
+
+def title(workflow: str, branch: str) -> str:
+    return f"CI: the nightly {workflow} run on {branch} is red"
+
+
+def titles(workflow: str, branch: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys((title(workflow, branch), title(workflow, FORMER_TRUNK))))
+
+
 UPKEEP_MILESTONE = "Upkeep (rolling)"
 
 
@@ -34,9 +44,9 @@ def _paged(api: Api, path: str, key: str | None = None) -> list[dict]:
         page += 1
 
 
-def _open_issue(api: Api, repo: str, name: str) -> dict | None:
+def _open_issue(api: Api, repo: str, *names: str) -> dict | None:
     for issue in _paged(api, f"repos/{repo}/issues?state=open&labels=ci&sort=created"):
-        if issue["title"] == name and "pull_request" not in issue:
+        if issue["title"] in names and "pull_request" not in issue:
             return issue
     return None
 
@@ -46,7 +56,7 @@ def report(api: Api, repo: str, run_id: int) -> str:
     if run["event"] != "schedule":
         return "not a nightly run"
     if run["conclusion"] == "success":
-        issue = _open_issue(api, repo, title(run["name"]))
+        issue = _open_issue(api, repo, *titles(run["name"], run["head_branch"]))
         if issue is None:
             return "green, no issue open"
         link = f"[run {run_id}]({run['html_url']}) at `{run['head_sha'][:7]}`"
@@ -59,19 +69,21 @@ def report(api: Api, repo: str, run_id: int) -> str:
 
 def nightly_failure(api: Api, repo: str, run: dict) -> tuple[str, int]:
     run_id = run["id"]
-    name = title(run["name"])
+    names = titles(run["name"], run["head_branch"])
     link = f"[run {run_id}]({run['html_url']}) at `{run['head_sha'][:7]}`"
     jobs = _paged(api, f"repos/{repo}/actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs", "jobs")
     failed = sorted(job["name"] for job in jobs if job.get("conclusion") in ("failure", "timed_out", "cancelled"))
     text = f"{link} ended `{run['conclusion']}`. Failed: " + (", ".join(f"`{name}`" for name in failed) or "none named")
-    return record_failure(api, repo, name, text,
+    return record_failure(api, repo, names[0], text,
                           "A release tag waits until a nightly run passes (docs/development/ci.md). "
                           "This issue closes itself on the next green nightly run.",
-                          "A nightly run on dev passes.")
+                          f"A nightly run on {run['head_branch']} passes.", also=names[1:])
 
 
-def record_failure(api: Api, repo: str, name: str, text: str, summary: str, done: str) -> tuple[str, int]:
-    issue = _open_issue(api, repo, name)
+def record_failure(api: Api, repo: str, name: str, text: str, summary: str, done: str,
+                   also: tuple[str, ...] = ()) -> tuple[str, int]:
+    """Comment on the open issue titled `name` (or one of the older titles in `also`), or open one titled `name`."""
+    issue = _open_issue(api, repo, name, *also)
     if issue is not None:
         api(f"repos/{repo}/issues/{issue['number']}/comments", method="POST", body={"body": text})
         return "commented on", issue["number"]

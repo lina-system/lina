@@ -2,7 +2,7 @@
 """Fail when a store migration shipped in a release tag was modified, deleted, or renamed.
 
 The baseline is the previous release tag, never a branch: the audit runs on a candidate that is
-already on dev, so origin/dev would compare the candidate with itself. Against that same tag it
+already on main, so origin/main would compare the candidate with itself. Against that same tag it
 also runs check_migration_numbers.py and check_migration_data.py on the migrations the release
 interval added.
 

@@ -28,7 +28,7 @@ from pathlib import Path
 
 ALPHA = re.compile(r"^0\.1\.0-alpha\.([1-9][0-9]*)$")
 RELEASE = re.compile(r"^0\.([1-9][0-9]*)\.(0|[1-9][0-9]*)$")
-# The trunk is renamed from dev to main after M3.6 closes; a release is a commit of either name.
+# The trunk is main. Until the rename it was named dev, and a commit tagged across the rename may name either.
 TRUNK = {"main", "dev"}
 # A row names a milestone by its whole first cell (`0.2.0`), an epic by the issue number it starts with (`#2059 World`).
 VERSION_CELL = re.compile(r"^0\.[0-9]+\.[0-9]+$")

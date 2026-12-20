@@ -337,6 +337,107 @@ def test_a_rerun_of_a_green_dev_push_is_not_green(monkeypatch):
     assert fix.state == "failure"
 
 
+MAIN_HEAD = "7" * 40
+
+
+def _former_push(**changes: Any) -> dict[str, Any]:
+    """The passed CI push run of dev at the commit main's head is after the rename."""
+    return {"id": 9, "run_number": 5, "status": "completed", "conclusion": "success", "run_attempt": 1,
+            "event": "push", "head_branch": "dev", "head_sha": MAIN_HEAD, "path": ".github/workflows/ci.yml",
+            "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}, **changes}
+
+
+def _bridge_api(monkeypatch, *, main_pushes: dict[str, Any] | None = None, default: str = "main",
+                ref: dict[str, Any] | None = None, former: list[dict[str, Any]] | None = None) -> list[str]:
+    reads: list[str] = []
+    answers = {
+        f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=20":
+            main_pushes if main_pushes is not None else {"total_count": 0, "workflow_runs": []},
+        f"repos/{REPO}": {"default_branch": default},
+        f"repos/{REPO}/git/ref/heads/main": {"object": ref if ref is not None else {"type": "commit", "sha": MAIN_HEAD}},
+        f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=dev&event=push&head_sha={MAIN_HEAD}&per_page=100":
+            {"workflow_runs": former if former is not None else [_former_push()]},
+    }
+
+    def fake_json(path: str) -> Any:
+        reads.append(path)
+        return answers[path]
+
+    def no_jobs(*args: str) -> str:
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "gh_json", fake_json)
+    monkeypatch.setattr(gate, "_call_gh", no_jobs)
+    return reads
+
+
+def test_main_without_any_push_run_takes_the_passed_dev_push_at_its_exact_head(monkeypatch):
+    """Right after the rename main has no push run; dev's passed push on main's head stands in, or no PR could merge."""
+    _bridge_api(monkeypatch)
+    run, red = gate.latest_dev_run(REPO, "main")
+    assert run == _former_push() and red == frozenset()
+    status = gate.dev_green_status(run, red, frozenset(), [], trunk="main")
+    assert status == gate.Status("success", f"main push CI is green at {MAIN_HEAD[:7]}")
+
+
+@pytest.mark.parametrize("setup", [
+    {"former": []},
+    {"former": [_former_push(head_sha="8" * 40)]},
+    {"former": [_former_push(head_branch="main")]},
+    {"former": [_former_push(head_branch="feature/1-x")]},
+    {"former": [_former_push(status="in_progress", conclusion=None)]},
+    {"former": [_former_push(status="in_progress", conclusion=None, run_attempt=2)]},
+    {"former": [_former_push(conclusion="failure")]},
+    {"former": [_former_push(conclusion="cancelled")]},
+    {"former": [_former_push(conclusion="skipped")]},
+    {"former": [_former_push(event="workflow_dispatch")]},
+    {"former": [_former_push(path=".github/workflows/release.yml")]},
+    {"former": [_former_push(head_repository={"full_name": "someone/lina"})]},
+    {"former": [_former_push(repository={"full_name": "someone/lina"})]},
+    {"former": [_former_push(), _former_push(id=10, run_number=6, conclusion="failure")]},
+    {"former": [_former_push(), _former_push(id=10, run_number=6, head_sha="8" * 40)]},
+    {"default": "dev"},
+    {"ref": {"type": "tag", "sha": MAIN_HEAD}},
+    {"ref": {"type": "commit", "sha": ""}},
+], ids=["absent", "other commit", "old branch mismatch: main", "old branch mismatch: feature", "in progress",
+        "rerun in progress", "red", "cancelled", "skipped", "not a push", "other workflow", "fork head",
+        "other repository", "a red run beside", "a mismatching run beside", "default is not main", "ref is no commit",
+        "ref has no sha"])
+def test_the_former_dev_push_never_passes_main_on_any_doubt(monkeypatch, setup):
+    _bridge_api(monkeypatch, **setup)
+    run, red = gate.latest_dev_run(REPO, "main")
+    assert (run, red) == (None, frozenset())
+    assert gate.dev_green_status(run, red, frozenset(), [], trunk="main").state == "pending"
+
+
+@pytest.mark.parametrize("pushes", [
+    {"total_count": 1, "workflow_runs": [{"id": 3, "status": "in_progress", "conclusion": None, "run_attempt": 1,
+                                          "head_sha": MAIN_HEAD}]},
+    {"total_count": 1, "workflow_runs": [{"id": 3, "status": "completed", "conclusion": "cancelled",
+                                          "head_sha": MAIN_HEAD}]},
+    {"total_count": 1, "workflow_runs": []},
+    {"workflow_runs": []},
+], ids=["running", "cancelled", "count without a page", "no count"])
+def test_any_main_push_run_ends_the_bridge(monkeypatch, pushes):
+    """Once main has a push run of its own, dev's runs never decide main green again."""
+    reads = _bridge_api(monkeypatch, main_pushes=pushes)
+    run, red = gate.latest_dev_run(REPO, "main")
+    assert (run, red) == (None, frozenset())
+    assert reads == [f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=20"]
+
+
+def test_dev_without_any_push_run_has_no_bridge(monkeypatch):
+    reads: list[str] = []
+
+    def fake_json(path: str) -> Any:
+        reads.append(path)
+        return {"total_count": 0, "workflow_runs": []}
+
+    monkeypatch.setattr(gate, "gh_json", fake_json)
+    assert gate.latest_dev_run(REPO, "dev") == (None, frozenset())
+    assert reads == [f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=dev&event=push&per_page=20"]
+
+
 def _listed(number: int, sha: str, labels: tuple[str, ...] = ()) -> dict[str, Any]:
     """A pull request as the open-list read gives it."""
     return {"number": number, "state": "open", "head": {"sha": sha, "ref": f"fix/{number}-ok"},
@@ -389,8 +490,8 @@ def test_a_sweep_posts_only_trunk_statuses_from_the_listed_pull_requests(monkeyp
     assert all(f"statuses/{HEAD}" in " ".join(args) for args in posted)
 
 
-# No --trunk is how the gate workflow of a merge group calls the default branch's script before it passes one.
-@pytest.mark.parametrize(("trunk", "named"), [("dev", ["--trunk", "dev"]), ("main", ["--trunk", "main"]), ("dev", [])])
+# No --trunk judges main, the default branch after the switch.
+@pytest.mark.parametrize(("trunk", "named"), [("dev", ["--trunk", "dev"]), ("main", ["--trunk", "main"]), ("main", [])])
 def test_green_trunk_refreshes_pending_queue_statuses(monkeypatch, capsys, trunk, named):
     pending = "1" * 40
     done = "2" * 40

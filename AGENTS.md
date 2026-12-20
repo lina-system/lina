@@ -27,7 +27,7 @@ Read `engine/AGENTS.md` before editing under `engine/`. Open the matching skill 
   abstractions or chasing syncs; keep license rows and notices in sync (`docs/licenses.md`).
 - **Security:** `SECURITY.md` defines scope. Report in-scope vulnerabilities privately via GitHub
   Security Advisories, never in public issues, PRs, commits, or comments. Public hardening must
-  name the boundary that fails with a repro on `dev`.
+  name the boundary that fails with a repro on `main`.
 - **Manifesto and architecture:** every change follows `docs/MANIFESTO.md` and `docs/ARCHITECTURE.md`.
   Keep `docs/ARCHITECTURE.md` and `docs/ARCHITECTURE.ko.md` in sync, track
   gaps as issues, and never write "not yet" in architecture docs. Only the owner can approve the
@@ -35,7 +35,7 @@ Read `engine/AGENTS.md` before editing under `engine/`. Open the matching skill 
   and handle the PR, even from the submitting account. Never infer approval from authorship.
 - For a user-visible change, add `changelog.d/<issue>.md` ([format](changelog.d/README.md)).
   Only the release pull request edits `CHANGELOG.md`.
-- **PRs:** merge commits via the queue; merge `dev` into a branch only per
+- **PRs:** merge commits via the queue; merge `main` into a branch only per
   [delivery](docs/development/delivery.md#keeping-a-branch-current-trial).
 
 ## Code Review Rules

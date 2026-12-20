@@ -3,9 +3,9 @@
 # stages differ from the events its `if:` starts it on, or when a stage's longest chain of jobs (along `needs`) passes
 # the stage's budget. Add a job here with its stages and its expected minutes in the same change.
 #
-# Stages: pull_request (fast Linux checks), merge_group (the gate before dev: every lane the entry's diff needs, macOS
-# included), push (after a merge to dev), schedule (nightly except browser self-tests).
-# Expected minutes: the p90 of the job's successful runs, rounded up (100 queue, 60 pull-request and 40 dev-push runs,
+# Stages: pull_request (fast Linux checks), merge_group (the gate before the trunk: every lane the entry's diff needs, macOS
+# included), push (after a merge to the trunk), schedule (nightly except browser self-tests).
+# Expected minutes: the p90 of the job's successful runs, rounded up (100 queue, 60 pull-request and 40 trunk-push runs,
 # 2026-12-17 to 12-18). For the moved lanes use the 14 days ending Dec 18, including the full nightly talk workload.
 
 budgets:

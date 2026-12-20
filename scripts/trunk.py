@@ -15,4 +15,4 @@ def default_ref(root: Path) -> str:
         payload = json.loads(Path(event).read_text(encoding="utf-8-sig"))
         if branch := payload.get("repository", {}).get("default_branch"):
             return f"origin/{branch}"
-    return "origin/dev"
+    return "origin/main"
