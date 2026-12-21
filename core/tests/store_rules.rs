@@ -18,6 +18,8 @@ mod figure_checks;
 mod grants;
 #[path = "store_rules/heart.rs"]
 mod heart;
+#[path = "store_rules/holder_isolation.rs"]
+mod holder_isolation;
 #[path = "store_rules/identity.rs"]
 mod identity;
 #[path = "store_rules/learning.rs"]
