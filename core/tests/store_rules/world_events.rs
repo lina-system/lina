@@ -1109,3 +1109,131 @@ async fn concurrent_interpretation_write_serializes_with_event_withdrawal_and_co
         ).await => ("withdrawn".into(), "".into());
     }
 }
+
+#[tokio::test]
+async fn concurrent_derived_commit_serializes_with_parent_withdrawal_and_correction() {
+    let (db, owner) = open_owner("world_events_concurrent_derived").await;
+    let alpha = agent(&db, "alpha").await;
+
+    // Interleaving 1: tx1 commits a child derived from E1 without committing yet; tx2 calls
+    // world.withdraw_event(E1), waits on the graph lock, then after tx1 commits must discover
+    // and withdraw the child event and its observation too.
+    let (e1, _, _) = commit_regular_event(
+        &owner,
+        RegularEvent {
+            occurred_at: "2026-12-04T09:00:00Z",
+            participants: &["alpha"],
+            cause: "origin",
+            summary: "Original note.",
+            made_from: &[],
+            trust_grade: "external",
+            views: json!({"alpha": "Original view."}),
+        },
+    )
+    .await;
+
+    let mut deriver = connect(&db.owner_dsn()).await;
+    let mut withdrawer = connect(&db.owner_dsn()).await;
+    let withdrawer_pid: i32 = one(&withdrawer, "SELECT pg_backend_pid()", &[]).await;
+
+    let derive_tx = deriver.transaction().await.unwrap();
+    let e1_ref = format!("world:event:{e1}");
+    let child1_row = derive_tx
+        .query_one(
+            "SELECT event_id, observation_ids
+             FROM world.commit_event(NULL, 'event', '2026-12-04T09:10:00Z', ARRAY['alpha'], 'retell', $1, 'Child note.', NULL, $2, 'external', '{\"alpha\":\"Child view.\"}')",
+            &[&e1, &vec![e1_ref.as_str()]],
+        )
+        .await
+        .unwrap();
+    let child1: Uuid = child1_row.get(0);
+    let child1_obs: Vec<Uuid> = child1_row.get(1);
+
+    let withdraw_task = tokio::spawn(async move {
+        let tx = withdrawer.transaction().await.unwrap();
+        let row = tx
+            .query_one(
+                "SELECT withdrawn_event_ids, withdrawn_observation_ids
+                 FROM world.withdraw_event($1, 1, '2026-12-04T10:00:00Z')",
+                &[&e1],
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        (row.get::<_, Vec<Uuid>>(0), row.get::<_, Vec<Uuid>>(1))
+    });
+
+    wait_until_lock_waiting(&owner, withdrawer_pid).await;
+    derive_tx.commit().await.unwrap();
+    let (withdrawn_events, withdrawn_obs) = withdraw_task.await.unwrap();
+    assert!(withdrawn_events.contains(&e1));
+    assert!(withdrawn_events.contains(&child1));
+    assert!(withdrawn_obs.contains(&child1_obs[0]));
+    check! {
+        one::<String>(&owner, "SELECT state FROM world.events WHERE event_id = $1", &[&child1]).await
+            => "withdrawn";
+        count_of(&alpha, "SELECT count(*) FROM world.observations WHERE state = 'active'", &[]).await
+            => 0;
+    }
+
+    // Interleaving 2: tx1 commits a child derived from E2 without committing yet; tx2 calls
+    // world.correct_event(E2), waits on the graph lock, then after tx1 commits must discover
+    // and withdraw the child event rather than leaving it active against rev 1.
+    let (e2, _, _) = commit_regular_event(
+        &owner,
+        RegularEvent {
+            occurred_at: "2026-12-05T09:00:00Z",
+            participants: &["alpha"],
+            cause: "origin",
+            summary: "Draft note.",
+            made_from: &[],
+            trust_grade: "external",
+            views: json!({"alpha": "Draft view."}),
+        },
+    )
+    .await;
+
+    let mut deriver2 = connect(&db.owner_dsn()).await;
+    let mut corrector = connect(&db.owner_dsn()).await;
+    let corrector_pid: i32 = one(&corrector, "SELECT pg_backend_pid()", &[]).await;
+
+    let derive2_tx = deriver2.transaction().await.unwrap();
+    let e2_ref = format!("world:event:{e2}");
+    let child2: Uuid = derive2_tx
+        .query_one(
+            "SELECT event_id
+             FROM world.commit_event(NULL, 'event', '2026-12-05T09:10:00Z', ARRAY['alpha'], 'retell', $1, 'Derived draft.', NULL, $2, 'external', '{\"alpha\":\"Derived view.\"}')",
+            &[&e2, &vec![e2_ref.as_str()]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    let correct_task = tokio::spawn(async move {
+        let tx = corrector.transaction().await.unwrap();
+        let row = tx
+            .query_one(
+                "SELECT new_revision, withdrawn_event_ids
+                 FROM world.correct_event(
+                     $1, 1, '2026-12-05T09:00:00Z', ARRAY['alpha'], 'fixed',
+                     'Corrected note.', NULL, '{}', 'external', '{\"alpha\":\"Corrected view.\"}',
+                     '2026-12-05T10:00:00Z'
+                 )",
+                &[&e2],
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        (row.get::<_, i32>(0), row.get::<_, Vec<Uuid>>(1))
+    });
+
+    wait_until_lock_waiting(&owner, corrector_pid).await;
+    derive2_tx.commit().await.unwrap();
+    let (new_rev, withdrawn_children) = correct_task.await.unwrap();
+    check! {
+        new_rev => 2;
+        withdrawn_children => vec![child2];
+        one::<String>(&owner, "SELECT state FROM world.events WHERE event_id = $1", &[&child2]).await
+            => "withdrawn";
+    }
+}

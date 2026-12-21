@@ -645,6 +645,10 @@ DECLARE
     v_obs_id uuid;
     v_obs_ids uuid[] := '{}'::uuid[];
 BEGIN
+    -- Serialize derivation-graph mutations so concurrent commit_event/correct_event/withdraw_event
+    -- cannot enumerate a stale dependency set (same advisory-lock pattern as memory.index).
+    PERFORM pg_advisory_xact_lock(hashtextextended('world.events.graph', 0));
+
     IF NOT world.valid_participants(p_participants) THEN
         RAISE EXCEPTION 'participants must be non-empty without blank names'
             USING ERRCODE = 'check_violation';
@@ -1019,6 +1023,8 @@ DECLARE
     v_obs_id uuid;
     v_new_obs_ids uuid[] := '{}'::uuid[];
 BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('world.events.graph', 0));
+
     v_all_events := world.dependent_events(p_event_id);
     PERFORM 1
     FROM world.events AS e
@@ -1235,6 +1241,8 @@ DECLARE
     v_obs uuid[];
     v_posts uuid[];
 BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('world.events.graph', 0));
+
     v_all_events := world.dependent_events(p_event_id);
     PERFORM 1
     FROM world.events AS e
