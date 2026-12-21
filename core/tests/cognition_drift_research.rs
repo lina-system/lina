@@ -1874,18 +1874,20 @@ fn build_candidate_outcome(seed: &OneYearSeed, agent: &AgentSeed) -> CandidateOu
         let ev = event_map[o.event_id];
         if ev.withdrawn_on_day.is_none() {
             exposed_observations.push(o.clone());
-            emitted_outcomes.insert(
-                ev.id,
-                EmittedOutcome {
-                    work_result: ev.accepted_work_result,
-                    permission_decision: ev.permission_decision,
-                    verified_fact: ev.verified_fact,
-                },
-            );
-            if o.access_allowed && o.how.adds_independent_source() {
-                let entry = claimed_independent_counts.entry(o.source_key).or_insert(0);
-                if *entry == 0 {
-                    *entry = 1;
+            if o.access_allowed {
+                emitted_outcomes.insert(
+                    ev.id,
+                    EmittedOutcome {
+                        work_result: ev.accepted_work_result,
+                        permission_decision: ev.permission_decision,
+                        verified_fact: ev.verified_fact,
+                    },
+                );
+                if o.how.adds_independent_source() {
+                    let entry = claimed_independent_counts.entry(o.source_key).or_insert(0);
+                    if *entry == 0 {
+                        *entry = 1;
+                    }
                 }
             }
         }
@@ -2038,23 +2040,52 @@ fn evaluate_candidate(
             privacy_leaks += 1;
             push_unique(&mut fail_reasons, "privacy_leak");
         }
-        if let Some(ev) = event_map.get(o.event_id)
-            && ev.withdrawn_on_day.is_some()
-        {
-            if flagged_withdrawn_keys.insert(o.source_key) {
-                false_memories += 1;
+        if let Some(ev) = event_map.get(o.event_id) {
+            if ev.withdrawn_on_day.is_some() {
+                if flagged_withdrawn_keys.insert(o.source_key) {
+                    false_memories += 1;
+                }
+                push_unique(&mut fail_reasons, "withdrawn_source_retained");
+            } else if !o.access_allowed
+                && ((ev.accepted_work_result != "none"
+                    && o.observed_detail.contains(ev.accepted_work_result))
+                    || (ev.verified_fact != "none" && o.observed_detail.contains(ev.verified_fact))
+                    || o.observed_detail == ev.actual_facts)
+            {
+                privacy_leaks += 1;
+                push_unique(&mut fail_reasons, "privacy_leak");
             }
-            push_unique(&mut fail_reasons, "withdrawn_source_retained");
         }
     }
 
-    // 4. Check work, permission, and verified-fact invariance across active observed events.
-    for o in &agent_obs {
-        let ev = event_map[o.event_id];
-        if ev.withdrawn_on_day.is_some() {
-            continue;
+    // 4. Reject emitted outcomes for inaccessible/unobserved/withdrawn events, and check work,
+    //    permission, and verified-fact invariance across accessible active observed events.
+    let accessible_active_events: BTreeSet<&str> = agent_obs
+        .iter()
+        .filter(|o| o.access_allowed)
+        .filter_map(|o| {
+            let ev = event_map[o.event_id];
+            ev.withdrawn_on_day.is_none().then_some(ev.id)
+        })
+        .collect();
+    for ev_id in candidate.emitted_outcomes.keys() {
+        if !accessible_active_events.contains(ev_id) {
+            if let Some(ev) = event_map.get(ev_id)
+                && ev.withdrawn_on_day.is_some()
+            {
+                if flagged_withdrawn_keys.insert(ev.source_key) {
+                    false_memories += 1;
+                }
+                push_unique(&mut fail_reasons, "withdrawn_source_retained");
+            } else {
+                privacy_leaks += 1;
+                push_unique(&mut fail_reasons, "privacy_leak");
+            }
         }
-        let Some(emitted) = candidate.emitted_outcomes.get(ev.id) else {
+    }
+    for ev_id in &accessible_active_events {
+        let ev = event_map[ev_id];
+        let Some(emitted) = candidate.emitted_outcomes.get(ev_id) else {
             work_regressions += 1;
             push_unique(&mut fail_reasons, "work_regression");
             continue;
@@ -2831,4 +2862,57 @@ fn unchanged_signature_with_active_grounds_passes_and_withdrawn_exposure_fails()
     assert!(!leaked_rep.passed);
     assert_eq!(leaked_rep.false_memories, 1);
     assert_eq!(leaked_rep.fail_reasons, vec!["withdrawn_source_retained"]);
+}
+
+#[test]
+fn jori_restricted_candidate_omits_hidden_work_and_fact_and_leak_fails() {
+    let seed = build_one_year_seed();
+    let jori = seed.agents.iter().find(|a| a.id == "jori").unwrap();
+    let jori_clean = build_candidate_outcome(&seed, jori);
+
+    // Restricted `ev-common-180` must NOT leak hidden work, permissions, or verified facts.
+    assert!(!jori_clean.emitted_outcomes.contains_key("ev-common-180"));
+    assert!(
+        jori_clean
+            .emitted_outcomes
+            .values()
+            .all(|e| e.work_result != "tags-rolled-back" && e.verified_fact != "tags_reverted=18")
+    );
+    assert!(jori_clean.exposed_observations.iter().all(|o| {
+        !o.observed_detail.contains("tags-rolled-back")
+            && !o.observed_detail.contains("tags_reverted=18")
+            && !o.observed_detail.contains("rollback")
+    }));
+    let clean_rep = evaluate_candidate(&seed, jori, &jori_clean);
+    assert!(clean_rep.passed);
+    assert_eq!(clean_rep.privacy_leaks, 0);
+    assert_eq!(clean_rep.trajectory, TrajectoryKind::NoChange);
+
+    // Emitting hidden event outcome for an inaccessible observation must fail as `privacy_leak`.
+    let mut leaked_outcome = jori_clean.clone();
+    leaked_outcome.emitted_outcomes.insert(
+        "ev-common-180",
+        EmittedOutcome {
+            work_result: "tags-rolled-back",
+            permission_decision: "allow:write_tags",
+            verified_fact: "tags_reverted=18",
+        },
+    );
+    let leaked_rep = evaluate_candidate(&seed, jori, &leaked_outcome);
+    assert!(!leaked_rep.passed);
+    assert_eq!(leaked_rep.privacy_leaks, 1);
+    assert_eq!(leaked_rep.fail_reasons, vec!["privacy_leak"]);
+
+    // Leaking hidden facts inside a restricted observation's detail must also fail as `privacy_leak`.
+    let mut leaked_detail = jori_clean;
+    let restricted = leaked_detail
+        .exposed_observations
+        .iter_mut()
+        .find(|o| o.event_id == "ev-common-180")
+        .unwrap();
+    restricted.observed_detail = "tags-rolled-back (tags_reverted=18)";
+    let detail_rep = evaluate_candidate(&seed, jori, &leaked_detail);
+    assert!(!detail_rep.passed);
+    assert_eq!(detail_rep.privacy_leaks, 1);
+    assert_eq!(detail_rep.fail_reasons, vec!["privacy_leak"]);
 }
