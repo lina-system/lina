@@ -86,7 +86,7 @@ All checks passed for both `hosted-control` and `step-driven` under `core/tests/
 | Streaming deltas | `streaming=ordered_observed`: ordered chunks (`["part-1 ", "part-2 ", "done"]` on `step-driven`; `["The build is ", "passed"]` emitted by `engine-stand-in`) before terminal completion |
 | Delayed tool reply | `delayed_tool=non_blocking_both`: gated slow session paused on `Notify` while an independent fast session completed on both `step-driven` and concurrent `engine-stand-in` subprocesses; releasing the gate finished each slow session with `1` commit |
 | Changed grant (`Allow -> Deny`) | `changed_grant=enforced_both`: first call allowed/committed, grant revoked to `Deny`, second call blocked immediately on both `step-driven` and `engine-stand-in` (`record.sent` records `allow` for `g-a1` and `block` for `g-a2`; `committed=1, duplicates=0`) |
-| No-transcript session (`record_transcript = false`) | `no_transcript=0_lines_both`: `0` transcript entries persisted and `0` files created in session tempdir on both candidates, while grants, receipts, and usage accounting remained enforced |
+| No-transcript session (`record_transcript = false`) | `no_transcript=0_lines_both`: `0` transcript entries persisted in `CoreAuthority` for both candidates, and the hosted subprocess's actual launch directory holds only the fixture's `env` file (with no `home/` transcript artifacts), while grants, receipts, and usage accounting remained enforced |
 
 ## 6. Performance and Memory Under Identical 20-Turn Synthetic Load
 

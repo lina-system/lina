@@ -1545,8 +1545,7 @@ async fn steering_streaming_delayed_tool_changed_grant_and_no_transcript() {
     );
     assert_eq!(tool3.stats_for("grant-flip"), (1, 0));
 
-    // 4. No-transcript session: zero transcript entries and no file created on disk.
-    let dir = temp_dir("no-transcript");
+    // 4. No-transcript session: zero transcript entries persisted in the authority.
     let auth4 = CoreAuthority::new();
     auth4.init_session("ephemeral", false);
     auth4.set_grant("ephemeral", SYNTHETIC_TOOL, Grant::Allow);
@@ -1573,7 +1572,6 @@ async fn steering_streaming_delayed_tool_changed_grant_and_no_transcript() {
     assert_eq!(rec4.transcript.len(), 0);
     assert_eq!(tool4.stats_for("ephemeral"), (1, 0));
     assert_eq!(rec4.usage.calls, 2);
-    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
 
     // 5. Hosted control subprocess lifecycle checks derived strictly from observed execution.
     // 5a. Ordered FIFO steering during active turn; `When::After` held until turn 1 settles.
@@ -1784,13 +1782,12 @@ async fn steering_streaming_delayed_tool_changed_grant_and_no_transcript() {
         ]
     );
 
-    // 5d. No-transcript session observed through hosted subprocess.
-    let h_ephem_dir = temp_dir("h-no-transcript-store");
+    // 5d. No-transcript session observed through hosted subprocess; inspect its actual launch dir.
     let h_ephem_auth = CoreAuthority::new();
     h_ephem_auth.init_session("h-ephemeral", false);
     h_ephem_auth.set_grant("h-ephemeral", SYNTHETIC_TOOL, Grant::Allow);
     let h_ephem_tool = CountingTool::new();
-    let (h_ephem, mut r_ephem, _) = launch_stand_in("h-ephemeral");
+    let (h_ephem, mut r_ephem, h_ephem_dir) = launch_stand_in("h-ephemeral");
     let Event::Line(_) = next_event(&mut r_ephem).await else {
         panic!("expected ephemeral open");
     };
@@ -1845,7 +1842,26 @@ async fn steering_streaming_delayed_tool_changed_grant_and_no_transcript() {
     assert_eq!(h_ephem_rec.transcript.len(), 0);
     assert_eq!(h_ephem_tool.stats_for("h-ephemeral"), (1, 0));
     assert_eq!(h_ephem_rec.usage.calls, 1);
-    assert_eq!(fs::read_dir(&h_ephem_dir).unwrap().count(), 0);
+    let mut entries: Vec<String> = fs::read_dir(&h_ephem_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    entries.sort();
+    // Only the stand-in fixture's expected `env` file (and optional empty `home` dir) may exist.
+    for entry in &entries {
+        assert!(
+            entry == "env" || entry == "home",
+            "unexpected artifact in hosted no-transcript launch dir: {entry} (all: {entries:?})"
+        );
+    }
+    let home = h_ephem_dir.join("home");
+    if home.exists() {
+        assert_eq!(
+            fs::read_dir(&home).unwrap().count(),
+            0,
+            "unexpected transcript artifacts under hosted home dir"
+        );
+    }
     eprintln!(
         "LIFECYCLE steering=fifo_observed streaming=ordered_observed delayed_tool=non_blocking_both changed_grant=enforced_both no_transcript=0_lines_both"
     );
