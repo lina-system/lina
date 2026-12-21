@@ -393,15 +393,15 @@ async fn ordinary_owner_chat_standalone_todo_returns_stored_message_id_in_histor
 
 #[tokio::test]
 async fn agent_message_while_target_busy_and_open_on_client_acks_immediately_and_queues_next_turn() {
+    let (release, gate) = std::sync::mpsc::channel();
     let r = rs! {
-        Reply::Hold(vec!["Busy ".into(), "turn...".into()]),
+        Reply::Gated(vec!["Busy ".into(), "turn...".into()], gate),
         says("Handled agent message."),
     };
     let (db, m, core) = start_alpha("talk_intake_busy_target", r);
     // Start alpha's turn and hold the SSE stream open on a client so alpha is busy a whole turn.
     let (mut open_stream, mut body) = (send(&core, "alpha", "First owner question.").await, String::new());
     read(&mut open_stream, &mut body, Some("event: assistant.delta")).await;
-    let first_msg_id = vs(&frames(&body)[0].data, "message_id").to_owned();
 
     // Send an agent message via HTTP /intake while alpha is blocked mid-turn.
     let resp = client()
@@ -436,15 +436,8 @@ async fn agent_message_while_target_busy_and_open_on_client_acks_immediately_and
     assert!(delivered_set);
     assert!(!read_set);
 
-    // Release the busy turn; the queued agent message runs next and stamps read_at.
-    let stop_resp = client()
-        .post(format!("{}/alpha/talk/stop", core.agents))
-        .query(&[("message_id", first_msg_id.as_str())])
-        .header("x-lina-token", TOKEN)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(stop_resp.status(), 204);
+    // Release the busy turn; turn 1 completes cleanly, then the queued agent message runs and stamps read_at.
+    release.send(()).unwrap();
     read(&mut open_stream, &mut body, None).await;
     ended_turns(&db, 2).await;
 

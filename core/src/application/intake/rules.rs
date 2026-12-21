@@ -526,18 +526,27 @@ pub fn is_recurring_check(text: &str) -> bool {
         "계속 감시",
         "계속 모니터링",
         "주기적으로 확인",
+        "매일 확인",
+        "매주 확인",
+    ];
+    if PATTERNS.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    const KO_CADENCES: &[&str] = &[
         "매시간",
         "매일 아침",
         "매일 저녁",
-        "매일 확인",
-        "매주 확인",
         "아침마다",
         "저녁마다",
         "시간마다",
         "분마다",
         "일마다",
+        "매일",
+        "매주",
     ];
-    PATTERNS.iter().any(|p| lower.contains(p))
+    const KO_CHECK_VERBS: &[&str] = &["확인", "감시", "모니터링", "체크", "점검", "알려", "보고"];
+    KO_CADENCES.iter().any(|c| lower.contains(c))
+        && KO_CHECK_VERBS.iter().any(|v| lower.contains(v))
 }
 
 fn parse_korean_every_number(text: &str, unit: &str) -> Option<u32> {
@@ -1477,11 +1486,13 @@ mod tests {
         );
         assert_eq!(spoof, RuleOutcome::NeedsModel);
 
-        // Ambiguous and sarcastic Korean messages stay NeedsModel (falling back to pass).
+        // Ambiguous, personal-habit, and sarcastic Korean messages stay NeedsModel (falling back to pass).
         for text in [
             "아까 얘기한 그거 좀 고쳐 줘.",
             "아 정말 훌륭하네요, 이거 그냥 백업도 없이 다 지워 버릴까요?",
             "이속도로면 2030년엔 PG 18 업그레이드 끝나겠다 그치?",
+            "제 토큰은 ghp_test 이고, 저는 아침마다 보리차를 마셔요.",
+            "우리 금요일마다 같이 산책하기로 했죠.",
         ] {
             assert_eq!(
                 evaluate_rules(Source::Owner, text, None, None, None, &config),
