@@ -357,7 +357,10 @@ fn denied_path_before(before: &str) -> Option<(&str, bool, bool)> {
             return Some((quoted, true, false));
         }
     }
-    let tail = before.rsplit_once(": ").map_or(before, |(_, t)| t);
+    let (head, tail) = match before.rsplit_once(": ") {
+        Some((h, t)) => (Some(h), t),
+        None => (None, before),
+    };
     if let Some(created) = tail
         .strip_prefix("cannot create ")
         .or_else(|| tail.strip_prefix("cannot open "))
@@ -367,7 +370,25 @@ fn denied_path_before(before: &str) -> Option<(&str, bool, bool)> {
     if tail.starts_with('/') || (!tail.contains(char::is_whitespace) && tail.contains('/')) {
         return Some((tail, false, false));
     }
+    if head.is_some_and(is_shell_diag_head) && !tail.contains(char::is_whitespace) {
+        return Some((tail, false, true));
+    }
     None
+}
+
+fn is_shell_diag_head(head: &str) -> bool {
+    if matches!(head, "bash" | "sh") {
+        return true;
+    }
+    let Some(rest) = head
+        .strip_prefix("bash: ")
+        .or_else(|| head.strip_prefix("sh: "))
+    else {
+        return false;
+    };
+    let last = rest.rsplit_once(": ").map_or(rest, |(_, s)| s);
+    let num = last.strip_prefix("line ").unwrap_or(last);
+    !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The paths a command names, as written and as each leads: `~`, `$HOME` and `$TMPDIR` put in, and a relative path
@@ -1028,6 +1049,18 @@ mod tests {
                 "touch: cannot touch 'rel.txt': Permission denied".to_owned(),
                 "touch rel.txt",
             ),
+            (
+                "bash: line 1: note.txt: Permission denied".to_owned(),
+                "echo x > note.txt",
+            ),
+            (
+                "sh: 1: note.txt: Permission denied".to_owned(),
+                "sh -c 'echo x > note.txt'",
+            ),
+            (
+                "bash: eval: line 1: note.txt: Permission denied".to_owned(),
+                "eval 'echo x > note.txt'",
+            ),
         ] {
             assert!(
                 outside_permission_denied(&content, command, &p.workdir, &scratch),
@@ -1080,12 +1113,26 @@ mod tests {
                 "touch: cannot touch 'note': Permission denied".to_owned(),
                 "sh -c 'cd \"$TMPDIR\" && touch note'",
             ),
+            (
+                "bash: line 1: note.txt: Permission denied".to_owned(),
+                "cd \"$TMPDIR\" && echo x > note.txt",
+            ),
+            (
+                "bash: line 1: echo: write error: Permission denied".to_owned(),
+                "echo x",
+            ),
         ] {
             assert!(
                 !outside_permission_denied(&content, command, &p.workdir, &scratch),
                 "expected non-confinement error: {content} ({command})"
             );
         }
+        assert!(!outside_permission_denied(
+            "bash: line 1: note.txt: Permission denied",
+            "echo x > note.txt",
+            &scratch,
+            &scratch,
+        ));
     }
 
     #[test]
