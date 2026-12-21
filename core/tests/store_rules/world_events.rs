@@ -71,22 +71,22 @@ async fn shared_event_is_written_only_by_world_and_keeps_identity_time_participa
         obs_ids.len() => 2;
         q3::<Vec<String>, String, i32>(
             &owner,
-            "SELECT participants, cause, revision FROM world.events WHERE event_id = $1",
+            "SELECT participants, cause, revision FROM world.shared_events WHERE event_id = $1",
             &[&event_id],
         ).await => [(vec!["alpha".into(), "beta".into()], "morning_rain".into(), 1)];
         one::<String>(
             &owner,
-            "SELECT to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM world.events WHERE event_id = $1",
+            "SELECT to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM world.shared_events WHERE event_id = $1",
             &[&event_id],
         ).await => "2026-12-01T09:00:00Z";
     }
 
     // Agents have neither direct table access nor execute access to World writer functions.
     refused! { &alpha, SqlState::INSUFFICIENT_PRIVILEGE =>
-        "SELECT * FROM world.events";
-        "INSERT INTO world.events (occurred_at, participants, cause, summary) VALUES (now(), ARRAY['alpha'], 'fake', 'fake')";
-        "UPDATE world.events SET cause = 'tampered'";
-        "DELETE FROM world.events";
+        "SELECT * FROM world.shared_events";
+        "INSERT INTO world.shared_events (occurred_at, participants, cause, summary) VALUES (now(), ARRAY['alpha'], 'fake', 'fake')";
+        "UPDATE world.shared_events SET cause = 'tampered'";
+        "DELETE FROM world.shared_events";
         "SELECT world.commit_event(NULL, 'event', now(), ARRAY['alpha'], 'fake', NULL, 'fake', NULL, '{}', 'external', '{\"alpha\":\"fake\"}')";
         "SELECT world.withdraw_event('00000000-0000-0000-0000-000000000000', 1, now())";
     }
@@ -207,7 +207,7 @@ async fn two_agents_keep_distinct_interpretations_without_mutating_event_or_sibl
 
     let event_before: serde_json::Value = one(
         &owner,
-        "SELECT to_jsonb(e) FROM world.events AS e WHERE event_id = $1",
+        "SELECT to_jsonb(e) FROM world.shared_events AS e WHERE event_id = $1",
         &[&event_id],
     )
     .await;
@@ -252,7 +252,7 @@ async fn two_agents_keep_distinct_interpretations_without_mutating_event_or_sibl
 
     let event_after: serde_json::Value = one(
         &owner,
-        "SELECT to_jsonb(e) FROM world.events AS e WHERE event_id = $1",
+        "SELECT to_jsonb(e) FROM world.shared_events AS e WHERE event_id = $1",
         &[&event_id],
     )
     .await;
@@ -356,7 +356,7 @@ async fn private_exchange_keeps_only_outcome_and_post_points_separately_to_event
     let post_cols = query_strs(
         &owner,
         "SELECT column_name::text FROM information_schema.columns
-         WHERE table_schema = 'world' AND table_name = 'events'
+         WHERE table_schema = 'world' AND table_name = 'shared_events'
            AND column_name IN ('transcript', 'conversation_id', 'room_id')",
     )
     .await;
@@ -863,7 +863,7 @@ async fn server_sets_fiction_origin_separate_from_trust_grade_and_blocks_marking
 
     // Trust grade is separate from fiction origin: even trust_grade = 'owner' stays origin = 'world'.
     check! {
-        r2::<String, String>(&owner, "SELECT origin, trust_grade FROM world.events WHERE event_id = $1", &[&event_id]).await
+        r2::<String, String>(&owner, "SELECT origin, trust_grade FROM world.shared_events WHERE event_id = $1", &[&event_id]).await
             => ("world".into(), "owner".into());
         r2::<String, String>(&owner, "SELECT origin, trust_grade FROM world.observations WHERE observation_id = $1", &[&obs_ids[0]]).await
             => ("world".into(), "owner".into());
@@ -875,11 +875,11 @@ async fn server_sets_fiction_origin_separate_from_trust_grade_and_blocks_marking
 
     // Even the table owner cannot mark any World record real or insert with a non-world origin.
     refused! { &owner, SqlState::CHECK_VIOLATION =>
-        "UPDATE world.events SET origin = 'real'";
+        "UPDATE world.shared_events SET origin = 'real'";
         "UPDATE world.observations SET origin = 'real'";
         "UPDATE world.posts SET origin = 'real'";
         "UPDATE memory.world_interpretations SET origin = 'real'";
-        "INSERT INTO world.events (occurred_at, participants, cause, summary, origin) VALUES (now(), ARRAY['alpha'], 'c', 's', 'real')";
+        "INSERT INTO world.shared_events (occurred_at, participants, cause, summary, origin) VALUES (now(), ARRAY['alpha'], 'c', 's', 'real')";
         "INSERT INTO memory.world_interpretations (agent_id, subject_key, event_ids, observation_ids, source_keys, independent_source_count, text, origin) VALUES ('alpha', 's', ARRAY[gen_random_uuid()], ARRAY[gen_random_uuid()], ARRAY['k'], 1, 't', 'real')";
     }
 }
@@ -1173,7 +1173,7 @@ async fn concurrent_derived_commit_serializes_with_parent_withdrawal_and_correct
     assert!(withdrawn_events.contains(&child1));
     assert!(withdrawn_obs.contains(&child1_obs[0]));
     check! {
-        one::<String>(&owner, "SELECT state FROM world.events WHERE event_id = $1", &[&child1]).await
+        one::<String>(&owner, "SELECT state FROM world.shared_events WHERE event_id = $1", &[&child1]).await
             => "withdrawn";
         count_of(&alpha, "SELECT count(*) FROM world.observations WHERE state = 'active'", &[]).await
             => 0;
@@ -1236,7 +1236,7 @@ async fn concurrent_derived_commit_serializes_with_parent_withdrawal_and_correct
     check! {
         new_rev => 2;
         withdrawn_children => vec![child2];
-        one::<String>(&owner, "SELECT state FROM world.events WHERE event_id = $1", &[&child2]).await
+        one::<String>(&owner, "SELECT state FROM world.shared_events WHERE event_id = $1", &[&child2]).await
             => "withdrawn";
     }
 }

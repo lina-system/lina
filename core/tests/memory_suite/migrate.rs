@@ -1478,13 +1478,13 @@ async fn the_world_events_migration_keeps_existing_world_rows_and_protects_new_t
         FROM pg_class AS c
         JOIN pg_namespace AS n ON n.oid = c.relnamespace
         WHERE n.nspname || '.' || c.relname IN (
-            'memory.world_interpretations', 'world.events', 'world.observations', 'world.posts'
+            'memory.world_interpretations', 'world.shared_events', 'world.observations', 'world.posts'
         )
         ORDER BY 1" => |r| (r.get(0), r.get(1)) };
     eq! { rls_tables, [
         ("memory.world_interpretations".to_owned(), true),
-        ("world.events".to_owned(), true),
         ("world.observations".to_owned(), true),
         ("world.posts".to_owned(), true),
+        ("world.shared_events".to_owned(), true),
     ] };
 }

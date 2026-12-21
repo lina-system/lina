@@ -1,6 +1,6 @@
 -- Shared World events, per-agent observations, separate Timeline posts, and private per-agent
 -- interpretations in memory (lina#2194).
--- Rollback: DROP TABLE memory.world_interpretations, world.observations, world.posts, world.events;
+-- Rollback: DROP TABLE memory.world_interpretations, world.observations, world.posts, world.shared_events;
 --     DROP FUNCTION memory.recompute_world_interpretation(uuid, integer, text, timestamptz),
 --         memory.withdraw_world_event_interpretations(uuid[], uuid[], timestamptz),
 --         memory.record_world_interpretation(uuid, text, uuid[], text, text, timestamptz),
@@ -93,13 +93,13 @@ CREATE FUNCTION world.valid_outcome(p_outcome jsonb) RETURNS boolean
 $$;
 REVOKE ALL ON FUNCTION world.valid_outcome(jsonb) FROM PUBLIC, lina_app;
 
-CREATE TABLE world.events (
+CREATE TABLE world.shared_events (
     event_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     kind text NOT NULL DEFAULT 'event' CHECK (kind IN ('event', 'private_exchange')),
     occurred_at timestamptz NOT NULL,
     participants text[] NOT NULL CHECK (world.valid_participants(participants)),
     cause text NOT NULL CHECK (btrim(cause) <> ''),
-    caused_by_event_id uuid REFERENCES world.events (event_id) ON DELETE RESTRICT,
+    caused_by_event_id uuid REFERENCES world.shared_events (event_id) ON DELETE RESTRICT,
     summary text NOT NULL,
     outcome jsonb,
     made_from text[] NOT NULL DEFAULT '{}'::text[],
@@ -121,16 +121,16 @@ CREATE TABLE world.events (
         OR (kind = 'private_exchange' AND (state = 'withdrawn' OR world.valid_outcome(outcome)))
     )
 );
-CREATE INDEX events_occurred_at ON world.events (occurred_at DESC);
-CREATE INDEX events_made_from ON world.events USING gin (made_from);
-CREATE TRIGGER events_lock_origin BEFORE INSERT OR UPDATE ON world.events
+CREATE INDEX events_occurred_at ON world.shared_events (occurred_at DESC);
+CREATE INDEX events_made_from ON world.shared_events USING gin (made_from);
+CREATE TRIGGER events_lock_origin BEFORE INSERT OR UPDATE ON world.shared_events
     FOR EACH ROW EXECUTE FUNCTION world.enforce_fiction_origin();
-ALTER TABLE world.events ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON world.events FROM PUBLIC, lina_app;
+ALTER TABLE world.shared_events ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON world.shared_events FROM PUBLIC, lina_app;
 
 CREATE TABLE world.posts (
     post_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    event_id uuid NOT NULL REFERENCES world.events (event_id) ON DELETE RESTRICT,
+    event_id uuid NOT NULL REFERENCES world.shared_events (event_id) ON DELETE RESTRICT,
     event_revision integer NOT NULL CHECK (event_revision >= 1),
     author_agent_id text NOT NULL CHECK (btrim(author_agent_id) <> ''),
     body text NOT NULL,
@@ -156,7 +156,7 @@ CREATE POLICY lina_agent_rows ON world.posts FOR SELECT TO lina_app
 
 CREATE TABLE world.observations (
     observation_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    event_id uuid NOT NULL REFERENCES world.events (event_id) ON DELETE RESTRICT,
+    event_id uuid NOT NULL REFERENCES world.shared_events (event_id) ON DELETE RESTRICT,
     event_revision integer NOT NULL CHECK (event_revision >= 1),
     agent_id text NOT NULL CHECK (btrim(agent_id) <> ''),
     how text NOT NULL CHECK (how IN ('witnessed', 'heard')),
@@ -276,14 +276,14 @@ CREATE FUNCTION world.root_sources(p_event_ids uuid[]) RETURNS text[]
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     WITH RECURSIVE walk(event_id, made_from) AS (
         SELECT e.event_id, e.made_from
-        FROM world.events AS e
+        FROM world.shared_events AS e
         WHERE e.event_id = ANY (coalesce(p_event_ids, '{}'::uuid[]))
           AND e.state = 'active'
         UNION
         SELECT parent.event_id, parent.made_from
         FROM walk AS w
         CROSS JOIN LATERAL unnest(w.made_from) AS src(key)
-        JOIN world.events AS parent
+        JOIN world.shared_events AS parent
           ON starts_with(src.key, 'world:event:')
          AND parent.event_id = world.source_event_id(src.key)
          AND parent.revision = world.source_event_revision(src.key)
@@ -317,7 +317,7 @@ CREATE FUNCTION world.verified_observations(p_agent_id text, p_observation_ids u
            o.event_revision,
            world.root_sources(ARRAY[o.event_id]) AS root_source_keys
     FROM world.observations AS o
-    JOIN world.events AS e
+    JOIN world.shared_events AS e
       ON e.event_id = o.event_id
     WHERE o.observation_id = ANY (coalesce(p_observation_ids, '{}'::uuid[]))
       AND o.agent_id = p_agent_id
@@ -328,7 +328,7 @@ $$;
 REVOKE ALL ON FUNCTION world.verified_observations(text, uuid[]) FROM PUBLIC, lina_app;
 
 -- Locking counterpart used by interpretation writes and recomputes to serialize against
--- world.correct_event and world.withdraw_event. Lock order: world.events -> world.observations.
+-- world.correct_event and world.withdraw_event. Lock order: world.shared_events -> world.observations.
 CREATE FUNCTION world.lock_verified_observations(p_agent_id text, p_observation_ids uuid[])
     RETURNS TABLE (
         observation_id uuid,
@@ -348,7 +348,7 @@ BEGIN
       AND o.agent_id = p_agent_id;
 
     PERFORM 1
-    FROM world.events AS e
+    FROM world.shared_events AS e
     WHERE e.event_id = ANY (v_event_ids)
     ORDER BY e.event_id
     FOR SHARE;
@@ -370,12 +370,12 @@ CREATE FUNCTION world.dependent_events(p_root_event_id uuid) RETURNS uuid[]
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     WITH RECURSIVE deps(event_id) AS (
         SELECT e.event_id
-        FROM world.events AS e
+        FROM world.shared_events AS e
         WHERE e.event_id = p_root_event_id
         UNION
         SELECT child.event_id
         FROM deps AS d
-        JOIN world.events AS child
+        JOIN world.shared_events AS child
           ON EXISTS (
               SELECT 1
               FROM unnest(child.made_from) AS mk
@@ -673,7 +673,7 @@ DECLARE
 BEGIN
     -- Serialize derivation-graph mutations so concurrent commit_event/correct_event/withdraw_event
     -- cannot enumerate a stale dependency set (same advisory-lock pattern as memory.index).
-    PERFORM pg_advisory_xact_lock(hashtextextended('world.events.graph', 0));
+    PERFORM pg_advisory_xact_lock(hashtextextended('world.shared_events.graph', 0));
 
     IF NOT world.valid_participants(p_participants) THEN
         RAISE EXCEPTION 'participants must be non-empty without blank names'
@@ -711,7 +711,7 @@ BEGIN
     FROM unnest(coalesce(p_made_from, '{}'::text[])) AS k;
 
     PERFORM 1
-    FROM world.events AS e
+    FROM world.shared_events AS e
     WHERE e.event_id = ANY (
         ARRAY(
             SELECT world.source_event_id(k)
@@ -731,7 +731,7 @@ BEGIN
               OR world.source_event_revision(k) IS NULL
               OR NOT EXISTS (
                   SELECT 1
-                  FROM world.events AS e
+                  FROM world.shared_events AS e
                   WHERE e.event_id = world.source_event_id(k)
                     AND e.revision = world.source_event_revision(k)
                     AND e.state = 'active'
@@ -754,7 +754,7 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
-    INSERT INTO world.events (
+    INSERT INTO world.shared_events (
         event_id, kind, occurred_at, participants, cause, caused_by_event_id,
         summary, outcome, made_from, revision, state, origin, trust_grade
     ) VALUES (
@@ -814,7 +814,7 @@ BEGIN
     END IF;
 
     PERFORM 1
-    FROM world.events AS e
+    FROM world.shared_events AS e
     WHERE e.event_id = v_ev.event_id
     FOR SHARE;
 
@@ -833,7 +833,7 @@ BEGIN
     END IF;
 
     SELECT e.* INTO v_ev
-    FROM world.events AS e
+    FROM world.shared_events AS e
     WHERE e.event_id = v_src.event_id
       AND e.state = 'active'
       AND e.revision = v_src.event_revision;
@@ -883,7 +883,7 @@ BEGIN
     END IF;
 
     SELECT e.* INTO v_ev
-    FROM world.events AS e
+    FROM world.shared_events AS e
     WHERE e.event_id = p_event_id
       AND e.state = 'active'
     FOR SHARE;
@@ -938,7 +938,7 @@ CREATE FUNCTION world.read_published_post(p_post_id uuid)
     SELECT p.post_id, p.author_agent_id, p.event_id, p.event_revision,
            p.body, p.origin, p.trust_grade, p.published_at
     FROM world.posts AS p
-    JOIN world.events AS e
+    JOIN world.shared_events AS e
       ON e.event_id = p.event_id
     WHERE p.post_id = p_post_id
       AND p.state = 'published'
@@ -963,7 +963,7 @@ CREATE FUNCTION world.list_published_posts(p_limit integer)
     SELECT p.post_id, p.author_agent_id, p.event_id, p.event_revision,
            p.body, p.origin, p.trust_grade, p.published_at
     FROM world.posts AS p
-    JOIN world.events AS e
+    JOIN world.shared_events AS e
       ON e.event_id = p.event_id
     WHERE p.state = 'published'
       AND e.state = 'active'
@@ -999,13 +999,13 @@ BEGIN
     END IF;
 
     PERFORM 1
-    FROM world.events AS e
+    FROM world.shared_events AS e
     WHERE e.event_id = v_post.event_id
     FOR SHARE;
 
     SELECT p.* INTO v_post
     FROM world.posts AS p
-    JOIN world.events AS e
+    JOIN world.shared_events AS e
       ON e.event_id = p.event_id
     WHERE p.post_id = p_post_id
       AND p.state = 'published'
@@ -1069,17 +1069,17 @@ DECLARE
     v_obs_id uuid;
     v_new_obs_ids uuid[] := '{}'::uuid[];
 BEGIN
-    PERFORM pg_advisory_xact_lock(hashtextextended('world.events.graph', 0));
+    PERFORM pg_advisory_xact_lock(hashtextextended('world.shared_events.graph', 0));
 
     v_all_events := world.dependent_events(p_event_id);
     PERFORM 1
-    FROM world.events AS e
+    FROM world.shared_events AS e
     WHERE e.event_id = ANY (v_all_events)
     ORDER BY e.event_id
     FOR UPDATE;
 
     SELECT e.* INTO v_ev
-    FROM world.events AS e
+    FROM world.shared_events AS e
     WHERE e.event_id = p_event_id;
     IF NOT FOUND OR v_ev.state <> 'active' THEN
         RAISE EXCEPTION 'event is missing or withdrawn'
@@ -1141,7 +1141,7 @@ BEGIN
     WHERE id <> p_event_id;
 
     WITH updated_children AS (
-        UPDATE world.events AS e
+        UPDATE world.shared_events AS e
         SET state = 'withdrawn',
             summary = '',
             outcome = NULL,
@@ -1172,7 +1172,7 @@ BEGIN
     END IF;
 
     PERFORM 1
-    FROM world.events AS e
+    FROM world.shared_events AS e
     WHERE e.event_id = ANY (
         ARRAY(
             SELECT world.source_event_id(k)
@@ -1189,7 +1189,7 @@ BEGIN
         WHERE starts_with(k, 'world:event:')
           AND NOT EXISTS (
               SELECT 1
-              FROM world.events AS e
+              FROM world.shared_events AS e
               WHERE e.event_id = world.source_event_id(k)
                 AND e.revision = world.source_event_revision(k)
                 AND e.state = 'active'
@@ -1199,7 +1199,7 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
-    UPDATE world.events
+    UPDATE world.shared_events
     SET occurred_at = p_occurred_at,
         participants = v_participants,
         cause = btrim(p_cause),
@@ -1296,17 +1296,17 @@ DECLARE
     v_obs uuid[];
     v_posts uuid[];
 BEGIN
-    PERFORM pg_advisory_xact_lock(hashtextextended('world.events.graph', 0));
+    PERFORM pg_advisory_xact_lock(hashtextextended('world.shared_events.graph', 0));
 
     v_all_events := world.dependent_events(p_event_id);
     PERFORM 1
-    FROM world.events AS e
+    FROM world.shared_events AS e
     WHERE e.event_id = ANY (v_all_events)
     ORDER BY e.event_id
     FOR UPDATE;
 
     SELECT e.* INTO v_ev
-    FROM world.events AS e
+    FROM world.shared_events AS e
     WHERE e.event_id = p_event_id;
     IF NOT FOUND THEN
         RETURN QUERY SELECT '{}'::uuid[], '{}'::uuid[], '{}'::uuid[];
@@ -1322,7 +1322,7 @@ BEGIN
     END IF;
 
     WITH withdrawn_events AS (
-        UPDATE world.events AS e
+        UPDATE world.shared_events AS e
         SET state = 'withdrawn',
             summary = '',
             outcome = NULL,
