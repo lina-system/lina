@@ -1,9 +1,32 @@
 use super::{MachineId, Refusal};
 pub(super) use crate::goals::sizing::capacity::Live;
 use crate::goals::sizing::capacity::{Offer, Pressure};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::SystemTime;
 use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CleanupPhase {
+    Preparing,
+    Active,
+    Reclaiming,
+    Reclaimed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CleanupReport {
+    pub(super) run_id: Uuid,
+    pub(super) claim_generation: i64,
+    pub(super) phase: CleanupPhase,
+    pub(super) remaining_ids: Vec<String>,
+    pub(super) reclaimed_bytes: u64,
+    pub(super) last_checked_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) cleanup_error: Option<String>,
+}
 
 impl Live {
     pub(super) fn validate(&self) -> Result<(), Refusal> {
@@ -24,6 +47,7 @@ impl Live {
 pub(in crate::adapters::serve) struct Reports {
     recorded_since: f64,
     current: HashMap<Uuid, (SystemTime, Option<Offer>)>,
+    reclaims: HashMap<(Uuid, Uuid, i64), CleanupReport>,
     pub(super) idle: HashMap<Uuid, super::wait::Idle>,
 }
 
@@ -64,6 +88,7 @@ impl Reports {
         Self {
             recorded_since: started.saturating_sub(hold).as_secs_f64(),
             current: HashMap::new(),
+            reclaims: HashMap::new(),
             idle: HashMap::new(),
         }
     }
@@ -71,6 +96,18 @@ impl Reports {
     pub(super) fn record(&mut self, machine: MachineId, at: SystemTime, live: Option<Offer>) {
         self.idle.remove(&machine.0);
         self.current.insert(machine.0, (at, live));
+    }
+
+    /// Stores the latest cleanup status reported by an authenticated node without touching any run result.
+    pub(super) fn record_reclaims(&mut self, machine: MachineId, reports: &[CleanupReport]) {
+        for report in reports {
+            let key = (machine.0, report.run_id, report.claim_generation);
+            if report.phase == CleanupPhase::Reclaimed && report.remaining_ids.is_empty() {
+                self.reclaims.remove(&key);
+            } else {
+                self.reclaims.insert(key, report.clone());
+            }
+        }
     }
 
     pub(super) fn has_report(&self, machine: MachineId) -> bool {
@@ -90,6 +127,7 @@ impl Reports {
     pub(in crate::adapters::serve) fn forget(&mut self, machine: MachineId) {
         self.idle.remove(&machine.0);
         self.current.remove(&machine.0);
+        self.reclaims.retain(|&(m, _, _), _| m != machine.0);
     }
 
     pub(in crate::adapters::serve) fn timestamps(&self) -> serde_json::Value {

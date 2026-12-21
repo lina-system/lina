@@ -176,6 +176,29 @@ pub(super) async fn settle_checkout(tx: &Transaction<'_>, act: Uuid) -> Result<(
     Ok(())
 }
 
+/// Finalizes the latest open or stopped checkout reservation for the confirmed attempt when a late receipt settles a
+/// retry request (`actual` moves from NULL to `estimate`, releasing `reserved` into `used`).
+pub(super) async fn settle_confirmed_checkout(
+    tx: &Transaction<'_>,
+    act: Uuid,
+) -> Result<(), StoreError> {
+    let sql = "UPDATE goals.paid_calls p
+        SET stopped_at = coalesce(p.stopped_at, clock_timestamp()),
+            actual = p.estimate
+        WHERE p.call_id = (
+            SELECT p2.call_id
+            FROM goals.paid_calls p2
+            JOIN goals.acts a ON a.act_id = $1
+            WHERE a.state = 'done'
+              AND p2.run_id = a.run_id AND p2.service = 'checkout' AND p2.tool = 'outward'
+              AND p2.request = decode(a.key, 'hex') AND p2.actual IS NULL
+            ORDER BY p2.started_at DESC, p2.call_id DESC
+            LIMIT 1
+        )";
+    tx.execute(sql, &[&act]).await?;
+    Ok(())
+}
+
 async fn reserve_under_shared_caps(
     tx: &Transaction<'_>,
     call: &Call<'_>,
