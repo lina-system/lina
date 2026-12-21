@@ -2754,7 +2754,7 @@ impl<'a> Conversing<'a, '_> {
         // A steer can turn a social turn into protected work (`ref`/`answers`/`kind`), change the
         // subject into or out of a scoped term correction, or arrive after World is disabled or a
         // source changes, so reopen without the stale slot before delivery.
-        if world_slot_changed(
+        let world_changed = world_slot_changed(
             &self.services.store,
             &*self.services.world_state,
             self.turn,
@@ -2765,16 +2765,32 @@ impl<'a> Conversing<'a, '_> {
             self.setup.reset_reply,
             self.setup.final_record,
         )
-        .await?
-            || term_slot_changed(
-                &self.services.store,
-                self.turn,
-                self.setup.term_slot_sent.as_deref(),
-                self.setup.kind,
-                self.setup.final_record,
-            )
-            .await?
-        {
+        .await;
+        let reopen = match world_changed {
+            Ok(true) => Ok(true),
+            Ok(false) => {
+                term_slot_changed(
+                    &self.services.store,
+                    self.turn,
+                    self.setup.term_slot_sent.as_deref(),
+                    self.setup.kind,
+                    self.setup.final_record,
+                )
+                .await
+            }
+            Err(failure) => Err(failure),
+        };
+        let reopen = match reopen {
+            Ok(reopen) => reopen,
+            Err(failure) => {
+                // Every steer in `stored` is already committed; acknowledge it before propagating the slot-check error.
+                for (steer, _) in stored {
+                    steer.steered(self.turn.conversation);
+                }
+                return Err(failure);
+            }
+        };
+        if reopen {
             let mut pending = Vec::with_capacity(stored.len());
             for (steer, words) in stored {
                 self.steered.push(words);
