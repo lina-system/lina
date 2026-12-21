@@ -572,17 +572,25 @@ fn mask_quotes_and_code(text: &str) -> String {
             '`' => Some('`'),
             _ => None,
         };
-        if let Some(end) = close {
+        let apostrophe = ch == '\''
+            && out
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+            && chars.peek().is_some_and(|c| c.is_ascii_alphanumeric());
+        if let Some(end) = close
+            && !apostrophe
+            && chars.clone().any(|c| c == end)
+        {
             push_blank(&mut out, ch);
             for next in chars.by_ref() {
                 if next == '\n' {
                     out.push('\n');
-                    line_start = true;
-                    break;
-                }
-                push_blank(&mut out, next);
-                if next == end {
-                    break;
+                } else {
+                    push_blank(&mut out, next);
+                    if next == end {
+                        break;
+                    }
                 }
             }
         } else {
@@ -848,5 +856,17 @@ mod tests {
         assert_eq!(particle_fix("배달", "으로"), Some("로"));
         assert_eq!(particle_fix("일정", "로"), Some("으로"));
         assert!(find_term_hits("슬롯머신 관련 소식입니다.", "슬롯").is_empty());
+        let multiline =
+            "메일에는 “결제 일정에서는\n슬롯을 열어 달라”고 적혀 있습니다.\n슬롯도 확인했습니다.";
+        let multiline_hits = find_term_hits(multiline, "슬롯");
+        assert_eq!(multiline_hits.len(), 1);
+        assert_eq!(multiline_hits[0].matched, "슬롯도");
+        assert_eq!(
+            &multiline[multiline_hits[0].start..multiline_hits[0].end],
+            "슬롯도"
+        );
+        let apostrophe_hits = find_term_hits("It's fine to mention '슬롯' or 슬롯.", "슬롯");
+        assert_eq!(apostrophe_hits.len(), 1);
+        assert_eq!(apostrophe_hits[0].matched, "슬롯");
     }
 }
