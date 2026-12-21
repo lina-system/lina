@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 
-use super::frame::{self, FRAME_LIMIT, FromEngine, Open, Verdict, When, Words};
+use super::frame::{self, BackgroundItem, FRAME_LIMIT, FromEngine, Open, Verdict, When, Words};
 use super::landlock;
 use super::session::{Act, End, Event, Session, Timer};
 use crate::permissions::redact;
@@ -253,7 +253,8 @@ pub enum Stop {
 enum Order {
     Note(uuid::Uuid, String),
     Say(Words, When, Option<String>), MayEndEmpty, Stop, Retry(Option<bool>), Hold, Counted(String),
-    ToolResult(String, String, bool, Option<String>), Verdict(String, Verdict, Option<String>), End(End),
+    ToolResult(String, String, bool, Option<String>), Verdict(String, Verdict, Option<String>),
+    DetachAccepted(String, Option<uuid::Uuid>, Option<String>), BackgroundResult(Vec<BackgroundItem>), End(End),
 }
 
 pub struct Handle {
@@ -290,6 +291,12 @@ impl Handle {
     }
     pub fn verdict(&self, id: impl Into<String>, verdict: Verdict, note: Option<String>) {
         let _ = self.commands.send(Order::Verdict(id.into(), verdict, note));
+    }
+    pub fn detach_accepted(&self, id: impl Into<String>, job_id: Option<uuid::Uuid>, error: Option<String>) {
+        let _ = self.commands.send(Order::DetachAccepted(id.into(), job_id, error));
+    }
+    pub fn background_result(&self, items: Vec<BackgroundItem>) {
+        let _ = self.commands.send(Order::BackgroundResult(items));
     }
     pub fn stderr(&self) -> String {
         redacted_tail(&self.tail.lock().unwrap_or_else(PoisonError::into_inner))
@@ -672,6 +679,8 @@ async fn run_pump(
                 Some(Order::Counted(id)) => session.counted(id),
                 Some(Order::ToolResult(id, text, err, note)) => session.tool_result(id, text, err, note),
                 Some(Order::Verdict(id, verdict, note)) => session.verdict(id, verdict, note),
+                Some(Order::DetachAccepted(id, job_id, error)) => session.detach_accepted(id, job_id, error),
+                Some(Order::BackgroundResult(items)) => session.background_result(items),
                 Some(Order::End(end)) => session.fail(end),
                 None => session.hang_up(),
             },
@@ -943,7 +952,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "worker-launch-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false,
+            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         cleanup.pids.push(i32::try_from(handle.pid().expect("engine pid")).unwrap());
@@ -971,7 +980,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false,
+            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_raw = i32::try_from(handle.pid().expect("engine pid")).unwrap();

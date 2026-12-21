@@ -7,6 +7,8 @@ mod support;
 
 #[path = "engine_local/admission.rs"]
 mod admission;
+#[path = "engine_local/background.rs"]
+mod background;
 #[path = "engine_local/cache_breaks.rs"]
 mod cache_breaks;
 #[path = "engine_local/goal.rs"]

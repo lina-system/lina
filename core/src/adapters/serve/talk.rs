@@ -596,6 +596,17 @@ async fn stop(State(app): AppState, Path(agent): Path<String>, uri: Uri) -> Stat
         crate::store::report(&error);
         return StatusCode::INTERNAL_SERVER_ERROR;
     }
+    if let Err(error) = talk::background::cancel_for_stop(
+        &app.services.store,
+        &app.services.background,
+        &agent,
+        message.as_deref(),
+    )
+    .await
+    {
+        crate::store::report(&error);
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    }
     StatusCode::NO_CONTENT
 }
 
@@ -1039,6 +1050,58 @@ fn keep(app: &Arc<App>) {
     });
 }
 
+pub(super) async fn background_wakes(app: Arc<App>) {
+    let mut bg = app.services.background.subscribe();
+    let mut commits = app.services.store.subscribe();
+    let mut last_event: Option<i64> = None;
+    let mut looked = Instant::now();
+    let mut first = true;
+    loop {
+        let woke_by_bg = if first {
+            first = false;
+            true
+        } else {
+            let by_bg = tokio::select! {
+                res = bg.changed() => if res.is_err() { return; } else { true },
+                res = commits.changed() => if res.is_err() { return; } else { false },
+            };
+            tokio::time::sleep_until(looked + GAP).await;
+            by_bg
+        };
+        looked = Instant::now();
+        // `store.subscribe()` also fires for our own read transactions; gate commit wakes on `events.seq`.
+        let last = match app.services.store.last_event().await {
+            Ok(last) => last,
+            Err(error) => {
+                crate::store::report(&error);
+                continue;
+            }
+        };
+        if !woke_by_bg && last_event == Some(last) {
+            continue;
+        }
+        last_event = Some(last);
+        let ready = match talk::background::pending_conversations(&app.services.store).await {
+            Ok(ready) => ready,
+            Err(error) => {
+                crate::store::report(&error);
+                continue;
+            }
+        };
+        for (agent, conversation) in ready {
+            let mut waiting = app.waiting.lock().await;
+            if waiting.contains_key(&conversation) {
+                continue;
+            }
+            match talk::background::wake_turn(&app.services, &agent, conversation).await {
+                Ok(Some(turn)) => push_quiet(&app, &mut waiting, turn),
+                Ok(None) => {}
+                Err(error) => crate::store::report(&error),
+            }
+        }
+    }
+}
+
 pub(super) async fn goals(app: Arc<App>) {
     let store = &app.services.store;
     let mut commits = store.subscribe();
@@ -1256,6 +1319,8 @@ async fn turn(app: &Arc<App>, (turn, frames, stops): Waiting) -> Ended {
         app.replies.end(conversation);
     })
     .await;
+    // A notification that arrived as the turn settled could not hit a tool boundary; re-check for an idle wake.
+    app.services.background.notify();
     if change {
         match talk::transfer_show::dispatch(&app.services.store, &ended.agent, ended.turn).await {
             Ok(Some(next)) => {
