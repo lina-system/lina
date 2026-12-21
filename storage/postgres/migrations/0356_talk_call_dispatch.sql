@@ -88,9 +88,9 @@ BEGIN
             );
         END IF;
 
-        -- Append the outcome_unknown toolResult to talk.session_lines when the latest assistant toolCall
-        -- for this wire id has no later real toolResult (reused approval ids already have an earlier turn's
-        -- approval-card toolResult), so lina-agent-runtime replays it directly.
+        -- Record outcome_unknown in talk.session_lines whenever the latest assistant toolCall
+        -- has no later real toolResult, or in an app conversation whose held toolCall line was
+        -- discarded before persisting (transformMessages surfaces an orphan toolResult as a note).
         SELECT max(sl.seq) INTO v_call_seq
         FROM talk.session_lines sl
         WHERE sl.conversation_id = v_rec.conversation_id
@@ -107,10 +107,16 @@ BEGIN
               WHERE part ->> 'type' = 'toolCall' AND part ->> 'id' = v_wire_call_id
           );
 
-        IF v_call_seq IS NOT NULL AND NOT EXISTS (
+        IF (
+            v_call_seq IS NOT NULL
+            OR EXISTS (
+                SELECT 1 FROM talk.conversations c
+                WHERE c.conversation_id = v_rec.conversation_id AND c.kind = 'app'
+            )
+        ) AND NOT EXISTS (
             SELECT 1 FROM talk.session_lines sl
             WHERE sl.conversation_id = v_rec.conversation_id
-              AND sl.seq > v_call_seq
+              AND sl.seq > coalesce(v_call_seq, -1)
               AND strpos(sl.line, '"toolResult"') > 0
               AND strpos(sl.line, v_wire_call_id) > 0
               AND (sl.line::jsonb -> 'message' ->> 'role') = 'toolResult'
@@ -152,7 +158,7 @@ BEGIN
                 || jsonb_build_object('type', 'message', 'timestamp', v_now_iso, 'message', v_msg)
             )::text
             WHERE sl.conversation_id = v_rec.conversation_id
-              AND sl.seq > v_call_seq
+              AND sl.seq > coalesce(v_call_seq, -1)
               AND strpos(sl.line, '"toolResult"') > 0
               AND strpos(sl.line, v_wire_call_id) > 0
               AND (sl.line::jsonb -> 'message' ->> 'role') = 'toolResult'

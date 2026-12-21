@@ -190,6 +190,30 @@ async fn staging_conflict_and_failure_dispatch_zero_and_result_failure_halts_onl
         .await;
     assert!(!is_err);
     assert_eq!(count_a.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        scalar::<String>(
+            &owner,
+            "SELECT state FROM talk.tool_calls WHERE call_id = 'c_res_fail'",
+            &[]
+        )
+        .await,
+        "staged",
+        "mutating host call must stay staged until its toolResult line is persisted"
+    );
+    let res_line = json!({
+        "type": "message",
+        "id": "tr_res_fail",
+        "message": {
+            "role": "toolResult",
+            "toolCallId": "c_res_fail",
+            "toolName": "mutate_target",
+            "content": [{"type": "text", "text": "ok"}],
+            "isError": false,
+            "timestamp": 1000
+        }
+    })
+    .to_string();
+    host_a.ended(&res_line).await;
     assert!(host_a.mutations_blocked.load(Ordering::SeqCst));
 
     let (blocked_res, blocked_err) = host_a

@@ -224,7 +224,11 @@ impl Host<'_> {
                             unkept(&error)
                         } else {
                             let result = self.tools.run(&call.tool, &arguments, &record).await;
-                            self.finish_call(&record, true).await;
+                            // Keep mutating host calls staged until their toolResult line persists.
+                            self.staged_asks
+                                .lock()
+                                .expect("staged_asks is never poisoned")
+                                .insert(call.call.clone(), record);
                             result
                         }
                     } else {

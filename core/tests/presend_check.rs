@@ -1877,5 +1877,17 @@ async fn held_mutation_stays_staged_until_commit_and_recovers_if_discarded() {
             unknown_msgs, expected_unknown,
             "{case}: wrong outcome_unknown message count"
         );
+        let unknown_lines: i64 = own
+            .query_one(
+                "SELECT count(*) FROM talk.session_lines WHERE conversation_id = $1 AND line::jsonb->'message'->>'role' = 'toolResult' AND line::jsonb->'message'->>'toolCallId' = 'c_held_mut' AND line::jsonb->'message'->'details'->>'source' = 'core_outcome_unknown'",
+                &[&turn.conversation],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            unknown_lines, expected_unknown,
+            "{case}: wrong replay-visible core_outcome_unknown session line count"
+        );
     }
 }
