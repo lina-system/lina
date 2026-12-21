@@ -131,12 +131,12 @@ pub use run::{
 };
 pub use stall::{STALL, Stall, runs_stall};
 pub use todo::{
-    Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Prepared, Reopened,
-    Revision, Same, Source, goal_busy, question_answered_before, question_wait, todo_answer,
-    todo_answered_before, todo_approval, todo_ask_again, todo_asked_in, todo_assign, todo_close,
-    todo_default, todo_held, todo_line, todo_open, todo_prepare, todo_release, todo_reopen,
-    todo_revise, todo_same, todo_show, todo_wait, todos_default_due, todos_due, todos_idle,
-    went_ahead,
+    Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenQuestion, OpenedBy, Prepared,
+    QuestionCard, Reopened, Revision, Same, Source, goal_busy, open_questions,
+    question_answered_before, question_open, question_wait, todo_answer, todo_answered_before,
+    todo_approval, todo_ask_again, todo_asked_in, todo_assign, todo_close, todo_default, todo_held,
+    todo_line, todo_open, todo_prepare, todo_release, todo_reopen, todo_revise, todo_same,
+    todo_show, todo_wait, todos_default_due, todos_due, todos_idle, went_ahead,
 };
 pub(crate) use todo::{
     OpenTitle, approved_mcp, todo_check_off, todo_defer, todo_lock_reply, todos_titled, tomorrow,
