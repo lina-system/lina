@@ -126,6 +126,8 @@ ALTER TABLE world.taste_evidence
     ADD COLUMN person_asserted boolean NOT NULL DEFAULT false,
     ADD COLUMN root_source_keys text[] NOT NULL DEFAULT '{}'::text[],
     ADD COLUMN made_from_keys text[] NOT NULL DEFAULT '{}'::text[],
+    ADD COLUMN statement_time text,
+    ADD COLUMN statement_days text[] NOT NULL DEFAULT '{}'::text[],
     ADD COLUMN eligible boolean NOT NULL DEFAULT false,
     ADD COLUMN created_at timestamptz NOT NULL DEFAULT now();
 
@@ -346,6 +348,66 @@ CREATE FUNCTION world.event_made_from_keys(p_event_id uuid) RETURNS text[]
 $$;
 REVOKE ALL ON FUNCTION world.event_made_from_keys(uuid) FROM PUBLIC, lina_app;
 
+-- Count independent evidence components (rows sharing an episode_key or overlapping root sources
+-- collapse into one component, preventing multi-root retellings from multiplying support/contrary
+-- counts) and count distinct earliest days across those independent components.
+CREATE FUNCTION world.independent_episode_stats(
+    p_agent_id text,
+    p_taste_id bigint,
+    p_sign smallint,
+    p_after_seq bigint
+) RETURNS TABLE (
+    episode_count integer,
+    day_count integer
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    WITH RECURSIVE eligible_rows AS (
+        SELECT e.evidence_seq AS id,
+               e.episode_key,
+               e.observed_on,
+               CASE WHEN cardinality(e.root_source_keys) > 0
+                    THEN e.root_source_keys
+                    ELSE ARRAY[e.episode_key]
+               END AS roots
+        FROM world.taste_evidence AS e
+        WHERE e.agent_id = p_agent_id
+          AND e.taste_id = p_taste_id
+          AND NOT e.is_legacy
+          AND e.eligible
+          AND e.sign = p_sign
+          AND (p_after_seq IS NULL OR e.evidence_seq > p_after_seq)
+    ),
+    edges(a, b) AS (
+        SELECT r1.id, r2.id
+        FROM eligible_rows AS r1
+        JOIN eligible_rows AS r2
+          ON r1.episode_key = r2.episode_key
+          OR r1.roots && r2.roots
+    ),
+    closure(start_id, reach_id) AS (
+        SELECT id, id FROM eligible_rows
+        UNION
+        SELECT c.start_id, ed.b
+        FROM closure AS c
+        JOIN edges AS ed ON ed.a = c.reach_id
+    ),
+    row_comp AS (
+        SELECT c.start_id AS id, min(c.reach_id) AS comp_id
+        FROM closure AS c
+        GROUP BY c.start_id
+    ),
+    components AS (
+        SELECT rc.comp_id, min(er.observed_on) AS first_day
+        FROM row_comp AS rc
+        JOIN eligible_rows AS er ON er.id = rc.id
+        GROUP BY rc.comp_id
+    )
+    SELECT coalesce(count(*), 0)::integer,
+           coalesce(count(DISTINCT first_day), 0)::integer
+    FROM components;
+$$;
+REVOKE ALL ON FUNCTION world.independent_episode_stats(text, bigint, smallint, bigint) FROM PUBLIC, lina_app;
+
 -- 7. Gate recomputation: 3+ independent episodes/origins, 2+ distinct days, agent's own reactions
 --    only, no contrary episode on candidate, 2 later contrary episodes demote adopted -> candidate,
 --    and any supporting world episode keeps origin_kind = 'world'.
@@ -371,7 +433,7 @@ DECLARE
     v_contrary_ep integer := 0;
     v_later_contrary_ep integer := 0;
     v_has_world boolean := false;
-    v_has_person_entry boolean := false;
+    v_latest_entry record;
     v_last_ev timestamptz;
     v_max_seq bigint := 0;
     v_new_status text;
@@ -379,6 +441,10 @@ DECLARE
     v_new_adopted_at timestamptz;
     v_new_adopted_on date;
     v_new_adopted_seq bigint;
+    v_new_wb_time text;
+    v_new_wb_days text[];
+    v_new_src_msg bigint;
+    v_new_src_rev text;
 BEGIN
     SELECT * INTO v_row
     FROM world.tastes AS t
@@ -392,6 +458,10 @@ BEGIN
     END IF;
 
     v_support_sign := CASE WHEN v_row.valence = 'like' THEN 1 ELSE -1 END;
+    v_new_wb_time := v_row.whereabouts_time;
+    v_new_wb_days := v_row.whereabouts_days;
+    v_new_src_msg := v_row.source_message_id;
+    v_new_src_rev := v_row.source_revision;
 
     SELECT coalesce(max(e.evidence_seq), 0)
       INTO v_max_seq
@@ -401,30 +471,27 @@ BEGIN
       AND NOT e.is_legacy;
 
     IF v_row.is_person_entry THEN
-        SELECT EXISTS (
-            SELECT 1
-            FROM world.taste_evidence AS e
-            WHERE e.agent_id = p_agent_id
-              AND e.taste_id = p_taste_id
-              AND NOT e.is_legacy
-              AND e.source_kind = 'person_entry'
-        )
-        INTO v_has_person_entry;
-
-        SELECT max(e.observed_on::timestamptz)
-          INTO v_last_ev
+        SELECT e.statement_time, e.statement_days, e.message_id, e.source_revision, e.observed_on
+          INTO v_latest_entry
         FROM world.taste_evidence AS e
         WHERE e.agent_id = p_agent_id
           AND e.taste_id = p_taste_id
           AND NOT e.is_legacy
-          AND e.source_kind = 'person_entry';
+          AND e.source_kind = 'person_entry'
+        ORDER BY e.observed_on DESC, e.evidence_seq DESC
+        LIMIT 1;
 
-        IF v_has_person_entry THEN
+        IF FOUND THEN
             v_new_status := 'adopted';
             v_new_origin := 'real';
             v_new_adopted_at := coalesce(v_row.adopted_at, v_at);
             v_new_adopted_on := coalesce(v_row.adopted_on, v_at::date);
             v_new_adopted_seq := coalesce(v_row.adopted_after_seq, v_max_seq);
+            v_new_wb_time := v_latest_entry.statement_time;
+            v_new_wb_days := v_latest_entry.statement_days;
+            v_new_src_msg := v_latest_entry.message_id;
+            v_new_src_rev := v_latest_entry.source_revision;
+            v_last_ev := v_latest_entry.observed_on::timestamptz;
             v_support_ep := 1;
             v_support_days := 1;
         ELSE
@@ -433,66 +500,40 @@ BEGIN
             v_new_adopted_at := NULL;
             v_new_adopted_on := NULL;
             v_new_adopted_seq := NULL;
+            v_new_wb_time := NULL;
+            v_new_wb_days := '{}'::text[];
+            v_new_src_msg := NULL;
+            v_new_src_rev := NULL;
+            v_last_ev := NULL;
         END IF;
     ELSE
-        SELECT coalesce(
-                   LEAST(
-                       count(DISTINCT e.episode_key),
-                       count(DISTINCT rk.k)
-                   ),
-                   0
-               )::integer,
-               coalesce(count(DISTINCT e.observed_on), 0)::integer,
-               coalesce(bool_or(e.origin_kind = 'world'), false),
+        SELECT s.episode_count, s.day_count
+          INTO v_support_ep, v_support_days
+        FROM world.independent_episode_stats(p_agent_id, p_taste_id, v_support_sign, NULL) AS s;
+
+        SELECT coalesce(bool_or(e.origin_kind = 'world'), false),
                max(e.observed_on::timestamptz)
-          INTO v_support_ep, v_support_days, v_has_world, v_last_ev
+          INTO v_has_world, v_last_ev
         FROM world.taste_evidence AS e
-        CROSS JOIN LATERAL unnest(
-            CASE WHEN cardinality(e.root_source_keys) > 0 THEN e.root_source_keys ELSE ARRAY[e.episode_key] END
-        ) AS rk(k)
         WHERE e.agent_id = p_agent_id
           AND e.taste_id = p_taste_id
           AND NOT e.is_legacy
           AND e.eligible
           AND e.sign = v_support_sign;
 
-        SELECT coalesce(
-                   LEAST(
-                       count(DISTINCT e.episode_key),
-                       count(DISTINCT rk.k)
-                   ),
-                   0
-               )::integer
+        SELECT s.episode_count
           INTO v_contrary_ep
-        FROM world.taste_evidence AS e
-        CROSS JOIN LATERAL unnest(
-            CASE WHEN cardinality(e.root_source_keys) > 0 THEN e.root_source_keys ELSE ARRAY[e.episode_key] END
-        ) AS rk(k)
-        WHERE e.agent_id = p_agent_id
-          AND e.taste_id = p_taste_id
-          AND NOT e.is_legacy
-          AND e.eligible
-          AND e.sign = -v_support_sign;
+        FROM world.independent_episode_stats(p_agent_id, p_taste_id, (-v_support_sign)::smallint, NULL) AS s;
 
         IF v_row.status = 'adopted' THEN
-            SELECT coalesce(
-                       LEAST(
-                           count(DISTINCT e.episode_key),
-                           count(DISTINCT rk.k)
-                       ),
-                       0
-                   )::integer
+            SELECT s.episode_count
               INTO v_later_contrary_ep
-            FROM world.taste_evidence AS e
-            CROSS JOIN LATERAL unnest(
-                CASE WHEN cardinality(e.root_source_keys) > 0 THEN e.root_source_keys ELSE ARRAY[e.episode_key] END
-            ) AS rk(k)
-            WHERE e.agent_id = p_agent_id
-              AND e.taste_id = p_taste_id
-              AND NOT e.is_legacy
-              AND e.eligible
-              AND e.sign = -v_support_sign
-              AND e.evidence_seq > coalesce(v_row.adopted_after_seq, 0);
+            FROM world.independent_episode_stats(
+                p_agent_id,
+                p_taste_id,
+                (-v_support_sign)::smallint,
+                coalesce(v_row.adopted_after_seq, 0)
+            ) AS s;
         END IF;
 
         v_new_origin := CASE WHEN v_has_world THEN 'world' ELSE 'real' END;
@@ -525,8 +566,10 @@ BEGIN
         adopted_on = v_new_adopted_on,
         adopted_after_seq = v_new_adopted_seq,
         last_evidenced_at = v_last_ev,
-        source_message_id = CASE WHEN v_row.is_person_entry AND v_new_status = 'candidate' THEN NULL ELSE source_message_id END,
-        source_revision = CASE WHEN v_row.is_person_entry AND v_new_status = 'candidate' THEN NULL ELSE source_revision END
+        whereabouts_time = v_new_wb_time,
+        whereabouts_days = v_new_wb_days,
+        source_message_id = v_new_src_msg,
+        source_revision = v_new_src_rev
     WHERE agent_id = p_agent_id AND id = p_taste_id;
 
     IF v_new_status IS DISTINCT FROM v_row.status::text THEN
@@ -859,11 +902,7 @@ BEGIN
         RETURNING id INTO v_taste_id;
     ELSE
         UPDATE world.tastes
-        SET whereabouts_time = v_time,
-            whereabouts_days = v_days,
-            is_person_entry = true,
-            source_message_id = p_message_id,
-            source_revision = btrim(p_source_revision)
+        SET is_person_entry = true
         WHERE agent_id = v_agent AND id = v_taste_id;
     END IF;
 
@@ -872,14 +911,21 @@ BEGIN
         agent_id, taste_id, journal_uid, message_uids, observed_on, sign, note,
         is_legacy, episode_key, episode_kind, source_kind, source_ref, source_revision,
         message_id, origin_kind, person_asserted, root_source_keys, made_from_keys,
-        eligible, created_at
+        statement_time, statement_days, eligible, created_at
     ) VALUES (
         v_agent, v_taste_id, v_journal_uid, '{}'::text[], p_observed_on, 1, p_note,
         false, 'person_entry:' || p_message_id::text, 'conversation', 'person_entry',
         btrim(p_source_ref), btrim(p_source_revision), p_message_id, 'real', false,
-        ARRAY['person_entry:' || p_message_id::text], '{}'::text[], false, v_at
+        ARRAY['person_entry:' || p_message_id::text], '{}'::text[],
+        v_time, v_days, false, v_at
     )
-    ON CONFLICT (agent_id, taste_id, journal_uid) DO NOTHING;
+    ON CONFLICT (agent_id, taste_id, journal_uid) DO UPDATE SET
+        observed_on = EXCLUDED.observed_on,
+        source_revision = EXCLUDED.source_revision,
+        message_id = EXCLUDED.message_id,
+        statement_time = EXCLUDED.statement_time,
+        statement_days = EXCLUDED.statement_days,
+        note = EXCLUDED.note;
 
     INSERT INTO world.taste_events (
         agent_id, taste_id, reason, changed_by, source_ref, source_revision, note

@@ -376,6 +376,15 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
     )
     .await;
 
+    let (msg2_id, msg2_rev) = insert_msg(
+        &owner,
+        "alpha",
+        conv,
+        turn,
+        "alpha:wb-2",
+        "Actually you spend weekend evenings at the lantern cafe.",
+    )
+    .await;
     let (ep_wb, stated_wb) = store
         .scoped(&alpha, async |tx| {
             // Hypothetical outing supplies zero evidence for whereabouts.
@@ -495,10 +504,83 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
     check! {
         detail.record.status => TasteStatus::Adopted;
         detail.record.is_person_entry => true;
+        detail.record.whereabouts_time.as_deref() => Some("mornings");
+        detail.record.whereabouts_days => vec!["weekdays".to_owned()];
         detail.evidence[0].source_revision => msg_rev;
     }
 
-    // Forgetting the owner message withdraws the stated whereabouts and demotes it.
+    // Stating the same place again with a newer schedule updates the active view to B;
+    // forgetting B restores A's schedule and clears B's source pointer.
+    store
+        .scoped(&alpha, async |tx| {
+            tastes::state_whereabouts(
+                tx,
+                &StatedWhereaboutsInput {
+                    place: "lantern cafe".to_owned(),
+                    time_of_day: Some("evenings".to_owned()),
+                    days: vec!["weekends".to_owned()],
+                    observed_on: "2026-12-04".to_owned(),
+                    source_ref: "msg:alpha:wb-2".to_owned(),
+                    source_revision: msg2_rev.clone(),
+                    message_id: msg2_id,
+                    note: None,
+                    at_rfc3339: Some("2026-12-04T19:00:00Z".to_owned()),
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    let (after_b, block_b) = store
+        .scoped(&alpha, async |tx| {
+            Ok((
+                tastes::inspect_internal(tx, stated_wb).await?.unwrap(),
+                tastes::frozen_block(tx).await?.unwrap(),
+            ))
+        })
+        .await
+        .unwrap();
+    check! {
+        after_b.record.whereabouts_time.as_deref() => Some("evenings");
+        after_b.record.whereabouts_days => vec!["weekends".to_owned()];
+        one::<i64>(&owner, "SELECT source_message_id FROM world.tastes WHERE id = $1", &[&stated_wb]).await => msg2_id;
+    }
+    assert!(block_b.contains("lantern cafe (evenings; weekends)"));
+
+    owner
+        .execute(
+            "UPDATE talk.messages SET forgotten_at = now(), content = '', content_sha256 = 'forgotten'
+             WHERE message_id = $1",
+            &[&msg2_id],
+        )
+        .await
+        .unwrap();
+    let (after_forget_b, block_restored) = store
+        .scoped(&alpha, async |tx| {
+            Ok((
+                tastes::inspect_internal(tx, stated_wb).await?.unwrap(),
+                tastes::frozen_block(tx).await?.unwrap(),
+            ))
+        })
+        .await
+        .unwrap();
+    check! {
+        after_forget_b.record.status => TasteStatus::Adopted;
+        after_forget_b.record.whereabouts_time.as_deref() => Some("mornings");
+        after_forget_b.record.whereabouts_days => vec!["weekdays".to_owned()];
+        after_forget_b.evidence.len() => 1;
+        after_forget_b.evidence[0].source_revision => msg_rev;
+        r2::<i64, String>(
+            &owner,
+            "SELECT source_message_id, source_revision FROM world.tastes WHERE id = $1",
+            &[&stated_wb],
+        ).await => (msg_id, msg_rev);
+    }
+    assert!(block_restored.contains("lantern cafe (mornings; weekdays)"));
+    assert!(!block_restored.contains("lantern cafe (evenings"));
+    assert!(!block_restored.contains("weekends"));
+
+    // Forgetting the remaining owner message withdraws the stated whereabouts and demotes it.
     owner
         .execute(
             "UPDATE talk.messages SET forgotten_at = now(), content = '', content_sha256 = 'forgotten'
@@ -516,7 +598,14 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         .unwrap();
     check! {
         after_forget.record.status => TasteStatus::Candidate;
+        after_forget.record.whereabouts_time => None;
+        after_forget.record.whereabouts_days.is_empty() => true;
         after_forget.evidence.is_empty() => true;
+        r2::<Option<i64>, Option<String>>(
+            &owner,
+            "SELECT source_message_id, source_revision FROM world.tastes WHERE id = $1",
+            &[&stated_wb],
+        ).await => (None, None);
     }
 }
 
@@ -1269,6 +1358,214 @@ async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_casc
         .get(0);
     otx.commit().await.unwrap();
     check! { leaked => 0; }
+}
+
+#[tokio::test]
+async fn multi_root_world_event_retold_across_days_counts_as_one_origin() {
+    let (db, _owner) = open_owner("world_tastes_multi_root_retell").await;
+    let owner_cfg: tokio_postgres::Config = db.owner_dsn().parse().unwrap();
+    let owner_store = OwnerStore::connect(owner_cfg, 2).await.unwrap();
+    let app_store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+
+    let mut oc = owner_store.client().await.unwrap();
+    let otx = oc.transaction().await.unwrap();
+    otx.execute(
+        "INSERT INTO world.agents (agent_id, display_name, specialty, persona, model, reasoning_effort, timezone, context_window)
+         VALUES ('alpha', 'Alpha', 'General', 'Alpha.', 'test-model', 'medium', 'UTC', 4000)",
+        &[],
+    )
+    .await
+    .unwrap();
+    let base = events::commit_event(
+        &otx,
+        &NewEvent {
+            event_id: None,
+            kind: EventKind::Event,
+            occurred_at_rfc3339: "2026-12-01T09:00:00Z".into(),
+            participants: vec!["alpha".into()],
+            cause: "multi_root".into(),
+            caused_by_event_id: None,
+            summary: "Composite event with three root sources.".into(),
+            outcome: None,
+            made_from: vec![
+                "msg:101:101:1".into(),
+                "msg:102:102:1".into(),
+                "msg:103:103:1".into(),
+            ],
+            trust_grade: TrustGrade::External,
+            participant_views: BTreeMap::from([(
+                "alpha".into(),
+                "Initial composite visit.".into(),
+            )]),
+        },
+    )
+    .await
+    .unwrap();
+    let retell_1 = events::commit_event(
+        &otx,
+        &NewEvent {
+            event_id: None,
+            kind: EventKind::Event,
+            occurred_at_rfc3339: "2026-12-02T09:00:00Z".into(),
+            participants: vec!["alpha".into()],
+            cause: "retell_1".into(),
+            caused_by_event_id: Some(base.event_id),
+            summary: "First retelling of composite event.".into(),
+            outcome: None,
+            made_from: vec![events::event_source_ref(base.event_id, base.revision)],
+            trust_grade: TrustGrade::External,
+            participant_views: BTreeMap::from([("alpha".into(), "First retelling.".into())]),
+        },
+    )
+    .await
+    .unwrap();
+    let retell_2 = events::commit_event(
+        &otx,
+        &NewEvent {
+            event_id: None,
+            kind: EventKind::Event,
+            occurred_at_rfc3339: "2026-12-03T09:00:00Z".into(),
+            participants: vec!["alpha".into()],
+            cause: "retell_2".into(),
+            caused_by_event_id: Some(retell_1.event_id),
+            summary: "Second retelling of composite event.".into(),
+            outcome: None,
+            made_from: vec![events::event_source_ref(
+                retell_1.event_id,
+                retell_1.revision,
+            )],
+            trust_grade: TrustGrade::External,
+            participant_views: BTreeMap::from([("alpha".into(), "Second retelling.".into())]),
+        },
+    )
+    .await
+    .unwrap();
+    otx.commit().await.unwrap();
+
+    let after_retells = app_store
+        .scoped(&alpha, async |tx| {
+            let mut last = None;
+            for (ev, day) in [
+                (&base, "2026-12-01"),
+                (&retell_1, "2026-12-02"),
+                (&retell_2, "2026-12-03"),
+            ] {
+                let mut inp = taste_ev(
+                    TasteKind::Place,
+                    "stone courtyard",
+                    Valence::Like,
+                    Valence::Like,
+                    &format!("world:event:{}", ev.event_id),
+                    day,
+                    SourceKind::AgentReaction,
+                    &format!("world:obs:{}", ev.observation_ids[0]),
+                );
+                inp.episode_kind = EpisodeKind::WorldEvent;
+                inp.world_event_id = Some(ev.event_id);
+                inp.observation_id = Some(ev.observation_ids[0]);
+                inp.origin_kind = OriginKind::World;
+                last = Some(tastes::record_evidence(tx, &inp).await?);
+            }
+            Ok(last.unwrap())
+        })
+        .await
+        .unwrap();
+    check! {
+        after_retells.status => TasteStatus::Candidate;
+        after_retells.support_episodes => 1;
+        after_retells.support_days => 1;
+    }
+
+    // Two retellings of the same multi-root contrary event count as 1 contrary origin, not 2.
+    let otx = oc.transaction().await.unwrap();
+    let c_base = events::commit_event(
+        &otx,
+        &NewEvent {
+            event_id: None,
+            kind: EventKind::Event,
+            occurred_at_rfc3339: "2026-12-04T09:00:00Z".into(),
+            participants: vec!["alpha".into()],
+            cause: "contrary_base".into(),
+            caused_by_event_id: None,
+            summary: "Bad visit with two root sources.".into(),
+            outcome: None,
+            made_from: vec!["msg:201:201:1".into(), "msg:202:202:1".into()],
+            trust_grade: TrustGrade::External,
+            participant_views: BTreeMap::from([("alpha".into(), "Bad visit.".into())]),
+        },
+    )
+    .await
+    .unwrap();
+    let c_retell = events::commit_event(
+        &otx,
+        &NewEvent {
+            event_id: None,
+            kind: EventKind::Event,
+            occurred_at_rfc3339: "2026-12-05T09:00:00Z".into(),
+            participants: vec!["alpha".into()],
+            cause: "contrary_retell".into(),
+            caused_by_event_id: Some(c_base.event_id),
+            summary: "Retold bad visit.".into(),
+            outcome: None,
+            made_from: vec![events::event_source_ref(c_base.event_id, c_base.revision)],
+            trust_grade: TrustGrade::External,
+            participant_views: BTreeMap::from([("alpha".into(), "Retold bad visit.".into())]),
+        },
+    )
+    .await
+    .unwrap();
+    otx.commit().await.unwrap();
+
+    // Adopt a fresh real taste, then feed both contrary retellings: must stay adopted (count = 1).
+    let after_contrary = app_store
+        .scoped(&alpha, async |tx| {
+            for (ep, day, sref) in [
+                ("conv:c1:2026-12-01", "2026-12-01", "msg:c1"),
+                ("conv:c2:2026-12-02", "2026-12-02", "msg:c2"),
+                ("conv:c3:2026-12-03", "2026-12-03", "msg:c3"),
+            ] {
+                tastes::record_evidence(
+                    tx,
+                    &taste_ev(
+                        TasteKind::Place,
+                        "river bridge",
+                        Valence::Like,
+                        Valence::Like,
+                        ep,
+                        day,
+                        SourceKind::AgentReaction,
+                        sref,
+                    ),
+                )
+                .await?;
+            }
+            let mut last = None;
+            for (ev, day) in [(&c_base, "2026-12-04"), (&c_retell, "2026-12-05")] {
+                let mut inp = taste_ev(
+                    TasteKind::Place,
+                    "river bridge",
+                    Valence::Like,
+                    Valence::Dislike,
+                    &format!("world:event:{}", ev.event_id),
+                    day,
+                    SourceKind::AgentReaction,
+                    &format!("world:obs:{}", ev.observation_ids[0]),
+                );
+                inp.episode_kind = EpisodeKind::WorldEvent;
+                inp.world_event_id = Some(ev.event_id);
+                inp.observation_id = Some(ev.observation_ids[0]);
+                inp.origin_kind = OriginKind::World;
+                last = Some(tastes::record_evidence(tx, &inp).await?);
+            }
+            Ok(last.unwrap())
+        })
+        .await
+        .unwrap();
+    check! {
+        after_contrary.status => TasteStatus::Adopted;
+        after_contrary.contrary_episodes => 1;
+    }
 }
 
 #[tokio::test]
