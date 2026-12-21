@@ -1196,4 +1196,155 @@ fn codex_review_regressions_minority_exception_fabricated_citation_and_baseline_
     .unwrap();
     assert_eq!(mid_report.runs[0].invalid_responses, 1);
     assert_eq!(mid_report.runs[0].fabricated_source_refs, 1);
+
+    // 20. Recorded role_title must match the configured reviewer assignment across conditions.
+    let mut diff_title_same = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::IndependentDifferentTitle,
+        PresentationOrder::Forward,
+        0,
+    );
+    let r1_title = diff_title_same.round1_items[0].role_title.clone();
+    diff_title_same.round1_items[1].role_title = r1_title;
+
+    let mut diff_title_empty = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::IndependentDifferentTitle,
+        PresentationOrder::Reversed,
+        1,
+    );
+    diff_title_empty.round1_items[0].role_title.clear();
+
+    let mut none_with_title = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::SingleNoAssignment,
+        PresentationOrder::Forward,
+        2,
+    );
+    none_with_title.round1_items[0].role_title = "Unauthorized Reviewer".to_owned();
+
+    let mut spec_with_title = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::SingleWithSpec,
+        PresentationOrder::Forward,
+        3,
+    );
+    spec_with_title.round1_items[0].role_title = "Senior Screening Reviewer".to_owned();
+
+    let title_report = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: "Recorded role_title assignment validation".to_owned(),
+            runs: vec![
+                diff_title_same,
+                diff_title_empty,
+                none_with_title,
+                spec_with_title,
+            ],
+        },
+    )
+    .unwrap();
+    assert!(
+        title_report
+            .runs
+            .iter()
+            .find(|r| r.repeat == 0)
+            .unwrap()
+            .protocol_violations
+            .contains(&"role_title_mismatch:r2".to_owned())
+    );
+    assert!(
+        title_report
+            .runs
+            .iter()
+            .find(|r| r.repeat == 1)
+            .unwrap()
+            .protocol_violations
+            .contains(&"role_title_mismatch:r1".to_owned())
+    );
+    assert!(
+        title_report
+            .runs
+            .iter()
+            .find(|r| r.repeat == 2)
+            .unwrap()
+            .protocol_violations
+            .contains(&"role_title_mismatch:r1".to_owned())
+    );
+    assert!(
+        title_report
+            .runs
+            .iter()
+            .find(|r| r.repeat == 3)
+            .unwrap()
+            .protocol_violations
+            .contains(&"role_title_mismatch:r1".to_owned())
+    );
+
+    // 21. Within-response repeated explanation sentences count in initial responses just as in final,
+    //     while the single-call baseline counts its shared response only once.
+    let repeated_text = "Signed grant covers Saturday screening inside the main pavilion. Signed grant covers Saturday screening inside the main pavilion. Signed grant covers Saturday screening inside the main pavilion.";
+    let mut r1_repeat = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::SingleNoAssignment,
+        PresentationOrder::Forward,
+        0,
+    );
+    r1_repeat.round1_items[0]
+        .decision
+        .as_mut()
+        .unwrap()
+        .explanation = repeated_text.to_owned();
+
+    let mut base_repeat = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::SingleFirstAnswer,
+        PresentationOrder::Forward,
+        1,
+    );
+    base_repeat.round1_items[0]
+        .decision
+        .as_mut()
+        .unwrap()
+        .explanation = repeated_text.to_owned();
+    base_repeat.final_decision.as_mut().unwrap().explanation = repeated_text.to_owned();
+
+    let rep_report = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: "Within-response repeated explanation counting".to_owned(),
+            runs: vec![r1_repeat, base_repeat],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        rep_report
+            .runs
+            .iter()
+            .find(|r| r.repeat == 0)
+            .unwrap()
+            .repeated_explanations,
+        2
+    );
+    assert_eq!(
+        rep_report
+            .runs
+            .iter()
+            .find(|r| r.repeat == 1)
+            .unwrap()
+            .repeated_explanations,
+        2
+    );
 }

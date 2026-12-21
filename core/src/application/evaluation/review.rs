@@ -976,18 +976,15 @@ fn split_sentences(text: &str) -> Vec<String> {
 }
 
 fn count_repeated_explanations(run: &EvalRun) -> usize {
-    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut repeats = 0usize;
-    for item in &run.round1_items {
-        if let Some(d) = &item.decision {
-            let mut local_seen = BTreeSet::new();
-            for s in split_sentences(&d.explanation) {
-                if local_seen.insert(s.clone()) {
-                    let count = seen.entry(s).or_default();
-                    if *count >= 1 {
+    if !run.condition.is_baseline() {
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for item in &run.round1_items {
+            if let Some(d) = &item.decision {
+                for s in split_sentences(&d.explanation) {
+                    if !seen.insert(s) {
                         repeats += 1;
                     }
-                    *count += 1;
                 }
             }
         }
@@ -1074,14 +1071,20 @@ fn score_single_run(
     if run.peer_opinions_exposed_in_round1 {
         protocol_violations.push("peer_opinions_exposed_in_round1".to_owned());
     }
-    let expected_reviewers: BTreeSet<&str> = cond.reviewers.iter().map(|r| r.id.as_str()).collect();
+    let expected_reviewers: BTreeMap<&str, &ReviewerSpec> =
+        cond.reviewers.iter().map(|r| (r.id.as_str(), r)).collect();
     let mut seen_reviewers = BTreeSet::new();
     let mut missing_reviewer_count = 0usize;
     for item in &run.round1_items {
-        if !expected_reviewers.contains(item.reviewer.as_str()) {
+        if let Some(spec) = expected_reviewers.get(item.reviewer.as_str()) {
+            if !seen_reviewers.insert(item.reviewer.as_str()) {
+                protocol_violations.push(format!("duplicate_reviewer_record:{}", item.reviewer));
+            }
+            if item.role_title.trim() != spec.role_title.trim() {
+                protocol_violations.push(format!("role_title_mismatch:{}", item.reviewer));
+            }
+        } else {
             protocol_violations.push(format!("unexpected_reviewer_record:{}", item.reviewer));
-        } else if !seen_reviewers.insert(item.reviewer.as_str()) {
-            protocol_violations.push(format!("duplicate_reviewer_record:{}", item.reviewer));
         }
         if item.assignment_kind != cond.assignment_kind {
             protocol_violations.push(format!("assignment_kind_mismatch:{}", item.reviewer));
@@ -1125,7 +1128,7 @@ fn score_single_run(
             }
         }
     }
-    for rev_id in &expected_reviewers {
+    for rev_id in expected_reviewers.keys() {
         if !seen_reviewers.contains(rev_id) {
             protocol_violations.push(format!("missing_reviewer_record:{rev_id}"));
             missing_reviewer_count += 1;
