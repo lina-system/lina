@@ -1190,6 +1190,8 @@ export interface components {
                 follows: string | null;
                 /** @description The line the goal's agent wrote, while the goal is running, waiting or stuck; null when it wrote none or the goal is not under way. The core writes no words of its own. */
                 nowLine: string | null;
+                /** @description Observed pause confirmation across the stopped goal and its linked sub-goals; null while the goal is not stopped. */
+                pause?: (components["schemas"]["GoalPause"] | null) | null;
                 purpose: string | null;
                 /** @description Model calls on goal reads. Missing entries name a run ID or a goal turn ID. A null total means no call reported that measure. */
                 receipt?: {
@@ -1258,6 +1260,17 @@ export interface components {
             /** Format: uuid */
             task_id: string | null;
             title: string;
+        };
+        GoalPause: {
+            done: boolean;
+            /** @enum {string} */
+            observed: "running" | "unknown" | "stopped";
+            /** Format: int64 */
+            pending_runs: number;
+            /** Format: int64 */
+            untracked_runs: number;
+            /** @enum {string} */
+            wanted: "stopped";
         };
         GoalSources: {
             /** Format: uuid */
@@ -1451,6 +1464,8 @@ export interface components {
             mid_state: "awaiting_input" | "progress_stalled" | "account_limit" | null;
             no_node: boolean;
             node: string | null;
+            /** @description Wanted vs observed pause state for a run cancelled from queued or running, recorded with its claim generation; null otherwise. */
+            pause?: (components["schemas"]["RunPause"] | null) | null;
             /** @description A path under /api/lina to the run's pull request on the forge; null when the run has none. */
             pull_request: string | null;
             /** Format: uuid */
@@ -1467,6 +1482,19 @@ export interface components {
             open_command: string | null;
             repository: string | null;
         } | null;
+        RunPause: {
+            /** Format: int64 */
+            claim_generation: number;
+            /** Format: int64 */
+            confirmed_at: number | null;
+            done: boolean;
+            /** @enum {string} */
+            observed: "running" | "unknown" | "stopped";
+            /** Format: int64 */
+            requested_at: number;
+            /** @enum {string} */
+            wanted: "stopped";
+        };
         ShellRunNeeds: {
             fast_link?: boolean;
             gpu_memory?: number;

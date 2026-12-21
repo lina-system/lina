@@ -1323,3 +1323,271 @@ async fn notices_owed_uses_goal_title_skips_active_turn_and_falls_back_to_owner_
         .collect();
     eq! { got, vec![(busy_notice, Reference::Title("Busy goal".into()))] };
 }
+
+#[tokio::test]
+async fn pause_confirmation_covers_every_run_kind_and_ignores_stale_generations() {
+    let r = Rec::new("pause_all_kinds", 2).await;
+    let node_a = r.m("node-a").await;
+    let node_b = r.m("node-b").await;
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
+    let t1 = t0 + Duration::from_secs(15);
+    let t2 = t0 + Duration::from_secs(45);
+    let t3 = t0 + Duration::from_secs(60);
+    let secs = |t: SystemTime| {
+        i64::try_from(t.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs()).unwrap()
+    };
+
+    for tool in ["lina-engine", "claude", "codex", "shell", "omo"] {
+        let goal = r.goal(&format!("Pause {tool}")).await;
+        let task = r.t(goal, &format!("Run {tool}")).await;
+        let run = sh! { &r.s, |tx| {
+            tx.execute("UPDATE goals.tasks SET tool = $2 WHERE task_id = $1", &[&task.0, &tool]).await?;
+            Ok(goals::run_queue(tx, task, goals::NewRun { brief: "work", started_by: goals::StartedBy::Plan, tool: Some(tool) }).await?.unwrap())
+        }};
+        let claim1 = r.c(node_a, tool).await;
+        assert_eq!(claim1.run, run);
+        // Simulate a fake node accepting gen 1, then waiting/requeuing so gen 2 claims the same run.
+        let offer = json!({"node": lina_core::VERSION, "setup": "s", "tracks_exit": true});
+        let started = json!({"node": lina_core::VERSION, "setup": "s"});
+        sh! { &r.s, |tx| {
+            tx.execute(
+                "UPDATE goals.runs SET runtime_offer = $2, started_runtime = $3, start_accepted = true
+                 WHERE run_id = $1",
+                &[&run.0, &offer, &started],
+            ).await?;
+            assert!(goals::run_waits(tx, run, claim1.claim, t0, goals::Wait::Unstarted("retry")).await?);
+            Ok(())
+        }};
+        let claim2 = r.c(node_a, tool).await;
+        assert_eq!(claim2.run, run);
+        let gen2: i64 = sh! { &r.s, |tx| {
+            tx.execute(
+                "UPDATE goals.runs SET runtime_offer = $2, started_runtime = $3, start_accepted = true
+                 WHERE run_id = $1",
+                &[&run.0, &offer, &started],
+            ).await?;
+            Ok(tx.query_one("SELECT claim_generation FROM goals.runs WHERE run_id = $1", &[&run.0]).await?.get(0))
+        }};
+        eq! { gen2, 2, "{tool}" };
+
+        assert!(sh! { &r.s, |tx| goals::goal_stop_at(tx, goal, "owner paused", Some(t0)).await });
+        let pending = sh! { &r.s, |tx| goals::goal_pause(tx, goal).await }.unwrap();
+        eq! {
+            pending,
+            goals::PauseStatus {
+                wanted: "stopped".into(),
+                observed: "running".into(),
+                done: false,
+                pending_runs: 1,
+                untracked_runs: 0,
+            },
+            "{tool}"
+        };
+        let task_item = r.item(task.0, HOLD).await;
+        eq! {
+            task_item["task"]["runs"][0]["pause"],
+            json!({
+                "wanted": "stopped",
+                "observed": "running",
+                "claim_generation": 2,
+                "done": false,
+                "requested_at": secs(t0),
+                "confirmed_at": null,
+            }),
+            "{tool}"
+        };
+        eq! { task_item["task"]["runs"][0]["exit_confirmed"], json!(false), "{tool}" };
+        let goal_item = r.item(goal.0, HOLD).await;
+        eq! {
+            goal_item["goal"]["pause"],
+            json!({
+                "wanted": "stopped",
+                "observed": "running",
+                "done": false,
+                "pending_runs": 1,
+                "untracked_runs": 0,
+            }),
+            "{tool}"
+        };
+
+        // Late confirmation from gen 1 or from another node changes nothing and emits no event.
+        let cursor = r.s.last_event().await.unwrap();
+        let hash1 = goals::resume::hash(claim1.claim.0.as_bytes());
+        let hash2 = goals::resume::hash(claim2.claim.0.as_bytes());
+        sh! { &r.s, |tx| {
+            goals::confirm_exit_at(tx, node_a, run, &hash1, Some(t1)).await?;
+            goals::confirm_exit_at(tx, node_b, run, &hash2, Some(t1)).await?;
+            Ok(())
+        }};
+        eq! { r.s.last_event().await.unwrap(), cursor, "{tool}" };
+        let still = sh! { &r.s, |tx| goals::goal_pause(tx, goal).await }.unwrap();
+        eq! { still.done, false, "{tool}" };
+        eq! { r.item(task.0, HOLD).await["task"]["runs"][0]["pause"]["confirmed_at"], Value::Null, "{tool}" };
+
+        // Matching confirmation from gen 2 on the assigned node completes the pause.
+        sh! { &r.s, |tx| goals::confirm_exit_at(tx, node_a, run, &hash2, Some(t2)).await };
+        let confirmed = sh! { &r.s, |tx| goals::goal_pause(tx, goal).await }.unwrap();
+        eq! {
+            confirmed,
+            goals::PauseStatus {
+                wanted: "stopped".into(),
+                observed: "stopped".into(),
+                done: true,
+                pending_runs: 0,
+                untracked_runs: 0,
+            },
+            "{tool}"
+        };
+        let done_item = r.item(task.0, HOLD).await;
+        eq! {
+            done_item["task"]["runs"][0]["pause"],
+            json!({
+                "wanted": "stopped",
+                "observed": "stopped",
+                "claim_generation": 2,
+                "done": true,
+                "requested_at": secs(t0),
+                "confirmed_at": secs(t2),
+            }),
+            "{tool}"
+        };
+        eq! { done_item["task"]["runs"][0]["exit_confirmed"], json!(true), "{tool}" };
+
+        // Duplicate late confirmation emits no event and keeps the original confirmed_at.
+        let done_cursor = r.s.last_event().await.unwrap();
+        sh! { &r.s, |tx| goals::confirm_exit_at(tx, node_a, run, &hash2, Some(t3)).await };
+        eq! { r.s.last_event().await.unwrap(), done_cursor, "{tool}" };
+        eq! {
+            r.item(task.0, HOLD).await["task"]["runs"][0]["pause"]["confirmed_at"],
+            json!(secs(t2)),
+            "{tool}"
+        };
+    }
+}
+
+#[tokio::test]
+async fn pause_confirmation_covers_queued_untracked_pre_exited_linked_and_legacy_rows() {
+    let r = Rec::new("pause_edge_cases", 2).await;
+    let node = r.m("node").await;
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_001_000);
+    let t1 = t0 + Duration::from_secs(20);
+    let secs = |t: SystemTime| {
+        i64::try_from(t.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs()).unwrap()
+    };
+
+    // 1. Queued run (never started): confirmed stopped immediately; exit_confirmed stays null.
+    let g_queued = r.goal("Queued").await;
+    let (t_queued, _) = r.q1(g_queued, "wait").await;
+    assert!(sh! { &r.s, |tx| goals::goal_stop_at(tx, g_queued, "pause", Some(t0)).await });
+    let q_item = r.item(t_queued.0, HOLD).await;
+    eq! {
+        q_item["task"]["runs"][0]["pause"],
+        json!({"wanted": "stopped", "observed": "stopped", "claim_generation": 0, "done": true, "requested_at": secs(t0), "confirmed_at": secs(t0)})
+    };
+    assert!(q_item["task"]["runs"][0]["exit_confirmed"].is_null());
+    eq! { sh! { &r.s, |tx| goals::goal_pause(tx, g_queued).await }.unwrap().done, true };
+
+    // 2. Offered run whose start was never accepted: confirmed stopped immediately.
+    let g_offer = r.goal("Offered").await;
+    let (t_offer, r_offer) = r.q1(g_offer, "offer").await;
+    r.c(node, "codex").await;
+    sh! { &r.s, |tx| {
+        tx.execute("UPDATE goals.runs SET runtime_offer = '{\"node\":\"1\",\"setup\":\"s\",\"tracks_exit\":true}'::jsonb WHERE run_id = $1", &[&r_offer.0]).await?;
+        Ok(())
+    }};
+    assert!(sh! { &r.s, |tx| goals::goal_stop_at(tx, g_offer, "pause", Some(t0)).await });
+    eq! { r.item(t_offer.0, HOLD).await["task"]["runs"][0]["pause"]["done"], json!(true) };
+    assert!(r.item(t_offer.0, HOLD).await["task"]["runs"][0]["exit_confirmed"].is_null());
+
+    // 3. Exit receipt arrived before stop: confirmed stopped immediately.
+    let g_pre = r.goal("PreExited").await;
+    let (t_pre, r_pre) = r.q1(g_pre, "pre").await;
+    let c_pre = r.c(node, "codex").await;
+    let h_pre = goals::resume::hash(c_pre.claim.0.as_bytes());
+    sh! { &r.s, |tx| {
+        tx.execute(
+            "UPDATE goals.runs SET runtime_offer = '{\"node\":\"1\",\"setup\":\"s\",\"tracks_exit\":true}'::jsonb,
+                started_runtime = '{\"node\":\"1\",\"setup\":\"s\"}'::jsonb, start_accepted = true
+             WHERE run_id = $1",
+            &[&r_pre.0],
+        ).await?;
+        goals::confirm_exit_at(tx, node, r_pre, &h_pre, Some(t0)).await?;
+        Ok(())
+    }};
+    assert!(sh! { &r.s, |tx| goals::goal_stop_at(tx, g_pre, "pause", Some(t1)).await });
+    eq! { r.item(t_pre.0, HOLD).await["task"]["runs"][0]["pause"]["observed"], json!("stopped") };
+    eq! { r.item(t_pre.0, HOLD).await["task"]["runs"][0]["pause"]["done"], json!(true) };
+    eq! { r.item(t_pre.0, HOLD).await["task"]["runs"][0]["pause"]["confirmed_at"], json!(secs(t1)) };
+    eq! { r.item(t_pre.0, HOLD).await["task"]["runs"][0]["exit_confirmed"], json!(true) };
+
+    // 4. Legacy non-tracking node: observed is unknown and never reports done.
+    let g_untracked = r.goal("Untracked").await;
+    let (t_untracked, r_untracked) = r.q1(g_untracked, "legacy").await;
+    let c_untracked = r.c(node, "codex").await;
+    let h_untracked = goals::resume::hash(c_untracked.claim.0.as_bytes());
+    sh! { &r.s, |tx| {
+        tx.execute(
+            "UPDATE goals.runs SET runtime_offer = '{\"node\":\"1\",\"setup\":\"s\",\"tracks_exit\":false}'::jsonb,
+                started_runtime = '{\"node\":\"1\",\"setup\":\"s\"}'::jsonb, start_accepted = true
+             WHERE run_id = $1",
+            &[&r_untracked.0],
+        ).await?;
+        Ok(())
+    }};
+    assert!(sh! { &r.s, |tx| goals::goal_stop_at(tx, g_untracked, "pause", Some(t0)).await });
+    sh! { &r.s, |tx| goals::confirm_exit_at(tx, node, r_untracked, &h_untracked, Some(t1)).await };
+    eq! { r.item(t_untracked.0, HOLD).await["task"]["runs"][0]["pause"]["observed"], json!("unknown") };
+    eq! { r.item(t_untracked.0, HOLD).await["task"]["runs"][0]["pause"]["done"], json!(false) };
+    eq! {
+        sh! { &r.s, |tx| goals::goal_pause(tx, g_untracked).await }.unwrap(),
+        goals::PauseStatus { wanted: "stopped".into(), observed: "unknown".into(), done: false, pending_runs: 0, untracked_runs: 1 }
+    };
+
+    // 5. Linked sub-goal holds parent pause open until the sub-goal's tracked run exits.
+    let parent = r.goal("Parent").await;
+    let parent_task = r.t(parent, "Delegated").await;
+    let child = r.goal("Child").await;
+    let (child_task, child_run) = r.q1(child, "Sub work").await;
+    let c_child = r.c(node, "codex").await;
+    let h_child = goals::resume::hash(c_child.claim.0.as_bytes());
+    sh! { &r.s, |tx| {
+        tx.execute("UPDATE goals.goals SET task_id = $2 WHERE goal_id = $1", &[&child.0, &parent_task.0]).await?;
+        tx.execute(
+            "UPDATE goals.runs SET runtime_offer = '{\"node\":\"1\",\"setup\":\"s\",\"tracks_exit\":true}'::jsonb,
+                started_runtime = '{\"node\":\"1\",\"setup\":\"s\"}'::jsonb, start_accepted = true
+             WHERE run_id = $1",
+            &[&child_run.0],
+        ).await?;
+        Ok(())
+    }};
+    assert!(sh! { &r.s, |tx| goals::goal_stop_at(tx, parent, "pause", Some(t0)).await });
+    eq! {
+        sh! { &r.s, |tx| goals::goal_pause(tx, parent).await }.unwrap(),
+        goals::PauseStatus { wanted: "stopped".into(), observed: "running".into(), done: false, pending_runs: 1, untracked_runs: 0 }
+    };
+    sh! { &r.s, |tx| goals::confirm_exit_at(tx, node, child_run, &h_child, Some(t1)).await };
+    eq! { sh! { &r.s, |tx| goals::goal_pause(tx, parent).await }.unwrap().done, true };
+    eq! { r.item(child_task.0, HOLD).await["task"]["runs"][0]["pause"]["done"], json!(true) };
+
+    // 6. Pre-0350 cancelled row awaiting exit keeps pause_* null while goal_pause stays honest.
+    let g_legacy = r.goal("Pre0350").await;
+    let (_, r_legacy) = r.q1(g_legacy, "old").await;
+    let c_legacy = r.c(node, "codex").await;
+    let h_legacy = goals::resume::hash(c_legacy.claim.0.as_bytes());
+    sh! { &r.s, |tx| {
+        tx.execute("UPDATE goals.goals SET state = 'stopped', state_why = 'old', state_at = $2 WHERE goal_id = $1", &[&g_legacy.0, &t0]).await?;
+        tx.execute(
+            "UPDATE goals.runs SET state = 'cancelled', claim = NULL, lease_until = NULL,
+                exit_confirmed = false, exit_claim_hash = $2
+             WHERE run_id = $1",
+            &[&r_legacy.0, &h_legacy],
+        ).await?;
+        Ok(())
+    }};
+    eq! {
+        sh! { &r.s, |tx| goals::goal_pause(tx, g_legacy).await }.unwrap(),
+        goals::PauseStatus { wanted: "stopped".into(), observed: "running".into(), done: false, pending_runs: 1, untracked_runs: 0 }
+    };
+    sh! { &r.s, |tx| goals::confirm_exit_at(tx, node, r_legacy, &h_legacy, Some(t1)).await };
+    eq! { sh! { &r.s, |tx| goals::goal_pause(tx, g_legacy).await }.unwrap().done, true };
+}
