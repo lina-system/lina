@@ -245,3 +245,60 @@ async fn a_small_window_cuts_older_items_further_without_a_failed_turn_or_a_todo
     assert_eq!(sizes["results"]["lined"], 3);
     assert!(sizes["window_cut"].as_u64().unwrap() > 0);
 }
+
+#[tokio::test]
+async fn input_sent_from_a_goal_screen_is_received_by_goals_before_any_turn_runs() {
+    let (db, s) = store("goal_screen_receive").await;
+    let (goal, conv, _) =
+        open_goal(&s, "alpha", "Check suppliers", "List Berlin suppliers", &[]).await;
+    let m = keyed(vec![("goal", text("Received by goals."))]);
+    let core = driver(&db, &m);
+
+    talk_item(&core, goal.0, "Check Berlin suppliers.").await;
+    wait_asked(&m, "goal", 1).await;
+    wait_settled(&s, conv).await;
+
+    let req = &asked(&m, "goal")[0];
+    let first = joined(req);
+    assert!(first.contains("[LINA goal]"), "{first}");
+    assert!(first.contains("Check Berlin suppliers."), "{first}");
+    let order: Vec<String> = scol1(
+        &s,
+        "alpha",
+        "SELECT CASE WHEN native ? 'digest' THEN 'digest' ELSE speaker END FROM talk.messages WHERE conversation_id = $1 AND role = 'user' ORDER BY message_id",
+        &[&conv.to_string()],
+    )
+    .await;
+    assert_eq!(order, vec!["digest", "owner"]);
+
+    // Stopped goal: goals refuses the input before any turn or model request is created.
+    shared(&s, async |tx| {
+        goals::goal_stop(tx, goal, "paused").await?;
+        Ok(())
+    })
+    .await;
+    let turns_before: i64 = sq1(
+        &s,
+        "alpha",
+        "SELECT count(*) FROM talk.turns WHERE conversation_id = $1",
+        &[&conv],
+    )
+    .await;
+    post_err(
+        &core,
+        &format!("/goals/items/{}/talk", goal.0),
+        json!({"parts": [{"type": "text", "text": "Should not start a turn."}]}),
+        409,
+        "goal_unavailable",
+    )
+    .await;
+    let turns_after: i64 = sq1(
+        &s,
+        "alpha",
+        "SELECT count(*) FROM talk.turns WHERE conversation_id = $1",
+        &[&conv],
+    )
+    .await;
+    assert_eq!(turns_after, turns_before);
+    assert_eq!(asked(&m, "goal").len(), 1);
+}
