@@ -117,6 +117,7 @@ fn normalize_statement(text: &str, rust_lifetimes: bool) -> String {
     let mut prev_space = false;
     let mut quote: Option<u8> = None;
     let mut escaped = false;
+    let mut call_parens: Vec<bool> = Vec::new();
     let raw = text.as_bytes();
     for (idx, ch) in text.char_indices() {
         if let Some(q) = quote {
@@ -169,6 +170,19 @@ fn normalize_statement(text: &str, rust_lifetimes: bool) -> String {
             out.push(' ');
         }
         prev_space = false;
+        if ch == '(' {
+            let is_call = out
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '!'));
+            call_parens.push(is_call);
+        } else if ch == ')' {
+            if call_parens.pop() == Some(true) && out.ends_with(',') {
+                out.pop();
+            }
+        } else if ch == ']' && out.ends_with(',') {
+            out.pop();
+        }
         out.push(ch);
     }
     out
@@ -518,9 +532,16 @@ fn is_rust_assertion(line: &str) -> bool {
     })
 }
 
-/// Replaces Rust `//` and nested `/* ... */` comments with spaces while keeping newlines,
-/// strings, raw strings, char literals, and byte offsets intact.
-fn mask_rust_comments(source: &str) -> String {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommentStyle {
+    Rust,
+    Js,
+    Go,
+}
+
+/// Replaces `//` and `/* ... */` comments with spaces while keeping newlines,
+/// strings, literals, and byte offsets intact.
+fn mask_comments(source: &str, style: CommentStyle) -> String {
     let mut out = source.as_bytes().to_vec();
     let mut i = 0usize;
     while i < out.len() {
@@ -540,7 +561,11 @@ fn mask_rust_comments(source: &str) -> String {
                 out[i + 1] = b' ';
                 i += 2;
                 while i < out.len() && depth > 0 {
-                    if out[i] == b'/' && i + 1 < out.len() && out[i + 1] == b'*' {
+                    if style == CommentStyle::Rust
+                        && out[i] == b'/'
+                        && i + 1 < out.len()
+                        && out[i + 1] == b'*'
+                    {
                         depth += 1;
                         out[i] = b' ';
                         out[i + 1] = b' ';
@@ -558,7 +583,7 @@ fn mask_rust_comments(source: &str) -> String {
                     }
                 }
             }
-            b'r' => {
+            b'r' if style == CommentStyle::Rust => {
                 let mut hashes = 0usize;
                 let mut j = i + 1;
                 while j < out.len() && out[j] == b'#' {
@@ -595,8 +620,24 @@ fn mask_rust_comments(source: &str) -> String {
                     i += 1;
                 }
             }
+            b'`' if style != CommentStyle::Rust => {
+                i += 1;
+                while i < out.len() {
+                    if style == CommentStyle::Js && out[i] == b'\\' {
+                        i = (i + 2).min(out.len());
+                        continue;
+                    }
+                    if out[i] == b'`' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
             b'\'' => {
-                if i + 2 >= out.len() || (out[i + 1] != b'\\' && out[i + 2] != b'\'') {
+                if style == CommentStyle::Rust
+                    && (i + 2 >= out.len() || (out[i + 1] != b'\\' && out[i + 2] != b'\''))
+                {
                     i += 1;
                     continue;
                 }
@@ -620,7 +661,7 @@ fn mask_rust_comments(source: &str) -> String {
 }
 
 fn parse_rust(source: &str) -> Vec<ParsedTest> {
-    let source = mask_rust_comments(source);
+    let source = mask_comments(source, CommentStyle::Rust);
     let source = source.as_str();
     let mut tests = Vec::new();
     let mut attrs: Vec<String> = Vec::new();
@@ -849,40 +890,45 @@ fn find_js_callback_body(source: &str, start: usize) -> Option<JsBody> {
     None
 }
 
-fn parse_js_call(
-    source: &str,
-    line_start: usize,
-    raw: &str,
-) -> Option<(&'static str, String, bool, Option<JsBody>)> {
+struct JsCall {
+    kind: &'static str,
+    name: String,
+    skipped: bool,
+    only: bool,
+    body: Option<JsBody>,
+}
+
+fn parse_js_call(source: &str, line_start: usize, raw: &str) -> Option<JsCall> {
     let trimmed = strip_line_comment(raw).trim();
-    const FORMS: &[(&str, &str, bool, bool)] = &[
-        ("describe.skip.each(", "describe", true, true),
-        ("describe.only.each(", "describe", false, true),
-        ("xdescribe.each(", "describe", true, true),
-        ("describe.each(", "describe", false, true),
-        ("describe.skip(", "describe", true, false),
-        ("xdescribe(", "describe", true, false),
-        ("describe(", "describe", false, false),
-        ("test.skip.each(", "test", true, true),
-        ("test.only.each(", "test", false, true),
-        ("it.skip.each(", "test", true, true),
-        ("it.only.each(", "test", false, true),
-        ("xtest.each(", "test", true, true),
-        ("xit.each(", "test", true, true),
-        ("test.each(", "test", false, true),
-        ("it.each(", "test", false, true),
-        ("test.skip(", "test", true, false),
-        ("test.todo(", "test", true, false),
-        ("it.skip(", "test", true, false),
-        ("it.todo(", "test", true, false),
-        ("xtest(", "test", true, false),
-        ("xit(", "test", true, false),
-        ("test.only(", "test", false, false),
-        ("it.only(", "test", false, false),
-        ("test(", "test", false, false),
-        ("it(", "test", false, false),
+    const FORMS: &[(&str, &str, bool, bool, bool)] = &[
+        ("describe.skip.each(", "describe", true, true, false),
+        ("describe.only.each(", "describe", false, true, true),
+        ("xdescribe.each(", "describe", true, true, false),
+        ("describe.each(", "describe", false, true, false),
+        ("describe.skip(", "describe", true, false, false),
+        ("describe.only(", "describe", false, false, true),
+        ("xdescribe(", "describe", true, false, false),
+        ("describe(", "describe", false, false, false),
+        ("test.skip.each(", "test", true, true, false),
+        ("test.only.each(", "test", false, true, true),
+        ("it.skip.each(", "test", true, true, false),
+        ("it.only.each(", "test", false, true, true),
+        ("xtest.each(", "test", true, true, false),
+        ("xit.each(", "test", true, true, false),
+        ("test.each(", "test", false, true, false),
+        ("it.each(", "test", false, true, false),
+        ("test.skip(", "test", true, false, false),
+        ("test.todo(", "test", true, false, false),
+        ("it.skip(", "test", true, false, false),
+        ("it.todo(", "test", true, false, false),
+        ("xtest(", "test", true, false, false),
+        ("xit(", "test", true, false, false),
+        ("test.only(", "test", false, false, true),
+        ("it.only(", "test", false, false, true),
+        ("test(", "test", false, false, false),
+        ("it(", "test", false, false, false),
     ];
-    for (prefix, kind, skipped, is_each) in FORMS {
+    for (prefix, kind, skipped, is_each, only) in FORMS {
         if trimmed.starts_with(prefix) {
             let prefix_pos = raw.find(prefix)?;
             let mut after_open = line_start + prefix_pos + prefix.len();
@@ -916,7 +962,13 @@ fn parse_js_call(
             }
             let name = source[name_start + 1..end].to_owned();
             let body = find_js_callback_body(source, end + 1);
-            return Some((kind, name, *skipped, body));
+            return Some(JsCall {
+                kind,
+                name,
+                skipped: *skipped,
+                only: *only,
+                body,
+            });
         }
     }
     None
@@ -931,31 +983,45 @@ fn is_js_assertion(line: &str) -> bool {
 }
 
 fn parse_js(source: &str) -> Vec<ParsedTest> {
-    let mut tests = Vec::new();
-    let mut suites: Vec<(String, bool, usize)> = Vec::new();
+    let source = mask_comments(source, CommentStyle::Js);
+    let source = source.as_str();
+    let mut tests: Vec<(ParsedTest, bool)> = Vec::new();
+    let mut suites: Vec<(String, bool, bool, usize)> = Vec::new();
+    let mut any_only = false;
     let mut offset = 0usize;
     for raw in source.split_inclusive('\n') {
         let line_start = offset;
         offset += raw.len();
-        while suites.last().is_some_and(|(_, _, end)| line_start >= *end) {
+        while suites
+            .last()
+            .is_some_and(|(_, _, _, end)| line_start >= *end)
+        {
             suites.pop();
         }
-        let Some((kind, name, call_skipped, callback)) = parse_js_call(source, line_start, raw)
-        else {
+        let Some(call) = parse_js_call(source, line_start, raw) else {
             continue;
         };
-        let parent_skipped = suites.iter().any(|(_, s, _)| *s);
-        if kind == "describe" {
-            if let Some(JsBody::Block(brace_pos)) = callback
+        if call.only {
+            any_only = true;
+        }
+        let parent_skipped = suites.iter().any(|(_, s, _, _)| *s);
+        let parent_only = suites.iter().any(|(_, _, o, _)| *o);
+        if call.kind == "describe" {
+            if let Some(JsBody::Block(brace_pos)) = call.body
                 && let Some(end) = matching_brace(source, brace_pos, false)
             {
-                suites.push((name, parent_skipped || call_skipped, end));
+                suites.push((
+                    call.name,
+                    parent_skipped || call.skipped,
+                    parent_only || call.only,
+                    end,
+                ));
             }
             continue;
         }
         let mut expectations = Vec::new();
         let mut body_skip = false;
-        match callback {
+        match call.body {
             Some(JsBody::Block(brace_pos)) => {
                 if let Some(end) = matching_brace(source, brace_pos, false) {
                     let body = &source[brace_pos + 1..end - 1];
@@ -971,25 +1037,36 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
             None => {}
         }
         let key = if suites.is_empty() {
-            name.clone()
+            call.name.clone()
         } else {
             let prefix = suites
                 .iter()
-                .map(|(s, _, _)| s.as_str())
+                .map(|(s, _, _, _)| s.as_str())
                 .collect::<Vec<_>>()
                 .join("::");
-            format!("{prefix}::{name}")
+            format!("{prefix}::{}", call.name)
         };
-        tests.push(ParsedTest {
-            key,
-            name,
-            line: line_number(source, line_start),
-            skipped: parent_skipped || call_skipped || body_skip,
-            skip_conditions: Vec::new(),
-            expectations,
-        });
+        tests.push((
+            ParsedTest {
+                key,
+                name: call.name,
+                line: line_number(source, line_start),
+                skipped: parent_skipped || call.skipped || body_skip,
+                skip_conditions: Vec::new(),
+                expectations,
+            },
+            parent_only || call.only,
+        ));
     }
     tests
+        .into_iter()
+        .map(|(mut test, only)| {
+            if any_only && !only {
+                test.skipped = true;
+            }
+            test
+        })
+        .collect()
 }
 
 fn decorator_matches(line: &str, prefixes: &[&str]) -> bool {
@@ -1343,6 +1420,8 @@ fn collect_go_expectations(body: &str) -> Vec<String> {
 }
 
 fn parse_go(source: &str) -> Vec<ParsedTest> {
+    let source = mask_comments(source, CommentStyle::Go);
+    let source = source.as_str();
     let mut tests = Vec::new();
     let mut offset = 0usize;
     for raw in source.split_inclusive('\n') {
@@ -1623,5 +1702,58 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn block_commented_js_go_tests_only_exclusion_and_trailing_commas() {
+        let js_base = "test('kept', () => {\n  expect(1).toBe(1);\n});\ntest('gone', () => {\n  expect(2).toBe(2);\n});\n";
+        let js_commented = "test('kept', () => {\n  expect(1).toBe(1);\n});\n/*\ntest('gone', () => {\n  expect(2).toBe(2);\n});\n*/\n";
+        let js = diff_file("comment.test.ts", js_base, js_commented, None);
+        assert_eq!(js.len(), 1);
+        assert_eq!(js[0].change, TestChangeKind::Removed);
+        assert_eq!(js[0].test, "gone");
+
+        let go_base = "func TestGone(t *testing.T) {\n\tt.Fatal(\"boom\")\n}\n";
+        let go_commented = "/*\nfunc TestGone(t *testing.T) {\n\tt.Fatal(\"boom\")\n}\n*/\n";
+        let go = diff_file("comment_test.go", go_base, go_commented, None);
+        assert_eq!(go.len(), 1);
+        assert_eq!(go[0].change, TestChangeKind::Removed);
+        assert_eq!(go[0].test, "TestGone");
+
+        let go_raw_base = "func TestRaw(t *testing.T) {\n\tassert.Equal(t, `\\`, got)\n}\nfunc TestAfter(t *testing.T) {\n\tt.Fatal(\"boom\")\n}\n";
+        let go_raw_head = "func TestRaw(t *testing.T) {\n\tassert.Equal(t, `\\`, got)\n}\n/*\nfunc TestAfter(t *testing.T) {\n\tt.Fatal(\"boom\")\n}\n*/\n";
+        let go_raw = diff_file("raw_test.go", go_raw_base, go_raw_head, None);
+        assert_eq!(go_raw.len(), 1);
+        assert_eq!(go_raw[0].change, TestChangeKind::Removed);
+        assert_eq!(go_raw[0].test, "TestAfter");
+
+        let only_head = "test.only('kept', () => {\n  expect(1).toBe(1);\n});\ntest('gone', () => {\n  expect(2).toBe(2);\n});\n";
+        let only = diff_file("only.test.ts", js_base, only_head, None);
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0].change, TestChangeKind::Skipped);
+        assert_eq!(only[0].test, "gone");
+
+        let suite_base = "describe('a', () => {\n  it('one', () => {\n    expect(1).toBe(1);\n  });\n});\ndescribe('b', () => {\n  it('two', () => {\n    expect(2).toBe(2);\n  });\n});\n";
+        let suite_head = "describe.only('a', () => {\n  it('one', () => {\n    expect(1).toBe(1);\n  });\n});\ndescribe('b', () => {\n  it('two', () => {\n    expect(2).toBe(2);\n  });\n});\n";
+        let suite = diff_file("suite.test.ts", suite_base, suite_head, None);
+        assert_eq!(suite.len(), 1);
+        assert_eq!(suite[0].change, TestChangeKind::Skipped);
+        assert_eq!(suite[0].test, "b::two");
+
+        let comma_base = "#[test]\nfn comma() {\n    assert_eq!(actual, expected);\n}\n";
+        let comma_head = "#[test]\nfn comma() {\n    assert_eq!(\n        actual,\n        expected,\n    );\n}\n";
+        assert!(diff_file("comma.rs", comma_base, comma_head, None).is_empty());
+
+        let str_base = "#[test]\nfn quoted() {\n    assert_eq!(actual, \"a,)\");\n}\n";
+        let str_head = "#[test]\nfn quoted() {\n    assert_eq!(actual, \"a)\");\n}\n";
+        let str_diff = diff_file("quoted.rs", str_base, str_head, None);
+        assert_eq!(str_diff.len(), 1);
+        assert_eq!(str_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let tuple_base = "def test_tuple():\n    assert value == (1,)\n";
+        let tuple_head = "def test_tuple():\n    assert value == (1)\n";
+        let tuple_diff = diff_file("test_tuple.py", tuple_base, tuple_head, None);
+        assert_eq!(tuple_diff.len(), 1);
+        assert_eq!(tuple_diff[0].change, TestChangeKind::ExpectationChanged);
     }
 }
