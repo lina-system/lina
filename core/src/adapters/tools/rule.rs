@@ -35,7 +35,7 @@ struct Args {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "rule",
-        "When the person says always, never or from now on about how to work, add their exact words now and acknowledge in one line. Use all only when they name everyone. When they correct how you just worked, call correct now, even for a one-off correction. When they correct how you talked (such as length or tone), call correct with about set to style and their exact whole sentence(s). List to find the id to change or end a rule or the card a person declined. Never ask why they declined. If they volunteer why, explain records their reason. Only add a rule if they ask.",
+        "When the person says always, never or from now on about how to work, add their exact words now and acknowledge in one line. Use all only when they name everyone. When they correct how you just worked, call correct now, even for a one-off correction. When they correct how you talked (such as length or tone), call correct with about set to style and their exact whole sentence(s). List to find the id to change or end a rule, a style line to forget, or the card a person declined. Never ask why they declined. If they volunteer why, explain records their reason. Only add a rule if they ask.",
         obj!({
             "action":{"type":"string","enum":["add","list","change","end","correct","explain"]},
             "text":{"type":"string","description":"Quote the new rule or style correction verbatim as whole sentence(s) from this message."},
@@ -97,11 +97,33 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
         "Quote the person's reason exactly."
     );
     if matches!(args.action, Action::List) {
-        return Ok(tx.query_one("SELECT jsonb_build_object('rules', ARRAY(
+        let mut out: Value = tx
+            .query_one(
+                "SELECT jsonb_build_object('rules', ARRAY(
             SELECT jsonb_build_object('id',rule_id,'scope',scope,'text',statement,'filter',filter_match)
             FROM memory.standing_rules WHERE status='active' ORDER BY said_at DESC,rule_id),
             'cards', ARRAY(SELECT detail || jsonb_build_object('card',correction_id) FROM memory.corrections
-            WHERE about='card' ORDER BY decision_id DESC LIMIT 5))",&[]).await?.get(0));
+            WHERE about='card' ORDER BY decision_id DESC LIMIT 5))",
+                &[],
+            )
+            .await?
+            .get(0);
+        let styles: Vec<Value> = crate::memory::style::list_for_agent(tx, "owner")
+            .await?
+            .into_iter()
+            .map(|line| {
+                json!({
+                    "id": format!("style:{}", line.style_id),
+                    "kind": line.kind,
+                    "status": line.status,
+                    "statement": line.statement,
+                    "behavior_code": line.behavior_code,
+                    "context": line.context,
+                })
+            })
+            .collect();
+        out["styles"] = json!(styles);
+        return Ok(out);
     }
     if matches!(args.action, Action::Correct) {
         if args.about.as_deref() == Some("style") {

@@ -235,6 +235,17 @@ async fn style_gate_adopts_across_idle_episodes_in_one_app_chat_and_spares_taste
         "2026-12-03T09:00:00Z",
     )
     .await;
+    let rb_conv = Uuid::new_v4();
+    seed_msg(
+        &owner,
+        "a",
+        rb_conv,
+        ("goal", "complete"),
+        "a:m5",
+        serde_json::json!([{"type": "text", "text": "long reply"}]),
+        "2026-12-04T09:00:00Z",
+    )
+    .await;
 
     // Seed one taste row directly for agent 'a' to confirm style forget leaves it intact.
     owner
@@ -342,8 +353,8 @@ async fn style_gate_adopts_across_idle_episodes_in_one_app_chat_and_spares_taste
             assert_eq!(r3.status, lina_core::memory::style::StyleStatus::Adopted);
             assert_eq!((r3.support_episodes, r3.support_days), (4, 2));
 
-            // Also verify record_behavior_evidence parameter binding executes cleanly.
-            let rb = lina_core::memory::style::record_behavior_evidence(
+            // Also verify record_behavior_evidence parameter binding and 2-contrary-episode demotion.
+            let rb1 = lina_core::memory::style::record_behavior_evidence(
                 tx,
                 "owner",
                 app_conv,
@@ -355,7 +366,67 @@ async fn style_gate_adopts_across_idle_episodes_in_one_app_chat_and_spares_taste
                 Some("2026-12-01T09:00:00Z"),
             )
             .await?;
-            assert_eq!(rb.status, lina_core::memory::style::StyleStatus::Candidate);
+            assert_eq!(rb1.status, lina_core::memory::style::StyleStatus::Candidate);
+            lina_core::memory::style::record_behavior_evidence(
+                tx,
+                "owner",
+                app_conv,
+                "a:m2",
+                lina_core::memory::style::BehaviorCode::BriefReplies,
+                ctx,
+                1,
+                Some("2026-12-01"),
+                Some("2026-12-01T11:30:00Z"),
+            )
+            .await?;
+            let rb_adopted = lina_core::memory::style::record_behavior_evidence(
+                tx,
+                "owner",
+                app_conv,
+                "a:m3",
+                lina_core::memory::style::BehaviorCode::BriefReplies,
+                ctx,
+                1,
+                Some("2026-12-02"),
+                Some("2026-12-02T09:00:00Z"),
+            )
+            .await?;
+            assert_eq!(
+                rb_adopted.status,
+                lina_core::memory::style::StyleStatus::Adopted
+            );
+            // Two later contrary episodes (sign = -1) demote back to candidate.
+            let c_ep1 = lina_core::memory::style::record_behavior_evidence(
+                tx,
+                "owner",
+                order_conv,
+                "a:m4",
+                lina_core::memory::style::BehaviorCode::BriefReplies,
+                ctx,
+                -1,
+                Some("2026-12-03"),
+                Some("2026-12-03T09:00:00Z"),
+            )
+            .await?;
+            assert_eq!(c_ep1.status, lina_core::memory::style::StyleStatus::Adopted);
+            assert_eq!(c_ep1.contrary_episodes, 1);
+            let c_ep2 = lina_core::memory::style::record_behavior_evidence(
+                tx,
+                "owner",
+                rb_conv,
+                "a:m5",
+                lina_core::memory::style::BehaviorCode::BriefReplies,
+                ctx,
+                -1,
+                Some("2026-12-04"),
+                Some("2026-12-04T09:00:00Z"),
+            )
+            .await?;
+            assert_eq!(
+                c_ep2.status,
+                lina_core::memory::style::StyleStatus::Candidate
+            );
+            assert_eq!(c_ep2.contrary_episodes, 2);
 
             Ok(r1.style_id)
         })

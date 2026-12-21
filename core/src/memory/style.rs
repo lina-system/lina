@@ -543,10 +543,12 @@ pub fn observe_answer(
         Some(len) => {
             if prev_reply_chars >= 400 && len <= 40 {
                 signals.push((BehaviorCode::BriefReplies, 1));
+                signals.push((BehaviorCode::DetailedReplies, -1));
             }
             if prev_reply_asked_question && len >= 120 {
                 signals.push((BehaviorCode::FollowUpQuestions, 1));
                 signals.push((BehaviorCode::DetailedReplies, 1));
+                signals.push((BehaviorCode::BriefReplies, -1));
             }
         }
     }
@@ -652,7 +654,10 @@ mod tests {
     fn observe_answer_emits_only_fixed_behavior_codes() {
         assert_eq!(
             observe_answer(500, false, false, Some(12)),
-            vec![(BehaviorCode::BriefReplies, 1)]
+            vec![
+                (BehaviorCode::BriefReplies, 1),
+                (BehaviorCode::DetailedReplies, -1),
+            ]
         );
         assert_eq!(
             observe_answer(200, true, false, None),
@@ -662,7 +667,8 @@ mod tests {
             observe_answer(180, false, true, Some(180)),
             vec![
                 (BehaviorCode::FollowUpQuestions, 1),
-                (BehaviorCode::DetailedReplies, 1)
+                (BehaviorCode::DetailedReplies, 1),
+                (BehaviorCode::BriefReplies, -1),
             ]
         );
         assert!(observe_answer(100, false, false, Some(50)).is_empty());

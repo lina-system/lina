@@ -569,7 +569,19 @@ pub(crate) async fn observe_style_reply(
         time,
         state: crate::memory::style::StateContext::Any,
     };
+    let existing = crate::memory::style::list_for_agent(tx, "owner").await?;
     for (code, sign) in signals {
+        // Record contrary signals only against an already-tracked line so negative observations
+        // never create empty candidate rows for behaviors the person never favored.
+        if sign < 0
+            && !existing.iter().any(|line| {
+                line.kind == crate::memory::style::StyleKind::Behavior
+                    && line.behavior_code == Some(code)
+                    && line.context == context
+            })
+        {
+            continue;
+        }
         crate::memory::style::record_behavior_evidence(
             tx,
             "owner",

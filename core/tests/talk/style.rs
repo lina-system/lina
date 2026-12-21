@@ -361,9 +361,10 @@ async fn short_owner_reply_to_long_assistant_reply_records_behavior_candidate_au
     let long = "Here is a very detailed explanation. ".repeat(15);
     let r = rs! {
         says(&long),
+        rcall!("call_list", rule {"action": "list"}),
         says("Got it.")
     };
-    let (db, _, core) = start_alpha("style_behavior_live", r);
+    let (db, m, core) = start_alpha("style_behavior_live", r);
     say_ok(&core, "Explain everything in detail.").await;
     say_ok(&core, "Ok, thanks.").await;
     assert_eq!(
@@ -384,4 +385,13 @@ async fn short_owner_reply_to_long_assistant_reply_records_behavior_candidate_au
         .await,
         "candidate"
     );
+    let listed = result_of(&m.requests()[2].body, "call_list");
+    let styles = listed["styles"].as_array().expect("rule list returns styles");
+    assert_eq!(styles.len(), 1);
+    assert!(
+        styles[0]["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("style:"))
+    );
+    assert_eq!(styles[0]["behavior_code"], "brief_replies");
 }
