@@ -289,10 +289,11 @@ pub(super) async fn open(
                 } else {
                     (compiled_len - at).clamp(0, shown_len)
                 };
-                if let Some((conv, call_id)) = call {
+                if let (Some((conv, call_id)), reads::Target::Turn(turn_id)) = (call, receipt) {
                     crate::talk::record_page_open_bound(
                         tx,
                         conv,
+                        turn_id,
                         call_id,
                         agent,
                         slug,

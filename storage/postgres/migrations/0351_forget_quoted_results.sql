@@ -39,12 +39,13 @@ ALTER TABLE memory.shared_forget_marks FORCE ROW LEVEL SECURITY;
 REVOKE ALL ON memory.shared_forget_marks FROM lina_app, PUBLIC;
 
 CREATE FUNCTION memory.forget_mark()
-    RETURNS TABLE (forget_count bigint, max_forget_id bigint, shared_mark bigint)
+    RETURNS TABLE (forget_count bigint, max_forget_id bigint, shared_count bigint, shared_mark bigint)
     LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT (SELECT count(*)::bigint FROM memory.forgotten
             WHERE agent_id IN ('*', public.lina_current_agent())),
            (SELECT coalesce(max(forget_id), 0)::bigint FROM memory.forgotten
             WHERE agent_id IN ('*', public.lina_current_agent())),
+           (SELECT count(*)::bigint FROM memory.shared_forget_marks),
            (SELECT coalesce(max(mark_id), 0)::bigint FROM memory.shared_forget_marks);
 $$;
 REVOKE ALL ON FUNCTION memory.forget_mark() FROM PUBLIC;
@@ -54,11 +55,12 @@ GRANT EXECUTE ON FUNCTION memory.forget_mark() TO lina_app;
 -- text inside compiled_truth (even after set_compiled/stale_compiled) cannot spoof entry start.
 CREATE TABLE talk.page_open_bounds (
     conversation_id text NOT NULL,
+    turn_id uuid NOT NULL,
     call_id text NOT NULL,
     agent_id text NOT NULL DEFAULT public.lina_current_agent(),
     page_slug text NOT NULL,
     compiled_chars integer NOT NULL CHECK (compiled_chars >= 0),
-    PRIMARY KEY (conversation_id, call_id)
+    PRIMARY KEY (conversation_id, turn_id, call_id)
 );
 ALTER TABLE talk.page_open_bounds ENABLE ROW LEVEL SECURITY;
 ALTER TABLE talk.page_open_bounds FORCE ROW LEVEL SECURITY;
@@ -2050,7 +2052,7 @@ BEGIN
         -- so concurrent forgets on different targets sharing one search result cannot clobber each other.
         FOREACH cand_id IN ARRAY cand_ids LOOP
             SELECT m.message_id, m.uid, m.content, m.conversation_id AS msg_conversation_id,
-                   m.tool_call_id, m.tool_name, t.turn_id, t.conversation_id, t.seq
+                   m.turn_id AS msg_turn_id, m.tool_call_id, m.tool_name, t.turn_id, t.conversation_id, t.seq
             INTO msg_row
             FROM talk.messages AS m
             LEFT JOIN talk.turns AS t ON t.turn_id = m.turn_id
@@ -2067,10 +2069,11 @@ BEGIN
             base_content := CASE WHEN orig_contents ? msg_id_key THEN orig_contents ->> msg_id_key ELSE msg_row.content END;
             IF orig_bounds ? msg_id_key THEN
                 bound_compiled_chars := (orig_bounds ->> msg_id_key)::integer;
-            ELSIF msg_row.tool_name = 'open' AND msg_row.tool_call_id IS NOT NULL THEN
+            ELSIF msg_row.tool_name = 'open' AND msg_row.msg_turn_id IS NOT NULL AND msg_row.tool_call_id IS NOT NULL THEN
                 SELECT b.compiled_chars INTO bound_compiled_chars
                 FROM talk.page_open_bounds AS b
                 WHERE b.conversation_id = msg_row.msg_conversation_id
+                    AND b.turn_id = msg_row.msg_turn_id
                     AND b.call_id = msg_row.tool_call_id;
                 IF NOT FOUND THEN
                     bound_compiled_chars := NULL;
@@ -2108,7 +2111,11 @@ BEGIN
                     WHERE (sp ->> 0)::integer = base_text_span[1]
                 )) THEN
                     reset_bounds := reset_bounds || jsonb_build_array(
-                        jsonb_build_object('conv', msg_row.msg_conversation_id, 'call', msg_row.tool_call_id)
+                        jsonb_build_object(
+                            'conv', msg_row.msg_conversation_id,
+                            'turn', msg_row.msg_turn_id::text,
+                            'call', msg_row.tool_call_id
+                        )
                     );
                 END IF;
             END IF;
@@ -2246,10 +2253,15 @@ BEGIN
         needles := new_sums || new_msgs;
     END LOOP;
 
-    FOR msg_row IN SELECT value ->> 'conv' AS conv, value ->> 'call' AS call FROM jsonb_array_elements(reset_bounds) LOOP
+    FOR msg_row IN
+        SELECT value ->> 'conv' AS conv, value ->> 'turn' AS turn_id, value ->> 'call' AS call
+        FROM jsonb_array_elements(reset_bounds)
+    LOOP
         UPDATE talk.page_open_bounds
         SET compiled_chars = length('This item was forgotten.')
-        WHERE conversation_id = msg_row.conv AND call_id = msg_row.call;
+        WHERE conversation_id = msg_row.conv
+            AND turn_id = msg_row.turn_id::uuid
+            AND call_id = msg_row.call;
     END LOOP;
 END $$;
 REVOKE ALL ON FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[]) FROM PUBLIC;

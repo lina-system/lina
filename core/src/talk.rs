@@ -973,14 +973,15 @@ pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, Sto
 }
 
 const PAGE_OPEN_BOUND: &str = "INSERT INTO talk.page_open_bounds
-        (conversation_id, call_id, agent_id, page_slug, compiled_chars)
-    VALUES ($1, $2, $3, $4, $5)
-    ON CONFLICT (conversation_id, call_id)
+        (conversation_id, turn_id, call_id, agent_id, page_slug, compiled_chars)
+    VALUES ($1, $2, $3, $4, $5, $6)
+    ON CONFLICT (conversation_id, turn_id, call_id)
     DO UPDATE SET page_slug = EXCLUDED.page_slug, compiled_chars = EXCLUDED.compiled_chars";
 
 pub(crate) async fn record_page_open_bound(
     tx: &Transaction<'_>,
     conversation: &str,
+    turn_id: Uuid,
     call_id: &str,
     agent: &AgentId,
     page_slug: &str,
@@ -990,6 +991,7 @@ pub(crate) async fn record_page_open_bound(
         PAGE_OPEN_BOUND,
         &[
             &conversation,
+            &turn_id,
             &call_id,
             &agent.as_str(),
             &page_slug,

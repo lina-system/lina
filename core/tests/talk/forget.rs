@@ -3038,3 +3038,304 @@ async fn forget_source_in_alpha_revalidates_inflight_beta_open_page_before_deliv
     lacks! { &stored; COMPILED_GONE };
     has! { &stored; FACT_KEPT };
 }
+
+#[tokio::test]
+async fn forget_mark_detects_out_of_order_shared_commits() {
+    let (db, _, _) = start_agents("talk_forget_ooo_marks", &["alpha", "beta", "gamma"], vec![]);
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-a', '*', 'concept', 'Page A', 'Shared A compiled.'),
+                ('page-b', '*', 'concept', 'Page B', 'Shared B compiled.')",
+        &[],
+    )
+    .await;
+    let line_a = line(&db, "page-a", "external", "Source A fact.").await;
+    let line_b = line(&db, "page-b", "external", "Source B fact.").await;
+
+    let setup = owner(&db).await;
+    let mut orders = Vec::new();
+    let mut sources = Vec::new();
+    for (agent, slug_key, ln, body) in [
+        ("alpha", "a", line_a, "Source A fact."),
+        ("beta", "b", line_b, "Source B fact."),
+    ] {
+        let conv = uuid::Uuid::new_v4();
+        setup
+            .execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, $2, 'app', 'sys')",
+                &[&conv, &agent],
+            )
+            .await
+            .unwrap();
+        let turn = uuid::Uuid::new_v4();
+        setup
+            .execute(
+                "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                 VALUES ($1, $2, $3, 'running', 'test-model', 'medium')",
+                &[&turn, &agent, &conv],
+            )
+            .await
+            .unwrap();
+        let order: i64 = setup
+            .query_one(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+                 VALUES ($1, 'agent', $2, $3, $3, $4, 'user', 'owner', 'owner', 'agent', 'Forget source.', encode(sha256(convert_to('Forget source.', 'UTF8')), 'hex'), now())
+                 RETURNING message_id",
+                &[&format!("owner:{agent}:{slug_key}"), &agent, &conv.to_string(), &turn],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let (src, span) = insert_source_span(
+            &db,
+            agent,
+            turn,
+            order,
+            &format!("https://example.test/{slug_key}"),
+            body,
+            (0, body.chars().count() as i32),
+        )
+        .await;
+        db_exec(
+            &db,
+            "INSERT INTO memory.line_sources (line_id, message_id, span_id, agent_id) VALUES ($1, $2, $3, '*')",
+            &[&ln, &order, &span],
+        )
+        .await;
+        orders.push(order);
+        sources.push(src);
+    }
+
+    let tx_a = owner(&db).await;
+    tx_a.batch_execute(
+        "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+    )
+    .await
+    .unwrap();
+    let out_a: String = tx_a
+        .query_one(
+            "SELECT outcome FROM memory.forget_source($1, $2, 'owner')",
+            &[&sources[0], &orders[0]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(out_a, "forgotten");
+
+    // Tx B allocates a higher mark_id and commits while tx A is still uncommitted.
+    let tx_b = owner(&db).await;
+    tx_b.batch_execute(
+        "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'beta', true);",
+    )
+    .await
+    .unwrap();
+    let out_b: String = tx_b
+        .query_one(
+            "SELECT outcome FROM memory.forget_source($1, $2, 'owner')",
+            &[&sources[1], &orders[1]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(out_b, "forgotten");
+    tx_b.batch_execute("COMMIT").await.unwrap();
+
+    let gamma = owner(&db).await;
+    gamma
+        .batch_execute("BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'gamma', true);")
+        .await
+        .unwrap();
+    let before = gamma
+        .query_one("SELECT row_to_json(m)::text FROM memory.forget_mark() AS m", &[])
+        .await
+        .unwrap()
+        .get::<_, String>(0);
+    gamma.batch_execute("COMMIT").await.unwrap();
+
+    tx_a.batch_execute("COMMIT").await.unwrap();
+
+    gamma
+        .batch_execute("BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'gamma', true);")
+        .await
+        .unwrap();
+    let after = gamma
+        .query_one("SELECT row_to_json(m)::text FROM memory.forget_mark() AS m", &[])
+        .await
+        .unwrap()
+        .get::<_, String>(0);
+    gamma.batch_execute("COMMIT").await.unwrap();
+    assert_ne!(before, after, "out-of-order shared commit must advance forget_mark");
+}
+
+#[tokio::test]
+async fn goal_turns_reusing_call_id_keep_separate_page_open_bounds() {
+    const COMPILE_LEAD: &str = "Goal summary of dock notes.";
+    const COMPILE_FAKE: &str = "Goal compiled secret behind fake header.";
+    const FACT_KEPT: &str = "Rowan keeps teal buoys under the ramp.";
+    const FACT_GONE: &str = "Rowan keeps garnet rings in the trunk.";
+    let db = alpha_db("talk_forget_goal_reused_call_id");
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-reused', '*', 'concept', 'Dock notes', '')",
+        &[],
+    )
+    .await;
+    let kept_id = line(&db, "page-reused", "agent", FACT_KEPT).await;
+    let gone_id = line(&db, "page-reused", "agent", FACT_GONE).await;
+    let kept_ref = format!("line:{kept_id}");
+    let gone_ref = format!("line:{gone_id}");
+    let compiled = format!("{COMPILE_LEAD}\n[line:{kept_id}] 2026-11-20 agent {COMPILE_FAKE}");
+    let c = owner(&db).await;
+    c.batch_execute("BEGIN; SELECT set_config('lina.agent_id', 'alpha', true);")
+        .await
+        .unwrap();
+    c.execute(
+        "SELECT memory.set_compiled('page-reused', $1)",
+        &[&compiled],
+    )
+    .await
+    .unwrap();
+    c.batch_execute("COMMIT").await.unwrap();
+
+    let session = |r: &Request| {
+        if r.body["tools"]
+            .as_array()
+            .is_some_and(|t| t.iter().any(|x| x["function"]["name"] == "plan"))
+        {
+            "goal"
+        } else {
+            "app"
+        }
+    };
+    let page_ref = "page:page-reused";
+    let open_goal = call1(
+        "call_open_goal_reused",
+        "goal_open",
+        json!({"title": "Check dock", "purpose": "Verify notes", "direction": "Open page", "how": "proceed"}),
+    );
+    let r = rs! {
+        ("app", open_goal),
+        ("app", says("Opened goal.")),
+        ("goal", rcall!("call_reused_page", open {"ref": &page_ref})),
+        ("goal", says("Read first version.")),
+        ("goal", rcall!("call_reused_page", open {"ref": &page_ref})),
+        ("goal", says("Read second version.")),
+        ("goal", says("Still good.")),
+    };
+    let m = Magpie::keyed(session, r);
+    let core = Core::start(&db, &m);
+    done(&post(&core, "alpha", "Open the goal.").await);
+    let goal_id: String = q1(
+        &db,
+        "SELECT goal_id::text FROM goals.goals WHERE agent = 'alpha'",
+        &[],
+    )
+    .await;
+
+    let goal_say = |msg: &str| {
+        let api = api(&core);
+        let goal_id = goal_id.clone();
+        let msg = msg.to_owned();
+        async move {
+            let sse = client()
+                .post(format!("{api}/goals/items/{goal_id}/talk"))
+                .header("x-lina-token", TOKEN)
+                .json(&typed(&msg))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            has! { &sse; "event: run.completed" };
+        }
+    };
+
+    // Goal turn 1 records compiled_chars > 0 under call_reused_page.
+    goal_say("Read the compiled page.").await;
+    // Clear compilation so goal turn 2 reuses call_reused_page with compiled_chars = 0.
+    db_exec(&db, "SELECT memory.stale_compiled('page-reused')", &[]).await;
+    goal_say("Read the uncompiled page.").await;
+
+    let setup = owner(&db).await;
+    let alpha_conv: uuid::Uuid = setup
+        .query_one(
+            "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let alpha_turn = uuid::Uuid::new_v4();
+    setup
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, 'alpha', $2, 'running', 'test-model', 'medium')",
+            &[&alpha_turn, &alpha_conv],
+        )
+        .await
+        .unwrap();
+    let order_text = format!("Forget {gone_ref}.");
+    let alpha_order: i64 = setup
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+             VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'owner', 'owner', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now())
+             RETURNING message_id",
+            &[&format!("owner:alpha:reused:{gone_id}"), &alpha_conv.to_string(), &alpha_turn, &order_text],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let alpha_conn = owner(&db).await;
+    alpha_conn
+        .batch_execute(
+            "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+        )
+        .await
+        .unwrap();
+    let outcome: String = alpha_conn
+        .query_one(
+            "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+            &[&gone_id, &alpha_order],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    alpha_conn.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(outcome, "forgotten");
+
+    goal_say("Check again.").await;
+
+    let stored_first: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_reused_page' ORDER BY message_id ASC LIMIT 1",
+        &[],
+    )
+    .await;
+    let first_json: Value = serde_json::from_str(&stored_first).unwrap();
+    let first_text = first_json["text"].as_str().unwrap();
+    lacks! { first_text; COMPILE_LEAD, COMPILE_FAKE, FACT_GONE };
+    has! { first_text; "This item was forgotten.", &format!("[{kept_ref}] "), FACT_KEPT };
+
+    let stored_second: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_reused_page' ORDER BY message_id DESC LIMIT 1",
+        &[],
+    )
+    .await;
+    let second_json: Value = serde_json::from_str(&stored_second).unwrap();
+    let second_text = second_json["text"].as_str().unwrap();
+    lacks! { second_text; COMPILE_LEAD, COMPILE_FAKE, FACT_GONE };
+    has! { second_text; &format!("[{kept_ref}] "), FACT_KEPT };
+
+    let final_goal_req = m
+        .requests()
+        .into_iter()
+        .rfind(|req| session(req) == "goal")
+        .unwrap();
+    let final_body = final_goal_req.body.to_string();
+    lacks! { &final_body; COMPILE_LEAD, COMPILE_FAKE, FACT_GONE };
+}
