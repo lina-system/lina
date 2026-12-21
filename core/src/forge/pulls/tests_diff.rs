@@ -604,10 +604,15 @@ fn skip_ws_and_comments(source: &str, mut i: usize) -> usize {
     i
 }
 
-fn find_js_callback_brace(source: &str, start: usize) -> Option<usize> {
+enum JsBody {
+    Block(usize),
+    Expr(usize, usize),
+}
+
+fn matching_paren(source: &str, open_paren: usize) -> Option<usize> {
     let bytes = source.as_bytes();
-    let mut i = start;
-    let mut depth = 1i32;
+    let mut i = open_paren;
+    let mut depth = 0i32;
     let mut quote: Option<u8> = None;
     while i < bytes.len() {
         let b = bytes[i];
@@ -646,12 +651,91 @@ fn find_js_callback_brace(source: &str, start: usize) -> Option<usize> {
             }
             b')' => {
                 depth -= 1;
+                i += 1;
                 if depth == 0 {
-                    return None;
+                    return Some(i);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn find_js_callback_body(source: &str, start: usize) -> Option<JsBody> {
+    let bytes = source.as_bytes();
+    let mut i = start;
+    let mut depth = 1i32;
+    let mut quote: Option<u8> = None;
+    let mut arrow_start: Option<usize> = None;
+    let mut saw_function = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+            b'"' | b'\'' | b'`' => {
+                quote = Some(b);
+                i += 1;
+            }
+            b'=' if depth == 1
+                && arrow_start.is_none()
+                && i + 1 < bytes.len()
+                && bytes[i + 1] == b'>' =>
+            {
+                arrow_start = Some(i + 2);
+                i += 2;
+            }
+            b'f' if depth == 1
+                && arrow_start.is_none()
+                && source[i..].starts_with("function")
+                && !bytes
+                    .get(i + 8)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') =>
+            {
+                saw_function = true;
+                i += 8;
+            }
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return arrow_start.map(|expr_start| JsBody::Expr(expr_start, i));
                 }
                 i += 1;
             }
-            b'{' if depth == 1 => return Some(i),
+            b'{' if depth == 1 => {
+                if arrow_start.is_some() || saw_function {
+                    return Some(JsBody::Block(i));
+                }
+                // Skip test options objects before the callback.
+                i = matching_brace(source, i, false)?;
+            }
             _ => i += 1,
         }
     }
@@ -662,27 +746,47 @@ fn parse_js_call(
     source: &str,
     line_start: usize,
     raw: &str,
-) -> Option<(&'static str, String, bool, Option<usize>)> {
+) -> Option<(&'static str, String, bool, Option<JsBody>)> {
     let trimmed = strip_line_comment(raw).trim();
-    const FORMS: &[(&str, &str, bool)] = &[
-        ("describe.skip(", "describe", true),
-        ("xdescribe(", "describe", true),
-        ("describe(", "describe", false),
-        ("test.skip(", "test", true),
-        ("test.todo(", "test", true),
-        ("it.skip(", "test", true),
-        ("it.todo(", "test", true),
-        ("xtest(", "test", true),
-        ("xit(", "test", true),
-        ("test.only(", "test", false),
-        ("it.only(", "test", false),
-        ("test(", "test", false),
-        ("it(", "test", false),
+    const FORMS: &[(&str, &str, bool, bool)] = &[
+        ("describe.skip.each(", "describe", true, true),
+        ("describe.only.each(", "describe", false, true),
+        ("xdescribe.each(", "describe", true, true),
+        ("describe.each(", "describe", false, true),
+        ("describe.skip(", "describe", true, false),
+        ("xdescribe(", "describe", true, false),
+        ("describe(", "describe", false, false),
+        ("test.skip.each(", "test", true, true),
+        ("test.only.each(", "test", false, true),
+        ("it.skip.each(", "test", true, true),
+        ("it.only.each(", "test", false, true),
+        ("xtest.each(", "test", true, true),
+        ("xit.each(", "test", true, true),
+        ("test.each(", "test", false, true),
+        ("it.each(", "test", false, true),
+        ("test.skip(", "test", true, false),
+        ("test.todo(", "test", true, false),
+        ("it.skip(", "test", true, false),
+        ("it.todo(", "test", true, false),
+        ("xtest(", "test", true, false),
+        ("xit(", "test", true, false),
+        ("test.only(", "test", false, false),
+        ("it.only(", "test", false, false),
+        ("test(", "test", false, false),
+        ("it(", "test", false, false),
     ];
-    for (prefix, kind, skipped) in FORMS {
+    for (prefix, kind, skipped, is_each) in FORMS {
         if trimmed.starts_with(prefix) {
             let prefix_pos = raw.find(prefix)?;
-            let after_open = line_start + prefix_pos + prefix.len();
+            let mut after_open = line_start + prefix_pos + prefix.len();
+            if *is_each {
+                let table_end = matching_paren(source, after_open - 1)?;
+                let call_open = skip_ws_and_comments(source, table_end);
+                if source.as_bytes().get(call_open).copied() != Some(b'(') {
+                    return None;
+                }
+                after_open = call_open + 1;
+            }
             let name_start = skip_ws_and_comments(source, after_open);
             let bytes = source.as_bytes();
             let quote = bytes.get(name_start).copied()?;
@@ -704,8 +808,8 @@ fn parse_js_call(
                 return None;
             }
             let name = source[name_start + 1..end].to_owned();
-            let brace = find_js_callback_brace(source, end + 1);
-            return Some((kind, name, *skipped, brace));
+            let body = find_js_callback_body(source, end + 1);
+            return Some((kind, name, *skipped, body));
         }
     }
     None
@@ -729,12 +833,13 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
         while suites.last().is_some_and(|(_, _, end)| line_start >= *end) {
             suites.pop();
         }
-        let Some((kind, name, call_skipped, brace)) = parse_js_call(source, line_start, raw) else {
+        let Some((kind, name, call_skipped, callback)) = parse_js_call(source, line_start, raw)
+        else {
             continue;
         };
         let parent_skipped = suites.iter().any(|(_, s, _)| *s);
         if kind == "describe" {
-            if let Some(brace_pos) = brace
+            if let Some(JsBody::Block(brace_pos)) = callback
                 && let Some(end) = matching_brace(source, brace_pos, false)
             {
                 suites.push((name, parent_skipped || call_skipped, end));
@@ -743,12 +848,20 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
         }
         let mut expectations = Vec::new();
         let mut body_skip = false;
-        if let Some(brace_pos) = brace
-            && let Some(end) = matching_brace(source, brace_pos, false)
-        {
-            let body = &source[brace_pos + 1..end - 1];
-            body_skip = body.contains("t.skip(") || body.contains("this.skip(");
-            expectations = collect_statements(body, false, is_js_assertion);
+        match callback {
+            Some(JsBody::Block(brace_pos)) => {
+                if let Some(end) = matching_brace(source, brace_pos, false) {
+                    let body = &source[brace_pos + 1..end - 1];
+                    body_skip = body.contains("t.skip(") || body.contains("this.skip(");
+                    expectations = collect_statements(body, false, is_js_assertion);
+                }
+            }
+            Some(JsBody::Expr(expr_start, expr_end)) => {
+                let body = &source[expr_start..expr_end];
+                body_skip = body.contains("t.skip(") || body.contains("this.skip(");
+                expectations = collect_statements(body, false, is_js_assertion);
+            }
+            None => {}
         }
         let key = if suites.is_empty() {
             name.clone()
@@ -1323,5 +1436,32 @@ mod tests {
         let py = diff_file("test_ws.py", py_base, py_head, None);
         assert_eq!(py.len(), 1);
         assert_eq!(py[0].change, TestChangeKind::ExpectationChanged);
+    }
+
+    #[test]
+    fn js_each_and_expression_callbacks_are_tracked() {
+        let each_base = "test.each([1, 2])('case %s', (n) => {\n  expect(n).toBe(1);\n});\n";
+        let each_changed = "test.each([1, 2])('case %s', (n) => {\n  expect(n).toBe(2);\n});\n";
+        let changed = diff_file("each.test.ts", each_base, each_changed, None);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].change, TestChangeKind::ExpectationChanged);
+        let removed = diff_file("each.test.ts", each_base, "", None);
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].change, TestChangeKind::Removed);
+        let skipped = diff_file(
+            "each.test.ts",
+            each_base,
+            "test.skip.each([1, 2])('case %s', (n) => {\n  expect(n).toBe(1);\n});\n",
+            None,
+        );
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].change, TestChangeKind::Skipped);
+
+        let expr_base = "test('one', () => expect(actual).toBe(1));\n";
+        let expr_head = "test('one', () => expect(actual).toBe(2));\n";
+        let expr = diff_file("expr.test.ts", expr_base, expr_head, None);
+        assert_eq!(expr.len(), 1);
+        assert_eq!(expr[0].change, TestChangeKind::ExpectationChanged);
+        assert_eq!(expr[0].test, "one");
     }
 }
