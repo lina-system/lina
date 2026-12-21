@@ -344,6 +344,8 @@ pub struct Completion {
     pub text: String,
     /// Magpie's last `usage` object, as it sent it.
     pub usage: Option<Value>,
+    /// The model id reported in the gateway response, when present.
+    pub model: Option<String>,
 }
 
 /// Why a call failed; the message is redacted and capped, safe to store and to show.
