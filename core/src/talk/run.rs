@@ -33,21 +33,21 @@ use crate::prompt;
 use crate::services::{AppTools, Services};
 use crate::skills;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
+use crate::talk::before;
 use crate::talk::failure::{self, Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
+use crate::talk::kept;
 use crate::talk::kinds;
+use crate::talk::lines::{self, Derived, Fit, Rows};
 use crate::talk::running::Running;
 use crate::talk::split::{Cut, Piece, Splitter};
 use crate::tools::{Needs, Tools, secrets};
 use crate::voice::checks::{Language, language};
-use crate::wire::before;
 use crate::wire::engines::{Engines, Priority};
 use crate::wire::frame::{
     self, Body, CommandEnv, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When,
     Words,
 };
-use crate::wire::kept;
-use crate::wire::lines::{self, Derived, Fit, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event};
@@ -939,8 +939,8 @@ pub async fn run(
             drop(c.handle);
             reports = c.reports;
             // A stopped turn that ended before it read the stop's place among the reports sends what came before it.
-            while let Some(report) = reports.recv().await {
-                match report {
+            while let Some(kept) = reports.recv().await {
+                match kept.report {
                     Report::Event(Event::Stopped) => c.stream.stop(),
                     Report::Event(Event::Piece { answer, text }) if stopped => {
                         c.stream.piece(answer, &text)
@@ -1074,7 +1074,7 @@ async fn start(
         Tools,
         BTreeMap<String, Access>,
         Handle,
-        UnboundedReceiver<Report>,
+        UnboundedReceiver<kept::KeptReport>,
         usize,
         Option<kept::Held>,
         Option<HeldOutputs>,
@@ -1337,7 +1337,7 @@ async fn launch(
     setup: &mut Setup,
     tools: &Tools,
     held: Option<kept::Held>,
-) -> Result<(Handle, UnboundedReceiver<Report>), Failure> {
+) -> Result<(Handle, UnboundedReceiver<kept::KeptReport>), Failure> {
     let effort: Effort = setup
         .effort
         .parse()
@@ -1639,7 +1639,7 @@ struct Conversing<'a, 's> {
     turn: &'a Turn,
     setup: Setup,
     handle: Handle,
-    reports: UnboundedReceiver<Report>,
+    reports: UnboundedReceiver<kept::KeptReport>,
     base: usize,
     stream: &'a mut Stream<'s>,
     usage: &'a mut Option<Value>,
@@ -1749,7 +1749,12 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                 }
-                report = self.reports.recv() => match report {
+                report = self.reports.recv() => {
+                    let (report, line_held) = match report {
+                        Some(kept) => (Some(kept.report), kept.held),
+                        None => (None, false),
+                    };
+                    match report {
                     Some(Report::Event(Event::ToolCall(call))) => {
                         // A subagent's host tool call was counted at its `ask`, which it passed to get here.
                         let gate = if call.subagent && !self.setup.final_record && !self.setup.reset_reply { Gate::Open(None) } else { self.gate(&call.tool, &call.arguments, course) };
@@ -1812,7 +1817,7 @@ impl<'a> Conversing<'a, '_> {
                     Some(Report::Event(Event::Line(line))) => {
                         self.stream.line(&line, &host.tools);
                         host.ended(&line).await;
-                        if self.held.as_ref().is_some_and(kept::Held::is_holding) {
+                        if line_held {
                             self.deferred_read_lines.push(line);
                         } else {
                             self.keep_reads(host, &line).await;
@@ -1912,7 +1917,7 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::Event(Event::Rewrite { from, lines, size })) => {
-                        if self.held.as_ref().is_some_and(kept::Held::is_holding) {
+                        if line_held {
                             self.deferred_read_lines.extend(lines);
                         } else {
                             for line in &lines { self.keep_reads(host, line).await; }
@@ -1959,6 +1964,7 @@ impl<'a> Conversing<'a, '_> {
                         Course::Running => Ended::Failed(ended_early(&end)),
                     },
                     None => return Ended::Failed(fail(Cause::EndedEarly, "the engine session ended")),
+                    }
                 },
             }
         }
@@ -2200,8 +2206,8 @@ impl<'a> Conversing<'a, '_> {
                     return self.apply_safe_path(safe, Ended::RoundLimit);
                 }
                 self.handle.ender().end(End::Reopened);
-                while let Some(report) = self.reports.recv().await {
-                    if let Report::End(end @ (End::Size | End::Store)) = report {
+                while let Some(kept) = self.reports.recv().await {
+                    if let Report::End(end @ (End::Size | End::Store)) = kept.report {
                         self.discard_held_attempt();
                         return HeldAction::Finish(Ended::Failed(ended_early(&end)));
                     }
@@ -2243,8 +2249,8 @@ impl<'a> Conversing<'a, '_> {
     async fn shorten(&mut self) -> Result<bool, Failure> {
         // End explicitly instead of dropping handle so stderr stays available if compaction fails.
         self.handle.ender().end(End::Reopened);
-        while let Some(report) = self.reports.recv().await {
-            if let Report::End(end @ (End::Size | End::Store)) = report {
+        while let Some(kept) = self.reports.recv().await {
+            if let Report::End(end @ (End::Size | End::Store)) = kept.report {
                 self.discard_held_attempt();
                 return Err(ended_early(&end));
             }
@@ -2301,8 +2307,8 @@ impl<'a> Conversing<'a, '_> {
             .await?
         {
             self.handle.ender().end(End::Reopened);
-            while let Some(report) = self.reports.recv().await {
-                if let Report::End(end @ (End::Size | End::Store)) = report {
+            while let Some(kept) = self.reports.recv().await {
+                if let Report::End(end @ (End::Size | End::Store)) = kept.report {
                     self.discard_held_attempt();
                     return Err(ended_early(&end));
                 }
@@ -2417,8 +2423,8 @@ impl<'a> Conversing<'a, '_> {
                 });
             }
             self.handle.ender().end(End::Reopened);
-            while let Some(report) = self.reports.recv().await {
-                if let Report::End(end @ (End::Size | End::Store)) = report {
+            while let Some(kept) = self.reports.recv().await {
+                if let Report::End(end @ (End::Size | End::Store)) = kept.report {
                     self.discard_held_attempt();
                     return Err(ended_early(&end));
                 }
@@ -2649,7 +2655,7 @@ fn msg_started(id: String, label: Option<String>) -> Frame {
 
 async fn store_replacement(
     tx: &Transaction<'_>,
-    session: &crate::wire::lines::Conversation,
+    session: &lines::Conversation,
     rows: Rows,
     model: &str,
     text: &str,
@@ -2902,7 +2908,7 @@ async fn completed(
 }
 
 /// Makes a stopped turn's stored answers keep only what the stream sent of them (lina#286): the line of an answer the
-/// engine wrote after the stop came already cut to it (`wire::kept`), and one the engine never wrote is added as the
+/// engine wrote after the stop came already cut to it (`talk::kept`), and one the engine never wrote is added as the
 /// stream sent it.
 async fn keep_said(
     services: &Services,
@@ -3085,8 +3091,8 @@ mod tests {
     use super::{Label, Stream, clear_held_state, opener_missing, should_defer_world_reopen};
     use crate::store::AgentId;
     use crate::talk::Turn;
+    use crate::talk::kept;
     use crate::talk::running::Running;
-    use crate::wire::kept;
     use tokio::sync::mpsc;
     use uuid::Uuid;
 

@@ -22,6 +22,7 @@ pub(crate) mod attempts;
 pub(crate) mod branch;
 pub(crate) mod cards;
 pub mod check;
+pub mod contract;
 pub mod delivery;
 pub mod drift;
 pub(crate) mod drive;
@@ -74,19 +75,19 @@ use uuid::Uuid;
 use crate::events;
 use crate::store::{AgentId, StoreError, Transaction};
 
+pub use crate::wire::worker::ROUND_LIMIT;
 pub use acts::{
     AGAIN, Begun, NewAct, Outcome, Reported, Seen, Standing, Unknown, WAS_DONE, act_begin, act_end,
     act_key,
 };
+pub(crate) use answers::unread as run_unread;
+pub use answers::{AnsweredBy, RunAnswer, answers_file, task_answers};
 pub(crate) use artifact::artifacts_committed;
 pub use artifact::{
     AREA_REPOS, AfterRow, Artifact, Commit, Touch, area_repos, areas, artifact, artifact_accept,
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
     artifacts_after, result_keepers,
 };
-pub const ROUND_LIMIT: std::num::NonZeroU32 = std::num::NonZeroU32::new(30).unwrap();
-pub(crate) use answers::unread as run_unread;
-pub use answers::{AnsweredBy, RunAnswer, answers_file, task_answers};
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
 pub(crate) use drive::shell_script;
 pub use drive::{acts_settle, go_ahead, show_held};

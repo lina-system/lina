@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::services::Services;
 use crate::store::StoreError;
 use crate::talk::Turn;
-use crate::wire::lines;
+use crate::talk::lines;
 
 /// A result of more characters than this goes out shortened.
 const LONG: usize = 3_000;

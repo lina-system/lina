@@ -1539,3 +1539,224 @@ async fn notice_tool_holds_row_and_outgoing_until_check_passes() {
         assert_eq!(outgoing, want_count, "{name}");
     }
 }
+
+#[tokio::test]
+async fn goal_retry_preserves_opening_line_when_relay_runs_ahead_of_converse() {
+    let db = support::database("presend_goal_relay_order");
+    let own = owner(&db).await;
+    let locker = owner(&db).await;
+    own.execute(
+        "INSERT INTO world.agents (agent_id, display_name, specialty, persona, model, reasoning_effort, timezone, context_window)
+         VALUES ($1, 'Alpha', 'General', 'Alpha speaks plainly.', 'test-model', 'medium', 'UTC', 4000)
+         ON CONFLICT (agent_id) DO NOTHING",
+        &[&AGENT],
+    )
+    .await
+    .unwrap();
+    let conversation = Uuid::new_v4();
+    let goal_id = Uuid::new_v4();
+    own.execute(
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
+         VALUES ($1, $2, 'goal', 'You are Alpha.', '[]'::jsonb)",
+        &[&conversation, &AGENT],
+    )
+    .await
+    .unwrap();
+    own.execute(
+        "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state)
+         VALUES ($1, $2, $3, 'Goal', 'Check', 'open')",
+        &[&goal_id, &AGENT, &conversation],
+    )
+    .await
+    .unwrap();
+    let turn_id = Uuid::new_v4();
+    own.execute(
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, $2, $3, 'queued', 'test-model', 'medium')",
+        &[&turn_id, &AGENT, &conversation],
+    )
+    .await
+    .unwrap();
+    let message = format!("agent:{AGENT}:{}", turn_id.simple());
+    let content = "[LINA goal] 2026-12-21 00:00 UTC\n\ncheck goal";
+    own.execute(
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+             role, speaker, scope, content, content_sha256, ts)
+         VALUES ($1, 'agent', $2, $3, $3, $4, 'user', 'gateway', 'agent', $5,
+             encode(sha256(convert_to($5, 'UTF8')), 'hex'), now())",
+        &[
+            &message,
+            &AGENT,
+            &conversation.to_string(),
+            &turn_id,
+            &content,
+        ],
+    )
+    .await
+    .unwrap();
+    let turn = Turn::test_new(
+        AgentId::new(AGENT),
+        conversation,
+        turn_id,
+        message,
+        content.to_owned(),
+        false,
+    );
+    let marker_tool = json!({
+        "type": "message",
+        "id": "t0-msg",
+        "message": {
+            "role": "toolResult",
+            "toolCallId": "t0",
+            "toolName": "read",
+            "isError": false,
+            "content": [{"type": "text", "text": "ok"}]
+        }
+    })
+    .to_string();
+    let eng = ScriptedEngine::new(
+        "goal_relay_order",
+        json!([
+            [
+                {
+                    "type": "usage",
+                    "model": "test-model",
+                    "started_at": 1000,
+                    "duration_ms": 1,
+                    "input": 1,
+                    "output": 1,
+                    "cache_read": 0,
+                    "cache_write": 0,
+                    "failed": false
+                },
+                {"type": "echo_user"},
+                {"type": "line", "line": marker_tool},
+                {"type": "piece", "answer": "100", "text": "held goal draft"},
+                {"type": "line", "line": assistant_line("a1", 100, "held goal draft")},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ],
+            [
+                {"type": "piece", "answer": "200", "text": "clean goal reply"},
+                {"type": "line", "line": assistant_line("a2", 200, "clean goal reply")},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ]
+        ]),
+    );
+    struct GoalRetryCheck {
+        outcomes: Mutex<Vec<CheckOutcome>>,
+        seen: Mutex<Vec<(u32, Vec<String>)>>,
+    }
+    impl Boundary for GoalRetryCheck {
+        fn needs_check(&self, _turn: &TurnContext) -> bool {
+            true
+        }
+        fn check<'a>(
+            &'a self,
+            turn: &'a TurnContext,
+            draft: &'a DraftReply,
+        ) -> Pin<Box<dyn Future<Output = CheckOutcome> + Send + 'a>> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((turn.attempt, draft.messages.clone()));
+            let next = self.outcomes.lock().unwrap().remove(0);
+            Box::pin(async move { next })
+        }
+    }
+    let boundary = Arc::new(GoalRetryCheck {
+        outcomes: Mutex::new(vec![CheckOutcome::Retry, CheckOutcome::Pass]),
+        seen: Mutex::new(Vec::new()),
+    });
+    let svc = services(
+        Store::connect(&db.app_dsn(), 8).await.unwrap(),
+        eng.dir.join("home"),
+        boundary.clone(),
+    );
+    // Freeze converse inside record(&usage) while relay persists the user/tool prefix and flips
+    // Held::holding on the following assistant line, reproducing relay-ahead-of-converse ordering.
+    locker.batch_execute("BEGIN").await.unwrap();
+    locker
+        .batch_execute("LOCK TABLE public.model_calls IN SHARE ROW EXCLUSIVE MODE")
+        .await
+        .unwrap();
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let engine = talk::test_engine(eng.script.clone(), eng.dir.join("home"));
+    let task = tokio::spawn(async move {
+        talk::test_run_turn(&svc, &engine, turn, tx, std::future::pending()).await;
+    });
+
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let blocked: bool = own
+            .query_one(
+                "SELECT EXISTS (
+                    SELECT 1 FROM pg_stat_activity
+                    WHERE wait_event_type = 'Lock' AND query LIKE '%model_calls%'
+                )",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let marker_seen: i64 = own
+            .query_one(
+                "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND role = 'tool'",
+                &[&turn_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if blocked && marker_seen == 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for converse lock ({blocked}) and relay marker ({marker_seen})"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let assistant_before_release: i64 = own
+        .query_one(
+            "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND role = 'assistant'",
+            &[&turn_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(assistant_before_release, 0);
+    locker.batch_execute("ROLLBACK").await.unwrap();
+    task.await.unwrap();
+
+    let before_retry = eng.before(1);
+    assert!(
+        before_retry
+            .iter()
+            .any(|line| line.contains("\"id\": \"u-echo\"") && line.contains("check goal")),
+        "expected opening user line in retry session history, got {before_retry:?}"
+    );
+    assert!(
+        before_retry
+            .iter()
+            .all(|line| !line.contains("held goal draft")),
+        "held assistant line leaked into retry session history: {before_retry:?}"
+    );
+    assert_eq!(eng.trigger(1)["type"], "retry");
+    assert_eq!(
+        *boundary.seen.lock().unwrap(),
+        vec![
+            (0, vec!["held goal draft".to_owned()]),
+            (1, vec!["clean goal reply".to_owned()]),
+        ]
+    );
+    let state: String = own
+        .query_one(
+            "SELECT state FROM talk.turns WHERE turn_id = $1",
+            &[&turn_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(state, "complete");
+}

@@ -15,6 +15,8 @@ use super::pump::{self, Handle, Launch, Report};
 use super::session::{End, Event};
 use crate::permissions::redact;
 
+pub const ROUND_LIMIT: std::num::NonZeroU32 = std::num::NonZeroU32::new(30).unwrap();
+
 #[derive(Default)]
 pub struct Access {
     pub expected_build: Option<String>,
@@ -135,8 +137,7 @@ impl Worker {
             Start::First(_) => Vec::new(),
             Start::Resume => journal.replay()?,
         };
-        let limit = crate::goals::ROUND_LIMIT;
-        open.round_limit = Some(open.round_limit.map_or(limit, |n| n.min(limit)));
+        open.round_limit = Some(open.round_limit.map_or(ROUND_LIMIT, |n| n.min(ROUND_LIMIT)));
         let (handle, reports) = pump::start(open, lines, launch)?;
         match start {
             Start::First(brief) => handle.say(brief, When::Now, None),

@@ -11,12 +11,17 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 
-use super::frame::Open;
 use super::lines::{self, Conversation, Derived, Fit, Rows};
-use super::pump::{self, Handle, Launch, Report, Stop};
-use super::session::{End, Event};
 use crate::store::{Store, StoreError, Transaction, report};
 use crate::talk::split::Cut;
+use crate::wire::frame::Open;
+use crate::wire::pump::{self, Handle, Launch, Report, Stop};
+use crate::wire::session::{End, Event};
+
+pub(crate) struct KeptReport {
+    pub(crate) report: Report,
+    pub(crate) held: bool,
+}
 
 #[derive(Default)]
 struct HeldState {
@@ -142,7 +147,22 @@ pub async fn start(
     open: Open,
     launch: Launch,
 ) -> Result<(Handle, mpsc::UnboundedReceiver<Report>), StartError> {
-    start_held(store, session, rows, open, launch, None).await
+    let history = store
+        .scoped(&session.agent, async |tx| lines::read(tx, &session).await)
+        .await?;
+    let (handle, inner) = pump::start(open, history, launch)?;
+    Ok(relay(
+        Target {
+            store: store.clone(),
+            session,
+            rows,
+            fresh: false,
+        },
+        None,
+        handle,
+        inner,
+        |report, _| report,
+    ))
 }
 
 pub(crate) async fn start_held(
@@ -152,12 +172,23 @@ pub(crate) async fn start_held(
     open: Open,
     launch: Launch,
     held: Option<Held>,
-) -> Result<(Handle, mpsc::UnboundedReceiver<Report>), StartError> {
+) -> Result<(Handle, mpsc::UnboundedReceiver<KeptReport>), StartError> {
     let history = store
         .scoped(&session.agent, async |tx| lines::read(tx, &session).await)
         .await?;
     let (handle, inner) = pump::start(open, history, launch)?;
-    Ok(relay(store, session, rows, false, held, handle, inner))
+    Ok(relay(
+        Target {
+            store: store.clone(),
+            session,
+            rows,
+            fresh: false,
+        },
+        held,
+        handle,
+        inner,
+        |report, held| KeptReport { report, held },
+    ))
 }
 
 pub fn start_fresh(
@@ -168,7 +199,19 @@ pub fn start_fresh(
     launch: Launch,
     lines: Vec<String>,
 ) -> Result<(Handle, mpsc::UnboundedReceiver<Report>), StartError> {
-    start_fresh_held(store, session, rows, open, launch, lines, None)
+    let (handle, inner) = pump::start(open, lines, launch)?;
+    Ok(relay(
+        Target {
+            store: store.clone(),
+            session,
+            rows: Some(rows),
+            fresh: true,
+        },
+        None,
+        handle,
+        inner,
+        |report, _| report,
+    ))
 }
 
 pub(crate) fn start_fresh_held(
@@ -179,22 +222,44 @@ pub(crate) fn start_fresh_held(
     launch: Launch,
     lines: Vec<String>,
     held: Option<Held>,
-) -> Result<(Handle, mpsc::UnboundedReceiver<Report>), StartError> {
+) -> Result<(Handle, mpsc::UnboundedReceiver<KeptReport>), StartError> {
     let (handle, inner) = pump::start(open, lines, launch)?;
-    Ok(relay(store, session, Some(rows), true, held, handle, inner))
+    Ok(relay(
+        Target {
+            store: store.clone(),
+            session,
+            rows: Some(rows),
+            fresh: true,
+        },
+        held,
+        handle,
+        inner,
+        |report, held| KeptReport { report, held },
+    ))
 }
 
-fn relay(
-    store: &Store,
+struct Target {
+    store: Store,
     session: Conversation,
     rows: Option<Rows>,
     fresh: bool,
+}
+
+fn relay<T: Send + 'static>(
+    target: Target,
     held: Option<Held>,
     handle: Handle,
     mut inner: mpsc::UnboundedReceiver<Report>,
-) -> (Handle, mpsc::UnboundedReceiver<Report>) {
+    wrap: impl Fn(Report, bool) -> T + Send + 'static,
+) -> (Handle, mpsc::UnboundedReceiver<T>) {
+    let Target {
+        store,
+        session,
+        rows,
+        fresh,
+    } = target;
     let (outer, reports) = mpsc::unbounded_channel();
-    let (store, order) = (store.clone(), handle.ender());
+    let order = handle.ender();
     let (mut stopped, mut stop) = (handle.stopped(), handle.stopped());
     tokio::spawn(async move {
         let (mut failed, mut after) = (None, Stop::Running);
@@ -205,15 +270,15 @@ fn relay(
                 biased;
                 Ok(()) = stop.changed(), if after == Stop::Running => {
                     after = *stop.borrow_and_update();
-                    if after == Stop::ToSent && outer.send(Report::Event(Event::Stopped)).is_err() {
+                    if after == Stop::ToSent && outer.send(wrap(Report::Event(Event::Stopped), false)).is_err() {
                         order.end(End::Closed);
                     }
                     continue;
                 }
                 heard = inner.recv() => match heard { Some(heard) => heard, None => break },
             };
-            let heard = match heard {
-                Report::End(end) => Report::End(failed.take().unwrap_or(end)),
+            let (heard, is_held) = match heard {
+                Report::End(end) => (Report::End(failed.take().unwrap_or(end)), false),
                 _ if failed.is_some() => continue,
                 Report::Event(event) => {
                     let event = match (after, event) {
@@ -248,7 +313,8 @@ fn relay(
                         }
                         rows
                     });
-                    let kept = if buffer_if_held(held.as_ref(), &event) {
+                    let is_held = buffer_if_held(held.as_ref(), &event);
+                    let kept = if is_held {
                         Ok(Fit::Applied)
                     } else {
                         tokio::select! {
@@ -261,7 +327,7 @@ fn relay(
                         }
                     };
                     match kept {
-                        Ok(Fit::Applied) => Report::Event(event),
+                        Ok(Fit::Applied) => (Report::Event(event), is_held),
                         other => {
                             let end = if matches!(other, Ok(Fit::Size)) {
                                 End::Size
@@ -275,7 +341,7 @@ fn relay(
                     }
                 }
             };
-            if outer.send(heard).is_err() {
+            if outer.send(wrap(heard, is_held)).is_err() {
                 order.end(End::Closed);
             }
         }

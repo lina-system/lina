@@ -1,5 +1,5 @@
 use super::Secret;
-use lina_core::goals::activity::privacy;
+use lina_core::goals::contract::activity::privacy;
 use lina_core::permissions::redact;
 
 pub(super) struct Masker {

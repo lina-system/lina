@@ -3,9 +3,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use lina_core::store::{AgentId, Store, StoreError};
+use lina_core::talk::kept;
+use lina_core::talk::lines::{self, Conversation, Fit};
 use lina_core::wire::frame::{CommandEnv, Effort, Open, When};
-use lina_core::wire::kept;
-use lina_core::wire::lines::{self, Conversation, Fit};
 use lina_core::wire::pump::{Handle, Launch, Report};
 use lina_core::wire::session::{End, Event};
 use serde_json::{Value, json};
