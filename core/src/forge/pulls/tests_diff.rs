@@ -47,6 +47,54 @@ fn language_of(path: &str) -> Option<Lang> {
     }
 }
 
+fn is_identical_test(old: &ParsedTest, new: &ParsedTest) -> bool {
+    old.skipped == new.skipped
+        && old.skip_conditions == new.skip_conditions
+        && old.expectations == new.expectations
+}
+
+fn pair_by_key(
+    base_tests: Vec<ParsedTest>,
+    head_tests: Vec<ParsedTest>,
+) -> Vec<(ParsedTest, Option<ParsedTest>)> {
+    let mut base_groups: BTreeMap<String, Vec<(usize, ParsedTest)>> = BTreeMap::new();
+    for (idx, test) in base_tests.into_iter().enumerate() {
+        base_groups
+            .entry(test.key.clone())
+            .or_default()
+            .push((idx, test));
+    }
+    let mut head_groups: BTreeMap<String, Vec<ParsedTest>> = BTreeMap::new();
+    for test in head_tests {
+        head_groups.entry(test.key.clone()).or_default().push(test);
+    }
+    let mut paired: Vec<(usize, ParsedTest, Option<ParsedTest>)> = Vec::new();
+    for (key, old_group) in base_groups {
+        let mut new_group: Vec<Option<ParsedTest>> = head_groups
+            .remove(&key)
+            .unwrap_or_default()
+            .into_iter()
+            .map(Some)
+            .collect();
+        let mut matched: Vec<Option<ParsedTest>> = vec![None; old_group.len()];
+        // Match unchanged occurrences first so deleting or editing one duplicate never shifts siblings.
+        for (oi, (_, old)) in old_group.iter().enumerate() {
+            if let Some(slot) = new_group
+                .iter_mut()
+                .find(|cand| cand.as_ref().is_some_and(|n| is_identical_test(old, n)))
+            {
+                matched[oi] = slot.take();
+            }
+        }
+        let mut remaining_new = new_group.into_iter().flatten();
+        for ((idx, old), slot) in old_group.into_iter().zip(matched) {
+            paired.push((idx, old, slot.or_else(|| remaining_new.next())));
+        }
+    }
+    paired.sort_by_key(|(idx, _, _)| *idx);
+    paired.into_iter().map(|(_, old, new)| (old, new)).collect()
+}
+
 /// Compares `base` and `head` contents of `path` and returns tests that existed on `base`
 /// and were removed, newly skipped, or had their expectation lines changed.
 /// New tests added on `head` are never returned.
@@ -63,13 +111,10 @@ pub(super) fn diff_file(
     if base_tests.is_empty() {
         return Vec::new();
     }
-    let head_map: BTreeMap<String, ParsedTest> = parse_tests(lang, head)
-        .into_iter()
-        .map(|t| (t.key.clone(), t))
-        .collect();
+    let head_tests = parse_tests(lang, head);
     let mut changes = Vec::new();
-    for old in base_tests {
-        let Some(new) = head_map.get(&old.key) else {
+    for (old, new_opt) in pair_by_key(base_tests, head_tests) {
+        let Some(new) = new_opt else {
             changes.push(ChangedTest {
                 change: TestChangeKind::Removed,
                 location: format!("{path}:{}", old.line),
@@ -1137,6 +1182,10 @@ fn is_python_conditional_skip_decorator(line: &str) -> bool {
     )
 }
 
+fn is_python_parametrize_decorator(line: &str) -> bool {
+    decorator_matches(line, &["@pytest.mark.parametrize"])
+}
+
 fn is_python_assertion(line: &str) -> bool {
     [
         "assert ",
@@ -1306,15 +1355,52 @@ fn scan_triple_quote_delta(line: &str, state: &mut Option<u8>) {
     }
 }
 
+struct PyClass {
+    indent: usize,
+    name: String,
+    skipped: bool,
+    skip_conditions: Vec<String>,
+    expectations: Vec<String>,
+}
+
 fn parse_python(source: &str) -> Vec<ParsedTest> {
     let lines: Vec<&str> = source.lines().collect();
     let mut tests = Vec::new();
-    let mut decorators: Vec<&str> = Vec::new();
-    let mut classes: Vec<(usize, String, bool, Vec<String>)> = Vec::new();
+    let mut decorators: Vec<String> = Vec::new();
+    let mut active_decorator: Option<(String, i32)> = None;
+    let mut classes: Vec<PyClass> = Vec::new();
     let mut in_triple: Option<u8> = None;
     for (idx, raw) in lines.iter().enumerate() {
         let prev_triple = in_triple;
         scan_triple_quote_delta(raw, &mut in_triple);
+        if let Some((mut dec, mut depth)) = active_decorator.take() {
+            let piece = if prev_triple.is_some() {
+                raw.trim()
+            } else {
+                strip_hash_comment(raw).trim()
+            };
+            let continued = in_triple.is_none() && piece.ends_with('\\');
+            let piece = if in_triple.is_none() {
+                piece.strip_suffix('\\').unwrap_or(piece).trim()
+            } else {
+                piece
+            };
+            if !piece.is_empty() {
+                if !dec.is_empty() {
+                    dec.push(' ');
+                }
+                dec.push_str(piece);
+                if prev_triple.is_none() && in_triple.is_none() {
+                    depth += paren_delta(piece);
+                }
+            }
+            if depth <= 0 && !continued && in_triple.is_none() {
+                decorators.push(dec);
+            } else {
+                active_decorator = Some((dec, depth));
+            }
+            continue;
+        }
         if prev_triple.is_some() {
             continue;
         }
@@ -1323,11 +1409,27 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
             continue;
         }
         let indent = indent_of(raw);
-        while classes.last().is_some_and(|(ci, _, _, _)| indent <= *ci) {
+        while classes.last().is_some_and(|c| indent <= c.indent) {
             classes.pop();
         }
         if trimmed.starts_with('@') {
-            decorators.push(trimmed);
+            let piece = strip_hash_comment(trimmed).trim();
+            let continued = in_triple.is_none() && piece.ends_with('\\');
+            let piece = if in_triple.is_none() {
+                piece.strip_suffix('\\').unwrap_or(piece).trim()
+            } else {
+                piece
+            };
+            let depth = if in_triple.is_none() {
+                paren_delta(piece)
+            } else {
+                0
+            };
+            if depth > 0 || continued || in_triple.is_some() {
+                active_decorator = Some((piece.to_owned(), depth));
+            } else {
+                decorators.push(piece.to_owned());
+            }
             continue;
         }
         if let Some(cls) = parse_python_class_name(trimmed) {
@@ -1337,21 +1439,42 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
                 .filter(|d| is_python_conditional_skip_decorator(d))
                 .map(|d| normalize_statement(d, false))
                 .collect();
-            classes.push((indent, cls.to_owned(), class_skipped, class_conditions));
+            let class_expectations: Vec<String> = decorators
+                .iter()
+                .filter(|d| is_python_parametrize_decorator(d))
+                .map(|d| normalize_statement(d, false))
+                .collect();
+            classes.push(PyClass {
+                indent,
+                name: cls.to_owned(),
+                skipped: class_skipped,
+                skip_conditions: class_conditions,
+                expectations: class_expectations,
+            });
             decorators.clear();
             continue;
         }
         if let Some(name) = parse_python_fn_name(trimmed) {
             let skipped_dec = decorators.iter().any(|d| is_python_skip_decorator(d));
-            let parent_skipped = classes.iter().any(|(_, _, s, _)| *s);
+            let parent_skipped = classes.iter().any(|c| c.skipped);
             let mut skip_conditions: Vec<String> = classes
                 .iter()
-                .flat_map(|(_, _, _, conds)| conds.iter().cloned())
+                .flat_map(|c| c.skip_conditions.iter().cloned())
                 .collect();
             skip_conditions.extend(
                 decorators
                     .iter()
                     .filter(|d| is_python_conditional_skip_decorator(d))
+                    .map(|d| normalize_statement(d, false)),
+            );
+            let mut expectations: Vec<String> = classes
+                .iter()
+                .flat_map(|c| c.expectations.iter().cloned())
+                .collect();
+            expectations.extend(
+                decorators
+                    .iter()
+                    .filter(|d| is_python_parametrize_decorator(d))
                     .map(|d| normalize_statement(d, false)),
             );
             let mut body_lines = Vec::new();
@@ -1370,13 +1493,13 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
                     || l.contains("self.skipTest(")
                     || l.contains("unittest.SkipTest")
             });
-            let expectations = collect_python_expectations(&body_lines);
+            expectations.extend(collect_python_expectations(&body_lines));
             let key = if classes.is_empty() {
                 name.to_owned()
             } else {
                 let prefix = classes
                     .iter()
-                    .map(|(_, c, _, _)| c.as_str())
+                    .map(|c| c.name.as_str())
                     .collect::<Vec<_>>()
                     .join("::");
                 format!("{prefix}::{name}")
@@ -1906,5 +2029,45 @@ mod tests {
         let sep_diff = diff_file("sep.rs", sep_base, sep_changed, None);
         assert_eq!(sep_diff.len(), 1);
         assert_eq!(sep_diff[0].change, TestChangeKind::ExpectationChanged);
+    }
+
+    #[test]
+    fn python_parametrize_tables_and_duplicate_js_names_are_tracked() {
+        let py_base = "@pytest.mark.parametrize('expected', [1, 2])\ndef test_param(expected):\n    assert actual == expected\n";
+        let py_reduced = "@pytest.mark.parametrize('expected', [1])\ndef test_param(expected):\n    assert actual == expected\n";
+        let py_diff = diff_file("test_param.py", py_base, py_reduced, None);
+        assert_eq!(py_diff.len(), 1);
+        assert_eq!(py_diff[0].change, TestChangeKind::ExpectationChanged);
+        assert_eq!(py_diff[0].test, "test_param");
+
+        let py_multi = "@pytest.mark.parametrize(\n    'expected',\n    [\n        1,\n        2,\n    ],\n)\ndef test_param(expected):\n    assert actual == expected\n";
+        assert!(diff_file("test_param.py", py_base, py_multi, None).is_empty());
+
+        let py_cls_base = "@pytest.mark.parametrize('x', [1, 2])\nclass TestP:\n    def test_one(self, x):\n        assert x > 0\n";
+        let py_cls_head = "@pytest.mark.parametrize('x', [1])\nclass TestP:\n    def test_one(self, x):\n        assert x > 0\n";
+        let py_cls_diff = diff_file("test_cls_param.py", py_cls_base, py_cls_head, None);
+        assert_eq!(py_cls_diff.len(), 1);
+        assert_eq!(py_cls_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let dup_base = "test('same', () => {\n  expect(1).toBe(1);\n});\ntest('same', () => {\n  expect(2).toBe(2);\n});\n";
+        assert!(diff_file("dup.test.ts", dup_base, dup_base, None).is_empty());
+
+        let dup_del_first = "test('same', () => {\n  expect(2).toBe(2);\n});\n";
+        let del_first = diff_file("dup.test.ts", dup_base, dup_del_first, None);
+        assert_eq!(del_first.len(), 1);
+        assert_eq!(del_first[0].change, TestChangeKind::Removed);
+        assert_eq!(del_first[0].location, "dup.test.ts:1");
+
+        let dup_del_second = "test('same', () => {\n  expect(1).toBe(1);\n});\n";
+        let del_second = diff_file("dup.test.ts", dup_base, dup_del_second, None);
+        assert_eq!(del_second.len(), 1);
+        assert_eq!(del_second[0].change, TestChangeKind::Removed);
+        assert_eq!(del_second[0].location, "dup.test.ts:4");
+
+        let dup_edit_second = "test('same', () => {\n  expect(1).toBe(1);\n});\ntest('same', () => {\n  expect(2).toBe(3);\n});\n";
+        let edit_second = diff_file("dup.test.ts", dup_base, dup_edit_second, None);
+        assert_eq!(edit_second.len(), 1);
+        assert_eq!(edit_second[0].change, TestChangeKind::ExpectationChanged);
+        assert_eq!(edit_second[0].location, "dup.test.ts:4");
     }
 }
