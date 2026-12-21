@@ -16,7 +16,7 @@ use crate::store::{StoreError, Transaction};
 /// Only a full commit id counts as a pushed head: anything else is no commit the checks could be kept with.
 const CODE_CHECKING: &str =
     "SELECT r.run_id, t.task_id, t.repo, t.base, r.head, r.cause, r.exit_code, r.result, r.branch_n,
-        ARRAY(SELECT jsonb_array_elements_text(coalesce(t.needs->'paths', '[]')))
+        ARRAY(SELECT jsonb_array_elements_text(coalesce(t.needs->'paths', '[]'))), r.tool
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.state = 'checking' AND t.kind = 'code' AND r.head ~ $1
     AND NOT EXISTS (SELECT FROM goals.run_checks c WHERE c.run_id = r.run_id
@@ -309,6 +309,7 @@ pub struct CodeRun {
     pub result: Option<String>,
     /// The task's paths: the branch may change files only under them, any file when empty.
     pub paths: Vec<String>,
+    pub tool: Option<String>,
 }
 
 pub async fn code_checking(tx: &Transaction<'_>) -> Result<Vec<CodeRun>, StoreError> {
@@ -323,6 +324,7 @@ pub async fn code_checking(tx: &Transaction<'_>) -> Result<Vec<CodeRun>, StoreEr
         exit_code: r.get(6),
         result: r.get(7),
         paths: r.get(9),
+        tool: r.get(10),
     })
     .await
 }

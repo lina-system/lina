@@ -27,7 +27,7 @@ pub mod handoff {
 
 pub mod kit {
     pub mod steps {
-        pub use crate::goals::kit::steps::verify;
+        pub use crate::goals::kit::steps::{MISSING_JOURNAL, StepError, verify};
     }
 }
 
