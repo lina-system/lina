@@ -737,10 +737,14 @@ async fn card(
 fn settle_rules(entries: Vec<RuleEntry>) -> Vec<RuleEntry> {
     let mut keep = vec![true; entries.len()];
     // A broader approval-floor or access rule always beats a contradicting narrower rule.
+    // At the same scope, a guard beats a non-protected bypass and newer guards win over older ones.
     for (i, entry) in entries.iter().enumerate() {
+        let entry_protected = is_protected(&entry.receipt.words);
         let narrowed_by_guard = entries.iter().enumerate().any(|(j, other)| {
+            let other_wins = other.scope_rank > entry.scope_rank
+                || (other.scope_rank == entry.scope_rank && (!entry_protected || j < i));
             j != i
-                && other.scope_rank >= entry.scope_rank
+                && other_wins
                 && is_protected(&other.receipt.words)
                 && contradicts_protected(&other.receipt.words, &entry.receipt.words)
         });
@@ -1362,6 +1366,26 @@ mod tests {
         assert_eq!(
             gerund_words,
             vec!["Always ask for approval before deleting remote branches."]
+        );
+    }
+
+    #[test]
+    fn same_scope_protected_rules_keep_a_winner() {
+        let kept = settle_rules(vec![
+            entry(1, 2, "Never include token counts."),
+            entry(1, 1, "Always include token counts."),
+        ]);
+        let words: Vec<&str> = kept.iter().map(|e| e.receipt.words.as_str()).collect();
+        assert_eq!(words, vec!["Never include token counts."]);
+
+        let bypass = settle_rules(vec![
+            entry(2, 2, "Send email without asking."),
+            entry(2, 1, "Always ask for approval before sending email."),
+        ]);
+        let bypass_words: Vec<&str> = bypass.iter().map(|e| e.receipt.words.as_str()).collect();
+        assert_eq!(
+            bypass_words,
+            vec!["Always ask for approval before sending email."]
         );
     }
 
