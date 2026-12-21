@@ -926,3 +926,132 @@ async fn forget_line_distinguishes_legacy_unheaded_page_slices_by_originating_en
     has! { &kept_after; FACT_KEPT_TAIL };
     lacks! { &kept_after; "This item was forgotten." };
 }
+
+#[tokio::test]
+async fn forget_line_redacts_earlier_compiled_results_after_stale_compiled() {
+    const FACT_GONE: &str = "Rowan stores vermilion wax seals in the desk.";
+    const FACT_KEPT: &str = "Rowan stores green ink bottles on the ledge.";
+    let db = alpha_db("talk_forget_stale_compiled");
+    page(&db, PAGE, "*", FACT_GONE).await;
+    let gone_id = line(&db, PAGE, "agent", FACT_GONE).await;
+    let kept_id = line(&db, PAGE, "agent", FACT_KEPT).await;
+    let gone_ref = format!("line:{gone_id}");
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search_compiled", search {"query": "vermilion seals"}),
+            rcall!("call_open_compiled", open {"ref": "page:person:owner"}),
+            says("Found compiled page."),
+            rcall!("call_forget_compiled", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Find the wax seals.").await;
+    // Simulate a normal line update clearing compiled_truth before forget runs.
+    db_exec(&db, "SELECT memory.stale_compiled($1)", &[&PAGE]).await;
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+
+    let after_forget = m.requests().last().unwrap().clone();
+    lacks! { &after_forget.body.to_string(); FACT_GONE };
+    has! { &after_forget.body.to_string(); FACT_KEPT };
+    let search_after = vs(
+        paired_tool_result(&after_forget, "call_search_compiled"),
+        "content",
+    );
+    let search_json: Value = serde_json::from_str(search_after).unwrap();
+    let page_hit = search_json["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["ref"] == "page:person:owner")
+        .unwrap();
+    assert_eq!(page_hit["excerpt"], "This item was forgotten.");
+    let open_after = vs(
+        paired_tool_result(&after_forget, "call_open_compiled"),
+        "content",
+    );
+    lacks! { open_after; FACT_GONE };
+    has! { open_after; "This item was forgotten.", &format!("[line:{kept_id}]"), FACT_KEPT };
+    drop(core);
+
+    let (restarted, core) = run(&db, rs! { says("Ready.") });
+    say_ok(&core, "Resume.").await;
+    let body = restarted.requests()[0].body.to_string();
+    lacks! { &body; FACT_GONE };
+    has! { &body; FACT_KEPT };
+}
+
+#[tokio::test]
+async fn forget_line_selectively_redacts_externally_wrapped_open_tool_message() {
+    const PLAIN_GONE: &str = "Rowan keeps coral marbles in the tin.";
+    const PLAIN_KEPT: &str = "Rowan keeps jade buttons in the tin.";
+    const EXT_GONE: &str = "Rowan keeps quartz dice in the tin.";
+    const EXT_KEPT: &str = "Rowan keeps slate tiles in the tin.";
+    let db = alpha_db("talk_forget_open_tool_msg");
+    page(&db, PAGE, "*", "").await;
+    let plain_gone_id = line(&db, PAGE, "agent", PLAIN_GONE).await;
+    let plain_kept_id = line(&db, PAGE, "agent", PLAIN_KEPT).await;
+    let ext_gone_id = line(&db, PAGE, "external", EXT_GONE).await;
+    let ext_kept_id = line(&db, PAGE, "external", EXT_KEPT).await;
+    let plain_gone_ref = format!("line:{plain_gone_id}");
+    let ext_gone_ref = format!("line:{ext_gone_id}");
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search_mix", search {"query": "tin"}),
+            says("Found mix."),
+        },
+    );
+    say_ok(&core, "Search the tin.").await;
+    let search_uid: String = db_one(
+        &db,
+        "SELECT uid FROM talk.messages WHERE role = 'tool' AND tool_name = 'search' ORDER BY message_id DESC LIMIT 1",
+    )
+    .await;
+    drop(core);
+    let _ = m;
+    let open_ref = format!("msg:{search_uid}");
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_tool_msg", open {"ref": &open_ref}),
+            says("Opened tool message."),
+            rcall!("call_forget_mix", forget {"refs": [&plain_gone_ref, &ext_gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Open the search result.").await;
+    let before = m.requests();
+    let opened_before: Value = serde_json::from_str(vs(
+        paired_tool_result(&before[1], "call_open_tool_msg"),
+        "content",
+    ))
+    .unwrap();
+    assert!(opened_before.get("text").is_none());
+    let wrapped_before = vs(&opened_before, "external");
+    has! { wrapped_before; PLAIN_GONE, PLAIN_KEPT, EXT_GONE, EXT_KEPT };
+
+    say_ok(&core, &format!("Forget {plain_gone_ref} and {ext_gone_ref}.")).await;
+    let after_forget = m.requests().last().unwrap().clone();
+    lacks! { &after_forget.body.to_string(); PLAIN_GONE, EXT_GONE };
+    has! { &after_forget.body.to_string(); PLAIN_KEPT, EXT_KEPT };
+    let opened_after: Value = serde_json::from_str(vs(
+        paired_tool_result(&after_forget, "call_open_tool_msg"),
+        "content",
+    ))
+    .unwrap();
+    let wrapped_after = vs(&opened_after, "external");
+    has! {
+        wrapped_after;
+        "This item was forgotten.",
+        PLAIN_KEPT,
+        EXT_KEPT,
+        &format!("line:{plain_kept_id}"),
+        &format!("line:{ext_kept_id}"),
+        "&lt;external-data>"
+    };
+    lacks! { wrapped_after; PLAIN_GONE, EXT_GONE };
+}
