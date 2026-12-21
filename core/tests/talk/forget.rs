@@ -2163,3 +2163,190 @@ async fn forget_line_propagates_withdrawn_summary_hit_to_open_msg_copy() {
     lacks! { &body; FACT_GONE };
     has! { &body; FACT_KEPT };
 }
+
+#[tokio::test]
+async fn forget_in_alpha_rebuilds_running_beta_goal_waiting_on_tool() {
+    const FACT_GONE: &str = "Rowan keeps coral whistles in the shed.";
+    const FACT_KEPT: &str = "Rowan keeps coral twine on the porch.";
+    const FACT_OTHER: &str = "Rowan keeps birch oars by the dock.";
+    let (db, _, _) = start_agents("talk_forget_goal_running", &["alpha", "beta"], vec![]);
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-gone', '*', 'concept', 'Shed', ''),
+                ('page-kept', '*', 'concept', 'Porch', ''),
+                ('page-other', '*', 'concept', 'Dock', '')",
+        &[],
+    )
+    .await;
+    let gone_id = line(&db, "page-gone", "agent", FACT_GONE).await;
+    let kept_id = line(&db, "page-kept", "agent", FACT_KEPT).await;
+    let other_id = line(&db, "page-other", "agent", FACT_OTHER).await;
+    let gone_ref = format!("line:{gone_id}");
+    let kept_ref = format!("line:{kept_id}");
+    let other_ref = format!("line:{other_id}");
+
+    let session = |r: &Request| {
+        if r.body["tools"]
+            .as_array()
+            .is_some_and(|t| t.iter().any(|x| x["function"]["name"] == "plan"))
+        {
+            "goal"
+        } else {
+            "app"
+        }
+    };
+    let open_goal = call1(
+        "call_open_goal_beta",
+        "goal_open",
+        json!({"title": "Check reef", "purpose": "Verify notes", "direction": "Open notes", "how": "proceed"}),
+    );
+    let r = rs! {
+        ("app", open_goal),
+        ("app", says("Opened goal.")),
+        ("goal", rcall!("call_search_beta_goal", search {"query": "coral"})),
+        ("goal", rcall!("call_open_other_goal", open {"ref": &other_ref})),
+        ("goal", says("Checked goal notes.")),
+    };
+    let m = Magpie::keyed(session, r);
+    let core = Core::start(&db, &m);
+
+    done(&post(&core, "beta", "Open the goal.").await);
+    let goal_id: String = q1(
+        &db,
+        "SELECT goal_id::text FROM goals.goals WHERE agent = 'beta'",
+        &[],
+    )
+    .await;
+
+    let setup = owner(&db).await;
+    setup
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'alpha', 'app', 'sys')
+             ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING",
+            &[&uuid::Uuid::new_v4()],
+        )
+        .await
+        .unwrap();
+    let alpha_conv: uuid::Uuid = setup
+        .query_one(
+            "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let alpha_turn = uuid::Uuid::new_v4();
+    setup
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, 'alpha', $2, 'running', 'test-model', 'medium')",
+            &[&alpha_turn, &alpha_conv],
+        )
+        .await
+        .unwrap();
+    let order_text = format!("Forget {gone_ref}.");
+    let alpha_order: i64 = setup
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+             VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'owner', 'owner', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now())
+             RETURNING message_id",
+            &[&format!("owner:alpha:{gone_id}"), &alpha_conv.to_string(), &alpha_turn, &order_text],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    // Hold a row lock on other_id (disjoint from page-gone) so beta's goal blocks inside open(line:other_id).
+    let blocker = owner(&db).await;
+    blocker.batch_execute("BEGIN").await.unwrap();
+    blocker
+        .query_one(
+            "SELECT line_id FROM memory.lines WHERE line_id = $1 FOR UPDATE",
+            &[&other_id],
+        )
+        .await
+        .unwrap();
+    let watcher = owner(&db).await;
+    let alpha_conn = owner(&db).await;
+
+    let goal_turn = async {
+        client()
+            .post(format!("{}/goals/items/{goal_id}/talk", api(&core)))
+            .header("x-lina-token", TOKEN)
+            .json(&typed("Search coral and check the dock note."))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    };
+    let alpha_forget = async {
+        until("beta goal blocked inside open tool call", || async {
+            let waiting: i64 = watcher
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%memory.reads%'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            (waiting >= 1).then_some(())
+        })
+        .await;
+        alpha_conn
+            .batch_execute(
+                "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+            )
+            .await
+            .unwrap();
+        let outcome: String = alpha_conn
+            .query_one(
+                "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+                &[&gone_id, &alpha_order],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        alpha_conn.batch_execute("COMMIT").await.unwrap();
+        assert_eq!(outcome, "forgotten");
+        blocker.batch_execute("COMMIT").await.unwrap();
+    };
+    let (goal_sse, ()) = tokio::join!(goal_turn, alpha_forget);
+    has! { &goal_sse; "event: run.completed" };
+
+    // The relaunched goal request after open(other_id) must lack FACT_GONE (and cold::goal may shorten the scrubbed hit).
+    let reqs = m.requests();
+    let before_forget_goal_req = reqs
+        .iter()
+        .find(|req| session(req) == "goal" && req.body.to_string().contains(FACT_GONE))
+        .expect("expected initial goal request to carry FACT_GONE before forget");
+    has! { &before_forget_goal_req.body.to_string(); FACT_KEPT };
+    let final_goal_req = reqs
+        .into_iter()
+        .rfind(|req| session(req) == "goal")
+        .unwrap();
+    let final_body = final_goal_req.body.to_string();
+    lacks! { &final_body; FACT_GONE };
+    has! { &final_body; FACT_OTHER };
+    let search_paired_text = vs(
+        paired_tool_result(&final_goal_req, "call_search_beta_goal"),
+        "content",
+    );
+    lacks! { search_paired_text; FACT_GONE };
+    let stored_search: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_search_beta_goal'",
+        &[],
+    )
+    .await;
+    let search_json: Value = serde_json::from_str(&stored_search).unwrap();
+    let hits = search_json["hits"].as_array().unwrap();
+    assert_eq!(
+        hits.iter().find(|h| h["ref"] == gone_ref).unwrap()["excerpt"],
+        "This item was forgotten."
+    );
+    has! { hits.iter().find(|h| h["ref"] == kept_ref).unwrap()["excerpt"].as_str().unwrap(); FACT_KEPT };
+}

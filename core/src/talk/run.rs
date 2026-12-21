@@ -1687,6 +1687,88 @@ fn tool_digests_stale(prev: &HashMap<String, String>, current: &HashMap<String, 
     prev.iter().any(|(uid, sha)| current.get(uid) != Some(sha))
 }
 
+fn rewrite_goal_tool_lines(
+    agent: &crate::store::AgentId,
+    conversation: Uuid,
+    turn_id: Uuid,
+    goal_lines: &mut [String],
+    stored: &HashMap<String, (String, bool)>,
+) -> bool {
+    let mut changed = false;
+    for line in goal_lines {
+        let Some(Derived::Tool {
+            id,
+            name,
+            content: current_text,
+            ..
+        }) = lines::derive(line, None).into_iter().next()
+        else {
+            continue;
+        };
+        if !matches!(name.as_str(), "search" | "open") {
+            continue;
+        }
+        let uid = lines::uid(agent, conversation, &lines::named(Some(turn_id), &id), 0);
+        let target = match stored.get(&uid) {
+            Some((db_content, false)) => db_content.as_str(),
+            Some((_, true)) | None => "This item was forgotten.",
+        };
+        if current_text == target {
+            continue;
+        }
+        let Ok(mut entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if let Some(msg) = entry.get_mut("message").and_then(Value::as_object_mut) {
+            msg.insert(
+                "content".to_owned(),
+                json!([{"type": "text", "text": target}]),
+            );
+            msg.remove("details");
+            *line = entry.to_string();
+            changed = true;
+        }
+    }
+    changed
+}
+
+async fn refresh_goal_tool_lines(
+    services: &Services,
+    turn: &Turn,
+    goal_lines: &mut [String],
+) -> Result<(bool, HashMap<String, String>), Failure> {
+    let rows = turn
+        .scoped(&services.store, async |tx| {
+            Ok(tx
+                .query(
+                    "SELECT uid, content, content_sha256, forgotten_at IS NOT NULL
+                     FROM talk.messages
+                     WHERE conversation_id = $1
+                       AND role = 'tool'
+                       AND tool_name IN ('search', 'open')",
+                    &[&turn.conversation.to_string()],
+                )
+                .await?)
+        })
+        .await
+        .map_err(Failure::store)?;
+    let mut stored: HashMap<String, (String, bool)> = HashMap::with_capacity(rows.len());
+    let mut digests: HashMap<String, String> = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let uid: String = row.get(0);
+        let content: String = row.get(1);
+        let sha: String = row.get(2);
+        let forgotten: bool = row.get(3);
+        if !forgotten {
+            digests.insert(uid.clone(), sha);
+        }
+        stored.insert(uid, (content, forgotten));
+    }
+    let changed =
+        rewrite_goal_tool_lines(&turn.agent, turn.conversation, turn.id, goal_lines, &stored);
+    Ok((changed, digests))
+}
+
 async fn hear(services: &Services, turn: &Turn, timezone: Option<String>) -> Heard {
     let Some(tz) = timezone else { return Ok(None) };
     turn.scoped(&services.store, async |tx| {
@@ -2358,12 +2440,18 @@ impl<'a> Conversing<'a, '_> {
             }
         }
         self.discard_held_attempt();
-        self.setup.tool_digests = None;
         if self.setup.kind == Kind::Goal {
-            return cold::goal(self.services, self.turn, &mut self.setup.goal_lines)
+            let (scrubbed, digests) =
+                refresh_goal_tool_lines(self.services, self.turn, &mut self.setup.goal_lines)
+                    .await?;
+            // Keep the exact snapshot that scrubbed goal_lines so a forget before relaunch still triggers reopen.
+            self.setup.tool_digests = Some(digests);
+            let compacted = cold::goal(self.services, self.turn, &mut self.setup.goal_lines)
                 .await
-                .map_err(Failure::store);
+                .map_err(Failure::store)?;
+            return Ok(scrubbed || compacted);
         }
+        self.setup.tool_digests = None;
         let Some(placed) = compact::place_running(self.services, self.turn, self.base)
             .await
             .map_err(Failure::store)?
@@ -3198,8 +3286,8 @@ fn clear_held_state(
 #[cfg(test)]
 mod tests {
     use super::{
-        Label, Stream, clear_held_state, opener_missing, should_defer_world_reopen,
-        tool_digests_stale, tool_result_digest,
+        Label, Stream, clear_held_state, opener_missing, rewrite_goal_tool_lines,
+        should_defer_world_reopen, tool_digests_stale, tool_result_digest,
     };
     use crate::store::AgentId;
     use crate::talk::Turn;
@@ -3336,5 +3424,99 @@ mod tests {
 
         current.remove(&uid);
         assert!(tool_digests_stale(&seen, &current));
+    }
+
+    #[test]
+    fn rewrite_goal_tool_lines_replaces_redacted_and_deleted_results_and_drops_details() {
+        use std::collections::HashMap;
+
+        let agent = AgentId::new("beta");
+        let conv = Uuid::new_v4();
+        let turn_id = Uuid::new_v4();
+        let uid_for =
+            |id: &str| format!("agent:beta:{}:{}:{id}:0", conv.simple(), turn_id.simple());
+        let tool_line = |id: &str, name: &str, text: &str, details: serde_json::Value| {
+            serde_json::json!({
+                "type": "message",
+                "id": id,
+                "message": {
+                    "role": "toolResult",
+                    "toolCallId": format!("call_{id}"),
+                    "toolName": name,
+                    "content": [{"type": "text", "text": text}],
+                    "details": details,
+                    "isError": false
+                }
+            })
+            .to_string()
+        };
+
+        let mut lines = vec![
+            tool_line(
+                "g1",
+                "search",
+                "secret hit",
+                serde_json::json!({"raw": "secret"}),
+            ),
+            tool_line(
+                "g2",
+                "open",
+                "deleted hit",
+                serde_json::json!({"raw": "deleted"}),
+            ),
+            tool_line("g3", "open", "same hit", serde_json::json!({"kept": true})),
+            tool_line(
+                "g4",
+                "read",
+                "other tool",
+                serde_json::json!({"kept": true}),
+            ),
+            tool_line(
+                "g5",
+                "search",
+                "error placeholder",
+                serde_json::json!({"source": "assistant_stop_error"}),
+            ),
+        ];
+
+        let mut stored = HashMap::new();
+        stored.insert(
+            uid_for("g1"),
+            ("This item was forgotten.".to_owned(), false),
+        );
+        stored.insert(uid_for("g3"), ("same hit".to_owned(), false));
+
+        assert!(rewrite_goal_tool_lines(
+            &agent, conv, turn_id, &mut lines, &stored
+        ));
+
+        let g1: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(
+            g1["message"]["content"][0]["text"],
+            "This item was forgotten."
+        );
+        assert!(g1["message"].get("details").is_none());
+
+        let g2: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
+        assert_eq!(
+            g2["message"]["content"][0]["text"],
+            "This item was forgotten."
+        );
+        assert!(g2["message"].get("details").is_none());
+
+        let g3: serde_json::Value = serde_json::from_str(&lines[2]).unwrap();
+        assert_eq!(g3["message"]["content"][0]["text"], "same hit");
+        assert_eq!(g3["message"]["details"]["kept"], true);
+
+        let g4: serde_json::Value = serde_json::from_str(&lines[3]).unwrap();
+        assert_eq!(g4["message"]["content"][0]["text"], "other tool");
+
+        let g5: serde_json::Value = serde_json::from_str(&lines[4]).unwrap();
+        assert_eq!(g5["message"]["content"][0]["text"], "error placeholder");
+
+        // Second pass is a no-op.
+        assert!(!rewrite_goal_tool_lines(
+            &agent, conv, turn_id, &mut lines, &stored
+        ));
     }
 }
