@@ -2056,3 +2056,110 @@ async fn forget_line_with_literal_backslash_n_header_is_fully_redacted() {
     lacks! { page_after; GONE_HEAD, GONE_TAIL };
     lacks! { msg_after; GONE_HEAD, GONE_TAIL };
 }
+
+#[tokio::test]
+async fn forget_line_propagates_withdrawn_summary_hit_to_open_msg_copy() {
+    const FACT_GONE: &str = "Rowan keeps vermilion lanterns under the pier.";
+    const FACT_KEPT: &str = "Rowan keeps brass lanterns near the gate.";
+    let db = alpha_db("talk_forget_sum_and_line_open_msg");
+    db_exec(
+        &db,
+        "UPDATE world.agents SET context_window = 4000 WHERE agent_id = 'alpha'",
+        &[],
+    )
+    .await;
+    page(&db, PAGE, "*", "").await;
+    let gone_id = line(&db, PAGE, "agent", FACT_GONE).await;
+    let kept_id = line(&db, PAGE, "agent", FACT_KEPT).await;
+    let gone_ref = format!("line:{gone_id}");
+    let kept_ref = format!("line:{kept_id}");
+
+    let padding = "filler words for compaction. ".repeat(220);
+    let (_, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search_first_sum", search {"query": "lanterns"}),
+            Reply::Stream(vec![format!("Found lanterns. {padding}")], Some(json!({"prompt_tokens": 500}))),
+            Reply::Stream(vec!["Second reply.".into()], Some(json!({"prompt_tokens": 3500}))),
+            says(&format!("Earlier summary noted: {FACT_GONE} and {FACT_KEPT}")),
+            Reply::Stream(vec!["Third reply.".into()], Some(json!({"prompt_tokens": 500}))),
+        },
+    );
+    say_ok(&core, "Find lanterns.").await;
+    say_ok(&core, "Second turn.").await;
+    say_ok(&core, "Third turn.").await;
+    assert!(db_cnt(&db, "memory.summaries").await >= 1);
+    drop(core);
+
+    let (_, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search_both", search {"query": "lanterns"}),
+            says("Found line and summary hits."),
+        },
+    );
+    say_ok(&core, "Search lanterns again.").await;
+    drop(core);
+
+    let search_row = qrow(
+        &db,
+        "SELECT uid, content FROM talk.messages WHERE tool_call_id = 'call_search_both'",
+        &[],
+    )
+    .await;
+    let search_uid: String = search_row.get(0);
+    let search_content: String = search_row.get(1);
+    has! { &search_content; &gone_ref, &kept_ref, "sum:", FACT_GONE, FACT_KEPT };
+    let open_ref = format!("msg:{search_uid}");
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_both_copy", open {"ref": &open_ref, "at": 0}),
+            says("Opened search copy."),
+            rcall!("call_forget_both", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Open the search result copy.").await;
+    let before = m.requests().last().unwrap().clone();
+    has! { &before.body.to_string(); &gone_ref, "sum:", FACT_GONE, FACT_KEPT };
+
+    let c = owner(&db).await;
+    c.batch_execute("CREATE TEMP TABLE old_journal_both AS SELECT * FROM talk.session_lines")
+        .await
+        .unwrap();
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    assert_eq!(db_cnt(&db, "memory.summaries").await, 0);
+    let after = m.requests().last().unwrap().clone();
+    lacks! { &after.body.to_string(); FACT_GONE };
+    let search_after = vs(paired_tool_result(&after, "call_search_both"), "content");
+    let copy_after = vs(paired_tool_result(&after, "call_open_both_copy"), "content");
+    assert_eq!(
+        search_after.matches("This item was forgotten.").count(),
+        2,
+        "expected both line and summary hits forgotten in search result: {search_after}"
+    );
+    assert_eq!(
+        copy_after.matches("This item was forgotten.").count(),
+        2,
+        "expected both line and summary hits forgotten in open msg copy: {copy_after}"
+    );
+    has! { search_after; FACT_KEPT };
+    has! { copy_after; FACT_KEPT };
+    drop(core);
+
+    c.batch_execute(
+        "DELETE FROM talk.session_lines;
+        INSERT INTO talk.session_lines SELECT * FROM old_journal_both;
+        UPDATE world.agents SET context_window = 100000 WHERE agent_id = 'alpha'",
+    )
+    .await
+    .unwrap();
+    let (restarted, core) = run(&db, rs! { says("Ready.") });
+    say_ok(&core, "Resume.").await;
+    let body = restarted.requests()[0].body.to_string();
+    lacks! { &body; FACT_GONE };
+    has! { &body; FACT_KEPT };
+}

@@ -1702,6 +1702,12 @@ DECLARE
     gone_sums text[] := '{}';
     gone_msgs text[] := '{}';
     orig_map jsonb := '{}'::jsonb;
+    orig_contents jsonb := '{}'::jsonb;
+    orig_sl jsonb := '{}'::jsonb;
+    msg_id_key text;
+    base_content text;
+    sl_key text;
+    base_sl text;
     needles text[];
     cand_ids bigint[];
     cand_id bigint;
@@ -1761,15 +1767,18 @@ BEGIN
                 CONTINUE;
             END IF;
 
+            msg_id_key := msg_row.message_id::text;
+            base_content := CASE WHEN orig_contents ? msg_id_key THEN orig_contents ->> msg_id_key ELSE msg_row.content END;
+
             msg_spans := talk.collect_redaction_spans(
-                msg_row.content, gone_lines, gone_spans, gone_pages,
+                base_content, gone_lines, gone_spans, gone_pages,
                 cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, orig_map
             );
             IF msg_spans IS NOT NULL THEN
-                new_content := talk.apply_text_spans(msg_row.content, msg_spans);
+                new_content := talk.apply_text_spans(base_content, msg_spans);
             ELSE
                 new_content := talk.redact_tool_json(
-                    msg_row.content, gone_lines, gone_spans, gone_pages,
+                    base_content, gone_lines, gone_spans, gone_pages,
                     cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
                 );
             END IF;
@@ -1777,11 +1786,15 @@ BEGIN
                 CONTINUE;
             END IF;
 
+            IF NOT (orig_contents ? msg_id_key) THEN
+                orig_contents := jsonb_set(orig_contents, ARRAY[msg_id_key], to_jsonb(msg_row.content), true);
+            END IF;
+
             IF msg_spans IS NOT NULL AND jsonb_array_length(msg_spans) > 0 THEN
                 new_orig := jsonb_set(
                     new_orig,
                     ARRAY['msg:' || msg_row.uid],
-                    jsonb_build_object('before', msg_row.content, 'spans', msg_spans),
+                    jsonb_build_object('before', base_content, 'spans', msg_spans),
                     true
                 );
             END IF;
@@ -1791,9 +1804,8 @@ BEGIN
                 content_sha256 = encode(sha256(convert_to(new_content, 'UTF8')), 'hex')
             WHERE message_id = msg_row.message_id;
 
-            IF NOT (('msg:' || msg_row.uid) = ANY(gone_msgs))
-                AND NOT (('msg:' || msg_row.uid) = ANY(new_msgs))
-            THEN
+            -- Requeue every content revision so copies pick up cumulative spans from later passes.
+            IF NOT (('msg:' || msg_row.uid) = ANY(new_msgs)) THEN
                 new_msgs := array_append(new_msgs, 'msg:' || msg_row.uid);
             END IF;
 
@@ -1845,23 +1857,28 @@ BEGIN
                             ) AS p
                             WHERE p ->> 'type' = 'text' AND p ? 'text'
                         ), '');
-                        IF sl_text = msg_row.content THEN
+                        sl_key := msg_row.conversation_id::text || ':' || sl_row.seq::text;
+                        base_sl := CASE WHEN orig_sl ? sl_key THEN orig_sl ->> sl_key ELSE sl_text END;
+                        IF base_sl = base_content THEN
                             sl_redacted := new_content;
                         ELSE
                             sl_spans := talk.collect_redaction_spans(
-                                sl_text, gone_lines, gone_spans, gone_pages,
+                                base_sl, gone_lines, gone_spans, gone_pages,
                                 cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, orig_map
                             );
                             IF sl_spans IS NOT NULL THEN
-                                sl_redacted := talk.apply_text_spans(sl_text, sl_spans);
+                                sl_redacted := talk.apply_text_spans(base_sl, sl_spans);
                             ELSE
                                 sl_redacted := talk.redact_tool_json(
-                                    sl_text, gone_lines, gone_spans, gone_pages,
+                                    base_sl, gone_lines, gone_spans, gone_pages,
                                     cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
                                 );
                             END IF;
                         END IF;
                         IF sl_redacted IS DISTINCT FROM sl_text THEN
+                            IF NOT (orig_sl ? sl_key) THEN
+                                orig_sl := jsonb_set(orig_sl, ARRAY[sl_key], to_jsonb(base_sl), true);
+                            END IF;
                             UPDATE talk.session_lines
                             SET line = (jsonb_set(
                                 sl_doc,
@@ -1871,6 +1888,9 @@ BEGIN
                             ) #- '{message,details}')::text
                             WHERE conversation_id = msg_row.conversation_id AND seq = sl_row.seq;
                         ELSIF talk.try_jsonb(sl_text) IS NULL AND sl_text <> new_content THEN
+                            IF NOT (orig_sl ? sl_key) THEN
+                                orig_sl := jsonb_set(orig_sl, ARRAY[sl_key], to_jsonb(base_sl), true);
+                            END IF;
                             UPDATE talk.session_lines
                             SET line = (jsonb_set(
                                 sl_doc,
@@ -1890,7 +1910,9 @@ BEGIN
 
         EXIT WHEN cardinality(new_sums) = 0 AND cardinality(new_msgs) = 0;
         gone_sums := gone_sums || new_sums;
-        gone_msgs := gone_msgs || new_msgs;
+        gone_msgs := gone_msgs || ARRAY(
+            SELECT m FROM unnest(new_msgs) AS m WHERE NOT (m = ANY(gone_msgs))
+        );
         orig_map := orig_map || new_orig;
         needles := new_sums || new_msgs;
     END LOOP;
