@@ -11,6 +11,7 @@ use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
 use tokio_postgres::Row;
@@ -326,8 +327,8 @@ struct Setup {
     notes: String,
     /// Redacted World slot currently loaded into the running engine, if any.
     world_slot_sent: Option<String>,
-    /// Content hashes of search/open tool messages known when the engine loaded or logged them.
-    tool_digests: Option<HashMap<i64, String>>,
+    /// Content hashes (keyed by message uid) of search/open tool messages delivered to the engine.
+    tool_digests: Option<HashMap<String, String>>,
     presend_attempt: u32,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
@@ -1634,12 +1635,12 @@ fn folder(services: &Services, turn: &Turn, workdir: Option<String>) -> PathBuf 
 async fn load_tool_digests(
     store: &crate::store::Store,
     turn: &Turn,
-) -> Result<HashMap<i64, String>, Failure> {
+) -> Result<HashMap<String, String>, Failure> {
     let rows = turn
         .scoped(store, async |tx| {
             Ok(tx
                 .query(
-                    "SELECT message_id, content_sha256
+                    "SELECT uid, content_sha256
                      FROM talk.messages
                      WHERE conversation_id = $1
                        AND role = 'tool'
@@ -1655,6 +1656,35 @@ async fn load_tool_digests(
         .into_iter()
         .map(|row| (row.get(0), row.get(1)))
         .collect())
+}
+
+fn tool_result_digest(
+    agent: &crate::store::AgentId,
+    conversation: Uuid,
+    scope: Option<Uuid>,
+    line: &str,
+) -> Option<(String, String)> {
+    if !line.contains("\"toolResult\"")
+        || (!line.contains("\"search\"") && !line.contains("\"open\""))
+    {
+        return None;
+    }
+    for row in lines::derive(line, None) {
+        if let Derived::Tool {
+            id, name, content, ..
+        } = row
+            && matches!(name.as_str(), "search" | "open")
+        {
+            let uid = lines::uid(agent, conversation, &lines::named(scope, &id), 0);
+            let sha = base16ct::lower::encode_string(&Sha256::digest(content.as_bytes()));
+            return Some((uid, sha));
+        }
+    }
+    None
+}
+
+fn tool_digests_stale(prev: &HashMap<String, String>, current: &HashMap<String, String>) -> bool {
+    prev.iter().any(|(uid, sha)| current.get(uid) != Some(sha))
 }
 
 async fn hear(services: &Services, turn: &Turn, timezone: Option<String>) -> Heard {
@@ -1853,11 +1883,7 @@ impl<'a> Conversing<'a, '_> {
                             self.deferred_read_lines.push(line);
                         } else {
                             self.keep_reads(host, &line).await;
-                            if line.contains("\"toolResult\"")
-                                && (line.contains("\"search\"") || line.contains("\"open\""))
-                            {
-                                self.record_new_tool_digests().await;
-                            }
+                            self.record_tool_digest(&line);
                             if self.setup.kind == Kind::Goal { self.setup.goal_lines.push(line); }
                         }
                     }
@@ -1957,7 +1983,10 @@ impl<'a> Conversing<'a, '_> {
                         if line_held {
                             self.deferred_read_lines.extend(lines);
                         } else {
-                            for line in &lines { self.keep_reads(host, line).await; }
+                            for line in &lines {
+                                self.keep_reads(host, line).await;
+                                self.record_tool_digest(line);
+                            }
                             if self.setup.kind == Kind::Goal {
                                 let kept = &mut self.setup.goal_lines;
                                 if from > kept.len() as u64 { return Ended::Failed(ended_early(&End::Size)); }
@@ -2087,30 +2116,26 @@ impl<'a> Conversing<'a, '_> {
 
     async fn tool_results_changed(&mut self) -> Result<bool, Failure> {
         let current = load_tool_digests(&self.services.store, self.turn).await?;
-        let changed = self
-            .setup
-            .tool_digests
-            .as_ref()
-            .is_some_and(|prev| prev.iter().any(|(id, sha)| current.get(id) != Some(sha)));
-        if changed {
-            self.setup.tool_digests = Some(current);
-        } else if let Some(prev) = self.setup.tool_digests.as_mut() {
-            for (id, sha) in current {
-                prev.entry(id).or_insert(sha);
+        let changed = match &self.setup.tool_digests {
+            Some(prev) => tool_digests_stale(prev, &current),
+            None => {
+                self.setup.tool_digests = Some(current);
+                false
             }
-        } else {
-            self.setup.tool_digests = Some(current);
-        }
+        };
         Ok(changed)
     }
 
-    async fn record_new_tool_digests(&mut self) {
-        let Ok(current) = load_tool_digests(&self.services.store, self.turn).await else {
-            return;
-        };
-        let prev = self.setup.tool_digests.get_or_insert_with(HashMap::new);
-        for (id, sha) in current {
-            prev.entry(id).or_insert(sha);
+    fn record_tool_digest(&mut self, line: &str) {
+        let scope = (self.setup.kind == Kind::Goal).then_some(self.turn.id);
+        if let Some((uid, sha)) =
+            tool_result_digest(&self.turn.agent, self.turn.conversation, scope, line)
+        {
+            self.setup
+                .tool_digests
+                .get_or_insert_with(HashMap::new)
+                .entry(uid)
+                .or_insert(sha);
         }
     }
 
@@ -2333,6 +2358,7 @@ impl<'a> Conversing<'a, '_> {
             }
         }
         self.discard_held_attempt();
+        self.setup.tool_digests = None;
         if self.setup.kind == Kind::Goal {
             return cold::goal(self.services, self.turn, &mut self.setup.goal_lines)
                 .await
@@ -3171,7 +3197,10 @@ fn clear_held_state(
 
 #[cfg(test)]
 mod tests {
-    use super::{Label, Stream, clear_held_state, opener_missing, should_defer_world_reopen};
+    use super::{
+        Label, Stream, clear_held_state, opener_missing, should_defer_world_reopen,
+        tool_digests_stale, tool_result_digest,
+    };
     use crate::store::AgentId;
     use crate::talk::Turn;
     use crate::talk::kept;
@@ -3228,5 +3257,84 @@ mod tests {
         assert!(stream.started.is_empty());
         assert!(matches!(stream.label, Label::Pending { .. }));
         assert!(deferred.is_empty());
+    }
+
+    #[test]
+    fn tool_result_digest_tracks_delivered_content_against_redacted_store() {
+        use sha2::{Digest, Sha256};
+        use std::collections::HashMap;
+
+        let agent = AgentId::new("beta");
+        let conv = Uuid::new_v4();
+        let turn_id = Uuid::new_v4();
+        let line = serde_json::json!({
+            "type": "message",
+            "id": "tr1",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_1",
+                "toolName": "open",
+                "content": [
+                    {"type": "text", "text": "첫 줄\0"},
+                    {"type": "text", "text": "secret line"}
+                ],
+                "isError": false
+            }
+        })
+        .to_string();
+
+        let (uid, delivered_sha) = tool_result_digest(&agent, conv, None, &line).unwrap();
+        let expected_sha =
+            base16ct::lower::encode_string(&Sha256::digest("첫 줄\nsecret line".as_bytes()));
+        assert_eq!(uid, format!("agent:beta:{}:tr1:0", conv.simple()));
+        assert_eq!(delivered_sha, expected_sha);
+
+        let (scoped_uid, _) = tool_result_digest(&agent, conv, Some(turn_id), &line).unwrap();
+        assert_eq!(
+            scoped_uid,
+            format!("agent:beta:{}:{}:tr1:0", conv.simple(), turn_id.simple())
+        );
+
+        let other = serde_json::json!({
+            "type": "message",
+            "id": "tr2",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_2",
+                "toolName": "read",
+                "content": [{"type": "text", "text": "ignored"}]
+            }
+        })
+        .to_string();
+        assert!(tool_result_digest(&agent, conv, None, &other).is_none());
+
+        let stop_error = serde_json::json!({
+            "type": "message",
+            "id": "tr3",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_3",
+                "toolName": "search",
+                "details": {"source": "assistant_stop_error"},
+                "content": [{"type": "text", "text": "ignored"}]
+            }
+        })
+        .to_string();
+        assert!(tool_result_digest(&agent, conv, None, &stop_error).is_none());
+
+        let redacted_sha =
+            base16ct::lower::encode_string(&Sha256::digest("This item was forgotten.".as_bytes()));
+        let mut seen = HashMap::new();
+        seen.insert(uid.clone(), delivered_sha.clone());
+        let mut current = HashMap::new();
+        current.insert(uid.clone(), delivered_sha);
+        current.insert("unseen".to_owned(), redacted_sha.clone());
+        assert!(!tool_digests_stale(&seen, &current));
+
+        current.insert(uid.clone(), redacted_sha);
+        assert!(tool_digests_stale(&seen, &current));
+
+        current.remove(&uid);
+        assert!(tool_digests_stale(&seen, &current));
     }
 }
