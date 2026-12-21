@@ -3,9 +3,9 @@
 
 use serde_json::{Value, json};
 
-use super::{Ctx, Needs, Step, Tools, arg_str, err};
 use crate::playbook::{self, Pair, Table};
 use crate::talk::kinds;
+use crate::tools::{Ctx, Needs, Step, Tools, arg_str, err, obj};
 
 /// Two parts of at most 1,500 characters each, their keys, and the JSON escapes of their line breaks.
 const BUDGET: usize = 4_000;
@@ -37,7 +37,7 @@ fn description(table: &Table) -> String {
 
 /// The pair a call of `kind`, `goal_open` or `plan` names. The schema offers only the table's keys; a key it let through
 /// that the table lacks is refused by name.
-pub(super) fn pair(how: &str, what: Option<&str>) -> Result<Pair, Value> {
+pub(crate) fn pair(how: &str, what: Option<&str>) -> Result<Pair, Value> {
     Pair::of(how, what).ok_or_else(|| {
         let key = if Pair::of(how, None).is_some() {
             what.unwrap_or_default()

@@ -249,13 +249,7 @@ pub(crate) async fn find_prep_goal(
 }
 
 pub(crate) async fn turn_exists(tx: &Transaction<'_>, turn_id: Uuid) -> Result<bool, StoreError> {
-    Ok(tx
-        .query_one(
-            "SELECT EXISTS (SELECT 1 FROM talk.turns WHERE turn_id = $1)",
-            &[&turn_id],
-        )
-        .await?
-        .get(0))
+    crate::talk::queries::turn_exists(tx, turn_id).await
 }
 
 pub(crate) async fn goal_conversation(
@@ -611,16 +605,9 @@ async fn resolve_notice_target(
     tx: &Transaction<'_>,
     notice_id: Uuid,
 ) -> Result<Option<ResolvedReplyTarget>, StoreError> {
-    let Some(row) = tx
-        .query_opt(
-            "SELECT item_id FROM talk.notices WHERE notice_id = $1",
-            &[&notice_id],
-        )
-        .await?
-    else {
+    let Some(item_id) = crate::talk::notice::notice_item_id(tx, notice_id).await? else {
         return Ok(None);
     };
-    let item_id: Option<Uuid> = row.get(0);
     let Some(linked) = item_id else {
         return Ok(Some(ResolvedReplyTarget {
             target_id: notice_id,

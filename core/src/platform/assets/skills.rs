@@ -11,8 +11,6 @@ use sha2::{Digest, Sha256};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::{self, Turn};
 
-const TOLD: &str =
-    "SELECT content FROM talk.messages WHERE conversation_id = $1 AND native ? 'skills'";
 const NOTE: &str = "[LINA skills]\n\nSkills new to this conversation. Scan them before you reply, and load each one \
                     that fits the task, even partly, with skill_view(name): a skill holds the steps and conventions \
                     for its kind of work.\n";
@@ -346,12 +344,7 @@ pub async fn note(
     turn: &Turn,
     role: &str,
 ) -> Result<(), StoreError> {
-    let told: Vec<String> = transaction
-        .query(TOLD, &[&turn.conversation.to_string()])
-        .await?
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
+    let told = talk::queries::skills_told(transaction, &turn.conversation.to_string()).await?;
     let told: HashSet<&str> = told.iter().flat_map(|c| c.lines()).collect();
     let fresh: Vec<String> = resolve(home, &turn.agent, role)
         .into_values()

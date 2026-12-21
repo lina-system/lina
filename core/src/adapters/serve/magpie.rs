@@ -51,11 +51,6 @@ const AGENT_USAGE_SUMS: &str = "WITH edge AS (
     ), spent AS (
         SELECT started_at AS happened, purpose, usage, failed FROM public.model_calls
         WHERE coalesce(selection, '') NOT LIKE 'world:%'
-        UNION ALL
-        SELECT turns.ended_at, CASE conversations.kind WHEN 'goal' THEN 'goal_turn' ELSE 'turn' END, turns.usage, false
-        FROM talk.turns JOIN talk.conversations USING (conversation_id)
-        WHERE turns.state = 'complete' AND turns.ended_at IS NOT NULL
-            AND NOT EXISTS (SELECT 1 FROM public.model_calls WHERE model_calls.turn_id = turns.turn_id)
     ), counted AS (
         -- Measured only when the gateway gave a number of tokens: `{}` or a count of null is no measure.
         SELECT happened, purpose, failed, CASE WHEN jsonb_typeof(usage) = 'object' AND EXISTS (
@@ -778,7 +773,7 @@ async fn by_purpose(
     week: std::time::SystemTime,
     month: std::time::SystemTime,
 ) -> Result<BTreeMap<String, Sums>, StoreError> {
-    Ok(tx
+    let mut sums: BTreeMap<String, Sums> = tx
         .query(AGENT_USAGE_SUMS, &[&now, &day, &week, &month])
         .await?
         .iter()
@@ -792,7 +787,19 @@ async fn by_purpose(
                 },
             )
         })
-        .collect())
+        .collect();
+    for (purpose, tokens, unmeasured) in
+        crate::talk::queries::completed_turn_usage(tx, now, day, week, month).await?
+    {
+        let entry = sums.entry(purpose).or_default();
+        entry.tokens.today += tokens[0];
+        entry.tokens.week += tokens[1];
+        entry.tokens.month += tokens[2];
+        entry.unmeasured.today += unmeasured[0];
+        entry.unmeasured.week += unmeasured[1];
+        entry.unmeasured.month += unmeasured[2];
+    }
+    Ok(sums)
 }
 
 async fn agent_usage(State(app): AppState, headers: HeaderMap) -> Res {
