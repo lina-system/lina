@@ -101,12 +101,17 @@ describe("core-owned detached background results in host", () => {
 		expect(engine.framesOf("background_delivered")).toEqual([]);
 	}, 90_000);
 
-	test("task with async_jobs hands off via detach_task without blocking or exposing internal task log", async () => {
-		const engine = await h.open(await makeLayout(), { tools: [HOST_SEARCH], async_jobs: true });
+	test("task with detach: true hands off via detach_task with agent_prompt without blocking or exposing internal task log", async () => {
+		const engine = await h.open(await makeLayout(), {
+			tools: [HOST_SEARCH],
+			async_jobs: true,
+			agents: [{ name: "scout", description: "Read-only scout", prompt: "Stay concise and cite sources." }],
+		});
 		h.recorder.script(
 			call("task", {
 				context: "Short comparison.",
-				tasks: [{ name: "Compare", task: "Compare option A and B.", solutionSpace: "read-only" }],
+				detach: true,
+				tasks: [{ name: "Compare", agent: "scout", task: "Compare option A and B.", solutionSpace: "read-only" }],
 			}),
 			{ text: "Checking that in the background." },
 			{ text: "Second answer." },
@@ -118,6 +123,7 @@ describe("core-owned detached background results in host", () => {
 		const detach = await engine.nextOfType("detach_task");
 		expect(detach.label).toBe("Compare");
 		expect(detach.task).toContain("Compare option A and B.");
+		expect(detach.agent_prompt).toBe("Stay concise and cite sources.");
 		engine.send({
 			type: "detach_accepted",
 			id: detach.id,
@@ -134,6 +140,25 @@ describe("core-owned detached background results in host", () => {
 		engine.send(say("meanwhile, quick question"));
 		expect((await engine.untilSettled()).outcome).toBe("completed");
 		expect(h.recorder.chatBodies).toHaveLength(3);
+	}, 90_000);
+
+	test("task without detach stays inline and never emits detach_task", async () => {
+		const engine = await h.open(await makeLayout(), { tools: [HOST_SEARCH], async_jobs: true });
+		h.recorder.script(
+			call("task", {
+				context: "Inline check.",
+				tasks: [{ name: "Inline", task: "Do inline work.", solutionSpace: "read-only" }],
+			}),
+			{ text: "Inline child done." },
+			{ text: "Parent done." },
+		);
+		engine.send(say("run inline task"));
+		const ask = await engine.nextOfType("ask");
+		expect(ask.tool).toBe("task");
+		engine.send({ type: "verdict", id: ask.id, verdict: "allow" });
+		const settled = await engine.untilSettled();
+		expect(settled.outcome).toBe("completed");
+		expect(engine.framesOf("detach_task")).toEqual([]);
 	}, 90_000);
 });
 

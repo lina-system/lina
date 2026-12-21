@@ -160,6 +160,7 @@ function createTaskSchema(options: {
 	steps: boolean;
 	perCallModel: boolean;
 	again: boolean;
+	detach: boolean;
 }): BaseType {
 	const agent = taskAgentSchemaRule(options.defaultAgent);
 	const taskFields = options.steps ? { steps: "string[]" } : { task: "string" };
@@ -177,6 +178,7 @@ function createTaskSchema(options: {
 		...(options.sizeEnabled && { "size?": '"S" | "M" | "L"' }),
 		...(options.again && { "again?": "string" }),
 	};
+	const detachField = options.detach ? { "detach?": "boolean" } : {};
 	if (options.batchEnabled) {
 		if (options.isolationEnabled) {
 			const item = type.raw({
@@ -194,6 +196,7 @@ function createTaskSchema(options: {
 			return guardBatchAgent(
 				type.raw({
 					context: "string",
+					...detachField,
 					tasks: keepItemModelKey(item).array(),
 					"+": "delete",
 				}),
@@ -213,6 +216,7 @@ function createTaskSchema(options: {
 		return guardBatchAgent(
 			type.raw({
 				context: "string",
+				...detachField,
 				tasks: keepItemModelKey(item).array(),
 				"+": "delete",
 			}),
@@ -228,6 +232,7 @@ function createTaskSchema(options: {
 			...schemaFields,
 			...toolsField,
 			...gatedFields,
+			...detachField,
 			"isolated?": "boolean",
 			"+": "delete",
 		});
@@ -241,6 +246,7 @@ function createTaskSchema(options: {
 		...schemaFields,
 		...toolsField,
 		...gatedFields,
+		...detachField,
 		"+": "delete",
 	});
 }
@@ -262,6 +268,8 @@ export function getTaskSchema(options: {
 	perCallModel?: boolean;
 	/** Advertise `again`, the id of the run an item is given again for (`HostedSubagents.parts`); default off. */
 	again?: boolean;
+	/** Advertise `detach` for core-owned background research subagents (`HostedSubagents.detachTask`); default off. */
+	detach?: boolean;
 }): TaskToolSchemaInstance {
 	const defaultAgent = options.defaultAgent ?? "task";
 	const effortEnabled = options.effortEnabled ?? false;
@@ -270,6 +278,7 @@ export function getTaskSchema(options: {
 	const steps = options.steps ?? false;
 	const perCallModel = options.perCallModel ?? false;
 	const again = options.again ?? false;
+	const detach = options.detach ?? false;
 	if (
 		!options.sizeEnabled &&
 		defaultAgent === "task" &&
@@ -278,12 +287,13 @@ export function getTaskSchema(options: {
 		structured &&
 		!steps &&
 		!perCallModel &&
-		!again
+		!again &&
+		!detach
 	) {
 		if (options.batchEnabled) return options.isolationEnabled ? taskSchemaBatch : taskSchemaBatchNoIsolation;
 		return options.isolationEnabled ? taskSchema : taskSchemaNoIsolation;
 	}
-	const key = `${options.sizeEnabled ? "size" : "plain"}:${options.isolationEnabled ? "iso" : "flat"}:${options.batchEnabled ? "batch" : "single"}:${effortEnabled ? "effort" : "default"}:${evalToolsEnabled ? "tools" : "notools"}:${structured ? "structured" : "prose"}:${steps ? "steps" : "task"}:${perCallModel ? "model" : "nomodel"}:${again ? "again" : "once"}:${defaultAgent}`;
+	const key = `${options.sizeEnabled ? "size" : "plain"}:${options.isolationEnabled ? "iso" : "flat"}:${options.batchEnabled ? "batch" : "single"}:${effortEnabled ? "effort" : "default"}:${evalToolsEnabled ? "tools" : "notools"}:${structured ? "structured" : "prose"}:${steps ? "steps" : "task"}:${perCallModel ? "model" : "nomodel"}:${again ? "again" : "once"}:${detach ? "detach" : "inline"}:${defaultAgent}`;
 	const cached = taskSchemaCache.get(key);
 	if (cached) return cached;
 	const schema = createTaskSchema({
@@ -295,6 +305,7 @@ export function getTaskSchema(options: {
 		defaultAgent,
 		perCallModel,
 		again,
+		detach,
 	});
 	taskSchemaCache.set(key, schema);
 	return schema;
@@ -347,6 +358,7 @@ export interface DetachTaskRequest {
 	task: string;
 	context: string;
 	agent?: string;
+	agentPrompt?: string;
 	size?: TaskSize;
 }
 

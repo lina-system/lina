@@ -2527,6 +2527,7 @@ impl<'a> Conversing<'a, '_> {
                 task: req.task,
                 context: req.context,
                 agent: req.agent,
+                agent_prompt: req.agent_prompt,
                 size: req.size,
             },
         };

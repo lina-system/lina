@@ -365,6 +365,7 @@ export class Engine {
 							task: request.task,
 							context: request.context,
 							...(request.agent !== undefined && { agent: request.agent }),
+							...(request.agentPrompt !== undefined && { agent_prompt: request.agentPrompt }),
 							...(request.size !== undefined && { size: request.size }),
 						}),
 						signal,

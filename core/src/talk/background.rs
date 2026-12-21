@@ -176,6 +176,7 @@ pub struct StartRequest {
     pub task: String,
     pub context: String,
     pub agent: Option<String>,
+    pub agent_prompt: Option<String>,
     pub size: Option<String>,
 }
 
@@ -915,6 +916,24 @@ pub(super) fn spawn_detached(host_env: DetachedHost, env: DetachedEnv) {
     });
 }
 
+async fn acquire_or_cancel(
+    engines: &Arc<Engines>,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> Option<crate::wire::engines::Place> {
+    if *cancel_rx.borrow() {
+        return None;
+    }
+    let place = tokio::select! {
+        biased;
+        _ = cancel_rx.changed(), if !*cancel_rx.borrow() => return None,
+        place = engines.acquire(Priority::Background) => place,
+    };
+    if *cancel_rx.borrow() {
+        return None;
+    }
+    Some(place)
+}
+
 async fn run_detached(
     host_env: &DetachedHost,
     env: &DetachedEnv,
@@ -981,12 +1000,16 @@ async fn run_detached(
         .collect();
     let scratch = secrets::scratch(&services.home, env.conversation_id);
     let _ = std::fs::create_dir_all(&scratch);
-    let bg_home = host_env
-        .engine_home
-        .join("bg")
-        .join(env.job_id.simple().to_string());
-    let _ = std::fs::create_dir_all(&bg_home);
     let mut prompt_parts = vec![env.system_prompt.clone(), DETACHED_PROMPT.to_owned()];
+    if let Some(role_prompt) = env
+        .request
+        .agent_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        prompt_parts.push(format!("Your role:\n{role_prompt}"));
+    }
     if !env.request.context.trim().is_empty() {
         prompt_parts.push(format!("Context:\n{}", env.request.context.trim()));
     }
@@ -1025,6 +1048,14 @@ async fn run_detached(
         request_ids: false,
         async_jobs: false,
     };
+    let Some(place) = acquire_or_cancel(&host_env.engines, cancel_rx).await else {
+        return Err("cancelled".to_owned());
+    };
+    let bg_home = host_env
+        .engine_home
+        .join("bg")
+        .join(env.job_id.simple().to_string());
+    let _ = std::fs::create_dir_all(&bg_home);
     let mut launch = Launch::new(
         host_env.program.clone(),
         env.folder.clone(),
@@ -1033,7 +1064,11 @@ async fn run_detached(
     launch.args = vec!["lina".into()];
     launch.tmp = Some(scratch.clone());
     launch.held = true;
-    launch.place = Some(host_env.engines.acquire(Priority::Background).await);
+    launch.place = Some(place);
+    if *cancel_rx.borrow() {
+        let _ = std::fs::remove_dir_all(&bg_home);
+        return Err("cancelled".to_owned());
+    }
     let (handle, mut reports) = match pump::start(open, Vec::new(), launch) {
         Ok(started) => started,
         Err(e) => {
@@ -1178,5 +1213,25 @@ mod tests {
         assert_eq!(budget.remaining(), 1);
         assert!(budget.try_claim());
         assert!(!budget.try_claim());
+    }
+
+    #[tokio::test]
+    async fn slot_wait_returns_cancelled_without_waiting_for_slot() {
+        use super::{Engines, Priority, acquire_or_cancel};
+        use tokio::sync::watch;
+
+        let engines = Engines::new(1);
+        let held = engines.acquire(Priority::Person).await;
+        let (tx, mut rx) = watch::channel(false);
+        let task =
+            tokio::spawn(async move { acquire_or_cancel(&engines, &mut rx).await.is_none() });
+        tokio::task::yield_now().await;
+        tx.send(true).unwrap();
+        let cancelled = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+            .await
+            .expect("cancel must unblock slot wait")
+            .unwrap();
+        assert!(cancelled);
+        drop(held);
     }
 }

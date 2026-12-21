@@ -284,6 +284,7 @@ export type EngineFrame =
 			task: string;
 			context: string;
 			agent?: string;
+			agent_prompt?: string;
 			size?: "S" | "M" | "L";
 	  }
 	| { type: "background_delivered"; ids: string[]; delivered_at: number }

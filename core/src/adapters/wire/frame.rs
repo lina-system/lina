@@ -405,6 +405,8 @@ pub struct DetachTask {
     #[serde(default)]
     pub agent: Option<String>,
     #[serde(default)]
+    pub agent_prompt: Option<String>,
+    #[serde(default)]
     pub size: Option<String>,
 }
 
