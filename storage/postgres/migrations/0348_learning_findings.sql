@@ -668,6 +668,10 @@ DECLARE
     v_before_p jsonb;
     v_curr_p jsonb;
     v_live_curr jsonb;
+    v_live_before jsonb;
+    v_before_pos bigint;
+    v_insert_after bigint;
+    v_insert_before bigint;
     v_next jsonb;
     v_has_before boolean := false;
     v_fields record;
@@ -745,7 +749,51 @@ BEGIN
         INTO v_next
         FROM jsonb_array_elements(v_live_curr) WITH ORDINALITY AS t(item, pos);
     ELSE
-        v_next := v_live_curr || jsonb_build_array(v_before_p);
+        v_live_before := memory.finding_live_passages(v_before.passages);
+        SELECT pos INTO v_before_pos
+        FROM jsonb_array_elements(v_live_before) WITH ORDINALITY AS b(item, pos)
+        WHERE item->>'id' = v_pid
+        LIMIT 1;
+
+        SELECT c.pos INTO v_insert_after
+        FROM jsonb_array_elements(v_live_before) WITH ORDINALITY AS b(item, pos)
+        JOIN jsonb_array_elements(v_live_curr) WITH ORDINALITY AS c(item, pos)
+          ON c.item->>'id' = b.item->>'id'
+        WHERE b.pos < v_before_pos
+        ORDER BY b.pos DESC
+        LIMIT 1;
+
+        IF v_insert_after IS NOT NULL THEN
+            SELECT coalesce(jsonb_agg(item ORDER BY major, minor), '[]'::jsonb)
+            INTO v_next
+            FROM (
+                SELECT item, pos AS major, 0 AS minor
+                FROM jsonb_array_elements(v_live_curr) WITH ORDINALITY AS t(item, pos)
+                UNION ALL
+                SELECT v_before_p, v_insert_after, 1
+            ) AS merged;
+        ELSE
+            SELECT c.pos INTO v_insert_before
+            FROM jsonb_array_elements(v_live_before) WITH ORDINALITY AS b(item, pos)
+            JOIN jsonb_array_elements(v_live_curr) WITH ORDINALITY AS c(item, pos)
+              ON c.item->>'id' = b.item->>'id'
+            WHERE b.pos > v_before_pos
+            ORDER BY b.pos ASC
+            LIMIT 1;
+
+            IF v_insert_before IS NOT NULL THEN
+                SELECT coalesce(jsonb_agg(item ORDER BY major, minor), '[]'::jsonb)
+                INTO v_next
+                FROM (
+                    SELECT item, pos AS major, 1 AS minor
+                    FROM jsonb_array_elements(v_live_curr) WITH ORDINALITY AS t(item, pos)
+                    UNION ALL
+                    SELECT v_before_p, v_insert_before, 0
+                ) AS merged;
+            ELSE
+                v_next := v_live_curr || jsonb_build_array(v_before_p);
+            END IF;
+        END IF;
     END IF;
 
     SELECT * INTO v_fields FROM memory.rebuild_finding_fields(v_next);
@@ -937,6 +985,27 @@ BEGIN
         WHERE finding_id = v_rec.finding_id
           AND title_origin_version = v_rec.version
           AND title <> '';
+
+        -- Scrub finding_key (which may be derived from v1's title) when v1 loses a source, so
+        -- subsequent review prompts and review rows cannot retain a title-derived secret.
+        IF v_rec.version = 1 THEN
+            UPDATE memory.findings
+            SET finding_key = 'withdrawn:' || finding_id::text,
+                updated_at = now()
+            WHERE finding_id = v_rec.finding_id
+              AND finding_key <> ('withdrawn:' || finding_id::text);
+
+            UPDATE learning.reviews
+            SET finding = jsonb_set(
+                finding,
+                '{finding_key}',
+                to_jsonb('withdrawn:' || v_rec.finding_id::text),
+                false
+            )
+            WHERE finding->>'finding_id' = v_rec.finding_id::text
+              AND finding ? 'finding_key'
+              AND finding->>'finding_key' <> ('withdrawn:' || v_rec.finding_id::text);
+        END IF;
 
         -- Withdraw reviews that produced a scrubbed finding version even when the queueing
         -- learning.evidence rows were unaffected (for example, notebook-backed citations).

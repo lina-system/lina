@@ -2493,8 +2493,11 @@ async fn restore_version_reconciles_finding_status_and_active_summaries() {
     };
     let prompt2 = user_prompt(&magpie.requests()[1].body);
     assert!(
-        prompt2.contains("restore-status-rule") && prompt2.contains("CD-SUMMARY-TOKEN"),
-        "restored intact finding must return to active summaries: {prompt2}"
+        prompt2.contains(&format!("finding:{fid}@v4"))
+            && prompt2.contains(&format!("key=withdrawn:{fid}"))
+            && prompt2.contains("CD-SUMMARY-TOKEN")
+            && !prompt2.contains("restore-status-rule"),
+        "restored intact finding must return to active summaries with scrubbed v1 key: {prompt2}"
     );
 }
 
@@ -3392,4 +3395,326 @@ async fn deferred_and_inflight_reviews_withdraw_when_notebook_span_is_forgotten(
     assert!(r2.finding.is_none());
     eq!(cnt!(o, "memory.findings"), 0);
     eq!(cnt!(o, "learning.evidence"), 4);
+}
+
+#[tokio::test]
+async fn partial_withdrawal_scrubs_title_derived_finding_key_from_prompt_and_reviews() {
+    let db = db_init("learn_scrub_finding_key", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+    let conv3 = open_conv(&o, "alpha", "goal").await;
+
+    let (_, src1, sp1, key1) = seed_source_span(
+        &o,
+        &s,
+        "alpha",
+        conv1,
+        "fk-1",
+        "SourceOneSecret body",
+        0,
+        20,
+    )
+    .await;
+    let (_, _, sp2, key2) =
+        seed_source_span(&o, &s, "alpha", conv2, "fk-2", "Clean two body", 0, 14).await;
+    let (_, _, sp3, key3) =
+        seed_source_span(&o, &s, "alpha", conv3, "fk-3", "Clean three body", 0, 16).await;
+
+    let magpie1 = Magpie::start(vec![reply(
+        "kept",
+        "pattern_kept",
+        "Kept from three sources.",
+        Some(json!({
+            "title": "SourceOneSecret",
+            "summary": "Clean surviving rule",
+            "spans": [sp1, sp2, sp3],
+            "passages": [
+                {"id": "summary", "field": "summary", "text": "Clean surviving rule", "spans": [sp2, sp3]},
+                {"id": "step:1", "field": "step", "text": "Uses source one", "spans": [sp1, sp2]},
+            ]
+        })),
+    )]);
+    let gw1 = lina_core::model::Magpie::new(&magpie1.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let mut t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "fk-ev1",
+        &conv1.to_string(),
+        &key1,
+        "sub:fk:1",
+        "One",
+        &[sp1],
+    )
+    .await;
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "fk-ev2",
+        &conv2.to_string(),
+        &key2,
+        "sub:fk:2",
+        "Two",
+        &[sp2],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "fk-ev3",
+            &conv3.to_string(),
+            &key3,
+            "sub:fk:3",
+            "Three",
+            &[sp3],
+        )
+        .await
+    );
+    let StepOutcome::Settled(r1) = learn::step_at(&s, &gw1, &agent, t).await.unwrap() else {
+        panic!("expected v1 review");
+    };
+    eq!(r1.status, ReviewStatus::Kept);
+    let (fid, key_before): (Uuid, String) = {
+        let row = o
+            .query_one("SELECT finding_id, finding_key FROM memory.findings", &[])
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+    eq!(key_before, "sourceonesecret");
+
+    // Second review refines fid using only B and C (copies finding_key into r2.finding JSON).
+    let magpie2 = Magpie::start(vec![
+        reply(
+            "refined",
+            "pattern_refined",
+            "Confirmed by two and three.",
+            Some(json!({
+                "title": "Clean BC Title",
+                "summary": "Clean surviving rule v2",
+                "spans": [sp2, sp3],
+                "refines": {"finding_id": fid, "base_version": 1},
+            })),
+        ),
+        reply("deferred", "insufficient_evidence", "Need more.", None),
+    ]);
+    let gw2 = lina_core::model::Magpie::new(&magpie2.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    t += COOLDOWN;
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "fk-ev4",
+        &conv2.to_string(),
+        &key2,
+        "sub:fk:4",
+        "Two B",
+        &[sp2],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "fk-ev5",
+            &conv3.to_string(),
+            &key3,
+            "sub:fk:5",
+            "Three B",
+            &[sp3],
+        )
+        .await
+    );
+    let StepOutcome::Settled(r2) = learn::step_at(&s, &gw2, &agent, t).await.unwrap() else {
+        panic!("expected v2 review");
+    };
+    eq!(r2.status, ReviewStatus::Refined);
+
+    // Forget source 1 -> fid stays active on sources 2 and 3, while finding_key is scrubbed.
+    crate::forget::insert_turn_msg(
+        &o,
+        conv1,
+        "alpha",
+        "running",
+        "alpha:fk-forget-1",
+        Some("person:owner"),
+        &format!("Forget source:{src1}."),
+    )
+    .await;
+    let forget_turn: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:fk-forget-1'"
+    );
+    forget::run(
+        &s,
+        None,
+        &agent,
+        forget_turn,
+        &[TargetRef::Source(src1)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    let expected_key = format!("withdrawn:{fid}");
+    let (status_after, key_after): (String, String) = {
+        let row = o
+            .query_one(
+                "SELECT status, finding_key FROM memory.findings WHERE finding_id = $1",
+                &[&fid],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+    eq!(status_after, "active");
+    eq!(key_after, expected_key);
+
+    let r2_finding: Value = q1!(
+        o,
+        "SELECT finding FROM learning.reviews WHERE review_id = $1",
+        r2.review_id
+    );
+    eq!(r2_finding["finding_key"], json!(expected_key));
+    assert!(
+        !r2_finding
+            .to_string()
+            .to_lowercase()
+            .contains("sourceonesecret")
+    );
+
+    // Subsequent review input sees only the scrubbed key.
+    t += COOLDOWN;
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "fk-ev6",
+        &conv2.to_string(),
+        &key2,
+        "sub:fk:6",
+        "Two C",
+        &[sp2],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "fk-ev7",
+            &conv3.to_string(),
+            &key3,
+            "sub:fk:7",
+            "Three C",
+            &[sp3],
+        )
+        .await
+    );
+    let StepOutcome::Settled(_) = learn::step_at(&s, &gw2, &agent, t).await.unwrap() else {
+        panic!("expected v3 review");
+    };
+    let prompt = user_prompt(&magpie2.requests()[1].body);
+    assert!(prompt.contains(&format!("key={expected_key}")), "{prompt}");
+    assert!(
+        !prompt.to_lowercase().contains("sourceonesecret"),
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn selective_revert_restores_deleted_passage_at_original_position() {
+    let db = db_init("learn_revert_order", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+
+    let (_, _, sp1, _) =
+        seed_source_span(&o, &s, "alpha", conv1, "ro-1", "Order source one", 0, 16).await;
+    let (_, _, sp2, _) =
+        seed_source_span(&o, &s, "alpha", conv2, "ro-2", "Order source two", 0, 16).await;
+
+    let v1 = json!([
+        {"id":"summary","field":"summary","text":"Release workflow","by":"review","span_ids":[sp1, sp2]},
+        {"id":"step:1","field":"step","text":"prepare","by":"review","span_ids":[sp1, sp2]},
+        {"id":"step:2","field":"step","text":"validate","by":"review","span_ids":[sp1, sp2]},
+        {"id":"step:3","field":"step","text":"publish","by":"review","span_ids":[sp1, sp2]},
+    ]);
+    let v2 = json!([
+        {"id":"summary","field":"summary","text":"Release workflow","by":"review","span_ids":[sp1, sp2]},
+        {"id":"step:1","field":"step","text":"prepare","by":"review","span_ids":[sp1, sp2]},
+        {"id":"step:3","field":"step","text":"publish","by":"review","span_ids":[sp1, sp2]},
+    ]);
+    let fid: Uuid = sc! { &s, "alpha", |tx| {
+        let fid: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('order-rule', NULL, 'Order rule', $1, NULL)",
+            &[&v1],
+        ).await?.get(0);
+        tx.execute(
+            "SELECT * FROM memory.save_finding('order-rule', NULL, 'Order rule', $1, 1)",
+            &[&v2],
+        ).await?;
+        Ok(fid)
+    }};
+
+    // Owner edits step:3, then reverting v2's deletion of middle step:2 restores it between
+    // prepare and Owner publish.
+    eq!(
+        sc! { &s, "alpha", |tx| {
+            findings::edit_passage(tx, fid, 2, "step:3", "step", "Owner publish").await
+        }},
+        EditOutcome::Edited { version: 3 }
+    );
+    eq!(
+        sc! { &s, "alpha", |tx| findings::revert_passage(tx, fid, 2, "step:2").await },
+        RevertOutcome::Reverted { version: 4 }
+    );
+    let r4 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 4).await }.unwrap();
+    eq!(r4.steps, vec!["prepare", "validate", "Owner publish"]);
+
+    // Reverting deletion of the first step restores it at index 0.
+    let v5 = json!([
+        {"id":"summary","field":"summary","text":"Release workflow","by":"review","span_ids":[sp1, sp2]},
+        {"id":"step:2","field":"step","text":"validate","by":"review","span_ids":[sp1, sp2]},
+        {"id":"step:3","field":"step","text":"Owner publish","by":"owner","span_ids":[]},
+    ]);
+    sc! { &s, "alpha", |tx| {
+        tx.execute(
+            "SELECT * FROM memory.save_finding('order-rule', NULL, 'Order rule', $1, 4)",
+            &[&v5],
+        ).await?;
+        Ok(())
+    }};
+    eq!(
+        sc! { &s, "alpha", |tx| findings::revert_passage(tx, fid, 5, "step:1").await },
+        RevertOutcome::Reverted { version: 6 }
+    );
+    let r6 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 6).await }.unwrap();
+    eq!(r6.steps, vec!["prepare", "validate", "Owner publish"]);
+
+    // Reverting deletion of the last step restores it at the end.
+    let v7 = json!([
+        {"id":"summary","field":"summary","text":"Release workflow","by":"review","span_ids":[sp1, sp2]},
+        {"id":"step:1","field":"step","text":"prepare","by":"review","span_ids":[sp1, sp2]},
+        {"id":"step:2","field":"step","text":"validate","by":"review","span_ids":[sp1, sp2]},
+    ]);
+    sc! { &s, "alpha", |tx| {
+        tx.execute(
+            "SELECT * FROM memory.save_finding('order-rule', NULL, 'Order rule', $1, 6)",
+            &[&v7],
+        ).await?;
+        Ok(())
+    }};
+    eq!(
+        sc! { &s, "alpha", |tx| findings::revert_passage(tx, fid, 7, "step:3").await },
+        RevertOutcome::Reverted { version: 8 }
+    );
+    let r8 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 8).await }.unwrap();
+    eq!(r8.steps, vec!["prepare", "validate", "Owner publish"]);
 }
