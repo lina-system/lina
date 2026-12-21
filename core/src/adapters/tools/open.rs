@@ -262,6 +262,7 @@ pub(super) async fn open(
         let text: String = row.get("text");
         let end = at + text.chars().count() as i32;
         let next = (end < row.get::<_, i32>("length")).then_some(end);
+        let mut page_bound: Option<(&str, String, i32)> = None;
         let mut answer = match target {
             Target::Message(_) => json!({"ref": reference, "kind": "msg", "role": row.get::<_, Option<String>>(0), "date": row.get::<_, String>(1), "grade": row.get::<_, String>(2), "text": text, "next": next}),
             Target::Channel(_) => json!({"ref": reference, "kind": "chan", "date": row.get::<_, String>(0), "grade": "external", "text": text, "next": next}),
@@ -284,23 +285,12 @@ pub(super) async fn open(
                 let shown = leading_line.as_ref().map(|prefix| format!("{prefix}{text}"));
                 let shown_text = shown.as_deref().unwrap_or(&text);
                 let shown_len = shown_text.chars().count() as i32;
-                let compiled_chars = if leading_line.is_some() {
+                let raw_compiled = if leading_line.is_some() {
                     0
                 } else {
                     (compiled_len - at).clamp(0, shown_len)
                 };
-                if let (Some((conv, call_id)), reads::Target::Turn(turn_id)) = (call, receipt) {
-                    crate::talk::record_page_open_bound(
-                        tx,
-                        conv,
-                        turn_id,
-                        call_id,
-                        agent,
-                        slug,
-                        compiled_chars,
-                    )
-                    .await?;
-                }
+                page_bound = Some((slug, shown_text.to_owned(), raw_compiled));
                 let mut p = json!({"ref": reference, "kind": "page", "title": row.get::<_, String>(0), "text": shown_text, "next": next});
                 if let Some(other) = row.get::<_, Option<String>>("other") {
                     p[if row.get::<_, bool>("is_shared") { "own" } else { "shared" }] = json!(other);
@@ -320,8 +310,58 @@ pub(super) async fn open(
             answer["external"] = json!(quoted::block(&q));
             answer.as_object_mut().expect("an answer is an object").remove("text");
         }
-        Ok(crate::permissions::redact::stored_json(&answer))
+        let masked = crate::permissions::redact::stored_json(&answer);
+        if let (
+            Some((conv, call_id)),
+            reads::Target::Turn(turn_id),
+            Some((slug, raw_text, raw_compiled)),
+        ) = (call, receipt, page_bound)
+        {
+            let compiled_chars = if raw_compiled == 0 {
+                0
+            } else {
+                let delivered = masked["text"].as_str().unwrap_or_default();
+                masked_compiled_chars(&raw_text, raw_compiled, delivered)
+            };
+            crate::talk::record_page_open_bound(
+                tx,
+                conv,
+                turn_id,
+                call_id,
+                agent,
+                slug,
+                compiled_chars,
+            )
+            .await?;
+        }
+        Ok(masked)
     }).await)
+}
+
+/// Maps a page's unmasked compilation prefix length into the masked text actually delivered and stored.
+fn masked_compiled_chars(raw: &str, raw_compiled: i32, delivered: &str) -> i32 {
+    let split = raw
+        .char_indices()
+        .nth(raw_compiled.max(0) as usize)
+        .map_or(raw.len(), |(i, _)| i);
+    let raw_prefix = &raw[..split];
+    let raw_rest = &raw[split..];
+    if raw_rest.is_empty() {
+        return delivered.chars().count() as i32;
+    }
+    let masked_prefix = crate::permissions::redact::stored(raw_prefix);
+    let masked_rest = crate::permissions::redact::stored(raw_rest);
+    if delivered.len() == masked_prefix.len() + masked_rest.len()
+        && delivered.starts_with(&masked_prefix)
+        && delivered.ends_with(&masked_rest)
+    {
+        return masked_prefix.chars().count() as i32;
+    }
+    if let Some(prefix) = delivered.strip_suffix(&masked_rest) {
+        return prefix.chars().count() as i32;
+    }
+    // If a mask spanned across the boundary into rendered entries, cover the whole masked region.
+    delivered.chars().count() as i32
 }
 
 /// Reads the artifact outside the DB transaction because forge fetches may be slow.

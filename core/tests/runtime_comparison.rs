@@ -433,6 +433,7 @@ fn minimal_open(session_id: &str) -> Open {
         worker_commands: false,
         browser: None,
         request_ids: false,
+        async_jobs: false,
     }
 }
 

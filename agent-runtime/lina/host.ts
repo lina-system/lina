@@ -1,7 +1,17 @@
 /** One session driven by wire frames (docs/core/engine.md). */
 import * as path from "node:path";
 import { ThinkingLevel } from "@lina-agent-runtime/agent-core";
-import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage, type Context, type Model, type PriorRequest, REQUEST_ID_HEADER, type StreamOptions } from "@lina-agent-runtime/ai";
+import {
+	type Api,
+	type AssistantMessage,
+	type AssistantMessageEvent,
+	AuthStorage,
+	type Context,
+	type Model,
+	type PriorRequest,
+	REQUEST_ID_HEADER,
+	type StreamOptions,
+} from "@lina-agent-runtime/ai";
 import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
 import { sendsImageInputOnWire } from "@lina-agent-runtime/ai/providers/vision-guard";
 import { extractRetryHint, logger, prompt } from "@lina-agent-runtime/utils";
@@ -38,7 +48,9 @@ import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
 import { EventBus } from "../packages/coding-agent/src/utils/event-bus";
 import { recordedKind } from "./failure";
 import {
+	type BackgroundItem,
 	type CoreFrame,
+	type DetachAcceptedFrame,
 	type Effort,
 	type Ending,
 	type EngineFrame,
@@ -75,6 +87,7 @@ import { toolCatalog } from "./tool-search";
 import { resultBound } from "./result-bound";
 import { FrameSessionStorage } from "./session-lines";
 import { SessionFolderGuard } from "./session-guard";
+import backgroundResultTemplate from "./background-result.md" with { type: "text" };
 import subagentBlock from "./subagent-block.md" with { type: "text" };
 import { SubagentGate } from "./subagents";
 
@@ -102,15 +115,24 @@ const MODEL_ID = /^[A-Za-z0-9._:/@+-]{1,128}$/;
 /** Who in the run made a request, as the core's relay keeps it beside the request's id. */
 const REQUEST_BY_HEADER = "x-lina-request-by";
 const requestBy = (options: StreamOptions, lead: string | undefined): "run" | "subagent" | "summary" =>
-	options.initiatorOverride === "agent" ? "summary" : options.sessionId === undefined || options.sessionId === lead ? "run" : "subagent";
+	options.initiatorOverride === "agent"
+		? "summary"
+		: options.sessionId === undefined || options.sessionId === lead
+			? "run"
+			: "subagent";
 
 type UsageMarks = { subagent: true; selection: string; reasoning_effort?: string } | { compaction: true };
+type CoreBackgroundEntry = BackgroundItem & { deliveredAt?: number };
+const CORE_BACKGROUND_MESSAGE_TYPE = "core-background-result";
 
 export class Engine {
 	readonly #session: AgentSession;
 	readonly #results: Replies<ToolResultFrame>;
 	readonly #verdicts: Replies<VerdictFrame>;
 	readonly #masks: Replies<MaskedFrame>;
+	readonly #detaches: Replies<DetachAcceptedFrame>;
+	readonly #queuedBackgroundIds = new Set<string>();
+	readonly #deliveredBackgroundIds = new Set<string>();
 	readonly #settle: RpcSessionSettleWatcher;
 	readonly #send: (frame: EngineFrame) => void;
 	#mcp: MCPManager | undefined;
@@ -140,16 +162,22 @@ export class Engine {
 		send: (frame: EngineFrame) => void = sendFrame,
 		reportTool = false,
 		roundLimit?: number,
+		detaches: Replies<DetachAcceptedFrame> = new Replies<DetachAcceptedFrame>("d"),
 	) {
 		this.#cards = reportTool ? new ReportCards(send) : undefined;
 		this.#session = session;
 		this.#results = results;
 		this.#verdicts = verdicts;
 		this.#masks = masks;
+		this.#detaches = detaches;
 		this.#subagents = subagents;
 		this.#send = send;
 		this.#roundLimit = roundLimit;
-		this.#settle = new RpcSessionSettleWatcher(session, () => this.#agentSettled(), () => this.#queuing.size > 0);
+		this.#settle = new RpcSessionSettleWatcher(
+			session,
+			() => this.#agentSettled(),
+			() => this.#queuing.size > 0,
+		);
 		session.subscribe(event => this.#onEvent(event));
 		// Installed upfront so no timeout bypasses hold; a hold reaches the subagents through their own gate (SubagentGate).
 		session.agent.addBeforeModelCall(() => this.#gate());
@@ -177,7 +205,8 @@ export class Engine {
 			"task.workerThreads": 0,
 			"task.isolation.enabled": false,
 			"read.recoverMissingPath": false,
-			"async.enabled": false,
+			"async.enabled": open.async_jobs,
+			// Shell auto-backgrounding stays off until shell jobs have durable ownership beyond the turn's engine process.
 			"bash.autoBackground.enabled": false,
 			"bash.remindBackground": false,
 			"compaction.enabled": open.compaction,
@@ -246,10 +275,11 @@ export class Engine {
 		const model = index < 0 ? undefined : modelRegistry.find(`lina-${index}`, open.model);
 		if (!model) throw new FrameError("failed", `open.model "${open.model}" is not in open.models`);
 
-		const [results, verdicts, masks] = [
+		const [results, verdicts, masks, detaches] = [
 			new Replies<ToolResultFrame>("c"),
 			new Replies<VerdictFrame>("a"),
 			new Replies<MaskedFrame>("m"),
+			new Replies<DetachAcceptedFrame>("d"),
 		];
 		// The files each search shows, by call, so its result is masked by what they hold.
 		const searched = new Map<string, Set<string>>();
@@ -324,6 +354,25 @@ export class Engine {
 			beforeRequest: (id, agent, signal) => gate.before(id, agent, signal),
 			boundToolResult,
 			...(parts && { parts }),
+			...(open.async_jobs && {
+				detachTask: async (request, signal) => {
+					const reply = await detaches.request(
+						id => ({
+							type: "detach_task",
+							id,
+							call: request.call,
+							label: request.label,
+							task: request.task,
+							context: request.context,
+							...(request.agent !== undefined && { agent: request.agent }),
+							...(request.agentPrompt !== undefined && { agent_prompt: request.agentPrompt }),
+							...(request.size !== undefined && { size: request.size }),
+						}),
+						signal,
+					);
+					return { jobId: reply.job_id, error: reply.error };
+				},
+			}),
 		};
 		try {
 			({ session } = await createAgentSession({
@@ -375,7 +424,36 @@ export class Engine {
 			sendFrame,
 			hostToolNames.has("report"),
 			open.round_limit,
+			detaches,
 		);
+		session.yieldQueue?.register<CoreBackgroundEntry>(CORE_BACKGROUND_MESSAGE_TYPE, {
+			skipIdleFlush: true,
+			isStale: entry => engine.#deliveredBackgroundIds.has(entry.id),
+			build: entries => {
+				if (entries.length === 0) return null;
+				const deliveredAt = Date.now();
+				for (const entry of entries) entry.deliveredAt = deliveredAt;
+				const content = prompt
+					.render(backgroundResultTemplate, { multiple: entries.length > 1, items: entries })
+					.trim();
+				return {
+					role: "custom",
+					customType: CORE_BACKGROUND_MESSAGE_TYPE,
+					content,
+					display: false,
+					attribution: "agent",
+					details: {
+						notifications: entries.map(entry => ({
+							id: entry.id,
+							observedAt: entry.observed_at,
+							queuedAt: entry.queued_at,
+							deliveredAt,
+						})),
+					},
+					timestamp: deliveredAt,
+				};
+			},
+		});
 		// A summary request reports its usage as it is journaled, before the entry is written.
 		const journal = sessionManager.appendModelUsage.bind(sessionManager);
 		sessionManager.appendModelUsage = (usage, owner) => {
@@ -422,6 +500,8 @@ export class Engine {
 		} else if (frame.type === "tool_result") this.#results.deliver(frame.id, frame);
 		else if (frame.type === "verdict") this.#verdicts.deliver(frame.id, frame);
 		else if (frame.type === "counted") this.#subagents.counted(frame.id);
+		else if (frame.type === "detach_accepted") this.#detaches.deliver(frame.id, frame);
+		else if (frame.type === "background_result") this.#enqueueBackground(frame.items);
 		else this.#masks.deliver(frame.id, frame);
 	}
 
@@ -505,6 +585,7 @@ export class Engine {
 				if (listLeftoverProcesses(sid, heldShellProcesses(sid), []).length === 0) {
 					turn.hold = "reached";
 					this.#session.clearQueue();
+					this.#session.yieldQueue?.clear(CORE_BACKGROUND_MESSAGE_TYPE);
 				}
 			}
 			if (turn.hold !== "armed") return { stop: true };
@@ -547,12 +628,39 @@ export class Engine {
 		this.#results.cancelAll(err);
 		this.#verdicts.cancelAll(err);
 		this.#masks.cancelAll(err);
+		this.#detaches.cancelAll(err);
 		this.#subagents.pause();
 		if (this.#queuing.size > 0) await Promise.all(this.#queuing);
 		this.#session.clearQueue();
+		this.#session.yieldQueue?.clear(CORE_BACKGROUND_MESSAGE_TYPE);
 		await this.#session.abort();
 		await this.#settle.check();
 		this.#settled(id);
+	}
+
+	#enqueueBackground(items: readonly BackgroundItem[]): void {
+		if (this.#turn.phase !== "running" || !this.#session.yieldQueue) return;
+		for (const item of items) {
+			if (this.#deliveredBackgroundIds.has(item.id) || this.#queuedBackgroundIds.has(item.id)) continue;
+			const entry: CoreBackgroundEntry = { ...item };
+			this.#queuedBackgroundIds.add(entry.id);
+			void this.#session.yieldQueue
+				.enqueueWithReceipt<CoreBackgroundEntry>(CORE_BACKGROUND_MESSAGE_TYPE, entry)
+				.then(
+					() => {
+						this.#queuedBackgroundIds.delete(entry.id);
+						this.#deliveredBackgroundIds.add(entry.id);
+						this.#send({
+							type: "background_delivered",
+							ids: [entry.id],
+							delivered_at: entry.deliveredAt ?? Date.now(),
+						});
+					},
+					() => {
+						this.#queuedBackgroundIds.delete(entry.id);
+					},
+				);
+		}
 	}
 
 	#onEvent(event: AgentSessionEvent): void {
@@ -655,7 +763,8 @@ export class Engine {
 
 	/** One frame for each HTTP request of `message`: those another request replaced, then its own. */
 	#sendUsage(
-		message: Omit<PriorRequest, "duration"> & Pick<Partial<AssistantMessage>, "errorMessage" | "stopDetails" | "priorRequests">,
+		message: Omit<PriorRequest, "duration"> &
+			Pick<Partial<AssistantMessage>, "errorMessage" | "stopDetails" | "priorRequests">,
 		firstTokenMs?: number,
 		marks?: UsageMarks,
 	): void {
@@ -670,7 +779,8 @@ export class Engine {
 	}
 
 	#sendRequestUsage(
-		message: Omit<PriorRequest, "duration" | "timestamp"> & Pick<Partial<AssistantMessage>, "errorMessage" | "stopDetails">,
+		message: Omit<PriorRequest, "duration" | "timestamp"> &
+			Pick<Partial<AssistantMessage>, "errorMessage" | "stopDetails">,
 		startedAt: number,
 		durationMs: number,
 		firstTokenMs: number | undefined,
@@ -737,6 +847,7 @@ export class Engine {
 
 	#finishTurn(ending: Ending): void {
 		this.#turn = { phase: "idle" };
+		this.#session.yieldQueue?.clear(CORE_BACKGROUND_MESSAGE_TYPE);
 		const says = this.#says;
 		this.#says = 0;
 		this.#send({ type: "settled", says, ...ending });

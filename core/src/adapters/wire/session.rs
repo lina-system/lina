@@ -8,8 +8,9 @@ use crate::permissions::redact;
 use crate::quoted::{self, Quoted};
 
 use super::frame::{
-    Ask, Body, Broken, Call, FromEngine, Open, Outcome, Read, ReportCard, Retry, Settled, Subagent,
-    SubagentProgress, ToEngine, Unasked, Usage, VERSION, Verdict, When, Words,
+    Ask, BackgroundDelivered, BackgroundItem, Body, Broken, Call, DetachTask, FromEngine, Open,
+    Outcome, Read, ReportCard, Retry, Settled, Subagent, SubagentProgress, ToEngine, Unasked,
+    Usage, VERSION, Verdict, When, Words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub enum Event {
     Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
     Subagent(Subagent), SubagentProgress(SubagentProgress), Retry(Retry), CommandDeclared { call: String },
     CommandStarted { call: String, until: Option<i64> },
+    DetachTask(DetachTask),
+    BackgroundDelivered(BackgroundDelivered),
     /// Placed by `talk::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
     /// and the ones after it after.
     Stopped,
@@ -60,6 +63,7 @@ enum Phase {
         open: Box<Open>,
         lines: Vec<String>,
         said: Vec<ToEngine>,
+        background_results: Vec<ToEngine>,
     },
     Open,
     Ended,
@@ -155,6 +159,7 @@ pub struct Session {
     unsettled: Unsettled,
     calls: BTreeSet<String>,
     asks: BTreeSet<String>,
+    detaches: BTreeSet<String>,
     secrets: Vec<String>,
     /// The next say or retry may end its turn with no words ([`Self::may_end_empty`]).
     empty_ok: bool,
@@ -166,8 +171,8 @@ impl Session {
         let mut given: Vec<String> = open.env.0.values().cloned().collect();
         given.extend(super::servers::connector_secrets(&open.mcp_servers));
         given.sort_by_key(|v| Reverse(v.len()));
-        let phase = Phase::Starting { open: Box::new(open), lines, said: Vec::new() };
-        let s = Self { phase, unsettled: Unsettled::default(), calls: BTreeSet::new(), asks: BTreeSet::new(), secrets: given, empty_ok: false };
+        let phase = Phase::Starting { open: Box::new(open), lines, said: Vec::new(), background_results: Vec::new() };
+        let s = Self { phase, unsettled: Unsettled::default(), calls: BTreeSet::new(), asks: BTreeSet::new(), detaches: BTreeSet::new(), secrets: given, empty_ok: false };
         (s, vec![Act::Arm(Timer::Start)])
     }
 
@@ -175,6 +180,7 @@ impl Session {
         self.phase = Phase::Ended;
         self.calls.clear();
         self.asks.clear();
+        self.detaches.clear();
         vec![Act::End(end)]
     }
 
@@ -209,6 +215,8 @@ impl Session {
             }
             FromEngine::ToolCall(call) => { self.calls.insert(call.id.clone()); emit(Event::ToolCall(call)) }
             FromEngine::Ask(ask) => { self.asks.insert(ask.id.clone()); emit(Event::Ask(ask)) }
+            FromEngine::DetachTask(req) => { self.detaches.insert(req.id.clone()); emit(Event::DetachTask(req)) }
+            FromEngine::BackgroundDelivered(delivered) => emit(Event::BackgroundDelivered(delivered)),
             FromEngine::Unasked(unasked) => emit(Event::Unasked(unasked)),
             // Masked inside Session so no engine session runs without redaction.
             FromEngine::Mask { id, texts, quote, held, .. } => {
@@ -225,6 +233,7 @@ impl Session {
             FromEngine::Settled(Settled { says, outcome }) => {
                 self.calls.clear();
                 self.asks.clear();
+                self.detaches.clear();
                 let mut acts = Vec::new();
                 if self.unsettled.settle(says) {
                     acts.push(if self.unsettled.stops.is_empty() { Act::Disarm } else { Act::Arm(Timer::Stop) });
@@ -238,11 +247,12 @@ impl Session {
     #[rustfmt::skip]
     fn hello(&mut self, version: u32) -> Vec<Act> {
         match mem::replace(&mut self.phase, Phase::Open) {
-            Phase::Starting { open, lines, said } if version == VERSION => {
+            Phase::Starting { open, lines, said, background_results } if version == VERSION => {
                 let mut acts = vec![Act::Disarm];
                 acts.extend(lines.into_iter().map(|line| Act::Send(ToEngine::Line { line })));
                 acts.push(Act::Send(ToEngine::Open { version: VERSION, open }));
                 for frame in said { self.unsettled.says += 1; acts.push(Act::Send(frame)); }
+                acts.extend(background_results.into_iter().map(Act::Send));
                 acts
             }
             Phase::Starting { .. } => self.end(End::Version),
@@ -300,7 +310,8 @@ impl Session {
     #[rustfmt::skip]
     pub fn stop(&mut self) -> Vec<Act> {
         match &mut self.phase {
-            Phase::Starting { said, .. } if !said.is_empty() => {
+            Phase::Starting { said, background_results, .. } if !said.is_empty() => {
+                background_results.clear();
                 let says = u32::try_from(mem::take(said).len()).unwrap_or(u32::MAX);
                 vec![Act::Emit(Event::Settled { says, outcome: Outcome::Stopped })]
             }
@@ -321,6 +332,27 @@ impl Session {
     #[rustfmt::skip]
     pub fn verdict(&mut self, id: String, verdict: Verdict, note: Option<String>) -> Vec<Act> {
         self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note })).into_iter().collect()
+    }
+
+    #[rustfmt::skip]
+    pub fn detach_accepted(&mut self, id: String, job_id: Option<uuid::Uuid>, error: Option<String>) -> Vec<Act> {
+        self.detaches.remove(&id).then(|| Act::Send(ToEngine::DetachAccepted { id, job_id, error })).into_iter().collect()
+    }
+
+    #[rustfmt::skip]
+    pub fn background_result(&mut self, items: Vec<BackgroundItem>) -> Vec<Act> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let frame = ToEngine::BackgroundResult { items };
+        match &mut self.phase {
+            Phase::Starting { background_results, .. } => {
+                background_results.push(frame);
+                Vec::new()
+            }
+            Phase::Open => vec![Act::Send(frame)],
+            Phase::Ended => Vec::new(),
+        }
     }
 
     pub fn output_closed(&mut self) -> Vec<Act> {
@@ -358,7 +390,7 @@ mod tests {
     use super::*;
     use crate::wire::frame::{CommandEnv, Effort, Subagents};
 
-    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false } }
+    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false } }
     fn started(env: CommandEnv) -> Session {
         let (mut s, _) = Session::start(Open { env, ..open() }, vec![]);
         s.frame(FromEngine::Hello { version: VERSION, build: None });
@@ -366,6 +398,40 @@ mod tests {
     }
 
     fn settled(says: u32, outcome: Outcome) -> FromEngine { FromEngine::Settled(Settled { says, outcome }) }
+
+    #[test]
+    fn background_results_buffer_through_startup_without_counting_as_says() {
+        let (mut s, _) = Session::start(open(), vec![]);
+        let item = BackgroundItem {
+            id: uuid::Uuid::nil(),
+            label: "Compare".into(),
+            status: crate::wire::frame::BackgroundStatus::Completed,
+            text: "A is smaller.".into(),
+            observed_at: 10,
+            queued_at: 20,
+        };
+        assert!(s.say("hi", When::Now, None).is_empty());
+        assert!(s.background_result(vec![item]).is_empty());
+        let acts = s.frame(FromEngine::Hello { version: VERSION, build: None });
+        assert!(matches!(acts[..], [Act::Disarm, Act::Send(ToEngine::Open { .. }), Act::Send(ToEngine::Say { .. }), Act::Send(ToEngine::BackgroundResult { .. })]));
+        // Buffered background_result must not inflate unsettled `say` count.
+        assert_eq!(s.stop().len(), 2);
+
+        let (mut stopped, _) = Session::start(open(), vec![]);
+        let item2 = BackgroundItem {
+            id: uuid::Uuid::nil(),
+            label: "Drop".into(),
+            status: crate::wire::frame::BackgroundStatus::Completed,
+            text: "Ignored.".into(),
+            observed_at: 10,
+            queued_at: 20,
+        };
+        assert!(stopped.say("hi", When::Now, None).is_empty());
+        assert!(stopped.background_result(vec![item2]).is_empty());
+        assert_eq!(stopped.stop(), vec![Act::Emit(Event::Settled { says: 1, outcome: Outcome::Stopped })]);
+        let after_stop = stopped.frame(FromEngine::Hello { version: VERSION, build: None });
+        assert!(matches!(after_stop[..], [Act::Disarm, Act::Send(ToEngine::Open { .. })]));
+    }
 
     #[test]
     fn startup_queuing_and_stop_before_hello() {

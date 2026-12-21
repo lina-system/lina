@@ -3339,3 +3339,83 @@ async fn goal_turns_reusing_call_id_keep_separate_page_open_bounds() {
     let final_body = final_goal_req.body.to_string();
     lacks! { &final_body; COMPILE_LEAD, COMPILE_FAKE, FACT_GONE };
 }
+
+#[tokio::test]
+async fn forget_line_redacts_masked_expanding_and_shrinking_compiled_truth() {
+    const EXP_COMPILED: &str = "password=x\nRowan keeps opal pins in the study.";
+    const EXP_KEPT: &str = "Rowan keeps brass dials on the wall.";
+    const EXP_GONE: &str = "Rowan keeps jade bowls in the attic.";
+    const SHR_COMPILED: &str = "password=very-long-secret-value-1234567890\nSummary tail.";
+    const SHR_KEPT: &str = "Rowan keeps cedar chests in the hall.";
+    const SHR_GONE: &str = "Rowan keeps pearl combs in the drawer.";
+    let db = alpha_db("talk_forget_masked_compiled_bounds");
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-mask-exp', '*', 'concept', 'Expanding', $1),
+                ('page-mask-shrink', '*', 'concept', 'Shrinking', $2)",
+        &[&EXP_COMPILED, &SHR_COMPILED],
+    )
+    .await;
+    let exp_kept_id = line(&db, "page-mask-exp", "agent", EXP_KEPT).await;
+    let exp_gone_id = line(&db, "page-mask-exp", "agent", EXP_GONE).await;
+    let shr_kept_id = line(&db, "page-mask-shrink", "agent", SHR_KEPT).await;
+    let shr_gone_id = line(&db, "page-mask-shrink", "agent", SHR_GONE).await;
+    let exp_gone_ref = format!("line:{exp_gone_id}");
+    let shr_gone_ref = format!("line:{shr_gone_id}");
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_mask_exp", open {"ref": "page:page-mask-exp"}),
+            rcall!("call_open_mask_shr", open {"ref": "page:page-mask-shrink"}),
+            says("Opened masked pages."),
+            rcall!("call_forget_mask_exp", forget {"refs": [&exp_gone_ref]}),
+            says("Forgot first."),
+            rcall!("call_forget_mask_shr", forget {"refs": [&shr_gone_ref]}),
+            says("Forgot second."),
+        },
+    );
+    say_ok(&core, "Open both pages.").await;
+    db_exec(&db, "SELECT memory.stale_compiled('page-mask-exp')", &[]).await;
+    db_exec(&db, "SELECT memory.stale_compiled('page-mask-shrink')", &[]).await;
+    say_ok(&core, &format!("Forget {exp_gone_ref}.")).await;
+    say_ok(&core, &format!("Forget {shr_gone_ref}.")).await;
+
+    let next_body = m.requests().last().unwrap().body.to_string();
+    lacks! {
+        &next_body;
+        "Rowan keeps opal pins in the study.",
+        "ns in the study.",
+        "Summary tail.",
+        EXP_GONE,
+        SHR_GONE
+    };
+    has! { &next_body; EXP_KEPT, SHR_KEPT };
+
+    let exp_stored: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_mask_exp'",
+        &[],
+    )
+    .await;
+    let exp_text = serde_json::from_str::<Value>(&exp_stored).unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    lacks! { &exp_text; "Rowan keeps opal pins in the study.", "ns in the study.", EXP_GONE };
+    has! { &exp_text; "This item was forgotten.", &format!("[line:{exp_kept_id}] "), EXP_KEPT };
+
+    let shr_stored: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_mask_shr'",
+        &[],
+    )
+    .await;
+    let shr_text = serde_json::from_str::<Value>(&shr_stored).unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    lacks! { &shr_text; "Summary tail.", SHR_GONE };
+    has! { &shr_text; "This item was forgotten.", &format!("[line:{shr_kept_id}] "), SHR_KEPT };
+}

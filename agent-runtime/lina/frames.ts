@@ -106,6 +106,8 @@ export interface OpenFrame {
 	browser?: BrowserSpec;
 	/** The engine compacts the session itself; false leaves the session's length to the core. */
 	compaction: boolean;
+	/** Enable async jobs, shell auto-backgrounding, and core-owned detached subagent handoff. */
+	async_jobs: boolean;
 }
 export type RetryReason = "unavailable" | "check_failed" | "low_confidence";
 
@@ -146,6 +148,26 @@ export interface CountedFrame {
 	type: "counted";
 	id: string;
 }
+/** Core accepted or refused a detached subagent requested by `detach_task`. */
+export interface DetachAcceptedFrame {
+	type: "detach_accepted";
+	id: string;
+	job_id?: string;
+	error?: string;
+}
+export interface BackgroundItem {
+	id: string;
+	label: string;
+	status: "completed" | "failed";
+	text: string;
+	observed_at: number;
+	queued_at: number;
+}
+/** Detached job results queued for delivery at the next tool boundary (never mid-generation). */
+export interface BackgroundResultFrame {
+	type: "background_result";
+	items: BackgroundItem[];
+}
 
 export type CoreFrame =
 	| { type: "line"; line: string }
@@ -158,7 +180,9 @@ export type CoreFrame =
 	| ToolResultFrame
 	| VerdictFrame
 	| MaskedFrame
-	| CountedFrame;
+	| CountedFrame
+	| DetachAcceptedFrame
+	| BackgroundResultFrame;
 
 /** `search` asks about the files a running search found, not about a call: the core does not count it as a call. */
 export interface AskFrame {
@@ -252,6 +276,18 @@ export type EngineFrame =
 	| { type: "retry"; id: string; from: string; to: string; reason: RetryReason }
 	| { type: "command_declared"; call: string }
 	| { type: "command_started"; call: string; until: number | null }
+	| {
+			type: "detach_task";
+			id: string;
+			call: string;
+			label: string;
+			task: string;
+			context: string;
+			agent?: string;
+			agent_prompt?: string;
+			size?: "S" | "M" | "L";
+	  }
+	| { type: "background_delivered"; ids: string[]; delivered_at: number }
 	| { type: "held" }
 	| ({ type: "settled"; says: number } & Ending)
 	| { type: "noted"; note_id: string; outcome: "taken" | "queued" }
@@ -500,6 +536,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		worker_commands: opt(frame, "worker_commands", isBool, "a boolean") ?? false,
 		request_ids: opt(frame, "request_ids", isBool, "a boolean") ?? false,
 		compaction: opt(frame, "compaction", isBool, "a boolean") ?? false,
+		async_jobs: opt(frame, "async_jobs", isBool, "a boolean") ?? false,
 		...(round_limit !== undefined && { round_limit }),
 		...(browser && { browser }),
 		...(write !== undefined && { write }),
@@ -571,6 +608,31 @@ export function parseCoreFrame(line: string): CoreFrame {
 			return { type: "masked", id: str(frame, "id"), texts: req(frame, "texts", isStringList, "a list of strings") };
 		case "counted":
 			return { type: "counted", id: str(frame, "id") };
+		case "detach_accepted":
+			return {
+				type: "detach_accepted",
+				id: str(frame, "id"),
+				job_id: opt(frame, "job_id", isString, "a string"),
+				error: opt(frame, "error", isString, "a string"),
+			};
+		case "background_result": {
+			const rawItems = req(frame, "items", isObjList, "a list of objects");
+			const items: BackgroundItem[] = rawItems.map(item => {
+				const f = { ...item, type: "background_result" };
+				const status = req(f, "status", isString, "a string", 'in "items", ');
+				if (status !== "completed" && status !== "failed")
+					throw malformed("background_result", 'in "items", "status" must be "completed" or "failed"');
+				return {
+					id: req(f, "id", isString, "a string", 'in "items", '),
+					label: req(f, "label", isString, "a string", 'in "items", '),
+					status,
+					text: req(f, "text", isString, "a string", 'in "items", '),
+					observed_at: req(f, "observed_at", isNumber, "a number", 'in "items", '),
+					queued_at: req(f, "queued_at", isNumber, "a number", 'in "items", '),
+				};
+			});
+			return { type: "background_result", items };
+		}
 		default:
 			throw new FrameError("unknown_frame", `no frame is named "${frame.type}"`);
 	}

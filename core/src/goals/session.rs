@@ -23,7 +23,6 @@ use crate::quoted;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::input::Input;
 use crate::talk::{self, Kind, Opener, Said, Turn};
-use crate::text::one_line;
 use crate::world::others::{Other, others};
 
 const CONVERSATION: &str = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules) VALUES ($1, $2, 'goal', $3, $4)";
@@ -37,6 +36,12 @@ const TASK: &str = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND n = $
 /// A goal that follows another was opened by the person's correction, whose pictures and forwarded or pasted text its
 /// first turns read.
 const FOLLOWS: &str = "SELECT follows IS NOT NULL FROM goals.goals WHERE goal_id = $1";
+/// For a linked goal, the agent that handed the part down.
+const HANDED_BY: &str = "SELECT p.agent
+    FROM goals.goals g
+    JOIN goals.tasks t ON t.task_id = g.task_id
+    JOIN goals.goals p ON p.goal_id = t.goal_id
+    WHERE g.goal_id = $1";
 /// The person's decisions on the goal said in a message.
 const DECIDED_IN_WORDS: &str = "SELECT decision_id, message_id FROM goals.decisions
     WHERE goal_id = $1 AND origin = 'person' AND message_id IS NOT NULL";
@@ -489,6 +494,27 @@ async fn digest(
     let mut lines = vec![format!("Goal: {}", goal.title), dir];
     if let Some(expected) = record.get::<_, Option<&str>>("expected") {
         lines.push(format!("Expected: {expected}"));
+    }
+    if let Some(row) = tx.query_opt(HANDED_BY, &[g]).await? {
+        let from_id: &str = row.get(0);
+        let from_name = crate::world::others::others(tx, &goal.agent)
+            .await?
+            .into_iter()
+            .find(|o| o.id == from_id)
+            .map(|o| o.name)
+            .unwrap_or_default();
+        let who = if from_name.is_empty() || from_name == from_id {
+            format!("Handed by: {from_id}")
+        } else {
+            format!("Handed by: {from_name}, id {from_id}")
+        };
+        lines.push(who);
+        let card = briefing::agent_card(tx, &goal.agent, &AgentId::new(from_id)).await?;
+        if !card.is_empty() {
+            lines.push(String::new());
+            lines.push(card);
+            lines.push(String::new());
+        }
     }
     super::transfer::outstanding(tx, goal.conversation, &mut lines).await?;
     lines.push(format!("Stand: {reading}"));
@@ -999,17 +1025,11 @@ fn task_item(rows: &[Row]) -> fit::Item {
     let n: i32 = row.get(0);
     let (title, state, done_when, after): (&str, &str, &str, Vec<i32>) =
         (row.get(1), row.get(2), row.get(3), row.get(4));
-    let mut line = format!("{n}. {title} [{state}] done when: {done_when}");
-    if let Some(doer) = row.get::<_, Option<&str>>(10) {
-        let _ = write!(line, "; handed to {doer}");
-        if let Some(why) = row.get::<_, Option<&str>>(12) {
-            let _ = write!(line, ", whose goal stopped: {}", one_line(why));
-        }
-        let ended: &str = row.get(11);
-        if !ended.is_empty() {
-            let _ = write!(line, ": {ended}");
-        }
-    }
+    let mut line = if let Some(doer) = row.get::<_, Option<&str>>(10) {
+        super::handoff::part_line(n, title, state, done_when, doer, row.get(12), row.get(11))
+    } else {
+        format!("{n}. {title} [{state}] done when: {done_when}")
+    };
     for (i, a) in after.iter().enumerate() {
         let _ = write!(line, "{}{a}", if i == 0 { "; after " } else { ", " });
     }
