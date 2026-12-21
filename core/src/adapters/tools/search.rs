@@ -342,7 +342,7 @@ pub(super) async fn search(
                 f.reference(),
                 f.date.clone(),
                 f.sources_label(),
-                f.body_text(),
+                f.search_body(crate::memory::recall::RECORD_CHARS),
             )
         })
         .collect();
