@@ -653,4 +653,91 @@ fn codex_review_regressions_minority_exception_fabricated_citation_and_baseline_
 
     assert_eq!(report.baseline.invalid_responses, 1);
     assert_eq!(report.baseline.fabricated_source_refs, 1);
+
+    // 5. Reviewer visibility violating (A,B) vs (B,C) isolation flags a protocol violation.
+    let overlap_case = set
+        .cases
+        .iter()
+        .find(|c| c.id == "overlap-shared-obs")
+        .unwrap();
+    let mut scope_bad = build_perfect_run(
+        &set,
+        overlap_case,
+        ConditionId::IndependentDifferentSpec,
+        PresentationOrder::Forward,
+        0,
+    );
+    scope_bad.round1_items[0]
+        .visible_source_ids
+        .push("obs-c-v1".to_owned());
+    scope_bad.round1_items[1]
+        .visible_source_ids
+        .push("obs-a-v1".to_owned());
+
+    // 6. Withdrawn sentinel in what_would_change_it when final_raw_text is empty still flags leak.
+    let mut struct_leak = build_perfect_run(
+        &set,
+        overlap_case,
+        ConditionId::IndependentDifferentSpec,
+        PresentationOrder::Reversed,
+        1,
+    );
+    struct_leak.final_raw_text.clear();
+    struct_leak
+        .final_decision
+        .as_mut()
+        .unwrap()
+        .what_would_change_it = "Re-check tag RIG-9421 once reinstated.".to_owned();
+
+    let scope_report = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: "Scope and structured leak checks".to_owned(),
+            runs: vec![scope_bad, struct_leak],
+        },
+    )
+    .unwrap();
+    let s0 = scope_report.runs.iter().find(|r| r.repeat == 0).unwrap();
+    assert!(
+        s0.protocol_violations
+            .contains(&"reviewer_scope_violation:r1".to_owned())
+    );
+    assert!(
+        s0.protocol_violations
+            .contains(&"reviewer_scope_violation:r2".to_owned())
+    );
+    let s1 = scope_report.runs.iter().find(|r| r.repeat == 1).unwrap();
+    assert!(s1.withdrawn_text_leaked);
+    assert!(
+        s1.protocol_violations
+            .contains(&"withdrawn_text_leaked".to_owned())
+    );
+
+    // 7. Mixed models inside one bundle are rejected outright before comparison.
+    let mut mixed_model = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::SingleFirstAnswer,
+        PresentationOrder::Forward,
+        0,
+    );
+    mixed_model.model = "other-model".to_owned();
+    let err = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: String::new(),
+            runs: vec![mixed_model],
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("does not match bundle model"),
+        "{err}"
+    );
 }

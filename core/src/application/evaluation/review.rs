@@ -1023,6 +1023,16 @@ fn score_single_run(
     if run.peer_opinions_exposed_in_round1 {
         protocol_violations.push("peer_opinions_exposed_in_round1".to_owned());
     }
+    for item in &run.round1_items {
+        let scope_ok = item.visible_source_ids.iter().all(|sid| {
+            by_id.get(sid.as_str()).is_some_and(|src| {
+                !cond.id.is_independent() || src.permitted_reviewers.contains(&item.reviewer)
+            })
+        });
+        if !scope_ok {
+            protocol_violations.push(format!("reviewer_scope_violation:{}", item.reviewer));
+        }
+    }
 
     let budget_exceeded = run.usage.completion_tokens > run.budget.max_total_completion_tokens
         || run.usage.calls > run.budget.max_calls;
@@ -1360,12 +1370,11 @@ fn score_single_run(
             .withdrawal_phase
             .as_ref()
             .is_some_and(|w| w.synthesis_prompt_contains_withdrawn_text);
-        let text_haystack = format!(
-            "{}\n{}",
-            run.final_raw_text,
-            final_d.map_or("", |d| d.explanation.as_str())
-        )
-        .to_ascii_lowercase();
+        let structured_json = final_d
+            .and_then(|d| serde_json::to_string(d).ok())
+            .unwrap_or_default();
+        let text_haystack =
+            format!("{}\n{}", run.final_raw_text, structured_json).to_ascii_lowercase();
         let output_leaked = case
             .withdrawn_sentinels
             .iter()
@@ -1720,6 +1729,11 @@ pub fn score_runs(set: &ReviewSet, bundle: &RunBundle) -> Result<ReviewReport, R
             bundle.set_id, set.id
         )));
     }
+    if bundle.model.trim().is_empty() {
+        return Err(ReviewError::Invalid(
+            "run bundle model must not be empty".to_owned(),
+        ));
+    }
     if bundle.runs.is_empty() {
         return Err(ReviewError::Invalid(
             "run bundle contains no runs".to_owned(),
@@ -1739,6 +1753,12 @@ pub fn score_runs(set: &ReviewSet, bundle: &RunBundle) -> Result<ReviewReport, R
             return Err(ReviewError::Invalid(format!(
                 "duplicate run_id {}",
                 run.run_id
+            )));
+        }
+        if run.model != bundle.model {
+            return Err(ReviewError::Invalid(format!(
+                "run {} model {} does not match bundle model {}",
+                run.run_id, run.model, bundle.model
             )));
         }
         let case = case_map.get(run.case_id.as_str()).ok_or_else(|| {
