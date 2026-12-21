@@ -2330,3 +2330,58 @@ async fn a_superseded_manual_monitor_run_reading_is_refused() {
         0
     );
 }
+
+#[tokio::test]
+async fn a_partial_follow_up_update_keeps_its_due_time_and_monitor_instruction_gates_action() {
+    let (_db, s) = store("tick_partial_followup").await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let due = instant("2030-01-01T09:00:00Z");
+    let deadline = instant("2030-01-02T00:00:00Z");
+    let fu = set(
+        &s,
+        "fu-partial",
+        follow_up_change(due, "UTC", "Old prompt.", None),
+        now,
+    )
+    .await;
+    let updated = set(
+        &s,
+        "fu-partial",
+        RoutineChange {
+            prompt: Some("Updated prompt."),
+            ..Default::default()
+        },
+        now + TimeDelta::minutes(5),
+    )
+    .await;
+    assert_eq!(updated, fu);
+    let stored_due: DateTime<Utc> = q1::<SystemTime>(
+        &s,
+        "SELECT next_due FROM public.routines WHERE routine_id = $1",
+        &[&fu.0],
+    )
+    .await
+    .into();
+    assert_eq!(stored_due, due);
+    let fired = tick(&s, due).await.turns;
+    assert_eq!(fired.len(), 1);
+    assert!(fired[0].content.ends_with("Updated prompt."));
+
+    set(
+        &s,
+        "gated-mon",
+        structured_monitor("0 * * * *", "UTC", deadline),
+        due,
+    )
+    .await;
+    let mon_turn = tick(&s, due + TimeDelta::hours(1)).await.turns;
+    assert_eq!(mon_turn.len(), 1);
+    assert!(
+        mon_turn[0]
+            .content
+            .contains("Only if monitor_report_reading returns crossed: true"),
+        "{}",
+        mon_turn[0].content
+    );
+    assert!(mon_turn[0].content.ends_with("Alert the person."));
+}

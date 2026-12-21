@@ -20,7 +20,7 @@ const RECENT: &str = "SELECT EXISTS(SELECT FROM public.fires WHERE routine_id = 
 
 const STORED: &str = "SELECT kind, cron, zone, prompt, state, check_script,
         monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit,
-        monitor_deadline, follow_up_target_kind, follow_up_target_id
+        monitor_deadline, follow_up_target_kind, follow_up_target_id, next_due
     FROM public.routines
     WHERE keeper = $1 AND name = $2 AND state <> 'removed'";
 /// Existing active rows keep their id and conversation; removed rows free their name for reuse.
@@ -435,7 +435,7 @@ pub(super) struct MonitorSpec<'a> {
 pub(super) fn monitor_instruction(spec: MonitorSpec<'_>, action: &str) -> String {
     let condition = monitor_condition(spec.measure, spec.direction, spec.threshold, spec.unit);
     format!(
-        "Monitor check for: {}\nCondition: {condition}\nDeadline: {}\nRead the current value with your tools, then call monitor_report_reading with the numeric value (and an optional short note). If you cannot obtain a verified reading, call routine_report_failure instead.\n{action}",
+        "Monitor check for: {}\nCondition: {condition}\nDeadline: {}\nRead the current value with your tools, then call monitor_report_reading with the numeric value (and an optional short note). If you cannot obtain a verified reading, call routine_report_failure instead and do not perform the action below. Only if monitor_report_reading returns crossed: true (and not already_crossed):\n{action}",
         spec.reason,
         spec.deadline.to_rfc3339()
     )
@@ -827,7 +827,11 @@ async fn set_follow_up(
     if zone.parse::<Tz>().is_err() {
         return Ok(Err(RoutineError::Zone(zone)));
     }
-    let Some(at) = change.at else {
+    let Some(at) = change.at.or_else(|| {
+        stored
+            .and_then(|r| r.get::<_, Option<SystemTime>>(14))
+            .map(DateTime::<Utc>::from)
+    }) else {
         return Ok(Err(RoutineError::PastTime));
     };
     if at <= now {
