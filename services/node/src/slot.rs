@@ -775,24 +775,6 @@ pub fn default_runtime() -> Option<Runtime> {
         .find_map(|name| find_on_path(name).map(Runtime::new))
 }
 
-/// Returns true when `ledger.jsonl` records any container runtime object (`container`, `volume`,
-/// `network`, or `image`).
-pub fn ledger_has_oci_objects(node_folder: &Path) -> bool {
-    Ledger::in_folder(node_folder)
-        .read_all()
-        .is_ok_and(|entries| {
-            entries.iter().any(|e| {
-                matches!(
-                    e.kind,
-                    ObjectKind::Container
-                        | ObjectKind::Volume
-                        | ObjectKind::Network
-                        | ObjectKind::Image
-                )
-            })
-        })
-}
-
 fn sweep_once_full<F>(
     node_folder: &Path,
     runtime: Option<&Runtime>,
@@ -1064,15 +1046,20 @@ where
             let key = (run, claim_gen);
             touched_ids.insert((run, claim_gen, ObjectKind::Image, name.clone()));
             outcomes.entry(key).or_default();
-            match remove_image_counted(rt, &name) {
+            let removed = match inspect_image_ownership(rt, &name, &node_id, run, claim_gen) {
+                Ok(ImageOwnership::Missing | ImageOwnership::Foreign) => Ok(false),
+                Ok(ImageOwnership::Owned) => remove_image_counted(rt, &name),
+                Err(err) => Err(err),
+            };
+            match removed {
                 Ok(existed) => {
                     reclaimed_keys.insert((ObjectKind::Image, name.clone(), run, claim_gen));
                     if existed {
                         let freed = bytes;
                         outcomes.entry(key).or_default().reclaimed_bytes += freed;
                         report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(freed);
+                        report.removed_images.push(name);
                     }
-                    report.removed_images.push(name);
                 }
                 Err(err) => {
                     blocked.insert(key);
@@ -1578,6 +1565,51 @@ fn remove_container_counted(runtime: &Runtime, name: &str) -> Result<bool, Strin
 
 fn remove_volume_counted(runtime: &Runtime, name: &str) -> Result<bool, String> {
     run_remove_counted(runtime, &["volume", "rm", "-f", name])
+}
+
+enum ImageOwnership {
+    Missing,
+    Owned,
+    Foreign,
+}
+
+fn inspect_image_ownership(
+    runtime: &Runtime,
+    name: &str,
+    expected_node: &str,
+    expected_run: Uuid,
+    expected_gen: i64,
+) -> Result<ImageOwnership, String> {
+    let format = format!(
+        "{{{{.Id}}}}\t{{{{index .Config.Labels \"{RUN_LABEL}\"}}}}\t{{{{index .Config.Labels \"{EXPIRES_LABEL}\"}}}}\t{{{{index .Config.Labels \"{NODE_LABEL}\"}}}}\t{{{{index .Config.Labels \"{CLAIM_GEN_LABEL}\"}}}}\t{{{{range .RepoTags}}}}{{{{.}}}},{{{{end}}}}"
+    );
+    let output = Command::new(&runtime.binary)
+        .args(["image", "inspect", "--format", &format, name])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let lower = stderr.to_ascii_lowercase();
+        if lower.contains("no such") || lower.contains("not found") {
+            return Ok(ImageOwnership::Missing);
+        }
+        return Err(if stderr.is_empty() {
+            format!("exit status {}", output.status)
+        } else {
+            stderr
+        });
+    }
+    let rows = parse_inspected_image_rows(&String::from_utf8_lossy(&output.stdout), expected_node);
+    // Delete only when the image currently behind `name` matches this node, run, and generation.
+    if rows
+        .iter()
+        .any(|(_, run, _, claim_gen)| *run == expected_run && *claim_gen == expected_gen)
+    {
+        Ok(ImageOwnership::Owned)
+    } else {
+        Ok(ImageOwnership::Foreign)
+    }
 }
 
 fn remove_image_counted(runtime: &Runtime, name: &str) -> Result<bool, String> {

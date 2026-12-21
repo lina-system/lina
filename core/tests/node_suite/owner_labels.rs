@@ -38,7 +38,15 @@ for arg in "$@"; do
   fi
 done
 if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  if [ "${{3:-}}" = "--format" ]; then
+    case "${{4:-}}" in
+      *.Config.Labels*) exit 1 ;;
+    esac
+  fi
   printf 'sha256:test-image\n'
+  exit 0
+fi
+if [ "${{1:-}}" = "ps" ] || ([ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "network" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "ls" ]); then
   exit 0
 fi
 printf '%s\n' "$*" >> "{log}"
@@ -606,7 +614,15 @@ for arg in "$@"; do
   fi
 done
 if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  if [ "${{3:-}}" = "--format" ]; then
+    case "${{4:-}}" in
+      *.Config.Labels*) exit 1 ;;
+    esac
+  fi
   printf 'sha256:test-image\n'
+  exit 0
+fi
+if [ "${{1:-}}" = "ps" ] || ([ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "network" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "ls" ]); then
   exit 0
 fi
 if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "inspect" ]; then
@@ -738,6 +754,9 @@ for arg in "$@"; do
     exit 0
   fi
 done
+if [ "${{1:-}}" = "ps" ] || ([ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "network" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "ls" ]); then
+  exit 0
+fi
 printf '%s\n' "$*" >> "{log}"
 "#,
         log = log_file.display(),
@@ -894,7 +913,15 @@ for arg in "$@"; do
   fi
 done
 if [ "${1:-}" = "image" ] && [ "${2:-}" = "inspect" ]; then
+  if [ "${3:-}" = "--format" ]; then
+    case "${4:-}" in
+      *.Config.Labels*) exit 1 ;;
+    esac
+  fi
   printf 'sha256:test-image\n'
+  exit 0
+fi
+if [ "${1:-}" = "ps" ] || ([ "${1:-}" = "volume" ] && [ "${2:-}" = "ls" ]) || ([ "${1:-}" = "network" ] && [ "${2:-}" = "ls" ]) || ([ "${1:-}" = "image" ] && [ "${2:-}" = "ls" ]); then
   exit 0
 fi
 if [ "${1:-}" = "volume" ] && [ "${2:-}" = "inspect" ]; then
@@ -1039,7 +1066,15 @@ for arg in "$@"; do
   fi
 done
 if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  if [ "${{3:-}}" = "--format" ]; then
+    case "${{4:-}}" in
+      *.Config.Labels*) exit 1 ;;
+    esac
+  fi
   printf 'sha256:test-image\n'
+  exit 0
+fi
+if [ "${{1:-}}" = "ps" ] || ([ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "network" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "ls" ]); then
   exit 0
 fi
 if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "inspect" ]; then

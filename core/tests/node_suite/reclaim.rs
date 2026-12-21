@@ -52,12 +52,21 @@ if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
     case "$fmt" in
       *.Config.Labels*)
         shift 2
+        matched=0
         for target in "$@"; do
           for f in "$STATE"/*.image; do
             [ -f "$f" ] || continue
-            awk -F '\t' -v t="$target" '$1==t || $2==t {{ tags = ($1 == "<none>:<none>" ? "" : $1 ","); printf "%s\t%s\t%s\t%s\t%s\t%s\n", $2, $3, $4, $5, $6, tags }}' "$f"
+            row=$(awk -F '\t' -v t="$target" '$1==t || $2==t {{ tags = ($1 == "<none>:<none>" ? "" : $1 ","); printf "%s\t%s\t%s\t%s\t%s\t%s\n", $2, $3, $4, $5, $6, tags }}' "$f")
+            if [ -n "$row" ]; then
+              printf '%s\n' "$row"
+              matched=1
+            fi
           done
         done
+        if [ "$matched" = "0" ]; then
+          echo "Error: No such image: $*" >&2
+          exit 1
+        fi
         exit 0
         ;;
     esac
@@ -1387,4 +1396,94 @@ async fn ledger_ipc_rejects_non_oci_kinds_and_sweep_refuses_temp_dir_outside_run
         "expected symlink refusal error, got {:?}",
         report.errors
     );
+}
+
+#[test]
+fn failed_or_rebuilt_image_tag_never_deletes_foreign_image_and_host_sweep_discovers_dangling() {
+    let scratch = Scratch::new("reclaim_image_ownership");
+    let node_dir = scratch.0.join("node");
+    let rt_state = scratch.0.join("rt_state");
+    fs::create_dir_all(&node_dir).unwrap();
+    fs::create_dir_all(&rt_state).unwrap();
+    let rt_bin = fake_reclaim_runtime(&scratch.0, &rt_state);
+    let runtime = Runtime::new(&rt_bin);
+    let node_id = node_id_for_folder(&node_dir);
+    let ledger = Ledger::in_folder(&node_dir);
+    let now = unix_now();
+    let run = Uuid::new_v4();
+    let goal = Uuid::new_v4();
+    let gen1 = Owner::new(run, Some(goal), now + 3600)
+        .unwrap()
+        .with_node(node_id.clone())
+        .with_claim_generation(1);
+
+    // Pre-existing unlabelled image sharing a tag recorded before a failed gen-1 build.
+    fs::write(
+        rt_state.join("shared_tag.image"),
+        "shared:tag\tsha256:preexisting001\t\t0\t\t0\n",
+    )
+    .unwrap();
+    ledger
+        .record_with_size(ObjectKind::Image, "shared:tag", &gen1, 8192)
+        .unwrap();
+
+    // Active gen-2 rebuilt image sharing a tag recorded by stale gen-1.
+    fs::write(
+        rt_state.join("rebuilt_1.image"),
+        format!(
+            "rebuilt:1\tsha256:rebuiltgen2\t{run}\t{}\t{node_id}\t2\n",
+            now + 3600
+        ),
+    )
+    .unwrap();
+    ledger
+        .record_with_size(ObjectKind::Image, "rebuilt:1", &gen1, 4096)
+        .unwrap();
+
+    let first = sweep_once_with_assignments(
+        &node_dir,
+        Some(&runtime),
+        true,
+        &|r, g| r == run && g == 2,
+        &OsProcessTable,
+        now,
+    );
+    assert!(first.errors.is_empty(), "errors: {:?}", first.errors);
+    assert!(
+        first.removed_images.is_empty(),
+        "removed: {:?}",
+        first.removed_images
+    );
+    assert_eq!(first.reclaimed_bytes, 0);
+    assert!(rt_state.join("shared_tag.image").is_file());
+    assert!(rt_state.join("rebuilt_1.image").is_file());
+    assert!(ledger.read_all().unwrap().is_empty());
+
+    // Empty ledger + host-mode discovery (`query_runtime = true`) still finds and deletes
+    // an unrecorded dangling image left behind after a tag rebuild.
+    fs::write(
+        rt_state.join("host_dangling.image"),
+        format!(
+            "<none>:<none>\tsha256:hostdangle01\t{run}\t{}\t{node_id}\t1\n",
+            now + 3600
+        ),
+    )
+    .unwrap();
+    let host_discovery = sweep_once_with_assignments(
+        &node_dir,
+        Some(&runtime),
+        true,
+        &|r, g| r == run && g == 2,
+        &OsProcessTable,
+        now,
+    );
+    assert!(
+        host_discovery.errors.is_empty(),
+        "errors: {:?}",
+        host_discovery.errors
+    );
+    assert_eq!(host_discovery.removed_images, vec!["sha256:hostdangle01"]);
+    assert!(!rt_state.join("host_dangling.image").exists());
+    assert!(rt_state.join("shared_tag.image").is_file());
+    assert!(rt_state.join("rebuilt_1.image").is_file());
 }

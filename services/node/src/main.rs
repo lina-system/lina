@@ -458,15 +458,11 @@ async fn run_sweep(
             }
             all_reports.extend(report.reports);
         } else {
-            let host_rt = if slot::ledger_has_oci_objects(&folder) {
-                slot::default_runtime()
-            } else {
-                None
-            };
+            let host_rt = slot::default_runtime();
             let report = slot::sweep_once_with_assignments(
                 &folder,
                 host_rt.as_ref(),
-                false,
+                host_rt.is_some(),
                 &is_active_assignment,
                 &reclaim::OsProcessTable,
                 slot::unix_now(),
