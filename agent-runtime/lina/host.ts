@@ -1,7 +1,17 @@
 /** One session driven by wire frames (docs/core/engine.md). */
 import * as path from "node:path";
 import { ThinkingLevel } from "@lina-agent-runtime/agent-core";
-import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage, type Context, type Model, type PriorRequest, REQUEST_ID_HEADER, type StreamOptions } from "@lina-agent-runtime/ai";
+import {
+	type Api,
+	type AssistantMessage,
+	type AssistantMessageEvent,
+	AuthStorage,
+	type Context,
+	type Model,
+	type PriorRequest,
+	REQUEST_ID_HEADER,
+	type StreamOptions,
+} from "@lina-agent-runtime/ai";
 import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
 import { sendsImageInputOnWire } from "@lina-agent-runtime/ai/providers/vision-guard";
 import { extractRetryHint, logger, prompt } from "@lina-agent-runtime/utils";
@@ -105,7 +115,11 @@ const MODEL_ID = /^[A-Za-z0-9._:/@+-]{1,128}$/;
 /** Who in the run made a request, as the core's relay keeps it beside the request's id. */
 const REQUEST_BY_HEADER = "x-lina-request-by";
 const requestBy = (options: StreamOptions, lead: string | undefined): "run" | "subagent" | "summary" =>
-	options.initiatorOverride === "agent" ? "summary" : options.sessionId === undefined || options.sessionId === lead ? "run" : "subagent";
+	options.initiatorOverride === "agent"
+		? "summary"
+		: options.sessionId === undefined || options.sessionId === lead
+			? "run"
+			: "subagent";
 
 type UsageMarks = { subagent: true; selection: string; reasoning_effort?: string } | { compaction: true };
 type CoreBackgroundEntry = BackgroundItem & { deliveredAt?: number };
@@ -159,7 +173,11 @@ export class Engine {
 		this.#subagents = subagents;
 		this.#send = send;
 		this.#roundLimit = roundLimit;
-		this.#settle = new RpcSessionSettleWatcher(session, () => this.#agentSettled(), () => this.#queuing.size > 0);
+		this.#settle = new RpcSessionSettleWatcher(
+			session,
+			() => this.#agentSettled(),
+			() => this.#queuing.size > 0,
+		);
 		session.subscribe(event => this.#onEvent(event));
 		// Installed upfront so no timeout bypasses hold; a hold reaches the subagents through their own gate (SubagentGate).
 		session.agent.addBeforeModelCall(() => this.#gate());
@@ -406,7 +424,7 @@ export class Engine {
 			open.round_limit,
 			detaches,
 		);
-		session.yieldQueue.register<CoreBackgroundEntry>(CORE_BACKGROUND_MESSAGE_TYPE, {
+		session.yieldQueue?.register<CoreBackgroundEntry>(CORE_BACKGROUND_MESSAGE_TYPE, {
 			skipIdleFlush: true,
 			isStale: entry => engine.#deliveredBackgroundIds.has(entry.id),
 			build: entries => {
@@ -565,7 +583,7 @@ export class Engine {
 				if (listLeftoverProcesses(sid, heldShellProcesses(sid), []).length === 0) {
 					turn.hold = "reached";
 					this.#session.clearQueue();
-					this.#session.yieldQueue.clear(CORE_BACKGROUND_MESSAGE_TYPE);
+					this.#session.yieldQueue?.clear(CORE_BACKGROUND_MESSAGE_TYPE);
 				}
 			}
 			if (turn.hold !== "armed") return { stop: true };
@@ -612,14 +630,14 @@ export class Engine {
 		this.#subagents.pause();
 		if (this.#queuing.size > 0) await Promise.all(this.#queuing);
 		this.#session.clearQueue();
-		this.#session.yieldQueue.clear(CORE_BACKGROUND_MESSAGE_TYPE);
+		this.#session.yieldQueue?.clear(CORE_BACKGROUND_MESSAGE_TYPE);
 		await this.#session.abort();
 		await this.#settle.check();
 		this.#settled(id);
 	}
 
 	#enqueueBackground(items: readonly BackgroundItem[]): void {
-		if (this.#turn.phase !== "running") return;
+		if (this.#turn.phase !== "running" || !this.#session.yieldQueue) return;
 		for (const item of items) {
 			if (this.#deliveredBackgroundIds.has(item.id) || this.#queuedBackgroundIds.has(item.id)) continue;
 			const entry: CoreBackgroundEntry = { ...item };
@@ -743,7 +761,8 @@ export class Engine {
 
 	/** One frame for each HTTP request of `message`: those another request replaced, then its own. */
 	#sendUsage(
-		message: Omit<PriorRequest, "duration"> & Pick<Partial<AssistantMessage>, "errorMessage" | "stopDetails" | "priorRequests">,
+		message: Omit<PriorRequest, "duration"> &
+			Pick<Partial<AssistantMessage>, "errorMessage" | "stopDetails" | "priorRequests">,
 		firstTokenMs?: number,
 		marks?: UsageMarks,
 	): void {
@@ -758,7 +777,8 @@ export class Engine {
 	}
 
 	#sendRequestUsage(
-		message: Omit<PriorRequest, "duration" | "timestamp"> & Pick<Partial<AssistantMessage>, "errorMessage" | "stopDetails">,
+		message: Omit<PriorRequest, "duration" | "timestamp"> &
+			Pick<Partial<AssistantMessage>, "errorMessage" | "stopDetails">,
 		startedAt: number,
 		durationMs: number,
 		firstTokenMs: number | undefined,
@@ -825,7 +845,7 @@ export class Engine {
 
 	#finishTurn(ending: Ending): void {
 		this.#turn = { phase: "idle" };
-		this.#session.yieldQueue.clear(CORE_BACKGROUND_MESSAGE_TYPE);
+		this.#session.yieldQueue?.clear(CORE_BACKGROUND_MESSAGE_TYPE);
 		const says = this.#says;
 		this.#says = 0;
 		this.#send({ type: "settled", says, ...ending });

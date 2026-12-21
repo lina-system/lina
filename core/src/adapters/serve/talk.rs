@@ -596,6 +596,17 @@ async fn stop(State(app): AppState, Path(agent): Path<String>, uri: Uri) -> Stat
         crate::store::report(&error);
         return StatusCode::INTERNAL_SERVER_ERROR;
     }
+    if let Err(error) = talk::background::cancel_for_stop(
+        &app.services.store,
+        &app.services.background,
+        &agent,
+        message.as_deref(),
+    )
+    .await
+    {
+        crate::store::report(&error);
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    }
     StatusCode::NO_CONTENT
 }
 
@@ -1042,18 +1053,34 @@ fn keep(app: &Arc<App>) {
 pub(super) async fn background_wakes(app: Arc<App>) {
     let mut bg = app.services.background.subscribe();
     let mut commits = app.services.store.subscribe();
+    let mut last_event: Option<i64> = None;
     let mut looked = Instant::now();
     let mut first = true;
     loop {
-        if !first {
-            tokio::select! {
-                res = bg.changed() => if res.is_err() { return; },
-                res = commits.changed() => if res.is_err() { return; },
-            }
+        let woke_by_bg = if first {
+            first = false;
+            true
+        } else {
+            let by_bg = tokio::select! {
+                res = bg.changed() => if res.is_err() { return; } else { true },
+                res = commits.changed() => if res.is_err() { return; } else { false },
+            };
             tokio::time::sleep_until(looked + GAP).await;
-        }
-        first = false;
+            by_bg
+        };
         looked = Instant::now();
+        // `store.subscribe()` also fires for our own read transactions; gate commit wakes on `events.seq`.
+        let last = match app.services.store.last_event().await {
+            Ok(last) => last,
+            Err(error) => {
+                crate::store::report(&error);
+                continue;
+            }
+        };
+        if !woke_by_bg && last_event == Some(last) {
+            continue;
+        }
+        last_event = Some(last);
         let ready = match talk::background::pending_conversations(&app.services.store).await {
             Ok(ready) => ready,
             Err(error) => {

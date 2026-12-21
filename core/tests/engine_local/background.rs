@@ -470,3 +470,91 @@ async fn cancellation_replacement_and_restart_enforce_eligibility_and_deliver_on
         2
     );
 }
+
+#[tokio::test]
+async fn hosted_stop_cancels_running_detached_job_without_waking() {
+    let stand_in = StandIn::new("engine-bg", "stop");
+    let (db, _magpie, core, store) = start_server("stop", &stand_in).await;
+    let owner = owner_client(&db).await;
+    let agent = AgentId::new("alpha");
+    let release_file = stand_in.home.join("release-stop");
+    let _ = std::fs::remove_file(&release_file);
+    let subagent_line = json!({
+        "type": "message",
+        "id": "sub_stop",
+        "message": {"role": "assistant", "content": [{"type": "text", "text": "Late stopped finding."}]}
+    })
+    .to_string();
+    let detached_task = format!(
+        "await:{}",
+        json!([
+            {"type": "wait", "file": release_file.to_str().unwrap()},
+            {"type": "line", "line": subagent_line},
+            {"type": "settled", "says": 1, "outcome": "completed"}
+        ])
+    );
+    stand_in.next(&[
+        json!({
+            "type": "detach_task",
+            "id": "d_stop",
+            "call": "call_stop",
+            "label": "Long check",
+            "task": detached_task,
+            "context": ""
+        }),
+        json!({"type": "wait", "for": "detach_accepted"}),
+        answer_frame("a_stop", Some(1), "Started."),
+    ]);
+    let _ = send_talk(&core, "Start a background check.").await;
+    wait_until("turn 1 completes", async || {
+        (scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM talk.turns WHERE state = 'complete'",
+            &[],
+        )
+        .await
+            == 1)
+            .then_some(())
+    })
+    .await;
+    let accepted = stand_in.of("detach_accepted").into_iter().next().unwrap();
+    let job_id = Uuid::parse_str(accepted["job_id"].as_str().unwrap()).unwrap();
+    wait_until("detached subagent opened", async || {
+        stand_in
+            .of("open")
+            .into_iter()
+            .any(|f| f["session"].as_str().is_some_and(|s| s.starts_with("bg-")))
+            .then_some(())
+    })
+    .await;
+
+    let resp = client()
+        .post(format!("{}/agents/alpha/talk/stop", api(&core)))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 204);
+
+    let rec = background::job(&store, &agent, job_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rec.state, "cancelled");
+    assert!(rec.cancelled_at.is_some());
+    assert!(rec.queued_at.is_none() && rec.delivered_at.is_none());
+
+    // Releasing the file after hosted stop must never queue or create a wake turn.
+    std::fs::write(&release_file, "go").unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let after = background::job(&store, &agent, job_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.state, "cancelled");
+    assert!(after.queued_at.is_none() && after.delivered_at.is_none());
+    assert_eq!(
+        scalar::<i64>(&owner, "SELECT count(*) FROM talk.turns", &[]).await,
+        1
+    );
+}

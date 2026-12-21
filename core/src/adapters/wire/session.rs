@@ -63,6 +63,7 @@ enum Phase {
         open: Box<Open>,
         lines: Vec<String>,
         said: Vec<ToEngine>,
+        background_results: Vec<ToEngine>,
     },
     Open,
     Ended,
@@ -170,7 +171,7 @@ impl Session {
         let mut given: Vec<String> = open.env.0.values().cloned().collect();
         given.extend(super::servers::connector_secrets(&open.mcp_servers));
         given.sort_by_key(|v| Reverse(v.len()));
-        let phase = Phase::Starting { open: Box::new(open), lines, said: Vec::new() };
+        let phase = Phase::Starting { open: Box::new(open), lines, said: Vec::new(), background_results: Vec::new() };
         let s = Self { phase, unsettled: Unsettled::default(), calls: BTreeSet::new(), asks: BTreeSet::new(), detaches: BTreeSet::new(), secrets: given, empty_ok: false };
         (s, vec![Act::Arm(Timer::Start)])
     }
@@ -246,11 +247,12 @@ impl Session {
     #[rustfmt::skip]
     fn hello(&mut self, version: u32) -> Vec<Act> {
         match mem::replace(&mut self.phase, Phase::Open) {
-            Phase::Starting { open, lines, said } if version == VERSION => {
+            Phase::Starting { open, lines, said, background_results } if version == VERSION => {
                 let mut acts = vec![Act::Disarm];
                 acts.extend(lines.into_iter().map(|line| Act::Send(ToEngine::Line { line })));
                 acts.push(Act::Send(ToEngine::Open { version: VERSION, open }));
                 for frame in said { self.unsettled.says += 1; acts.push(Act::Send(frame)); }
+                acts.extend(background_results.into_iter().map(Act::Send));
                 acts
             }
             Phase::Starting { .. } => self.end(End::Version),
@@ -308,7 +310,8 @@ impl Session {
     #[rustfmt::skip]
     pub fn stop(&mut self) -> Vec<Act> {
         match &mut self.phase {
-            Phase::Starting { said, .. } if !said.is_empty() => {
+            Phase::Starting { said, background_results, .. } if !said.is_empty() => {
+                background_results.clear();
                 let says = u32::try_from(mem::take(said).len()).unwrap_or(u32::MAX);
                 vec![Act::Emit(Event::Settled { says, outcome: Outcome::Stopped })]
             }
@@ -338,10 +341,17 @@ impl Session {
 
     #[rustfmt::skip]
     pub fn background_result(&mut self, items: Vec<BackgroundItem>) -> Vec<Act> {
-        if matches!(self.phase, Phase::Open) && !items.is_empty() {
-            vec![Act::Send(ToEngine::BackgroundResult { items })]
-        } else {
-            Vec::new()
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let frame = ToEngine::BackgroundResult { items };
+        match &mut self.phase {
+            Phase::Starting { background_results, .. } => {
+                background_results.push(frame);
+                Vec::new()
+            }
+            Phase::Open => vec![Act::Send(frame)],
+            Phase::Ended => Vec::new(),
         }
     }
 
@@ -388,6 +398,40 @@ mod tests {
     }
 
     fn settled(says: u32, outcome: Outcome) -> FromEngine { FromEngine::Settled(Settled { says, outcome }) }
+
+    #[test]
+    fn background_results_buffer_through_startup_without_counting_as_says() {
+        let (mut s, _) = Session::start(open(), vec![]);
+        let item = BackgroundItem {
+            id: uuid::Uuid::nil(),
+            label: "Compare".into(),
+            status: crate::wire::frame::BackgroundStatus::Completed,
+            text: "A is smaller.".into(),
+            observed_at: 10,
+            queued_at: 20,
+        };
+        assert!(s.say("hi", When::Now, None).is_empty());
+        assert!(s.background_result(vec![item]).is_empty());
+        let acts = s.frame(FromEngine::Hello { version: VERSION, build: None });
+        assert!(matches!(acts[..], [Act::Disarm, Act::Send(ToEngine::Open { .. }), Act::Send(ToEngine::Say { .. }), Act::Send(ToEngine::BackgroundResult { .. })]));
+        // Buffered background_result must not inflate unsettled `say` count.
+        assert_eq!(s.stop().len(), 2);
+
+        let (mut stopped, _) = Session::start(open(), vec![]);
+        let item2 = BackgroundItem {
+            id: uuid::Uuid::nil(),
+            label: "Drop".into(),
+            status: crate::wire::frame::BackgroundStatus::Completed,
+            text: "Ignored.".into(),
+            observed_at: 10,
+            queued_at: 20,
+        };
+        assert!(stopped.say("hi", When::Now, None).is_empty());
+        assert!(stopped.background_result(vec![item2]).is_empty());
+        assert_eq!(stopped.stop(), vec![Act::Emit(Event::Settled { says: 1, outcome: Outcome::Stopped })]);
+        let after_stop = stopped.frame(FromEngine::Hello { version: VERSION, build: None });
+        assert!(matches!(after_stop[..], [Act::Disarm, Act::Send(ToEngine::Open { .. })]));
+    }
 
     #[test]
     fn startup_queuing_and_stop_before_hello() {

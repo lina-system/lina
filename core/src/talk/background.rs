@@ -323,6 +323,55 @@ pub async fn cancel_conversation(
     Ok(count)
 }
 
+/// Cancels unfinished detached jobs when the hosted stop endpoint stops an agent's talk or one message.
+pub async fn cancel_for_stop(
+    store: &Store,
+    background: &Background,
+    agent: &AgentId,
+    message_uid: Option<&str>,
+) -> Result<u64, StoreError> {
+    let ids: Vec<Uuid> = store
+        .scoped(agent, async |tx| {
+            let rows = match message_uid {
+                Some(uid) => {
+                    tx.query(
+                        "UPDATE talk.background_jobs j
+                         SET state = 'cancelled', cancelled_at = clock_timestamp(), result_text = NULL, error_text = NULL
+                         FROM talk.conversations c
+                         WHERE j.conversation_id = c.conversation_id AND j.agent_id = c.agent_id
+                           AND j.agent_id = $1 AND c.kind = 'app' AND j.origin_message_uid = $2
+                           AND j.state IN ('running', 'observed', 'queued')
+                         RETURNING j.job_id",
+                        &[&agent.as_str(), &uid],
+                    )
+                    .await?
+                }
+                None => {
+                    tx.query(
+                        "UPDATE talk.background_jobs j
+                         SET state = 'cancelled', cancelled_at = clock_timestamp(), result_text = NULL, error_text = NULL
+                         FROM talk.conversations c
+                         WHERE j.conversation_id = c.conversation_id AND j.agent_id = c.agent_id
+                           AND j.agent_id = $1 AND c.kind = 'app'
+                           AND j.state IN ('running', 'observed', 'queued')
+                         RETURNING j.job_id",
+                        &[&agent.as_str()],
+                    )
+                    .await?
+                }
+            };
+            Ok(rows.into_iter().map(|r| r.get::<_, Uuid>(0)).collect())
+        })
+        .await?;
+    for id in &ids {
+        background.cancel_live(*id);
+    }
+    if !ids.is_empty() {
+        background.notify();
+    }
+    Ok(u64::try_from(ids.len()).unwrap_or(u64::MAX))
+}
+
 /// Advances `talk.conversations.session_epoch` so any job started in the previous session becomes
 /// stale and can never be applied to the replacement session.
 pub async fn replace_session(
@@ -806,6 +855,9 @@ async fn run_detached(
     env: &DetachedEnv,
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<String, String> {
+    if *cancel_rx.borrow() {
+        return Err("cancelled".to_owned());
+    }
     let services = host_env.services();
     let chosen = env
         .request
@@ -911,9 +963,11 @@ async fn run_detached(
     let mut seen_ids = HashSet::new();
     let outcome = loop {
         tokio::select! {
-            _ = cancel_rx.changed(), if *cancel_rx.borrow() => {
-                handle.stop();
-                break Err("cancelled".to_owned());
+            _ = cancel_rx.changed(), if !*cancel_rx.borrow() => {
+                if *cancel_rx.borrow() {
+                    handle.stop();
+                    break Err("cancelled".to_owned());
+                }
             }
             report = reports.recv() => match report {
                 Some(Report::Event(Event::Ask(ask))) => {
