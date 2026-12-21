@@ -614,6 +614,7 @@ pub(crate) async fn pass(
     let went = go_ahead(store, now).await;
     show_held(store, now).await;
     crate::memory::channel_notice::channel_notices(store, now).await;
+    super::proposals::open_pending_logged(store).await;
     let selected = store
         .shared(async |tx| {
             let mut next = Cursor {

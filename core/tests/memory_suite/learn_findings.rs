@@ -1,0 +1,1494 @@
+use std::fs;
+use std::path::Path;
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime};
+
+use lina_core::forge::{Author, BRAIN, Change, Forge, Git};
+use lina_core::goals;
+use lina_core::memory::forget::{self, Scope, TargetRef};
+use lina_core::memory::learn::{
+    self, COOLDOWN, EditOutcome, EvidenceInput, RestoreOutcome, RevertOutcome, ReviewStatus,
+    StepOutcome, findings,
+};
+use lina_core::memory::{briefing, pages, reads};
+use lina_core::store::AgentId;
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use uuid::Uuid;
+
+use crate::magpie::{Magpie, Reply};
+use crate::{db_init, git_cfg, open_conv, owner, store, tmp_dir};
+
+fn reply(outcome: &str, reason_code: &str, rationale: &str, finding: Option<Value>) -> Reply {
+    let body = json!({
+        "outcome": outcome,
+        "reason_code": reason_code,
+        "rationale": rationale,
+        "finding": finding,
+    })
+    .to_string();
+    let usage = json!({"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70});
+    Reply::Stream(vec![body], Some(usage))
+}
+
+fn system_prompt(body: &Value) -> String {
+    body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "system")
+        .unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn user_prompt(body: &Value) -> String {
+    body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user")
+        .unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn sha256_hex(text: &str) -> String {
+    base16ct::lower::encode_string(&Sha256::digest(text.as_bytes()))
+}
+
+fn repository(root: &Path) -> Git {
+    git_cfg(
+        root,
+        &[],
+        &["init", "--bare", "--initial-branch=main", "brain.git"],
+    );
+    Git::new(&format!("file://{}/{{repo}}.git", root.display()), root)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn seed_source_span(
+    o: &tokio_postgres::Client,
+    s: &lina_core::store::Store,
+    agent: &str,
+    conv: Uuid,
+    uid: &str,
+    body: &str,
+    start: i32,
+    end: i32,
+) -> (Uuid, i64, i64, String) {
+    let turn = Uuid::new_v4();
+    ex!(
+        o,
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, $2, $3, 'complete', 'test-model', 'medium')",
+        turn,
+        agent,
+        conv
+    );
+    let sha = sha256_hex(body);
+    let conv_str = conv.to_string();
+    let msg_id: i64 = q1!(
+        o,
+        "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, role, content, content_sha256, speaker, grade, ts, turn_id)
+         VALUES ($1, 'agent', $2, $3, 'tool', $4, $5, NULL, 'external', now(), $6) RETURNING message_id",
+        uid,
+        agent,
+        conv_str,
+        body,
+        sha,
+        turn
+    );
+    let source_id: i64 = q1!(
+        o,
+        "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+         VALUES ($1, $2, $3, 'file', $4, $5, $6, $7) RETURNING source_id",
+        agent,
+        turn,
+        msg_id,
+        uid,
+        sha,
+        body.len() as i64,
+        body
+    );
+    let span_id: i64 = sc! { s, agent, |tx| {
+        Ok(tx.query_one("SELECT memory.add_span($1, $2, $3)", &[&source_id, &start, &end]).await?.get(0))
+    }};
+    (turn, source_id, span_id, format!("source:file:{sha}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn add_ev_with_spans(
+    s: &lina_core::store::Store,
+    agent: &str,
+    event_key: &str,
+    session_id: &str,
+    source_key: &str,
+    subject: &str,
+    summary: &str,
+    spans: &[i64],
+) -> bool {
+    let srcs = vec![source_key.to_owned()];
+    let subjs = vec![subject.to_owned()];
+    sc! { s, agent, |tx| {
+        learn::record_evidence_with_spans(tx, &EvidenceInput {
+            kind: "page_change",
+            event_key,
+            session_id,
+            sources: &srcs,
+            subjects: &subjs,
+            summary,
+            goal_id: None,
+            page_slug: None,
+            line_id: None,
+        }, spans).await
+    }}
+}
+
+fn tree_digest(dir: &Path) -> String {
+    let mut entries = Vec::new();
+    collect_files(dir, dir, &mut entries);
+    entries.sort();
+    let mut h = Sha256::new();
+    for (rel, bytes) in entries {
+        h.update(rel.as_bytes());
+        h.update([0]);
+        h.update(bytes);
+        h.update([0]);
+    }
+    base16ct::lower::encode_string(&h.finalize())
+}
+
+fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files(root, &path, out);
+        } else {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            out.push((rel, fs::read(&path).unwrap()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn finding_versions_require_two_spans_two_sources_refuse_stale_and_unshown_ids() {
+    let db = db_init("learn_findings_versions", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+
+    let body1 = "Invoice 101 missing PO line.";
+    let body2 = "Report 202 missing PO line.";
+    let (_, _, sp1a, key1) =
+        seed_source_span(&o, &s, "alpha", conv1, "f-m1", body1, 0, body1.len() as i32).await;
+    let sp1b: i64 = sc! { &s, "alpha", |tx| {
+        let sid: i64 = tx.query_one("SELECT source_id FROM memory.spans WHERE span_id = $1", &[&sp1a]).await?.get(0);
+        Ok(tx.query_one("SELECT memory.add_span($1, 0, 11)", &[&sid]).await?.get(0))
+    }};
+    let (_, _, sp2, key2) =
+        seed_source_span(&o, &s, "alpha", conv2, "f-m2", body2, 0, body2.len() as i32).await;
+
+    // Seed an active fixed rule to verify rules_changed blocks saving findings.
+    let rule_turn = Uuid::new_v4();
+    ex!(
+        o,
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, 'alpha', $2, 'complete', 'test-model', 'medium')",
+        rule_turn,
+        conv1
+    );
+    ex!(
+        o,
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, role, content, content_sha256, speaker, grade, ts, turn_id)
+         VALUES ('r1', 'agent', 'alpha', 's1', 'user', 'Rule one.', 'rh1', 'owner', 'owner', now(), $1),
+                ('r2', 'agent', 'alpha', 's1', 'user', 'Rule two.', 'rh2', 'owner', 'owner', now(), $1)",
+        rule_turn
+    );
+    let rule_id = Uuid::new_v4();
+    sc! { &s, "alpha", |tx| {
+        tx.execute(
+            "SELECT memory.record_standing_rule($1::uuid, 'r1', 'conduct', 'all', '*', NULL, 'Rule one.')",
+            &[&rule_id],
+        ).await?;
+        Ok(())
+    }};
+
+    let (release, gate) = mpsc::channel();
+    let magpie = Magpie::start(vec![
+        // 1. Only 1 span -> refused (insufficient_spans).
+        reply(
+            "kept",
+            "pattern_kept",
+            "too few",
+            Some(json!({"title":"Check PO","summary":"Always verify PO","spans":[sp1a]})),
+        ),
+        // 2. Two spans from the same source -> refused (insufficient_spans).
+        reply(
+            "kept",
+            "pattern_kept",
+            "same src",
+            Some(json!({"title":"Check PO","summary":"Always verify PO","spans":[sp1a, sp1b]})),
+        ),
+        // 3. Unshown span id -> refused (uncited_id).
+        reply(
+            "kept",
+            "pattern_kept",
+            "invented id",
+            Some(
+                json!({"title":"Check PO","summary":"Always verify PO","spans":[sp1a, 999_999_999]}),
+            ),
+        ),
+        // 4. Valid kept finding (2 spans, 2 distinct sources) -> v1 saved!
+        reply(
+            "kept",
+            "pattern_kept",
+            "Both independent sessions verified PO lines.",
+            Some(json!({
+                "finding_key": "check-po-line",
+                "title": "Check PO line",
+                "summary": "Verify PO line before closing.",
+                "when_applies": "Before closing invoice or report reviews.",
+                "steps": ["Match PO number", "Confirm line total"],
+                "checks": ["PO line is non-empty"],
+                "limits": ["Skip drafts without PO"],
+                "spans": [sp1a, sp2],
+                "sources": [key1, key2],
+            })),
+        ),
+        // 5. Rules change mid-flight -> deferred / rules_changed, no new version!
+        Reply::Gated(
+            vec![
+                json!({
+                    "outcome": "kept",
+                    "reason_code": "pattern_kept",
+                    "rationale": "late",
+                    "finding": {"title":"Late","summary":"Should not save","spans":[sp1a, sp2]}
+                })
+                .to_string(),
+            ],
+            gate,
+        ),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let mut t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_780_000_000);
+
+    // Run attempts 1-4 (refusing 1, 2, 3; saving 4).
+    for i in 0..4 {
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            &format!("a-{i}"),
+            &conv1.to_string(),
+            &key1,
+            &format!("sub:a:{i}"),
+            "Inv check",
+            &[sp1a, sp1b],
+        )
+        .await;
+        assert!(
+            add_ev_with_spans(
+                &s,
+                "alpha",
+                &format!("b-{i}"),
+                &conv2.to_string(),
+                &key2,
+                &format!("sub:b:{i}"),
+                "Rep check",
+                &[sp2],
+            )
+            .await
+        );
+        let StepOutcome::Settled(rec) = learn::step_at(&s, &gateway, &agent, t).await.unwrap()
+        else {
+            panic!("expected settle on step {i}");
+        };
+        if i == 0 {
+            let sys = system_prompt(&magpie.requests()[0].body);
+            assert!(sys.contains("Deferring is the default"));
+            assert!(sys.contains("fixed rules come first"));
+            assert!(sys.contains("Every cited id must be one you were shown"));
+            eq!(rec.status, ReviewStatus::Failed);
+            eq!(rec.reason_code, "insufficient_spans");
+            eq!(cnt!(o, "memory.findings"), 0);
+        } else if i == 1 {
+            eq!(rec.status, ReviewStatus::Failed);
+            eq!(rec.reason_code, "insufficient_spans");
+            eq!(cnt!(o, "memory.findings"), 0);
+        } else if i == 2 {
+            eq!(rec.status, ReviewStatus::Failed);
+            eq!(rec.reason_code, "uncited_id");
+            eq!(cnt!(o, "memory.findings"), 0);
+        } else {
+            eq!(rec.status, ReviewStatus::Kept);
+            eq!(cnt!(o, "memory.findings"), 1);
+            eq!(cnt!(o, "memory.finding_versions"), 1);
+            assert!(cnt!(o, "memory.finding_version_spans") >= 2);
+        }
+        t += COOLDOWN;
+    }
+
+    let fid: Uuid = q1!(o, "SELECT finding_id FROM memory.findings");
+    // Patch the mock reply queue placeholder? Better: run attempts 5 & 6 with a fresh Magpie carrying `fid`.
+    let magpie2 = Magpie::start(vec![
+        reply(
+            "refined",
+            "pattern_refined",
+            "Added tax check.",
+            Some(json!({
+                "title": "Check PO line",
+                "summary": "Verify PO line and tax before closing.",
+                "when_applies": "Before closing invoice or report reviews.",
+                "steps": ["Match PO number", "Confirm line total and tax"],
+                "checks": ["PO line and tax are non-empty"],
+                "limits": ["Skip drafts without PO"],
+                "spans": [sp1a, sp2],
+                "refines": {"finding_id": fid, "base_version": 1},
+            })),
+        ),
+        reply(
+            "refined",
+            "pattern_refined",
+            "Stale base.",
+            Some(json!({
+                "title": "Check PO line",
+                "summary": "Should be refused.",
+                "spans": [sp1a, sp2],
+                "refines": {"finding_id": fid, "base_version": 1},
+            })),
+        ),
+    ]);
+    let gateway2 = lina_core::model::Magpie::new(&magpie2.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    // Move past rolling 24h day cap cleanly.
+    t += Duration::from_secs(24 * 3600);
+
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "r-a",
+        &conv1.to_string(),
+        &key1,
+        "sub:r:a",
+        "Inv",
+        &[sp1a],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "r-b",
+            &conv2.to_string(),
+            &key2,
+            "sub:r:b",
+            "Rep",
+            &[sp2],
+        )
+        .await
+    );
+    let StepOutcome::Settled(refined) = learn::step_at(&s, &gateway2, &agent, t).await.unwrap()
+    else {
+        panic!("expected refined");
+    };
+    eq!(refined.status, ReviewStatus::Refined);
+    assert!(user_prompt(&magpie2.requests()[0].body).contains(&fid.to_string()));
+
+    let v2 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 2).await }.unwrap();
+    eq!(
+        v2.previous_summary.as_deref(),
+        Some("Verify PO line before closing.")
+    );
+    eq!(v2.summary, "Verify PO line and tax before closing.");
+
+    // Stale refinement targeting base_version = 1 when current is 2.
+    t += COOLDOWN;
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "s-a",
+        &conv1.to_string(),
+        &key1,
+        "sub:s:a",
+        "Inv",
+        &[sp1a],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "s-b",
+            &conv2.to_string(),
+            &key2,
+            "sub:s:b",
+            "Rep",
+            &[sp2],
+        )
+        .await
+    );
+    let StepOutcome::Settled(stale) = learn::step_at(&s, &gateway2, &agent, t).await.unwrap()
+    else {
+        panic!("expected stale refusal");
+    };
+    eq!(stale.status, ReviewStatus::Failed);
+    eq!(stale.reason_code, "stale_version");
+    eq!(cnt!(o, "memory.finding_versions"), 2);
+
+    // Rules changed mid-flight -> deferred / rules_changed, no finding written.
+    t += Duration::from_secs(24 * 3600);
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "rc-a",
+        &conv1.to_string(),
+        &key1,
+        "sub:rc:a",
+        "Inv",
+        &[sp1a],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "rc-b",
+            &conv2.to_string(),
+            &key2,
+            "sub:rc:b",
+            "Rep",
+            &[sp2],
+        )
+        .await
+    );
+    let s_bg = s.clone();
+    let a_bg = agent.clone();
+    let task = tokio::spawn(async move { learn::step_at(&s_bg, &gateway, &a_bg, t).await });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while magpie.requests().len() < 5 {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    sc! { &s, "alpha", |tx| {
+        tx.execute(
+            "SELECT memory.record_standing_rule($1::uuid, 'r2', 'conduct', 'all', '*', NULL, 'Rule two.')",
+            &[&rule_id],
+        ).await?;
+        Ok(())
+    }};
+    release.send(()).unwrap();
+    let StepOutcome::Settled(rc) = task.await.unwrap().unwrap() else {
+        panic!("expected rules_changed");
+    };
+    eq!(rc.status, ReviewStatus::Deferred);
+    eq!(rc.reason_code, "rules_changed");
+    eq!(cnt!(o, "memory.findings"), 1);
+    eq!(cnt!(o, "memory.finding_versions"), 2);
+}
+
+#[tokio::test]
+async fn library_proposal_dedup_and_public_issue_approval_floor() {
+    let db = db_init("learn_proposals", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+
+    let (_, _, sp1, key1) =
+        seed_source_span(&o, &s, "alpha", conv1, "p-m1", "Source A text", 0, 13).await;
+    let (_, _, sp2, key2) =
+        seed_source_span(&o, &s, "alpha", conv2, "p-m2", "Source B text", 0, 13).await;
+
+    let magpie = Magpie::start(vec![
+        // 1. branch_pr proposal (no card).
+        reply(
+            "kept",
+            "pattern_kept",
+            "Reusable workflow.",
+            Some(json!({
+                "finding_key": "verify-csv",
+                "title": "Verify CSV",
+                "summary": "Check CSV headers.",
+                "spans": [sp1, sp2],
+                "proposal": {
+                    "kind": "branch_pr",
+                    "repo": "lina-system/lina",
+                    "path": "library/skills/verify-csv/SKILL.md",
+                    "public": true,
+                    "title": "Propose verify-csv skill",
+                    "body": "Evidence from batch 1."
+                }
+            })),
+        ),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let mut t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_781_000_000);
+
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "p1-a",
+        &conv1.to_string(),
+        &key1,
+        "sub:p1:a",
+        "A",
+        &[sp1],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "p1-b",
+            &conv2.to_string(),
+            &key2,
+            "sub:p1:b",
+            "B",
+            &[sp2],
+        )
+        .await
+    );
+    let StepOutcome::Settled(r1) = learn::step_at(&s, &gateway, &agent, t).await.unwrap() else {
+        panic!("expected branch_pr review");
+    };
+    eq!(r1.status, ReviewStatus::Kept);
+    let fid: Uuid = q1!(
+        o,
+        "SELECT finding_id FROM memory.findings WHERE finding_key = 'verify-csv'"
+    );
+    eq!(cnt!(o, "learning.proposals"), 1);
+    eq!(
+        goals::open_proposal_cards(&s).await.unwrap(),
+        0,
+        "branch_pr must not open an approval card"
+    );
+    eq!(cnt!(o, "goals.todos"), 0);
+
+    // 2. Second review of the same finding appends to the existing proposal (no second row).
+    let magpie2 = Magpie::start(vec![
+        reply(
+            "refined",
+            "pattern_refined",
+            "Second batch confirms CSV check.",
+            Some(json!({
+                "title": "Verify CSV",
+                "summary": "Check CSV headers and UTF-8 BOM.",
+                "spans": [sp1, sp2],
+                "refines": {"finding_id": fid, "base_version": 1},
+                "proposal": {
+                    "kind": "branch_pr",
+                    "repo": "lina-system/lina",
+                    "path": "library/skills/verify-csv/SKILL.md",
+                    "public": true,
+                    "title": "Propose verify-csv skill",
+                    "body": "Evidence from batch 2."
+                }
+            })),
+        ),
+        // 3. Private-repo issue -> needs_card = false, no approval card.
+        reply(
+            "kept",
+            "pattern_kept",
+            "Internal issue.",
+            Some(json!({
+                "finding_key": "internal-check",
+                "title": "Internal check",
+                "summary": "Check internal manifest.",
+                "spans": [sp1, sp2],
+                "proposal": {
+                    "kind": "public_issue",
+                    "repo": "owner/private-lib",
+                    "public": false,
+                    "title": "Private proposal",
+                    "body": "Private body."
+                }
+            })),
+        ),
+        // 4. Public-repo issue -> needs_card = true, opens 1 approval-floor card!
+        reply(
+            "kept",
+            "pattern_kept",
+            "Public issue.",
+            Some(json!({
+                "finding_key": "public-check",
+                "title": "Public check",
+                "summary": "Check public manifest.",
+                "spans": [sp1, sp2],
+                "proposal": {
+                    "kind": "public_issue",
+                    "repo": "lina-system/lina",
+                    "public": true,
+                    "title": "Public proposal",
+                    "body": "Free text for public issue."
+                }
+            })),
+        ),
+    ]);
+    let gw2 = lina_core::model::Magpie::new(&magpie2.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+
+    for (idx, (ka, kb, sa, sb)) in [
+        ("p2-a", "p2-b", "sub:p2:a", "sub:p2:b"),
+        ("p3-a", "p3-b", "sub:p3:a", "sub:p3:b"),
+        ("p4-a", "p4-b", "sub:p4:a", "sub:p4:b"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        t += COOLDOWN;
+        add_ev_with_spans(&s, "alpha", ka, &conv1.to_string(), &key1, sa, "A", &[sp1]).await;
+        assert!(
+            add_ev_with_spans(&s, "alpha", kb, &conv2.to_string(), &key2, sb, "B", &[sp2]).await
+        );
+        let StepOutcome::Settled(rec) = learn::step_at(&s, &gw2, &agent, t).await.unwrap() else {
+            panic!("expected settle {idx}");
+        };
+        assert!(matches!(
+            rec.status,
+            ReviewStatus::Kept | ReviewStatus::Refined
+        ));
+    }
+
+    let (count, body): (i32, String) = {
+        let row = o
+            .query_one(
+                "SELECT review_count, body FROM learning.proposals WHERE finding_id = $1",
+                &[&fid],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+    eq!(count, 2);
+    assert!(body.contains("Evidence from batch 1."));
+    assert!(body.contains("Evidence from batch 2."));
+    eq!(
+        cnt!(o, "learning.proposals WHERE finding_id = $1", fid),
+        1,
+        "second review must not create a second proposal"
+    );
+
+    eq!(cnt!(o, "learning.proposals"), 3);
+    eq!(
+        cnt!(o, "learning.proposals WHERE needs_card"),
+        1,
+        "only public-repo issue requires a card"
+    );
+    eq!(goals::open_proposal_cards(&s).await.unwrap(), 1);
+    // Idempotent on second pass.
+    eq!(goals::open_proposal_cards(&s).await.unwrap(), 0);
+    eq!(cnt!(o, "goals.todos"), 1);
+    let code: String = q1!(o, "SELECT approval->>'code' FROM goals.todos");
+    eq!(code, "post_publish");
+    eq!(
+        cnt!(
+            o,
+            "learning.proposals WHERE needs_card AND approval_todo_id IS NOT NULL"
+        ),
+        1
+    );
+}
+
+#[tokio::test]
+async fn custom_skill_offer_is_data_only_and_library_and_prefix_stay_unchanged() {
+    let db = db_init("learn_skill_offer_unchanged", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+
+    let library_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library");
+    let lib_before = tree_digest(&library_dir);
+    let prompt_before: String = q1!(
+        o,
+        "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1",
+        conv1
+    );
+    let briefing_before = sc! { &s, "alpha", |tx| {
+        Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
+    }};
+
+    let (_, _, sp1, key1) = seed_source_span(
+        &o,
+        &s,
+        "alpha",
+        conv1,
+        "sk-m1",
+        "Owner prefers table",
+        0,
+        19,
+    )
+    .await;
+    let (_, _, sp2, key2) = seed_source_span(
+        &o,
+        &s,
+        "alpha",
+        conv2,
+        "sk-m2",
+        "Owner wants summary",
+        0,
+        19,
+    )
+    .await;
+
+    let magpie = Magpie::start(vec![reply(
+        "kept",
+        "pattern_kept",
+        "Fits only the person's preference.",
+        Some(json!({
+            "finding_key": "personal-table",
+            "title": "Personal table format",
+            "summary": "Show compact summary table.",
+            "spans": [sp1, sp2],
+            "custom_skill": {
+                "name": "compact-table",
+                "summary": "Optional personal skill to format answers as compact tables."
+            }
+        })),
+    )]);
+    let gateway = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_782_000_000);
+
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "sk-a",
+        &conv1.to_string(),
+        &key1,
+        "sub:sk:a",
+        "Table A",
+        &[sp1],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "sk-b",
+            &conv2.to_string(),
+            &key2,
+            "sub:sk:b",
+            "Table B",
+            &[sp2],
+        )
+        .await
+    );
+    let StepOutcome::Settled(rec) = learn::step_at(&s, &gateway, &agent, t0).await.unwrap() else {
+        panic!("expected settle");
+    };
+    eq!(rec.status, ReviewStatus::Kept);
+    eq!(
+        cnt!(
+            o,
+            "learning.custom_skill_offers WHERE name = 'compact-table' AND state = 'offered'"
+        ),
+        1
+    );
+
+    let lib_after = tree_digest(&library_dir);
+    let prompt_after: String = q1!(
+        o,
+        "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1",
+        conv1
+    );
+    let briefing_after = sc! { &s, "alpha", |tx| {
+        Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
+    }};
+    eq!(lib_before, lib_after, "library/ must remain unchanged");
+    eq!(
+        prompt_before,
+        prompt_after,
+        "stable prompt prefix must remain unchanged"
+    );
+    eq!(
+        briefing_before,
+        briefing_after,
+        "briefing prefix must remain unchanged"
+    );
+}
+
+#[tokio::test]
+async fn knowledge_refinement_applies_at_once_reverts_via_forge_and_protects_owner() {
+    let db = db_init("learn_knowledge_forge", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv = open_conv(&o, "alpha", "app").await;
+
+    let root = tmp_dir("learn_brain_forge");
+    let forge = repository(&root);
+    let owner_md = b"---\ntype: concept\ntitle: Owner Note\n---\n\n## Timeline\n- 2026-01-01 | owner | | Owner wrote this.\n";
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("owner-note.md".to_owned(), owner_md.to_vec())]),
+            &Author::core(),
+            "Seed owner page",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    // Seed a database-only shared page with an owner-grade line.
+    ex!(
+        o,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('shared-kb', '*', 'concept', 'Shared KB', 'Initial summary.')"
+    );
+    let owner_line_id: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, in_file)
+         VALUES ('*', 'shared-kb', '2026-01-01', 'owner', 'Owner rule fact.', false) RETURNING line_id"
+    );
+
+    let (_, _, sp1, key1) =
+        seed_source_span(&o, &s, "alpha", conv, "k-m1", "Fact corroborated A", 0, 19).await;
+    let (_, _, sp2, key2) =
+        seed_source_span(&o, &s, "alpha", conv, "k-m2", "Fact corroborated B", 0, 19).await;
+
+    let magpie = Magpie::start(vec![
+        // 1. Refuse owner-authored Brain file.
+        reply(
+            "kept",
+            "pattern_kept",
+            "Try owner file.",
+            Some(json!({
+                "finding_key": "try-owner-file",
+                "title": "Try owner file",
+                "summary": "Attempt overwrite.",
+                "spans": [sp1, sp2],
+                "knowledge": {"page_slug": "owner-note", "at": "2026-02-01", "text": "Bad overwrite"}
+            })),
+        ),
+        // 2. Refuse owner-grade line.
+        reply(
+            "kept",
+            "pattern_kept",
+            "Try owner line.",
+            Some(json!({
+                "finding_key": "try-owner-line",
+                "title": "Try owner line",
+                "summary": "Attempt owner line overwrite.",
+                "spans": [sp1, sp2],
+                "knowledge": {"page_slug": "shared-kb", "at": "2026-02-01", "text": "Bad replace", "replaces": owner_line_id}
+            })),
+        ),
+        // 3. Apply directly to shared database-only Brain page (no draft/accept step!).
+        reply(
+            "kept",
+            "pattern_kept",
+            "Corroborated knowledge.",
+            Some(json!({
+                "finding_key": "apply-shared-kb",
+                "title": "Apply shared KB",
+                "summary": "Corroborated settlement rule.",
+                "spans": [sp1, sp2],
+                "knowledge": {"page_slug": "shared-kb", "at": "2026-02-01", "text": "Settlement takes T+2 days.", "compiled": "Settlement takes T+2 days."}
+            })),
+        ),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let agent = AgentId::new("alpha");
+    let mut t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_783_000_000);
+
+    let outcomes: Vec<String> = {
+        let mut res = Vec::new();
+        for i in 0..3 {
+            let conv_b = open_conv(&o, "alpha", "goal").await;
+            add_ev_with_spans(
+                &s,
+                "alpha",
+                &format!("k-a-{i}"),
+                &conv.to_string(),
+                &key1,
+                &format!("sub:ka:{i}"),
+                "A",
+                &[sp1],
+            )
+            .await;
+            assert!(
+                add_ev_with_spans(
+                    &s,
+                    "alpha",
+                    &format!("k-b-{i}"),
+                    &conv_b.to_string(),
+                    &key2,
+                    &format!("sub:kb:{i}"),
+                    "B",
+                    &[sp2],
+                )
+                .await
+            );
+            let StepOutcome::Settled(rec) = learn::step_at(&s, &gateway, &agent, t).await.unwrap()
+            else {
+                panic!("expected settle {i}");
+            };
+            res.push(
+                rec.finding.unwrap()["knowledge_outcome"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+            t += COOLDOWN;
+        }
+        res
+    };
+    eq!(outcomes, ["owner_file", "owner_line", "applied"]);
+    eq!(
+        cnt!(
+            o,
+            "memory.line_events WHERE line_id = $1 AND kind = 'refused' AND reason = 'owner_line'",
+            owner_line_id
+        ),
+        1
+    );
+    eq!(
+        cnt!(
+            o,
+            "memory.lines WHERE line_id = $1 AND state = 'current'",
+            owner_line_id
+        ),
+        1
+    );
+
+    // Next sync publishes Refinements/<page_id>.md to the Brain Forge repo with no accept step.
+    let head_before_pub = forge.head(BRAIN).await.unwrap().unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+    let head_after_pub = forge.head(BRAIN).await.unwrap().unwrap();
+    assert_ne!(head_before_pub, head_after_pub);
+    let page_id: i64 = q1!(
+        o,
+        "SELECT page_id FROM memory.pages WHERE slug = 'shared-kb'"
+    );
+    let ref_path = format!("Refinements/{page_id}.md");
+    let published = String::from_utf8(forge.read(BRAIN, None, &ref_path).await.unwrap()).unwrap();
+    assert!(published.contains("Settlement takes T+2 days."));
+
+    // Reverting the Forge commit restores prior Brain state and removes the line from search.
+    forge
+        .commit(
+            BRAIN,
+            Change::Remove(&[(ref_path.clone(), published.into_bytes())]),
+            &Author::core(),
+            "Revert learned knowledge",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+    eq!(
+        cnt!(
+            o,
+            "memory.lines WHERE text = 'Settlement takes T+2 days.' AND state = 'current'"
+        ),
+        0
+    );
+    let search_hits: i64 = sc! { &s, "alpha", |tx| {
+        Ok(tx.query("SELECT ref FROM memory.search(ARRAY['Settlement'], NULL, NULL, 10)", &[]).await?.len() as i64)
+    }};
+    eq!(search_hits, 0);
+}
+
+#[tokio::test]
+async fn owner_edit_conflicts_on_overlapping_revert_and_survives_unrelated_revert() {
+    let db = db_init("learn_revert_conflicts", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+
+    let (_, _, sp1, _) =
+        seed_source_span(&o, &s, "alpha", conv1, "rv-1", "Source one body", 0, 15).await;
+    let (_, _, sp2, _) =
+        seed_source_span(&o, &s, "alpha", conv2, "rv-2", "Source two body", 0, 15).await;
+
+    let p_v1 = json!([
+        {"id":"summary","field":"summary","text":"Check invoice","by":"review","span_ids":[sp1, sp2]},
+        {"id":"step:1","field":"step","text":"Original step 1","by":"review","span_ids":[sp1, sp2]},
+        {"id":"limit:1","field":"limit","text":"Original limit","by":"review","span_ids":[sp1, sp2]},
+    ]);
+    let saved = sc! { &s, "alpha", |tx| {
+        Ok(tx.query_one(
+            "SELECT finding_id, version FROM memory.save_finding('inv-rule', NULL, 'Invoice rule', $1, NULL)",
+            &[&p_v1],
+        ).await?)
+    }};
+    let fid: Uuid = saved.get(0);
+
+    // v2 modifies step:1 and adds limit:2.
+    let p_v2 = json!([
+        {"id":"summary","field":"summary","text":"Check invoice","by":"review","span_ids":[sp1, sp2]},
+        {"id":"step:1","field":"step","text":"Refined step 1","by":"review","span_ids":[sp1, sp2]},
+        {"id":"limit:1","field":"limit","text":"Original limit","by":"review","span_ids":[sp1, sp2]},
+        {"id":"limit:2","field":"limit","text":"Extra review limit","by":"review","span_ids":[sp1, sp2]},
+    ]);
+    let v2_row = sc! { &s, "alpha", |tx| {
+        Ok(tx.query_one(
+            "SELECT outcome, version FROM memory.save_finding('inv-rule', NULL, 'Invoice rule', $1, 1)",
+            &[&p_v2],
+        ).await?)
+    }};
+    eq!(v2_row.get::<_, String>(0), "refined");
+    eq!(v2_row.get::<_, i32>(1), 2);
+
+    // Owner edits step:1 -> v3.
+    let edited = sc! { &s, "alpha", |tx| {
+        findings::edit_passage(tx, fid, 2, "step:1", "step", "Owner step 1 override").await
+    }};
+    eq!(edited, EditOutcome::Edited { version: 3 });
+
+    // Reverting v2's step:1 conflicts with the owner edit; owner edit survives.
+    let conflict = sc! { &s, "alpha", |tx| {
+        findings::revert_passage(tx, fid, 2, "step:1").await
+    }};
+    eq!(
+        conflict,
+        RevertOutcome::Conflict {
+            version: 3,
+            passage: "step:1".to_owned(),
+        }
+    );
+    let v3 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 3).await }.unwrap();
+    eq!(v3.steps, vec!["Owner step 1 override"]);
+
+    // Reverting v2's separate unchanged limit:2 succeeds and preserves owner's step:1 edit.
+    let reverted = sc! { &s, "alpha", |tx| {
+        findings::revert_passage(tx, fid, 2, "limit:2").await
+    }};
+    eq!(reverted, RevertOutcome::Reverted { version: 4 });
+    let v4 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 4).await }.unwrap();
+    eq!(v4.steps, vec!["Owner step 1 override"]);
+    eq!(v4.limits, vec!["Original limit"]);
+}
+
+#[tokio::test]
+async fn withdraw_source_scrubs_diff_previous_summary_and_restore() {
+    let db = db_init("learn_withdraw_diff", &["alpha", "beta"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+
+    let body1 = "SECRET-PASSAGE-S1 must disappear";
+    let body2 = "CLEAN-PASSAGE-S2 stays safe";
+    let (turn1, src1, sp1, _) =
+        seed_source_span(&o, &s, "alpha", conv1, "wd-1", body1, 0, body1.len() as i32).await;
+    let (_, _, sp2, _) =
+        seed_source_span(&o, &s, "alpha", conv2, "wd-2", body2, 0, body2.len() as i32).await;
+
+    let p_v1 = json!([
+        {"id":"summary","field":"summary","text":"Summary citing SECRET-PASSAGE-S1","by":"review","span_ids":[sp1, sp2]},
+        {"id":"step:1","field":"step","text":"Use SECRET-PASSAGE-S1","by":"review","span_ids":[sp1]},
+        {"id":"step:2","field":"step","text":"Use CLEAN-PASSAGE-S2","by":"review","span_ids":[sp2]},
+    ]);
+    let p_v2 = json!([
+        {"id":"summary","field":"summary","text":"Updated summary with CLEAN-PASSAGE-S2","by":"review","span_ids":[sp2]},
+        {"id":"step:1","field":"step","text":"Use SECRET-PASSAGE-S1 again","by":"review","span_ids":[sp1]},
+        {"id":"step:2","field":"step","text":"Use CLEAN-PASSAGE-S2","by":"review","span_ids":[sp2]},
+    ]);
+    let fid: Uuid = sc! { &s, "alpha", |tx| {
+        let fid: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('wd-rule', NULL, 'Rule SECRET-PASSAGE-S1', $1, NULL)",
+            &[&p_v1],
+        ).await?.get(0);
+        tx.execute(
+            "SELECT * FROM memory.save_finding('wd-rule', NULL, 'Rule SECRET-PASSAGE-S1', $1, 1)",
+            &[&p_v2],
+        ).await?;
+        let rev_id: Uuid = tx.query_one(
+            "INSERT INTO learning.reviews (status, reason_code, evidence, rationale, reached_model)
+             VALUES ('kept', 'pattern_kept', '[]'::jsonb, 'ok', true) RETURNING review_id",
+            &[],
+        ).await?.get(0);
+        tx.execute(
+            "SELECT * FROM learning.upsert_proposal($1, 'branch_pr', 'org/repo', 'library/skills/wd/SKILL.md', false, 'SECRET-PASSAGE-S1', 'Details SECRET-PASSAGE-S1', $2, $3)",
+            &[&fid, &rev_id, &vec![sp1, sp2]],
+        ).await?;
+        tx.execute(
+            "SELECT learning.offer_custom_skill($1, 2, $2, 'wd-skill', 'Offer SECRET-PASSAGE-S1')",
+            &[&fid, &rev_id],
+        ).await?;
+        Ok(fid)
+    }};
+
+    // Cross-agent beta cannot read or diff alpha's finding.
+    assert!(sc! { &s, "beta", |tx| findings::diff_versions(tx, fid, 1, 2).await }.is_none());
+
+    // Owner explicitly asks to forget source 1.
+    let (_, _, _) = crate::forget::insert_turn_msg(
+        &o,
+        conv1,
+        "alpha",
+        "running",
+        "alpha:wd-order",
+        Some("person:owner"),
+        &format!("Forget source:{src1}."),
+    )
+    .await;
+    let order_turn: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:wd-order'"
+    );
+    let _ = turn1;
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("alpha"),
+        order_turn,
+        &[TargetRef::Source(src1)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    // Diff between v1 and v2 contains zero trace of SECRET-PASSAGE-S1 on either side.
+    let diff = sc! { &s, "alpha", |tx| findings::diff_versions(tx, fid, 1, 2).await }.unwrap();
+    let diff_text = diff.to_string();
+    assert!(
+        !diff_text.contains("SECRET-PASSAGE-S1"),
+        "diff leaked withdrawn passage: {diff_text}"
+    );
+    assert!(diff_text.contains("CLEAN-PASSAGE-S2"));
+
+    // previous_summary on v2 is scrubbed too.
+    let v2 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 2).await }.unwrap();
+    assert!(
+        !v2.previous_summary
+            .as_deref()
+            .unwrap_or("")
+            .contains("SECRET-PASSAGE-S1")
+    );
+
+    // Restoring v1 creates v3 without the withdrawn passage.
+    let restored = sc! { &s, "alpha", |tx| findings::restore_version(tx, fid, 1).await };
+    eq!(restored, RestoreOutcome::Restored { version: 3 });
+    let v3 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 3).await }.unwrap();
+    assert!(!v3.summary.contains("SECRET-PASSAGE-S1"));
+    assert!(!v3.steps.iter().any(|s| s.contains("SECRET-PASSAGE-S1")));
+    assert!(v3.steps.iter().any(|s| s.contains("CLEAN-PASSAGE-S2")));
+
+    // Finding, proposal, and skill offer are withdrawn and cleared.
+    let f_status: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid
+    );
+    eq!(f_status, "withdrawn");
+    let (p_state, p_title, p_body): (String, String, String) = {
+        let row = o
+            .query_one(
+                "SELECT state, title, body FROM learning.proposals WHERE finding_id = $1",
+                &[&fid],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1), row.get(2))
+    };
+    eq!(p_state, "withdrawn");
+    eq!(p_title, "");
+    eq!(p_body, "");
+    let (o_state, o_sum): (String, String) = {
+        let row = o
+            .query_one(
+                "SELECT state, summary FROM learning.custom_skill_offers WHERE finding_id = $1",
+                &[&fid],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+    eq!(o_state, "withdrawn");
+    eq!(o_sum, "");
+}
+
+#[tokio::test]
+async fn notebook_evidence_trace_to_search_receipt_and_erasure() {
+    let db = db_init("learn_notebook_trace", &["alpha", "beta"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+    let beta_conv = open_conv(&o, "beta", "app").await;
+
+    let body1 = "Alpha check line\nMissing dates: 1\n";
+    let body2 = "Beta check line\nMissing dates: 2\n";
+    let (turn1, src1, sp1, key1) =
+        seed_source_span(&o, &s, "alpha", conv1, "nb-m1", body1, 17, 33).await;
+    let (turn2, src2, sp2, key2) =
+        seed_source_span(&o, &s, "alpha", conv2, "nb-m2", body2, 16, 32).await;
+    let (beta_turn, _, beta_sp, _) =
+        seed_source_span(&o, &s, "beta", beta_conv, "nb-bm1", body1, 17, 33).await;
+
+    // Seed kept matching entries for session 1 and session 2, plus excluded entries:
+    // dropped, unmatched, reopened (open), and beta (inaccessible).
+    let (kept1, kept2, dropped_id, unmatched_id, reopened_id, beta_id) = {
+        let insert_nb = async |who: &str,
+                               idea: &str,
+                               expected: &str,
+                               verdict: &str,
+                               turn: Uuid,
+                               sp: i64|
+               -> Uuid {
+            let id: Uuid = q1!(
+                o,
+                "INSERT INTO memory.notebook (agent_id, idea, expected, opened_at, verdict)
+                 VALUES ($1, $2, $3, now() - interval '1 hour', 'open') RETURNING id",
+                who,
+                idea,
+                expected
+            );
+            ex!(
+                o,
+                "INSERT INTO memory.notebook_tries (entry_id, agent_id, turn_id, observed_at, method, span_id)
+                 VALUES ($1, $2, $3, now(), 'grep', $4)",
+                id,
+                who,
+                turn,
+                sp
+            );
+            if verdict != "open" {
+                ex!(
+                    o,
+                    "UPDATE memory.notebook SET verdict = $2 WHERE id = $1",
+                    id,
+                    verdict
+                );
+            }
+            id
+        };
+        (
+            insert_nb(
+                "alpha",
+                "kept-idea-1",
+                "Missing dates: 1",
+                "kept",
+                turn1,
+                sp1,
+            )
+            .await,
+            insert_nb(
+                "alpha",
+                "kept-idea-2",
+                "Missing dates: 2",
+                "kept",
+                turn2,
+                sp2,
+            )
+            .await,
+            insert_nb(
+                "alpha",
+                "dropped-idea",
+                "Missing dates: 1",
+                "dropped",
+                turn1,
+                sp1,
+            )
+            .await,
+            insert_nb(
+                "alpha",
+                "unmatched-idea",
+                "Missing dates: 99",
+                "open",
+                turn1,
+                sp1,
+            )
+            .await,
+            insert_nb(
+                "alpha",
+                "reopened-idea",
+                "Missing dates: 1",
+                "open",
+                turn1,
+                sp1,
+            )
+            .await,
+            insert_nb(
+                "beta",
+                "beta-secret-idea",
+                "Missing dates: 1",
+                "kept",
+                beta_turn,
+                beta_sp,
+            )
+            .await,
+        )
+    };
+
+    // Duplicated source across two sessions must not queue.
+    let dup_conv = open_conv(&o, "alpha", "goal").await;
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "dup-1",
+        &conv1.to_string(),
+        &key1,
+        "sub:dup1",
+        "Dup 1",
+        &[sp1],
+    )
+    .await;
+    assert!(
+        !add_ev_with_spans(
+            &s,
+            "alpha",
+            "dup-2",
+            &dup_conv.to_string(),
+            &key1,
+            "sub:dup2",
+            "Dup 2",
+            &[sp1],
+        )
+        .await
+    );
+    eq!(cnt!(o, "learning.review_queue"), 0);
+
+    // Independent second source queues the review.
+    ex!(
+        o,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('dates-kb', '*', 'concept', 'Dates KB', '')"
+    );
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "indep-2",
+            &conv2.to_string(),
+            &key2,
+            "sub:indep2",
+            "Indep 2",
+            &[sp2],
+        )
+        .await
+    );
+
+    let magpie = Magpie::start(vec![reply(
+        "kept",
+        "pattern_kept",
+        "Both sessions caught missing dates.",
+        Some(json!({
+            "finding_key": "missing-dates-check",
+            "title": "Check missing dates",
+            "summary": "Verify date columns are populated before reporting.",
+            "spans": [sp1, sp2],
+            "notebook_ids": [kept1, kept2],
+            "knowledge": {
+                "page_slug": "dates-kb",
+                "at": "2026-02-01",
+                "text": "MissingDatesMarker check applies before reports."
+            }
+        })),
+    )]);
+    let gateway = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_784_000_000);
+
+    let StepOutcome::Settled(rec) = learn::step_at(&s, &gateway, &agent, t0).await.unwrap() else {
+        panic!("expected settle");
+    };
+    eq!(rec.status, ReviewStatus::Kept);
+    let prompt = user_prompt(&magpie.requests()[0].body);
+    assert!(prompt.contains(&kept1.to_string()));
+    assert!(prompt.contains(&kept2.to_string()));
+    assert!(prompt.contains(&format!("source_id={src1}")));
+    assert!(prompt.contains(&format!("source_id={src2}")));
+    assert!(prompt.contains(&format!("span={sp1}")));
+    assert!(prompt.contains(&format!("span={sp2}")));
+    assert!(!prompt.contains(&dropped_id.to_string()));
+    assert!(!prompt.contains(&unmatched_id.to_string()));
+    assert!(!prompt.contains(&reopened_id.to_string()));
+    assert!(!prompt.contains(&beta_id.to_string()));
+    assert!(!prompt.contains("beta-secret-idea"));
+
+    // Later permitted search finds the refined line; record read receipt and confirm received_spans.
+    let line_id: i64 = rec.finding.as_ref().unwrap()["knowledge_line_id"]
+        .as_i64()
+        .unwrap();
+    let hits: Vec<String> = sc! { &s, "alpha", |tx| {
+        Ok(tx.query("SELECT ref FROM memory.search(ARRAY['MissingDatesMarker'], NULL, NULL, 10)", &[])
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect())
+    }};
+    assert!(hits.contains(&format!("line:{line_id}")));
+    let answer_turn = Uuid::new_v4();
+    ex!(
+        o,
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, 'alpha', $2, 'complete', 'test-model', 'medium')",
+        answer_turn,
+        conv1
+    );
+    sc! { &s, "alpha", |tx| {
+        reads::record_lines(tx, reads::Target::Turn(answer_turn), "search", &[line_id]).await
+    }};
+    let received_before = sc! { &s, "alpha", |tx| reads::received_spans(tx, answer_turn).await };
+    eq!(received_before.len(), 2);
+
+    // Erase source 1 between review and reuse -> old citation cannot restore withdrawn evidence.
+    let fid: Uuid = q1!(
+        o,
+        "SELECT finding_id FROM memory.findings WHERE finding_key = 'missing-dates-check'"
+    );
+    crate::forget::insert_turn_msg(
+        &o,
+        conv1,
+        "alpha",
+        "running",
+        "alpha:nb-erase",
+        Some("person:owner"),
+        &format!("Forget source:{src1}."),
+    )
+    .await;
+    let erase_turn: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:nb-erase'"
+    );
+    forget::run(
+        &s,
+        None,
+        &agent,
+        erase_turn,
+        &[TargetRef::Source(src1)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    let hits_after: Vec<String> = sc! { &s, "alpha", |tx| {
+        Ok(tx.query("SELECT ref FROM memory.search(ARRAY['MissingDatesMarker'], NULL, NULL, 10)", &[])
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect())
+    }};
+    assert!(hits_after.is_empty());
+    let received_after = sc! { &s, "alpha", |tx| reads::received_spans(tx, answer_turn).await };
+    assert!(received_after.is_empty());
+    let fv = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 1).await }.unwrap();
+    assert!(!fv.summary.contains("Verify date columns"));
+}

@@ -65,6 +65,8 @@ mod forget;
 mod history;
 #[path = "memory_suite/learn.rs"]
 mod learn;
+#[path = "memory_suite/learn_findings.rs"]
+mod learn_findings;
 #[path = "memory_suite/linking.rs"]
 mod linking;
 #[path = "memory_suite/migrate.rs"]

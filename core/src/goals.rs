@@ -39,6 +39,7 @@ pub mod node_tools;
 mod outward;
 mod plan;
 pub mod progress;
+mod proposals;
 mod pull_request;
 pub(crate) use pull_request::{
     Decision as ForgeDecision, decide, gate as merge_gate, pending_pull, prepare_merge,
@@ -106,6 +107,7 @@ pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub(crate) use outward::blocked_send;
 pub use outward::{OutwardAct, outward_begin};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in, tasks_hold};
+pub use proposals::open_pending as open_proposal_cards;
 pub use pull_request::{
     Checked, CodeRun, Merge, MergeReady, Merged, Opened, PullRequest, Review, Reviewer, RunCheck,
     RunHead, code_checking, merge_ready, merge_record, pull_request, pull_request_link,

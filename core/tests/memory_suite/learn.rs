@@ -73,9 +73,7 @@ async fn one_session_queues_nothing_two_independent_sessions_settle_once_and_ded
             "kept",
             "pattern_kept",
             "Two independent sessions showed the same check.",
-            Some(
-                json!({"title": "Verify totals", "summary": "Cross-check line totals before reporting."}),
-            ),
+            None,
         ),
         reply(
             "deferred",
@@ -623,7 +621,7 @@ async fn review(name: &str, when: ForgetAt, intake: Intake) {
         vec![
             json!({
                 "outcome":"kept", "reason_code":"pattern_kept", "rationale":text,
-                "finding":{"title":"Check", "summary":text}
+                "finding": null
             })
             .to_string(),
         ],
