@@ -765,7 +765,12 @@ async fn forget_line_redacts_paginated_open_page_continuation_starting_mid_line(
     say_ok(&core, "Read my person page.").await;
     let before = m.requests();
     let p1_before = vs(paired_tool_result(&before[2], "call_open_page_p1"), "content");
-    lacks! { p1_before; &gone_ref };
+    let p1_before_parsed: Value = serde_json::from_str(p1_before).unwrap();
+    // open repeats the originating [line:<id>] header on mid-line continuation slices.
+    assert!(
+        vs(&p1_before_parsed, "text").starts_with(&format!("[{gone_ref}] ")),
+        "expected repeated line header on continuation slice: {p1_before_parsed}"
+    );
     has! { p1_before; FACT_TAIL, FACT_KEPT };
 
     say_ok(&core, &format!("Forget {gone_ref}.")).await;
@@ -778,7 +783,7 @@ async fn forget_line_redacts_paginated_open_page_continuation_starting_mid_line(
     );
     has! {
         p1_after;
-        "This item was forgotten.",
+        &format!("[{gone_ref}] This item was forgotten."),
         &format!("[line:{kept_id}]"),
         FACT_KEPT
     };
@@ -790,4 +795,134 @@ async fn forget_line_redacts_paginated_open_page_continuation_starting_mid_line(
     lacks! { &restart_reqs[0].body.to_string(); FACT_TAIL };
     has! { &restart_reqs[0].body.to_string(); FACT_KEPT };
     let _ = paired_tool_result(&restart_reqs[0], "call_open_page_p1");
+}
+
+#[tokio::test]
+async fn forget_line_preserves_paginated_open_page_continuation_in_kept_line() {
+    const FACT_GONE: &str = "Rowan keeps amber keys behind the stair.";
+    const FACT_KEPT_TAIL: &str = "Rowan keeps silver bells beside the gate.";
+    let db = alpha_db("talk_forget_kept_slice");
+    page(&db, PAGE, "*", "").await;
+    // Empty compiled_truth with a short forgotten line followed by a long kept line so at=8000 lands inside the kept line.
+    let gone_id = line(&db, PAGE, "agent", FACT_GONE).await;
+    let long_kept = format!("{} {FACT_KEPT_TAIL}", "kept note padding ".repeat(450));
+    let kept_id = line(&db, PAGE, "agent", &long_kept).await;
+    let gone_ref = format!("line:{gone_id}");
+    let kept_ref = format!("line:{kept_id}");
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_kept_p0", open {"ref": "page:person:owner"}),
+            rcall!("call_open_kept_p1", open {"ref": "page:person:owner", "at": 8000}),
+            says("Read both pages."),
+            rcall!("call_forget_other", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Read my person page.").await;
+    let before = m.requests();
+    let p1_before: Value =
+        serde_json::from_str(vs(paired_tool_result(&before[2], "call_open_kept_p1"), "content"))
+            .unwrap();
+    assert!(
+        vs(&p1_before, "text").starts_with(&format!("[{kept_ref}] ")),
+        "expected kept line header on continuation slice: {p1_before}"
+    );
+    has! { vs(&p1_before, "text"); FACT_KEPT_TAIL };
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let after_forget = m.requests().last().unwrap().clone();
+    lacks! { &after_forget.body.to_string(); FACT_GONE };
+    has! { &after_forget.body.to_string(); FACT_KEPT_TAIL };
+    let p0_after = vs(
+        paired_tool_result(&after_forget, "call_open_kept_p0"),
+        "content",
+    );
+    has! { p0_after; &format!("[{gone_ref}] This item was forgotten."), &kept_ref };
+    let p1_after = vs(
+        paired_tool_result(&after_forget, "call_open_kept_p1"),
+        "content",
+    );
+    lacks! { p1_after; "This item was forgotten." };
+    has! { p1_after; FACT_KEPT_TAIL };
+}
+
+#[tokio::test]
+async fn forget_line_distinguishes_legacy_unheaded_page_slices_by_originating_entry() {
+    const FACT_GONE_TAIL: &str = "Rowan keeps jet talismans inside the well.";
+    const FACT_KEPT_TAIL: &str = "Rowan keeps ivory whistles near the loft.";
+    let db = alpha_db("talk_forget_legacy_slice");
+    page(&db, PAGE, "*", "").await;
+    let gone_id = line(&db, PAGE, "agent", &format!("{} {FACT_GONE_TAIL}", "gone pad ".repeat(900))).await;
+    let kept_id = line(&db, PAGE, "agent", &format!("{} {FACT_KEPT_TAIL}", "kept pad ".repeat(900))).await;
+    let gone_ref = format!("line:{gone_id}");
+
+    // Seed an earlier conversation turn carrying two pre-upgrade unheaded continuation slices.
+    let c = owner(&db).await;
+    let conv_id = uuid::Uuid::new_v4();
+    let turn_id = uuid::Uuid::new_v4();
+    c.execute(
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+         VALUES ($1, 'alpha', 'app', 'sys')",
+        &[&conv_id],
+    )
+    .await
+    .unwrap();
+    c.execute(
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, 'alpha', $2, 'complete', 'test-model', 'medium')",
+        &[&turn_id, &conv_id],
+    )
+    .await
+    .unwrap();
+    let legacy_gone = json!({
+        "ref": "page:person:owner", "kind": "page", "title": "owner",
+        "text": format!("e pad  {FACT_GONE_TAIL}\n[line:{kept_id}] 2026-11-20 agent kept"), "next": null
+    })
+    .to_string();
+    let legacy_kept = json!({
+        "ref": "page:person:owner", "kind": "page", "title": "owner",
+        "text": format!("t pad {FACT_KEPT_TAIL}"), "next": null
+    })
+    .to_string();
+    for (idx, (call_id, content)) in [
+        ("legacy_gone", legacy_gone),
+        ("legacy_kept", legacy_kept),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        c.execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, scope, content, content_sha256, ts, tool_call_id, tool_name)
+             VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'tool', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5, 'open')",
+            &[&format!("agent:alpha:legacy:{idx}"), &conv_id.to_string(), &turn_id, &content, &call_id],
+        )
+        .await
+        .unwrap();
+    }
+
+    let (_, core) = run(
+        &db,
+        rs! { rcall!("call_forget_legacy", forget {"refs": [&gone_ref]}), says("Forgotten.") },
+    );
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+
+    let gone_after: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'legacy_gone'",
+        &[],
+    )
+    .await;
+    lacks! { &gone_after; FACT_GONE_TAIL };
+    has! { &gone_after; "This item was forgotten.", &format!("[line:{kept_id}]") };
+
+    let kept_after: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'legacy_kept'",
+        &[],
+    )
+    .await;
+    has! { &kept_after; FACT_KEPT_TAIL };
+    lacks! { &kept_after; "This item was forgotten." };
 }

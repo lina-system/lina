@@ -47,24 +47,48 @@ const SPAN: &str = "SELECT to_char(s.read_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\
     CROSS JOIN LATERAL memory.read_span(p.span_id) AS checked
     WHERE p.span_id = $1 AND checked.state = 'ok' AND memory.span_readable(p.span_id)";
 
-const PAGE: &str = "SELECT p.title, substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length,
-        p.agent_id = '*' AS is_shared,
+const PAGE: &str = "WITH entries AS (
+        SELECT l.line_id, l.at,
+            '[line:' || l.line_id || '] ' || l.at || ' ' || l.grade
+                || CASE l.state
+                       WHEN 'replaced' THEN ' replaced' || coalesce(' by line:' || l.replaced_by, '')
+                       WHEN 'ended' THEN ' ended ' || to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
+                                         || ' ' || l.end_reason
+                       ELSE CASE WHEN l.state = 'contested' THEN ' contested with line:' || l.contested_with
+                                 ELSE '' END
+                            || CASE WHEN l.grade = 'external' THEN '' ELSE ' ' || l.text END
+                   END AS entry
+        FROM memory.pages AS p
+        JOIN memory.lines AS l ON l.page_slug = p.slug
+        WHERE p.slug = $1
+    ), spanned AS (
+        SELECT e.line_id,
+            coalesce(sum(length(e.entry) + 1) OVER (ORDER BY e.at, e.line_id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS rel_start,
+            length(e.entry) AS len
+        FROM entries AS e
+    ), page_body AS (
+        SELECT p.title, p.agent_id = '*' AS is_shared, p.person,
+            nullif(p.compiled_truth, '') AS compiled,
+            concat_ws(E'\\n\\n', nullif(p.compiled_truth, ''),
+                (SELECT string_agg(e.entry, E'\\n' ORDER BY e.at, e.line_id) FROM entries AS e)) AS text
+        FROM memory.pages AS p
+        WHERE p.slug = $1
+    )
+    SELECT pb.title, substr(pb.text, $2 + 1, $3) AS text, length(pb.text) AS length,
+        pb.is_shared,
         (SELECT 'page:' || other.slug FROM memory.pages AS other
-         WHERE p.person IS NOT NULL AND other.person = p.person
-             AND other.agent_id = CASE WHEN p.agent_id = '*' THEN public.lina_current_agent() ELSE '*' END) AS other
-    FROM memory.pages AS p, LATERAL (SELECT concat_ws(E'\\n\\n', nullif(p.compiled_truth, ''),
-            (SELECT string_agg('[line:' || l.line_id || '] ' || l.at || ' ' || l.grade
-                                   || CASE l.state
-                                          WHEN 'replaced' THEN ' replaced' || coalesce(' by line:' || l.replaced_by, '')
-                                          WHEN 'ended' THEN ' ended ' || to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
-                                                            || ' ' || l.end_reason
-                                          ELSE CASE WHEN l.state = 'contested' THEN ' contested with line:' || l.contested_with
-                                                    ELSE '' END
-                                               || CASE WHEN l.grade = 'external' THEN '' ELSE ' ' || l.text END
-                                      END, E'\\n'
-                               ORDER BY l.at, l.line_id)
-             FROM memory.lines AS l WHERE l.page_slug = p.slug)) AS text) AS body
-    WHERE p.slug = $1";
+         WHERE pb.person IS NOT NULL AND other.person = pb.person
+             AND other.agent_id = CASE WHEN pb.is_shared THEN public.lina_current_agent() ELSE '*' END) AS other,
+        CASE WHEN $2 > 0 THEN (
+            SELECT '[line:' || s.line_id || '] '
+            FROM spanned AS s
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN pb.compiled IS NULL THEN 0 ELSE length(pb.compiled) + 2 END AS base_off
+            ) AS off
+            WHERE $2 > off.base_off + s.rel_start
+                AND $2 < off.base_off + s.rel_start + s.len
+        ) END AS leading_line
+    FROM page_body AS pb";
 
 const GOAL: &str = "SELECT to_char(g.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         'agent', substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
@@ -242,7 +266,11 @@ pub(super) async fn open(
             }
             Target::Span(_) => json!({"ref": reference, "kind": "span", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1), "text": text, "next": next}),
             Target::Page(_) => {
-                let mut p = json!({"ref": reference, "kind": "page", "title": row.get::<_, String>(0), "text": text, "next": next});
+                // Repeat the originating [line:<id>] header on mid-line continuation slices so forget can identify it without touching kept lines.
+                let shown = row
+                    .get::<_, Option<String>>("leading_line")
+                    .map(|prefix| format!("{prefix}{text}"));
+                let mut p = json!({"ref": reference, "kind": "page", "title": row.get::<_, String>(0), "text": shown.as_deref().unwrap_or(&text), "next": next});
                 if let Some(other) = row.get::<_, Option<String>>("other") {
                     p[if row.get::<_, bool>("is_shared") { "own" } else { "shared" }] = json!(other);
                 }
