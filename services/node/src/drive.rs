@@ -1818,7 +1818,13 @@ pub async fn drive(
             return None;
         }
     };
-    let owner = match Owner::for_run(given.run, given.goal, limits.wall).map(|o| {
+    // Cover preparation, start, and watch wall phases plus teardown so a live short-wall run
+    // is ended by `watch` enforcing `limits.wall`, never killed early by the node's own sweep.
+    let owner_ttl = limits
+        .wall
+        .saturating_mul(3)
+        .saturating_add(Duration::from_secs(60));
+    let owner = match Owner::for_run(given.run, given.goal, owner_ttl).map(|o| {
         o.with_node(node_id_for_folder(&node_root))
             .with_claim_generation(given.claim_generation)
     }) {

@@ -1124,12 +1124,11 @@ impl PollDriver for Runner {
                 && let Some(stop) = h.stop.take()
             {
                 let _ = stop.send(());
-                // A released preparation can be reassigned while its reply is still in flight.
-                // Hold its local capacity until a sweep confirms all objects are removed.
-                if h.accepted.get().is_none()
-                    && let Some(removed) = self.held.remove(&run)
-                {
-                    self.stash_reclaiming_hold(run, removed);
+                // A released preparation can be reassigned while its reply is still in flight;
+                // it has not accepted or spawned a tool, so freeing `held` lets the replacement
+                // claim arrive while the old drive finishes releasing and runs its own sweep.
+                if h.accepted.get().is_none() {
+                    self.held.remove(&run);
                 }
             }
         }
