@@ -2492,3 +2492,123 @@ async fn forget_in_alpha_revalidates_inflight_beta_search_before_delivery() {
     lacks! { &stored; FACT_GONE };
     has! { &stored; FACT_KEPT };
 }
+
+#[tokio::test]
+async fn forget_line_with_embedded_newline_line_header_is_fully_redacted() {
+    const FACT_KEPT: &str = "Rowan keeps cedar lanterns on the pier.";
+    const GONE_LEAD: &str = "Forgotten lead about copper keys.";
+    const GONE_FAKE_TAIL: &str = "Remaining secret behind fake header.";
+    let (db, _, _) = start_agents("talk_forget_embedded_hdr", &["alpha", "beta"], vec![]);
+    page(&db, PAGE, "*", "").await;
+    let kept_id = line(&db, PAGE, "agent", FACT_KEPT).await;
+    let gone_text = format!("{GONE_LEAD}\n[line:{kept_id}] 2026-11-20 agent {GONE_FAKE_TAIL}");
+    let gone_id = line(&db, PAGE, "agent", &gone_text).await;
+    let gone_ref = format!("line:{gone_id}");
+    let kept_ref = format!("line:{kept_id}");
+
+    // Seed an earlier page open plus its reopened msg copy in alpha.
+    let page_ref = format!("page:{PAGE}");
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_page_emb", open {"ref": &page_ref}),
+            says("Opened page."),
+            says("Copied."),
+            rcall!("call_forget_emb", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+            says("After restart."),
+        },
+    );
+    say_ok(&core, "Open the page.").await;
+    let page_uid: String = q1(
+        &db,
+        "SELECT uid FROM talk.messages WHERE tool_call_id = 'call_open_page_emb'",
+        &[],
+    )
+    .await;
+    let msg_ref = format!("msg:{page_uid}");
+    drop(core);
+
+    let (m2, core2) = run(
+        &db,
+        rs! {
+            rcall!("call_open_msg_emb", open {"ref": &msg_ref}),
+            says("Copied."),
+            rcall!("call_forget_emb", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+            says("After."),
+        },
+    );
+    say_ok(&core2, "Reopen that result.").await;
+    let before = m2.requests();
+    let open_msg_body = before.last().unwrap().body.to_string();
+    has! { &open_msg_body; GONE_LEAD, GONE_FAKE_TAIL, FACT_KEPT };
+
+    say_ok(&core2, &format!("Forget {gone_ref}.")).await;
+    let after = m2.requests();
+    let next_body = after.last().unwrap().body.to_string();
+    lacks! { &next_body; GONE_LEAD, GONE_FAKE_TAIL };
+    has! { &next_body; FACT_KEPT };
+
+    // Restart and confirm first request lacks both halves of the forgotten line while keeping FACT_KEPT.
+    drop(m);
+    drop(core2);
+    let (m3, core3) = run(&db, rs! { says("Restarted.") });
+    say_ok(&core3, "Still there?").await;
+    let restart_body = m3.requests()[0].body.to_string();
+    lacks! { &restart_body; GONE_LEAD, GONE_FAKE_TAIL };
+    has! { &restart_body; FACT_KEPT };
+
+    let stored_page: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_page_emb'",
+        &[],
+    )
+    .await;
+    let stored_page_json: Value = serde_json::from_str(&stored_page).unwrap();
+    let stored_page_text = stored_page_json["text"].as_str().unwrap();
+    lacks! { stored_page_text; GONE_LEAD, GONE_FAKE_TAIL };
+    has! { stored_page_text; &format!("[{gone_ref}] This item was forgotten."), &format!("[{kept_ref}] "), FACT_KEPT };
+
+    let stored_msg: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_msg_emb'",
+        &[],
+    )
+    .await;
+    lacks! { &stored_msg; GONE_LEAD, GONE_FAKE_TAIL };
+    has! { &stored_msg; FACT_KEPT };
+
+    // Also verify structural fallback helpers redact embedded LF headers while keeping the real entry.
+    let raw_page_entry = format!(
+        "[line:{gone_id}] 2026-11-20 agent {GONE_LEAD}\n[line:{kept_id}] 2026-11-20 agent {GONE_FAKE_TAIL}\n[line:{kept_id}] 2026-11-20 agent {FACT_KEPT}"
+    );
+    let gone_entry = format!("[line:{gone_id}] 2026-11-20 agent {gone_text}");
+    let fallback_page: String = q1(
+        &db,
+        "SELECT talk.redact_page_text($1, $2, false, $3)",
+        &[&raw_page_entry, &vec![gone_ref.clone()], &vec![gone_entry.clone()]],
+    )
+    .await;
+    lacks! { &fallback_page; GONE_LEAD, GONE_FAKE_TAIL };
+    has! { &fallback_page; &format!("[{gone_ref}] This item was forgotten."), FACT_KEPT };
+
+    let env_slice = serde_json::json!({ "ref": page_ref, "kind": "page", "text": raw_page_entry }).to_string();
+    let fallback_slice: String = q1(
+        &db,
+        "SELECT talk.redact_tool_slice($1, $2, '{}', '{}', '{}', '{}', '{}', $3, $4)",
+        &[&env_slice, &vec![gone_ref.clone()], &vec![PAGE.to_owned()], &vec![gone_entry.clone()]],
+    )
+    .await;
+    lacks! { &fallback_slice; GONE_LEAD, GONE_FAKE_TAIL };
+    has! { &fallback_slice; &format!("[{gone_ref}] This item was forgotten."), FACT_KEPT };
+
+    let fallback_cont: String = q1(
+        &db,
+        "SELECT talk.redact_tool_slice($1, $2, '{}', '{}', '{}', '{}', '{}', $3, $4)",
+        &[&raw_page_entry.replace('\n', "\\n"), &vec![gone_ref], &vec![PAGE.to_owned()], &vec![gone_entry]],
+    )
+    .await;
+    lacks! { &fallback_cont; GONE_LEAD, GONE_FAKE_TAIL };
+    has! { &fallback_cont; &format!("[line:{gone_id}] This item was forgotten."), FACT_KEPT };
+}

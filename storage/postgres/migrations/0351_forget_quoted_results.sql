@@ -20,6 +20,8 @@
 --     talk.json_string_val_span(text, integer, text),
 --     talk.try_jsonb(text),
 --     talk.split_json_newlines(text),
+--     talk.start_entry_continuations(text[], text, text, boolean),
+--     talk.advance_entry_continuations(text[], text, boolean),
 --     talk.redact_page_text(text, text[], boolean, text[]),
 --     talk.redact_external_block(text, text[], text[], text[]).
 
@@ -97,6 +99,95 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION talk.split_json_newlines(text) FROM PUBLIC;
 
+-- Match the unconsumed tail(s) of forgotten page entries so an embedded LF followed by
+-- `[line:<id>] ` inside a forgotten line's text is not mistaken for a new entry boundary.
+CREATE FUNCTION talk.start_entry_continuations(
+    gone_entries text[],
+    line_ref text,
+    body_plain text,
+    is_last boolean
+) RETURNS text[]
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    prefix text := '[' || line_ref || '] ';
+    g text;
+    g_body text;
+    pos integer;
+    hit integer;
+    m_start integer;
+    m_end integer;
+    rems text[] := '{}';
+BEGIN
+    IF body_plain IS NULL THEN
+        RETURN rems;
+    END IF;
+    FOREACH g IN ARRAY coalesce(gone_entries, '{}') LOOP
+        IF NOT starts_with(g, prefix) THEN
+            CONTINUE;
+        END IF;
+        g_body := substr(g, length(prefix) + 1);
+        IF body_plain = '' THEN
+            pos := 1;
+            LOOP
+                hit := strpos(substr(g_body, pos), E'\n');
+                EXIT WHEN hit = 0;
+                m_start := pos + hit - 1;
+                rems := array_append(rems, substr(g_body, m_start + 1));
+                pos := m_start + 1;
+            END LOOP;
+            IF is_last THEN
+                rems := array_append(rems, '');
+            END IF;
+            CONTINUE;
+        END IF;
+        pos := 1;
+        LOOP
+            hit := strpos(substr(g_body, pos), body_plain);
+            EXIT WHEN hit = 0;
+            m_start := pos + hit - 1;
+            m_end := m_start + length(body_plain);
+            IF m_end > length(g_body) THEN
+                rems := array_append(rems, '');
+            ELSIF substr(g_body, m_end, 1) = E'\n' THEN
+                rems := array_append(rems, substr(g_body, m_end + 1));
+            ELSIF is_last THEN
+                rems := array_append(rems, '');
+            END IF;
+            pos := m_start + 1;
+        END LOOP;
+    END LOOP;
+    RETURN rems;
+END $$;
+REVOKE ALL ON FUNCTION talk.start_entry_continuations(text[], text, text, boolean) FROM PUBLIC;
+
+CREATE FUNCTION talk.advance_entry_continuations(
+    rems text[],
+    seg_plain text,
+    is_last boolean
+) RETURNS text[]
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    r text;
+    next_rems text[] := '{}';
+BEGIN
+    IF seg_plain IS NULL THEN
+        RETURN next_rems;
+    END IF;
+    FOREACH r IN ARRAY coalesce(rems, '{}') LOOP
+        IF r = '' THEN
+            CONTINUE;
+        ELSIF r = seg_plain THEN
+            next_rems := array_append(next_rems, '');
+        ELSIF starts_with(r, seg_plain || E'\n') THEN
+            next_rems := array_append(next_rems, substr(r, length(seg_plain) + 2));
+        ELSIF is_last AND starts_with(r, seg_plain) THEN
+            next_rems := array_append(next_rems, '');
+        END IF;
+    END LOOP;
+    RETURN next_rems;
+END $$;
+REVOKE ALL ON FUNCTION talk.advance_entry_continuations(text[], text, boolean) FROM PUBLIC;
+
 CREATE FUNCTION talk.redact_external_block(
     block text,
     gone_refs text[],
@@ -157,11 +248,16 @@ CREATE FUNCTION talk.redact_page_text(
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     lines text[];
+    line_idx integer;
+    is_last boolean;
     prefix text[] := '{}';
     prefix_text text;
     out_lines text[] := '{}';
     ln text;
     ref text;
+    body_plain text;
+    gone_rems text[] := '{}';
+    next_rems text[];
     in_lines boolean := false;
     skip_line boolean := false;
     changed boolean := false;
@@ -170,7 +266,9 @@ BEGIN
         RETURN body;
     END IF;
     lines := string_to_array(body, E'\n');
-    FOREACH ln IN ARRAY lines LOOP
+    FOR line_idx IN 1..cardinality(lines) LOOP
+        ln := lines[line_idx];
+        is_last := (line_idx = cardinality(lines));
         IF NOT in_lines THEN
             IF ln ~ '^\[line:[0-9]+\] ' THEN
                 in_lines := true;
@@ -202,6 +300,16 @@ BEGIN
             END IF;
         END IF;
 
+        IF skip_line AND cardinality(gone_rems) > 0 THEN
+            next_rems := talk.advance_entry_continuations(gone_rems, ln, is_last);
+            IF cardinality(next_rems) > 0 THEN
+                gone_rems := next_rems;
+                changed := true;
+                CONTINUE;
+            END IF;
+            gone_rems := '{}';
+        END IF;
+
         IF ln ~ '^\[line:[0-9]+\] ' THEN
             ref := substring(ln FROM '^\[(line:[0-9]+)\] ');
             IF ref = ANY(gone_lines) THEN
@@ -210,9 +318,12 @@ BEGIN
                 END IF;
                 out_lines := array_append(out_lines, '[' || ref || '] This item was forgotten.');
                 skip_line := true;
+                body_plain := substr(ln, length('[' || ref || '] ') + 1);
+                gone_rems := talk.start_entry_continuations(gone_entries, ref, body_plain, is_last);
             ELSE
                 out_lines := array_append(out_lines, ln);
                 skip_line := false;
+                gone_rems := '{}';
             END IF;
         ELSIF skip_line THEN
             changed := true;
@@ -764,6 +875,11 @@ DECLARE
     seg_parts text[];
     seg_body text;
     seg_tail text;
+    seg_plain text;
+    body_plain text;
+    gone_rems text[] := '{}';
+    next_rems text[];
+    is_last boolean;
     line_ref text;
     prefix_json text;
     prefix_plain text;
@@ -821,7 +937,7 @@ BEGIN
     IF page_envelope THEN
         page_compiled_cleared := page_ref = ANY(cleared_pages);
         page_touched := page_ref = ANY(coalesce(touched_pages, '{}'));
-        FOR seg_row IN SELECT s.seg FROM talk.split_json_newlines(rebuilt) AS s LOOP
+        FOR seg_row IN SELECT s.seg, s.sep FROM talk.split_json_newlines(rebuilt) AS s LOOP
             seg := seg_row.seg;
             IF NOT page_text_started THEN
                 seg_parts := regexp_match(seg, '^(\{.*?"text"\s*:\s*")((?:\\.|[^"\\])*)(.*)$');
@@ -839,6 +955,7 @@ BEGIN
                 seg_body := coalesce(seg_parts[1], seg);
                 seg_tail := coalesce(seg_parts[2], '');
             END IF;
+            is_last := (seg_row.sep = '' OR seg_tail <> '');
 
             IF NOT page_in_lines THEN
                 IF seg_body ~ '^\[line:[0-9]+\] ' THEN
@@ -895,6 +1012,22 @@ BEGIN
                 END IF;
             END IF;
 
+            IF skip_page_line AND cardinality(gone_rems) > 0 THEN
+                seg_plain := coalesce(talk.try_jsonb('"' || seg_body || '"') #>> '{}', seg_body);
+                next_rems := talk.advance_entry_continuations(gone_rems, seg_plain, is_last);
+                IF cardinality(next_rems) > 0 THEN
+                    gone_rems := next_rems;
+                    changed := true;
+                    IF seg_tail <> '' THEN
+                        out_segs := array_append(out_segs, seg_tail);
+                        skip_page_line := false;
+                        gone_rems := '{}';
+                    END IF;
+                    CONTINUE;
+                END IF;
+                gone_rems := '{}';
+            END IF;
+
             IF seg_body ~ '^\[line:[0-9]+\] ' THEN
                 line_ref := substring(seg_body FROM '^\[(line:[0-9]+)\] ');
                 IF line_ref = ANY(gone_lines) THEN
@@ -903,9 +1036,17 @@ BEGIN
                     END IF;
                     out_segs := array_append(out_segs, page_head || '[' || line_ref || '] This item was forgotten.' || seg_tail);
                     skip_page_line := (seg_tail = '');
+                    IF skip_page_line THEN
+                        seg_plain := coalesce(talk.try_jsonb('"' || seg_body || '"') #>> '{}', seg_body);
+                        body_plain := substr(seg_plain, length('[' || line_ref || '] ') + 1);
+                        gone_rems := talk.start_entry_continuations(gone_entries, line_ref, body_plain, is_last);
+                    ELSE
+                        gone_rems := '{}';
+                    END IF;
                 ELSE
                     out_segs := array_append(out_segs, page_head || seg_body || seg_tail);
                     skip_page_line := false;
+                    gone_rems := '{}';
                 END IF;
                 page_head := '';
             ELSIF skip_page_line THEN
@@ -913,6 +1054,7 @@ BEGIN
                 IF seg_tail <> '' THEN
                     out_segs := array_append(out_segs, seg_tail);
                     skip_page_line := false;
+                    gone_rems := '{}';
                 END IF;
             ELSE
                 out_segs := array_append(out_segs, page_head || seg_body || seg_tail);
@@ -938,14 +1080,31 @@ BEGIN
         END IF;
         rebuilt := array_to_string(out_segs, '\n');
     ELSIF strpos(rebuilt, '\n') > 0 OR strpos(lower(rebuilt), '\u000a') > 0 OR strpos(rebuilt, '[line:') > 0 THEN
-        FOR seg_row IN SELECT s.seg FROM talk.split_json_newlines(rebuilt) AS s LOOP
+        FOR seg_row IN SELECT s.seg, s.sep FROM talk.split_json_newlines(rebuilt) AS s LOOP
             seg := seg_row.seg;
             seg_parts := regexp_match(seg, '^((?:\\.|[^"\\])*)(".*)?$');
             seg_body := coalesce(seg_parts[1], seg);
             seg_tail := coalesce(seg_parts[2], '');
+            is_last := (seg_row.sep = '' OR seg_tail <> '');
+            IF skip_page_line AND cardinality(gone_rems) > 0 THEN
+                seg_plain := coalesce(talk.try_jsonb('"' || seg_body || '"') #>> '{}', seg_body);
+                next_rems := talk.advance_entry_continuations(gone_rems, seg_plain, is_last);
+                IF cardinality(next_rems) > 0 THEN
+                    gone_rems := next_rems;
+                    changed := true;
+                    IF seg_tail <> '' THEN
+                        out_segs := array_append(out_segs, seg_tail);
+                        skip_page_line := false;
+                        gone_rems := '{}';
+                    END IF;
+                    CONTINUE;
+                END IF;
+                gone_rems := '{}';
+            END IF;
             hdr := regexp_match(seg, '^\[[0-9]+\] source: (.*?) \| date: .*? \| from: (.*)$');
             IF hdr IS NOT NULL THEN
                 skip_page_line := false;
+                gone_rems := '{}';
                 src := btrim(hdr[1]);
                 origin := btrim(hdr[2]);
                 redacting := (src = ANY(gone_ext_refs))
@@ -970,15 +1129,24 @@ BEGIN
                     END IF;
                     out_segs := array_append(out_segs, '[' || line_ref || '] This item was forgotten.' || seg_tail);
                     skip_page_line := (seg_tail = '');
+                    IF skip_page_line THEN
+                        seg_plain := coalesce(talk.try_jsonb('"' || seg_body || '"') #>> '{}', seg_body);
+                        body_plain := substr(seg_plain, length('[' || line_ref || '] ') + 1);
+                        gone_rems := talk.start_entry_continuations(gone_entries, line_ref, body_plain, is_last);
+                    ELSE
+                        gone_rems := '{}';
+                    END IF;
                 ELSE
                     out_segs := array_append(out_segs, seg);
                     skip_page_line := false;
+                    gone_rems := '{}';
                 END IF;
             ELSIF skip_page_line THEN
                 changed := true;
                 IF seg_tail <> '' THEN
                     out_segs := array_append(out_segs, seg_tail);
                     skip_page_line := false;
+                    gone_rems := '{}';
                 END IF;
             ELSE
                 redacting := false;
@@ -1330,6 +1498,11 @@ DECLARE
     entry_start integer;
     entry_end integer;
     in_gone boolean := false;
+    gone_rems text[] := '{}';
+    next_rems text[];
+    seg_plain text;
+    body_plain text;
+    line_ref text;
     rest text;
     cur_pos integer := 1;
     obj_text text;
@@ -1579,6 +1752,17 @@ BEGIN
                         CONTINUE;
                     END IF;
                 END IF;
+                IF in_gone AND cardinality(gone_rems) > 0 THEN
+                    seg_plain := coalesce(talk.try_jsonb('"' || seg || '"') #>> '{}', seg);
+                    next_rems := talk.advance_entry_continuations(gone_rems, seg_plain, seg_row.sep = '');
+                    IF cardinality(next_rems) > 0 THEN
+                        gone_rems := next_rems;
+                        entry_end := seg_off + length(seg);
+                        prev_sep_len := length(seg_row.sep);
+                        CONTINUE;
+                    END IF;
+                    gone_rems := '{}';
+                END IF;
                 IF seg ~ '^\[line:[0-9]+\] ' THEN
                     IF in_gone THEN
                         spans := spans || jsonb_build_array(
@@ -1586,10 +1770,14 @@ BEGIN
                         );
                         in_gone := false;
                     END IF;
-                    IF substring(seg FROM '^\[(line:[0-9]+)\] ') = ANY(gone_lines) THEN
-                        entry_start := seg_off + length('[' || substring(seg FROM '^\[(line:[0-9]+)\] ') || '] ');
+                    line_ref := substring(seg FROM '^\[(line:[0-9]+)\] ');
+                    IF line_ref = ANY(gone_lines) THEN
+                        entry_start := seg_off + length('[' || line_ref || '] ');
                         entry_end := seg_off + length(seg);
                         in_gone := true;
+                        seg_plain := coalesce(talk.try_jsonb('"' || seg || '"') #>> '{}', seg);
+                        body_plain := substr(seg_plain, length('[' || line_ref || '] ') + 1);
+                        gone_rems := talk.start_entry_continuations(gone_entries, line_ref, body_plain, seg_row.sep = '');
                     END IF;
                 ELSIF in_gone THEN
                     entry_end := seg_off + length(seg);
