@@ -485,6 +485,42 @@ async fn command(
     }
 }
 
+struct CheckSlot {
+    slot: Option<SlotContainer>,
+    temp: Option<Temp>,
+}
+
+impl CheckSlot {
+    async fn finish(mut self) {
+        if let Some(slot) = self.slot.take() {
+            slot.remove_async().await;
+            drop(slot);
+        }
+        drop(self.temp.take());
+    }
+}
+
+impl Drop for CheckSlot {
+    fn drop(&mut self) {
+        let Some(slot) = self.slot.take() else {
+            return;
+        };
+        let temp = self.temp.take();
+        // Run synchronous container removal off the Tokio worker thread and keep `temp` alive until done.
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || {
+                slot.remove();
+                drop(slot);
+                drop(temp);
+            });
+        } else {
+            slot.remove();
+            drop(slot);
+            drop(temp);
+        }
+    }
+}
+
 async fn container_command(
     work: &Path,
     target: &ContainerTarget,
@@ -495,7 +531,6 @@ async fn container_command(
     }
     let _dir = work_dir(work)?;
     let abs_work = slot::absolute_mount_path(work);
-    // Keep `temp` declared before `slot` so the container is removed before its bind-mounted folder.
     let temp = Temp::new()?;
     let tmp = temp.0.join("tmp");
     let home = temp.0.join("home");
@@ -561,6 +596,11 @@ async fn container_command(
         SlotError::NoRuntime => "the container runtime is unavailable",
         _ => "the command container could not start",
     })?;
+    let check_slot = CheckSlot {
+        slot: Some(slot),
+        temp: Some(temp),
+    };
+    let slot = check_slot.slot.as_ref().expect("held check slot");
     let mut child = slot
         .start_command()
         .stdin(Stdio::null())
@@ -579,21 +619,21 @@ async fn container_command(
         .await;
     if read.is_err() {
         drop(child);
-        slot.remove_async().await;
+        check_slot.finish().await;
         return Err("the command output could not be read");
     }
     if bytes.len() > OUTPUT_LIMIT {
         drop(child);
-        slot.remove_async().await;
+        check_slot.finish().await;
         return Err("the command output exceeded 64 KiB");
     }
     let status = child.wait().await;
     let exit = if status.is_ok() {
-        inspect_container_exit(&slot).await
+        inspect_container_exit(slot).await
     } else {
         Err("the command exit status was unavailable")
     };
-    slot.remove_async().await;
+    check_slot.finish().await;
     let exit_code = exit?;
     if exit_code == Some(127) && bytes.is_empty() {
         return Err("the command program is unavailable");

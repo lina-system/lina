@@ -867,6 +867,9 @@ case "$cmd" in
   rm)
     [ "${{1:-}}" = "-f" ] && shift
     name="$1"
+    if [ -f "$STATE/rm_delay" ]; then
+      sleep "$(cat "$STATE/rm_delay")"
+    fi
     if [ -f "$STATE/$name.pid" ]; then
       pid=$(cat "$STATE/$name.pid")
       kill -9 "$pid" 2>/dev/null || true
@@ -1114,6 +1117,8 @@ async fn container_command_refuses_symlinks_unavailable_target_timeout_and_exces
             reason: "the command output exceeded 64 KiB".into(),
         }
     );
+    write(&root.path().join("state/rm_delay"), "2\n");
+    let started = Instant::now();
     let timed_out = check_with(
         &work,
         &target,
@@ -1126,8 +1131,23 @@ async fn container_command_refuses_symlinks_unavailable_target_timeout_and_exces
             reason: "the command timed out".into(),
         }
     );
-    let removed = fs::read_to_string(root.path().join("state/removed")).unwrap();
-    assert_eq!(removed.lines().count(), 2, "{removed}");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "timeout cleanup blocked worker thread: {:?}",
+        started.elapsed()
+    );
+    let removed_path = root.path().join("state/removed");
+    timeout(Duration::from_secs(5), async {
+        while fs::read_to_string(&removed_path)
+            .map(|s| s.lines().count())
+            .unwrap_or(0)
+            < 2
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("timed-out container check must be removed off the worker thread");
 }
 
 #[tokio::test]
