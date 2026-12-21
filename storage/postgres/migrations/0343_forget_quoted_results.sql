@@ -37,7 +37,8 @@ END $$;
 REVOKE ALL ON FUNCTION talk.try_jsonb(text) FROM PUBLIC;
 
 -- Split a JSON-encoded string fragment on real newline escapes (\n or \u000a) without
--- splitting literal backslash-n sequences (\\n).
+-- splitting literal backslash-n sequences (\\n). `PAGE` in core/src/adapters/tools/open.rs
+-- emits chr(10) (LF) separators (JSON-encoded as \n), distinct from literal backslash+n.
 CREATE FUNCTION talk.split_json_newlines(raw_text text)
     RETURNS TABLE(seg text, seg_start integer, sep text)
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$

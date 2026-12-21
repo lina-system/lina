@@ -125,6 +125,7 @@ enum Course {
 
 type Cover<'a> = BoxFuture<'a, Result<bool, StoreError>>;
 type Heard = Result<Option<String>, StoreError>;
+type PendingAnswer = (Answer, Heard, Result<HashMap<String, String>, Failure>);
 
 enum Length<'a> {
     Idle,
@@ -1806,7 +1807,7 @@ impl<'a> Conversing<'a, '_> {
     ) -> Ended {
         let (mut course, mut pending) = (Course::Running, 1u32);
         let mut pushes = self.services.steers.pushes();
-        let mut answers: FuturesUnordered<BoxFuture<'_, (Answer, Heard)>> = FuturesUnordered::new();
+        let mut answers: FuturesUnordered<BoxFuture<'_, PendingAnswer>> = FuturesUnordered::new();
         let mut init_length = Length::Idle;
         match self.steers(&host.tools, false, &mut init_length).await {
             Ok(Steered { count, reopened }) => {
@@ -1862,13 +1863,23 @@ impl<'a> Conversing<'a, '_> {
                         Length::Idle | Length::Long | Length::Holding => unreachable!("only a cover ends"),
                     }
                 }
-                Some((mut answer, heard)) = answers.next() => {
-                    // Recheck the loaded World slot and earlier search/open tool results before any
-                    // continuation so World changes or cross-agent forgets take effect before the next request.
-                    let stale_context = match self.recheck_before_answer(&mut answer).await {
+                Some((mut answer, heard, digests)) = answers.next() => {
+                    // Recheck earlier search/open tool results (fetched inside the answer future so
+                    // waiting on the store pool never stalls sibling tool calls) and the loaded World slot.
+                    let stale_tools = match digests {
+                        Ok(current) => self.check_tool_digests(current),
+                        Err(failure) => return Ended::Failed(failure),
+                    };
+                    if stale_tools {
+                        match &mut answer {
+                            Answer::Result { hold, .. } | Answer::Verdict { hold, .. } => *hold = true,
+                        }
+                    }
+                    let stale_world = match self.recheck_world_for_answer(&mut answer).await {
                         Ok(changed) => changed,
                         Err(failure) => return Ended::Failed(failure),
                     };
+                    let stale_context = stale_world || stale_tools;
                     match heard {
                         Ok(Some(note)) if course == Course::Running => {
                             let note = Words::from(note);
@@ -1905,11 +1916,9 @@ impl<'a> Conversing<'a, '_> {
                         match gate {
                             Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
-                                let mut answer = Answer::Result { hold: false, id: call.id, text, is_error: true, note: None };
-                                if let Err(failure) = self.recheck_before_answer(&mut answer).await {
-                                    return Ended::Failed(failure);
-                                }
-                                self.deliver(answer, &mut length);
+                                self.push_answer(&mut answers, &mut length, async move {
+                                    Answer::Result { hold: false, id: call.id, text, is_error: true, note: None }
+                                });
                             }
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let (text, is_error) = host.tool_call(&call).await;
@@ -1917,8 +1926,8 @@ impl<'a> Conversing<'a, '_> {
                             }),
                             Gate::Shut { reason, ends } => {
                                 let answer = Answer::Result { hold: false, id: call.id, text: reason, is_error: true, note: None };
-                                if let Err(failure) = self.shut(answer, ends, &mut length, &mut course).await {
-                                    return Ended::Failed(failure);
+                                if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
+                                    self.push_answer(&mut answers, &mut length, async move { answer });
                                 }
                             }
                         }
@@ -1946,8 +1955,8 @@ impl<'a> Conversing<'a, '_> {
                             }),
                             Gate::Shut { reason, ends } => {
                                 let answer = Answer::Verdict { hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None };
-                                if let Err(failure) = self.shut(answer, ends, &mut length, &mut course).await {
-                                    return Ended::Failed(failure);
+                                if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
+                                    self.push_answer(&mut answers, &mut length, async move { answer });
                                 }
                             }
                         }
@@ -2196,16 +2205,19 @@ impl<'a> Conversing<'a, '_> {
         Ok(changed)
     }
 
-    async fn tool_results_changed(&mut self) -> Result<bool, Failure> {
-        let current = load_tool_digests(&self.services.store, self.turn).await?;
-        let changed = match &self.setup.tool_digests {
+    fn check_tool_digests(&mut self, current: HashMap<String, String>) -> bool {
+        match &self.setup.tool_digests {
             Some(prev) => tool_digests_stale(prev, &current),
             None => {
                 self.setup.tool_digests = Some(current);
                 false
             }
-        };
-        Ok(changed)
+        }
+    }
+
+    async fn tool_results_changed(&mut self) -> Result<bool, Failure> {
+        let current = load_tool_digests(&self.services.store, self.turn).await?;
+        Ok(self.check_tool_digests(current))
     }
 
     fn record_tool_digest(&mut self, line: &str) {
@@ -2221,38 +2233,26 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
-    async fn recheck_before_answer(&mut self, answer: &mut Answer) -> Result<bool, Failure> {
-        let stale_world = self.recheck_world_for_answer(answer).await?;
-        let stale_tools = self.tool_results_changed().await?;
-        if stale_tools {
-            match answer {
-                Answer::Result { hold, .. } | Answer::Verdict { hold, .. } => *hold = true,
-            }
-        }
-        Ok(stale_world || stale_tools)
-    }
-
-    async fn shut(
+    fn shut(
         &mut self,
-        mut answer: Answer,
+        answer: Answer,
         ends: bool,
         length: &mut Length<'_>,
         course: &mut Course,
-    ) -> Result<(), Failure> {
+    ) -> Option<Answer> {
         if ends {
             self.handle.hold();
             self.answer(answer);
             self.stop_turn(length, course);
+            None
         } else {
-            self.recheck_before_answer(&mut answer).await?;
-            self.deliver(answer, length);
+            Some(answer)
         }
-        Ok(())
     }
 
     fn push_answer(
         &self,
-        answers: &mut FuturesUnordered<BoxFuture<'a, (Answer, Heard)>>,
+        answers: &mut FuturesUnordered<BoxFuture<'a, PendingAnswer>>,
         length: &mut Length<'a>,
         fut: impl Future<Output = Answer> + Send + 'a,
     ) {
@@ -2268,7 +2268,10 @@ impl<'a> Conversing<'a, '_> {
         let tz = (self.setup.kind == Kind::Goal).then(|| self.setup.timezone.clone());
         let (services, turn) = (self.services, self.turn);
         answers.push(Box::pin(async move {
-            (fut.await, hear(services, turn, tz).await)
+            let answer = fut.await;
+            let heard = hear(services, turn, tz).await;
+            let digests = load_tool_digests(&services.store, turn).await;
+            (answer, heard, digests)
         }));
     }
 

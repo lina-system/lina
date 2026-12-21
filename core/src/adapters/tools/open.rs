@@ -69,8 +69,8 @@ const PAGE: &str = "WITH entries AS (
     ), page_body AS (
         SELECT p.title, p.agent_id = '*' AS is_shared, p.person,
             nullif(p.compiled_truth, '') AS compiled,
-            concat_ws(E'\\n\\n', nullif(p.compiled_truth, ''),
-                (SELECT string_agg(e.entry, E'\\n' ORDER BY e.at, e.line_id) FROM entries AS e)) AS text
+            concat_ws(chr(10) || chr(10), nullif(p.compiled_truth, ''),
+                (SELECT string_agg(e.entry, chr(10) ORDER BY e.at, e.line_id) FROM entries AS e)) AS text
         FROM memory.pages AS p
         WHERE p.slug = $1
     )
