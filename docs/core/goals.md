@@ -159,7 +159,7 @@ A goal item (`GET /goals/items`, `core/src/goals/read.rs`) keeps its own `since`
 
 ## How the watcher checks area decisions
 
-When the configured watcher reads the goals, it checks open goals with a valid area. It uses the shared `concept` page at `areas/area-<hash>.md`. The hash is the lowercase SHA-256 of the exact area name in UTF-8. The title must match the area. Only current `owner` lines from the file with a message reference in `memory.line_sources` count. The watcher reads no source messages.
+When the configured watcher reads the goals, it checks open goals with a valid area. It uses the shared `concept` page at `areas/area-<hash>.md`. The hash is the lowercase SHA-256 of the exact area name in UTF-8. The title must match the area. Only current `owner` lines from the file with a message reference in `memory.line_sources` count. The watcher reads no source messages. The `area_page` tool writes these owner lines verbatim from the person's message and logs a matching `memory.corrections` row ([pages.md](pages.md#shared-refinements-and-protected-text)).
 
 The check runs locally. It recognizes a single required value for the same subject, a command and its direct prohibition, or an explicit replacement for the same use. For example, "The only output format is PDF" rules out "The only output format is PNG". A preference or a different subject does not establish a conflict. The check handles a limited set of English and Korean forms. It skips ambiguous evidence and does not infer paraphrases.
 

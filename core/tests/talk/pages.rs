@@ -798,3 +798,278 @@ with a non-refundable deposit. Shall I email the studio and note that pottery is
     let stored: Vec<String> = lines(&db).await.into_iter().map(|l| l.3).collect();
     assert_eq!(stored, [CHOSEN, CONSTRAINT, CORRECTION]);
 }
+
+#[tokio::test]
+async fn area_page_records_owner_words_once_refuses_agent_writes_allows_desk_and_drives_watcher() {
+    use crate::server::{OWNER_ADDRESS, owner_args};
+    use uuid::Uuid;
+
+    const AREA: &str = "Print";
+    const FIRST: &str = "The only output format is PDF.";
+    const SECOND: &str = "Always include bleed marks.";
+    const BEFORE: &str = "The only output format is PNG.";
+    const SCALE: &str = "The only scale is large.";
+
+    let (db, _, _) = start_agents("area_page_e2e", &["alpha", "beta"], vec![]);
+    db.lina_core(&["person", "set", "--watch-agent", "alpha"]);
+
+    let conv_goal = Uuid::new_v4();
+    let conv_aligned = Uuid::new_v4();
+    let conv_inbox = Uuid::new_v4();
+    let goal = Uuid::new_v4();
+    let aligned = Uuid::new_v4();
+    let inbox = Uuid::new_v4();
+    for (conv, g, title, area) in [
+        (conv_goal, goal, "Print a map", Some(AREA)),
+        (conv_aligned, aligned, "Print a chart", Some(AREA)),
+        (conv_inbox, inbox, "Inbox note", None),
+    ] {
+        db_exec(
+            &db,
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'beta', 'goal', '')",
+            &[&conv],
+        )
+        .await;
+        db_exec(
+            &db,
+            "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, area)
+             VALUES ($1, 'beta', $2, $3, 'Make it', $4)",
+            &[&g, &conv, &title, &area],
+        )
+        .await;
+    }
+    db_exec(
+        &db,
+        "INSERT INTO goals.area_repos (area) VALUES ($1) ON CONFLICT DO NOTHING",
+        &[&AREA],
+    )
+    .await;
+    let before: i64 = q1(
+        &db,
+        "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, tier)
+         VALUES ($1, 'beta', $2, 'agent', 2) RETURNING decision_id",
+        &[&goal, &BEFORE],
+    )
+    .await;
+    db_exec(
+        &db,
+        "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, tier)
+         VALUES ($1, 'beta', $2, 'agent', 2), ($3, 'beta', $4, 'agent', 2)",
+        &[&goal, &SCALE, &aligned, &FIRST],
+    )
+    .await;
+
+    let root = scratch("area-page-e2e");
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let forge_url = format!("file://{}/{{repo}}.git", root.display());
+    let path = format!("areas/area-{}.md", sha256(AREA));
+    let secret = format!("ghp_{}", "a1B2c3".repeat(6));
+    let goal_str = goal.to_string();
+    let inbox_str = inbox.to_string();
+
+    // 1. App turn with `goal` records FIRST; 2. Goal turn refuses `text` arg, then records SECOND;
+    // 3. Pasted-only turn refused; 4. Inbox goal refused; 5. Secret refused;
+    // 6. `remember` cannot overwrite the owner in_file line (filled after step 1 via line:1 or check after);
+    // 7. Watcher alpha checks twice (one correction, second look writes none).
+    let replies = rs! {
+        // 1. app turn -> area_page with goal id
+        rcall!("call_app", area_page {"goal": goal_str}),
+        says("Recorded."),
+        // 2. goal turn -> agent tries passing a sentence (refused), then calls with no args
+        rcall!("call_forged", area_page {"text": "Invented sentence."}),
+        rcall!("call_goal", area_page {}),
+        says("Recorded."),
+        // 3. pasted-only app turn -> refused
+        rcall!("call_pasted", area_page {"goal": goal_str}),
+        says("Refused."),
+        // 4. inbox goal -> refused
+        rcall!("call_inbox", area_page {"goal": inbox_str}),
+        says("Refused."),
+        // 5. secret message -> refused
+        rcall!("call_secret", area_page {"goal": goal_str}),
+        says("Refused."),
+        // 6. watcher alpha (first look)
+        says("Checked."),
+        // 7. watcher alpha (second look)
+        says("Still fine.")
+    };
+    let m = Magpie::start(replies);
+    let mut args = vec!["--forge".to_owned(), forge_url];
+    args.extend(owner_args(&root));
+    let args_ref: Vec<_> = args.iter().map(String::as_str).collect();
+    let core = Core::launch(
+        &db,
+        &m,
+        &[("LINA_HOME", home.to_str().unwrap())],
+        &args_ref,
+    );
+
+    post(&core, "beta", FIRST).await;
+    reply_to(&core, &goal_str, SECOND).await;
+    let pasted = json!({"parts": [{"type": "pasted", "text": "Not the person's own words."}]});
+    done(&frames(&whole(talk(&core, "beta", pasted).await).await));
+    post(&core, "beta", "Put this in the inbox goal.").await;
+    post(&core, "beta", &format!("My token is {secret}.")).await;
+
+    let sent = m.requests();
+    assert_eq!(result_of(&sent[1].body, "call_app")["recorded"], true);
+    assert_eq!(result_of(&sent[1].body, "call_app")["path"], path);
+    let forged = results(&sent[3].body)
+        .into_iter()
+        .find(|(id, _)| id == "call_forged")
+        .unwrap()
+        .1;
+    assert!(forged.contains("must not be present"), "{forged}");
+    assert_eq!(result_of(&sent[4].body, "call_goal")["recorded"], true);
+    assert!(result_of(&sent[6].body, "call_pasted")["error"].is_string());
+    assert!(result_of(&sent[8].body, "call_inbox")["error"].is_string());
+    assert!(result_of(&sent[10].body, "call_secret")["error"].is_string());
+
+    let repo = root.join("brain.git");
+    let first_commit = git(&repo, &["log", "-n", "1", "--format=%H"])
+        .trim()
+        .to_owned();
+    let body = git(&repo, &["cat-file", "blob", &format!("HEAD:{path}")]);
+    has! { &body; "type: concept", "title: Print", "| owner | msg:", FIRST, SECOND };
+    lacks! { &body; "Invented sentence.", "Not the person's own words.", &secret };
+
+    let indexed: Vec<(i64, String, String, String)> = qrows(
+        &db,
+        "SELECT l.line_id, l.grade, l.text, m.uid
+         FROM memory.pages p
+         JOIN memory.lines l ON l.page_slug = p.slug AND l.in_file
+         JOIN memory.line_sources ls ON ls.line_id = l.line_id
+         JOIN talk.messages m ON m.message_id = ls.message_id
+         WHERE p.path = $1 AND p.type = 'concept' AND p.title = $2
+         ORDER BY l.line_id",
+        &[&path, &AREA],
+    )
+    .await
+    .into_iter()
+    .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+    .collect();
+    assert_eq!(indexed.len(), 2, "{indexed:?}");
+    assert_eq!(indexed[0].1, "owner");
+    assert_eq!(indexed[0].2, FIRST);
+    assert_eq!(indexed[1].1, "owner");
+    assert_eq!(indexed[1].2, SECOND);
+
+    // Confirm `memory.corrections` recorded both owner messages with `about = 'work'` and metadata.
+    let corr: Vec<(String, String, String, String)> = db_rows(
+        &db,
+        "SELECT c.about, c.said, c.message_uid, c.detail->>'area'
+         FROM memory.corrections c
+         JOIN talk.messages m ON m.uid = c.message_uid
+         WHERE c.agent_id = 'beta' AND m.speaker = 'owner'
+         ORDER BY m.message_id",
+    )
+    .await
+    .into_iter()
+    .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+    .collect();
+    assert_eq!(
+        corr,
+        [
+            ("work".into(), FIRST.into(), indexed[0].3.clone(), AREA.into()),
+            ("work".into(), SECOND.into(), indexed[1].3.clone(), AREA.into()),
+        ]
+    );
+    assert_eq!(db_cnt(&db, "memory.corrections").await, 2);
+    assert_eq!(db_cnt(&db, "goals.todos").await, 0);
+
+    // Rerun #118 watcher against the real page created by `area_page`.
+    post(&core, "alpha", "Check goals.").await;
+    assert_eq!(db_cnt(&db, "goals.decisions").await, 4);
+    post(&core, "alpha", "Check goals again.").await;
+    assert_eq!(db_cnt(&db, "goals.decisions").await, 4);
+    let corrected_row = qrow(
+        &db,
+        "SELECT goal_id, data FROM goals.decisions WHERE data IS NOT NULL",
+        &[],
+    )
+    .await;
+    assert_eq!(corrected_row.get::<_, Uuid>(0), goal);
+    assert_eq!(
+        corrected_row.get::<_, Value>(1),
+        json!({"area_correction": {"undo": before, "path": path, "line": indexed[0].0}})
+    );
+    assert_eq!(db_cnt(&db, "memory.corrections").await, 2);
+    assert_eq!(db_cnt(&db, "goals.todos").await, 0);
+
+    // Confirm the person can still edit and restore the area page through the Desk.
+    let desk_url = format!("{}/desk/file?repo=brain&path={path}", api(&core));
+    let get = client()
+        .get(&desk_url)
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get.status(), reqwest::StatusCode::OK);
+    let etag = get
+        .headers()
+        .get("etag")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let edited = format!("{body}Owner Desk edit.\n");
+    let put = client()
+        .put(&desk_url)
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .header("if-match", &etag)
+        .body(edited.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put.status(), reqwest::StatusCode::OK);
+    let new_etag = put
+        .headers()
+        .get("etag")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        git(&repo, &["cat-file", "blob", &format!("HEAD:{path}")]),
+        edited
+    );
+    let restore = client()
+        .post(format!("{}/desk/restore", api(&core)))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .header("if-match", &new_etag)
+        .json(&json!({"repo": "brain", "path": path, "commit": first_commit}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(restore.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        git(&repo, &["cat-file", "blob", &format!("HEAD:{path}")]),
+        body
+    );
+
+    // Confirm `remember` refuses to replace the owner `in_file` line on the area page.
+    drop(core);
+    let line_ref = format!("line:{}", indexed[0].0);
+    let m2 = Magpie::start(rs! {
+        rcall!("call_replace", remember {"text": "Agent overwrite attempt.", "replaces": line_ref}),
+        says("Could not overwrite.")
+    });
+    let core2 = Core::launch(
+        &db,
+        &m2,
+        &[("LINA_HOME", home.to_str().unwrap())],
+        &args_ref,
+    );
+    post(&core2, "beta", "Agent overwrite attempt.").await;
+    let s2 = m2.requests();
+    assert!(result_of(&s2[1].body, "call_replace")["error"].is_string());
+    assert_eq!(
+        git(&repo, &["cat-file", "blob", &format!("HEAD:{path}")]),
+        body
+    );
+}
