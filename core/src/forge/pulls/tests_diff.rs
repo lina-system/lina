@@ -165,10 +165,27 @@ fn normalize_statement(text: &str, rust_lifetimes: bool) -> String {
     let mut out = String::new();
     let mut prev_space = false;
     let mut quote: Option<u8> = None;
+    let mut raw_hashes: Option<usize> = None;
     let mut escaped = false;
     let mut call_parens: Vec<bool> = Vec::new();
     let raw = text.as_bytes();
-    for (idx, ch) in text.char_indices() {
+    let mut chars = text.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        if let Some(hashes) = raw_hashes {
+            out.push(ch);
+            if ch == '"'
+                && raw[idx + 1..].len() >= hashes
+                && raw[idx + 1..idx + 1 + hashes].iter().all(|&b| b == b'#')
+            {
+                for _ in 0..hashes {
+                    if let Some((_, h)) = chars.next() {
+                        out.push(h);
+                    }
+                }
+                raw_hashes = None;
+            }
+            continue;
+        }
         if let Some(q) = quote {
             out.push(ch);
             if escaped {
@@ -183,6 +200,28 @@ fn normalize_statement(text: &str, rust_lifetimes: bool) -> String {
         if ch.is_whitespace() {
             prev_space = !out.is_empty();
             continue;
+        }
+        if rust_lifetimes && ch == 'r' {
+            let mut hashes = 0usize;
+            let mut j = idx + 1;
+            while j < raw.len() && raw[j] == b'#' {
+                hashes += 1;
+                j += 1;
+            }
+            if j < raw.len() && raw[j] == b'"' {
+                if prev_space && needs_space(&out, ch) {
+                    out.push(' ');
+                }
+                prev_space = false;
+                out.push(ch);
+                for _ in 0..=hashes {
+                    if let Some((_, next_ch)) = chars.next() {
+                        out.push(next_ch);
+                    }
+                }
+                raw_hashes = Some(hashes);
+                continue;
+            }
         }
         if matches!(ch, '"' | '`') {
             if prev_space && needs_space(&out, ch) {
@@ -1550,11 +1589,12 @@ fn collect_js_skips(body: &str) -> (bool, Vec<String>) {
 fn parse_js(source: &str) -> Vec<ParsedTest> {
     let source = mask_comments(source, CommentStyle::Js, false);
     let source = source.as_str();
+    let decl_source = mask_comments(source, CommentStyle::Js, true);
     let mut tests: Vec<(ParsedTest, bool)> = Vec::new();
     let mut suites: Vec<JsSuite> = Vec::new();
     let mut any_only = false;
     let mut offset = 0usize;
-    for raw in source.split_inclusive('\n') {
+    for raw in decl_source.split_inclusive('\n') {
         let line_start = offset;
         offset += raw.len();
         while suites.last().is_some_and(|s| line_start >= s.end) {
@@ -1801,8 +1841,46 @@ fn strip_python_strings(line: &str) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-fn collect_python_body(body_lines: &[&str]) -> (bool, Vec<String>) {
+fn is_python_skip_call(code_only: &str) -> bool {
+    code_only.contains("pytest.skip(")
+        || code_only.contains("self.skipTest(")
+        || code_only.contains("unittest.SkipTest")
+}
+
+fn find_python_colon(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b':' if depth == 0 => return Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn collect_python_body(body_lines: &[&str]) -> (bool, Vec<String>, Vec<String>) {
     let mut body_skip = false;
+    let mut skip_conditions = Vec::new();
+    let mut guards: Vec<(usize, String)> = Vec::new();
     let mut statements = Vec::new();
     let mut current = String::new();
     let mut depth = 0i32;
@@ -1829,12 +1907,49 @@ fn collect_python_body(body_lines: &[&str]) -> (bool, Vec<String>) {
             continue;
         }
         if !active {
+            let line_indent = indent_of(raw);
+            while guards.last().is_some_and(|(gi, _)| line_indent <= *gi) {
+                guards.pop();
+            }
             let code_only = strip_python_strings(clean);
-            if code_only.contains("pytest.skip(")
-                || code_only.contains("self.skipTest(")
-                || code_only.contains("unittest.SkipTest")
-            {
-                body_skip = true;
+            let is_branch = code_only.starts_with("if ")
+                || code_only.starts_with("elif ")
+                || code_only.starts_with("else:")
+                || code_only.starts_with("else ");
+            if is_branch && let Some(code_colon) = find_python_colon(&code_only) {
+                let raw_colon = find_python_colon(clean);
+                let head_raw = raw_colon.map_or(clean, |pos| clean[..pos].trim());
+                let cond = normalize_statement(head_raw, false);
+                let tail_code = code_only[code_colon + 1..].trim();
+                if tail_code.is_empty() {
+                    guards.push((line_indent, cond));
+                    continue;
+                }
+                if is_python_skip_call(tail_code) {
+                    let mut parts: Vec<&str> = guards.iter().map(|(_, c)| c.as_str()).collect();
+                    parts.push(&cond);
+                    let tail_raw = raw_colon.map_or("", |pos| clean[pos + 1..].trim());
+                    skip_conditions.push(format!(
+                        "{} => {}",
+                        parts.join(" && "),
+                        normalize_statement(tail_raw, false)
+                    ));
+                }
+                if !is_python_assertion(tail_code) {
+                    continue;
+                }
+            } else if is_python_skip_call(&code_only) {
+                if guards.is_empty() {
+                    body_skip = true;
+                } else {
+                    let prefix = guards
+                        .iter()
+                        .map(|(_, c)| c.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" && ");
+                    skip_conditions
+                        .push(format!("{prefix} => {}", normalize_statement(clean, false)));
+                }
             }
             if !is_python_assertion(&code_only) {
                 continue;
@@ -1866,7 +1981,7 @@ fn collect_python_body(body_lines: &[&str]) -> (bool, Vec<String>) {
     if active && !current.is_empty() {
         statements.push(normalize_statement(&current, false));
     }
-    (body_skip, statements)
+    (body_skip, skip_conditions, statements)
 }
 
 fn scan_triple_quote_delta(line: &str, state: &mut Option<u8>) {
@@ -2053,7 +2168,9 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
                 }
                 body_lines.push(*next);
             }
-            let (body_skip, body_expectations) = collect_python_body(&body_lines);
+            let (body_skip, body_skip_conditions, body_expectations) =
+                collect_python_body(&body_lines);
+            skip_conditions.extend(body_skip_conditions);
             expectations.extend(body_expectations);
             let key = if classes.is_empty() {
                 name.to_owned()
@@ -2242,9 +2359,10 @@ fn collect_go_body(body: &str) -> (bool, Vec<String>, Vec<String>) {
 fn parse_go(source: &str) -> Vec<ParsedTest> {
     let source = mask_comments(source, CommentStyle::Go, false);
     let source = source.as_str();
+    let decl_source = mask_comments(source, CommentStyle::Go, true);
     let mut tests = Vec::new();
     let mut offset = 0usize;
-    for raw in source.split_inclusive('\n') {
+    for raw in decl_source.split_inclusive('\n') {
         let line_start = offset;
         offset += raw.len();
         let trimmed = strip_line_comment(raw).trim();
@@ -2776,5 +2894,39 @@ mod tests {
         assert_eq!(pw_diff.len(), 1);
         assert_eq!(pw_diff[0].change, TestChangeKind::Skipped);
         assert!(diff_file("phone-frame.spec.ts", pw_base, pw_base, None).is_empty());
+    }
+
+    #[test]
+    fn js_template_strings_python_skip_predicates_and_rust_raw_normalization() {
+        let js_base = "test('gone', () => {\n  expect(1).toBe(1);\n});\n";
+        let js_tpl = "const disabled = `\ntest('gone', () => {\n  expect(1).toBe(1);\n});\n`;\n";
+        let js_diff = diff_file("tpl_decl.test.ts", js_base, js_tpl, None);
+        assert_eq!(js_diff.len(), 1);
+        assert_eq!(js_diff[0].change, TestChangeKind::Removed);
+        assert_eq!(js_diff[0].test, "gone");
+
+        let go_base = "func TestGone(t *testing.T) {\n\tt.Fatal(\"boom\")\n}\n";
+        let go_raw =
+            "const disabled = `\nfunc TestGone(t *testing.T) {\n\tt.Fatal(\"boom\")\n}\n`\n";
+        let go_diff = diff_file("raw_decl_test.go", go_base, go_raw, None);
+        assert_eq!(go_diff.len(), 1);
+        assert_eq!(go_diff[0].change, TestChangeKind::Removed);
+
+        let py_base =
+            "def test_skip():\n    if False:\n        pytest.skip('later')\n    assert 1 == 1\n";
+        let py_head =
+            "def test_skip():\n    if True:\n        pytest.skip('later')\n    assert 1 == 1\n";
+        let py_diff = diff_file("test_skip_pred.py", py_base, py_head, None);
+        assert_eq!(py_diff.len(), 1);
+        assert_eq!(py_diff[0].change, TestChangeKind::Skipped);
+        assert!(diff_file("test_skip_pred.py", py_base, py_base, None).is_empty());
+
+        let rs_base =
+            "#[test]\nfn raw_ws() {\n    assert_eq!(actual, r#\"\"hello  world\"\"#);\n}\n";
+        let rs_head =
+            "#[test]\nfn raw_ws() {\n    assert_eq!(actual, r#\"\"hello world\"\"#);\n}\n";
+        let rs_diff = diff_file("raw_ws.rs", rs_base, rs_head, None);
+        assert_eq!(rs_diff.len(), 1);
+        assert_eq!(rs_diff[0].change, TestChangeKind::ExpectationChanged);
     }
 }
