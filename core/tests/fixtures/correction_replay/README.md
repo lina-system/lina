@@ -12,7 +12,7 @@ LINA_REPLAY_OUT=/path/outside/repo/out \
 LINA_REPLAY_MODEL=<model> \
 MAGPIE_BASE_URL=<gateway-url> \
 MAGPIE_API_KEY=<key> \
-cargo test --locked -p lina-core --test correction_replay run_private_replay_from_env -- --ignored --nocapture
+cargo test --locked -p lina-core --test correction_replay run_private_replay_from_env -- --nocapture
 ```
 
 The driver writes `report.json` and `report.md` under `LINA_REPLAY_OUT` (after validating both paths stay outside every Git repository). Optional vars: `LINA_REPLAY_JUDGE_TIMEOUT_SECS` (default `5`), `LINA_REPLAY_GATEWAY_MODE` (`live` or `mock`, default `live`).

@@ -2224,8 +2224,15 @@ async fn private_replay_driver_loads_external_set_and_writes_reports() {
 }
 
 #[tokio::test]
-#[ignore = "opt-in private replay driver: set LINA_REPLAY_CASES, LINA_REPLAY_OUT, LINA_REPLAY_MODEL, MAGPIE_BASE_URL, and MAGPIE_API_KEY"]
 async fn run_private_replay_from_env() {
+    if std::env::var_os("LINA_REPLAY_CASES").is_none() {
+        let err = PrivateReplayArgs::from_env().unwrap_err();
+        assert!(err.contains("LINA_REPLAY_CASES"), "{err}");
+        eprintln!(
+            "private correction replay not configured (set LINA_REPLAY_CASES, LINA_REPLAY_OUT, LINA_REPLAY_MODEL, MAGPIE_BASE_URL, and MAGPIE_API_KEY)"
+        );
+        return;
+    }
     let args = PrivateReplayArgs::from_env().unwrap_or_else(|e| panic!("{e}"));
     let record = run_private_replay(&args)
         .await
