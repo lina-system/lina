@@ -46,10 +46,43 @@ macro_rules! retried {
 }
 pub(super) use retried;
 
+/// Walks the task's replacement chain (`goals.tasks.needs->>'replaces'`) within the same goal starting at `$1`
+/// (`depth = 0` is the task itself, `1` is the task it replaces, and so on). Guards against malformed values and cycles.
+macro_rules! lineage {
+    () => {
+        "WITH RECURSIVE lineage(task_id, goal_id, replaces_n, depth, path) AS (
+            SELECT t.task_id, t.goal_id,
+                   CASE WHEN t.needs->>'replaces' ~ '^[1-9][0-9]{0,8}$'
+                        THEN (t.needs->>'replaces')::int END,
+                   0,
+                   ARRAY[t.task_id]
+            FROM goals.tasks t
+            WHERE t.task_id = $1
+            UNION ALL
+            SELECT prev.task_id, prev.goal_id,
+                   CASE WHEN prev.needs->>'replaces' ~ '^[1-9][0-9]{0,8}$'
+                        THEN (prev.needs->>'replaces')::int END,
+                   l.depth + 1,
+                   l.path || prev.task_id
+            FROM lineage l
+            JOIN goals.tasks prev
+              ON prev.goal_id = l.goal_id
+             AND prev.n = l.replaces_n
+            WHERE l.replaces_n IS NOT NULL
+              AND NOT (prev.task_id = ANY(l.path))
+        )"
+    };
+}
+pub(super) use lineage;
+
 const RETRIED: &str = concat!(
-    "SELECT ",
+    lineage!(),
+    " SELECT ",
     retried!("$3"),
-    " FROM goals.acts a WHERE a.task_id = $1 AND a.key = $2"
+    " FROM lineage l JOIN goals.acts a ON a.task_id = l.task_id
+      WHERE a.key = $2
+      ORDER BY (a.state = 'failed'), l.depth
+      LIMIT 1"
 );
 
 const BY_PERSON_DONE: &str = "the person said it was done";
@@ -63,12 +96,17 @@ const DECISION_RETRY_CANCELLED_BY_RECEIPT: &str = "retry_cancelled_by_receipt";
 
 const HOLDER: &str = "SELECT task_id, claim_generation FROM goals.runs
     WHERE run_id = $1 AND claim = $2 AND state = 'running'";
-const ROW: &str = concat!(
-    "SELECT a.act_id, a.attempt, a.state, a.result, a.kind, a.summary, a.floor, ",
+const FIND_ROW: &str = concat!(
+    lineage!(),
+    " SELECT a.act_id, a.attempt, a.state, a.result, a.kind, a.summary, a.floor, ",
     "a.account_ref, a.destination_ref, a.request_ref, a.lookup_method, ",
     "a.read_count, a.read_limit, ",
-    retried!("$3"),
-    " FROM goals.acts a WHERE a.task_id = $1 AND a.key = $2"
+    retried!("$4"),
+    ", a.task_id, a.key ",
+    "FROM lineage l JOIN goals.acts a ON a.task_id = l.task_id ",
+    "WHERE a.key = ANY($2::text[]) ",
+    "ORDER BY (a.state = 'failed'), l.depth, (a.key = $3) DESC ",
+    "LIMIT 1"
 );
 const START: &str = "INSERT INTO goals.acts (
         act_id, task_id, run_id, key, kind, summary, floor, state,
@@ -238,11 +276,16 @@ const UNSETTLED: &str = "SELECT a.act_id, a.task_id, a.run_id, a.key, a.kind, a.
                 AND w.state = 'open'))
       )
     ORDER BY coalesce(a.next_read_at, a.state_at), a.act_id";
-const PRIOR_RECEIPTS: &str = "SELECT a.key = $2 AS same_act, a.kind, a.summary, h.attempt,
+const PRIOR_RECEIPTS: &str = concat!(
+    lineage!(),
+    " SELECT a.key = $2 AS same_act, a.kind, a.summary, h.attempt,
         h.state, h.outcome_source, h.decision, h.evidence_ref, h.retry_requested_by
-    FROM goals.act_attempts h JOIN goals.acts a USING (act_id)
-    WHERE a.task_id = $1 AND (a.key = $2 OR h.state = 'done')
-    ORDER BY h.started_at, h.attempt";
+    FROM lineage l
+    JOIN goals.acts a ON a.task_id = l.task_id
+    JOIN goals.act_attempts h USING (act_id)
+    WHERE a.key = $2 OR h.state = 'done'
+    ORDER BY h.started_at, l.depth DESC, h.attempt"
+);
 
 str_enum!(enum State [Clone, Copy] {
     Done => "done", Failed => "failed", Unknown => "outcome_unknown",
@@ -523,35 +566,21 @@ async fn find_act(
     new: NewAct<'_>,
 ) -> Result<(String, Option<tokio_postgres::Row>), StoreError> {
     let canonical = act_key(new.kind, new.content);
-    let canon_row = tx
-        .query_opt(ROW, &[&task, &canonical, &BY_PERSON_AGAIN])
-        .await?;
-    let Some(legacy) = legacy_act_key(new.kind, new.content) else {
-        return Ok((canonical, canon_row));
+    let legacy = legacy_act_key(new.kind, new.content);
+    let keys: Vec<&str> = match legacy.as_deref() {
+        Some(legacy) => vec![canonical.as_str(), legacy],
+        None => vec![canonical.as_str()],
     };
-    if canon_row
-        .as_ref()
-        .is_some_and(|row| row.get::<_, &str>(2) != "failed")
-    {
-        return Ok((canonical, canon_row));
-    }
-    let legacy_row = tx
-        .query_opt(ROW, &[&task, &legacy, &BY_PERSON_AGAIN])
-        .await?;
-    // Never start a new act under the canonical key while a pre-upgrade row for the same content is active, done, or unknown.
-    if legacy_row
-        .as_ref()
-        .is_some_and(|row| row.get::<_, &str>(2) != "failed")
-    {
-        return Ok((legacy, legacy_row));
-    }
-    if canon_row.is_some() {
-        return Ok((canonical, canon_row));
-    }
-    if legacy_row.is_some() {
-        return Ok((legacy, legacy_row));
-    }
-    Ok((canonical, None))
+    // Prefer any non-failed row (canonical before pre-0349 legacy on the closest task in the replacement chain)
+    // so an active, done, or unknown act on the task or a replaced ancestor is never repeated under a fresh key.
+    let Some(row) = tx
+        .query_opt(FIND_ROW, &[&task, &keys, &canonical, &BY_PERSON_AGAIN])
+        .await?
+    else {
+        return Ok((canonical, None));
+    };
+    let key: String = row.get(15);
+    Ok((key, Some(row)))
 }
 
 async fn holder(
@@ -565,7 +594,7 @@ async fn holder(
         .map(|row| (row.get(0), row.get(1))))
 }
 
-/// Reads prior receipts and earlier attempts on the same task for display beside a new approval card.
+/// Reads prior receipts and earlier attempts on the same task and any tasks it replaces for display beside a new approval card.
 pub async fn prior_receipts(
     tx: &Transaction<'_>,
     task: TaskId,
@@ -633,6 +662,7 @@ pub async fn act_begin(
                 let (act, attempt): (Uuid, i32) = (row.get(0), row.get(1));
                 let (predecessor, decision) = match &existing {
                     Some(prev) => {
+                        let prev_act: Uuid = prev.get(0);
                         let prev_attempt: i32 = prev.get(1);
                         let retried: bool = prev.get(13);
                         let why = if retried {
@@ -640,7 +670,9 @@ pub async fn act_begin(
                         } else {
                             DECISION_RETRY_AFTER_NOT_DONE
                         };
-                        (Some(prev_attempt), why)
+                        // A retry after a replaced task's failed act inserts a new row starting at attempt 1,
+                        // whose predecessor_attempt must stay NULL (CHECK predecessor_attempt < attempt).
+                        ((prev_act == act).then_some(prev_attempt), why)
                     }
                     None => (None, DECISION_INITIAL),
                 };
@@ -688,7 +720,7 @@ pub async fn act_retry_target(
     }
     Ok(Some(Unknown {
         act: row.get(0),
-        task: TaskId(task),
+        task: TaskId(row.get(14)),
         run,
         key,
         kind: row.get(4),
