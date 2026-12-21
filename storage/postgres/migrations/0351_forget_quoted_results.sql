@@ -887,10 +887,10 @@ BEGIN
     IF orig IS NULL OR slice IS NULL OR s_len = 0 THEN
         RETURN NULL;
     END IF;
-    IF next_off IS NOT NULL AND next_off >= 8000
-        AND substr(orig, next_off - 8000 + 1, s_len) = slice
+    IF next_off IS NOT NULL AND next_off > 0 AND s_len <= next_off
+        AND substr(orig, next_off - s_len + 1, s_len) = slice
     THEN
-        pos := next_off - 8000 + 1;
+        pos := next_off - s_len + 1;
     ELSIF next_off IS NULL AND s_len <= o_len AND right(orig, s_len) = slice THEN
         pos := o_len - s_len + 1;
     ELSE
@@ -918,8 +918,8 @@ END $$;
 REVOKE ALL ON FUNCTION talk.clip_spans_to_slice(text, jsonb, text, integer) FROM PUBLIC;
 
 -- Clip an originating message's spans onto an open msg: external slice.
--- Slices original content before escaping first (matching open.rs) so slices ending or starting
--- partway through <external-data still match; falls back to full-message escaping otherwise.
+-- Slices the trailing window ending at next_off (or EOF) before escaping so both 8,000-char
+-- and byte-trimmed slices ending or starting partway through <external-data match exactly.
 CREATE FUNCTION talk.clip_external_slice(
     orig_before text,
     orig_spans jsonb,
@@ -929,7 +929,8 @@ CREATE FUNCTION talk.clip_external_slice(
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     o_len integer := length(coalesce(orig_before, ''));
-    at_off integer;
+    win_start integer;
+    win_end integer;
     raw_slice text;
     s_start integer;
     s_end integer;
@@ -938,48 +939,56 @@ DECLARE
     e integer;
     raw_clipped jsonb := '[]'::jsonb;
     esc_slice jsonb;
+    esc_text text;
+    esc_len integer;
+    q_len integer;
+    q_start integer;
+    q_end integer;
+    q_clipped jsonb := '[]'::jsonb;
     orig_esc jsonb;
 BEGIN
     IF orig_before IS NULL OR quoted_raw IS NULL THEN
         RETURN NULL;
     END IF;
-    IF next_off IS NOT NULL AND next_off >= 8000 THEN
-        at_off := next_off - 8000;
-        raw_slice := substr(orig_before, at_off + 1, 8000);
-        s_start := at_off + 1;
-        s_end := s_start + length(raw_slice);
-        FOR elem IN SELECT value FROM jsonb_array_elements(coalesce(orig_spans, '[]'::jsonb)) LOOP
-            s := (elem ->> 0)::integer;
-            e := (elem ->> 1)::integer;
-            IF e <= s_start OR s >= s_end THEN
-                CONTINUE;
+    q_len := length(quoted_raw);
+    IF q_len = 0 THEN
+        RETURN '[]'::jsonb;
+    END IF;
+    IF o_len > 0 THEN
+        win_end := CASE WHEN next_off IS NOT NULL THEN least(o_len, next_off) ELSE o_len END;
+        IF win_end > 0 THEN
+            win_start := greatest(1, win_end - 8000 + 1);
+            raw_slice := substr(orig_before, win_start, win_end - win_start + 1);
+            s_start := win_start;
+            s_end := win_start + length(raw_slice);
+            FOR elem IN SELECT value FROM jsonb_array_elements(coalesce(orig_spans, '[]'::jsonb)) LOOP
+                s := (elem ->> 0)::integer;
+                e := (elem ->> 1)::integer;
+                IF e <= s_start OR s >= s_end THEN
+                    CONTINUE;
+                END IF;
+                raw_clipped := raw_clipped || jsonb_build_array(
+                    jsonb_build_array(greatest(s, s_start) - s_start + 1, least(e, s_end) - s_start + 1, elem ->> 2)
+                );
+            END LOOP;
+            esc_slice := talk.escape_external_with_spans(raw_slice, raw_clipped);
+            esc_text := esc_slice ->> 'text';
+            esc_len := length(esc_text);
+            IF q_len <= esc_len AND right(esc_text, q_len) = quoted_raw THEN
+                q_start := esc_len - q_len + 1;
+                q_end := esc_len + 1;
+                FOR elem IN SELECT value FROM jsonb_array_elements(coalesce(esc_slice -> 'spans', '[]'::jsonb)) LOOP
+                    s := (elem ->> 0)::integer;
+                    e := (elem ->> 1)::integer;
+                    IF e <= q_start OR s >= q_end THEN
+                        CONTINUE;
+                    END IF;
+                    q_clipped := q_clipped || jsonb_build_array(
+                        jsonb_build_array(greatest(s, q_start) - q_start + 1, least(e, q_end) - q_start + 1, elem ->> 2)
+                    );
+                END LOOP;
+                RETURN q_clipped;
             END IF;
-            raw_clipped := raw_clipped || jsonb_build_array(
-                jsonb_build_array(greatest(s, s_start) - s_start + 1, least(e, s_end) - s_start + 1, elem ->> 2)
-            );
-        END LOOP;
-        esc_slice := talk.escape_external_with_spans(raw_slice, raw_clipped);
-        IF (esc_slice ->> 'text') = quoted_raw THEN
-            RETURN esc_slice -> 'spans';
-        END IF;
-    ELSIF next_off IS NULL AND o_len > 0 THEN
-        at_off := ((o_len - 1) / 8000) * 8000;
-        raw_slice := substr(orig_before, at_off + 1);
-        s_start := at_off + 1;
-        s_end := s_start + length(raw_slice);
-        FOR elem IN SELECT value FROM jsonb_array_elements(coalesce(orig_spans, '[]'::jsonb)) LOOP
-            s := (elem ->> 0)::integer;
-            e := (elem ->> 1)::integer;
-            IF e <= s_start OR s >= s_end THEN
-                CONTINUE;
-            END IF;
-            raw_clipped := raw_clipped || jsonb_build_array(
-                jsonb_build_array(greatest(s, s_start) - s_start + 1, least(e, s_end) - s_start + 1, elem ->> 2)
-            );
-        END LOOP;
-        esc_slice := talk.escape_external_with_spans(raw_slice, raw_clipped);
-        IF (esc_slice ->> 'text') = quoted_raw THEN
-            RETURN esc_slice -> 'spans';
         END IF;
     END IF;
     orig_esc := talk.escape_external_with_spans(orig_before, orig_spans);

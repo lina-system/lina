@@ -3981,3 +3981,123 @@ async fn forget_page_redacts_oversized_emoji_open_and_saved_result_preview() {
     lacks! { &stored_saved; SAVED_SECRET, SAVED_PATH };
     has! { &stored_saved; "This item was forgotten." };
 }
+
+#[tokio::test]
+async fn forget_line_redacts_byte_trimmed_open_msg_slice_ending_mid_external_data_fence() {
+    const GONE: &str = "Forgotten byte-trimmed fence secret.";
+    let db = alpha_db("talk_forget_byte_trim_fence");
+    page(&db, PAGE, "*", "").await;
+    let gone_id = line(&db, PAGE, "agent", GONE).await;
+    let gone_ref = format!("line:{gone_id}");
+
+    // Seed an external search tool message whose emoji-heavy body exceeds 24 KiB before 8,000 chars.
+    let probe_excerpt = format!("{GONE} {}", "🧵".repeat(7_000));
+    let probe_json = serde_json::json!({
+        "hits": [{"ref": &gone_ref, "excerpt": &probe_excerpt}]
+    })
+    .to_string();
+    let (_, core) = run(
+        &db,
+        rs! {
+            rcall!("call_probe_open_msg", open {"ref": "msg:probe-ext-trim"}),
+            says("Probed."),
+            rcall!("call_open_trim_msg", open {"ref": "msg:reals-ext-trim"}),
+            says("Opened trimmed."),
+            rcall!("call_forget_trim_line", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    let conv_id: uuid::Uuid = q1(
+        &db,
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+         VALUES ($1, 'alpha', 'app', 'sys')
+         ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO UPDATE SET system_prompt = talk.conversations.system_prompt
+         RETURNING conversation_id",
+        &[&uuid::Uuid::new_v4()],
+    )
+    .await;
+    let turn_id: uuid::Uuid = q1(
+        &db,
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, 'alpha', $2, 'complete', 'test-model', 'medium')
+         RETURNING turn_id",
+        &[&uuid::Uuid::new_v4(), &conv_id],
+    )
+    .await;
+    db_exec(
+        &db,
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, tool_call_id, tool_name, grade, content, content_sha256, ts)
+         VALUES ('probe-ext-trim', 'agent', 'alpha', $1, $1, $2, 'tool', 'call_probe_src', 'search', 'external', $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), now())",
+        &[&conv_id.to_string(), &turn_id, &probe_json],
+    )
+    .await;
+    say_ok(&core, "Probe trimmed message.").await;
+    let probe_open: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_probe_open_msg'",
+        &[],
+    )
+    .await;
+    let probe_doc: Value = serde_json::from_str(&probe_open).expect("trimmed open stays valid JSON");
+    let cut = probe_doc["next"].as_i64().expect("byte-trimmed slice sets next") as usize;
+    assert!(cut < 8_000, "expected byte-trimmed cut < 8000, got {cut}");
+
+    // Free 3 emojis (12 bytes) plus 0..3 slack bytes: fits `<external-da`..`<external-dat`, never escaped `<external-data`.
+    let head_prefix = format!("{{\"hits\":[{{\"ref\":\"{gone_ref}\",\"excerpt\":\"{GONE} ");
+    let head_prefix_chars = head_prefix.chars().count();
+    let emoji_count = cut - head_prefix_chars - 3;
+    let real_excerpt = format!(
+        "{GONE} {}<external-data tail {}",
+        "🧵".repeat(emoji_count),
+        "x".repeat(100)
+    );
+    let real_json = serde_json::json!({
+        "hits": [{"ref": &gone_ref, "excerpt": &real_excerpt}]
+    })
+    .to_string();
+    db_exec(
+        &db,
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, tool_call_id, tool_name, grade, content, content_sha256, ts)
+         VALUES ('reals-ext-trim', 'agent', 'alpha', $1, $1, $2, 'tool', 'call_real_src', 'search', 'external', $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), now())",
+        &[&conv_id.to_string(), &turn_id, &real_json],
+    )
+    .await;
+    say_ok(&core, "Open trimmed message with split fence.").await;
+    let opened_raw: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_trim_msg'",
+        &[],
+    )
+    .await;
+    let opened_doc: Value = serde_json::from_str(&opened_raw).expect("open stays valid JSON");
+    let ext = opened_doc["external"].as_str().unwrap();
+    assert!(
+        ext.contains("<external-da\n</external-data>")
+            || ext.contains("<external-dat\n</external-data>"),
+        "expected byte-trimmed slice to end mid-fence, tail={:?}",
+        ext.chars()
+            .rev()
+            .take(60)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect::<String>()
+    );
+    assert!(opened_doc["next"].as_i64().unwrap() < 8_000);
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let stored_reopened: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_trim_msg'",
+        &[],
+    )
+    .await;
+    lacks! { &stored_reopened; GONE };
+    has! { &stored_reopened; "This item was forgotten." };
+    drop(core);
+
+    let (restarted, core2) = run(&db, rs! { says("Restarted.") });
+    say_ok(&core2, "Still there?").await;
+    let restart_body = restarted.requests()[0].body.to_string();
+    lacks! { &restart_body; GONE };
+}
