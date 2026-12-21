@@ -617,6 +617,7 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         .unwrap();
     check! {
         after_forget.record.status => TasteStatus::Candidate;
+        after_forget.record.is_person_entry => false;
         after_forget.record.whereabouts_time => None;
         after_forget.record.whereabouts_days.is_empty() => true;
         after_forget.evidence.is_empty() => true;
@@ -625,6 +626,61 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
             "SELECT source_message_id, source_revision FROM world.tastes WHERE id = $1",
             &[&stated_wb],
         ).await => (None, None);
+    }
+
+    // After the last owner statement is withdrawn, episode gating is restored: three fresh
+    // eligible experiences across multiple days re-adopt the same place with their schedule.
+    let readopted = store
+        .scoped(&alpha, async |tx| {
+            let mut last = None;
+            for (ep, day, sref) in [
+                ("conv:re1:2026-12-05", "2026-12-05", "msg:re1"),
+                ("conv:re2:2026-12-06", "2026-12-06", "msg:re2"),
+                ("conv:re3:2026-12-07", "2026-12-07", "msg:re3"),
+            ] {
+                last = Some(
+                    tastes::record_evidence(
+                        tx,
+                        &EpisodeEvidenceInput {
+                            record_kind: RecordKind::Whereabouts,
+                            target_kind: TasteKind::Whereabouts,
+                            label: "lantern cafe".to_owned(),
+                            valence: Valence::Like,
+                            reaction_valence: Valence::Like,
+                            episode_key: ep.to_owned(),
+                            episode_kind: EpisodeKind::Conversation,
+                            observed_on: day.to_owned(),
+                            source_kind: SourceKind::AgentReaction,
+                            source_ref: sref.to_owned(),
+                            source_revision: "rev:1".to_owned(),
+                            message_id: None,
+                            goal_id: None,
+                            world_event_id: None,
+                            observation_id: None,
+                            origin_kind: OriginKind::Real,
+                            person_asserted: false,
+                            made_from_keys: Vec::new(),
+                            whereabouts_time: Some("afternoons".to_owned()),
+                            whereabouts_days: vec!["Thursdays".to_owned()],
+                            note: None,
+                            at_rfc3339: Some(format!("{day}T15:00:00Z")),
+                        },
+                    )
+                    .await?,
+                );
+            }
+            Ok(tastes::inspect_internal(tx, last.unwrap().taste_id)
+                .await?
+                .unwrap())
+        })
+        .await
+        .unwrap();
+    check! {
+        readopted.record.id => stated_wb;
+        readopted.record.status => TasteStatus::Adopted;
+        readopted.record.is_person_entry => false;
+        readopted.record.whereabouts_time.as_deref() => Some("afternoons");
+        readopted.record.whereabouts_days => vec!["Thursdays".to_owned()];
     }
 }
 
@@ -1752,9 +1808,92 @@ async fn frozen_context_at_creation_and_compaction_worker_exclusion_and_summary_
     .await;
     assert!(!still_frozen.contains("loud alerts"));
 
-    // Compaction re-renders the frozen block with the newly adopted taste.
+    // Ordinary idle-cache and stale-briefing refreshes preserve the frozen taste block unchanged;
+    // only creation and compaction regenerate it.
     let turn = insert_turn(&owner, "alpha", app_conv, "complete").await;
     insert_msg(&owner, "alpha", app_conv, turn, "alpha:cmp-1", "hi").await;
+    owner
+        .execute(
+            "UPDATE talk.turns SET created_at = now() - interval '3 hours', ended_at = now() - interval '2 hours' WHERE turn_id = $1",
+            &[&turn],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "UPDATE world.agents SET persona = 'Updated idle persona.' WHERE agent_id = 'alpha'",
+            &[],
+        )
+        .await
+        .unwrap();
+    store
+        .scoped(&alpha, async |tx| {
+            talk::test_keep_prompt(tx, &alpha, app_conv, turn).await
+        })
+        .await
+        .unwrap();
+    let after_idle = one::<String>(
+        &owner,
+        "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1",
+        &[&app_conv],
+    )
+    .await;
+    assert!(after_idle.contains("Updated idle persona."));
+    assert!(after_idle.contains("- Likes media: quiet jazz."));
+    assert!(!after_idle.contains("loud alerts"));
+
+    // Seed a briefing page change so briefing::fresh returns false, then exercise both
+    // keep_prompt (warm stale-briefing branch) and refresh_prompt_if_stale.
+    owner
+        .execute(
+            "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person, compiled_at)
+             VALUES ('person:owner@alpha', 'alpha', 'person', 'person:owner@alpha', 'Owner prefers concise updates.', 'owner', now())",
+            &[],
+        )
+        .await
+        .unwrap();
+    let refreshed = store
+        .scoped(&alpha, async |tx| {
+            talk::test_refresh_prompt_if_stale(tx, &alpha, app_conv, turn, &after_idle).await
+        })
+        .await
+        .unwrap()
+        .expect("stale briefing refreshes");
+    assert!(refreshed.contains("Owner prefers concise updates."));
+    assert!(refreshed.contains("- Likes media: quiet jazz."));
+    assert!(!refreshed.contains("loud alerts"));
+
+    owner
+        .execute(
+            "UPDATE memory.pages SET compiled_truth = 'Owner prefers morning updates.' WHERE slug = 'person:owner@alpha'",
+            &[],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "UPDATE talk.turns SET ended_at = now() WHERE turn_id = $1",
+            &[&turn],
+        )
+        .await
+        .unwrap();
+    store
+        .scoped(&alpha, async |tx| {
+            talk::test_keep_prompt(tx, &alpha, app_conv, turn).await
+        })
+        .await
+        .unwrap();
+    let after_keep_stale = one::<String>(
+        &owner,
+        "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1",
+        &[&app_conv],
+    )
+    .await;
+    assert!(after_keep_stale.contains("Owner prefers morning updates."));
+    assert!(after_keep_stale.contains("- Likes media: quiet jazz."));
+    assert!(!after_keep_stale.contains("loud alerts"));
+
+    // Compaction re-renders the frozen block with the newly adopted taste.
     owner
         .execute(
             "UPDATE talk.conversations SET stale = true WHERE conversation_id = $1",

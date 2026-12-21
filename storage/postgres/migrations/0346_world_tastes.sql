@@ -453,8 +453,11 @@ DECLARE
     v_new_adopted_seq bigint;
     v_new_wb_time text;
     v_new_wb_days text[];
+    v_new_is_person_entry boolean;
     v_new_src_msg bigint;
     v_new_src_rev text;
+    v_gate_status text;
+    v_use_episode_gate boolean := true;
 BEGIN
     SELECT * INTO v_row
     FROM world.tastes AS t
@@ -470,8 +473,10 @@ BEGIN
     v_support_sign := CASE WHEN v_row.valence = 'like' THEN 1 ELSE -1 END;
     v_new_wb_time := v_row.whereabouts_time;
     v_new_wb_days := v_row.whereabouts_days;
+    v_new_is_person_entry := v_row.is_person_entry;
     v_new_src_msg := v_row.source_message_id;
     v_new_src_rev := v_row.source_revision;
+    v_gate_status := v_row.status::text;
 
     SELECT coalesce(max(e.evidence_seq), 0)
       INTO v_max_seq
@@ -492,8 +497,10 @@ BEGIN
         LIMIT 1;
 
         IF FOUND THEN
+            v_use_episode_gate := false;
             v_new_status := 'adopted';
             v_new_origin := 'real';
+            v_new_is_person_entry := true;
             v_new_adopted_at := coalesce(v_row.adopted_at, v_at);
             v_new_adopted_on := coalesce(v_row.adopted_on, v_at::date);
             v_new_adopted_seq := coalesce(v_row.adopted_after_seq, v_max_seq);
@@ -505,18 +512,15 @@ BEGIN
             v_support_ep := 1;
             v_support_days := 1;
         ELSE
-            v_new_status := 'candidate';
-            v_new_origin := 'real';
-            v_new_adopted_at := NULL;
-            v_new_adopted_on := NULL;
-            v_new_adopted_seq := NULL;
-            v_new_wb_time := NULL;
-            v_new_wb_days := '{}'::text[];
+            -- No owner statement survives: clear owner-entry mode and re-evaluate from candidate under the episode gate.
+            v_new_is_person_entry := false;
             v_new_src_msg := NULL;
             v_new_src_rev := NULL;
-            v_last_ev := NULL;
+            v_gate_status := 'candidate';
         END IF;
-    ELSE
+    END IF;
+
+    IF v_use_episode_gate THEN
         SELECT s.episode_count, s.day_count
           INTO v_support_ep, v_support_days
         FROM world.independent_episode_stats(p_agent_id, p_taste_id, v_support_sign, NULL) AS s;
@@ -555,7 +559,7 @@ BEGIN
             END IF;
         END IF;
 
-        IF v_row.status = 'adopted' THEN
+        IF v_gate_status = 'adopted' THEN
             SELECT s.episode_count
               INTO v_later_contrary_ep
             FROM world.independent_episode_stats(
@@ -567,25 +571,27 @@ BEGIN
         END IF;
 
         v_new_origin := CASE WHEN v_has_world THEN 'world' ELSE 'real' END;
-        v_new_status := v_row.status::text;
-        v_new_adopted_at := v_row.adopted_at;
-        v_new_adopted_on := v_row.adopted_on;
-        v_new_adopted_seq := v_row.adopted_after_seq;
-
-        IF v_row.status = 'candidate'
-           AND v_support_ep >= 3
-           AND v_support_days >= 2
-           AND v_contrary_ep = 0 THEN
-            v_new_status := 'adopted';
-            v_new_adopted_at := v_at;
-            v_new_adopted_on := v_at::date;
-            v_new_adopted_seq := v_max_seq;
-        ELSIF v_row.status = 'adopted'
-           AND (v_support_ep < 3 OR v_support_days < 2 OR v_later_contrary_ep >= 2) THEN
-            v_new_status := 'candidate';
+        v_new_status := v_gate_status;
+        IF v_gate_status = 'candidate' THEN
             v_new_adopted_at := NULL;
             v_new_adopted_on := NULL;
             v_new_adopted_seq := NULL;
+            IF v_support_ep >= 3 AND v_support_days >= 2 AND v_contrary_ep = 0 THEN
+                v_new_status := 'adopted';
+                v_new_adopted_at := v_at;
+                v_new_adopted_on := v_at::date;
+                v_new_adopted_seq := v_max_seq;
+            END IF;
+        ELSIF v_gate_status = 'adopted' THEN
+            v_new_adopted_at := v_row.adopted_at;
+            v_new_adopted_on := v_row.adopted_on;
+            v_new_adopted_seq := v_row.adopted_after_seq;
+            IF v_support_ep < 3 OR v_support_days < 2 OR v_later_contrary_ep >= 2 THEN
+                v_new_status := 'candidate';
+                v_new_adopted_at := NULL;
+                v_new_adopted_on := NULL;
+                v_new_adopted_seq := NULL;
+            END IF;
         END IF;
     END IF;
 
@@ -598,6 +604,7 @@ BEGIN
         last_evidenced_at = v_last_ev,
         whereabouts_time = v_new_wb_time,
         whereabouts_days = v_new_wb_days,
+        is_person_entry = v_new_is_person_entry,
         source_message_id = v_new_src_msg,
         source_revision = v_new_src_rev
     WHERE agent_id = p_agent_id AND id = p_taste_id;

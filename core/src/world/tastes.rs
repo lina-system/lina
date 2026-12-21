@@ -705,6 +705,14 @@ pub async fn frozen_block(tx: &Transaction<'_>) -> Result<Option<String>, StoreE
     Ok(render_frozen_block(&records))
 }
 
+/// Extracts a previously rendered frozen taste block from a stored system prompt so ordinary
+/// briefing/cache refreshes preserve it unchanged until compaction.
+pub fn extract_frozen_block(stored: &str) -> Option<&str> {
+    let marker = format!("\n\n{FROZEN_INTRO}\n- ");
+    let idx = stored.rfind(&marker)?;
+    Some(&stored[idx + 2..])
+}
+
 /// Formats the short owner-facing character-profile summary without IDs, counts, scores, or
 /// private evidence. Returns `None` when no eligible adopted taste exists.
 pub async fn summary(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
