@@ -988,9 +988,9 @@ impl Drop for LedgerServer {
     }
 }
 
-/// Validates that `dir` is a direct child directory of `<node_folder>/runs` or
-/// `<node_folder>/warm/runs` (never a symlink escaping those directories, never the parent
-/// itself, and never an arbitrary host path).
+/// Validates that `dir` is a direct child directory of `<node_folder>/runs`,
+/// `<node_folder>/warm/runs`, or the persisted node-bound warm root's `runs/`
+/// (`warm-root.json`, verified via `<warm_root>/node == node_id_for_folder(node_folder)`).
 /// Returns `Ok(Some(canon_dir))` when it exists and is safe to delete, `Ok(None)` when absent
 /// under an allowed parent, or `Err(...)` when the path is outside node-owned runs/ or is a symlink.
 pub(crate) fn owned_run_temp_dir(
@@ -1009,14 +1009,31 @@ pub(crate) fn owned_run_temp_dir(
         ));
     }
     let canon_node = fs::canonicalize(node_folder).unwrap_or_else(|_| node_folder.to_path_buf());
-    let raw_parents = [
+    let mut raw_parents = vec![
         node_folder.join(RUNS_DIR),
         node_folder.join("warm").join(RUNS_DIR),
     ];
-    let fallback_parents = [
+    let mut fallback_parents = vec![
         canon_node.join(RUNS_DIR),
         canon_node.join("warm").join(RUNS_DIR),
     ];
+    if let Ok(raw) = fs::read(node_folder.join("warm-root.json"))
+        && let Ok(warm_root) = serde_json::from_slice::<PathBuf>(&raw)
+        && warm_root.is_absolute()
+        && fs::read_to_string(warm_root.join("node")).ok().as_deref()
+            == Some(node_id_for_folder(node_folder).as_str())
+    {
+        let warm_runs = warm_root.join(RUNS_DIR);
+        let not_symlink = fs::symlink_metadata(&warm_runs)
+            .map(|m| m.is_dir() && !m.file_type().is_symlink())
+            .unwrap_or(true);
+        if not_symlink {
+            if let Ok(canon_warm) = fs::canonicalize(&warm_root) {
+                fallback_parents.push(canon_warm.join(RUNS_DIR));
+            }
+            raw_parents.push(warm_runs);
+        }
+    }
     let mut canon_parents = Vec::new();
     for parent in &raw_parents {
         match fs::canonicalize(parent) {

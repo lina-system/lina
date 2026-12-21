@@ -369,6 +369,7 @@ impl ProcessHandle for FakeHandle {
 struct FakeTable {
     boot_id: String,
     entries: Mutex<std::collections::HashMap<i32, io::Result<Option<ProcessIdentity>>>>,
+    alive_groups: Mutex<std::collections::HashSet<i32>>,
     signals: Arc<Mutex<Vec<(i32, ProcSignal)>>>,
 }
 
@@ -391,6 +392,10 @@ impl ProcessTable for FakeTable {
             signals: Arc::clone(&self.signals),
             pid,
         })))
+    }
+
+    fn group_members_present(&self, pgid: i32) -> io::Result<Option<bool>> {
+        Ok(Some(self.alive_groups.lock().unwrap().contains(&pgid)))
     }
 }
 
@@ -704,6 +709,7 @@ fn reassign_same_run_sweeps_previous_generation_twice_with_zero_bytes_on_second(
             .into_iter()
             .collect(),
         ),
+        alive_groups: Mutex::new(std::collections::HashSet::new()),
         signals: Arc::new(Mutex::new(Vec::new())),
     };
 
@@ -801,6 +807,7 @@ fn unresolved_process_retains_retryable_entry_while_unrelated_leftovers_are_recl
             .into_iter()
             .collect(),
         ),
+        alive_groups: Mutex::new(std::collections::HashSet::new()),
         signals: Arc::new(Mutex::new(Vec::new())),
     };
 
@@ -1574,4 +1581,127 @@ fn stale_gen1_oci_entries_never_delete_active_gen2_same_names() {
     assert!(rt_state.join("custom-c.container").is_file());
     assert!(rt_state.join("custom-v.volume").is_file());
     assert!(rt_state.join("custom-n.network").is_file());
+}
+
+#[test]
+fn configured_warm_root_is_reclaimed_only_when_bound_and_surviving_descendants_hold_process_entry()
+{
+    let scratch = Scratch::new("reclaim_warm_root_and_pgid");
+    let node_dir = scratch.0.join("node");
+    let warm_root = scratch.0.join("custom-warm");
+    let foreign_warm = scratch.0.join("foreign-warm");
+    let run = Uuid::new_v4();
+    let goal = Uuid::new_v4();
+    let now = unix_now();
+    let node_id = node_id_for_folder(&node_dir);
+    let warm_run_dir = warm_root.join("runs").join(run.to_string());
+    let foreign_run_dir = foreign_warm.join("runs").join(run.to_string());
+    for d in [&node_dir, &warm_run_dir, &foreign_run_dir] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(warm_root.join("node"), node_id.as_bytes()).unwrap();
+    fs::write(warm_run_dir.join("layer.tmp"), vec![3u8; 256]).unwrap();
+    fs::write(foreign_warm.join("node"), "different-node-id").unwrap();
+    fs::write(foreign_run_dir.join("keep.tmp"), vec![4u8; 128]).unwrap();
+
+    let canon_warm = fs::canonicalize(&warm_root).unwrap();
+    fs::write(
+        node_dir.join("warm-root.json"),
+        serde_json::to_vec(&canon_warm).unwrap(),
+    )
+    .unwrap();
+
+    let owner = Owner::new(run, Some(goal), now + 3600)
+        .unwrap()
+        .with_node(node_id)
+        .with_claim_generation(1);
+    let ledger = Ledger::in_folder(&node_dir);
+    ledger
+        .record(
+            ObjectKind::TempDir,
+            warm_run_dir.to_string_lossy().into_owned(),
+            &owner,
+        )
+        .unwrap();
+    ledger
+        .record(
+            ObjectKind::TempDir,
+            foreign_run_dir.to_string_lossy().into_owned(),
+            &owner,
+        )
+        .unwrap();
+    ledger
+        .record_process(
+            "pid:4004",
+            &owner,
+            ProcessIdentity {
+                boot_id: "boot-1".into(),
+                pid: 4004,
+                start_ticks: 444,
+                executable: "/bin/worker".into(),
+            },
+        )
+        .unwrap();
+
+    let table = FakeTable {
+        boot_id: "boot-1".into(),
+        entries: Mutex::new(std::collections::HashMap::new()),
+        alive_groups: Mutex::new([4004].into_iter().collect()),
+        signals: Arc::new(Mutex::new(Vec::new())),
+    };
+
+    let first = sweep_once_with_assignments(&node_dir, None, false, &|_, _| false, &table, now);
+    assert!(
+        !warm_run_dir.exists(),
+        "bound warm-root run dir must be reclaimed"
+    );
+    assert_eq!(first.reclaimed_bytes, 256);
+    assert!(
+        foreign_run_dir.join("keep.tmp").is_file(),
+        "foreign warm-root run dir must never be deleted"
+    );
+    assert!(
+        first
+            .errors
+            .iter()
+            .any(|e| e.contains("refusing temp dir outside node runs/")),
+        "expected refusal error for foreign warm root, got {:?}",
+        first.errors
+    );
+    assert!(first.remaining_ids.contains(&"pid:4004".to_owned()));
+    assert!(first.reports.iter().any(|r| {
+        r.phase == ResourcePhase::Reclaiming
+            && r.cleanup_error
+                .as_deref()
+                .is_some_and(|e| e.contains("surviving descendants"))
+    }));
+    assert!(table.signals.lock().unwrap().is_empty());
+
+    // Switch warm-root.json to the unbound foreign root and confirm refusal still holds.
+    let canon_foreign = fs::canonicalize(&foreign_warm).unwrap();
+    fs::write(
+        node_dir.join("warm-root.json"),
+        serde_json::to_vec(&canon_foreign).unwrap(),
+    )
+    .unwrap();
+    table.alive_groups.lock().unwrap().remove(&4004);
+    let second = sweep_once_with_assignments(&node_dir, None, false, &|_, _| false, &table, now);
+    assert!(
+        foreign_run_dir.join("keep.tmp").is_file(),
+        "unbound warm-root.json target must still be refused"
+    );
+    assert!(
+        !second.remaining_ids.contains(&"pid:4004".to_owned()),
+        "process entry must compact once group descendants are gone: {:?}",
+        second.remaining_ids
+    );
+    assert!(
+        ledger
+            .read_all()
+            .unwrap()
+            .iter()
+            .all(|e| e.id != "pid:4004"),
+        "compacted process entry must leave ledger"
+    );
+    assert!(table.signals.lock().unwrap().is_empty());
 }

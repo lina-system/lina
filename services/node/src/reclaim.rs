@@ -56,8 +56,10 @@ pub enum ProcSignal {
 /// Outcome of reconciling and optionally signaling a recorded native process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessSweep {
-    /// Confirmed absent (different boot, exited, or handle returned ESRCH).
+    /// Confirmed absent across reboot (different boot_id); all descendants from prior boot are gone.
     Gone,
+    /// Same boot: leader is gone or returned ESRCH; callers must verify process-group descendants exited.
+    LeaderGone,
     /// Current process at `pid` has a different identity; ruled out with zero signals.
     Mismatched,
     /// Identity matched and signal was delivered through the stable handle.
@@ -70,10 +72,13 @@ pub trait ProcessHandle {
     fn signal(&self, signal: ProcSignal) -> io::Result<()>;
 }
 
-/// Injectable process table routing boot ID reads, handle opens, identity reads, and signals.
+/// Injectable process table routing boot ID reads, handle opens, identity reads, group checks, and signals.
 pub trait ProcessTable: Send + Sync {
     fn current_boot_id(&self) -> Option<String>;
     fn open(&self, pid: i32) -> io::Result<Option<Box<dyn ProcessHandle>>>;
+    /// Read-only check for surviving processes in process group `pgid` (never signals).
+    /// Returns `Ok(None)` when descendant absence cannot be confirmed.
+    fn group_members_present(&self, pgid: i32) -> io::Result<Option<bool>>;
 }
 
 /// Verifies `(boot_id, pid, start_ticks, executable)` through a stable handle before signaling.
@@ -99,17 +104,17 @@ pub fn signal_if_matches(
         return Ok(ProcessSweep::Gone);
     }
     let Some(handle) = table.open(expected.pid)? else {
-        return Ok(ProcessSweep::Gone);
+        return Ok(ProcessSweep::LeaderGone);
     };
     let Some(actual) = handle.identity()? else {
-        return Ok(ProcessSweep::Gone);
+        return Ok(ProcessSweep::LeaderGone);
     };
     if actual != *expected {
         return Ok(ProcessSweep::Mismatched);
     }
     match handle.signal(signal) {
         Ok(()) => Ok(ProcessSweep::Signaled),
-        Err(err) if err.raw_os_error() == Some(libc::ESRCH) => Ok(ProcessSweep::Gone),
+        Err(err) if err.raw_os_error() == Some(libc::ESRCH) => Ok(ProcessSweep::LeaderGone),
         Err(err) => Err(err),
     }
 }
@@ -201,6 +206,16 @@ pub(crate) fn parse_linux_stat_start_ticks(stat: &[u8]) -> Option<u64> {
     std::str::from_utf8(fields.get(19)?).ok()?.parse().ok()
 }
 
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_linux_stat_pgrp(stat: &[u8]) -> Option<i32> {
+    let after = stat.rsplit(|b| *b == b')').next()?;
+    let fields: Vec<&[u8]> = after
+        .split(u8::is_ascii_whitespace)
+        .filter(|f| !f.is_empty())
+        .collect();
+    std::str::from_utf8(fields.get(2)?).ok()?.parse().ok()
+}
+
 #[cfg(target_os = "linux")]
 struct PidfdHandle {
     fd: std::os::fd::OwnedFd,
@@ -274,6 +289,34 @@ impl ProcessTable for OsProcessTable {
             pid,
             boot_id,
         })))
+    }
+
+    fn group_members_present(&self, pgid: i32) -> io::Result<Option<bool>> {
+        if pgid <= 0 {
+            return Ok(None);
+        }
+        let entries = fs::read_dir("/proc")?;
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(text) = name.to_str() else {
+                continue;
+            };
+            if !text.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            match fs::read(entry.path().join("stat")) {
+                Ok(stat) => {
+                    if parse_linux_stat_pgrp(&stat) == Some(pgid) {
+                        return Ok(Some(true));
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) if err.kind() == io::ErrorKind::PermissionDenied => return Ok(None),
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(Some(false))
     }
 }
 
@@ -409,6 +452,24 @@ impl ProcessTable for OsProcessTable {
             other => Ok(Some(Box::new(MacUnpinnedHandle { identity: other }))),
         }
     }
+
+    fn group_members_present(&self, pgid: i32) -> io::Result<Option<bool>> {
+        if pgid <= 0 {
+            return Ok(None);
+        }
+        let output = std::process::Command::new("/bin/ps")
+            .args(["-A", "-o", "pgid="])
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let found = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.trim().parse::<i32>().ok())
+            .any(|seen| seen == pgid);
+        Ok(Some(found))
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -430,6 +491,10 @@ impl ProcessTable for OsProcessTable {
             io::ErrorKind::Unsupported,
             "stable process handle unavailable on this platform",
         ))
+    }
+
+    fn group_members_present(&self, _pgid: i32) -> io::Result<Option<bool>> {
+        Ok(None)
     }
 }
 
@@ -491,6 +556,10 @@ mod tests {
                 signals: Arc::clone(&self.signals),
                 pid,
             })))
+        }
+
+        fn group_members_present(&self, _pgid: i32) -> io::Result<Option<bool>> {
+            Ok(Some(false))
         }
     }
 
@@ -569,7 +638,7 @@ mod tests {
         };
         assert_eq!(
             signal_if_matches(&expected, &swapped, ProcSignal::Kill).unwrap(),
-            ProcessSweep::Gone
+            ProcessSweep::LeaderGone
         );
         assert!(signals.lock().unwrap().is_empty());
 
@@ -611,5 +680,6 @@ mod tests {
     fn linux_stat_parser_handles_comm_with_spaces_and_parens() {
         let stat = b"1234 (my (weird) proc) S 1 1234 1234 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 987654 1024 100";
         assert_eq!(parse_linux_stat_start_ticks(stat), Some(987_654));
+        assert_eq!(parse_linux_stat_pgrp(stat), Some(1234));
     }
 }

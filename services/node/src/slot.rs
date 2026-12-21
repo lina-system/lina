@@ -960,6 +960,49 @@ where
             Ok(ProcessSweep::Gone | ProcessSweep::Mismatched) => {
                 reclaimed_keys.insert((ObjectKind::Process, id, run, claim_gen));
             }
+            Ok(ProcessSweep::LeaderGone) => {
+                match process_table.group_members_present(identity.pid) {
+                    Ok(Some(false)) => {
+                        reclaimed_keys.insert((ObjectKind::Process, id, run, claim_gen));
+                    }
+                    Ok(Some(true)) => {
+                        record_remaining(
+                            &mut outcomes,
+                            &mut report.remaining_ids,
+                            &mut report.errors,
+                            key,
+                            id,
+                            Some(format!(
+                                "process group {} still has surviving descendants",
+                                identity.pid
+                            )),
+                        );
+                    }
+                    Ok(None) => {
+                        record_remaining(
+                            &mut outcomes,
+                            &mut report.remaining_ids,
+                            &mut report.errors,
+                            key,
+                            id,
+                            Some(format!(
+                                "cannot confirm descendants of process group {} exited",
+                                identity.pid
+                            )),
+                        );
+                    }
+                    Err(err) => {
+                        record_remaining(
+                            &mut outcomes,
+                            &mut report.remaining_ids,
+                            &mut report.errors,
+                            key,
+                            id,
+                            Some(format!("check process group {}: {err}", identity.pid)),
+                        );
+                    }
+                }
+            }
             Ok(ProcessSweep::Signaled) => {
                 // Keep in remaining_ids until a later sweep confirms exit.
                 record_remaining(
