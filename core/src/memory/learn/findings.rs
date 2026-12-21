@@ -44,6 +44,10 @@ const AGENTS_WITH_PENDING_PROPOSALS: &str =
 const PENDING_PUBLIC_PROPOSALS: &str = "SELECT proposal_id, finding_id, target_repo, title, body
     FROM learning.pending_public_proposals()";
 
+const LOCK_PENDING_PUBLIC_PROPOSAL: &str =
+    "SELECT proposal_id, finding_id, target_repo, title, body
+    FROM learning.lock_pending_public_proposal($1)";
+
 const ATTACH_PROPOSAL_CARD: &str = "SELECT learning.attach_proposal_card($1, $2)";
 
 const OFFER_CUSTOM_SKILL: &str = "SELECT learning.offer_custom_skill($1, $2, $3, $4, $5)";
@@ -533,6 +537,25 @@ pub async fn pending_public_proposals(
             body: row.get(4),
         })
         .collect())
+}
+
+pub async fn lock_pending_public_proposal(
+    tx: &Transaction<'_>,
+    proposal_id: Uuid,
+) -> Result<Option<PendingPublicProposal>, StoreError> {
+    let Some(row) = tx
+        .query_opt(LOCK_PENDING_PUBLIC_PROPOSAL, &[&proposal_id])
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(PendingPublicProposal {
+        proposal_id: row.get(0),
+        finding_id: row.get(1),
+        target_repo: row.get(2),
+        title: row.get(3),
+        body: row.get(4),
+    }))
 }
 
 pub async fn attach_proposal_card(

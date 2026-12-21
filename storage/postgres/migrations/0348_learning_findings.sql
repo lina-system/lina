@@ -722,6 +722,9 @@ DECLARE
     v_fields record;
     v_changed text[];
     v_new_ver integer;
+    v_live_spans integer;
+    v_live_sources integer;
+    v_status text;
 BEGIN
     SELECT * INTO v_f
     FROM memory.findings AS f
@@ -741,6 +744,22 @@ BEGIN
     WHERE fv.finding_id = p_finding_id AND fv.version = v_f.current_version;
 
     SELECT * INTO v_fields FROM memory.rebuild_finding_fields(v_target.passages);
+    SELECT count(DISTINCT sp.span_id)::integer, count(DISTINCT sp.source_id)::integer
+    INTO v_live_spans, v_live_sources
+    FROM jsonb_array_elements(coalesce(v_target.passages, '[]'::jsonb)) AS item
+    CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(item->'span_ids', '[]'::jsonb)) AS sid(raw)
+    JOIN memory.spans AS sp ON sp.span_id = sid.raw::bigint AND sp.agent_id = v_agent
+    WHERE jsonb_typeof(item) = 'object'
+      AND jsonb_typeof(item->'span_ids') = 'array';
+    v_status := CASE
+        WHEN coalesce(v_live_spans, 0) >= 2
+             AND coalesce(v_live_sources, 0) >= 2
+             AND NOT v_target.withdrawn
+             AND btrim(v_fields.summary) <> ''
+             AND btrim(v_target.title) <> ''
+        THEN 'active'
+        ELSE 'withdrawn'
+    END;
     v_new_ver := v_f.current_version + 1;
     v_changed := memory.changed_passage_ids(v_curr.passages, v_target.passages);
 
@@ -752,10 +771,11 @@ BEGIN
         p_finding_id, v_new_ver, v_agent, v_f.current_version, NULL, 'revert', v_target.title,
         v_fields.summary, v_curr.summary, v_fields.when_applies, v_fields.steps, v_fields.checks,
         v_fields.limits, v_fields.rationale, v_target.passages, v_changed,
-        CASE WHEN v_target.withdrawn OR v_fields.summary = '' OR btrim(v_target.title) = '' THEN now() ELSE NULL END
+        CASE WHEN v_status = 'withdrawn' THEN now() ELSE NULL END
     );
     PERFORM memory.link_finding_version_spans(p_finding_id, v_new_ver, v_agent, v_target.passages);
-    UPDATE memory.findings SET current_version = v_new_ver, updated_at = now()
+    UPDATE memory.findings
+    SET current_version = v_new_ver, status = v_status, updated_at = now()
     WHERE finding_id = p_finding_id;
     RETURN QUERY SELECT 'restored'::text, v_new_ver;
 END $$;
@@ -1198,6 +1218,29 @@ $$;
 REVOKE ALL ON FUNCTION learning.pending_public_proposals() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION learning.pending_public_proposals() TO lina_app;
 
+-- Lock and re-read one pending public-issue proposal inside the card-creation transaction so
+-- concurrent source withdrawal cannot race between listing pending proposals and opening a card.
+CREATE FUNCTION learning.lock_pending_public_proposal(p_proposal_id uuid)
+RETURNS TABLE (
+    proposal_id uuid,
+    finding_id uuid,
+    target_repo text,
+    title text,
+    body text
+)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT p.proposal_id, p.finding_id, p.target_repo, p.title, p.body
+    FROM learning.proposals AS p
+    WHERE p.proposal_id = p_proposal_id
+      AND p.agent_id = public.lina_current_agent()
+      AND p.needs_card
+      AND p.state = 'awaiting_approval'
+      AND p.approval_todo_id IS NULL
+    FOR UPDATE OF p;
+$$;
+REVOKE ALL ON FUNCTION learning.lock_pending_public_proposal(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION learning.lock_pending_public_proposal(uuid) TO lina_app;
+
 -- Link an opened approval-floor to-do card to a pending public-issue proposal.
 CREATE FUNCTION learning.attach_proposal_card(p_proposal_id uuid, p_todo_id uuid) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -1207,6 +1250,7 @@ BEGIN
     WHERE proposal_id = p_proposal_id
       AND agent_id = public.lina_current_agent()
       AND needs_card
+      AND state = 'awaiting_approval'
       AND approval_todo_id IS NULL;
     RETURN FOUND;
 END $$;

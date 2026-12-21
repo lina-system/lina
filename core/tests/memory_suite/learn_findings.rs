@@ -2069,3 +2069,431 @@ async fn refinement_review_omits_copied_previous_summary_and_withdrawal_strips_l
         assert!(!finding_json.to_string().contains("SOURCE-A-SUMMARY-SECRET"));
     }
 }
+
+#[tokio::test]
+async fn proposal_card_serializes_with_concurrent_withdrawal() {
+    let db = db_init("learn_proposal_card_race", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 4).await;
+    let agent = AgentId::new("alpha");
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+    let conv3 = open_conv(&o, "alpha", "goal").await;
+    let conv4 = open_conv(&o, "alpha", "goal").await;
+
+    let (_, src1, sp1, _) =
+        seed_source_span(&o, &s, "alpha", conv1, "pcr-1", "Secret A", 0, 8).await;
+    let (_, _, sp2, _) = seed_source_span(&o, &s, "alpha", conv2, "pcr-2", "Clean B", 0, 7).await;
+    let (_, src3, sp3, _) =
+        seed_source_span(&o, &s, "alpha", conv3, "pcr-3", "Secret C", 0, 8).await;
+    let (_, _, sp4, _) = seed_source_span(&o, &s, "alpha", conv4, "pcr-4", "Clean D", 0, 7).await;
+
+    let passages_a = json!([
+        {"id":"summary","field":"summary","text":"Summary A","by":"review","span_ids":[sp1, sp2]},
+    ]);
+    let passages_b = json!([
+        {"id":"summary","field":"summary","text":"Summary B","by":"review","span_ids":[sp3, sp4]},
+    ]);
+    let (prop_a, prop_b): (Uuid, Uuid) = sc! { &s, "alpha", |tx| {
+        let rev_id: Uuid = tx.query_one(
+            "INSERT INTO learning.reviews (status, reason_code, evidence, rationale, reached_model)
+             VALUES ('kept', 'pattern_kept', '[]'::jsonb, 'ok', true) RETURNING review_id",
+            &[],
+        ).await?.get(0);
+        let fid_a: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('race-a', $2, 'Race A', $1, NULL)",
+            &[&passages_a, &rev_id],
+        ).await?.get(0);
+        let prop_a: Uuid = tx.query_one(
+            "SELECT proposal_id FROM learning.upsert_proposal($1, 'public_issue', 'lina-system/lina', NULL, true, 'WITHDRAWN-TITLE-A', 'WITHDRAWN-BODY-A', $2, $3)",
+            &[&fid_a, &rev_id, &vec![sp1, sp2]],
+        ).await?.get(0);
+        let fid_b: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('race-b', $2, 'Race B', $1, NULL)",
+            &[&passages_b, &rev_id],
+        ).await?.get(0);
+        let prop_b: Uuid = tx.query_one(
+            "SELECT proposal_id FROM learning.upsert_proposal($1, 'public_issue', 'lina-system/lina', NULL, true, 'RACE-TITLE-B', 'RACE-BODY-B', $2, $3)",
+            &[&fid_b, &rev_id, &vec![sp3, sp4]],
+        ).await?.get(0);
+        Ok((prop_a, prop_b))
+    }};
+
+    // Ordering A: withdrawal commits after pending_public_proposals() returns, before card creation.
+    let listed = sc! { &s, "alpha", |tx| findings::pending_public_proposals(tx).await };
+    assert!(listed.iter().any(|p| p.proposal_id == prop_a));
+
+    crate::forget::insert_turn_msg(
+        &o,
+        conv1,
+        "alpha",
+        "running",
+        "alpha:pcr-order-a",
+        Some("person:owner"),
+        &format!("Forget source:{src1}."),
+    )
+    .await;
+    let order_a: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:pcr-order-a'"
+    );
+    forget::run(
+        &s,
+        None,
+        &agent,
+        order_a,
+        &[TargetRef::Source(src1)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        sc! { &s, "alpha", |tx| findings::lock_pending_public_proposal(tx, prop_a).await }
+            .is_none()
+    );
+    let unused_todo = sc! { &s, "alpha", |tx| {
+        goals::todo_open(tx, &agent, goals::NewTodo {
+            goal: None,
+            task: None,
+            what: "Unused probe card",
+            why: "Verify attach_proposal_card refuses withdrawn proposal.",
+            recommend: "",
+            material: "",
+            once_key: Some("probe:unused-withdrawn"),
+            options: &[],
+            due: None,
+            judgement: true,
+            held: false,
+            opened_by: goals::OpenedBy::Agent,
+        }).await
+    }}
+    .unwrap();
+    let attached = sc! { &s, "alpha", |tx| {
+        findings::attach_proposal_card(tx, prop_a, unused_todo.0).await
+    }};
+    assert!(
+        !attached,
+        "attach_proposal_card must refuse withdrawn proposals"
+    );
+    ex!(
+        o,
+        "DELETE FROM goals.todos WHERE todo_id = $1",
+        unused_todo.0
+    );
+
+    // Ordering B: card-creation tx locks prop_b first; concurrent withdrawal blocks on the row
+    // lock and retracts/scrubs the newly attached card once card creation commits.
+    crate::forget::insert_turn_msg(
+        &o,
+        conv3,
+        "alpha",
+        "running",
+        "alpha:pcr-order-b",
+        Some("person:owner"),
+        &format!("Forget source:{src3}."),
+    )
+    .await;
+    let order_b: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:pcr-order-b'"
+    );
+    let locked = std::sync::Arc::new(tokio::sync::Notify::new());
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let card_store = s.clone();
+    let card_agent = agent.clone();
+    let locked_tx = locked.clone();
+    let release_tx = release.clone();
+    let card_task = tokio::spawn(async move {
+        card_store
+            .scoped(&card_agent, async |tx| {
+                let item = findings::lock_pending_public_proposal(tx, prop_b)
+                    .await?
+                    .expect("prop_b should lock while awaiting approval");
+                locked_tx.notify_one();
+                release_tx.notified().await;
+                let todo = goals::todo_open(
+                    tx,
+                    &card_agent,
+                    goals::NewTodo {
+                        goal: None,
+                        task: None,
+                        what: "Post a library proposal issue",
+                        why: "Approval floor test",
+                        recommend: "",
+                        material: &format!("title: {}\nbody: {}", item.title, item.body),
+                        once_key: Some(&format!("learn_proposal:{}", item.proposal_id)),
+                        options: &[],
+                        due: None,
+                        judgement: true,
+                        held: false,
+                        opened_by: goals::OpenedBy::Agent,
+                    },
+                )
+                .await?
+                .expect("todo should open");
+                goals::todo_approval(
+                    tx,
+                    todo,
+                    &json!({
+                        "target": item.target_repo,
+                        "code": "post_publish",
+                        "data": {
+                            "proposal_id": item.proposal_id,
+                            "finding_id": item.finding_id,
+                            "draft": {"repo": item.target_repo, "title": item.title, "body": item.body},
+                            "digest": "digest-b",
+                        },
+                    }),
+                )
+                .await?;
+                assert!(findings::attach_proposal_card(tx, item.proposal_id, todo.0).await?);
+                Ok(todo.0)
+            })
+            .await
+    });
+
+    locked.notified().await;
+    let forget_store = s.clone();
+    let forget_agent = agent.clone();
+    let forget_task = tokio::spawn(async move {
+        forget::run(
+            &forget_store,
+            None,
+            &forget_agent,
+            order_b,
+            &[TargetRef::Source(src3)],
+            Scope::Item,
+        )
+        .await
+    });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let waiting: bool = q1!(
+            o,
+            "SELECT EXISTS (
+                SELECT 1 FROM pg_stat_activity
+                WHERE datname = current_database()
+                  AND wait_event_type = 'Lock'
+                  AND state = 'active'
+                  AND pid <> pg_backend_pid()
+            )"
+        );
+        if waiting {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "forget::run did not block on learning.proposals row lock"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    release.notify_one();
+    let todo_b = card_task.await.unwrap().unwrap();
+    forget_task.await.unwrap().unwrap();
+
+    eq!(goals::open_proposal_cards(&s).await.unwrap(), 0);
+    let (pb_state, pb_title, pb_body): (String, String, String) = {
+        let r = o
+            .query_one(
+                "SELECT state, title, body FROM learning.proposals WHERE proposal_id = $1",
+                &[&prop_b],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1), r.get(2))
+    };
+    eq!(pb_state, "withdrawn");
+    eq!(pb_title, "");
+    eq!(pb_body, "");
+    let (st, ended_by, ans, mat, approval): (String, String, String, String, Value) = {
+        let r = o
+            .query_one(
+                "SELECT state, ended_by, answer, material, approval FROM goals.todos WHERE todo_id = $1",
+                &[&todo_b],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+    };
+    eq!(st, "done");
+    eq!(ended_by, "core");
+    eq!(ans, "withdrawn");
+    eq!(mat, "");
+    eq!(approval["data"]["draft"], json!({}));
+    eq!(approval["data"]["digest"], json!(""));
+    assert!(!approval.to_string().contains("RACE-TITLE-B"));
+    assert!(!approval.to_string().contains("RACE-BODY-B"));
+}
+
+#[tokio::test]
+async fn restore_version_reconciles_finding_status_and_active_summaries() {
+    let db = db_init("learn_restore_status", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+    let conv3 = open_conv(&o, "alpha", "goal").await;
+    let conv4 = open_conv(&o, "alpha", "goal").await;
+
+    let (_, src1, sp1, _) =
+        seed_source_span(&o, &s, "alpha", conv1, "rs-1", "Source A", 0, 8).await;
+    let (_, _, sp2, _) = seed_source_span(&o, &s, "alpha", conv2, "rs-2", "Source B", 0, 8).await;
+    let (_, _, sp3, key3) =
+        seed_source_span(&o, &s, "alpha", conv3, "rs-3", "Source C", 0, 8).await;
+    let (_, _, sp4, key4) =
+        seed_source_span(&o, &s, "alpha", conv4, "rs-4", "Source D", 0, 8).await;
+
+    let p_v1 = json!([
+        {"id":"summary","field":"summary","text":"AB-SUMMARY-TOKEN","by":"review","span_ids":[sp1, sp2]},
+    ]);
+    let p_v2 = json!([
+        {"id":"summary","field":"summary","text":"CD-SUMMARY-TOKEN","by":"review","span_ids":[sp3, sp4]},
+    ]);
+    let fid: Uuid = sc! { &s, "alpha", |tx| {
+        let fid: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('restore-status-rule', NULL, 'Restore rule', $1, NULL)",
+            &[&p_v1],
+        ).await?.get(0);
+        tx.execute(
+            "SELECT * FROM memory.save_finding('restore-status-rule', NULL, 'Restore rule', $1, 1)",
+            &[&p_v2],
+        ).await?;
+        Ok(fid)
+    }};
+
+    // Forget A -> v1 is scrubbed while v2 remains active on C/D.
+    crate::forget::insert_turn_msg(
+        &o,
+        conv1,
+        "alpha",
+        "running",
+        "alpha:rs-order",
+        Some("person:owner"),
+        &format!("Forget source:{src1}."),
+    )
+    .await;
+    let order_turn: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:rs-order'"
+    );
+    forget::run(
+        &s,
+        None,
+        &agent,
+        order_turn,
+        &[TargetRef::Source(src1)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    let st_after_forget: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid
+    );
+    eq!(st_after_forget, "active");
+
+    // Restoring scrubbed v1 creates v3 and marks the finding withdrawn so list_active_summaries omits it.
+    let r3 = sc! { &s, "alpha", |tx| findings::restore_version(tx, fid, 1).await };
+    eq!(r3, RestoreOutcome::Restored { version: 3 });
+    let st_v3: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid
+    );
+    eq!(st_v3, "withdrawn");
+    let v3 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 3).await }.unwrap();
+    assert!(v3.withdrawn);
+
+    let magpie = Magpie::start(vec![
+        reply("deferred", "insufficient_evidence", "Need more.", None),
+        reply("deferred", "insufficient_evidence", "Need more.", None),
+    ]);
+    let gw = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let mut t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_786_000_000);
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "rs-ev1",
+        &conv3.to_string(),
+        &key3,
+        "sub:rs:1",
+        "C1",
+        &[sp3],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "rs-ev2",
+            &conv4.to_string(),
+            &key4,
+            "sub:rs:2",
+            "D1",
+            &[sp4],
+        )
+        .await
+    );
+    let StepOutcome::Settled(_) = learn::step_at(&s, &gw, &agent, t).await.unwrap() else {
+        panic!("expected review 1");
+    };
+    let prompt1 = user_prompt(&magpie.requests()[0].body);
+    assert!(
+        !prompt1.contains("restore-status-rule"),
+        "restored withdrawn finding must be absent from active summaries: {prompt1}"
+    );
+
+    // Restoring intact v2 creates v4 and brings the finding back to active in list_active_summaries.
+    let r4 = sc! { &s, "alpha", |tx| findings::restore_version(tx, fid, 2).await };
+    eq!(r4, RestoreOutcome::Restored { version: 4 });
+    let st_v4: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid
+    );
+    eq!(st_v4, "active");
+    let v4 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 4).await }.unwrap();
+    assert!(!v4.withdrawn);
+    eq!(v4.summary, "CD-SUMMARY-TOKEN");
+
+    t += COOLDOWN;
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "rs-ev3",
+        &conv3.to_string(),
+        &key3,
+        "sub:rs:3",
+        "C2",
+        &[sp3],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "rs-ev4",
+            &conv4.to_string(),
+            &key4,
+            "sub:rs:4",
+            "D2",
+            &[sp4],
+        )
+        .await
+    );
+    let StepOutcome::Settled(_) = learn::step_at(&s, &gw, &agent, t).await.unwrap() else {
+        panic!("expected review 2");
+    };
+    let prompt2 = user_prompt(&magpie.requests()[1].body);
+    assert!(
+        prompt2.contains("restore-status-rule") && prompt2.contains("CD-SUMMARY-TOKEN"),
+        "restored intact finding must return to active summaries: {prompt2}"
+    );
+}

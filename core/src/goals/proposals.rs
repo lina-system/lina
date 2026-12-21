@@ -29,9 +29,16 @@ pub async fn open_pending(store: &Store) -> Result<usize, StoreError> {
                 findings::pending_public_proposals(tx).await
             })
             .await?;
-        for item in pending {
+        for listed in pending {
             let did_open = store
                 .scoped(agent, async |tx| {
+                    // Re-read and lock inside this transaction so concurrent source withdrawal
+                    // either cancels before we open a card or waits and retracts the card we attach.
+                    let Some(item) =
+                        findings::lock_pending_public_proposal(tx, listed.proposal_id).await?
+                    else {
+                        return Ok(false);
+                    };
                     let once = format!("learn_proposal:{}", item.proposal_id);
                     let draft = outward::draft(&json!({
                         "repo": item.target_repo,
