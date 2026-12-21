@@ -1671,3 +1671,111 @@ async fn goal_end_skips_goal_no_longer_done_or_stopped() {
     assert_eq!(ended, [gid]);
     server.abort();
 }
+
+#[tokio::test]
+async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_owner_message() {
+    let why = "it used its 40 runs";
+    let (db, s, goal, gconv) = stopped_setup("goal_resume_owner_only").await;
+    let todo = open_todo(
+        &s,
+        "alpha",
+        NewTodo {
+            why,
+            recommend: "Wait",
+            once_key: Some("pause_check"),
+            ..new_todo(Some(goal), "Continue after pause?")
+        },
+    )
+    .await;
+    // Close the to-do as the agent (not the person) and wake the goal session via that answer.
+    let m = keyed(vec![
+        ("goal", call("goal_set", json!({"state": "open"}))),
+        ("goal", text("I could not resume without the owner.")),
+        ("goal", call("goal_set", json!({"state": "open"}))),
+        ("goal", text("Resumed on the owner's word.")),
+    ]);
+    let _core = driver(&db, &m);
+    reads(&s, goal, Reading::Stopped, &[why]).await;
+    // Seed an owner message from BEFORE the stop so stale words never authorize resume.
+    shared(&s, async |tx| {
+        tx.execute(
+            "UPDATE goals.goals SET state_at = now() + interval '1 second' WHERE goal_id = $1",
+            &[&goal.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    scoped(&s, "alpha", async |tx| {
+        let gconv: Uuid = tx
+            .query_one(
+                "SELECT conversation_id FROM goals.goals WHERE goal_id = $1",
+                &[&goal.0],
+            )
+            .await?
+            .get(0);
+        tx.execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, scope, content, content_sha256, ts)
+             VALUES ('pre-stop-owner', 'app', 'alpha', $1, $1, 'user', 'owner', 'agent', 'keep going', 'sha', now() - interval '10 seconds')",
+            &[&gconv.to_string()],
+        )
+        .await?;
+        goals::todo_close(
+            tx,
+            todo,
+            Some("evidence only"),
+            goals::EndedBy::Agent(goals::Source::Evidence),
+            Some("auto"),
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+
+    wait_asked(&m, "goal", 2).await;
+    let refusal = content(messages(&asked(&m, "goal")[1]).last().unwrap());
+    assert!(
+        refusal.contains("only the person can resume a stopped goal"),
+        "{refusal}"
+    );
+    assert_eq!(goal_state(&s, goal).await, "stopped");
+
+    // Wait for the refused turn to finish before delivering the owner's resume message.
+    wait_settled(&s, gconv).await;
+    // Once the owner writes about the stopped goal after state_at, drive delivers it (`native.told`)
+    // and goal_set(state="open") succeeds.
+    scoped(&s, "alpha", async |tx| {
+        let app_conv: Uuid = Uuid::new_v4();
+        tx.execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
+             VALUES ($1, 'alpha', 'app', '', '[]'::jsonb)
+             ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
+            &[&app_conv],
+        )
+        .await?;
+        let conv_id: Uuid = tx
+            .query_one(
+                "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'",
+                &[],
+            )
+            .await?
+            .get(0);
+        tx.execute(
+            "UPDATE goals.goals SET state_at = now() - interval '1 second' WHERE goal_id = $1",
+            &[&goal.0],
+        )
+        .await?;
+        tx.execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, scope, content, content_sha256, ts, native)
+             VALUES ('post-stop-owner', 'app', 'alpha', $1, $1, 'user', 'owner', 'agent', 'Please resume now.', 'sha', now(), $2)",
+            &[&conv_id.to_string(), &json!({"ref": {"id": goal.0.to_string()}})],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    until("goal did not resume after owner message", async || {
+        goal_state(&s, goal).await == "open"
+    })
+    .await;
+}

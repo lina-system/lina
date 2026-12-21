@@ -1491,6 +1491,39 @@ impl TestServices {
     }
 }
 
+/// Whether the owner sent a message targeting `goal` at or after `since` that belongs to or was delivered to `turn`.
+pub(crate) async fn owner_spoke_for_goal_turn(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    goal: Uuid,
+    conversation: Uuid,
+    turn: Uuid,
+    since: std::time::SystemTime,
+) -> Result<bool, StoreError> {
+    const SQL: &str = "SELECT EXISTS (
+            SELECT 1 FROM talk.messages m
+            WHERE m.agent_id = $1
+              AND m.role = 'user'
+              AND m.speaker = 'owner'
+              AND m.ts >= $5
+              AND (m.turn_id = $4::uuid OR m.native ->> 'told' = $4::text)
+              AND (m.conversation_id = $3::text OR m.native #>> '{ref,id}' = $2::text)
+        )";
+    Ok(tx
+        .query_one(
+            SQL,
+            &[
+                &agent.as_str(),
+                &goal.to_string(),
+                &conversation.to_string(),
+                &turn,
+                &since,
+            ],
+        )
+        .await?
+        .get(0))
+}
+
 #[cfg(feature = "test-tools")]
 pub fn test_engine(program: PathBuf, home: PathBuf) -> run::Engine {
     run::Engine {
