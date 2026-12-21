@@ -81,12 +81,13 @@ pub struct ContainerTarget {
     pub config: ContainerConfig,
     pub owner: Owner,
     pub volume: Option<String>,
+    pub reservation: Option<lina_core::goals::contract::sizing::capacity::Reservation>,
 }
 
 #[derive(Clone)]
 pub enum Target {
     Host,
-    Container(ContainerTarget),
+    Container(Box<ContainerTarget>),
     ContainerUnavailable,
 }
 
@@ -535,7 +536,7 @@ async fn container_command(
         .expires
         .max(slot::unix_now().saturating_add(CHECK_OWNER_MIN_TTL_SECS));
     let spec = SlotSpec {
-        reservation: None,
+        reservation: target.reservation,
         name: format!("lina-check-{}-{}", owner.run, uuid::Uuid::new_v4()),
         image: target.config.image.clone(),
         memory_mib: target.config.memory_mib,
@@ -587,12 +588,49 @@ async fn container_command(
         return Err("the command output exceeded 64 KiB");
     }
     let status = child.wait().await;
+    let exit = if status.is_ok() {
+        inspect_container_exit(&slot).await
+    } else {
+        Err("the command exit status was unavailable")
+    };
     slot.remove_async().await;
-    let status = status.map_err(|_| "the command exit status was unavailable")?;
-    if status.code() == Some(127) && bytes.is_empty() {
+    let exit_code = exit?;
+    if exit_code == Some(127) && bytes.is_empty() {
         return Err("the command program is unavailable");
     }
-    Ok((status.code(), String::from_utf8_lossy(&bytes).into_owned()))
+    Ok((exit_code, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+async fn inspect_container_exit(slot: &SlotContainer) -> Result<Option<i32>, &'static str> {
+    // Distinguish real container completion from runtime startup/attach failures.
+    let output = Command::new(&slot.runtime().binary)
+        .args([
+            "inspect",
+            "--format",
+            "{{.State.Status}}\t{{.State.ExitCode}}\t{{.State.Error}}",
+            slot.name(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .map_err(|_| "the command container status was unavailable")?;
+    if !output.status.success() {
+        return Err("the command container status was unavailable");
+    }
+    let line = String::from_utf8_lossy(&output.stdout);
+    let mut parts = line.trim_end_matches(['\r', '\n']).splitn(3, '\t');
+    let state = parts.next().unwrap_or_default().trim();
+    let code = parts.next().unwrap_or_default().trim();
+    let error = parts.next().unwrap_or_default().trim();
+    if !error.is_empty() || !matches!(state, "exited" | "stopped" | "dead") {
+        return Err("the command container could not start");
+    }
+    let exit_code = code
+        .parse::<i32>()
+        .map_err(|_| "the command exit status was unavailable")?;
+    Ok(Some(exit_code))
 }
 
 async fn host_command(

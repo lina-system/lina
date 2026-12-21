@@ -808,7 +808,7 @@ case "$cmd" in
         --name) name="$2"; shift 2 ;;
         --workdir) workdir="$2"; shift 2 ;;
         -e) printf '%s\n' "$2" >> "$env_file"; shift 2 ;;
-        --label|--memory|--cpus|--user|--network|--cap-drop|--security-opt|--mount) shift 2 ;;
+        --label|--memory|--cpus|--cpu-shares|--user|--network|--cap-drop|--security-opt|--mount) shift 2 ;;
         --pull=*|--init|--interactive|-i) shift ;;
         *) shift; break ;;
       esac
@@ -828,6 +828,9 @@ case "$cmd" in
         *) name="$arg" ;;
       esac
     done
+    if [ -f "$STATE/fail_start" ]; then
+      exit "$(cat "$STATE/fail_start")"
+    fi
     workdir=$(cat "$STATE/$name.workdir")
     if [ -d "$workdir" ]; then cd "$workdir"; fi
     while IFS= read -r kv; do
@@ -840,13 +843,36 @@ case "$cmd" in
     while IFS= read -r arg; do
       set -- "$@" "$arg"
     done < "$STATE/$name.cmd"
-    exec "$@"
+    rc=0
+    "$@" &
+    pid=$!
+    printf '%s\n' "$pid" > "$STATE/$name.pid"
+    wait "$pid" || rc=$?
+    printf '%s\n' "$rc" > "$STATE/$name.exit"
+    exit "$rc"
+    ;;
+  inspect)
+    name=""
+    for arg in "$@"; do name="$arg"; done
+    if [ -f "$STATE/inspect_fail" ]; then
+      exit 1
+    fi
+    if [ -f "$STATE/inspect_override" ]; then
+      cat "$STATE/inspect_override"
+      exit 0
+    fi
+    rc=$(cat "$STATE/$name.exit")
+    printf 'exited\t%s\t\n' "$rc"
     ;;
   rm)
     [ "${{1:-}}" = "-f" ] && shift
     name="$1"
+    if [ -f "$STATE/$name.pid" ]; then
+      pid=$(cat "$STATE/$name.pid")
+      kill -9 "$pid" 2>/dev/null || true
+    fi
     printf 'removed %s\n' "$name" >> "$STATE/removed"
-    rm -f "$STATE/$name.workdir" "$STATE/$name.env" "$STATE/$name.cmd"
+    rm -f "$STATE/$name.workdir" "$STATE/$name.env" "$STATE/$name.cmd" "$STATE/$name.pid" "$STATE/$name.exit"
     ;;
 esac
 "#,
@@ -868,7 +894,7 @@ fn container_target(
     owner: Owner,
     volume: Option<String>,
 ) -> Target {
-    Target::Container(ContainerTarget {
+    Target::Container(Box::new(ContainerTarget {
         node_root: node_root.to_path_buf(),
         config: ContainerConfig {
             image: image.to_owned(),
@@ -878,7 +904,8 @@ fn container_target(
         },
         owner,
         volume,
-    })
+        reservation: None,
+    }))
 }
 
 async fn check_with(work: &Path, target: &Target, spec: Value) -> Reading {
@@ -1101,4 +1128,69 @@ async fn container_command_refuses_symlinks_unavailable_target_timeout_and_exces
     );
     let removed = fs::read_to_string(root.path().join("state/removed")).unwrap();
     assert_eq!(removed.lines().count(), 2, "{removed}");
+}
+
+#[tokio::test]
+async fn container_command_preserves_reservation_and_distinguishes_startup_failures() {
+    use lina_core::goals::contract::sizing::capacity::Reservation;
+
+    let root = TempDir::new("check-container-res-and-start");
+    let node_root = root.path().join("node");
+    let work = node_root.join("tasks/task/work");
+    fs::create_dir_all(&work).unwrap();
+    let run = uuid::Uuid::new_v4();
+    let goal = uuid::Uuid::new_v4();
+    let owner = Owner::new(run, Some(goal), slot::unix_now() + 300).unwrap();
+    let rt = fake_check_runtime(root.path(), &node_root, run);
+    let target = Target::Container(Box::new(ContainerTarget {
+        node_root: node_root.clone(),
+        config: ContainerConfig {
+            image: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                .to_owned(),
+            runtime: Some(rt),
+            memory_mib: 512,
+            cpus: 1.0,
+        },
+        owner,
+        volume: None,
+        reservation: Some(Reservation {
+            memory_mib: 4096,
+            parallelism: 3.0,
+            limit_mib: 6144,
+            disk_mib: 10240,
+        }),
+    }));
+    let spec = json!({"command": {"argv": ["printenv", "HOME"], "timeout_secs": 5}});
+    assert!(matches!(
+        check_with(&work, &target, spec.clone()).await,
+        Reading::Command {
+            exit_code: Some(0),
+            ..
+        }
+    ));
+    let rt_log = fs::read_to_string(root.path().join("rt.log")).unwrap();
+    let create = rt_log.lines().find(|l| l.starts_with("create ")).unwrap();
+    assert!(create.contains("--memory 6144m"), "{create}");
+    assert!(create.contains("--cpu-shares 3072"), "{create}");
+    assert!(!create.contains("--cpus "), "{create}");
+
+    let state = root.path().join("state");
+    write(&state.join("fail_start"), "1\n");
+    write(&state.join("inspect_override"), "created\t0\toci error\n");
+    assert_eq!(
+        check_with(&work, &target, spec.clone()).await,
+        Reading::Unavailable {
+            reason: "the command container could not start".into(),
+        }
+    );
+    fs::remove_file(state.join("inspect_override")).unwrap();
+    write(&state.join("inspect_fail"), "1\n");
+    assert_eq!(
+        check_with(&work, &target, spec).await,
+        Reading::Unavailable {
+            reason: "the command container status was unavailable".into(),
+        }
+    );
+    let removed = fs::read_to_string(state.join("removed")).unwrap();
+    assert_eq!(removed.lines().count(), 3, "{removed}");
 }

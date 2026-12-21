@@ -2179,12 +2179,13 @@ pub async fn drive(
     }
     let pending = prepare(stop, true, report).await?;
     let check_target = match pinned_container.as_ref() {
-        Some(config) => check::Target::Container(check::ContainerTarget {
+        Some(config) => check::Target::Container(Box::new(check::ContainerTarget {
             node_root: node_root.clone(),
             config: config.clone(),
             owner: owner.clone(),
             volume: check_volume.clone(),
-        }),
+            reservation: given.reservation,
+        })),
         None => check::Target::Host,
     };
     let mut last_attempt = false;

@@ -519,7 +519,8 @@ async fn container_slot_runs_command_checks_in_the_pinned_image_without_node_sta
     super::write_executable(
         &runtime,
         &format!(
-            "#!/bin/sh\nset -eu\nif [ \"${{1:-}}\" = start ]; then\n  PATH=\"{image_bin}:$PATH\"\n  export PATH\nfi\nexec \"{base_rt}\" \"$@\"\n",
+            "#!/bin/sh\nset -eu\nSTATE=\"{state}\"\nif [ \"${{1:-}}\" = start ]; then\n  name=\"\"\n  for a in \"$@\"; do case \"$a\" in -*) ;; *) name=\"$a\" ;; esac; done\n  PATH=\"{image_bin}:$PATH\"\n  export PATH\n  case \"$name\" in\n    lina-check-*)\n      rc=0\n      \"{base_rt}\" \"$@\" || rc=$?\n      printf '%s\\n' \"$rc\" > \"$STATE/$name.exit\"\n      exit \"$rc\"\n      ;;\n  esac\nelif [ \"${{1:-}}\" = inspect ]; then\n  name=\"\"\n  for a in \"$@\"; do name=\"$a\"; done\n  rc=$(cat \"$STATE/$name.exit\")\n  rm -f \"$STATE/$name.exit\"\n  printf 'exited\\t%s\\t\\n' \"$rc\"\n  exit 0\nfi\nexec \"{base_rt}\" \"$@\"\n",
+            state = state.display(),
             image_bin = image_bin.display(),
             base_rt = base_rt.display(),
         ),
