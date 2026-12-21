@@ -634,6 +634,36 @@ pub(crate) async fn entries(
         .collect())
 }
 
+/// Returns conversation entries strictly preceding `before_turn` (preserving turn-less item cards).
+pub(crate) async fn entries_before(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    session_id: &str,
+    before_turn: Uuid,
+) -> Result<Vec<Entry>, StoreError> {
+    let earlier_turns: std::collections::HashSet<Uuid> = transaction
+        .query(
+            "SELECT t.turn_id FROM talk.turns AS t
+             WHERE t.agent_id = $1 AND t.conversation_id = $2::text::uuid
+               AND t.seq < (SELECT seq FROM talk.turns WHERE turn_id = $3)",
+            &[&agent.as_str(), &session_id, &before_turn],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    Ok(transaction
+        .query(HISTORY, &[&agent.as_str(), &Some(session_id)])
+        .await?
+        .iter()
+        .filter(|r| {
+            r.get::<_, Option<Uuid>>("turn_id")
+                .is_none_or(|tid| earlier_turns.contains(&tid))
+        })
+        .map(entry)
+        .collect())
+}
+
 fn entry(row: &Row) -> Entry {
     let sent = row
         .get::<_, Option<Json<Value>>>("input")

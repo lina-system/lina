@@ -14,7 +14,7 @@ async fn seed_queued(o: &tokio_postgres::Client, agent_id: &str, uid: &str) -> (
         o,
         "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
          VALUES ($1, $2, 'app', 'sys')
-         ON CONFLICT (agent_id) WHERE kind = 'app' DO UPDATE SET system_prompt = EXCLUDED.system_prompt
+         ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO UPDATE SET system_prompt = EXCLUDED.system_prompt
          RETURNING conversation_id",
         &[&Uuid::new_v4(), &agent_id],
     )

@@ -1142,7 +1142,7 @@ async fn start(
             if matches!(fresh_turn.mode, Mode::Goal { .. })
                 && let Some(row) = tx
                     .query_opt(
-                        "SELECT message_id, content, native->'parts' FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND native ? 'digest' ORDER BY message_id LIMIT 1",
+                        "SELECT message_id, content, native->'parts' FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND native ? 'digest_refreshed' ORDER BY message_id LIMIT 1",
                         &[&turn.id],
                     )
                     .await?

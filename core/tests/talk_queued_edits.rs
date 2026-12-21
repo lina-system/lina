@@ -1153,6 +1153,17 @@ async fn saving_goal_edit_refreshes_later_queued_goal_digests() {
         json!({"note": {}, "digest": {}}),
     )
     .await;
+    // Turn C sits after Turn B and must never leak into B's regenerated digest.
+    let (_, _, _later_c_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        goal_conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 11:02 UTC]\n\nHeld C draft",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Held C draft"}]}}),
+    )
+    .await;
 
     let hold: Value = post_edit(&core, "alpha", &first_uid, "hold", json!({}))
         .await
@@ -1190,6 +1201,7 @@ async fn saving_goal_edit_refreshes_later_queued_goal_digests() {
         "{refreshed}"
     );
     assert!(!refreshed.contains("Original goal draft"), "{refreshed}");
+    assert!(!refreshed.contains("Held C draft"), "{refreshed}");
     assert!(
         refreshed.contains("Why you are woken: The person sent a message."),
         "{refreshed}"

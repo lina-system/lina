@@ -77,7 +77,7 @@ const QUEUED_GOAL_DIGESTS: &str = "SELECT t.turn_id, m.message_id, m.content
 const UPDATE_DIGEST: &str = "UPDATE talk.messages
      SET content = $2,
          content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'),
-         native = jsonb_set(native, '{digest}', $3::jsonb)
+         native = jsonb_set(jsonb_set(native, '{digest}', $3::jsonb), '{digest_refreshed}', 'true'::jsonb)
      WHERE message_id = $1";
 const STORED_MESSAGE_TEXT: &str =
     "SELECT content, native -> 'input' FROM talk.messages WHERE agent_id = $1 AND uid = $2";
