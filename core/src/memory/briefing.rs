@@ -724,6 +724,7 @@ mod tests {
         let b = Briefing {
             rules: format!("{RULES_HEADING}\n- Short answers. (2026-12-01)"),
             rule_receipts: Vec::new(),
+            style: String::new(),
             person: format!("{PERSON_HEADING}\n\n- Prefers tea. (2026-12-01, line:1)"),
             relationship: format!(
                 "{RELATIONSHIP_HEADING}\n\n- Calls the agent Al. (2026-12-02, line:2)"
