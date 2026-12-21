@@ -4,7 +4,7 @@
 //! what it passed of that answer before [`Event::Stopped`] before the line is kept. [`start_fresh`] keeps derived
 //! message rows only.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -51,28 +51,29 @@ impl Held {
 
     pub(crate) fn assistant_texts(&self, cut: Cut) -> Vec<String> {
         let state = self.state();
+        let mut seen = HashSet::new();
         let mut texts = Vec::new();
+        let mut push_line = |line: &str| {
+            for row in lines::derive(line, Some(cut)) {
+                if let Derived::Assistant {
+                    id,
+                    bubble,
+                    content,
+                    ..
+                } = row
+                    && !content.is_empty()
+                    && seen.insert((id, bubble))
+                {
+                    texts.push(content);
+                }
+            }
+        };
         for event in &state.events {
             match event {
-                Event::Line(line) => {
-                    for row in lines::derive(line, Some(cut)) {
-                        if let Derived::Assistant { content, .. } = row
-                            && !content.is_empty()
-                        {
-                            texts.push(content);
-                        }
-                    }
-                }
+                Event::Line(line) => push_line(line),
                 Event::Rewrite { lines, .. } => {
-                    texts.clear();
                     for line in lines {
-                        for row in lines::derive(line, Some(cut)) {
-                            if let Derived::Assistant { content, .. } = row
-                                && !content.is_empty()
-                            {
-                                texts.push(content);
-                            }
-                        }
+                        push_line(line);
                     }
                 }
                 _ => {}
@@ -136,7 +137,17 @@ pub enum StartError {
     Launch(#[from] io::Error),
 }
 
-pub(crate) async fn start(
+pub async fn start(
+    store: &Store,
+    session: Conversation,
+    rows: Option<Rows>,
+    open: Open,
+    launch: Launch,
+) -> Result<(Handle, mpsc::UnboundedReceiver<Report>), StartError> {
+    start_held(store, session, rows, open, launch, None).await
+}
+
+pub(crate) async fn start_held(
     store: &Store,
     session: Conversation,
     rows: Option<Rows>,
@@ -151,7 +162,18 @@ pub(crate) async fn start(
     Ok(relay(store, session, rows, false, held, handle, inner))
 }
 
-pub(crate) fn start_fresh(
+pub fn start_fresh(
+    store: &Store,
+    session: Conversation,
+    rows: Rows,
+    open: Open,
+    launch: Launch,
+    lines: Vec<String>,
+) -> Result<(Handle, mpsc::UnboundedReceiver<Report>), StartError> {
+    start_fresh_held(store, session, rows, open, launch, lines, None)
+}
+
+pub(crate) fn start_fresh_held(
     store: &Store,
     session: Conversation,
     rows: Rows,
@@ -317,4 +339,48 @@ async fn keep(
             report(&error);
             End::Store
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn held_assistant_texts_keeps_earlier_messages_across_suffix_rewrite() {
+        let first = json!({
+            "type": "message",
+            "id": "a1",
+            "message": {
+                "role": "assistant",
+                "timestamp": 100,
+                "content": [{"type": "text", "text": "first held line"}]
+            }
+        })
+        .to_string();
+        let second = json!({
+            "type": "message",
+            "id": "a2",
+            "message": {
+                "role": "assistant",
+                "timestamp": 200,
+                "content": [{"type": "text", "text": "rewritten suffix"}]
+            }
+        })
+        .to_string();
+        let held = Held::new();
+        assert!(buffer_if_held(Some(&held), &Event::Line(first.clone())));
+        assert!(buffer_if_held(
+            Some(&held),
+            &Event::Rewrite {
+                from: 1,
+                lines: vec![first, second],
+                size: 0,
+            }
+        ));
+        assert_eq!(
+            held.assistant_texts(Cut::default()),
+            vec!["first held line".to_owned(), "rewritten suffix".to_owned()]
+        );
+    }
 }

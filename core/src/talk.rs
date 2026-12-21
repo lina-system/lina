@@ -221,6 +221,12 @@ impl Turn {
     }
 
     #[cfg(feature = "test-tools")]
+    pub fn test_with_reset_for(mut self, message: String) -> Self {
+        self.reset_for = Some(message);
+        self
+    }
+
+    #[cfg(feature = "test-tools")]
     pub fn test_clone(&self) -> Self {
         Self {
             agent: self.agent.clone(),

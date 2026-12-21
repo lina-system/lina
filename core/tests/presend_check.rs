@@ -986,3 +986,54 @@ async fn unchecked_turn_streams_immediately_and_records_check_latency() {
         checked_first_delta_samples[2] - unchecked_first_delta_samples[2],
     );
 }
+
+#[tokio::test]
+async fn reset_reply_routes_through_pre_send_check_before_committing() {
+    let db = support::database("presend_reset_reply");
+    let own = owner(&db).await;
+    let base_turn = seed_turn(&own).await;
+    let turn = base_turn
+        .test_clone()
+        .test_with_reset_for(base_turn.message.clone());
+    let eng = ScriptedEngine::new(
+        "reset_reply",
+        json!([[
+            {"type": "piece", "answer": "100", "text": "held reset text"},
+            {"type": "line", "line": assistant_line("a1", 100, "held reset text")},
+            {"type": "settled", "says": 1, "outcome": "completed"}
+        ]]),
+    );
+    let boundary = Arc::new(ScriptedBoundary::new(
+        vec![CheckOutcome::SafePath(SafePath::HoldBack)],
+        SafePath::HoldBack,
+    ));
+    let svc = services(
+        Store::connect(&db.app_dsn(), 8).await.unwrap(),
+        eng.dir.join("home"),
+        boundary.clone(),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    talk::test_run_turn(
+        &svc,
+        &talk::test_engine(eng.script.clone(), eng.dir.join("home")),
+        clone_turn(&turn),
+        tx,
+        std::future::pending(),
+    )
+    .await;
+    assert_eq!(
+        drain_frames(&mut rx)
+            .iter()
+            .map(frame_name)
+            .collect::<Vec<_>>(),
+        vec!["run.started", "run.cancelled", "done"]
+    );
+    assert_eq!(
+        boundary.seen(),
+        vec![(0, vec!["held reset text".to_owned()])]
+    );
+    let snap = snapshot(&own, &svc, &turn).await;
+    assert_eq!(snap.turn_state, "interrupted");
+    assert_eq!(snap.assistant_messages, 0);
+    assert_eq!(snap.assistant_session_lines, 0);
+}

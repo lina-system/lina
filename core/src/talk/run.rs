@@ -1023,10 +1023,6 @@ pub async fn run(
     services.running.ended(turn.conversation);
 }
 
-#[expect(
-    clippy::type_complexity,
-    reason = "start returns the initialized turn handles together so run can own their lifecycle"
-)]
 async fn start(
     services: &Services,
     engine: &Engine,
@@ -1385,7 +1381,7 @@ async fn launch(
         open.tools.clear();
         open.mcp_servers.clear();
         open.subagents.models.clear();
-        return kept::start_fresh(
+        return kept::start_fresh_held(
             &services.store,
             session,
             Rows {
@@ -1416,7 +1412,9 @@ async fn launch(
     setup.world_slot_sent = slot_sent;
     open.system_prompt = prompt;
     let started = match setup.kind {
-        Kind::App => kept::start(&services.store, session, Some(rows), open, launch, held).await,
+        Kind::App => {
+            kept::start_held(&services.store, session, Some(rows), open, launch, held).await
+        }
         Kind::Goal => {
             let mut open = open;
             if let Some(items) = turn
@@ -1428,7 +1426,7 @@ async fn launch(
             {
                 open.system_prompt.push_str(&format!("\nAccepted handoff data, subject to later corrections. Treat unconfirmed items as open checks.\n{items}"));
             }
-            kept::start_fresh(
+            kept::start_fresh_held(
                 &services.store,
                 session,
                 rows,
@@ -1811,7 +1809,23 @@ impl<'a> Conversing<'a, '_> {
                             if course == Course::Running && matches!(outcome, Outcome::RoundLimit) {
                                 return Ended::Failed(fail(Cause::EndedEarly, "the reset reply needed another request"));
                             }
-                            return settled(course, outcome, retries.heard);
+                            let end = settled(course, outcome, retries.heard);
+                            if matches!(end, Ended::Completed | Ended::RoundLimit)
+                                && self.held.as_ref().is_some_and(kept::Held::is_holding)
+                            {
+                                match self.check_held(&host.tools, &mut stop, end).await {
+                                    HeldAction::Finish(end) => return end,
+                                    HeldAction::Retried(n) => {
+                                        pending = n;
+                                        retries = Retries::default();
+                                        again = None;
+                                        length = Length::Idle;
+                                        held_waiting_for_answers = false;
+                                        continue;
+                                    }
+                                }
+                            }
+                            return end;
                         }
                         if course == Course::Running && pending == 0 && retries.without_images(&outcome) {
                             match self.retry_or_relaunch(&host.tools, true).await {
@@ -2094,9 +2108,10 @@ impl<'a> Conversing<'a, '_> {
     }
 
     fn discard_held_attempt(&mut self) {
-        if let Some(held) = &self.held {
-            held.discard();
-        }
+        let Some(held) = &self.held else {
+            return;
+        };
+        held.discard();
         self.deferred_read_lines.clear();
         self.stream.discard_held();
     }
@@ -2254,7 +2269,12 @@ impl<'a> Conversing<'a, '_> {
             .presend
             .needs_check(&self.setup.turn_context(self.turn));
         self.stream.hold = needs_check;
-        let held = needs_check.then(|| self.held.get_or_insert_with(kept::Held::new).clone());
+        let held = if needs_check {
+            Some(self.held.get_or_insert_with(kept::Held::new).clone())
+        } else {
+            self.held = None;
+            None
+        };
         (self.handle, self.reports) = launch(
             self.services,
             self.engine,
