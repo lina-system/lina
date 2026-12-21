@@ -56,6 +56,7 @@ ALTER TABLE memory.forgotten
 CREATE TABLE memory.style_lines (
     style_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     agent_id text NOT NULL,
+    holder text NOT NULL DEFAULT public.lina_current_person() CHECK (holder = 'owner'),
     person_ref text NOT NULL DEFAULT 'owner' CHECK (btrim(person_ref) <> ''),
     page_slug text NOT NULL CHECK (btrim(page_slug) <> ''),
     kind text NOT NULL CHECK (kind IN ('said', 'behavior')),
@@ -110,11 +111,13 @@ CREATE INDEX style_lines_agent_live
 
 REVOKE ALL ON memory.style_lines FROM lina_app;
 GRANT SELECT ON memory.style_lines TO lina_app;
+SELECT public.lina_apply_holder_rls('memory.style_lines'::regclass);
 
 CREATE TABLE memory.style_evidence (
     evidence_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     evidence_seq bigint GENERATED ALWAYS AS IDENTITY,
     agent_id text NOT NULL,
+    holder text NOT NULL DEFAULT public.lina_current_person() CHECK (holder = 'owner'),
     style_id uuid NOT NULL REFERENCES memory.style_lines (style_id),
     conversation_id uuid NOT NULL,
     episode_key text NOT NULL CHECK (btrim(episode_key) <> ''),
@@ -134,10 +137,12 @@ CREATE INDEX style_evidence_style_seq ON memory.style_evidence (agent_id, style_
 
 REVOKE ALL ON memory.style_evidence FROM lina_app;
 GRANT SELECT ON memory.style_evidence TO lina_app;
+SELECT public.lina_apply_holder_rls('memory.style_evidence'::regclass);
 
 CREATE TABLE memory.style_events (
     event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     agent_id text NOT NULL,
+    holder text NOT NULL DEFAULT public.lina_current_person() CHECK (holder = 'owner'),
     style_id uuid NOT NULL REFERENCES memory.style_lines (style_id),
     reason text NOT NULL CHECK (
         reason IN ('created', 'evidence_added', 'adopted', 'demoted', 'forgotten', 'source_withdrawn', 'refused_forgotten')
@@ -152,6 +157,7 @@ CREATE INDEX style_events_style ON memory.style_events (agent_id, style_id, even
 
 REVOKE ALL ON memory.style_events FROM lina_app;
 GRANT SELECT ON memory.style_events TO lina_app;
+SELECT public.lina_apply_holder_rls('memory.style_events'::regclass);
 
 -- 4. Hash helper for permanent forgotten-line suppression.
 CREATE FUNCTION memory.style_statement_hash(
@@ -207,6 +213,7 @@ BEGIN
     FROM talk.messages AS m
     WHERE m.uid = p_message_uid
       AND m.agent_id = p_agent_id
+      AND m.holder = 'owner'
       AND m.conversation_id = p_conversation_id::text
       AND m.role = 'user'
       AND m.speaker = 'owner'
@@ -235,6 +242,7 @@ BEGIN
                lag(m.ts) OVER (ORDER BY m.message_id) AS prev_ts
         FROM talk.messages AS m
         WHERE m.agent_id = p_agent_id
+          AND m.holder = 'owner'
           AND m.conversation_id = p_conversation_id::text
           AND m.role IN ('user', 'assistant')
           AND m.forgotten_at IS NULL
@@ -356,9 +364,10 @@ BEGIN
 
     IF v_new_status IS DISTINCT FROM v_row.status THEN
         INSERT INTO memory.style_events (
-            agent_id, style_id, reason, from_status, to_status, note
+            agent_id, holder, style_id, reason, from_status, to_status, note
         ) VALUES (
             p_agent_id,
+            'owner',
             p_style_id,
             CASE WHEN v_new_status = 'adopted' THEN 'adopted' ELSE 'demoted' END,
             v_row.status,
@@ -416,6 +425,9 @@ BEGIN
     IF v_agent IS NULL OR btrim(v_agent) = '' OR v_person = '' THEN
         RAISE EXCEPTION 'agent and person_ref are required' USING ERRCODE = 'check_violation';
     END IF;
+    IF public.lina_current_person() IS DISTINCT FROM 'owner' THEN
+        RAISE EXCEPTION 'talking style lines belong to the owner' USING ERRCODE = 'insufficient_privilege';
+    END IF;
     IF p_kind NOT IN ('said', 'behavior') THEN
         RAISE EXCEPTION 'invalid style kind' USING ERRCODE = 'check_violation';
     END IF;
@@ -464,8 +476,8 @@ BEGIN
     FOR UPDATE;
 
     IF FOUND AND v_row.status = 'forgotten' THEN
-        INSERT INTO memory.style_events (agent_id, style_id, reason, from_status, to_status, note)
-        VALUES (v_agent, v_row.style_id, 'refused_forgotten', 'forgotten', 'forgotten', 'style line was forgotten');
+        INSERT INTO memory.style_events (agent_id, holder, style_id, reason, from_status, to_status, note)
+        VALUES (v_agent, 'owner', v_row.style_id, 'refused_forgotten', 'forgotten', 'forgotten', 'style line was forgotten');
         RETURN QUERY SELECT v_row.style_id, 'forgotten'::text, 0, 0, 0;
         RETURN;
     END IF;
@@ -474,31 +486,31 @@ BEGIN
         v_page := memory.page_of('person:' || v_person, true);
         v_style_id := gen_random_uuid();
         INSERT INTO memory.style_lines (
-            style_id, agent_id, person_ref, page_slug, kind, statement, behavior_code,
+            style_id, agent_id, holder, person_ref, page_slug, kind, statement, behavior_code,
             statement_hash, context_goal, context_time, context_state, status, created_at
         ) VALUES (
-            v_style_id, v_agent, v_person, v_page, p_kind, v_statement, p_behavior_code,
+            v_style_id, v_agent, 'owner', v_person, v_page, p_kind, v_statement, p_behavior_code,
             v_hash, p_context_goal, p_context_time, p_context_state, 'candidate', v_at
         );
-        INSERT INTO memory.style_events (agent_id, style_id, reason, from_status, to_status, note)
-        VALUES (v_agent, v_style_id, 'created', NULL, 'candidate', 'candidate style line recorded');
+        INSERT INTO memory.style_events (agent_id, holder, style_id, reason, from_status, to_status, note)
+        VALUES (v_agent, 'owner', v_style_id, 'created', NULL, 'candidate', 'candidate style line recorded');
     ELSE
         v_style_id := v_row.style_id;
     END IF;
 
     INSERT INTO memory.style_evidence (
-        agent_id, style_id, conversation_id, episode_key, observed_on, source_kind,
+        agent_id, holder, style_id, conversation_id, episode_key, observed_on, source_kind,
         message_id, message_uid, source_revision, correction_id, sign, created_at
     ) VALUES (
-        v_agent, v_style_id, p_conversation_id, v_src.episode_key, coalesce(p_observed_on, v_src.observed_on), v_source_kind,
+        v_agent, 'owner', v_style_id, p_conversation_id, v_src.episode_key, coalesce(p_observed_on, v_src.observed_on), v_source_kind,
         v_src.message_id, p_message_uid, v_src.source_revision, p_correction_id, p_sign, v_at
     )
     ON CONFLICT (agent_id, style_id, conversation_id, source_kind, message_id) DO NOTHING;
 
     GET DIAGNOSTICS v_inserted = ROW_COUNT;
     IF v_inserted > 0 THEN
-        INSERT INTO memory.style_events (agent_id, style_id, reason, from_status, to_status, note)
-        VALUES (v_agent, v_style_id, 'evidence_added', NULL, NULL, v_source_kind);
+        INSERT INTO memory.style_events (agent_id, holder, style_id, reason, from_status, to_status, note)
+        VALUES (v_agent, 'owner', v_style_id, 'evidence_added', NULL, NULL, v_source_kind);
     END IF;
 
     RETURN QUERY
@@ -525,7 +537,8 @@ BEGIN
     IF NOT memory.forget_check_order(order_message, actor_person) THEN
         RETURN 'unauthorized';
     END IF;
-    IF actor_person NOT IN ('owner', 'person:owner') THEN
+    IF actor_person NOT IN ('owner', 'person:owner')
+       OR public.lina_current_person() IS DISTINCT FROM 'owner' THEN
         RETURN 'unauthorized';
     END IF;
 
@@ -543,10 +556,10 @@ BEGIN
     END IF;
 
     INSERT INTO memory.forgotten (
-        kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id
+        kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id, holder
     ) VALUES (
         'style', 'style:' || target_style::text, NULL, v_row.statement_hash,
-        'agent:' || v_row.agent_id, actor_person, order_message
+        'agent:' || v_row.agent_id, actor_person, order_message, 'owner'
     )
     ON CONFLICT DO NOTHING;
 
@@ -563,8 +576,8 @@ BEGIN
         order_message_id = order_message
     WHERE style_id = target_style AND agent_id = v_row.agent_id;
 
-    INSERT INTO memory.style_events (agent_id, style_id, reason, from_status, to_status, note)
-    VALUES (v_row.agent_id, target_style, 'forgotten', v_row.status, 'forgotten', 'removed by owner');
+    INSERT INTO memory.style_events (agent_id, holder, style_id, reason, from_status, to_status, note)
+    VALUES (v_row.agent_id, 'owner', target_style, 'forgotten', v_row.status, 'forgotten', 'removed by owner');
 
     RETURN 'forgotten';
 END $$;
@@ -603,8 +616,8 @@ BEGIN
         WHERE e.message_id = ANY (coalesce(p_message_ids, '{}'::bigint[]))
         RETURNING e.agent_id, e.style_id
     LOOP
-        INSERT INTO memory.style_events (agent_id, style_id, reason, note, created_at)
-        VALUES (v_rec.agent_id, v_rec.style_id, 'source_withdrawn', 'source message forgotten', v_at);
+        INSERT INTO memory.style_events (agent_id, holder, style_id, reason, note, created_at)
+        VALUES (v_rec.agent_id, 'owner', v_rec.style_id, 'source_withdrawn', 'source message forgotten', v_at);
         v_count := v_count + 1;
     END LOOP;
 
@@ -655,8 +668,8 @@ BEGIN
           AND e.source_revision IS DISTINCT FROM p_current_revision
         RETURNING e.agent_id, e.style_id
     LOOP
-        INSERT INTO memory.style_events (agent_id, style_id, reason, note, created_at)
-        VALUES (v_rec.agent_id, v_rec.style_id, 'source_withdrawn', 'source message revised', v_at);
+        INSERT INTO memory.style_events (agent_id, holder, style_id, reason, note, created_at)
+        VALUES (v_rec.agent_id, 'owner', v_rec.style_id, 'source_withdrawn', 'source message revised', v_at);
         v_count := v_count + 1;
     END LOOP;
 
