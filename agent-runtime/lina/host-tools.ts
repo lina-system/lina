@@ -624,9 +624,17 @@ export function createScratchNoteExtension(write?: string): ExtensionFactory {
 		const note = prompt.render(SCRATCH_ONLY, { write }).trim();
 		pi.on("tool_result", event => {
 			if (event.toolName !== "bash") return undefined;
-			return event.content.some(p => p.type === "text" && p.text.includes("Permission denied"))
-				? { content: [...event.content, { type: "text", text: note }] }
-				: undefined;
+			if (!event.content.some(p => p.type === "text" && p.text.includes("Permission denied"))) {
+				return undefined;
+			}
+			const details =
+				typeof event.details === "object" && event.details !== null
+					? { ...event.details, scratchRefused: true }
+					: { scratchRefused: true };
+			return {
+				content: [...event.content, { type: "text", text: note }],
+				details,
+			};
 		});
 	};
 }
