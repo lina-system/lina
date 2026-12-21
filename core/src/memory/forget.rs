@@ -20,12 +20,17 @@ const CANDIDATE_LINES: &str = "SELECT l.line_id, l.text
     FROM memory.lines AS l
     WHERE l.agent_id IN ('*', public.lina_current_agent()) AND l.state IN ('current', 'contested')";
 
+const CANDIDATE_STYLES: &str = "SELECT style_id, coalesce(statement, behavior_code, ''), context_goal, context_time, context_state
+    FROM memory.style_lines
+    WHERE agent_id = public.lina_current_agent() AND status IN ('candidate', 'adopted')";
+
 const FORGET_LINE: &str = "SELECT outcome, page_slug, page_path, in_file, page_id, line_text FROM memory.forget_line($1, $2, $3, $4)";
 const FORGET_SOURCE: &str = "SELECT outcome, affected_pages FROM memory.forget_source($1, $2, $3)";
 const FORGET_SPAN: &str = "SELECT outcome, affected_pages FROM memory.forget_span($1, $2, $3)";
 const FORGET_PAGE: &str =
     "SELECT outcome, page_id, page_path FROM memory.forget_page($1, $2, $3, $4)";
 const FORGET_RULE: &str = "SELECT memory.forget_rule($1, $2, $3)";
+const FORGET_STYLE: &str = "SELECT memory.forget_style($1, $2, $3)";
 const FORGET_CHAN: &str = "SELECT outcome, affected_pages FROM memory.forget_channel($1, $2, $3)";
 const ENQUEUE_REPO_PURGE: &str = "SELECT memory.enqueue_repo_purge($1, $2, $3, $4, $5)";
 
@@ -169,6 +174,7 @@ pub enum TargetRef {
     Source(i64),
     Span(i64),
     Rule(Uuid),
+    Style(Uuid),
     Channel(i64),
 }
 
@@ -211,6 +217,12 @@ impl TargetRef {
                 .map_err(|_| format!("invalid rule reference {trimmed:?}"))?;
             return Ok(Self::Rule(id));
         }
+        if let Some(rest) = trimmed.strip_prefix("style:") {
+            let id = rest
+                .parse::<Uuid>()
+                .map_err(|_| format!("invalid style reference {trimmed:?}"))?;
+            return Ok(Self::Style(id));
+        }
         if let Some(rest) = trimmed.strip_prefix("chan:") {
             let id = rest
                 .parse::<i64>()
@@ -218,7 +230,7 @@ impl TargetRef {
             return Ok(Self::Channel(id));
         }
         Err(format!(
-            "unsupported reference {trimmed:?}: expected line:, msg:, page:, source:, span:, rule:, or chan:"
+            "unsupported reference {trimmed:?}: expected line:, msg:, page:, source:, span:, rule:, style:, or chan:"
         ))
     }
 
@@ -230,6 +242,7 @@ impl TargetRef {
             Self::Source(id) => format!("source:{id}"),
             Self::Span(id) => format!("span:{id}"),
             Self::Rule(id) => format!("rule:{id}"),
+            Self::Style(id) => format!("style:{id}"),
             Self::Channel(id) => format!("chan:{id}"),
         }
     }
@@ -394,7 +407,7 @@ async fn run_tx(
     plan.sort_by_key(|(_, target)| match target {
         TargetRef::Line(_) => 0,
         TargetRef::Span(_) => 1,
-        TargetRef::Source(_) | TargetRef::Rule(_) => 2,
+        TargetRef::Source(_) | TargetRef::Rule(_) | TargetRef::Style(_) => 2,
         TargetRef::Message(_) | TargetRef::Page(_) | TargetRef::Channel(_) => 3,
     });
     let mut removed = vec![false; refs.len()];
@@ -415,6 +428,7 @@ async fn run_tx(
                     .await?
             }
             TargetRef::Rule(id) => tx.query_one(FORGET_RULE, &[id, message, person]).await?,
+            TargetRef::Style(id) => tx.query_one(FORGET_STYLE, &[id, message, person]).await?,
             TargetRef::Channel(id) => tx.query_one(FORGET_CHAN, &[id, message, person]).await?,
         };
         match row.get::<_, &str>(0) {
@@ -460,7 +474,7 @@ async fn run_tx(
             | TargetRef::Channel(_) => {
                 repo_work.sync_refinements |= !row.get::<_, Vec<i64>>("affected_pages").is_empty();
             }
-            TargetRef::Rule(_) => {}
+            TargetRef::Rule(_) | TargetRef::Style(_) => {}
         }
     }
     let mut forgotten = Vec::new();
@@ -641,6 +655,32 @@ async fn authorize_target(
             && matches.next().is_none()
         {
             return Ok(Some(row.get(1)));
+        }
+    } else if let TargetRef::Style(id) = target
+        && !terms.is_empty()
+        && !asks_source(&lower)
+        && !asks_page(&lower)
+    {
+        let styles = tx.query(CANDIDATE_STYLES, &[]).await?;
+        let mut matches = styles.iter().filter(|row| {
+            let text = format!(
+                "{} {} {} {}",
+                row.get::<_, &str>(1),
+                row.get::<_, &str>(2),
+                row.get::<_, &str>(3),
+                row.get::<_, &str>(4)
+            )
+            .to_ascii_lowercase();
+            terms.iter().all(|term| {
+                text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+                    .any(|word| word == term)
+            })
+        });
+        if let Some(row) = matches.next()
+            && row.get::<_, Uuid>(0) == *id
+            && matches.next().is_none()
+        {
+            return Ok(None);
         }
     }
     Err(ForgetError::refuse(

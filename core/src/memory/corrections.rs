@@ -34,6 +34,13 @@ const AREA: &str = "INSERT INTO memory.corrections (correction_id, agent_id, con
     ON CONFLICT (agent_id, message_uid) WHERE about = 'work'
     DO UPDATE SET detail = memory.corrections.detail || excluded.detail";
 
+const STYLE: &str = "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail, reason)
+    VALUES (gen_random_uuid(), public.lina_current_agent(), $1, $2, $3, 'style', $4, $5)
+    ON CONFLICT (agent_id, message_uid) WHERE about = 'style'
+    DO UPDATE SET detail = memory.corrections.detail || excluded.detail,
+                  reason = CASE WHEN btrim(excluded.reason) <> '' THEN excluded.reason ELSE memory.corrections.reason END
+    RETURNING correction_id";
+
 const RECENT: &str = "SELECT correction_id::text, said, detail FROM memory.corrections
     WHERE about = 'sorting' ORDER BY at DESC, correction_id DESC LIMIT 5";
 
@@ -77,6 +84,24 @@ pub(crate) async fn add_area(
     tx.execute(AREA, &[&conversation, &message, &said, &Json(detail)])
         .await?;
     Ok(())
+}
+
+/// Records a correction of how the agent talked under `about = 'style'` and returns its id.
+pub(crate) async fn add_style(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    message: &str,
+    said: &str,
+    detail: &Value,
+    reason: &str,
+) -> Result<Uuid, StoreError> {
+    let row = tx
+        .query_one(
+            STYLE,
+            &[&conversation, &message, &said, &Json(detail), &reason],
+        )
+        .await?;
+    Ok(row.get(0))
 }
 
 /// The agent's five newest corrections of sorting, newest first.

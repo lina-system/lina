@@ -461,7 +461,10 @@ async fn system_with_tastes(
     row: &Row,
     tastes: Option<&str>,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
-    let rendered = briefing::render(tx, agent).await?;
+    let mut rendered = briefing::render(tx, agent).await?;
+    if let Some(style_block) = crate::memory::style::frozen_block(tx, "owner").await? {
+        rendered = rendered.with_style(style_block);
+    }
     let others = others(tx, agent).await?;
     let mut text = prompt::system(
         agent.as_str(),

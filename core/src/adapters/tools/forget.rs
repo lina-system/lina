@@ -18,12 +18,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     let forge = needs.services.forge.clone();
     tools.add(
         "forget",
-        "Forget only the items the person explicitly designated or unambiguously asked to remove in their current message. Each ref is one target (line:, msg:, page:, source:, span:, rule:, or chan:). A shared memory line and its source message are separate targets: pass only line: when the person asked to remove a memory, and pass msg: or source: only when they explicitly asked to remove the source. Pass scope: page_and_history only when the person explicitly asked to remove a Brain page and its history. The core checks the person's current message and authority before deleting anything.",
+        "Forget only the items the person explicitly designated or unambiguously asked to remove in their current message. Each ref is one target (line:, msg:, page:, source:, span:, rule:, style:, or chan:). A shared memory line and its source message are separate targets: pass only line: when the person asked to remove a memory, and pass msg: or source: only when they explicitly asked to remove the source. Pass scope: page_and_history only when the person explicitly asked to remove a Brain page and its history. The core checks the person's current message and authority before deleting anything.",
         obj!({
             "refs": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Target references to forget (line:, msg:, page:, source:, span:, rule:, or chan:)"
+                "description": "Target references to forget (line:, msg:, page:, source:, span:, rule:, style:, or chan:)"
             },
             "scope": {
                 "type": "string",

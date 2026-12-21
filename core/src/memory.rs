@@ -12,6 +12,7 @@ pub(crate) mod mail_period;
 pub mod milestones;
 pub(crate) mod notebook;
 pub use lina_cognition::ontology;
+pub(crate) mod own_words;
 pub mod pages;
 pub mod people;
 pub mod readers;
@@ -31,6 +32,7 @@ pub use refine::{
 pub mod routine_outputs;
 pub(crate) mod source_times;
 pub(crate) mod sources;
+pub mod style;
 pub(crate) mod summaries;
 pub mod trust;
 

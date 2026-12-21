@@ -65,15 +65,22 @@ pub struct RuleReceipt {
 pub struct Briefing {
     rules: String,
     rule_receipts: Vec<RuleReceipt>,
+    style: String,
     person: String,
     relationship: String,
     self_card: String,
 }
 
 impl Briefing {
+    pub fn with_style(mut self, style: String) -> Self {
+        self.style = style;
+        self
+    }
+
     pub fn sections(&self) -> Vec<&str> {
         let parts = [
             &self.rules,
+            &self.style,
             &self.person,
             &self.relationship,
             &self.self_card,
@@ -97,6 +104,7 @@ pub async fn render(tx: &Transaction<'_>, agent: &AgentId) -> Result<Briefing, S
     Ok(Briefing {
         rules,
         rule_receipts,
+        style: String::new(),
         person: person(tx, agent).await?,
         relationship: relationship(tx).await?,
         self_card: agent_card(tx, agent, agent).await?,
@@ -282,6 +290,11 @@ pub async fn fresh(
             }
         }
     }
+    if let Some(section) = prompt_section(stored, crate::memory::style::HEADING)
+        && !crate::memory::style::section_is_fresh(tx, "owner", section).await?
+    {
+        return Ok(false);
+    }
     Ok(true)
 }
 
@@ -299,7 +312,8 @@ fn prompt_section<'a>(stored: &'a str, heading: &str) -> Option<&'a str> {
         if matches!(
             first,
             RULES_HEADING | PERSON_HEADING | RELATIONSHIP_HEADING | SELF_HEADING
-        ) {
+        ) || first == crate::memory::style::HEADING
+        {
             if start.is_some() {
                 end = offset;
                 break;
