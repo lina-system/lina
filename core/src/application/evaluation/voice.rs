@@ -1,5 +1,6 @@
 //! `lina-core voice check`: scores an agent's answers against its persona (docs/core/voice.md).
 
+pub mod blind;
 pub(crate) mod checks;
 mod variety;
 
@@ -312,9 +313,9 @@ enum Kind {
     Variety,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Opened {
+pub enum Opened {
     Goal,
     Todo,
 }

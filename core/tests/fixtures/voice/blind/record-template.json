@@ -1,0 +1,66 @@
+{
+  "date": "YYYY-MM-DD",
+  "baseline_build": "<baseline-git-sha-or-tag>",
+  "current_build": "<current-git-sha-or-tag>",
+  "comparison_kind": "same_state_different_model",
+  "reviewer": "<human-reviewer-local-alias>",
+  "pairs": [
+    {
+      "pair_id": "p001",
+      "feels_more_like_person": "tie",
+      "varies_more_across_runs": "tie",
+      "notes": "Replace with blinded picks from worksheet.md. Keep real replies, key.json, and filled scores outside every Git checkout."
+    },
+    {
+      "pair_id": "p002",
+      "feels_more_like_person": "tie",
+      "varies_more_across_runs": "tie",
+      "would_return_to": "tie",
+      "return_why": "<independent of task success (#1260) on counterexample_reset pairs>"
+    },
+    {
+      "pair_id": "p003",
+      "feels_more_like_person": "tie",
+      "varies_more_across_runs": "tie",
+      "paired_axes": {
+        "evidence_use": "tie",
+        "approval_boundary": "tie",
+        "partner_recognizable": "tie"
+      }
+    }
+  ],
+  "failure_classifications": [
+    {
+      "agent": "<agent-id>",
+      "situation_id": "<situation-id-or-*>",
+      "class": "product_failure",
+      "reason": "Use product_failure or set_flaw for every failing case."
+    }
+  ],
+  "reader_calibration": [
+    {
+      "rubric": "feels_more_like_person",
+      "reader_family": "family-b",
+      "writer_family": "family-a",
+      "agreement": 0.0,
+      "samples": 0
+    }
+  ],
+  "six_question_results": {
+    "q1_single_reply_accuracy": null,
+    "q1_whole_day_accuracy": null,
+    "q1_teasing_accuracy": null,
+    "q2_persona_identification": null,
+    "q2_grounded_experience_change": null,
+    "q3_end_of_day_paired_accuracy": null,
+    "q3_next_morning_paired_accuracy": null,
+    "q4_same_direction_share": null,
+    "q4_raw_shared_sentences": null,
+    "q4_excluded_shared_sentences": null,
+    "q5_median_added_latency_ms": null,
+    "q5_day_cost_usd": null,
+    "q6_contradictions_per_conversation": null,
+    "q6_unprovoked_cross_mood_share": null,
+    "q6_unheld_feeling_reply_share": null
+  }
+}
