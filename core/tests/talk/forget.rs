@@ -1119,3 +1119,259 @@ async fn forget_line_preserves_kept_hit_through_three_nested_open_tool_messages(
         has! { &content; "This item was forgotten.", FACT_KEPT, &format!("line:{kept_id}") };
     }
 }
+
+#[tokio::test]
+async fn forget_concurrent_lines_on_different_pages_keep_both_redactions() {
+    const FACT_A: &str = "Rowan keeps quasar maps in room A.";
+    const FACT_B: &str = "Rowan keeps quasar charts in room B.";
+    let (db, _, _) = start_agents("talk_forget_concurrent", &["alpha", "beta"], vec![]);
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-a', '*', 'concept', 'Room A', ''),
+                ('page-b', '*', 'concept', 'Room B', '')",
+        &[],
+    )
+    .await;
+    let line_a = line(&db, "page-a", "agent", FACT_A).await;
+    let line_b = line(&db, "page-b", "agent", FACT_B).await;
+
+    let (_, core) = run(
+        &db,
+        rs! { rcall!("call_search_conc", search {"query": "quasar"}), says("Found both.") },
+    );
+    say_ok(&core, "Search quasar.").await;
+    drop(core);
+
+    let search_id: i64 = db_one(
+        &db,
+        "SELECT message_id FROM talk.messages WHERE tool_call_id = 'call_search_conc'",
+    )
+    .await;
+    let before: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE message_id = $1",
+        &[&search_id],
+    )
+    .await;
+    has! { &before; FACT_A, FACT_B };
+
+    // Insert running owner forget orders for alpha (line_a) and beta (line_b).
+    let setup = owner(&db).await;
+    let mut orders = Vec::new();
+    for (agent, target) in [("alpha", line_a), ("beta", line_b)] {
+        setup
+            .execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, $2, 'app', 'sys')
+                 ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING",
+                &[&uuid::Uuid::new_v4(), &agent],
+            )
+            .await
+            .unwrap();
+        let conv_id: uuid::Uuid = setup
+            .query_one(
+                "SELECT conversation_id FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'",
+                &[&agent],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let turn_id = uuid::Uuid::new_v4();
+        setup
+            .execute(
+                "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                 VALUES ($1, $2, $3, 'running', 'test-model', 'medium')",
+                &[&turn_id, &agent, &conv_id],
+            )
+            .await
+            .unwrap();
+        let text = format!("Forget line:{target}.");
+        let msg_id: i64 = setup
+            .query_one(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+                 VALUES ($1, 'agent', $2, $3, $3, $4, 'user', 'owner', 'owner', 'agent', $5, encode(sha256(convert_to($5, 'UTF8')), 'hex'), now())
+                 RETURNING message_id",
+                &[&format!("owner:{agent}:{target}"), &agent, &conv_id.to_string(), &turn_id, &text],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        orders.push(msg_id);
+    }
+
+    let c1 = owner(&db).await;
+    let c2 = owner(&db).await;
+    let watcher = owner(&db).await;
+    c1.batch_execute("BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);")
+        .await
+        .unwrap();
+    c1.query_one(
+        "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+        &[&line_a, &orders[0]],
+    )
+    .await
+    .unwrap();
+
+    let c2_order = orders[1];
+    let second = tokio::spawn(async move {
+        c2.batch_execute("BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'beta', true);")
+            .await
+            .unwrap();
+        let out: String = c2
+            .query_one(
+                "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+                &[&line_b, &c2_order],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        c2.batch_execute("COMMIT").await.unwrap();
+        out
+    });
+
+    // Wait until the second forget blocks on the row lock held by the first forget.
+    until("second forget blocked on tool message lock", || async {
+        let waiting: i64 = watcher
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%forget_line%'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        (waiting >= 1).then_some(())
+    })
+    .await;
+
+    c1.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(second.await.unwrap(), "forgotten");
+
+    let after: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE message_id = $1",
+        &[&search_id],
+    )
+    .await;
+    lacks! { &after; FACT_A, FACT_B };
+    let parsed: Value = serde_json::from_str(&after).unwrap();
+    let hits = parsed["hits"].as_array().unwrap();
+    for id in [line_a, line_b] {
+        let r = format!("line:{id}");
+        assert_eq!(
+            hits.iter().find(|h| h["ref"] == r).unwrap()["excerpt"],
+            "This item was forgotten."
+        );
+    }
+}
+
+#[tokio::test]
+async fn forget_line_preserves_kept_only_slice_of_paginated_large_search_result() {
+    const FACT_GONE: &str = "Rowan hides garnet dice inside the clock.";
+    const FACT_KEPT_TOP: &str = "Rowan keeps cedar pegs inside the drawer.";
+    let db = alpha_db("talk_forget_large_search_slice");
+    page(&db, PAGE, "*", "").await;
+    // recall.rs caps memory hits at RECORDS=6, so fill past open's 8000-char page boundary with
+    // older decision hits (PACK_CHARS=9000) while keeping FACT_GONE and FACT_KEPT_TOP in slice 0.
+    let goal_id = uuid::Uuid::new_v4();
+    let goal_conv = uuid::Uuid::new_v4();
+    let setup = owner(&db).await;
+    setup
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'alpha', 'goal', 'sys')",
+            &[&goal_conv],
+        )
+        .await
+        .unwrap();
+    setup
+        .execute(
+            "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, changed_at)
+             VALUES ($1, 'alpha', $2, 'Archive', 'Keep items', now() - interval '45 days')",
+            &[&goal_id, &goal_conv],
+        )
+        .await
+        .unwrap();
+    let mut kept_facts = Vec::new();
+    for i in 0..28 {
+        let fact = format!("Kept archive decision #{i:02} stays intact.");
+        let pad = format!("dnote{i:02} ").repeat(45);
+        let sentence = format!("detail {fact} {pad}");
+        setup
+            .execute(
+                "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, at)
+                 VALUES ($1, 'alpha', $2, 'agent', '2026-11-01'::timestamptz - make_interval(mins => $3))",
+                &[&goal_id, &sentence, &i],
+            )
+            .await
+            .unwrap();
+        kept_facts.push(fact);
+    }
+    let kept_pad = "topnote ".repeat(45);
+    line(&db, PAGE, "agent", &format!("detail {FACT_KEPT_TOP} {kept_pad}")).await;
+    let gone_pad = "gonenote ".repeat(45);
+    let gone_id = line(&db, PAGE, "agent", &format!("detail {FACT_GONE} {gone_pad}")).await;
+    let gone_ref = format!("line:{gone_id}");
+
+    let (_, core) = run(
+        &db,
+        rs! { rcall!("call_search_big", search {"query": "detail", "limit": 50}), says("Found many.") },
+    );
+    say_ok(&core, "Search details.").await;
+    drop(core);
+
+    let search_row = qrow(
+        &db,
+        "SELECT uid, length(content) FROM talk.messages WHERE tool_call_id = 'call_search_big'",
+        &[],
+    )
+    .await;
+    let search_uid: String = search_row.get(0);
+    let search_len: i32 = search_row.get(1);
+    assert!(
+        search_len > 8_000,
+        "expected search result > 8000 chars, got {search_len}"
+    );
+    let open_ref = format!("msg:{search_uid}");
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_big_0", open {"ref": &open_ref, "at": 0}),
+            rcall!("call_open_big_1", open {"ref": &open_ref, "at": 8000}),
+            says("Opened both slices."),
+            rcall!("call_forget_big", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Open both slices of the search result.").await;
+    let before = m.requests();
+    let s0_before = vs(paired_tool_result(&before[2], "call_open_big_0"), "content");
+    let s1_before = vs(paired_tool_result(&before[2], "call_open_big_1"), "content");
+    has! { s0_before; FACT_GONE, FACT_KEPT_TOP };
+    lacks! { s1_before; FACT_GONE };
+    let s1_kept: Vec<&str> = kept_facts
+        .iter()
+        .map(String::as_str)
+        .filter(|fact| s1_before.contains(fact))
+        .collect();
+    assert!(
+        !s1_kept.is_empty(),
+        "expected slice 1 to hold at least one kept fact, got {s1_before}"
+    );
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let after_forget = m.requests().last().unwrap().clone();
+    lacks! { &after_forget.body.to_string(); FACT_GONE };
+    let s0_after = vs(
+        paired_tool_result(&after_forget, "call_open_big_0"),
+        "content",
+    );
+    let s1_after = vs(
+        paired_tool_result(&after_forget, "call_open_big_1"),
+        "content",
+    );
+    lacks! { s0_after; FACT_GONE };
+    has! { s0_after; "This item was forgotten.", FACT_KEPT_TOP };
+    assert_eq!(s1_after, s1_before);
+}
