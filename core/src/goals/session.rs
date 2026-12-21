@@ -24,6 +24,7 @@ use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::input::Input;
 use crate::talk::{self, Kind, Opener, Said, Turn};
 use crate::world::others::{Other, others};
+use crate::world::responsibilities;
 
 const CONVERSATION: &str = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules) VALUES ($1, $2, 'goal', $3, $4)";
 const STORED: &str =
@@ -272,7 +273,11 @@ async fn system(
     let b = briefing::render(tx, agent).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
-    Ok((text, b.rule_receipts().to_vec()))
+    let note = responsibilities::prompt_note(tx, agent).await?;
+    Ok((
+        responsibilities::apply_note(text, note.as_deref()),
+        b.rule_receipts().to_vec(),
+    ))
 }
 
 pub(crate) fn render_prompt(
@@ -298,7 +303,10 @@ pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), 
     let stored: String = row.get(0);
     let stored_rules: Value = row.get(1);
     let rules = briefing::rules(tx, &turn.agent).await?;
-    if !briefing::holds_rules(&stored, &rules) || !briefing::fresh(tx, &turn.agent, &stored).await?
+    let note = responsibilities::prompt_note(tx, &turn.agent).await?;
+    if !briefing::holds_rules(&stored, &rules)
+        || !briefing::fresh(tx, &turn.agent, &stored).await?
+        || !responsibilities::prompt_matches(&stored, note.as_deref())
     {
         if let Some(agent_row) = talk::agent(tx, &turn.agent).await? {
             let (sys, receipts) = system(tx, &turn.agent, &agent_row).await?;
@@ -323,7 +331,11 @@ pub(crate) async fn refresh_prompt_if_stale(
     stored: &str,
 ) -> Result<Option<(String, Vec<briefing::RuleReceipt>)>, StoreError> {
     let rules = briefing::rules(tx, &turn.agent).await?;
-    if briefing::holds_rules(stored, &rules) && briefing::fresh(tx, &turn.agent, stored).await? {
+    let note = responsibilities::prompt_note(tx, &turn.agent).await?;
+    if briefing::holds_rules(stored, &rules)
+        && briefing::fresh(tx, &turn.agent, stored).await?
+        && responsibilities::prompt_matches(stored, note.as_deref())
+    {
         return Ok(None);
     }
     let agent_row = talk::required_agent(tx, &turn.agent).await?;

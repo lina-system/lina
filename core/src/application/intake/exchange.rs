@@ -40,7 +40,7 @@ pub async fn send_from(
         from,
         answer_to: request.reply_to,
     });
-    let prepared = prepare_inner(store, request, config, None, delivery, None).await?;
+    let prepared = prepare_inner(store, request, config, None, delivery, None, false).await?;
     let mut decision = match prepared {
         PreparedIntake::Done(d) => *d,
         PreparedIntake::PendingCommit(p) => commit_prepared(store, *p).await?.decision,

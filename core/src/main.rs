@@ -29,7 +29,7 @@ use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
 use lina_core::talk::{before, lines};
 use lina_core::voice::{self, VoiceError};
-use lina_core::world::agent;
+use lina_core::world::{agent, responsibilities};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
@@ -61,6 +61,9 @@ const USAGE: &str = "usage: lina-core --version
        lina-core keep channels lift <channel> <machine>
        lina-core person show
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
+       lina-core responsibility list
+       lina-core responsibility set <area> <agent> [--scope <scope>] [--label <text>] [--keywords <a,b>] [--default | --backup]
+       lina-core responsibility remove <area> <agent> [--scope <scope>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--check-script <filename>] [--state on|off]
        lina-core roster answer <pair> same|different|later
@@ -754,6 +757,100 @@ async fn person_show(client: &Client) -> Result<(), Error> {
     Ok(())
 }
 
+async fn responsibility_list(store: &Store) -> Result<(), Error> {
+    let areas = store
+        .shared(async |tx| responsibilities::list_areas(tx).await)
+        .await?;
+    for area in areas {
+        let default = area.default_agent.as_deref().unwrap_or("-");
+        let agents = area.agents.join(",");
+        let keywords = area.keywords.join(",");
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            area.area, area.scope, area.label, default, agents, keywords
+        );
+    }
+    Ok(())
+}
+
+async fn responsibility_set(
+    client: &mut Client,
+    area: &str,
+    agent: &str,
+    flags: &[&str],
+) -> Result<(), Error> {
+    let mut scope: Option<&str> = None;
+    let mut label: Option<&str> = None;
+    let mut keywords: Option<Vec<String>> = None;
+    let mut make_default: Option<bool> = None;
+    let mut i = 0;
+    while i < flags.len() {
+        match flags[i] {
+            "--default" => {
+                make_default = Some(true);
+                i += 1;
+            }
+            "--backup" => {
+                make_default = Some(false);
+                i += 1;
+            }
+            "--scope" => {
+                let value = *flags.get(i + 1).ok_or(Error::Usage)?;
+                scope = Some(value);
+                i += 2;
+            }
+            "--label" => {
+                let value = *flags.get(i + 1).ok_or(Error::Usage)?;
+                label = Some(value);
+                i += 2;
+            }
+            "--keywords" => {
+                let value = *flags.get(i + 1).ok_or(Error::Usage)?;
+                keywords = Some(value.split(',').map(str::to_owned).collect());
+                i += 2;
+            }
+            _ => return Err(Error::Usage),
+        }
+    }
+    let req = responsibilities::SetRequest {
+        area,
+        scope,
+        label,
+        keywords: keywords.as_deref(),
+        agent_id: agent,
+        make_default,
+    };
+    let view = responsibilities::assign(client, &req)
+        .await
+        .map_err(|e| Error::Storage(e.to_string()))?;
+    println!(
+        "{}",
+        serde_json::to_string(&view).map_err(|e| Error::Storage(e.to_string()))?
+    );
+    Ok(())
+}
+
+async fn responsibility_remove(
+    client: &mut Client,
+    area: &str,
+    agent: &str,
+    flags: &[&str],
+) -> Result<(), Error> {
+    let mut scope: Option<&str> = None;
+    parse_pairs(flags, |flag, value| match flag {
+        "--scope" => {
+            scope = Some(value);
+            Ok(())
+        }
+        _ => Err(Error::Usage),
+    })?;
+    let removed = responsibilities::remove(client, area, scope, agent)
+        .await
+        .map_err(|e| Error::Storage(e.to_string()))?;
+    println!("{removed}");
+    Ok(())
+}
+
 async fn person_set(client: &mut Client, flags: &[&str]) -> Result<(), Error> {
     if flags.is_empty() {
         return Err(Error::Usage);
@@ -1145,6 +1242,16 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
         ["person", "show"] => person_show(&owner_client().await?).await,
         ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
+        ["responsibility", "list"] => {
+            let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+            responsibility_list(&store).await
+        }
+        ["responsibility", "set", area, agent, flags @ ..] => {
+            responsibility_set(&mut owner_client().await?, area, agent, flags).await
+        }
+        ["responsibility", "remove", area, agent, flags @ ..] => {
+            responsibility_remove(&mut owner_client().await?, area, agent, flags).await
+        }
         ["roster", "answer", pair, answer] => {
             let pair = pair.parse().map_err(|_| Error::Usage)?;
             let answer = people::Answer::parse(answer).ok_or(Error::Usage)?;

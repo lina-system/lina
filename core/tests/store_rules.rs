@@ -51,6 +51,8 @@ mod withdrawn;
 mod world_events;
 #[path = "store_rules/world_friendships.rs"]
 mod world_friendships;
+#[path = "store_rules/world_responsibilities.rs"]
+mod world_responsibilities;
 
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{FromSqlOwned, ToSql};

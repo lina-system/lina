@@ -39,6 +39,7 @@ async fn receive_and_schedule(
     request: IntakeRequest,
     config: IntakeConfig,
     owner_turn_id: Option<Uuid>,
+    owner_device: bool,
 ) -> Result<IntakeDecision, Refusal> {
     let app = Arc::clone(app);
     tokio::spawn(async move {
@@ -51,6 +52,7 @@ async fn receive_and_schedule(
                     &config,
                     model,
                     turn_id,
+                    owner_device,
                 )
                 .await
             }
@@ -59,7 +61,33 @@ async fn receive_and_schedule(
         .map_err(refusal)?;
         match prepared {
             intake::PreparedIntake::Done(decision) => Ok(*decision),
-            intake::PreparedIntake::PendingCommit(pending) => {
+            intake::PreparedIntake::PendingCommit(mut pending) => {
+                if let Some(change) = pending.take_standing_change() {
+                    let mut client = app.owner_store.client().await.map_err(Refusal::store)?;
+                    let req = crate::world::responsibilities::SetRequest {
+                        area: &change.area,
+                        scope: Some(&change.scope),
+                        label: None,
+                        keywords: None,
+                        agent_id: &change.agent,
+                        make_default: Some(true),
+                    };
+                    match crate::world::responsibilities::assign(&mut client, &req).await {
+                        Ok(_) => app.services.store.notify(),
+                        Err(crate::world::responsibilities::SetError::Fault(
+                            crate::world::responsibilities::Fault::UnknownAgent(id),
+                        )) => return Err(Refusal::unknown_agent(&AgentId::new(id))),
+                        Err(crate::world::responsibilities::SetError::Fault(fault)) => {
+                            return Err(Refusal::bad_request(
+                                "invalid_responsibility",
+                                format!("{}: {fault}", fault.field()),
+                            ));
+                        }
+                        Err(crate::world::responsibilities::SetError::Postgres(error)) => {
+                            return Err(Refusal::store(error.into()));
+                        }
+                    }
+                }
                 let mut waiting = app.waiting.lock().await;
                 let received = intake::commit_prepared(&app.services.store, *pending)
                     .await
@@ -87,8 +115,9 @@ pub(super) async fn receive_for_owner_chat(
     request: IntakeRequest,
     config: IntakeConfig,
     owner_turn_id: Uuid,
+    owner_device: bool,
 ) -> Result<IntakeDecision, Refusal> {
-    receive_and_schedule(app, request, config, Some(owner_turn_id)).await
+    receive_and_schedule(app, request, config, Some(owner_turn_id), owner_device).await
 }
 
 async fn submit(
@@ -99,7 +128,7 @@ async fn submit(
         Refusal::bad_request("invalid_intake_body", "intake request body is invalid")
     })?;
     let config = app.shared(async |tx| intake::load_config(tx).await).await?;
-    let decision = receive_and_schedule(&app, request, config, None).await?;
+    let decision = receive_and_schedule(&app, request, config, None, false).await?;
     Ok(Json(decision))
 }
 

@@ -796,6 +796,19 @@ components:
         watch_agent: {type: string}
         person_name: {type: string}
         person_picture: {type: boolean, enum: [true]}
+        responsibilities:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [area, scope, label, keywords, default_agent, agents]
+            properties:
+              area: {type: string, minLength: 1}
+              scope: {type: string, minLength: 1}
+              label: {type: string, minLength: 1}
+              keywords: {type: array, items: {type: string}}
+              default_agent: {type: string, nullable: true}
+              agents: {type: array, items: {type: string}}
         warnings: {type: array, items: {$ref: '#/components/schemas/PathError'}}
         errors: {type: array, items: {$ref: '#/components/schemas/SettingsSourceError'}}
     WriteResult: {type: object, additionalProperties: false, required: [ok, revision, changes], properties: {ok: {type: boolean}, revision: {$ref: '#/components/schemas/Revision'}, changes: {type: array, items: {$ref: '#/components/schemas/Change'}}}}
@@ -1060,10 +1073,10 @@ components:
     IntakeRequest:
       type: object
       additionalProperties: false
-      required: [request_key, agent, source]
+      required: [request_key, source]
       properties:
         request_key: {type: string, minLength: 1}
-        agent: {type: string, minLength: 1}
+        agent: {type: string}
         source: {type: string, enum: [owner, agent, outside]}
         sender: {type: string}
         text: {type: string}

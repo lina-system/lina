@@ -1072,7 +1072,7 @@ export interface components {
             who: string;
         };
         IntakeRequest: {
-            agent: string;
+            agent?: string;
             is_bot?: boolean;
             kind?: string | null;
             outside?: components["schemas"]["IntakeOutsideNotice"];
@@ -1565,6 +1565,14 @@ export interface components {
             person_name?: string;
             /** @enum {boolean} */
             person_picture?: true;
+            responsibilities?: {
+                agents: string[];
+                area: string;
+                default_agent: string | null;
+                keywords: string[];
+                label: string;
+                scope: string;
+            }[];
             revision: components["schemas"]["Revision"];
             settings: components["schemas"]["Settings"];
             version: number;

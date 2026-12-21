@@ -62,6 +62,7 @@ use crate::permissions::ask::todo;
 use crate::prompt;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::world::others::others;
+use crate::world::responsibilities;
 use failure::Failure;
 use frames::Frame;
 use input::Input;
@@ -461,7 +462,11 @@ pub(crate) async fn system(
         &rendered,
         &others,
     );
-    Ok((text, rendered.rule_receipts().to_vec()))
+    let note = responsibilities::prompt_note(tx, agent).await?;
+    Ok((
+        responsibilities::apply_note(text, note.as_deref()),
+        rendered.rule_receipts().to_vec(),
+    ))
 }
 
 /// Who a user-role row is from. The owner's row is written only from an [`Input`], so every owner row keeps its client
@@ -991,7 +996,10 @@ pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(),
     let Some(stored) = tx.query_opt(PAUSED, &[&turn.conversation, &life]).await? else {
         if let Some(row) = tx.query_opt(STORED_PROMPT, &[&turn.conversation]).await? {
             let prompt: String = row.get(0);
-            if !briefing::fresh(tx, &turn.agent, &prompt).await? {
+            let note = responsibilities::prompt_note(tx, &turn.agent).await?;
+            if !briefing::fresh(tx, &turn.agent, &prompt).await?
+                || !responsibilities::prompt_matches(&prompt, note.as_deref())
+            {
                 if let Some(agent_row) = agent(tx, &turn.agent).await? {
                     let (new_system, rules) = system(tx, &turn.agent, &agent_row).await?;
                     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
@@ -1032,7 +1040,10 @@ pub(crate) async fn refresh_prompt_if_stale(
     turn: &Turn,
     stored: &str,
 ) -> Result<Option<(String, Vec<briefing::RuleReceipt>)>, StoreError> {
-    if briefing::fresh(tx, &turn.agent, stored).await? {
+    let note = responsibilities::prompt_note(tx, &turn.agent).await?;
+    if briefing::fresh(tx, &turn.agent, stored).await?
+        && responsibilities::prompt_matches(stored, note.as_deref())
+    {
         return Ok(None);
     }
     let agent_row = required_agent(tx, &turn.agent).await?;
