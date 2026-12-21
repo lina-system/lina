@@ -574,8 +574,89 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
     tests
 }
 
-fn parse_js_call(line: &str) -> Option<(&'static str, String, bool)> {
-    let trimmed = line.trim();
+fn skip_ws_and_comments(source: &str, mut i: usize) -> usize {
+    let bytes = source.as_bytes();
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+        } else if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+fn find_js_callback_brace(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut i = start;
+    let mut depth = 1i32;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+            b'"' | b'\'' | b'`' => {
+                quote = Some(b);
+                i += 1;
+            }
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return None;
+                }
+                i += 1;
+            }
+            b'{' if depth == 1 => return Some(i),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn parse_js_call(
+    source: &str,
+    line_start: usize,
+    raw: &str,
+) -> Option<(&'static str, String, bool, Option<usize>)> {
+    let trimmed = strip_line_comment(raw).trim();
     const FORMS: &[(&str, &str, bool)] = &[
         ("describe.skip(", "describe", true),
         ("xdescribe(", "describe", true),
@@ -592,15 +673,32 @@ fn parse_js_call(line: &str) -> Option<(&'static str, String, bool)> {
         ("it(", "test", false),
     ];
     for (prefix, kind, skipped) in FORMS {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            let rest = rest.trim_start();
-            let quote = rest.as_bytes().first().copied()?;
+        if trimmed.starts_with(prefix) {
+            let prefix_pos = raw.find(prefix)?;
+            let after_open = line_start + prefix_pos + prefix.len();
+            let name_start = skip_ws_and_comments(source, after_open);
+            let bytes = source.as_bytes();
+            let quote = bytes.get(name_start).copied()?;
             if !matches!(quote, b'"' | b'\'' | b'`') {
                 return None;
             }
-            let after_quote = &rest[1..];
-            let end = after_quote.find(quote as char)?;
-            return Some((kind, after_quote[..end].to_owned(), *skipped));
+            let mut end = name_start + 1;
+            while end < bytes.len() {
+                if bytes[end] == b'\\' {
+                    end = (end + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[end] == quote {
+                    break;
+                }
+                end += 1;
+            }
+            if end >= bytes.len() {
+                return None;
+            }
+            let name = source[name_start + 1..end].to_owned();
+            let brace = find_js_callback_brace(source, end + 1);
+            return Some((kind, name, *skipped, brace));
         }
     }
     None
@@ -624,14 +722,13 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
         while suites.last().is_some_and(|(_, _, end)| line_start >= *end) {
             suites.pop();
         }
-        let clean = strip_line_comment(raw).trim();
-        let Some((kind, name, call_skipped)) = parse_js_call(clean) else {
+        let Some((kind, name, call_skipped, brace)) = parse_js_call(source, line_start, raw) else {
             continue;
         };
         let parent_skipped = suites.iter().any(|(_, s, _)| *s);
         if kind == "describe" {
-            if let Some(rel_brace) = raw.find('{')
-                && let Some(end) = matching_brace(source, line_start + rel_brace, false)
+            if let Some(brace_pos) = brace
+                && let Some(end) = matching_brace(source, brace_pos, false)
             {
                 suites.push((name, parent_skipped || call_skipped, end));
             }
@@ -639,10 +736,10 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
         }
         let mut expectations = Vec::new();
         let mut body_skip = false;
-        if let Some(rel_brace) = raw.find('{')
-            && let Some(end) = matching_brace(source, line_start + rel_brace, false)
+        if let Some(brace_pos) = brace
+            && let Some(end) = matching_brace(source, brace_pos, false)
         {
-            let body = &source[line_start + rel_brace + 1..end - 1];
+            let body = &source[brace_pos + 1..end - 1];
             body_skip = body.contains("t.skip(") || body.contains("this.skip(");
             expectations = collect_statements(body, is_js_assertion);
         }
@@ -813,14 +910,14 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
     let lines: Vec<&str> = source.lines().collect();
     let mut tests = Vec::new();
     let mut decorators: Vec<&str> = Vec::new();
-    let mut classes: Vec<(usize, String)> = Vec::new();
+    let mut classes: Vec<(usize, String, bool)> = Vec::new();
     for (idx, raw) in lines.iter().enumerate() {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
         let indent = indent_of(raw);
-        while classes.last().is_some_and(|(ci, _)| indent <= *ci) {
+        while classes.last().is_some_and(|(ci, _, _)| indent <= *ci) {
             classes.pop();
         }
         if trimmed.starts_with('@') {
@@ -828,12 +925,14 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
             continue;
         }
         if let Some(cls) = parse_python_class_name(trimmed) {
-            classes.push((indent, cls.to_owned()));
+            let class_skipped = decorators.iter().any(|d| is_python_skip_decorator(d));
+            classes.push((indent, cls.to_owned(), class_skipped));
             decorators.clear();
             continue;
         }
         if let Some(name) = parse_python_fn_name(trimmed) {
             let skipped_dec = decorators.iter().any(|d| is_python_skip_decorator(d));
+            let parent_skipped = classes.iter().any(|(_, _, s)| *s);
             let mut body_lines = Vec::new();
             for next in &lines[idx + 1..] {
                 let nt = next.trim();
@@ -856,7 +955,7 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
             } else {
                 let prefix = classes
                     .iter()
-                    .map(|(_, c)| c.as_str())
+                    .map(|(_, c, _)| c.as_str())
                     .collect::<Vec<_>>()
                     .join("::");
                 format!("{prefix}::{name}")
@@ -865,7 +964,7 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
                 key,
                 name: name.to_owned(),
                 line: idx + 1,
-                skipped: skipped_dec || body_skip,
+                skipped: parent_skipped || skipped_dec || body_skip,
                 expectations,
             });
         }
@@ -887,10 +986,26 @@ fn is_go_assertion(line: &str) -> bool {
         .any(|token| line.contains(token))
 }
 
+fn push_go_expectation(out: &mut Vec<String>, guards: &[(String, usize)], raw_stmt: &str) {
+    let stmt = normalize_statement(raw_stmt);
+    if guards.is_empty() {
+        out.push(stmt);
+    } else {
+        let prefix = guards
+            .iter()
+            .map(|(c, _)| c.as_str())
+            .collect::<Vec<_>>()
+            .join(" && ");
+        out.push(format!("{prefix} => {stmt}"));
+    }
+}
+
 fn collect_go_expectations(body: &str) -> Vec<String> {
     let mut expectations = Vec::new();
     let mut guards: Vec<(String, usize)> = Vec::new();
     let mut pending_if: Option<String> = None;
+    let mut active_stmt: Option<String> = None;
+    let mut paren_depth = 0i32;
     let mut offset = 0usize;
     for raw in body.split_inclusive('\n') {
         let line_start = offset;
@@ -900,6 +1015,20 @@ fn collect_go_expectations(body: &str) -> Vec<String> {
         }
         let clean = strip_line_comment(raw).trim();
         if clean.is_empty() {
+            continue;
+        }
+        if let Some(mut stmt) = active_stmt.take() {
+            if !stmt.is_empty() {
+                stmt.push(' ');
+            }
+            stmt.push_str(clean);
+            paren_depth += paren_delta(clean);
+            if paren_depth <= 0 {
+                push_go_expectation(&mut expectations, &guards, &stmt);
+                paren_depth = 0;
+            } else {
+                active_stmt = Some(stmt);
+            }
             continue;
         }
         let after_close = clean
@@ -947,18 +1076,17 @@ fn collect_go_expectations(body: &str) -> Vec<String> {
             continue;
         }
         if is_go_assertion(clean) {
-            let stmt = normalize_statement(clean);
-            if guards.is_empty() {
-                expectations.push(stmt);
+            let delta = paren_delta(clean);
+            if delta > 0 {
+                active_stmt = Some(clean.to_owned());
+                paren_depth = delta;
             } else {
-                let prefix = guards
-                    .iter()
-                    .map(|(c, _)| c.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" && ");
-                expectations.push(format!("{prefix} => {stmt}"));
+                push_go_expectation(&mut expectations, &guards, clean);
             }
         }
+    }
+    if let Some(stmt) = active_stmt {
+        push_go_expectation(&mut expectations, &guards, &stmt);
     }
     expectations
 }
@@ -1139,5 +1267,32 @@ mod tests {
         let go_single = diff_file("pred_test.go", go_base, go_single_head, None);
         assert_eq!(go_single.len(), 1);
         assert_eq!(go_single[0].change, TestChangeKind::ExpectationChanged);
+    }
+
+    #[test]
+    fn multiline_go_assertions_multiline_js_calls_and_python_class_skip_are_tracked() {
+        let go_base =
+            "func TestMulti(t *testing.T) {\n\trequire.Equal(t,\n\t\t1,\n\t\tgot,\n\t)\n}\n";
+        let go_head =
+            "func TestMulti(t *testing.T) {\n\trequire.Equal(t,\n\t\t2,\n\t\tgot,\n\t)\n}\n";
+        let go = diff_file("multi_test.go", go_base, go_head, None);
+        assert_eq!(go.len(), 1);
+        assert_eq!(go[0].change, TestChangeKind::ExpectationChanged);
+
+        let js_base = "test('one', () => {\n  expect(1).toBe(1);\n});\n";
+        let js_reformatted = "test(\n  'one',\n  () => {\n    expect(1).toBe(1);\n  }\n);\n";
+        assert!(diff_file("app.test.ts", js_base, js_reformatted, None).is_empty());
+        let js_changed = "test(\n  'one',\n  () => {\n    expect(1).toBe(2);\n  }\n);\n";
+        let js = diff_file("app.test.ts", js_reformatted, js_changed, None);
+        assert_eq!(js.len(), 1);
+        assert_eq!(js[0].change, TestChangeKind::ExpectationChanged);
+        assert_eq!(js[0].test, "one");
+
+        let py_base = "class TestSuite:\n    def test_one(self):\n        assert 1 == 1\n";
+        let py_head = "@pytest.mark.skip(reason='later')\nclass TestSuite:\n    def test_one(self):\n        assert 1 == 1\n";
+        let py = diff_file("test_suite.py", py_base, py_head, None);
+        assert_eq!(py.len(), 1);
+        assert_eq!(py[0].change, TestChangeKind::Skipped);
+        assert_eq!(py[0].test, "TestSuite::test_one");
     }
 }
