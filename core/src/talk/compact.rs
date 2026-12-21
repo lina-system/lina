@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use crate::memory::briefing::RuleReceipt;
+use crate::memory::reads;
 use crate::memory::refine::summary::{self, Summary};
 use crate::services::Services;
 use crate::store::{StoreError, Transaction};
@@ -213,6 +214,7 @@ pub(super) async fn place(
         }
         None => Vec::new(),
     };
+    let summary_ids: Vec<i64> = nodes.iter().map(|n| n.get(0)).collect();
     let block = (!nodes.is_empty()).then(|| {
         nodes.iter().fold(PREAMBLE.to_owned(), |mut b, n| {
             let (id, depth, text, dates): (i64, i32, &str, &str) =
@@ -226,6 +228,7 @@ pub(super) async fn place(
         &[&turn.conversation, &system, &block, &cut, &rules_json],
     )
     .await?;
+    reads::record_summaries(tx, reads::Target::Turn(turn.id), &summary_ids).await?;
     let image = before::image(tx, turn.conversation, Some(seq)).await?;
     // The running turn still appends its own journal. Require a full rebuild on
     // the next turn, even if a restart restores a pre-withdrawal journal.

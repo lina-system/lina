@@ -41,6 +41,12 @@ const RECORD_INNER: &str =
     FROM unnest($2::text[], $3::text[], $4::bigint[]) AS n(inner_id, words, source_message_id)
     ON CONFLICT DO NOTHING";
 
+const RECORD_SUMMARIES: &str = "INSERT INTO memory.reads (turn_id, run_id, via, summary_id)
+    SELECT $1, $2, 'summary', s.summary_id
+    FROM memory.summaries AS s
+    WHERE s.summary_id = ANY($3::bigint[])
+    ON CONFLICT DO NOTHING";
+
 const GOAL_RULES: &str =
     "SELECT goal_id, turn_id, run_id, rule_id, rule_version, words, received_at
     FROM memory.goal_rule_reads
@@ -179,6 +185,20 @@ pub async fn record_inner(
     let words: Vec<&str> = notes.iter().map(|n| n.words.as_str()).collect();
     let sources: Vec<Option<i64>> = notes.iter().map(|n| n.source_message).collect();
     tx.execute(RECORD_INNER, &[&turn, &ids, &words, &sources])
+        .await?;
+    Ok(())
+}
+
+pub async fn record_summaries(
+    tx: &Transaction<'_>,
+    target: Target,
+    summary_ids: &[i64],
+) -> Result<(), StoreError> {
+    if summary_ids.is_empty() {
+        return Ok(());
+    }
+    let (turn_id, run_id) = target.ids();
+    tx.execute(RECORD_SUMMARIES, &[&turn_id, &run_id, &summary_ids])
         .await?;
     Ok(())
 }
