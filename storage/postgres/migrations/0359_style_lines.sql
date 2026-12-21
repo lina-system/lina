@@ -248,9 +248,11 @@ BEGIN
           AND m.forgotten_at IS NULL
           AND m.message_id <= v_msg.message_id
     )
+    -- Anchor each episode on its first message_id rather than a cumulative gap count so
+    -- forgetting an earlier session never shifts later sessions onto an existing episode_key.
     SELECT p_conversation_id::text || ':' || coalesce(
-               sum(CASE WHEN prev_ts IS NOT NULL AND ts - prev_ts >= interval '1 hour' THEN 1 ELSE 0 END),
-               0
+               max(CASE WHEN prev_ts IS NULL OR ts - prev_ts >= interval '1 hour' THEN message_id END),
+               v_msg.message_id
            )::text
       INTO v_episode_key
     FROM ordered;

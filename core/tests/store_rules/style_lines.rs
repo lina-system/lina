@@ -569,3 +569,73 @@ async fn style_gate_adopts_across_idle_episodes_in_one_app_chat_and_spares_taste
         1
     );
 }
+
+#[tokio::test]
+async fn forgetting_earlier_session_keeps_later_episode_keys_distinct() {
+    let (_db, owner) = open_owner("style_episode_key_stability").await;
+    owner
+        .execute(
+            "INSERT INTO world.agents (agent_id, display_name) VALUES ('a', 'Alpha') ON CONFLICT DO NOTHING",
+            &[],
+        )
+        .await
+        .unwrap();
+    let app_conv = Uuid::new_v4();
+    let ma = seed_msg(
+        &owner,
+        "a",
+        app_conv,
+        ("app", "complete"),
+        "a:ep_a",
+        serde_json::json!([{"type": "text", "text": "Keep it short."}]),
+        "2026-12-01T09:00:00Z",
+    )
+    .await;
+    let mb = seed_msg(
+        &owner,
+        "a",
+        app_conv,
+        ("app", "complete"),
+        "a:ep_b",
+        serde_json::json!([{"type": "text", "text": "Keep it short."}]),
+        "2026-12-01T12:00:00Z",
+    )
+    .await;
+    let mc = seed_msg(
+        &owner,
+        "a",
+        app_conv,
+        ("app", "complete"),
+        "a:ep_c",
+        serde_json::json!([{"type": "text", "text": "Keep it short."}]),
+        "2026-12-02T09:00:00Z",
+    )
+    .await;
+    let key_b: String = owner
+        .query_one(
+            "SELECT episode_key FROM talk.lock_style_message_source('a', 'a:ep_b', $1)",
+            &[&app_conv],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(key_b, format!("{app_conv}:{mb}"));
+    // Forgetting session A must not shift session C onto session B's episode_key.
+    owner
+        .execute(
+            "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
+            &[&ma],
+        )
+        .await
+        .unwrap();
+    let key_c: String = owner
+        .query_one(
+            "SELECT episode_key FROM talk.lock_style_message_source('a', 'a:ep_c', $1)",
+            &[&app_conv],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(key_c, format!("{app_conv}:{mc}"));
+    assert_ne!(key_b, key_c);
+}
