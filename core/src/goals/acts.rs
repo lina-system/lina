@@ -677,7 +677,7 @@ pub async fn act_begin_checked(
                         ],
                     )
                     .await?;
-                    super::spend::settle_checkout(tx, unknown.act).await?;
+                    super::spend::settle_confirmed_checkout(tx, unknown.act).await?;
                     event(tx, Kind::Act, unknown.act).await?;
                     return Ok(Some((
                         unknown.key,
@@ -1052,10 +1052,27 @@ pub(super) async fn exhaust(tx: &Transaction<'_>, act: &Unsettled) -> Result<Dec
     Ok(Decided::StillUnknown)
 }
 
+pub(super) async fn decide(
+    tx: &Transaction<'_>,
+    act: &Unsettled,
+    seen: Seen,
+) -> Result<Decided, StoreError> {
+    decide_inner(tx, act, ActLookup::from(seen), false).await
+}
+
 pub(super) async fn decide_lookup(
     tx: &Transaction<'_>,
     act: &Unsettled,
     lookup: ActLookup,
+) -> Result<Decided, StoreError> {
+    decide_inner(tx, act, lookup, true).await
+}
+
+async fn decide_inner(
+    tx: &Transaction<'_>,
+    act: &Unsettled,
+    lookup: ActLookup,
+    verify: bool,
 ) -> Result<Decided, StoreError> {
     lock(tx).await?;
     let id = act.unknown.act;
@@ -1150,7 +1167,9 @@ pub(super) async fn decide_lookup(
     let (method, evidence_ref, mismatch) = if let Some(ev) = &ev {
         let method = clean_ref(ev.lookup_method.as_deref());
         let evidence = clean_ref(ev.evidence_ref.as_deref());
-        let mismatch = verify_evidence(&act.unknown, ev).err();
+        let mismatch = verify
+            .then(|| verify_evidence(&act.unknown, ev).err())
+            .flatten();
         (method, evidence, mismatch)
     } else {
         (

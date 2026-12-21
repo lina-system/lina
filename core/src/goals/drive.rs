@@ -566,13 +566,18 @@ async fn show(store: &Store, keeper: &AgentId, todo: TodoId, set: Option<(DateTi
     .await;
 }
 
+enum Settlement {
+    Legacy(Seen),
+    Structured(ActLookup),
+}
+
 /// Settles the outward acts whose outcome is unknown (lina#165). Each is read once with `read`, outside every
 /// transaction, and proof either way sets its row. One the reading leaves unknown stays so and no run does it again:
 /// on the approval floor it opens one to-do for the person, and off the floor the person is asked nothing.
 pub async fn acts_settle(store: &Store, read: impl AsyncFn(&Unknown) -> Seen) {
     for act in shared_or(store, async |tx| acts::unsettled(tx).await).await {
         let lookup = if act.read_due {
-            Some(ActLookup::from(read(&act.unknown).await))
+            Some(Settlement::Legacy(read(&act.unknown).await))
         } else {
             None
         };
@@ -586,7 +591,7 @@ pub async fn acts_settle(store: &Store, read: impl AsyncFn(&Unknown) -> Seen) {
 pub async fn acts_settle_with(store: &Store, read: impl AsyncFn(&Unknown) -> ActLookup) {
     for act in shared_or(store, async |tx| acts::unsettled(tx).await).await {
         let lookup = if act.read_due {
-            Some(read(&act.unknown).await)
+            Some(Settlement::Structured(read(&act.unknown).await))
         } else {
             None
         };
@@ -594,12 +599,15 @@ pub async fn acts_settle_with(store: &Store, read: impl AsyncFn(&Unknown) -> Act
     }
 }
 
-async fn settle_one(store: &Store, act: &acts::Unsettled, lookup: Option<ActLookup>) {
+async fn settle_one(store: &Store, act: &acts::Unsettled, lookup: Option<Settlement>) {
     if let Some(lookup) = lookup {
-        match store
-            .shared(async |tx| acts::decide_lookup(tx, act, lookup).await)
-            .await
-        {
+        let result = store
+            .shared(async |tx| match lookup {
+                Settlement::Legacy(seen) => acts::decide(tx, act, seen).await,
+                Settlement::Structured(lookup) => acts::decide_lookup(tx, act, lookup).await,
+            })
+            .await;
+        match result {
             Ok(acts::Decided::StillUnknown) => {}
             Ok(acts::Decided::Settled | acts::Decided::Waiting) => return,
             Err(error) => {

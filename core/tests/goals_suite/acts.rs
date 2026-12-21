@@ -884,3 +884,107 @@ async fn retry_links_attempt_history_and_payment_card_shows_prior_booking_receip
     let src: Option<String> = q1! { &l.s, "SELECT outcome_source FROM goals.act_attempts WHERE act_id = $1 AND attempt = 1", mail_id };
     eq! { src.as_deref(), Some("owner_confirmation") };
 }
+
+/// Legacy `acts_settle` (`Seen::Done` / `Seen::NotDone`) still settles acts whose content includes `account`, even
+/// though `Seen` carries no structured `account_ref`; `acts_settle_with` continues requiring matching evidence.
+#[tokio::test]
+async fn legacy_acts_settle_still_settles_account_scoped_acts() {
+    let l = Ledger::new("acts_legacy_seen_account").await;
+    let (_, task) = l.task("account-scoped legacy seen").await;
+    let run = l.run(task).await;
+    let done_content = json!({"account": "acct-a", "to": "vendor", "request_ref": "legacy-done"});
+    let not_done_content =
+        json!({"account_id": "acct-b", "to": "vendor", "request_ref": "legacy-not-done"});
+    let done_key = l.go(&run, "payment", &done_content, FREE).await;
+    let fail_key = l.go(&run, "order_place", &not_done_content, FREE).await;
+    l.lose(&run).await;
+
+    goals::acts_settle(&l.s, async |u| {
+        if u.kind == "payment" {
+            Seen::Done
+        } else {
+            Seen::NotDone
+        }
+    })
+    .await;
+
+    eq! { l.state(task, &done_key).await, "done" };
+    eq! { l.state(task, &fail_key).await, "failed" };
+}
+
+/// When a real checkout receives `AGAIN` (setting `stopped_at` with `actual` NULL) and a late matching receipt then
+/// arrives in `outward_begin_checked`, the stopped reservation is finalized (`reserved` -> `used`).
+#[tokio::test]
+async fn late_receipt_finalizes_stopped_checkout_reservation() {
+    let l = Ledger::new("acts_late_receipt_checkout").await;
+    let (goal, task) = l.task("checkout with late receipt").await;
+    let first = l.run(task).await;
+    let content = json!({
+        "account": "acct-office",
+        "destination": "https://pay.example.com/charge",
+        "request_ref": "chk-42",
+        "amount_micros": 35_000_000,
+    });
+    let pay_act = goals::OutwardAct {
+        kind: OutwardKind::parse("payment").unwrap(),
+        summary: "Pay invoice chk-42",
+        content: &content,
+    };
+    let (_, waits) =
+        sh! { &l.s, |tx| goals::outward_begin(tx, first.run, first.claim, pay_act).await }.unwrap();
+    let Begun::Wait { todo } = waits else {
+        panic!("payment must wait on its card: {waits:?}");
+    };
+    let approved =
+        sc! { &l.s, "alpha", |tx| goals::todo_answer(tx, todo, Answer::Option("approve")).await };
+    eq! { approved, Answered::Ended(vec![todo]) };
+    let (key, begun) =
+        sh! { &l.s, |tx| goals::outward_begin(tx, first.run, first.claim, pay_act).await }.unwrap();
+    eq! { begun, Begun::Go };
+    let balance = async || -> (i64, i64) {
+        sh! { &l.s, |tx| {
+            let r = tx.query_one(
+                "SELECT used::bigint, reserved::bigint FROM goals.goal_spend WHERE goal_id = $1",
+                &[&goal.0],
+            ).await?;
+            Ok((r.get(0), r.get(1)))
+        } }
+    };
+    eq! { balance().await, (0, 35_000_000) };
+
+    l.lose(&first).await;
+    let act = l.act_id(task, &key).await;
+    l.settle_unread().await;
+    let ask = l.act_todos(act).await[0].0;
+    l.answer(ask, AGAIN).await;
+    let stopped_before: (bool, bool) = sh! { &l.s, |tx| {
+        let r = tx.query_one(
+            "SELECT stopped_at IS NOT NULL, actual IS NULL FROM goals.paid_calls WHERE goal_id = $1",
+            &[&goal.0],
+        ).await?;
+        Ok((r.get(0), r.get(1)))
+    } };
+    eq! { stopped_before, (true, true) };
+    eq! { balance().await, (0, 35_000_000) };
+
+    let second = l.run(task).await;
+    let (_, checked) =
+        goals::outward_begin_checked(&l.s, second.run, second.claim, pay_act, async |u| {
+            ActLookup::Done(ActEvidence {
+                account_ref: u.account_ref.clone(),
+                destination_ref: u.destination_ref.clone(),
+                request_ref: u.request_ref.clone(),
+                attempt: Some(u.attempt),
+                evidence_ref: Some("rcpt-chk-42".into()),
+                lookup_method: Some("http_get_idempotency".into()),
+            })
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    eq! {
+        checked,
+        Begun::Done { result: Some("the core read that it took effect".to_owned()) }
+    };
+    eq! { balance().await, (35_000_000, 0) };
+}
