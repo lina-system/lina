@@ -114,6 +114,7 @@ impl Gateway {
 }
 
 /// Magpie's OpenAI-compatible chat completions client, streamed.
+#[derive(Clone)]
 pub struct Magpie {
     http: Client,
     endpoint: Url,
@@ -122,7 +123,7 @@ pub struct Magpie {
     index: Index,
     embed_stopped: Arc<Mutex<HashSet<Index>>>,
     /// Models that refused image parts in this process; later requests carry only text summaries.
-    refused: Mutex<HashSet<String>>,
+    refused: Arc<Mutex<HashSet<String>>>,
     store: Option<Store>,
     require_recording: bool,
     /// How long the gateway keeps a model's cached start, by model id, as `serve --cache-life` sets it; a model not
@@ -313,7 +314,7 @@ impl Magpie {
                 width: Width::Current,
             },
             embed_stopped: Arc::default(),
-            refused: Mutex::default(),
+            refused: Arc::default(),
             store: None,
             require_recording: false,
             cache_lives: BTreeMap::new(),

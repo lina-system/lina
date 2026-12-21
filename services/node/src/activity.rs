@@ -281,7 +281,12 @@ impl Reducer {
                 }
             }
             Event::CommandStarted { call, until } => self.command_started(call, *until, now),
-            Event::ReportCard(_) | Event::Settled { .. } | Event::Held | Event::Stopped => {}
+            Event::ReportCard(_)
+            | Event::DetachTask(_)
+            | Event::BackgroundDelivered(_)
+            | Event::Settled { .. }
+            | Event::Held
+            | Event::Stopped => {}
         }
     }
 

@@ -212,6 +212,7 @@ async fn opened(
         worker_commands: false,
         browser: None,
         request_ids: false,
+        async_jobs: false,
     };
     let (handle, mut reports) = pump::start(open, stored.clone(), launch)?;
     handle.say("read-back", When::Now, None);

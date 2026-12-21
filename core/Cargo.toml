@@ -85,6 +85,13 @@ path = "benches/concurrent_admission.rs"
 harness = false
 required-features = ["engine"]
 
+# Opt-in deterministic hybrid recall and index cutover benchmark (docs/core/bench.md):
+# `cargo bench --locked -p lina-core --bench hybrid_recall`. No test run builds it, so its timings never gate a check.
+[[bench]]
+name = "hybrid_recall"
+path = "benches/hybrid_recall.rs"
+harness = false
+
 [dependencies]
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }

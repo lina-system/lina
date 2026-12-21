@@ -24,6 +24,7 @@ pub use refine::{
     Refiner,
     consolidate::Consolidate,
     extract::{Extract, Outcome as ExtractionOutcome},
+    peer::{Outcome as PeerOutcome, Peer},
     person::{Outcome as PersonOutcome, Person},
     summary::Summary,
 };
