@@ -111,8 +111,11 @@ impl Options {
                 other => usage(&format!("unknown argument {other:?}")),
             }
         }
-        if o.engine_limit == 0 || o.engine_limit > u16::MAX as usize {
-            usage("--engine-limit must be between 1 and 65535");
+        let default_limit = usize::from(lina_core::serve::DEFAULT_ENGINE_LIMIT.get());
+        if o.engine_limit != default_limit {
+            usage(&format!(
+                "--engine-limit only supports the default {default_limit} for this workload's mixed and cancellation fixtures"
+            ));
         }
         if o.cold_waves == 0 && o.warm_waves == 0 {
             usage("--cold-waves and --warm-waves cannot both be 0");

@@ -75,7 +75,7 @@ Pass `--compare concurrent.json` on a later run to print p50 and p95 deltas per 
 | `--cold-waves N` | 1 | Cold waves; each cold scenario runs on its own fresh `LINA_HOME` with an unshared empty `engine/natives` directory. |
 | `--warm-waves N` | 3 | Warm waves run after one untimed warmup wave on a reused `LINA_HOME`. |
 | `--corpus N` | 5000 | Memory lines seeded for each agent before its wave runs. |
-| `--engine-limit N` | 4 | Concurrent engine places passed to `lina-core serve` (`DEFAULT_ENGINE_LIMIT`). |
+| `--engine-limit N` | 4 | Concurrent engine places passed to `lina-core serve`; currently only the default `4` (`DEFAULT_ENGINE_LIMIT`) is supported by the mixed and cancellation fixtures. |
 | `--hold-ms N` | 50 | Controlled hold duration after a wave reaches target saturation before releasing its gates. |
 | `--skip-invariants` | false | Skips the separate serialization, cancel, and failed-start invariant checks. |
 | `--json PATH` | none | Writes the full report (versions, fixture config, per-class samples, request attribution, pool stats, invariants) as JSON. |
