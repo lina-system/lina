@@ -497,8 +497,9 @@ export class Engine {
 		} else if (frame.type === "stop") this.#stop();
 		else if (frame.type === "hold") {
 			if (this.#turn.phase === "running") {
-				// Freshness invalidations hard-stop immediately even while background processes run.
-				if (frame.hard === true && this.#turn.hold !== "sent") {
+				// Hard holds and holds superseding an active freshness gate stop immediately even
+				// while background processes run, so an unvalidated gated result is never sent.
+				if (this.#turn.hold !== "sent" && (frame.hard === true || this.#gatedResults.size > 0)) {
 					this.#turn.hold = "reached";
 					this.#session.clearQueue();
 					this.#session.yieldQueue?.clear(CORE_BACKGROUND_MESSAGE_TYPE);
@@ -509,7 +510,14 @@ export class Engine {
 				this.#releaseAllGates(false);
 			}
 		} else if (frame.type === "tool_result") {
-			if (frame.gate === true && this.#turn.phase === "running" && !this.#turn.hold) {
+			// Install result gates while a soft hold is armed too, because a live background
+			// process allows continuation until the gate is cleared or the hold turns hard.
+			if (
+				frame.gate === true &&
+				this.#turn.phase === "running" &&
+				this.#turn.hold !== "reached" &&
+				this.#turn.hold !== "sent"
+			) {
 				this.#gatedResults.set(frame.id, Promise.withResolvers<boolean>());
 			}
 			this.#results.deliver(frame.id, frame);
@@ -630,7 +638,7 @@ export class Engine {
 			turn.capped = true;
 			return { stop: true };
 		}
-		if (!turn.hold && this.#gatedResults.size > 0) {
+		if (this.#turn.hold !== "reached" && this.#turn.hold !== "sent" && this.#gatedResults.size > 0) {
 			const ok = await this.#awaitResultGates(signal);
 			if (this.#turn.phase !== "running" || this.#turn.id !== turn.id) return { stop: true };
 			if (!ok) {

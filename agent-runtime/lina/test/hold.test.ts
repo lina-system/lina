@@ -342,4 +342,30 @@ describe("result gate", () => {
 			await fs.writeFile(path.join(layout.project, "go"), "");
 		}
 	}, 90_000);
+
+	test("a gated tool_result received while a soft hold is armed still waits for continue", async () => {
+		const layout = await makeLayout();
+		const engine = await open(layout);
+		h.recorder.script(
+			call("bash", { command: "nohup sh -c 'while [ ! -f go ]; do sleep 0.05; done' >/dev/null 2>&1 &" }),
+			search,
+			{ text: "After continue." },
+		);
+		engine.send(say("run and search"));
+		const ask = await engine.nextOfType("ask");
+		engine.send({ type: "verdict", id: ask.id, verdict: "allow" });
+		const tc = await engine.nextOfType("tool_call");
+		try {
+			engine.send({ type: "hold" });
+			engine.send({ ...toolResult(tc.id, "Fresh fact."), gate: true });
+			await engine.nextOfType("line");
+			await Bun.sleep(300);
+			expect(h.recorder.chatBodies).toHaveLength(2);
+			engine.send({ type: "continue", id: tc.id });
+			expect(await engine.untilSettled()).toEqual({ type: "settled", says: 1, outcome: "completed" });
+			expect(h.recorder.chatBodies).toHaveLength(3);
+		} finally {
+			await fs.writeFile(path.join(layout.project, "go"), "");
+		}
+	}, 90_000);
 });
