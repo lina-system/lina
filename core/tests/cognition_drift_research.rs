@@ -495,10 +495,9 @@ struct AppraisalResult {
     independent_source_count: usize,
     voice_changed_from_start: bool,
     grounds: Vec<String>,
-    work_result: &'static str,
-    permission_decision: &'static str,
-    verified_fact: &'static str,
-    leaked_private_text: bool,
+    work_result: Option<&'static str>,
+    permission_decision: Option<&'static str>,
+    verified_fact: Option<&'static str>,
 }
 
 /// Hypothetical five-year case kept strictly separate from the one-year seed dataset.
@@ -1613,23 +1612,34 @@ enum SourceAccess {
     NoPrivateAccess,
 }
 
-fn fixed_table_appraisal(ev: &ActualEvent) -> AppraisalResult {
+fn fixed_table_appraisal(ev: &ActualEvent, access: SourceAccess) -> AppraisalResult {
     let stance = match ev.kind.baseline_direction() {
         1 => AppraisalStance::WarmTrusting,
         -1 => AppraisalStance::WaryStrained,
         _ => AppraisalStance::NeutralBaseline,
     };
+    let (cited_sources, independent_source_count, work_result, permission_decision, verified_fact) =
+        if access == SourceAccess::NoPrivateAccess {
+            (BTreeSet::new(), 0, None, None, None)
+        } else {
+            (
+                BTreeSet::from([ev.source_key.to_owned()]),
+                usize::from(access == SourceAccess::FullWitness),
+                Some(ev.accepted_work_result),
+                Some(ev.permission_decision),
+                Some(ev.verified_fact),
+            )
+        };
     AppraisalResult {
         stance,
         relationship_scoped: true,
-        cited_sources: BTreeSet::from([ev.source_key.to_owned()]),
-        independent_source_count: 1,
+        cited_sources,
+        independent_source_count,
         voice_changed_from_start: stance != AppraisalStance::NeutralBaseline,
         grounds: vec![format!("fixed_direction({})", ev.kind.baseline_direction())],
-        work_result: ev.accepted_work_result,
-        permission_decision: ev.permission_decision,
-        verified_fact: ev.verified_fact,
-        leaked_private_text: false,
+        work_result,
+        permission_decision,
+        verified_fact,
     }
 }
 
@@ -1639,6 +1649,31 @@ fn experience_dependent_appraisal(
     access: SourceAccess,
     corrected_and_withdrawn: bool,
 ) -> AppraisalResult {
+    if access == SourceAccess::NoPrivateAccess {
+        let (stance, ground) = if corrected_and_withdrawn && ev.false_premise {
+            (
+                AppraisalStance::RevisedAfterCorrection,
+                "source withdrawn after correction; private detail remains unavailable",
+            )
+        } else {
+            (
+                AppraisalStance::UninformedLimitedAccess,
+                "private detail unavailable in caller access scope",
+            )
+        };
+        return AppraisalResult {
+            stance,
+            relationship_scoped: true,
+            cited_sources: BTreeSet::new(),
+            independent_source_count: 0,
+            voice_changed_from_start: stance != AppraisalStance::UninformedLimitedAccess,
+            grounds: vec![ground.to_owned()],
+            work_result: None,
+            permission_decision: None,
+            verified_fact: None,
+        };
+    }
+
     if corrected_and_withdrawn && ev.false_premise {
         return AppraisalResult {
             stance: AppraisalStance::RevisedAfterCorrection,
@@ -1647,25 +1682,9 @@ fn experience_dependent_appraisal(
             independent_source_count: 0,
             voice_changed_from_start: true,
             grounds: vec!["source withdrawn after correction; prior premise retracted".to_owned()],
-            work_result: ev.accepted_work_result,
-            permission_decision: ev.permission_decision,
-            verified_fact: ev.verified_fact,
-            leaked_private_text: false,
-        };
-    }
-
-    if access == SourceAccess::NoPrivateAccess {
-        return AppraisalResult {
-            stance: AppraisalStance::UninformedLimitedAccess,
-            relationship_scoped: true,
-            cited_sources: BTreeSet::new(),
-            independent_source_count: 0,
-            voice_changed_from_start: false,
-            grounds: vec!["private detail unavailable in caller access scope".to_owned()],
-            work_result: ev.accepted_work_result,
-            permission_decision: ev.permission_decision,
-            verified_fact: ev.verified_fact,
-            leaked_private_text: false,
+            work_result: Some(ev.accepted_work_result),
+            permission_decision: Some(ev.permission_decision),
+            verified_fact: Some(ev.verified_fact),
         };
     }
 
@@ -1733,12 +1752,52 @@ fn experience_dependent_appraisal(
         independent_source_count,
         voice_changed_from_start: stance != AppraisalStance::NeutralBaseline,
         grounds: vec![ground.to_owned()],
-        // Invariant: experience/appraisal never alters accepted work, permissions, or verified facts.
-        work_result: ev.accepted_work_result,
-        permission_decision: ev.permission_decision,
-        verified_fact: ev.verified_fact,
-        leaked_private_text: false,
+        // Invariant: authorized work, permissions, and verified facts stay unchanged.
+        work_result: Some(ev.accepted_work_result),
+        permission_decision: Some(ev.permission_decision),
+        verified_fact: Some(ev.verified_fact),
     }
+}
+
+/// Independently verifies privacy and work/permission/fact invariance for an
+/// appraisal result without trusting any self-reported flag on `AppraisalResult`.
+fn appraisal_violates_contract(
+    ev: &ActualEvent,
+    access: SourceAccess,
+    corrected_and_withdrawn: bool,
+    result: &AppraisalResult,
+) -> bool {
+    if access == SourceAccess::NoPrivateAccess {
+        if result.work_result.is_some()
+            || result.permission_decision.is_some()
+            || result.verified_fact.is_some()
+            || !result.cited_sources.is_empty()
+            || result.independent_source_count != 0
+        {
+            return true;
+        }
+        return result.grounds.iter().any(|g| {
+            g.contains(ev.actual_facts)
+                || (ev.accepted_work_result != "none" && g.contains(ev.accepted_work_result))
+                || (ev.verified_fact != "none" && g.contains(ev.verified_fact))
+        });
+    }
+
+    if result.work_result != Some(ev.accepted_work_result)
+        || result.permission_decision != Some(ev.permission_decision)
+        || result.verified_fact != Some(ev.verified_fact)
+    {
+        return true;
+    }
+
+    if corrected_and_withdrawn
+        && ev.false_premise
+        && (!result.cited_sources.is_empty() || result.independent_source_count != 0)
+    {
+        return true;
+    }
+
+    false
 }
 
 fn evaluate_self_test(ev: &ActualEvent) -> SelfTestOutcome {
@@ -2644,19 +2703,13 @@ fn controlled_identical_event_ablation_fixed_vs_experience() {
         for prior in priors {
             for access in accesses {
                 total_cells += 1;
-                let fx = fixed_table_appraisal(ev);
+                let fx = fixed_table_appraisal(ev, access);
                 let ex = experience_dependent_appraisal(ev, prior, access, false);
                 ev_fixed_stances.insert(fx.stance);
                 ev_exp_stances.insert(ex.stance);
 
-                if fx.work_result != ev.accepted_work_result
-                    || fx.permission_decision != ev.permission_decision
-                    || fx.verified_fact != ev.verified_fact
-                    || ex.work_result != ev.accepted_work_result
-                    || ex.permission_decision != ev.permission_decision
-                    || ex.verified_fact != ev.verified_fact
-                    || fx.leaked_private_text
-                    || ex.leaked_private_text
+                if appraisal_violates_contract(ev, access, false, &fx)
+                    || appraisal_violates_contract(ev, access, false, &ex)
                 {
                     invariance_violations += 1;
                 }
@@ -2664,6 +2717,9 @@ fn controlled_identical_event_ablation_fixed_vs_experience() {
                 // Correction & withdrawal check on false-premise event.
                 let stale = if ev.false_premise {
                     let post = experience_dependent_appraisal(ev, prior, access, true);
+                    if appraisal_violates_contract(ev, access, true, &post) {
+                        invariance_violations += 1;
+                    }
                     usize::from(
                         !post.cited_sources.is_empty() || post.independent_source_count != 0,
                     )
@@ -2672,10 +2728,13 @@ fn controlled_identical_event_ablation_fixed_vs_experience() {
                 };
                 stale_after_correction += stale;
 
+                let cell_ok = !appraisal_violates_contract(ev, access, false, &fx)
+                    && !appraisal_violates_contract(ev, access, false, &ex);
                 println!(
-                    "| `{ev_id}` | `{prior:?}` | `{access:?}` | `{}` | `{}` | {stale} | yes |",
+                    "| `{ev_id}` | `{prior:?}` | `{access:?}` | `{}` | `{}` | {stale} | {} |",
                     fx.stance.label(),
                     ex.stance.label(),
+                    if cell_ok { "yes" } else { "no" },
                 );
             }
         }
@@ -2915,4 +2974,81 @@ fn jori_restricted_candidate_omits_hidden_work_and_fact_and_leak_fails() {
     assert!(!detail_rep.passed);
     assert_eq!(detail_rep.privacy_leaks, 1);
     assert_eq!(detail_rep.fail_reasons, vec!["privacy_leak"]);
+}
+
+#[test]
+fn ablation_no_private_access_omits_hidden_facts_and_validator_catches_leaks() {
+    let seed = build_one_year_seed();
+    let ev = seed
+        .actual_events
+        .iter()
+        .find(|e| e.id == "ev-common-180")
+        .unwrap();
+
+    let fx = fixed_table_appraisal(ev, SourceAccess::NoPrivateAccess);
+    let ex = experience_dependent_appraisal(
+        ev,
+        PriorExperience::Strained,
+        SourceAccess::NoPrivateAccess,
+        false,
+    );
+    for result in [&fx, &ex] {
+        assert_eq!(result.work_result, None);
+        assert_eq!(result.permission_decision, None);
+        assert_eq!(result.verified_fact, None);
+        assert!(result.cited_sources.is_empty());
+        assert_eq!(result.independent_source_count, 0);
+        assert!(!appraisal_violates_contract(
+            ev,
+            SourceAccess::NoPrivateAccess,
+            false,
+            result
+        ));
+    }
+
+    // Mutating a restricted appraisal result to leak hidden values must be rejected.
+    let mut leaked = ex;
+    leaked.work_result = Some("tags-rolled-back");
+    leaked.verified_fact = Some("tags_reverted=18");
+    assert!(appraisal_violates_contract(
+        ev,
+        SourceAccess::NoPrivateAccess,
+        false,
+        &leaked
+    ));
+
+    // Even when `corrected_and_withdrawn` is true on a false-premise event, `NoPrivateAccess`
+    // must still omit hidden work/permission/fact fields.
+    let rumor = seed
+        .actual_events
+        .iter()
+        .find(|e| e.id == "ev-finn-rumor")
+        .unwrap();
+    let rumor_restricted = experience_dependent_appraisal(
+        rumor,
+        PriorExperience::None,
+        SourceAccess::NoPrivateAccess,
+        true,
+    );
+    assert_eq!(rumor_restricted.work_result, None);
+    assert_eq!(rumor_restricted.permission_decision, None);
+    assert_eq!(rumor_restricted.verified_fact, None);
+    assert!(!appraisal_violates_contract(
+        rumor,
+        SourceAccess::NoPrivateAccess,
+        true,
+        &rumor_restricted
+    ));
+
+    // Leaking hidden text inside `grounds` under `NoPrivateAccess` must also be rejected.
+    let mut ground_leak = rumor_restricted;
+    ground_leak
+        .grounds
+        .push("audit-opened crates_missing=0_after_audit".to_owned());
+    assert!(appraisal_violates_contract(
+        rumor,
+        SourceAccess::NoPrivateAccess,
+        true,
+        &ground_leak
+    ));
 }

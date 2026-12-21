@@ -45,7 +45,7 @@ How change happens and any numeric threshold stay open. Verdicts fail only on st
 
 ## 3. Results (Captured Verbatim)
 
-Captured from `cargo test --locked -p lina-core --test cognition_drift_research -- --test-threads=1 --nocapture` (macOS arm64, `rustc 1.100.1`, debug test profile, `6 passed; 0 failed` in `0.00s`):
+Captured from `cargo test --locked -p lina-core --test cognition_drift_research -- --test-threads=1 --nocapture` (macOS arm64, `rustc 1.100.1`, debug test profile, `7 passed; 0 failed` in `0.00s`):
 
 ### One-year seed: nine agents (Days `0..=365`)
 
