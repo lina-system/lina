@@ -43,6 +43,8 @@ The tool checks the size, secret mask, arguments and source message first. It re
 4. Hold a calculated result (`derived`).
 5. Apply the store's existing checks for similar lines, replacements and protected lines.
 
+Setting `about` to another served agent's exact ID writes the line to `agent:<id>` in the same turn, using the same source, duplicate, `similar`, `replaces`, and `keeps` rules; naming the calling agent or an unserved ID is refused with the served agent IDs.
+
 The local checks recognize common English and Korean command and date forms. They catch arithmetic equations and a new total that sums the whole numbers in the source message. They cannot establish the meaning of every paraphrase or trace calculations across earlier messages.
 
 ## Reading reactions (proposal)
@@ -60,7 +62,7 @@ How strongly and for how long a pushback or a request to stop should shape later
 
 `memory.page_of(subject, own)` finds or creates a page. The subject includes its kind, so `person:b` and `agent:b` stay separate even when the names match. Agent IDs are case-sensitive. `agent:b` and `agent:B` name different pages. With `own = false`, every agent can read the page. With `own = true`, only the caller can read it. For caller `a`, the private page about agent `b` is `agent:b@a`.
 
-If the person tells `a` that agent `b` handles deliveries, the person refiner can keep that fact on `agent:b`. Agent `c` can find it with `search`. The hit names `page:agent:b`. The original conversation stays private. The store accepts a line on a shared agent page only when every source is a message the person sent to the caller. This also applies when a writer adds sources to a line already there.
+If the person tells `a` that agent `b` handles deliveries, `remember` (with `about: b`) or the person refiner can keep that fact on `agent:b`. Agent `c` can find it with `search`. The hit names `page:agent:b`. The original conversation stays private. The store accepts a line on a shared agent page only when every source is a message the person sent to the caller. This also applies when a writer adds sources to a line already there.
 
 ## Context and memory model
 

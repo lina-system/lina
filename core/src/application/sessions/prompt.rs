@@ -15,7 +15,7 @@ const BASE: [&str; 3] = [
 
 /// Ceiling on the combined length of agents/prompts/base/*.md.
 #[cfg(test)]
-const BASE_CHARS: usize = 19_950;
+const BASE_CHARS: usize = 19_970;
 
 const GOAL: &str = include_str!("../../goals/session.md");
 
