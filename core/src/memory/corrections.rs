@@ -5,6 +5,7 @@ use serde_json::Value;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use crate::memory::terms::{TermEntry, TermStatus, normalize_term};
 use crate::store::{StoreError, Transaction};
 
 pub(crate) async fn declined(
@@ -118,4 +119,116 @@ pub(crate) async fn recent_sorting(tx: &Transaction<'_>) -> Result<Vec<Sorting>,
             }
         })
         .collect())
+}
+
+const EXISTING_TERMS: &str = "SELECT detail -> 'terms' FROM memory.corrections
+    WHERE agent_id = public.lina_current_agent() AND message_uid = $1 AND about = 'work'";
+
+const UPSERT_TERM: &str = "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail, reason)
+    VALUES (gen_random_uuid(), public.lina_current_agent(), $1, $2, $3, 'work',
+            jsonb_build_object('terms', jsonb_build_array($4::jsonb)), $5)
+    ON CONFLICT (agent_id, message_uid) WHERE about = 'work'
+    DO UPDATE SET detail = jsonb_set(
+        memory.corrections.detail,
+        '{terms}',
+        coalesce(memory.corrections.detail -> 'terms', '[]'::jsonb) || jsonb_build_array($4::jsonb),
+        true
+    )";
+
+const LIST_TERM_ROWS: &str = "SELECT detail -> 'terms' FROM memory.corrections
+    WHERE about = 'work' AND detail ? 'terms'
+    ORDER BY at DESC, correction_id DESC";
+
+const END_TERM: &str = "UPDATE memory.corrections c
+    SET detail = jsonb_set(
+        c.detail,
+        '{terms}',
+        (
+            SELECT jsonb_agg(
+                CASE
+                    WHEN item->>'id' = $1::text
+                         AND item->>'person' = $2
+                         AND item->>'status' = 'active'
+                    THEN item || jsonb_build_object(
+                        'status', 'ended',
+                        'ended_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                        'ended_by_uid', $3::text
+                    )
+                    ELSE item
+                END
+                ORDER BY ord
+            )
+            FROM jsonb_array_elements(c.detail -> 'terms') WITH ORDINALITY AS t(item, ord)
+        ),
+        false
+    )
+    WHERE c.about = 'work'
+      AND c.detail ? 'terms'
+      AND EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(c.detail -> 'terms') AS item
+          WHERE item->>'id' = $1::text
+            AND item->>'person' = $2
+            AND item->>'status' = 'active'
+      )";
+
+/// Appends one scoped term correction to the message's `about = 'work'` row without replacing
+/// other `detail` keys (such as `area_page` metadata). Reuses the existing id on duplicate retry.
+pub(crate) async fn add_term(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    message_uid: &str,
+    said: &str,
+    reason: &str,
+    entry: &TermEntry,
+) -> Result<Uuid, StoreError> {
+    if let Some(row) = tx.query_opt(EXISTING_TERMS, &[&message_uid]).await?
+        && let Some(Json(terms)) = row.get::<_, Option<Json<Value>>>(0)
+        && let Ok(existing) = serde_json::from_value::<Vec<TermEntry>>(terms)
+        && let Some(found) = existing.iter().find(|e| {
+            e.status == TermStatus::Active
+                && e.person == entry.person
+                && normalize_term(&e.subject) == normalize_term(&entry.subject)
+                && normalize_term(&e.use_term) == normalize_term(&entry.use_term)
+                && e.avoid.as_deref().map(normalize_term)
+                    == entry.avoid.as_deref().map(normalize_term)
+        })
+    {
+        return Ok(found.id);
+    }
+    let payload = serde_json::to_value(entry).expect("TermEntry serializes");
+    tx.execute(
+        UPSERT_TERM,
+        &[&conversation, &message_uid, &said, &Json(payload), &reason],
+    )
+    .await?;
+    Ok(entry.id)
+}
+
+/// Returns stored term correction entries newest-first (including entries added later on the same
+/// message row). Callers must verify `source_uid` and `person` against live `talk.messages`.
+pub(crate) async fn list_term_rows(tx: &Transaction<'_>) -> Result<Vec<TermEntry>, StoreError> {
+    let rows = tx.query(LIST_TERM_ROWS, &[]).await?;
+    let mut out = Vec::new();
+    for row in rows {
+        let Json(terms): Json<Value> = row.get(0);
+        if let Ok(mut list) = serde_json::from_value::<Vec<TermEntry>>(terms) {
+            list.reverse();
+            out.extend(list);
+        }
+    }
+    Ok(out)
+}
+
+/// Marks one active term correction `ended` only when owned by `person`.
+pub(crate) async fn end_term(
+    tx: &Transaction<'_>,
+    term_id: Uuid,
+    person: &str,
+    ended_by_uid: &str,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .execute(END_TERM, &[&term_id.to_string(), &person, &ended_by_uid])
+        .await?
+        > 0)
 }

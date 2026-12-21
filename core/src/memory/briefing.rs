@@ -23,6 +23,55 @@ const ABOUT_PRIVATE_COMPILED_CAP: usize = 800;
 /// Floor on rendered line length so a query never fetches more lines than a card can hold.
 const SHORTEST_LINE: usize = 20;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    #[default]
+    Before,
+    After,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardCaps {
+    pub person: usize,
+    pub person_compiled: usize,
+    pub relationship: usize,
+    pub relationship_compiled: usize,
+}
+
+impl CardCaps {
+    pub const DEFAULT: Self = Self {
+        person: PERSON_CAP,
+        person_compiled: PERSON_COMPILED_CAP,
+        relationship: RELATIONSHIP_CAP,
+        relationship_compiled: RELATIONSHIP_COMPILED_CAP,
+    };
+
+    /// Splits a combined person + relationship card budget at the default 3:1 ratio.
+    pub fn for_total(total: usize) -> Self {
+        let person = total * 3 / 4;
+        let relationship = total - person;
+        Self {
+            person,
+            person_compiled: person * 3 / 4,
+            relationship,
+            relationship_compiled: relationship * 3 / 5,
+        }
+    }
+}
+
+impl Default for CardCaps {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    pub place: Place,
+    pub caps: CardCaps,
+}
+
 const RULES_HEADING: &str = "## The person's fixed rules";
 const PERSON_HEADING: &str = "## The person";
 const RELATIONSHIP_HEADING: &str = "## You and the person";
@@ -99,13 +148,21 @@ impl Briefing {
 }
 
 pub async fn render(tx: &Transaction<'_>, agent: &AgentId) -> Result<Briefing, StoreError> {
+    render_with(tx, agent, CardCaps::DEFAULT).await
+}
+
+pub async fn render_with(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    caps: CardCaps,
+) -> Result<Briefing, StoreError> {
     let (rules, rule_receipts) = rules_with_receipts(tx, agent).await?;
     Ok(Briefing {
         rules,
         rule_receipts,
         style: String::new(),
-        person: person(tx, agent).await?,
-        relationship: relationship(tx).await?,
+        person: person(tx, agent, caps.person, caps.person_compiled).await?,
+        relationship: relationship(tx, caps.relationship, caps.relationship_compiled).await?,
         self_card: agent_card(tx, agent, agent).await?,
     })
 }
@@ -252,6 +309,18 @@ pub async fn fresh(
     agent: &AgentId,
     stored: &str,
 ) -> Result<bool, StoreError> {
+    fresh_with(tx, agent, stored, Options::default()).await
+}
+
+pub async fn fresh_with(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    stored: &str,
+    options: Options,
+) -> Result<bool, StoreError> {
+    if options.place == Place::None {
+        return Ok(true);
+    }
     let mut ids = prompt_line_ids(stored);
     ids.sort_unstable();
     ids.dedup();
@@ -261,11 +330,11 @@ pub async fn fresh(
             return Ok(false);
         }
     }
-    let ((person_top, _), _) = person_compiled(tx, agent).await?;
+    let ((person_top, _), _) = person_compiled(tx, agent, options.caps.person_compiled).await?;
     if stored_compiled(stored, PERSON_HEADING) != person_top {
         return Ok(false);
     }
-    let rel_top = relationship_compiled(tx)
+    let rel_top = relationship_compiled(tx, options.caps.relationship_compiled)
         .await?
         .map_or_else(String::new, |(_, (shown, _))| shown);
     if stored_compiled(stored, RELATIONSHIP_HEADING) != rel_top {
@@ -304,7 +373,9 @@ fn prompt_section<'a>(stored: &'a str, heading: &str) -> Option<&'a str> {
     for (offset, separator) in briefing.match_indices("\n\n") {
         let body = &briefing[offset + separator.len()..];
         let first = body.lines().next()?;
-        if first.starts_with("You are ") && first.ends_with(", a LINA agent.") {
+        if (first.starts_with("You are ") && first.ends_with(", a LINA agent."))
+            || first == "How a goal session works"
+        {
             end = offset;
             break;
         }
@@ -369,11 +440,12 @@ fn left_out(count: usize) -> String {
 async fn person_compiled(
     tx: &Transaction<'_>,
     agent: &AgentId,
+    compiled_cap: usize,
 ) -> Result<((String, String), Vec<String>), StoreError> {
     let marked = tx.query(MARKED, &[&agent.as_str()]).await?;
     let top = match &marked[..] {
         [] => Default::default(),
-        [f] => own_file(f.get(0), f.get(1), f.get(2)),
+        [f] => own_file(f.get(0), f.get(1), f.get(2), compiled_cap),
         files => {
             let names = files
                 .iter()
@@ -396,27 +468,37 @@ async fn person_compiled(
     Ok((top, pages))
 }
 
-async fn person(tx: &Transaction<'_>, agent: &AgentId) -> Result<String, StoreError> {
-    let (top, pages) = person_compiled(tx, agent).await?;
-    card(tx, PERSON_HEADING, PERSON_CAP, top, &pages).await
+async fn person(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    cap: usize,
+    compiled_cap: usize,
+) -> Result<String, StoreError> {
+    let (top, pages) = person_compiled(tx, agent, compiled_cap).await?;
+    card(tx, PERSON_HEADING, cap, top, &pages).await
 }
 
 async fn relationship_compiled(
     tx: &Transaction<'_>,
+    compiled_cap: usize,
 ) -> Result<Option<(String, (String, String))>, StoreError> {
     let Some(page) = tx.query_opt(OWN_PAGE, &[]).await? else {
         return Ok(None);
     };
     let slug: String = page.get(0);
-    let top = compiled(page.get(1), &slug, RELATIONSHIP_COMPILED_CAP);
+    let top = compiled(page.get(1), &slug, compiled_cap);
     Ok(Some((slug, top)))
 }
 
-async fn relationship(tx: &Transaction<'_>) -> Result<String, StoreError> {
-    let Some((slug, top)) = relationship_compiled(tx).await? else {
+async fn relationship(
+    tx: &Transaction<'_>,
+    cap: usize,
+    compiled_cap: usize,
+) -> Result<String, StoreError> {
+    let Some((slug, top)) = relationship_compiled(tx, compiled_cap).await? else {
         return Ok(String::new());
     };
-    card(tx, RELATIONSHIP_HEADING, RELATIONSHIP_CAP, top, &[slug]).await
+    card(tx, RELATIONSHIP_HEADING, cap, top, &[slug]).await
 }
 
 async fn agent_page_compiled(
@@ -500,8 +582,8 @@ pub async fn agent_card(
     })
 }
 
-fn own_file(slug: &str, text: &str, date: &str) -> (String, String) {
-    let (shown, said) = compiled(text, slug, PERSON_COMPILED_CAP);
+fn own_file(slug: &str, text: &str, date: &str, compiled_cap: usize) -> (String, String) {
+    let (shown, said) = compiled(text, slug, compiled_cap);
     if shown.is_empty() {
         return Default::default();
     }
@@ -596,4 +678,82 @@ async fn card(
         (true, false) => above,
         (false, _) => format!("{above}\n\n{}", lines.join("\n")),
     })
+}
+
+/// Removes synthetic shared `person:owner` lines seeded by an offline voice check run.
+pub async fn drop_voice_person_lines(
+    owner: &tokio_postgres::Client,
+    ids: &[i64],
+) -> Result<(), tokio_postgres::Error> {
+    if !ids.is_empty() {
+        owner
+            .execute(
+                "DELETE FROM memory.lines WHERE line_id = ANY($1) AND page_slug = 'person:owner' AND agent_id = '*'",
+                &[&ids],
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prompt;
+
+    #[test]
+    fn card_caps_for_total_splits_three_to_one() {
+        let small = CardCaps::for_total(4_000);
+        assert_eq!((small.person, small.relationship), (3_000, 1_000));
+        assert_eq!(
+            (small.person_compiled, small.relationship_compiled),
+            (2_250, 600)
+        );
+        let default = CardCaps::for_total(8_000);
+        assert_eq!(default, CardCaps::DEFAULT);
+        let large = CardCaps::for_total(16_000);
+        assert_eq!((large.person, large.relationship), (12_000, 4_000));
+        assert_eq!(
+            (large.person_compiled, large.relationship_compiled),
+            (9_000, 2_400)
+        );
+    }
+
+    #[test]
+    fn briefing_place_and_prompt_section_work_before_after_and_none() {
+        let b = Briefing {
+            rules: format!("{RULES_HEADING}\n- Short answers. (2026-12-01)"),
+            rule_receipts: Vec::new(),
+            person: format!("{PERSON_HEADING}\n\n- Prefers tea. (2026-12-01, line:1)"),
+            relationship: format!(
+                "{RELATIONSHIP_HEADING}\n\n- Calls the agent Al. (2026-12-02, line:2)"
+            ),
+            self_card: String::new(),
+        };
+        let before =
+            prompt::system_with_briefing("a", "Alpha", "", "Warm.", &b, &[], Place::Before);
+        assert!(
+            before.find(OPENING).unwrap() < before.find("You are Alpha, a LINA agent.").unwrap()
+        );
+        assert_eq!(prompt_line_ids(&before), vec![1, 2]);
+
+        let after = prompt::system_with_briefing("a", "Alpha", "", "Warm.", &b, &[], Place::After);
+        assert!(after.find("Warm.").unwrap() < after.find(OPENING).unwrap());
+        assert_eq!(prompt_line_ids(&after), vec![1, 2]);
+        assert_eq!(
+            prompt_section(&after, RELATIONSHIP_HEADING),
+            Some("\n- Calls the agent Al. (2026-12-02, line:2)")
+        );
+
+        let after_goal = format!("{after}\n\nHow a goal session works\n\nRule text.");
+        assert_eq!(prompt_line_ids(&after_goal), vec![1, 2]);
+        assert_eq!(
+            prompt_section(&after_goal, RELATIONSHIP_HEADING),
+            Some("\n- Calls the agent Al. (2026-12-02, line:2)")
+        );
+
+        let none = prompt::system_with_briefing("a", "Alpha", "", "Warm.", &b, &[], Place::None);
+        assert!(!none.contains(OPENING));
+        assert!(prompt_line_ids(&none).is_empty());
+    }
 }
