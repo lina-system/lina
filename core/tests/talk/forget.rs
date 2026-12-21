@@ -1998,3 +1998,61 @@ async fn forget_line_redacts_compiled_prefix_continuation_in_open_page_msg_copy(
     has! { s1_after; "This item was forgotten.", FACT_KEPT };
     lacks! { s1_after; COMPILE_TAIL, FACT_GONE };
 }
+
+#[tokio::test]
+async fn forget_line_with_literal_backslash_n_header_is_fully_redacted() {
+    const FACT_KEPT: &str = "Kept slate compass.";
+    const FACT_TRAILING: &str = "Kept cedar lantern.";
+    const GONE_HEAD: &str = "Forgotten lead.";
+    const GONE_TAIL: &str = "Remaining secret after literal newline.";
+    let db = alpha_db("talk_forget_literal_backslash_n");
+    page(&db, PAGE, "*", "").await;
+    let kept_id = line(&db, PAGE, "agent", FACT_KEPT).await;
+    let gone_text = format!(r"{GONE_HEAD}\n[line:{kept_id}] {GONE_TAIL}\");
+    let gone_id = line(&db, PAGE, "agent", &gone_text).await;
+    let _trailing_id = line(&db, PAGE, "agent", FACT_TRAILING).await;
+    let gone_ref = format!("line:{gone_id}");
+
+    let page_ref = format!("page:{PAGE}");
+    let (_, core) = run(
+        &db,
+        rs! { rcall!("call_open_page_bs", open {"ref": &page_ref}), says("Opened page.") },
+    );
+    say_ok(&core, "Open the owner page.").await;
+    drop(core);
+
+    let page_uid: String = qrow(
+        &db,
+        "SELECT uid FROM talk.messages WHERE tool_call_id = 'call_open_page_bs'",
+        &[],
+    )
+    .await
+    .get(0);
+    let open_ref = format!("msg:{page_uid}");
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_msg_bs", open {"ref": &open_ref, "at": 0}),
+            says("Opened message copy."),
+            rcall!("call_forget_bs", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Open the saved page result.").await;
+    let before = m.requests().last().unwrap().clone();
+    has! { &before.body.to_string(); GONE_HEAD, GONE_TAIL, FACT_KEPT, FACT_TRAILING };
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let after = m.requests().last().unwrap().clone();
+    lacks! { &after.body.to_string(); GONE_HEAD, GONE_TAIL };
+    let page_after = vs(paired_tool_result(&after, "call_open_page_bs"), "content");
+    let msg_after = vs(paired_tool_result(&after, "call_open_msg_bs"), "content");
+    assert!(
+        serde_json::from_str::<serde_json::Value>(page_after).is_ok(),
+        "redacted page tool result must remain valid JSON: {page_after}"
+    );
+    has! { page_after; &format!("[{gone_ref}] This item was forgotten."), FACT_KEPT, FACT_TRAILING };
+    has! { msg_after; &format!("[{gone_ref}] This item was forgotten."), FACT_KEPT, FACT_TRAILING };
+    lacks! { page_after; GONE_HEAD, GONE_TAIL };
+    lacks! { msg_after; GONE_HEAD, GONE_TAIL };
+}

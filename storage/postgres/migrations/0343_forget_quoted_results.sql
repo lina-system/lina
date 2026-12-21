@@ -19,6 +19,7 @@
 --     talk.apply_text_spans(text, jsonb),
 --     talk.json_string_val_span(text, integer, text),
 --     talk.try_jsonb(text),
+--     talk.split_json_newlines(text),
 --     talk.redact_page_text(text, text[], boolean, text[]),
 --     talk.redact_external_block(text, text[], text[], text[]).
 
@@ -34,6 +35,66 @@ EXCEPTION WHEN invalid_text_representation OR untranslatable_character THEN
     RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION talk.try_jsonb(text) FROM PUBLIC;
+
+-- Split a JSON-encoded string fragment on real newline escapes (\n or \u000a) without
+-- splitting literal backslash-n sequences (\\n).
+CREATE FUNCTION talk.split_json_newlines(raw_text text)
+    RETURNS TABLE(seg text, seg_start integer, sep text)
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    total integer := coalesce(length(raw_text), 0);
+    pos integer := 1;
+    seg_pos integer := 1;
+    bs integer;
+    nxt text;
+    hex text;
+BEGIN
+    IF raw_text IS NULL THEN
+        RETURN;
+    END IF;
+    LOOP
+        bs := strpos(substr(raw_text, pos), '\');
+        IF bs = 0 THEN
+            seg := substr(raw_text, seg_pos);
+            seg_start := seg_pos;
+            sep := '';
+            RETURN NEXT;
+            RETURN;
+        END IF;
+        bs := pos + bs - 1;
+        IF bs >= total THEN
+            seg := substr(raw_text, seg_pos);
+            seg_start := seg_pos;
+            sep := '';
+            RETURN NEXT;
+            RETURN;
+        END IF;
+        nxt := substr(raw_text, bs + 1, 1);
+        IF nxt = 'n' THEN
+            seg := substr(raw_text, seg_pos, bs - seg_pos);
+            seg_start := seg_pos;
+            sep := '\n';
+            RETURN NEXT;
+            pos := bs + 2;
+            seg_pos := pos;
+        ELSIF nxt = 'u' AND bs + 5 <= total THEN
+            hex := substr(raw_text, bs + 2, 4);
+            IF lower(hex) = '000a' THEN
+                seg := substr(raw_text, seg_pos, bs - seg_pos);
+                seg_start := seg_pos;
+                sep := substr(raw_text, bs, 6);
+                RETURN NEXT;
+                pos := bs + 6;
+                seg_pos := pos;
+            ELSE
+                pos := bs + 6;
+            END IF;
+        ELSE
+            pos := bs + 2;
+        END IF;
+    END LOOP;
+END $$;
+REVOKE ALL ON FUNCTION talk.split_json_newlines(text) FROM PUBLIC;
 
 CREATE FUNCTION talk.redact_external_block(
     block text,
@@ -688,7 +749,7 @@ DECLARE
     obj_text text;
     obj_pos integer;
     obj jsonb;
-    segs text[];
+    seg_row record;
     out_segs text[] := '{}';
     page_prefix_segs text[] := '{}';
     page_head text := '';
@@ -759,8 +820,8 @@ BEGIN
     IF page_envelope THEN
         page_compiled_cleared := page_ref = ANY(cleared_pages);
         page_touched := page_ref = ANY(coalesce(touched_pages, '{}'));
-        segs := string_to_array(rebuilt, '\n');
-        FOREACH seg IN ARRAY segs LOOP
+        FOR seg_row IN SELECT s.seg FROM talk.split_json_newlines(rebuilt) AS s LOOP
+            seg := seg_row.seg;
             IF NOT page_text_started THEN
                 seg_parts := regexp_match(seg, '^(\{.*?"text"\s*:\s*")((?:\\.|[^"\\])*)(.*)$');
                 IF seg_parts IS NOT NULL THEN
@@ -875,9 +936,9 @@ BEGIN
             END IF;
         END IF;
         rebuilt := array_to_string(out_segs, '\n');
-    ELSIF strpos(rebuilt, '\n') > 0 OR strpos(rebuilt, '[line:') > 0 THEN
-        segs := string_to_array(rebuilt, '\n');
-        FOREACH seg IN ARRAY segs LOOP
+    ELSIF strpos(rebuilt, '\n') > 0 OR strpos(lower(rebuilt), '\u000a') > 0 OR strpos(rebuilt, '[line:') > 0 THEN
+        FOR seg_row IN SELECT s.seg FROM talk.split_json_newlines(rebuilt) AS s LOOP
+            seg := seg_row.seg;
             seg_parts := regexp_match(seg, '^((?:\\.|[^"\\])*)(".*)?$');
             seg_body := coalesce(seg_parts[1], seg);
             seg_tail := coalesce(seg_parts[2], '');
@@ -1256,9 +1317,11 @@ DECLARE
     p_len integer;
     item_ok boolean := true;
     raw_body text;
-    segs text[];
+    seg_row record;
     seg text;
     seg_off integer;
+    last_nonblank_end integer;
+    prev_sep_len integer := 0;
     in_lines boolean := false;
     prefix_end integer;
     prefix_json text;
@@ -1483,14 +1546,16 @@ BEGIN
                 RETURN NULL;
             END IF;
             raw_body := substr(raw, val_span[1], val_span[2] - val_span[1]);
-            segs := string_to_array(raw_body, '\n');
-            seg_off := val_span[1];
-            FOREACH seg IN ARRAY segs LOOP
+            last_nonblank_end := NULL;
+            prev_sep_len := 0;
+            FOR seg_row IN SELECT s.seg, s.seg_start, s.sep FROM talk.split_json_newlines(raw_body) AS s LOOP
+                seg := seg_row.seg;
+                seg_off := val_span[1] + seg_row.seg_start - 1;
                 IF NOT in_lines THEN
                     IF seg ~ '^\[line:[0-9]+\] ' THEN
                         in_lines := true;
                         IF seg_off > val_span[1] THEN
-                            prefix_end := seg_off - 2;
+                            prefix_end := seg_off - prev_sep_len;
                             prefix_json := substr(raw, val_span[1], prefix_end - val_span[1]);
                             prefix_plain := coalesce(talk.try_jsonb('"' || prefix_json || '"') #>> '{}', prefix_json);
                             IF btrim(prefix_plain) <> '' AND (
@@ -1500,17 +1565,16 @@ BEGIN
                                     WHERE right(g, length(prefix_plain)) = prefix_plain
                                 ))
                             ) THEN
-                                -- Keep trailing literal "\n" separators outside the redacted span.
-                                WHILE prefix_end > val_span[1] + 1 AND substr(raw, prefix_end - 2, 2) = '\n' LOOP
-                                    prefix_end := prefix_end - 2;
-                                END LOOP;
                                 spans := spans || jsonb_build_array(
-                                    jsonb_build_array(val_span[1], prefix_end, 'This item was forgotten.')
+                                    jsonb_build_array(val_span[1], coalesce(last_nonblank_end, prefix_end), 'This item was forgotten.')
                                 );
                             END IF;
                         END IF;
                     ELSE
-                        seg_off := seg_off + length(seg) + 2;
+                        IF seg <> '' THEN
+                            last_nonblank_end := seg_off + length(seg);
+                        END IF;
+                        prev_sep_len := length(seg_row.sep);
                         CONTINUE;
                     END IF;
                 END IF;
@@ -1529,7 +1593,7 @@ BEGIN
                 ELSIF in_gone THEN
                     entry_end := seg_off + length(seg);
                 END IF;
-                seg_off := seg_off + length(seg) + 2;
+                prev_sep_len := length(seg_row.sep);
             END LOOP;
             IF in_gone THEN
                 spans := spans || jsonb_build_array(
