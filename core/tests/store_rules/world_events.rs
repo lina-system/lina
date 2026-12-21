@@ -1,0 +1,863 @@
+//! Shared World events, per-agent observations, private exchanges, Timeline posts,
+//! independent-source counting, withdrawal propagation, and immutable fiction origin (lina#2194).
+
+use std::collections::BTreeMap;
+
+use lina_core::memory::interpretations::{self, NewInterpretation};
+use lina_core::store::{AgentId, OwnerStore, Store};
+use lina_core::world::context::FictionOrigin;
+use lina_core::world::events::{
+    self, EventCorrection, EventKind, NewEvent, PrivateExchangeOutcome, TrustGrade,
+};
+use serde_json::json;
+use tokio_postgres::Client;
+use tokio_postgres::error::SqlState;
+use uuid::Uuid;
+
+use crate::*;
+
+async fn commit_regular_event(
+    owner: &Client,
+    occurred_at: &str,
+    participants: &[&str],
+    cause: &str,
+    summary: &str,
+    made_from: &[&str],
+    trust_grade: &str,
+    views: serde_json::Value,
+) -> (Uuid, i32, Vec<Uuid>) {
+    let row = owner
+        .query_one(
+            "SELECT event_id, revision, observation_ids
+             FROM world.commit_event(NULL, 'event', $1::text::timestamptz, $2, $3, NULL, $4, NULL, $5, $6, $7)",
+            &[
+                &occurred_at,
+                &participants,
+                &cause,
+                &summary,
+                &made_from,
+                &trust_grade,
+                &views,
+            ],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1), row.get(2))
+}
+
+#[tokio::test]
+async fn shared_event_is_written_only_by_world_and_keeps_identity_time_participants_cause_revision()
+{
+    let (db, owner) = open_owner("world_events_writer_only").await;
+    let alpha = agent(&db, "alpha").await;
+
+    let (event_id, revision, obs_ids) = commit_regular_event(
+        &owner,
+        "2026-12-01T09:00:00Z",
+        &["beta", "alpha", "alpha"],
+        "morning_rain",
+        "Shared shelter at the lantern cafe.",
+        &[],
+        "external",
+        json!({"alpha": "Met beta under the awning.", "beta": "Met alpha under the awning."}),
+    )
+    .await;
+
+    check! {
+        revision => 1;
+        obs_ids.len() => 2;
+        q3::<Vec<String>, String, i32>(
+            &owner,
+            "SELECT participants, cause, revision FROM world.events WHERE event_id = $1",
+            &[&event_id],
+        ).await => [(vec!["alpha".into(), "beta".into()], "morning_rain".into(), 1)];
+        one::<String>(
+            &owner,
+            "SELECT to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM world.events WHERE event_id = $1",
+            &[&event_id],
+        ).await => "2026-12-01T09:00:00Z";
+    }
+
+    // Agents have neither direct table access nor execute access to World writer functions.
+    refused! { &alpha, SqlState::INSUFFICIENT_PRIVILEGE =>
+        "SELECT * FROM world.events";
+        "INSERT INTO world.events (occurred_at, participants, cause, summary) VALUES (now(), ARRAY['alpha'], 'fake', 'fake')";
+        "UPDATE world.events SET cause = 'tampered'";
+        "DELETE FROM world.events";
+        "SELECT world.commit_event(NULL, 'event', now(), ARRAY['alpha'], 'fake', NULL, 'fake', NULL, '{}', 'external', '{\"alpha\":\"fake\"}')";
+        "SELECT world.withdraw_event('00000000-0000-0000-0000-000000000000', 1, now())";
+    }
+}
+
+#[tokio::test]
+async fn observations_isolate_two_participants_and_absent_agent_with_heard_source() {
+    let (db, owner) = open_owner("world_events_observations").await;
+    let (event_id, _, obs_ids) = commit_regular_event(
+        &owner,
+        "2026-12-01T10:00:00Z",
+        &["alpha", "beta"],
+        "secret_event_cause",
+        "Private summary with hidden detail",
+        &[],
+        "external",
+        json!({
+            "alpha": "Alpha saw a blue umbrella.",
+            "beta": "Beta heard footsteps in the lane."
+        }),
+    )
+    .await;
+
+    let alpha = agent(&db, "alpha").await;
+    let beta = agent(&db, "beta").await;
+    let gamma = agent(&db, "gamma").await;
+
+    check! {
+        q3::<String, String, String>(
+            &alpha,
+            "SELECT how, detail, source_ref FROM world.observations",
+            &[],
+        ).await => [(
+            "witnessed".into(),
+            "Alpha saw a blue umbrella.".into(),
+            format!("world:event:{event_id}@1"),
+        )];
+        q3::<String, String, String>(
+            &beta,
+            "SELECT how, detail, source_ref FROM world.observations",
+            &[],
+        ).await => [(
+            "witnessed".into(),
+            "Beta heard footsteps in the lane.".into(),
+            format!("world:event:{event_id}@1"),
+        )];
+        count_of(&gamma, "SELECT count(*) FROM world.observations", &[]).await => 0;
+    }
+
+    // Mismatched participant_views (extra absent agent or missing participant) are refused.
+    let bad_views = owner
+        .execute(
+            "SELECT world.commit_event(NULL, 'event', now(), ARRAY['alpha', 'beta'], 'c', NULL, 's', NULL, '{}', 'external', $1)",
+            &[&json!({"alpha": "a", "beta": "b", "gamma": "leak"})],
+        )
+        .await;
+    check! { err_code(bad_views) => SqlState::CHECK_VIOLATION; }
+
+    // Alpha relays only a limited detail to absent agent gamma.
+    let alpha_obs = obs_ids[0];
+    let heard_id: Uuid = one(
+        &owner,
+        "SELECT world.record_heard_observation_from_obs(NULL, 'gamma', $1, 'Alpha mentioned a wet lane.', '2026-12-01T11:00:00Z')",
+        &[&alpha_obs],
+    )
+    .await;
+    let heard_row = gamma
+        .query_one(
+            "SELECT observation_id, how, heard_from_agent, heard_from_observation_id, source_ref, detail
+             FROM world.observations",
+            &[],
+        )
+        .await
+        .unwrap();
+    check! {
+        heard_row.get::<_, Uuid>(0) => heard_id;
+        heard_row.get::<_, String>(1) => "heard";
+        heard_row.get::<_, String>(2) => "alpha";
+        heard_row.get::<_, Uuid>(3) => alpha_obs;
+        heard_row.get::<_, String>(4) => format!("obs:{alpha_obs}");
+        heard_row.get::<_, String>(5) => "Alpha mentioned a wet lane.";
+    }
+    let gamma_detail: String = heard_row.get(5);
+    assert!(!gamma_detail.contains("blue umbrella"));
+    assert!(!gamma_detail.contains("secret_event_cause"));
+    assert!(!gamma_detail.contains("hidden detail"));
+    assert!(!gamma_detail.contains("footsteps"));
+
+    refused! { &alpha, SqlState::INSUFFICIENT_PRIVILEGE =>
+        "INSERT INTO world.observations (event_id, event_revision, agent_id, how, source_ref, detail) VALUES (gen_random_uuid(), 1, 'alpha', 'witnessed', 'fake', 'fake')";
+        "UPDATE world.observations SET detail = 'tampered'";
+        "DELETE FROM world.observations";
+    }
+}
+
+#[tokio::test]
+async fn two_agents_keep_distinct_interpretations_without_mutating_event_or_sibling_observation() {
+    let (db, owner) = open_owner("world_events_interpretations").await;
+    let (event_id, _, obs_ids) = commit_regular_event(
+        &owner,
+        "2026-12-01T12:00:00Z",
+        &["alpha", "beta"],
+        "late_arrival",
+        "Beta arrived ten minutes after noon.",
+        &[],
+        "external",
+        json!({
+            "alpha": "Waited ten minutes for beta.",
+            "beta": "Arrived ten minutes after noon."
+        }),
+    )
+    .await;
+    let (alpha_obs, beta_obs) = (obs_ids[0], obs_ids[1]);
+
+    let event_before: serde_json::Value = one(
+        &owner,
+        "SELECT to_jsonb(e) FROM world.events AS e WHERE event_id = $1",
+        &[&event_id],
+    )
+    .await;
+    let obs_before: serde_json::Value = one(
+        &owner,
+        "SELECT jsonb_agg(to_jsonb(o) ORDER BY agent_id) FROM world.observations AS o WHERE event_id = $1",
+        &[&event_id],
+    )
+    .await;
+
+    let alpha = agent(&db, "alpha").await;
+    let beta = agent(&db, "beta").await;
+
+    alpha
+        .query_one(
+            "SELECT * FROM memory.record_world_interpretation(NULL, $1, $2, 'Alpha felt brushed off.', 'external', now())",
+            &[&format!("event:{event_id}"), &vec![alpha_obs]],
+        )
+        .await
+        .unwrap();
+    beta
+        .query_one(
+            "SELECT * FROM memory.record_world_interpretation(NULL, $1, $2, 'Beta assumed the train was late.', 'external', now())",
+            &[&format!("event:{event_id}"), &vec![beta_obs]],
+        )
+        .await
+        .unwrap();
+
+    // Neither agent can read the other's interpretation or cite the other's observation.
+    check! {
+        query_strs(&alpha, "SELECT text FROM memory.world_interpretations").await => ["Alpha felt brushed off."];
+        query_strs(&beta, "SELECT text FROM memory.world_interpretations").await => ["Beta assumed the train was late."];
+        err_code(
+            alpha
+                .query_one(
+                    "SELECT * FROM memory.record_world_interpretation(NULL, 'steal', $1, 'Peeked.', 'external', now())",
+                    &[&vec![beta_obs]],
+                )
+                .await,
+        ) => SqlState::CHECK_VIOLATION;
+    }
+
+    let event_after: serde_json::Value = one(
+        &owner,
+        "SELECT to_jsonb(e) FROM world.events AS e WHERE event_id = $1",
+        &[&event_id],
+    )
+    .await;
+    let obs_after: serde_json::Value = one(
+        &owner,
+        "SELECT jsonb_agg(to_jsonb(o) ORDER BY agent_id) FROM world.observations AS o WHERE event_id = $1",
+        &[&event_id],
+    )
+    .await;
+    check! {
+        event_after => event_before;
+        obs_after => obs_before;
+    }
+}
+
+#[tokio::test]
+async fn private_exchange_keeps_only_outcome_and_post_points_separately_to_event() {
+    let (db, owner) = open_owner("world_events_exchange_and_post").await;
+    let views = json!({
+        "alpha": "Met beta privately; agreed to revisit the plan Friday.",
+        "beta": "Met alpha privately; agreed to revisit the plan Friday."
+    });
+
+    // Transcript, message, and room keys are rejected.
+    for bad in [
+        json!({"summary": "Talked.", "transcript": ["a: hi"]}),
+        json!({"summary": "Talked.", "messages": [{"text": "hi"}]}),
+        json!({"summary": "Talked.", "conversation_id": "conv-1"}),
+        json!({"summary": "Talked.", "room_id": "room-1"}),
+    ] {
+        let res = owner
+            .execute(
+                "SELECT world.commit_event(NULL, 'private_exchange', '2026-12-01T14:00:00Z', ARRAY['alpha', 'beta'], 'check_in', NULL, 'Private check-in', $1, '{}', 'external', $2)",
+                &[&bad, &views],
+            )
+            .await;
+        check! { err_code(res) => SqlState::CHECK_VIOLATION; }
+    }
+
+    // Fewer than two participants is rejected for a private exchange.
+    let solo = owner
+        .execute(
+            "SELECT world.commit_event(NULL, 'private_exchange', '2026-12-01T14:00:00Z', ARRAY['alpha'], 'check_in', NULL, 'Solo', $1, '{}', 'external', $2)",
+            &[&json!({"alpha": "alone"}), &json!({"alpha": "alone"})],
+        )
+        .await;
+    check! { err_code(solo) => SqlState::CHECK_VIOLATION; }
+
+    let row = owner
+        .query_one(
+            "SELECT event_id, revision, observation_ids
+             FROM world.commit_event(NULL, 'private_exchange', '2026-12-01T14:00:00Z', ARRAY['alpha', 'beta'], 'check_in', NULL, 'Private check-in', $1, '{}', 'external', $2)",
+            &[
+                &json!({"summary": "Agreed to revisit Friday.", "agreement": "friday", "mood_shift": "calmer", "tags": ["plan"]}),
+                &views,
+            ],
+        )
+        .await
+        .unwrap();
+    let event_id: Uuid = row.get(0);
+
+    // Absent agent cannot publish a post about an event it never observed.
+    let unauthorized_post = owner
+        .execute(
+            "SELECT world.publish_post(NULL, $1, 'gamma', 'I was totally there.', '2026-12-02T08:00:00Z')",
+            &[&event_id],
+        )
+        .await;
+    check! { err_code(unauthorized_post) => SqlState::INSUFFICIENT_PRIVILEGE; }
+
+    let post_id: Uuid = one(
+        &owner,
+        "SELECT world.publish_post(NULL, $1, 'alpha', 'Good catch-up this week.', '2026-12-02T08:00:00Z')",
+        &[&event_id],
+    )
+    .await;
+
+    let gamma = agent(&db, "gamma").await;
+    // Direct table read does not expose another agent's post.
+    check! { count_of(&gamma, "SELECT count(*) FROM world.posts", &[]).await => 0; }
+    // Published-post read interface exposes only the published record and distinct publish time.
+    let pub_row = gamma
+        .query_one(
+            "SELECT post_id, author_agent_id, event_id, event_revision, body, origin,
+                    to_char(published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+             FROM world.read_published_post($1)",
+            &[&post_id],
+        )
+        .await
+        .unwrap();
+    check! {
+        pub_row.get::<_, Uuid>(0) => post_id;
+        pub_row.get::<_, String>(1) => "alpha";
+        pub_row.get::<_, Uuid>(2) => event_id;
+        pub_row.get::<_, i32>(3) => 1;
+        pub_row.get::<_, String>(4) => "Good catch-up this week.";
+        pub_row.get::<_, String>(5) => "world";
+        pub_row.get::<_, String>(6) => "2026-12-02T08:00:00Z";
+    }
+
+    let post_cols = query_strs(
+        &owner,
+        "SELECT column_name::text FROM information_schema.columns
+         WHERE table_schema = 'world' AND table_name = 'events'
+           AND column_name IN ('transcript', 'conversation_id', 'room_id')",
+    )
+    .await;
+    check! { post_cols.is_empty() => true; }
+}
+
+#[tokio::test]
+async fn retelling_the_same_event_or_shared_original_counts_as_one_source() {
+    let (db, owner) = open_owner("world_events_retelling").await;
+    let (e1, _, obs1) = commit_regular_event(
+        &owner,
+        "2026-12-01T15:00:00Z",
+        &["alpha", "beta"],
+        "rumor",
+        "The bakery changed its closing hour.",
+        &[],
+        "external",
+        json!({"alpha": "Bakery closed early.", "beta": "Bakery closed early."}),
+    )
+    .await;
+    let p1: Uuid = one(
+        &owner,
+        "SELECT world.publish_post(NULL, $1, 'alpha', 'Bakery closed early today.', '2026-12-01T16:00:00Z')",
+        &[&e1],
+    )
+    .await;
+    let g_from_alpha: Uuid = one(
+        &owner,
+        "SELECT world.record_heard_observation_from_obs(NULL, 'gamma', $1, 'Alpha said bakery closed early.', '2026-12-01T16:10:00Z')",
+        &[&obs1[0]],
+    )
+    .await;
+    let g_from_beta: Uuid = one(
+        &owner,
+        "SELECT world.record_heard_observation_from_obs(NULL, 'gamma', $1, 'Beta said bakery closed early.', '2026-12-01T16:20:00Z')",
+        &[&obs1[1]],
+    )
+    .await;
+    let g_from_post: Uuid = one(
+        &owner,
+        "SELECT world.record_heard_observation_from_post(NULL, 'gamma', $1, '2026-12-01T16:30:00Z')",
+        &[&p1],
+    )
+    .await;
+    // A separate event retelling E1 still resolves to E1's single root source.
+    let e1_ref = format!("world:event:{e1}");
+    let (_, _, obs_retell) = commit_regular_event(
+        &owner,
+        "2026-12-01T17:00:00Z",
+        &["gamma"],
+        "retelling",
+        "Gamma retold the bakery story.",
+        &[e1_ref.as_str()],
+        "external",
+        json!({"gamma": "Retold the bakery story."}),
+    )
+    .await;
+
+    let gamma = agent(&db, "gamma").await;
+    let row = gamma
+        .query_one(
+            "SELECT source_keys, independent_source_count
+             FROM memory.record_world_interpretation(NULL, 'bakery_hours', $1, 'Maybe it closes early.', 'external', now())",
+            &[&vec![g_from_alpha, g_from_beta, g_from_post, obs_retell[0]]],
+        )
+        .await
+        .unwrap();
+    check! {
+        row.get::<_, Vec<String>>(0) => vec![e1_ref.clone()];
+        row.get::<_, i32>(1) => 1;
+    }
+
+    // Two distinct events derived from the same upstream original still count as one source.
+    let (_, _, obs_orig_a) = commit_regular_event(
+        &owner,
+        "2026-12-01T18:00:00Z",
+        &["gamma"],
+        "from_msg_a",
+        "First note from msg 42.",
+        &["msg:42:42:100"],
+        "external",
+        json!({"gamma": "First note from msg 42."}),
+    )
+    .await;
+    let (_, _, obs_orig_b) = commit_regular_event(
+        &owner,
+        "2026-12-01T18:05:00Z",
+        &["gamma"],
+        "from_msg_b",
+        "Second note from msg 42.",
+        &["msg:42:42:100"],
+        "external",
+        json!({"gamma": "Second note from msg 42."}),
+    )
+    .await;
+    let shared_row = gamma
+        .query_one(
+            "SELECT source_keys, independent_source_count
+             FROM memory.record_world_interpretation(NULL, 'shared_orig', $1, 'Still one original.', 'external', now())",
+            &[&vec![obs_orig_a[0], obs_orig_b[0]]],
+        )
+        .await
+        .unwrap();
+    check! {
+        shared_row.get::<_, Vec<String>>(0) => vec!["msg:42:42:100".to_owned()];
+        shared_row.get::<_, i32>(1) => 1;
+    }
+
+    // Adding an unrelated event raises the independent source count to 2.
+    let (e_indep, _, obs_indep) = commit_regular_event(
+        &owner,
+        "2026-12-01T19:00:00Z",
+        &["gamma"],
+        "separate_visit",
+        "Gamma walked past a shuttered door.",
+        &[],
+        "external",
+        json!({"gamma": "Saw the door shuttered."}),
+    )
+    .await;
+    let two_row = gamma
+        .query_one(
+            "SELECT source_keys, independent_source_count
+             FROM memory.record_world_interpretation(NULL, 'bakery_confirmed', $1, 'Two distinct sources.', 'external', now())",
+            &[&vec![g_from_alpha, obs_indep[0]]],
+        )
+        .await
+        .unwrap();
+    let mut want = vec![e1_ref, format!("world:event:{e_indep}")];
+    want.sort();
+    check! {
+        two_row.get::<_, Vec<String>>(0) => want;
+        two_row.get::<_, i32>(1) => 2;
+    }
+}
+
+#[tokio::test]
+async fn correction_and_withdrawal_propagate_to_observations_posts_derived_events_and_recompute_interpretations()
+ {
+    let (db, _owner) = open_owner("world_events_propagation").await;
+    let owner_cfg: tokio_postgres::Config = db.owner_dsn().parse().unwrap();
+    let owner_store = OwnerStore::connect(owner_cfg, 2).await.unwrap();
+    let app_store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+
+    // Commit E1 (participants alpha, beta), E2 derived from E1, E3 independent, and post P1 on E1.
+    let mut oc = owner_store.client().await.unwrap();
+    let otx = oc.transaction().await.unwrap();
+    let e1 = events::commit_event(
+        &otx,
+        &NewEvent {
+            event_id: None,
+            kind: EventKind::Event,
+            occurred_at_rfc3339: "2026-12-01T09:00:00Z".into(),
+            participants: vec!["alpha".into(), "beta".into()],
+            cause: "mistaken_note".into(),
+            caused_by_event_id: None,
+            summary: "Alpha and beta misread the chalkboard.".into(),
+            outcome: None,
+            made_from: Vec::new(),
+            trust_grade: TrustGrade::External,
+            participant_views: BTreeMap::from([
+                ("alpha".into(), "Saw closed sign.".into()),
+                ("beta".into(), "Heard closed sign.".into()),
+            ]),
+        },
+    )
+    .await
+    .unwrap();
+    let alpha_obs_e1 = e1.observation_ids[0];
+    let gamma_obs_e1 = events::record_heard_from_observation(
+        &otx,
+        None,
+        "gamma",
+        alpha_obs_e1,
+        "Alpha mentioned a closed sign.",
+        Some("2026-12-01T09:10:00Z"),
+    )
+    .await
+    .unwrap();
+    let e2 = events::commit_event(
+        &otx,
+        &NewEvent {
+            event_id: None,
+            kind: EventKind::Event,
+            occurred_at_rfc3339: "2026-12-01T09:20:00Z".into(),
+            participants: vec!["alpha".into()],
+            cause: "derived_note".into(),
+            caused_by_event_id: Some(e1.event_id),
+            summary: "Alpha repeated the closed sign.".into(),
+            outcome: None,
+            made_from: vec![format!("world:event:{}", e1.event_id)],
+            trust_grade: TrustGrade::External,
+            participant_views: BTreeMap::from([("alpha".into(), "Repeated closed sign.".into())]),
+        },
+    )
+    .await
+    .unwrap();
+    let e3 = events::commit_event(
+        &otx,
+        &NewEvent {
+            event_id: None,
+            kind: EventKind::Event,
+            occurred_at_rfc3339: "2026-12-01T10:00:00Z".into(),
+            participants: vec!["alpha".into()],
+            cause: "park_walk".into(),
+            caused_by_event_id: None,
+            summary: "Alpha walked past the quiet pond.".into(),
+            outcome: None,
+            made_from: Vec::new(),
+            trust_grade: TrustGrade::External,
+            participant_views: BTreeMap::from([("alpha".into(), "Walked by the pond.".into())]),
+        },
+    )
+    .await
+    .unwrap();
+    let alpha_obs_e3 = e3.observation_ids[0];
+    let p1 = events::publish_post(
+        &otx,
+        None,
+        e1.event_id,
+        "alpha",
+        "The shop looked closed.",
+        Some("2026-12-01T09:30:00Z"),
+    )
+    .await
+    .unwrap();
+    otx.commit().await.unwrap();
+
+    // Alpha records one interpretation built only on E1 and one mixed across E1 + E3.
+    let (i_only_e1, i_mixed) = app_store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let only = interpretations::record(
+                tx,
+                &NewInterpretation {
+                    interpretation_id: None,
+                    subject_key: "only_e1".into(),
+                    observation_ids: vec![alpha_obs_e1],
+                    text: "Shop is definitely closed.".into(),
+                    trust_grade: "external".into(),
+                    at_rfc3339: None,
+                },
+            )
+            .await?;
+            let mixed = interpretations::record(
+                tx,
+                &NewInterpretation {
+                    interpretation_id: None,
+                    subject_key: "mixed".into(),
+                    observation_ids: vec![alpha_obs_e1, alpha_obs_e3],
+                    text: "Closed sign and a quiet pond.".into(),
+                    trust_grade: "external".into(),
+                    at_rfc3339: None,
+                },
+            )
+            .await?;
+            Ok((only.interpretation_id, mixed.interpretation_id))
+        })
+        .await
+        .unwrap();
+    let i_gamma = app_store
+        .scoped(&AgentId::new("gamma"), async |tx| {
+            Ok(interpretations::record(
+                tx,
+                &NewInterpretation {
+                    interpretation_id: None,
+                    subject_key: "heard_e1".into(),
+                    observation_ids: vec![gamma_obs_e1],
+                    text: "Gamma heard it closed.".into(),
+                    trust_grade: "external".into(),
+                    at_rfc3339: None,
+                },
+            )
+            .await?
+            .interpretation_id)
+        })
+        .await
+        .unwrap();
+
+    // Withdraw E1: E1, derived E2, all observations (including gamma's heard obs), and P1 withdraw.
+    let otx = oc.transaction().await.unwrap();
+    let withdrawn =
+        events::withdraw_event(&otx, e1.event_id, Some(1), Some("2026-12-01T11:00:00Z"))
+            .await
+            .unwrap();
+    otx.commit().await.unwrap();
+    assert!(withdrawn.withdrawn_event_ids.contains(&e1.event_id));
+    assert!(withdrawn.withdrawn_event_ids.contains(&e2.event_id));
+    assert!(withdrawn.withdrawn_observation_ids.contains(&gamma_obs_e1));
+    assert_eq!(withdrawn.withdrawn_post_ids, vec![p1]);
+
+    // Post is no longer readable, and repeating withdrawal is idempotent.
+    let otx = oc.transaction().await.unwrap();
+    check! {
+        events::read_published_post(&otx, p1).await.unwrap() => None;
+        events::withdraw_event(&otx, e1.event_id, None, Some("2026-12-01T11:05:00Z"))
+            .await
+            .unwrap()
+            .withdrawn_event_ids
+            .is_empty() => true;
+    }
+    otx.commit().await.unwrap();
+
+    // Gamma's interpretation is withdrawn and scrubbed; alpha's mixed interpretation is stale
+    // with only E3 surviving and stale text scrubbed.
+    let gamma_rows = app_store
+        .scoped(&AgentId::new("gamma"), async |tx| {
+            interpretations::list_for_agent(tx).await
+        })
+        .await
+        .unwrap();
+    check! {
+        gamma_rows[0].interpretation_id => i_gamma;
+        gamma_rows[0].state => "withdrawn";
+        gamma_rows[0].text => "";
+        gamma_rows[0].independent_source_count => 0;
+    }
+
+    let alpha_rows = app_store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            interpretations::list_for_agent(tx).await
+        })
+        .await
+        .unwrap();
+    let only_row = alpha_rows
+        .iter()
+        .find(|r| r.interpretation_id == i_only_e1)
+        .unwrap();
+    let mixed_row = alpha_rows
+        .iter()
+        .find(|r| r.interpretation_id == i_mixed)
+        .unwrap();
+    check! {
+        only_row.state => "withdrawn";
+        only_row.text => "";
+        mixed_row.state => "stale";
+        mixed_row.text => "";
+        mixed_row.event_ids => vec![e3.event_id];
+        mixed_row.observation_ids => vec![alpha_obs_e3];
+        mixed_row.independent_source_count => 1;
+    }
+
+    // Stale pre-withdrawal revision is rejected; current stale revision recomputes cleanly.
+    let (stale_ok, fresh_ok) = app_store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let stale = interpretations::recompute(tx, i_mixed, 1, "Stale write.", None).await?;
+            let fresh = interpretations::recompute(
+                tx,
+                i_mixed,
+                mixed_row.revision,
+                "Only the quiet pond remains.",
+                Some("2026-12-01T11:10:00Z"),
+            )
+            .await?;
+            Ok((stale, fresh))
+        })
+        .await
+        .unwrap();
+    check! {
+        stale_ok => false;
+        fresh_ok => true;
+    }
+
+    // Now test correction rev 1 -> rev 2 on a fresh event, removing participant beta.
+    let otx = oc.transaction().await.unwrap();
+    let e4 = events::commit_event(
+        &otx,
+        &NewEvent {
+            event_id: None,
+            kind: EventKind::PrivateExchange,
+            occurred_at_rfc3339: "2026-12-02T09:00:00Z".into(),
+            participants: vec!["alpha".into(), "beta".into()],
+            cause: "schedule_mixup".into(),
+            caused_by_event_id: None,
+            summary: "Alpha met beta and gamma.".into(),
+            outcome: Some(PrivateExchangeOutcome {
+                summary: "Tentative Friday plan.".into(),
+                agreement: Some("friday".into()),
+                mood_shift: None,
+                tags: vec!["plan".into()],
+            }),
+            made_from: Vec::new(),
+            trust_grade: TrustGrade::External,
+            participant_views: BTreeMap::from([
+                ("alpha".into(), "Met beta at 9.".into()),
+                ("beta".into(), "Met alpha at 9.".into()),
+            ]),
+        },
+    )
+    .await
+    .unwrap();
+    let p4 = events::publish_post(
+        &otx,
+        None,
+        e4.event_id,
+        "alpha",
+        "Plans moved to Friday.",
+        Some("2026-12-02T09:15:00Z"),
+    )
+    .await
+    .unwrap();
+    let corrected = events::correct_event(
+        &otx,
+        &EventCorrection {
+            event_id: e4.event_id,
+            expected_revision: 1,
+            occurred_at_rfc3339: "2026-12-02T09:00:00Z".into(),
+            participants: vec!["alpha".into(), "gamma".into()],
+            cause: "corrected_attendees".into(),
+            summary: "Alpha met gamma, not beta.".into(),
+            outcome: Some(PrivateExchangeOutcome {
+                summary: "Confirmed Saturday plan.".into(),
+                agreement: Some("saturday".into()),
+                mood_shift: None,
+                tags: vec!["plan".into()],
+            }),
+            made_from: Vec::new(),
+            trust_grade: TrustGrade::External,
+            participant_views: BTreeMap::from([
+                ("alpha".into(), "Met gamma at 9.".into()),
+                ("gamma".into(), "Met alpha at 9.".into()),
+            ]),
+            corrected_at_rfc3339: Some("2026-12-02T10:00:00Z".into()),
+        },
+    )
+    .await
+    .unwrap();
+    otx.commit().await.unwrap();
+
+    check! {
+        corrected.new_revision => 2;
+        corrected.superseded_observation_ids.len() => 2;
+        corrected.withdrawn_post_ids => vec![p4];
+    }
+
+    let beta_active = app_store
+        .scoped(&AgentId::new("beta"), async |tx| {
+            events::list_active_observations(tx).await
+        })
+        .await
+        .unwrap();
+    check! { beta_active.is_empty() => true; }
+
+    let gamma_active = app_store
+        .scoped(&AgentId::new("gamma"), async |tx| {
+            events::list_active_observations(tx).await
+        })
+        .await
+        .unwrap();
+    check! {
+        gamma_active.len() => 1;
+        gamma_active[0].event_revision => 2;
+        gamma_active[0].detail => "Met alpha at 9.";
+        gamma_active[0].origin => FictionOrigin::World;
+    }
+
+    let otx = oc.transaction().await.unwrap();
+    check! { events::read_published_post(&otx, p4).await.unwrap() => None; }
+    otx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn server_sets_fiction_origin_separate_from_trust_grade_and_blocks_marking_real() {
+    let (db, owner) = open_owner("world_events_origin_immutable").await;
+    let (event_id, _, obs_ids) = commit_regular_event(
+        &owner,
+        "2026-12-01T20:00:00Z",
+        &["alpha"],
+        "owner_cited_story",
+        "A fictional scene built near an owner grade.",
+        &[],
+        "owner",
+        json!({"alpha": "Fictional walk with owner trust grade."}),
+    )
+    .await;
+    let post_id: Uuid = one(
+        &owner,
+        "SELECT world.publish_post(NULL, $1, 'alpha', 'Fictional post.', '2026-12-01T21:00:00Z')",
+        &[&event_id],
+    )
+    .await;
+    let alpha = agent(&db, "alpha").await;
+    let interp_id: Uuid = one(
+        &alpha,
+        "SELECT interpretation_id
+         FROM memory.record_world_interpretation(NULL, 'fiction', $1, 'Fictional reading.', 'owner', now())",
+        &[&vec![obs_ids[0]]],
+    )
+    .await;
+
+    // Trust grade is separate from fiction origin: even trust_grade = 'owner' stays origin = 'world'.
+    check! {
+        r2::<String, String>(&owner, "SELECT origin, trust_grade FROM world.events WHERE event_id = $1", &[&event_id]).await
+            => ("world".into(), "owner".into());
+        r2::<String, String>(&owner, "SELECT origin, trust_grade FROM world.observations WHERE observation_id = $1", &[&obs_ids[0]]).await
+            => ("world".into(), "owner".into());
+        r2::<String, String>(&owner, "SELECT origin, trust_grade FROM world.posts WHERE post_id = $1", &[&post_id]).await
+            => ("world".into(), "owner".into());
+        r2::<String, String>(&alpha, "SELECT origin, trust_grade FROM memory.world_interpretations WHERE interpretation_id = $1", &[&interp_id]).await
+            => ("world".into(), "owner".into());
+    }
+
+    // Even the table owner cannot mark any World record real or insert with a non-world origin.
+    refused! { &owner, SqlState::CHECK_VIOLATION =>
+        "UPDATE world.events SET origin = 'real'";
+        "UPDATE world.observations SET origin = 'real'";
+        "UPDATE world.posts SET origin = 'real'";
+        "UPDATE memory.world_interpretations SET origin = 'real'";
+        "INSERT INTO world.events (occurred_at, participants, cause, summary, origin) VALUES (now(), ARRAY['alpha'], 'c', 's', 'real')";
+        "INSERT INTO memory.world_interpretations (agent_id, subject_key, event_ids, observation_ids, source_keys, independent_source_count, text, origin) VALUES ('alpha', 's', ARRAY[gen_random_uuid()], ARRAY[gen_random_uuid()], ARRAY['k'], 1, 't', 'real')";
+    }
+}

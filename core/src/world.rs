@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod context;
+pub mod events;
 pub(crate) mod folders;
 pub(crate) mod others;
 
