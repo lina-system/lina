@@ -1598,7 +1598,7 @@ async fn setup(
             .map(|r| r.get::<_, String>(0)),
     );
     if kind == Kind::App {
-        notes.extend(crate::permissions::ask::todo::withdrawn(tx, turn.id).await?);
+        notes.extend(crate::talk::tool_calls::withdrawn(tx, turn.id).await?);
         notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
     let final_record = kind == Kind::Goal && session::final_record(tx, turn).await?;
@@ -3273,7 +3273,7 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
     let res = turn
         .scoped(&services.store, async |tx| {
             // Withdraw opened cards before updating turn state (goals mutations take events lock first).
-            crate::permissions::ask::todo::withdraw(tx, turn.id).await?;
+            crate::talk::tool_calls::withdraw(tx, turn.id).await?;
             super::approval::interrupted(tx, turn.id).await?;
             super::awaiting::stopped(tx, turn).await?;
             if super::interrupted(tx, turn).await? {

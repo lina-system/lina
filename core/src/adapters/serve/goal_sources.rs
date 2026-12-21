@@ -20,14 +20,14 @@ use crate::views::{self, Access, Can, FileRef, access::DeskAccess};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Selection {
+pub(crate) struct Selection {
     pub goal: Uuid,
     file: FileRef,
     identity: String,
     version: String,
 }
 
-pub(super) fn unavailable() -> Refusal {
+pub(crate) fn unavailable() -> Refusal {
     Refusal::not_found(
         "goal_source_unavailable",
         "the goal or selected source is unavailable",
@@ -109,32 +109,37 @@ const WORK: &str = "SELECT g.agent, n.keeper, t.added_turn, g.conversation_id
     JOIN public.nodes n ON n.node_id = r.node_id
     WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND g.state = 'open'
       AND t.added_turn IS NOT NULL AND n.removed_at IS NULL";
-const SOURCE: &str = "SELECT message_id, native -> 'desk_source' FROM talk.messages
-    WHERE agent_id = $1 AND conversation_id = $2 AND turn_id = $3 AND role = 'user' AND speaker = 'owner'
-      AND native ? 'desk_source'";
-pub(super) async fn check_retry(
+const HANDOFF_GUARD: &str =
+    "SELECT t.added_turn FROM goals.runs r JOIN public.nodes n USING (node_id)
+    JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
+    WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND g.state = 'open'
+      AND n.removed_at IS NULL AND n.keeper = $3 AND g.agent = $4 AND t.added_turn = $5";
+const LINKS_FILES: &str = "SELECT t.added_turn, t.task_id, r.run_id, a.repo, a.name, a.commit, r.result
+    FROM goals.tasks t
+    LEFT JOIN goals.runs r ON r.task_id = t.task_id AND r.state IN ('proven', 'accepted')
+    LEFT JOIN goals.artifacts a ON a.run_id = r.run_id AND a.name <> 'RESULT.md' AND a.commit IS NOT NULL AND a.repo IS NOT NULL
+    WHERE t.goal_id = $1 AND t.added_turn = ANY($2)
+    ORDER BY t.added_turn, t.n, r.attempt, a.name";
+
+pub(crate) async fn check_retry(
     app: &App,
     agent: &AgentId,
     conversation: Uuid,
     id: Uuid,
 ) -> Result<(), Refusal> {
     app.scoped(agent, async |tx| {
-        Ok(tx
-            .query_opt(SOURCE, &[&agent.as_str(), &conversation.to_string(), &id])
-            .await?)
+        crate::talk::queries::desk_source_of_owner_turn(
+            tx,
+            agent.as_str(),
+            &conversation.to_string(),
+            id,
+        )
+        .await
     })
     .await?
     .ok_or_else(unavailable)?;
     Ok(())
 }
-
-const HANDOFF: &str = "UPDATE talk.messages SET native = native || jsonb_build_object('sent_sources',
-        CASE WHEN $4::uuid IS NULL THEN coalesce(native -> 'sent_sources', '{}') - $2::uuid::text
-             ELSE coalesce(native -> 'sent_sources', '{}') || jsonb_build_object($2::uuid::text, $4::uuid) END)
-    WHERE message_id = $1 AND EXISTS (SELECT FROM goals.runs r JOIN public.nodes n USING (node_id)
-        JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
-        WHERE r.run_id = $2 AND r.claim = $3 AND r.state = 'running' AND g.state = 'open'
-          AND n.removed_at IS NULL AND n.keeper = $5 AND g.agent = $6 AND t.added_turn = talk.messages.turn_id)";
 
 pub(super) async fn handoff(
     app: &App,
@@ -155,18 +160,21 @@ pub(super) async fn handoff(
     let worker: String = task.get(1);
     let turn: Uuid = task.get(2);
     let conversation: Uuid = task.get(3);
-    let Some(row) = app
+    let Some((id, source_val)) = app
         .scoped(&agent, async |tx| {
-            Ok(tx
-                .query_opt(SOURCE, &[&agent.as_str(), &conversation.to_string(), &turn])
-                .await?)
+            crate::talk::queries::desk_source_of_owner_turn(
+                tx,
+                agent.as_str(),
+                &conversation.to_string(),
+                turn,
+            )
+            .await
         })
         .await?
     else {
         return Ok(None);
     };
-    let id: i64 = row.get(0);
-    let Ok(source) = serde_json::from_value::<DeskSource>(row.get(1)) else {
+    let Ok(source) = serde_json::from_value::<DeskSource>(source_val) else {
         return Ok(None);
     };
     // A usage limit can queue the same run for another worker. Replace or clear its previous receipt.
@@ -174,12 +182,17 @@ pub(super) async fn handoff(
     let receipt = words.as_ref().map(|_| Uuid::new_v4());
     let recorded = app
         .scoped(&agent, async |tx| {
-            Ok(tx
-                .execute(
-                    HANDOFF,
-                    &[&id, &run, &claim, &receipt, &worker, &agent.as_str()],
+            if tx
+                .query_opt(
+                    HANDOFF_GUARD,
+                    &[&run, &claim, &worker, &agent.as_str(), &turn],
                 )
-                .await?)
+                .await?
+                .is_none()
+            {
+                return Ok(0);
+            }
+            crate::talk::queries::set_sent_source(tx, id, turn, run, receipt).await
         })
         .await?;
     if let (1, Some(receipt), Some(words)) = (recorded, receipt, words) {
@@ -194,15 +207,6 @@ pub(super) async fn handoff(
     }
     Ok(None)
 }
-
-const LINKS: &str = "SELECT m.turn_id, m.native -> 'desk_source', t.task_id, r.run_id, a.repo, a.name, a.commit,
-        m.native -> 'sent_sources' ->> r.run_id::text, r.result
-    FROM talk.messages m LEFT JOIN goals.tasks t ON t.added_turn = m.turn_id AND t.goal_id = $3
-    LEFT JOIN goals.runs r ON r.task_id = t.task_id AND r.state IN ('proven', 'accepted')
-    LEFT JOIN goals.artifacts a ON a.run_id = r.run_id AND a.name <> 'RESULT.md' AND a.commit IS NOT NULL AND a.repo IS NOT NULL
-    WHERE m.agent_id = $1 AND m.conversation_id = $2 AND m.role = 'user' AND m.speaker = 'owner'
-      AND m.native ? 'desk_source' AND ($4::uuid IS NULL OR m.turn_id = $4)
-    ORDER BY m.message_id, t.n, r.attempt, a.name";
 
 fn evidence(receipt: Option<&str>, report: Option<&str>, name: &str) -> &'static str {
     let Some(id) = receipt else {
@@ -233,28 +237,30 @@ pub(super) async fn list(
         .shared(async |tx| goals::session::of_goal(tx, GoalId(id)).await)
         .await?
         .ok_or_else(items::unknown_item)?;
-    let rows = app
+    let (msg_rows, file_rows) = app
         .scoped(&goal.agent, async |tx| {
-            Ok(tx
-                .query(
-                    LINKS,
-                    &[
-                        &goal.agent.as_str(),
-                        &goal.conversation.to_string(),
-                        &id,
-                        &requested,
-                    ],
-                )
-                .await?)
+            let msgs = crate::talk::queries::desk_source_rows(
+                tx,
+                goal.agent.as_str(),
+                &goal.conversation.to_string(),
+                requested,
+            )
+            .await?;
+            let turns: Vec<Uuid> = msgs.iter().map(|(turn, _, _)| *turn).collect();
+            let files = if turns.is_empty() {
+                Vec::new()
+            } else {
+                tx.query(LINKS_FILES, &[&id, &turns]).await?
+            };
+            Ok((msgs, files))
         })
         .await?;
     let mut sources = Vec::<Value>::new();
     let mut previous = None;
-    for row in rows {
-        let turn: Uuid = row.get(0);
+    for (turn, source_val, sent_sources) in msg_rows {
         if previous != Some(turn) {
             let mut link = json!({"instruction": turn, "files": []});
-            if let Ok(source) = serde_json::from_value::<DeskSource>(row.get(1))
+            if let Ok(source) = serde_json::from_value::<DeskSource>(source_val)
                 && let Some(words) = source.read(&app, goal.agent.as_str(), None).await
             {
                 link["origin"] =
@@ -266,27 +272,35 @@ pub(super) async fn list(
             sources.push(link);
             previous = Some(turn);
         }
-        let Some(commit) = row.get::<_, Option<String>>(6) else {
-            continue;
-        };
-        let repo: String = row.get(4);
-        let name: String = row.get(5);
-        let path = forge::path(id, &name);
-        let Ok((_, version)) = desk::forge(&app)?
-            .read_version(&repo, Some(&commit), &path)
-            .await
-        else {
-            continue;
-        };
-        let link = sources.last_mut().expect("one entry per instruction");
-        let mut file = json!({"run":row.get::<_,Uuid>(3), "task":row.get::<_,Uuid>(2), "repo":repo, "path":path, "commit":commit, "version":version});
-        if link.get("origin").is_some() {
-            file["evidence"] = json!(evidence(row.get(7), row.get(8), &name));
+        let matching = file_rows.iter().filter(|r| r.get::<_, Uuid>(0) == turn);
+        for row in matching {
+            let Some(commit) = row.get::<_, Option<String>>(5) else {
+                continue;
+            };
+            let repo: String = row.get(3);
+            let name: String = row.get(4);
+            let path = forge::path(id, &name);
+            let Ok((_, version)) = desk::forge(&app)?
+                .read_version(&repo, Some(&commit), &path)
+                .await
+            else {
+                continue;
+            };
+            let run_id: Uuid = row.get(2);
+            let receipt = sent_sources
+                .as_ref()
+                .and_then(|m| m.get(run_id.to_string()))
+                .and_then(Value::as_str);
+            let link = sources.last_mut().expect("one entry per instruction");
+            let mut file = json!({"run": run_id, "task": row.get::<_, Uuid>(1), "repo": repo, "path": path, "commit": commit, "version": version});
+            if link.get("origin").is_some() {
+                file["evidence"] = json!(evidence(receipt, row.get(6), &name));
+            }
+            link["files"]
+                .as_array_mut()
+                .expect("files is an array")
+                .push(file);
         }
-        link["files"]
-            .as_array_mut()
-            .expect("files is an array")
-            .push(file);
     }
     Ok((
         [(header::CACHE_CONTROL, "no-store")],

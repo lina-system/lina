@@ -1741,15 +1741,20 @@ async fn watch(
         && report.exit_code == Some(0)
         && let Some(memo) = report.result.as_deref().and_then(RunResult::parse)
         && memo.result == Outcome::Done
-        && let Err(reason) =
+        && let Err(error) =
             lina_core::wire::worker::Journal::completed_lines(&folder.root, gate.held.run)
-                .map_err(|_| "missing completed journal")
+                .map_err(|_| {
+                    lina_core::goals::contract::kit::steps::StepError::reason(
+                        lina_core::goals::contract::kit::steps::MISSING_JOURNAL,
+                    )
+                })
                 .and_then(|lines| {
                     lina_core::goals::contract::kit::steps::verify(&memo.body, &lines, requested)
                 })
     {
-        note(&folder.log, reason);
-        report.line = Some(reason.into());
+        let reason = error.to_string();
+        note(&folder.log, &reason);
+        report.line = Some(reason);
         report.cause = Cause::Stopped;
     } else if let Some(checkout) = checkout
         && report.cause == Cause::Exit
@@ -1818,12 +1823,13 @@ pub async fn drive(
             return None;
         }
     };
-    // Cover preparation, start, and watch wall phases plus teardown so a live short-wall run
-    // is ended by `watch` enforcing `limits.wall`, never killed early by the node's own sweep.
+    // Cover preparation, start, watch, final push, and post-run checking so the node's own
+    // sweep does not kill a live short-wall run or reclaim its warm volume/temp dir early.
     let owner_ttl = limits
         .wall
         .saturating_mul(3)
-        .saturating_add(Duration::from_secs(60));
+        .saturating_add(PUSH_LIMIT)
+        .saturating_add(Duration::from_secs(check::CHECK_OWNER_MIN_TTL_SECS as u64));
     let owner = match Owner::for_run(given.run, given.goal, owner_ttl).map(|o| {
         o.with_node(node_id_for_folder(&node_root))
             .with_claim_generation(given.claim_generation)
@@ -2077,6 +2083,7 @@ pub async fn drive(
     } else {
         None
     };
+    let check_volume = volume.clone();
     let led = ties.led;
     let samples = container.and_then(|_| Samples::for_run(&run_temp.tmp, &given));
     let wall = Instant::now() + limits.wall;
@@ -2240,15 +2247,31 @@ pub async fn drive(
         return prepare(stop, false, report).await;
     }
     let pending = prepare(stop, true, report).await?;
+    let check_target = match pinned_container.as_ref() {
+        Some(config) => check::Target::Container(Box::new(check::ContainerTarget {
+            node_root: node_root.clone(),
+            config: config.clone(),
+            owner: owner.clone(),
+            volume: check_volume.clone(),
+            reservation: given.reservation,
+        })),
+        None => check::Target::Host,
+    };
     let mut last_attempt = false;
     loop {
         match pending.deliver(core).await {
             Ok(request) => {
                 // Poll drops the old claim on entry to checking. Only the check deadline applies now.
                 if let Some(request) = request
-                    && let Err(e) =
-                        check::finish(core, held.run, &folder, request, pending.file.as_deref())
-                            .await
+                    && let Err(e) = check::finish(
+                        core,
+                        held.run,
+                        &folder,
+                        request,
+                        pending.file.as_deref(),
+                        &check_target,
+                    )
+                    .await
                 {
                     note(&folder.log, e);
                 }
@@ -2258,7 +2281,12 @@ pub async fn drive(
         }
         if last_attempt {
             if let Some(file) = pending.file {
-                crate::outbox::retry(&node_root, core, file);
+                // Returning drops ActiveRunGuard and lets run_sweep reclaim the run's container resources.
+                let target = match check_target {
+                    check::Target::Container(_) => check::Target::ContainerUnavailable,
+                    other => other,
+                };
+                crate::outbox::retry(&node_root, core, file, target);
             }
             return None;
         }

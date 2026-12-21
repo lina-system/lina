@@ -1074,9 +1074,10 @@ async fn intake_file(agent: &str, flags: &[&str]) -> Result<(), Error> {
 async fn turn_failure(client: &Client, id: &str) -> Result<(), Error> {
     let missing = || Error::NoFailedTurn(id.to_owned());
     let turn = Uuid::parse_str(id).map_err(|_| missing())?;
-    let sql = "SELECT coalesce(cause, 'unknown'), coalesce(error, '') FROM talk.turns WHERE turn_id = $1 AND state = 'failed'";
-    let row = client.query_opt(sql, &[&turn]).await?.ok_or_else(missing)?;
-    println!("{}: {}", row.get::<_, &str>(0), row.get::<_, &str>(1));
+    let (cause, error) = lina_core::talk::queries::turn_failure(client, turn)
+        .await?
+        .ok_or_else(missing)?;
+    println!("{cause}: {error}");
     Ok(())
 }
 

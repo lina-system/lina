@@ -11,12 +11,6 @@ const GOAL: &str =
 const GOALS: &str = "SELECT goal_id::text || ' ' || title FROM goals.goals
     WHERE agent = $1 AND state <> 'done'
     ORDER BY created_at, goal_id";
-const POINT: &str = "UPDATE talk.messages
-    SET native = (coalesce(native, '{}') - 'told')
-        || jsonb_build_object('ref', jsonb_build_object('kind', 'item', 'id', $2::text))
-    WHERE message_id = (SELECT message_id FROM talk.messages
-                        WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
-                        ORDER BY message_id DESC LIMIT 1)";
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
@@ -44,7 +38,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     };
                     return refuse(msg);
                 };
-                if tx.execute(POINT, &[&ctx.turn, &goal.to_string()]).await? == 0 {
+                if crate::talk::queries::point_owner_message_at_goal(tx, ctx.turn, &goal.to_string()).await? == 0 {
                     return refuse("This turn holds no message of the person's to pass on.");
                 }
                 Ok(json!({"told": title}))

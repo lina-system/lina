@@ -207,6 +207,12 @@ async fn untold_non_ended_and_dropped_parts_produce_no_batch_until_end_row_arriv
         extract_input.contains("Done when: vendors.md lists five vendors"),
         "{extract_input}"
     );
+    let verify_system = reqs[1].body["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        verify_system.contains("task title from <context>")
+            && verify_system.contains("never supports deliverables, counts, requirements"),
+        "verifier contract must allow naming the ended part by task title while rejecting context-only details: {verify_system}"
+    );
     let verify_input = reqs[1].body["messages"][1]["content"].as_str().unwrap();
     assert!(
         verify_input.contains("Conclusions:\n1. Beta stopped Find vendors: no vendor ships here."),
