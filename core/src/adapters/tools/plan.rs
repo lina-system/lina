@@ -1,6 +1,6 @@
 //! plan: adds/drops tasks, records decisions, and sets the goal's status line in one commit.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -112,6 +112,8 @@ struct Add {
     #[serde(default)]
     after: Vec<i32>,
     #[serde(default)]
+    waits_on: Option<Vec<String>>,
+    #[serde(default)]
     needs: Value,
     #[serde(default)]
     secrets: Vec<secrets::Entry>,
@@ -199,6 +201,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "tool": {"type": "string", "description": "A machine tool the work needs, one a joined machine offers as proven, e.g. 'transcribe'; left out, the worker engine runs it. An outside coding app named here is replaced by the engine; an external agent ('omo', for long orchestration) runs as named, on a machine that enabled it, and only when named"},
                     "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after. Never an agent that handed this goal's work down to you, and a chain goes at most three hand-offs deep"},
                     "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
+                    "waits_on": {"type": "array", "items": {"type": "string"}, "description": "Held judgements this task waits on: the said text of an agent tier 3 decided entry (in this call or an earlier call on this goal) or a judgement to-do id. Pass [] only when this task does not depend on any judgement in this call; leave it out when unclear, and the task waits on every judgement this call opens or reuses."},
                     "needs": {
                         "type": "object",
                         "description": "What the machine that runs it must have; left out, any machine. Not on a handed part",
@@ -369,7 +372,8 @@ async fn change(
     let tried = attempts::earlier(tx, &goal.agent, ctx.turn, ctx.conv).await?;
     let mut kept = Vec::new();
     let mut fresh = Vec::with_capacity(add.len());
-    for task in add {
+    let mut fresh_waits = Vec::with_capacity(add.len());
+    for (task, raw) in add.iter().zip(&args.add) {
         let matched: Vec<i32> = kept
             .iter()
             .map(|k: &Value| k["n"].as_i64().unwrap_or_default() as i32)
@@ -382,7 +386,10 @@ async fn change(
         };
         match row {
             Some(r) => kept.push(json!({"n": r.get::<_, i32>(0), "title": r.get::<_, &str>(1), "state": r.get::<_, &str>(2)})),
-            None => fresh.push(task.clone()),
+            None => {
+                fresh.push(task.clone());
+                fresh_waits.push(raw.waits_on.as_deref());
+            }
         }
     }
     let add = fresh.as_slice();
@@ -501,6 +508,25 @@ async fn change(
             task.needs.instruction = Some(message);
         }
     }
+    let mut current_judgements: HashSet<&str> = HashSet::new();
+    let mut current_non_judgements: HashSet<&str> = HashSet::new();
+    for (d, msg) in args.decided.iter().zip(&cited) {
+        let said = d.said.trim();
+        if msg.is_none() && d.tier == 3 {
+            current_judgements.insert(said);
+        } else {
+            current_non_judgements.insert(said);
+        }
+    }
+    let resolved_existing = resolve_waits(
+        tx,
+        goal.id,
+        &fresh,
+        &fresh_waits,
+        &current_judgements,
+        &current_non_judgements,
+    )
+    .await?;
     let add = fresh.as_slice();
     let takers = takers(tx, goal.id, &goal.agent, add).await?;
     // Before the new tasks are saved: they are planned by the corrected criteria.
@@ -542,6 +568,7 @@ async fn change(
     }
     let mut kept_decided = Vec::new();
     let mut grounds = Vec::new();
+    let mut grounds_by_said: HashMap<&str, Vec<TodoId>> = HashMap::new();
     // One turn may call plan more than once, so each call keys its to-dos apart.
     let call = Uuid::new_v4();
     for (i, (d, msg)) in args.decided.iter().zip(cited).enumerate() {
@@ -561,7 +588,9 @@ async fn change(
             if reuses_saved {
                 kept_decided.push(d.said.as_str());
                 for r in kept_ground {
-                    grounds.push(TodoId(r.get(0)));
+                    let todo = TodoId(r.get(0));
+                    grounds.push(todo);
+                    grounds_by_said.entry(d.said.trim()).or_default().push(todo);
                 }
                 continue;
             }
@@ -587,8 +616,8 @@ async fn change(
             },
         )
         .await?;
-        // A decision on the person's ground that they did not say is theirs to answer, and the tasks this call adds
-        // wait for that answer (lina#572).
+        // A decision on the person's ground that they did not say is theirs to answer; each task holds on the
+        // judgements it names in waits_on, on none for waits_on: [], or on all of this call's when omitted (lina#2171).
         if msg.is_none() && d.tier == 3 {
             let once = format!("ground:{}:{call}:{i}", ctx.turn);
             let new = NewTodo {
@@ -612,10 +641,31 @@ async fn change(
                 point::card(tx, chat, todo.0, None).await?;
             }
             grounds.push(todo);
+            grounds_by_said.entry(d.said.trim()).or_default().push(todo);
         }
     }
-    if !grounds.is_empty() {
-        goals::tasks_hold(tx, &added, &grounds).await?;
+    for (task, waits) in added.iter().zip(&fresh_waits) {
+        let mut hold = match waits {
+            None => grounds.clone(),
+            Some(refs) => {
+                let mut ids = Vec::new();
+                for raw in *refs {
+                    let key = raw.trim();
+                    if let Some(todos) = grounds_by_said
+                        .get(key)
+                        .or_else(|| resolved_existing.get(key))
+                    {
+                        ids.extend_from_slice(todos);
+                    }
+                }
+                ids
+            }
+        };
+        let mut seen = HashSet::new();
+        hold.retain(|id| seen.insert(id.0));
+        if !hold.is_empty() {
+            goals::tasks_hold(tx, &[*task], &hold).await?;
+        }
     }
     if let Some(line) = &args.line {
         goals::line_set(tx, goal.id.0, line).await?;
@@ -650,6 +700,46 @@ async fn change(
         });
     }
     Ok(out)
+}
+
+async fn resolve_waits<'a>(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    fresh: &[NewTask],
+    fresh_waits: &[Option<&'a [String]>],
+    current_judgements: &HashSet<&str>,
+    current_non_judgements: &HashSet<&str>,
+) -> Result<HashMap<&'a str, Vec<TodoId>>, ToolErr> {
+    let mut existing: HashMap<&'a str, Vec<TodoId>> = HashMap::new();
+    for (task, waits) in fresh.iter().zip(fresh_waits) {
+        let Some(refs) = *waits else { continue };
+        for raw in refs {
+            let key = raw.trim();
+            if current_judgements.contains(key) {
+                continue;
+            }
+            ensure!(
+                !current_non_judgements.contains(key),
+                format!(
+                    "waits_on of '{}' names '{key}', which opens no judgement to-do",
+                    task.title
+                )
+            );
+            if existing.contains_key(key) {
+                continue;
+            }
+            let found = goals::judgement_todos(tx, goal, key).await?;
+            ensure!(
+                !found.is_empty(),
+                format!(
+                    "waits_on of '{}' names unknown judgement '{key}' in this goal",
+                    task.title
+                )
+            );
+            existing.insert(key, found);
+        }
+    }
+    Ok(existing)
 }
 
 async fn takers<'a>(
@@ -739,6 +829,15 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
                     "For a code source, name the web material or uploaded file in what, e.g. 'web: release notes' or 'upload: rates.csv'. Remove local steps and skips from proof. The node checks them in the memo's Steps section.");
             }
         }
+        ensure!(
+            task.waits_on
+                .as_deref()
+                .is_none_or(|waits| waits.iter().all(|w| !w.trim().is_empty())),
+            format!(
+                "every waits_on entry of '{}' must name a held judgement",
+                task.title
+            )
+        );
         ensure!(matches!(task.kind, AddKind::Code) || !names_branch(&task.proof), format!("only a code task pushes a branch to prove, and '{}' is not one", task.title));
         ensure!(task.tool.as_deref() != Some("subagent"), format!("the task '{}' names the tool subagent, which no longer exists: for a short look-up, call the task tool in this goal session; for longer work, plan a run on a machine, leaving tool out or naming one of the proven tools", task.title));
         let bad_n = |m: String| err(format!("the needs of '{}': {m}", task.title));

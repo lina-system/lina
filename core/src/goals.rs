@@ -143,7 +143,8 @@ pub use todo::{
     todo_show, todo_wait, todos_default_due, todos_due, todos_idle, went_ahead,
 };
 pub(crate) use todo::{
-    OpenTitle, approved_mcp, todo_check_off, todo_defer, todo_lock_reply, todos_titled, tomorrow,
+    OpenTitle, approved_mcp, judgement_todos, todo_check_off, todo_defer, todo_lock_reply,
+    todos_titled, tomorrow,
 };
 
 macro_rules! id_types {
