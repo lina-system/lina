@@ -680,6 +680,82 @@ async fn recovered_reused_approval_call_matches_original_wire_id() {
 }
 
 #[tokio::test]
+async fn discarded_reused_approval_call_emits_replay_visible_orphan_warning() {
+    let db = support::database("crash_reused_discarded");
+    alpha(&db);
+    let owner = owner_client(&db).await;
+    let conv = Uuid::new_v4();
+    let turn = Uuid::new_v4();
+    seed_turn(&owner, "alpha", conv, turn, "app", "running").await;
+    let wire_id = "call_approve";
+    let record_id = format!("{wire_id}:{turn}");
+    let prior_assistant = json!({
+        "type": "message",
+        "id": "a_app_1",
+        "message": {
+            "role": "assistant",
+            "content": [{"type": "toolCall", "id": wire_id, "name": "bash", "arguments": {}}],
+            "stopReason": "toolUse",
+            "timestamp": 1400
+        }
+    })
+    .to_string();
+    let prior_result = json!({
+        "type": "message",
+        "id": "r_app_1",
+        "parentId": "a_app_1",
+        "message": {
+            "role": "toolResult",
+            "toolCallId": wire_id,
+            "toolName": "bash",
+            "content": [{"type": "text", "text": "needs approval"}],
+            "isError": true,
+            "timestamp": 1410
+        }
+    })
+    .to_string();
+    for (seq, line) in [(0_i64, prior_assistant), (1, prior_result)] {
+        owner
+            .execute(
+                "INSERT INTO talk.session_lines (agent_id, conversation_id, seq, line) VALUES ('alpha', $1, $2, $3)",
+                &[&conv, &seq, &line],
+            )
+            .await
+            .unwrap();
+    }
+    owner
+        .execute(
+            "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes, dispatch, request_ref)
+             VALUES ($1, $2, 'alpha', $3, 'staged', 'bash', true, 'sent', $4)",
+            &[&conv, &record_id, &turn, &wire_id],
+        )
+        .await
+        .unwrap();
+
+    drop(CoreLock::take(&db.app_dsn()).await.unwrap());
+    drop(CoreLock::take(&db.app_dsn()).await.unwrap());
+
+    assert_eq!(
+        scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 AND native->>'outcome_unknown' = 'true'",
+            &[&turn, &wire_id]
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM talk.session_lines WHERE conversation_id = $1 AND line::jsonb->'message'->>'role' = 'toolResult' AND line::jsonb->'message'->>'toolCallId' = $2 AND line::jsonb->'message'->'details'->>'source' = 'core_outcome_unknown' AND line::jsonb->'message'->'details'->>'turn_id' = $3",
+            &[&conv, &record_id, &turn.to_string()]
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn cutoff_provenance_from_lines_derive_keeps_outcome_unknown_without_session_lines() {
     let db = support::database("crash_cutoff_provenance");
     alpha(&db);

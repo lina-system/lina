@@ -20,6 +20,10 @@ DECLARE
     v_sha256 constant text := encode(sha256(convert_to(v_content, 'UTF8')), 'hex');
     v_rec record;
     v_wire_call_id text;
+    v_is_reused boolean;
+    v_inserted_msg boolean;
+    v_has_real_result boolean;
+    v_emit_call_id text;
     v_call_seq bigint;
     v_replaced integer;
     v_next_seq bigint;
@@ -50,6 +54,8 @@ BEGIN
                 THEN v_rec.request_ref
             ELSE v_rec.call_id
         END;
+        v_is_reused := v_rec.call_id <> v_wire_call_id;
+        v_inserted_msg := false;
 
         -- A synthetic cutoff line cannot settle a possibly dispatched mutation.
         IF NOT EXISTS (
@@ -86,11 +92,15 @@ BEGIN
                 v_rec.conversation_id::text, v_rec.conversation_id::text, v_rec.turn_id,
                 'tool', 'agent', v_content, v_sha256, now(), v_wire_call_id, v_rec.tool_name, v_native
             );
+            v_inserted_msg := true;
         END IF;
 
         -- Record outcome_unknown in talk.session_lines whenever the latest assistant toolCall
         -- has no later real toolResult, or in an app conversation whose held toolCall line was
         -- discarded before persisting (transformMessages surfaces an orphan toolResult as a note).
+        -- When a reused approval call's current turn had no result in talk.messages yet an earlier
+        -- turn's approval result already resolved v_wire_call_id in talk.session_lines, emit the
+        -- orphan warning under the unique suffixed record id so transformMessages does not drop it.
         SELECT max(sl.seq) INTO v_call_seq
         FROM talk.session_lines sl
         WHERE sl.conversation_id = v_rec.conversation_id
@@ -107,13 +117,7 @@ BEGIN
               WHERE part ->> 'type' = 'toolCall' AND part ->> 'id' = v_wire_call_id
           );
 
-        IF (
-            v_call_seq IS NOT NULL
-            OR EXISTS (
-                SELECT 1 FROM talk.conversations c
-                WHERE c.conversation_id = v_rec.conversation_id AND c.kind = 'app'
-            )
-        ) AND NOT EXISTS (
+        v_has_real_result := EXISTS (
             SELECT 1 FROM talk.session_lines sl
             WHERE sl.conversation_id = v_rec.conversation_id
               AND sl.seq > coalesce(v_call_seq, -1)
@@ -131,17 +135,40 @@ BEGIN
               AND coalesce(sl.line::jsonb -> 'message' -> 'details' ->> 'synthetic', '') <> 'true'
               AND coalesce(sl.line::jsonb -> 'message' -> 'details' ->> '__synthetic', '') <> 'true'
               AND coalesce(sl.line::jsonb -> 'message' -> 'details' ->> '__interrupted', '') <> 'true'
+        );
+
+        IF (
+            (v_call_seq IS NOT NULL AND NOT v_has_real_result)
+            OR (
+                (v_call_seq IS NULL OR (v_is_reused AND v_inserted_msg AND v_has_real_result))
+                AND EXISTS (
+                    SELECT 1 FROM talk.conversations c
+                    WHERE c.conversation_id = v_rec.conversation_id AND c.kind = 'app'
+                )
+            )
+        ) AND NOT EXISTS (
+            SELECT 1 FROM talk.session_lines sl
+            WHERE sl.conversation_id = v_rec.conversation_id
+              AND strpos(sl.line, '"core_outcome_unknown"') > 0
+              AND (sl.line::jsonb -> 'message' -> 'details' ->> 'source') = 'core_outcome_unknown'
+              AND (sl.line::jsonb -> 'message' -> 'details' ->> 'turn_id') = v_rec.turn_id::text
+              AND (sl.line::jsonb -> 'message' ->> 'toolCallId') IN (v_wire_call_id, v_rec.call_id)
         ) THEN
+            v_emit_call_id := CASE
+                WHEN v_is_reused AND v_has_real_result THEN v_rec.call_id
+                ELSE v_wire_call_id
+            END;
             v_now_ms := floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint;
             v_now_iso := to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
             v_msg := jsonb_build_object(
                 'role', 'toolResult',
-                'toolCallId', v_wire_call_id,
+                'toolCallId', v_emit_call_id,
                 'toolName', v_rec.tool_name,
                 'content', jsonb_build_array(jsonb_build_object('type', 'text', 'text', v_content)),
                 'details', jsonb_strip_nulls(jsonb_build_object(
                     'source', 'core_outcome_unknown',
                     'code', 'outcome_unknown',
+                    'turn_id', v_rec.turn_id,
                     'dispatch', v_rec.dispatch,
                     'request_ref', v_rec.request_ref,
                     'act_id', v_rec.act_id
@@ -152,30 +179,33 @@ BEGIN
 
             -- Replace any synthetic cutoff toolResult in place so transformMessages and replay-policy
             -- see outcome_unknown rather than keeping an earlier "not executed" placeholder.
-            UPDATE talk.session_lines sl
-            SET line = (
-                (sl.line::jsonb - 'message')
-                || jsonb_build_object('type', 'message', 'timestamp', v_now_iso, 'message', v_msg)
-            )::text
-            WHERE sl.conversation_id = v_rec.conversation_id
-              AND sl.seq > coalesce(v_call_seq, -1)
-              AND strpos(sl.line, '"toolResult"') > 0
-              AND strpos(sl.line, v_wire_call_id) > 0
-              AND (sl.line::jsonb -> 'message' ->> 'role') = 'toolResult'
-              AND (sl.line::jsonb -> 'message' ->> 'toolCallId') = v_wire_call_id
-              AND (
-                  coalesce(sl.line::jsonb -> 'message' -> 'details' ->> 'source', '') IN (
-                      'assistant_stop_error',
-                      'assistant_stop_aborted',
-                      'assistant_stop_skipped',
-                      'assistant_stop_length',
-                      'interrupt_skipped'
-                  )
-                  OR coalesce(sl.line::jsonb -> 'message' -> 'details' ->> 'synthetic', '') = 'true'
-                  OR coalesce(sl.line::jsonb -> 'message' -> 'details' ->> '__synthetic', '') = 'true'
-                  OR coalesce(sl.line::jsonb -> 'message' -> 'details' ->> '__interrupted', '') = 'true'
-              );
-            GET DIAGNOSTICS v_replaced = ROW_COUNT;
+            v_replaced := 0;
+            IF NOT (v_is_reused AND v_has_real_result) THEN
+                UPDATE talk.session_lines sl
+                SET line = (
+                    (sl.line::jsonb - 'message')
+                    || jsonb_build_object('type', 'message', 'timestamp', v_now_iso, 'message', v_msg)
+                )::text
+                WHERE sl.conversation_id = v_rec.conversation_id
+                  AND sl.seq > coalesce(v_call_seq, -1)
+                  AND strpos(sl.line, '"toolResult"') > 0
+                  AND strpos(sl.line, v_wire_call_id) > 0
+                  AND (sl.line::jsonb -> 'message' ->> 'role') = 'toolResult'
+                  AND (sl.line::jsonb -> 'message' ->> 'toolCallId') = v_wire_call_id
+                  AND (
+                      coalesce(sl.line::jsonb -> 'message' -> 'details' ->> 'source', '') IN (
+                          'assistant_stop_error',
+                          'assistant_stop_aborted',
+                          'assistant_stop_skipped',
+                          'assistant_stop_length',
+                          'interrupt_skipped'
+                      )
+                      OR coalesce(sl.line::jsonb -> 'message' -> 'details' ->> 'synthetic', '') = 'true'
+                      OR coalesce(sl.line::jsonb -> 'message' -> 'details' ->> '__synthetic', '') = 'true'
+                      OR coalesce(sl.line::jsonb -> 'message' -> 'details' ->> '__interrupted', '') = 'true'
+                  );
+                GET DIAGNOSTICS v_replaced = ROW_COUNT;
+            END IF;
 
             IF v_replaced = 0 THEN
                 SELECT coalesce(max(seq) + 1, 0),
