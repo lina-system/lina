@@ -518,14 +518,14 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
         let line_start = offset;
         offset += raw.len();
         let trimmed = strip_line_comment(raw).trim();
+        while mods.last().is_some_and(|(_, end)| line_start >= *end) {
+            mods.pop();
+        }
         if let Some(mod_name) = parse_rust_mod_name(trimmed)
             && let Some(rel_brace) = raw.find('{')
             && let Some(end) = matching_brace(source, line_start + rel_brace, true)
         {
             mods.push((mod_name.to_owned(), end));
-        }
-        while mods.last().is_some_and(|(_, end)| line_start >= *end) {
-            mods.pop();
         }
         if trimmed.starts_with("#[") {
             attrs.push(trimmed.to_owned());
@@ -720,6 +720,95 @@ fn parse_python_class_name(trimmed: &str) -> Option<&str> {
     (end > 0).then_some(&after[..end])
 }
 
+fn strip_hash_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else if matches!(b, b'"' | b'\'') {
+            quote = Some(b);
+        } else if b == b'#' {
+            return &line[..i];
+        }
+        i += 1;
+    }
+    line
+}
+
+fn paren_delta(line: &str) -> i32 {
+    let bytes = line.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut delta = 0i32;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else if matches!(b, b'"' | b'\'') {
+            quote = Some(b);
+        } else if matches!(b, b'(' | b'[' | b'{') {
+            delta += 1;
+        } else if matches!(b, b')' | b']' | b'}') {
+            delta -= 1;
+        }
+        i += 1;
+    }
+    delta
+}
+
+fn collect_python_expectations(body_lines: &[&str]) -> Vec<String> {
+    let mut statements = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0i32;
+    let mut active = false;
+    for raw in body_lines {
+        let clean = strip_hash_comment(raw).trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if !active {
+            if !is_python_assertion(clean) {
+                continue;
+            }
+            active = true;
+            current.clear();
+            depth = 0;
+        }
+        let continued = clean.ends_with('\\');
+        let piece = clean.strip_suffix('\\').unwrap_or(clean).trim();
+        if !current.is_empty() && !piece.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(piece);
+        depth += paren_delta(piece);
+        if depth <= 0 && !continued {
+            statements.push(normalize_statement(&current));
+            active = false;
+            current.clear();
+            depth = 0;
+        }
+    }
+    if active && !current.is_empty() {
+        statements.push(normalize_statement(&current));
+    }
+    statements
+}
+
 fn parse_python(source: &str) -> Vec<ParsedTest> {
     let lines: Vec<&str> = source.lines().collect();
     let mut tests = Vec::new();
@@ -761,11 +850,7 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
                     || l.contains("self.skipTest(")
                     || l.contains("unittest.SkipTest")
             });
-            let expectations = body_lines
-                .into_iter()
-                .filter(|l| is_python_assertion(l))
-                .map(normalize_statement)
-                .collect();
+            let expectations = collect_python_expectations(&body_lines);
             let key = if classes.is_empty() {
                 name.to_owned()
             } else {
@@ -802,6 +887,82 @@ fn is_go_assertion(line: &str) -> bool {
         .any(|token| line.contains(token))
 }
 
+fn collect_go_expectations(body: &str) -> Vec<String> {
+    let mut expectations = Vec::new();
+    let mut guards: Vec<(String, usize)> = Vec::new();
+    let mut pending_if: Option<String> = None;
+    let mut offset = 0usize;
+    for raw in body.split_inclusive('\n') {
+        let line_start = offset;
+        offset += raw.len();
+        while guards.last().is_some_and(|(_, end)| line_start >= *end) {
+            guards.pop();
+        }
+        let clean = strip_line_comment(raw).trim();
+        if clean.is_empty() {
+            continue;
+        }
+        let after_close = clean
+            .strip_prefix('}')
+            .map(str::trim_start)
+            .unwrap_or(clean);
+        let close_end = line_start + (raw.len() - raw.trim_start().len()) + 1;
+        if clean.starts_with('}') && guards.last().is_some_and(|(_, end)| close_end == *end) {
+            guards.pop();
+        }
+        let is_if_start = after_close.starts_with("if ")
+            || after_close.starts_with("else if ")
+            || pending_if.is_some();
+        if is_if_start {
+            let mut combined = pending_if.take().unwrap_or_default();
+            if !combined.is_empty() {
+                combined.push(' ');
+            }
+            let head = after_close.strip_prefix("else ").unwrap_or(after_close);
+            if let Some(brace_pos) = head.find('{') {
+                combined.push_str(head[..brace_pos].trim());
+                let cond = normalize_statement(&combined);
+                let after_brace = head[brace_pos + 1..].trim();
+                let is_single_line = after_brace.ends_with('}');
+                if is_single_line {
+                    let inner = after_brace.trim_end_matches('}').trim();
+                    if is_go_assertion(inner) {
+                        let mut parts: Vec<&str> = guards.iter().map(|(c, _)| c.as_str()).collect();
+                        parts.push(&cond);
+                        expectations.push(format!(
+                            "{} => {}",
+                            parts.join(" && "),
+                            normalize_statement(inner)
+                        ));
+                    }
+                } else if let Some(rel_brace) = raw.find('{')
+                    && let Some(end) = matching_brace(body, line_start + rel_brace, false)
+                {
+                    guards.push((cond, end));
+                }
+            } else {
+                combined.push_str(head);
+                pending_if = Some(combined);
+            }
+            continue;
+        }
+        if is_go_assertion(clean) {
+            let stmt = normalize_statement(clean);
+            if guards.is_empty() {
+                expectations.push(stmt);
+            } else {
+                let prefix = guards
+                    .iter()
+                    .map(|(c, _)| c.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" && ");
+                expectations.push(format!("{prefix} => {stmt}"));
+            }
+        }
+    }
+    expectations
+}
+
 fn parse_go(source: &str) -> Vec<ParsedTest> {
     let mut tests = Vec::new();
     let mut offset = 0usize;
@@ -821,7 +982,7 @@ fn parse_go(source: &str) -> Vec<ParsedTest> {
             skipped = body.contains("t.Skip(")
                 || body.contains("t.Skipf(")
                 || body.contains("t.SkipNow()");
-            expectations = collect_statements(body, is_go_assertion);
+            expectations = collect_go_expectations(body);
         }
         tests.push(ParsedTest {
             key: name.to_owned(),
@@ -952,5 +1113,31 @@ mod tests {
         let life_base = "#[test]\nfn life() {\n    assert_eq!(x as &'a str, \"a  b\");\n}\n";
         let life_head = "#[test]\nfn life() {\n    assert_eq!(\n        x as &'a str,\n        \"a  b\"\n    );\n}\n";
         assert!(diff_file("life.rs", life_base, life_head, None).is_empty());
+    }
+
+    #[test]
+    fn adjacent_rust_mods_multiline_python_and_go_predicates_are_tracked() {
+        let mods_base = "mod first {\n    #[test]\n    fn a() { assert_eq!(1, 1); }\n}\nmod second {\n    #[test]\n    fn b() { assert_eq!(2, 2); }\n}\n";
+        let mods_head = "mod second {\n    #[test]\n    fn b() { assert_eq!(2, 2); }\n}\n";
+        let mods = diff_file("mods.rs", mods_base, mods_head, None);
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0].change, TestChangeKind::Removed);
+        assert_eq!(mods[0].test, "first::a");
+
+        let py_base = "def test_multi():\n    assert value == (\n        1\n    )\n";
+        let py_head = "def test_multi():\n    assert value == (\n        2\n    )\n";
+        let py = diff_file("test_multi.py", py_base, py_head, None);
+        assert_eq!(py.len(), 1);
+        assert_eq!(py[0].change, TestChangeKind::ExpectationChanged);
+
+        let go_base = "func TestPred(t *testing.T) {\n\tif got != 1 {\n\t\tt.Fatal(got)\n\t}\n\tif single != 1 { t.Fatal(single) }\n}\n";
+        let go_head = "func TestPred(t *testing.T) {\n\tif got != 2 {\n\t\tt.Fatal(got)\n\t}\n\tif single != 1 { t.Fatal(single) }\n}\n";
+        let go = diff_file("pred_test.go", go_base, go_head, None);
+        assert_eq!(go.len(), 1);
+        assert_eq!(go[0].change, TestChangeKind::ExpectationChanged);
+        let go_single_head = "func TestPred(t *testing.T) {\n\tif got != 1 {\n\t\tt.Fatal(got)\n\t}\n\tif single != 2 { t.Fatal(single) }\n}\n";
+        let go_single = diff_file("pred_test.go", go_base, go_single_head, None);
+        assert_eq!(go_single.len(), 1);
+        assert_eq!(go_single[0].change, TestChangeKind::ExpectationChanged);
     }
 }
