@@ -702,7 +702,10 @@ impl<'a> Stream<'a> {
         self.finish_answer(answer, !calls.is_empty());
         for call in calls {
             self.label.calling(call);
-            let call = tool_call(tools, call);
+            let mut call = tool_call(tools, call);
+            if self.hold {
+                call.preview.clear();
+            }
             let id = call.call_id.clone();
             let state = match self.calls.remove(&id) {
                 Some(Shown::InterruptedDraft | Shown::Refused) => Shown::Refused,

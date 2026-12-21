@@ -1062,6 +1062,20 @@ async fn report_tool_holds_row_pointer_and_receipt_until_check_passes() {
     let eng_hold = ScriptedEngine::new(
         "report_hold",
         json!([[
+            {"type": "line", "line": json!({
+                "type": "message",
+                "id": "a-report-1",
+                "message": {
+                    "role": "assistant",
+                    "timestamp": 100,
+                    "content": [{
+                        "type": "toolCall",
+                        "id": "r1",
+                        "name": "report",
+                        "arguments": report_args
+                    }]
+                }
+            }).to_string()},
             {"type": "tool_call", "id": "r1", "call": "r1", "tool": "report", "arguments": report_args},
             {"type": "wait_tool_result"},
             {"type": "touch", "file": "after_tool"},
@@ -1086,13 +1100,30 @@ async fn report_tool_holds_row_pointer_and_receipt_until_check_passes() {
         talk::test_run_turn(&s, &e, t, tx, std::future::pending()).await;
     });
     eng_hold.wait_for("after_tool").await;
-    assert_eq!(
-        drain_frames(&mut rx)
-            .iter()
-            .map(frame_name)
-            .collect::<Vec<_>>(),
-        vec!["run.started"]
+    let mid_frames = drain_frames(&mut rx);
+    assert!(
+        !mid_frames.iter().any(|f| matches!(
+            f,
+            TestFrame::ReportCard(_)
+                | TestFrame::MessageStarted { .. }
+                | TestFrame::AssistantDelta { .. }
+                | TestFrame::AssistantCompleted { .. }
+                | TestFrame::RunCompleted { .. }
+        )),
+        "held report turn leaked a reply frame before check"
     );
+    for frame in &mid_frames {
+        match frame {
+            TestFrame::ToolStarted(call) | TestFrame::ToolEnded { call, .. } => {
+                assert!(
+                    call.preview.is_empty(),
+                    "held turn leaked tool preview: {:?}",
+                    call.preview
+                );
+            }
+            _ => {}
+        }
+    }
     let mid_reports: i64 = own_hold
         .query_one("SELECT count(*) FROM goals.reports", &[])
         .await
@@ -1108,10 +1139,18 @@ async fn report_tool_holds_row_pointer_and_receipt_until_check_passes() {
 
     eng_hold.touch("release");
     task.await.unwrap();
+    let end_frames = drain_frames(&mut rx);
+    assert!(
+        !end_frames.iter().any(|f| matches!(f, TestFrame::ToolStarted(call) | TestFrame::ToolEnded { call, .. } if !call.preview.is_empty())),
+        "held report turn leaked tool preview on end"
+    );
     assert_eq!(
-        drain_frames(&mut rx)
+        end_frames
             .iter()
+            .rev()
+            .take(2)
             .map(frame_name)
+            .rev()
             .collect::<Vec<_>>(),
         vec!["run.cancelled", "done"]
     );
