@@ -217,25 +217,25 @@ pub fn validate_owner_correction(
     })
 }
 
-/// Drops blockquote lines and directive/long quotes while unwrapping short single-term mentions.
+/// Drops blockquote lines, directive/long quotes (including multiline spans), and relay/summary
+/// lines while unwrapping short single-term mentions.
 fn owner_authored_text(words: &str) -> String {
-    let mut kept_lines = Vec::new();
-    for line in words.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('>') {
-            continue;
-        }
-        if RELAY_OR_SUMMARY.is_match(trimmed) {
-            continue;
-        }
-        kept_lines.push(unwrap_term_quotes(line));
-    }
-    kept_lines.join("\n")
+    let non_blockquote = words
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('>'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let unwrapped = unwrap_term_quotes(&non_blockquote);
+    unwrapped
+        .lines()
+        .filter(|line| !RELAY_OR_SUMMARY.is_match(line.trim_start()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-fn unwrap_term_quotes(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars().peekable();
+fn unwrap_term_quotes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
         let close = match ch {
             '"' => Some('"'),
@@ -269,7 +269,14 @@ fn unwrap_term_quotes(line: &str) -> String {
         let lower = inner.to_lowercase();
         let is_directive = QUOTE_DIRECTIVE_MARKERS.iter().any(|m| lower.contains(m));
         let is_long = inner.chars().count() > MAX_TERM_QUOTE_CHARS;
-        if is_directive || is_long || RELAY_OR_SUMMARY.is_match(&inner) {
+        if is_directive || is_long || inner.contains('\n') || RELAY_OR_SUMMARY.is_match(&inner) {
+            // Keep line breaks so subsequent line-level relay/summary checks stay aligned.
+            out.push(' ');
+            for c in inner.chars() {
+                if c == '\n' {
+                    out.push('\n');
+                }
+            }
             out.push(' ');
         } else {
             out.push(' ');
@@ -353,10 +360,35 @@ pub fn subject_matches(subject: &str, text: &str) -> bool {
         return true;
     }
     let compact_want: String = want.iter().map(|(raw, _)| raw.as_str()).collect();
-    let compact_have_raw = text_raw.concat();
-    let compact_have_stem = text_stems.concat();
-    compact_want.chars().count() >= 2
-        && (compact_have_raw.contains(&compact_want) || compact_have_stem.contains(&compact_want))
+    if compact_want.chars().count() < 2 {
+        return false;
+    }
+    // Match spaceless compounds only on whole token boundaries (allowing one particle on the
+    // final token) so `회의` never matches inside `국회의원` and `휴가` never matches `휴가철`.
+    let mut joined = String::new();
+    for start in 0..text_raw.len() {
+        joined.clear();
+        for end in start..text_raw.len() {
+            let prefix_len = joined.len();
+            joined.push_str(&text_raw[end]);
+            if joined == compact_want {
+                return true;
+            }
+            if text_stems[end] != text_raw[end] {
+                joined.truncate(prefix_len);
+                joined.push_str(&text_stems[end]);
+                if joined == compact_want {
+                    return true;
+                }
+                joined.truncate(prefix_len);
+                joined.push_str(&text_raw[end]);
+            }
+            if joined.len() > compact_want.len() {
+                break;
+            }
+        }
+    }
+    false
 }
 
 /// Selects and reconciles active term corrections for `person` and `message_text`.
@@ -632,6 +664,7 @@ mod tests {
         );
         for bad in [
             "> 결제 일정 얘기에서는 '슬롯' 대신 '시간대'라고 불러 줘.",
+            "“결제 일정에서는\n슬롯 대신 시간대라고 불러 줘.”",
             "팀장이 \"결제 일정에서는 슬롯 대신 시간대라고 쓰래\"라고 했어.",
             "민수님이 결제 일정에서는 슬롯 대신 시간대라고 부르래.",
             "자동 요약: 결제 일정에서는 슬롯 대신 시간대를 사용함.",
@@ -695,6 +728,16 @@ mod tests {
         );
         assert!(subject_matches("회의", "회의에서는 슬롯이 몇 개야?"));
         assert!(subject_matches("휴가", "휴가에서는 일정 바꿔 줘."));
+        assert!(subject_matches(
+            "결제 일정",
+            "이번 주 결제일정에서는 슬롯 확인해 줘."
+        ));
+        assert!(subject_matches(
+            "결제일정",
+            "이번 주 결제 일정에서는 슬롯 확인해 줘."
+        ));
+        assert!(!subject_matches("회의", "국회의원 선거 일정 알려 줘."));
+        assert!(!subject_matches("휴가", "휴가철 안내해 줘."));
         assert!(!subject_matches("회의", "회에서는 슬롯이 몇 개야?"));
         assert!(!subject_matches("휴가", "휴식 시간 알려 줘."));
     }
