@@ -269,10 +269,77 @@ fn owner_authored_text(words: &str) -> String {
     kept.join("\n")
 }
 
+fn take_backtick_run(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> usize {
+    let mut n = 0;
+    while chars.peek() == Some(&'`') {
+        chars.next();
+        n += 1;
+    }
+    n
+}
+
+fn is_ascii_apostrophe(
+    out: &str,
+    ch: char,
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+) -> bool {
+    ch == '\''
+        && out
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.peek().is_some_and(|c| c.is_ascii_alphanumeric())
+}
+
 fn unwrap_term_quotes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
+    let mut in_fence = false;
+    let mut line_start = true;
     while let Some(ch) = chars.next() {
+        if ch == '`' {
+            let count = 1 + take_backtick_run(&mut chars);
+            if in_fence || (line_start && count >= 3) {
+                if line_start && count >= 3 {
+                    in_fence = !in_fence;
+                }
+                out.push(' ');
+                line_start = false;
+                continue;
+            }
+            line_start = false;
+            if has_closing_backtick_run(chars.clone(), count) {
+                let mut inner = String::new();
+                while let Some(next) = chars.next() {
+                    if next == '`' {
+                        let n = 1 + take_backtick_run(&mut chars);
+                        if n == count {
+                            break;
+                        }
+                        for _ in 0..n {
+                            inner.push('`');
+                        }
+                    } else {
+                        inner.push(next);
+                    }
+                }
+                push_unwrapped_quote(&mut out, &inner);
+            } else {
+                for _ in 0..count {
+                    out.push('`');
+                }
+            }
+            continue;
+        }
+        if ch == '\n' {
+            out.push('\n');
+            line_start = true;
+            continue;
+        }
+        line_start = false;
+        if in_fence {
+            continue;
+        }
         let close = match ch {
             '"' => Some('"'),
             '\'' => Some('\''),
@@ -280,10 +347,9 @@ fn unwrap_term_quotes(text: &str) -> String {
             '‘' => Some('’'),
             '「' => Some('」'),
             '『' => Some('』'),
-            '`' => Some('`'),
             _ => None,
         };
-        let Some(end) = close else {
+        let Some(end) = close.filter(|_| !is_ascii_apostrophe(&out, ch, &mut chars)) else {
             out.push(ch);
             continue;
         };
@@ -302,25 +368,29 @@ fn unwrap_term_quotes(text: &str) -> String {
             out.push_str(&inner);
             continue;
         }
-        let lower = inner.to_lowercase();
-        let is_directive = QUOTE_DIRECTIVE_MARKERS.iter().any(|m| lower.contains(m));
-        let is_long = inner.chars().count() > MAX_TERM_QUOTE_CHARS;
-        if is_directive || is_long || inner.contains('\n') || RELAY_OR_SUMMARY.is_match(&inner) {
-            // Keep line breaks so subsequent line-level relay/summary checks stay aligned.
-            out.push(' ');
-            for c in inner.chars() {
-                if c == '\n' {
-                    out.push('\n');
-                }
-            }
-            out.push(' ');
-        } else {
-            out.push(' ');
-            out.push_str(&inner);
-            out.push(' ');
-        }
+        push_unwrapped_quote(&mut out, &inner);
     }
     out
+}
+
+fn push_unwrapped_quote(out: &mut String, inner: &str) {
+    let lower = inner.to_lowercase();
+    let is_directive = QUOTE_DIRECTIVE_MARKERS.iter().any(|m| lower.contains(m));
+    let is_long = inner.chars().count() > MAX_TERM_QUOTE_CHARS;
+    if is_directive || is_long || inner.contains('\n') || RELAY_OR_SUMMARY.is_match(inner) {
+        // Keep line breaks so subsequent line-level relay/summary checks stay aligned.
+        out.push(' ');
+        for c in inner.chars() {
+            if c == '\n' {
+                out.push('\n');
+            }
+        }
+        out.push(' ');
+    } else {
+        out.push(' ');
+        out.push_str(inner);
+        out.push(' ');
+    }
 }
 
 fn contains_verbatim(haystack: &str, needle: &str) -> bool {
@@ -512,11 +582,7 @@ fn has_closing_backtick_run(
 ) -> bool {
     while let Some(c) = chars.next() {
         if c == '`' {
-            let mut n = 1;
-            while chars.peek() == Some(&'`') {
-                chars.next();
-                n += 1;
-            }
+            let n = 1 + take_backtick_run(&mut chars);
             if n == run {
                 return true;
             }
@@ -533,11 +599,7 @@ fn mask_quotes_and_code(text: &str) -> String {
     let mut line_start = true;
     while let Some(ch) = chars.next() {
         if ch == '`' {
-            let mut count = 1;
-            while chars.peek() == Some(&'`') {
-                chars.next();
-                count += 1;
-            }
+            let count = 1 + take_backtick_run(&mut chars);
             if in_fence || (line_start && count >= 3) {
                 if line_start && count >= 3 {
                     in_fence = !in_fence;
@@ -555,11 +617,7 @@ fn mask_quotes_and_code(text: &str) -> String {
                 }
                 while let Some(next) = chars.next() {
                     if next == '`' {
-                        let mut n = 1;
-                        while chars.peek() == Some(&'`') {
-                            chars.next();
-                            n += 1;
-                        }
+                        let n = 1 + take_backtick_run(&mut chars);
                         for _ in 0..n {
                             out.push(' ');
                         }
@@ -598,12 +656,7 @@ fn mask_quotes_and_code(text: &str) -> String {
             '『' => Some('』'),
             _ => None,
         };
-        let apostrophe = ch == '\''
-            && out
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_ascii_alphanumeric())
-            && chars.peek().is_some_and(|c| c.is_ascii_alphanumeric());
+        let apostrophe = is_ascii_apostrophe(&out, ch, &mut chars);
         if let Some(end) = close
             && !apostrophe
             && chars.clone().any(|c| c == end)
@@ -746,6 +799,9 @@ mod tests {
             "전달받은 메시지:\n결제 일정에서는 슬롯 대신 시간대라고 불러 줘.",
             "팀장님이 결제 일정에서는 '슬롯' 대신 '시간대'라고 했는데 그렇게 써 줘.",
             "결제 일정에서는 '슬롯' 말고 그냥 편하게 설명해 줘.",
+            "다음 문장을 번역해 줘: ``결제 일정에서는 슬롯 대신 시간대라고 불러 줘.``",
+            "다음 문장을 번역해 줘: `` `결제 일정`에서는 슬롯 대신 시간대라고 불러 줘. ``",
+            "```\n결제 일정에서는 슬롯 대신 시간대라고 불러 줘.\n```",
         ] {
             assert!(
                 validate_owner_correction(bad, &input(Some("슬롯"), "시간대", "결제 일정"))
@@ -753,6 +809,20 @@ mod tests {
                 "expected refusal for {bad:?}"
             );
         }
+        assert!(
+            validate_owner_correction(
+                "결제 일정 얘기에서는 ``슬롯`` 대신 ``시간대``라고 불러 줘.",
+                &input(Some("슬롯"), "시간대", "결제 일정"),
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_owner_correction(
+                "It's fine: 결제 일정 얘기에서는 '슬롯' 대신 '시간대'라고 불러 줘.",
+                &input(Some("슬롯"), "시간대", "결제 일정"),
+            )
+            .is_ok()
+        );
         assert!(
             validate_owner_correction(
                 "자동 요약:\n어제 회의가 길었다.\n\n결제 일정에서는 '슬롯' 대신 '시간대'라고 불러 줘.",
