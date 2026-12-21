@@ -276,6 +276,7 @@ pub(crate) async fn worker_read(
                 crate::model::SearchSource::Run(run),
                 args,
                 &crate::memory::recall::Session::default(),
+                None,
             )
             .await
         }
@@ -290,6 +291,7 @@ pub(crate) async fn worker_read(
             open::open(
                 &services.store,
                 agent,
+                None,
                 crate::memory::reads::Target::Run(run),
                 None,
                 args,
@@ -316,6 +318,8 @@ pub struct Tools {
     home: PathBuf,
     /// Timeout excludes any pre-call person question wait.
     limit: Duration,
+    /// The recall session shared with `search` so discarded attempts roll back in place.
+    recall: crate::memory::recall::Session,
     /// Ordered by name for deterministic request definitions.
     entries: BTreeMap<String, Entry>,
 }
@@ -326,11 +330,24 @@ impl Tools {
             entries: BTreeMap::new(),
             home,
             limit,
+            recall: crate::memory::recall::Session::default(),
         }
+    }
+
+    pub(crate) fn recall(&self) -> crate::memory::recall::Session {
+        self.recall.clone()
     }
 
     pub(crate) fn host(needs: &Needs<'_>) -> Self {
         let mut t = Self::new(needs.services.home.clone(), needs.services.tool_limit);
+        t.recall = match needs.kind {
+            Kind::Goal => crate::memory::recall::Session::default(),
+            Kind::App => needs
+                .services
+                .running
+                .recall
+                .conversation(needs.conversation),
+        };
         reg!(t, needs; calculate, open, search, todo_open);
         if needs.kind == Kind::Goal
             || needs.services.app_tools == AppTools::All
