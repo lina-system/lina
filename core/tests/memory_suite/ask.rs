@@ -893,13 +893,13 @@ async fn ask_expands_three_line_contested_closure_from_c_to_a_and_b() {
 struct TestWorkVersions;
 
 impl ask::WorkVersions for TestWorkVersions {
-    fn revisions<'a>(
+    fn snapshots<'a>(
         &'a self,
         tx: &'a lina_core::store::Transaction<'_>,
         refs: &'a [String],
     ) -> futures_util::future::BoxFuture<
         'a,
-        Result<std::collections::HashMap<String, String>, lina_core::store::StoreError>,
+        Result<std::collections::HashMap<String, ask::WorkSnapshot>, lina_core::store::StoreError>,
     > {
         Box::pin(async move {
             let goal_ids: Vec<Uuid> = refs
@@ -910,18 +910,172 @@ impl ask::WorkVersions for TestWorkVersions {
             if !goal_ids.is_empty() {
                 for row in tx
                     .query(
-                        "SELECT goal_id::text, goal_id::text || ':' || xmin::text
-                         FROM goals.goals WHERE goal_id = ANY ($1)",
+                        "SELECT g.goal_id::text,
+                                g.goal_id::text || ':' || g.xmin::text,
+                                to_char(g.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                                'agent',
+                                concat_ws(' ', g.title, g.direction, nullif(g.line, ''))
+                         FROM goals.goals AS g WHERE g.goal_id = ANY ($1)",
                         &[&goal_ids],
                     )
                     .await?
                 {
-                    out.insert(format!("goal:{}", row.get::<_, String>(0)), row.get(1));
+                    out.insert(
+                        format!("goal:{}", row.get::<_, String>(0)),
+                        ask::WorkSnapshot {
+                            revision: row.get(1),
+                            date: row.get(2),
+                            grade: row.get(3),
+                            text: row.get(4),
+                        },
+                    );
                 }
             }
             Ok(out)
         })
     }
+}
+
+#[tokio::test]
+async fn ask_omits_oversized_first_contested_component_without_calling_model() {
+    let db = db_init("ask_oversized_first_component", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv_a = open_conv(&o, "alpha", "app").await;
+    let turn_a = make_turn(&o, conv_a, "alpha").await;
+
+    ex!(
+        o,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('person:owner', '*', 'person', 'owner', '')"
+    );
+    // 18 same-date contested lines x ~950 chars exceeds both MAX_EVIDENCE_CHARS (14k) and MAX_EVIDENCE_BYTES (18k).
+    let seed_text = format!("oversized contested entry 0 {}", "z".repeat(920));
+    let seed_id: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, subject_key)
+         VALUES ('*', 'person:owner', '2026-12-01', 'agent', $1, 'big_conflict')
+         RETURNING line_id",
+        seed_text
+    );
+    let mut second_id = 0_i64;
+    for i in 1..18 {
+        let body = format!("oversized contested entry {i} {}", "z".repeat(920));
+        let id: i64 = q1!(
+            o,
+            "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, subject_key, state, contested_with)
+             VALUES ('*', 'person:owner', '2026-12-01', 'agent', $1, 'big_conflict', 'contested', $2)
+             RETURNING line_id",
+            body,
+            seed_id
+        );
+        if i == 1 {
+            second_id = id;
+        }
+    }
+    ex!(
+        o,
+        "UPDATE memory.lines SET state = 'contested', contested_with = $2 WHERE line_id = $1",
+        seed_id,
+        second_id
+    );
+
+    let magpie = Magpie::start(vec![]);
+    let model = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-key")
+        .unwrap()
+        .recording(s.clone());
+    let cands = vec![SearchCandidate {
+        reference: format!("line:{seed_id}"),
+        kind: "line".to_owned(),
+        date: "2026-12-01".to_owned(),
+        grade: "agent".to_owned(),
+        text: seed_text,
+    }];
+    let res = ask::answer(
+        &s,
+        &model,
+        &AgentId::new("alpha"),
+        conv_a,
+        turn_a,
+        "oversized contested entry",
+        None,
+        cands,
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    eq!(
+        magpie.requests().len(),
+        0,
+        "oversized first contested component must not call the model"
+    );
+    eq!(res["citations"], json!([]));
+    eq!(res["cached"], false);
+    ok!(
+        res["unknown"].as_str().unwrap().contains("evidence budget"),
+        "expected budget note in unknown: {res}"
+    );
+}
+
+#[tokio::test]
+async fn ask_reads_work_record_text_and_revision_from_same_snapshot() {
+    let db = db_init("ask_work_single_snapshot", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv_a = open_conv(&o, "alpha", "app").await;
+    let gconv = open_conv(&o, "alpha", "goal").await;
+    let turn_a = make_turn(&o, conv_a, "alpha").await;
+
+    let goal_id: Uuid = q1!(
+        o,
+        "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state, changed_at)
+         VALUES (gen_random_uuid(), 'alpha', $1, 'Ship harbor report FRESH_V2', 'Q4 final', 'done', now())
+         RETURNING goal_id",
+        gconv
+    );
+    let magpie = Magpie::start(vec![reply_json(
+        "Harbor report is FRESH_V2.",
+        &[format!("goal:{goal_id}")],
+        None,
+    )]);
+    let model = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-key")
+        .unwrap()
+        .recording(s.clone());
+    // Simulate a candidate fetched before goals.goals was updated.
+    let stale_cands = vec![SearchCandidate {
+        reference: format!("goal:{goal_id}"),
+        kind: "goal".to_owned(),
+        date: "2026-12-01T00:00:00Z".to_owned(),
+        grade: "agent".to_owned(),
+        text: "Ship harbor report STALE_V1".to_owned(),
+    }];
+    let res = ask::answer(
+        &s,
+        &model,
+        &AgentId::new("alpha"),
+        conv_a,
+        turn_a,
+        "What is the harbor report goal?",
+        None,
+        stale_cands,
+        None,
+        true,
+        Some(&TestWorkVersions),
+    )
+    .await
+    .unwrap();
+    let prompt = user_prompt(&magpie.requests()[0].body);
+    ok!(
+        prompt.contains("FRESH_V2"),
+        "expected fresh DB text matching xmin revision in prompt: {prompt}"
+    );
+    ok!(
+        !prompt.contains("STALE_V1"),
+        "stale candidate text must not be paired with fresh revision: {prompt}"
+    );
+    eq!(res["citations"][0]["ref"], format!("goal:{goal_id}"));
 }
 
 #[tokio::test]

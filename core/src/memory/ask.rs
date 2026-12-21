@@ -100,14 +100,24 @@ const ABOUT_LINES: &str = "SELECT l.line_id
         AND memory.line_readable(l.line_id)
     ORDER BY l.at DESC, l.line_id DESC LIMIT $2";
 
-/// Looks up live database revisions (`<ref> -> <id>:<xmin>`) for work-record references
-/// (`goal:`, `todo:`, `decision:`) outside the `memory` domain boundary.
+/// Live work-record content and database revision (`<id>:<xmin>`) read from one snapshot.
+#[derive(Clone, Debug)]
+pub struct WorkSnapshot {
+    pub revision: String,
+    pub date: String,
+    pub grade: String,
+    pub text: String,
+}
+
+/// Looks up live snapshots (date, grade, text, and `<id>:<xmin>` revision) for work-record
+/// references (`goal:`, `todo:`, `decision:`) outside the `memory` domain boundary so content
+/// and revision come from the same read snapshot.
 pub trait WorkVersions: Sync {
-    fn revisions<'a>(
+    fn snapshots<'a>(
         &'a self,
         tx: &'a Transaction<'_>,
         refs: &'a [String],
-    ) -> BoxFuture<'a, Result<HashMap<String, String>, StoreError>>;
+    ) -> BoxFuture<'a, Result<HashMap<String, WorkSnapshot>, StoreError>>;
 }
 
 const LINES_SQL: &str = "SELECT l.line_id, l.line_id::text || ':' || l.xmin::text AS rev,
@@ -421,8 +431,12 @@ impl Dependencies {
             && let Some(wv) = work_versions
         {
             let refs: Vec<String> = self.work.iter().map(|(r, _)| r.clone()).collect();
-            let live = wv.revisions(tx, &refs).await?;
-            if self.work.iter().any(|(r, rev)| live.get(r) != Some(rev)) {
+            let live = wv.snapshots(tx, &refs).await?;
+            if self
+                .work
+                .iter()
+                .any(|(r, rev)| live.get(r).map(|s| &s.revision) != Some(rev))
+            {
                 return Ok(false);
             }
         }
@@ -441,6 +455,7 @@ struct Snapshot {
     by_ref: HashMap<String, usize>,
     visible_lines: HashSet<i64>,
     deps: Dependencies,
+    budget_omitted: bool,
 }
 
 #[derive(Deserialize)]
@@ -743,10 +758,21 @@ pub async fn answer(
         return Err(json!({"error": "could not load readable memory."}));
     };
     if snap.items.is_empty() {
+        let (answer_text, unknown_text) = if snap.budget_omitted {
+            (
+                "Matching memory exceeded the evidence budget for a single ask call; narrow the question or call open on specific refs.",
+                "Matching memory (including any full contested group) exceeded the single-call evidence budget and was omitted atomically instead of partially synthesized.",
+            )
+        } else {
+            (
+                "No readable memory matched this question.",
+                "No readable memory rows matched the question; nothing could be confirmed.",
+            )
+        };
         let mut empty = json!({
-            "answer": "No readable memory matched this question.",
+            "answer": answer_text,
             "citations": [],
-            "unknown": "No readable memory rows matched the question; nothing could be confirmed.",
+            "unknown": unknown_text,
             "cached": false,
         });
         if let Some(why) = missing_vector {
@@ -1268,11 +1294,11 @@ async fn hydrate(
         .map(|m| (m.uid.clone(), m))
         .collect();
 
-    let work_revs: Option<HashMap<String, String>> = if work_by_ref.is_empty() {
+    let work_snaps: Option<HashMap<String, WorkSnapshot>> = if work_by_ref.is_empty() {
         None
     } else if let Some(wv) = work_versions {
         let refs: Vec<String> = work_by_ref.keys().cloned().collect();
-        Some(wv.revisions(tx, &refs).await?)
+        Some(wv.snapshots(tx, &refs).await?)
     } else {
         None
     };
@@ -1400,16 +1426,29 @@ async fn hydrate(
             })
         } else {
             work_by_ref.get(&reference).and_then(|cand| {
-                let rev = match &work_revs {
-                    Some(map) => map.get(&reference)?.clone(),
-                    None => hash_str(&format!("{}|{}|{}", cand.date, cand.grade, cand.text)),
+                let (date, grade, text, rev) = match &work_snaps {
+                    Some(map) => {
+                        let snap = map.get(&reference)?;
+                        (
+                            snap.date.clone(),
+                            snap.grade.clone(),
+                            snap.text.clone(),
+                            snap.revision.clone(),
+                        )
+                    }
+                    None => (
+                        cand.date.clone(),
+                        cand.grade.clone(),
+                        cand.text.clone(),
+                        hash_str(&format!("{}|{}|{}", cand.date, cand.grade, cand.text)),
+                    ),
                 };
                 let item = EvidenceItem {
                     reference: reference.clone(),
                     kind: cand.kind.clone(),
-                    date: cand.date.clone(),
-                    grade: cand.grade.clone(),
-                    text: clip_matching(&cand.text, WORK_CHARS, &match_terms, fallback),
+                    date,
+                    grade,
+                    text: clip_matching(&text, WORK_CHARS, &match_terms, fallback),
                     revision: rev,
                     page: None,
                     whose: None,
@@ -1421,7 +1460,7 @@ async fn hydrate(
                     spans: Vec::new(),
                     origin: None,
                 };
-                let work_dep = work_revs
+                let work_dep = work_snaps
                     .is_some()
                     .then(|| (reference.clone(), item.revision.clone()));
                 Some((item, None, None, None, None, work_dep))
@@ -1500,6 +1539,7 @@ async fn hydrate(
     let mut deps = Dependencies::default();
     let mut used_chars = 0usize;
     let mut used_bytes = 0usize;
+    let mut budget_omitted = false;
     for group in groups {
         let group_chars: usize = group
             .iter()
@@ -1514,10 +1554,10 @@ async fn hydrate(
                 it.text.len() + overhead
             })
             .sum();
-        if !items.is_empty()
-            && (used_chars + group_chars > MAX_EVIDENCE_CHARS
-                || used_bytes + group_bytes > MAX_EVIDENCE_BYTES)
+        if used_chars + group_chars > MAX_EVIDENCE_CHARS
+            || used_bytes + group_bytes > MAX_EVIDENCE_BYTES
         {
+            budget_omitted = true;
             continue;
         }
         used_chars += group_chars;
@@ -1611,6 +1651,7 @@ async fn hydrate(
         by_ref,
         visible_lines: final_visible,
         deps,
+        budget_omitted,
     })
 }
 

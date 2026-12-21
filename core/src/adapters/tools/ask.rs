@@ -15,11 +15,11 @@ use crate::store::{StoreError, Transaction};
 struct GoalsWork;
 
 impl memory_ask::WorkVersions for GoalsWork {
-    fn revisions<'a>(
+    fn snapshots<'a>(
         &'a self,
         tx: &'a Transaction<'_>,
         refs: &'a [String],
-    ) -> BoxFuture<'a, Result<HashMap<String, String>, StoreError>> {
+    ) -> BoxFuture<'a, Result<HashMap<String, memory_ask::WorkSnapshot>, StoreError>> {
         Box::pin(async move {
             let mut goal_ids = Vec::new();
             let mut todo_ids = Vec::new();
@@ -42,7 +42,23 @@ impl memory_ask::WorkVersions for GoalsWork {
                     decision_ids.push(id);
                 }
             }
-            goals::work_revisions(tx, &goal_ids, &todo_ids, &decision_ids).await
+            Ok(
+                goals::work_snapshots(tx, &goal_ids, &todo_ids, &decision_ids)
+                    .await?
+                    .into_iter()
+                    .map(|(k, v)| {
+                        (
+                            k,
+                            memory_ask::WorkSnapshot {
+                                revision: v.revision,
+                                date: v.date,
+                                grade: v.grade,
+                                text: v.text,
+                            },
+                        )
+                    })
+                    .collect(),
+            )
         })
     }
 }
