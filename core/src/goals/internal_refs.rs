@@ -247,8 +247,112 @@ fn trailing_word(text: &str, end: usize) -> Option<&str> {
     (len > 0).then_some(&rest[..len])
 }
 
-fn is_overlapped(taken: &[(usize, usize)], start: usize, end: usize) -> bool {
-    taken.iter().any(|&(a, b)| start < b && end > a)
+fn kind_priority(kind: RefKind) -> u8 {
+    match kind {
+        RefKind::CoreId => 0,
+        RefKind::WorkPath => 1,
+        RefKind::Branch => 2,
+        RefKind::RunOrTaskNumber => 3,
+    }
+}
+
+/// Returns internal core references found in `text` (core ids, run/task numbers, work folder paths, branch names),
+/// preferring the longest enclosing match when candidate spans overlap.
+pub fn find_internal_refs(text: &str) -> Vec<FoundRef> {
+    let masked = mask_addresses(text);
+    let mut candidates: Vec<(usize, usize, RefKind)> = Vec::new();
+
+    for m in CORE_ID.find_iter(&masked) {
+        let end = if m.as_str().len() >= 5 && m.as_str()[..5].eq_ignore_ascii_case("file:") {
+            trim_path_end(&masked, m.start(), m.end())
+        } else {
+            trim_end_dot(&masked, m.start(), m.end())
+        };
+        if m.start() < end {
+            candidates.push((m.start(), end, RefKind::CoreId));
+        }
+    }
+
+    for m in WORK_PATH.find_iter(&masked) {
+        let raw = m.as_str();
+        let file_uri = raw
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("file://"));
+        let windows = raw.as_bytes().get(1) == Some(&b':');
+        let disallow_dash = !file_uri && !windows && !raw.starts_with(['/', '~', '.']);
+        if !file_uri && !leading_clear(&masked, m.start(), disallow_dash) {
+            continue;
+        }
+        let end = trim_path_end(&masked, m.start(), m.end());
+        if m.start() < end {
+            candidates.push((m.start(), end, RefKind::WorkPath));
+        }
+    }
+
+    for m in BRANCH.find_iter(&masked) {
+        if !leading_clear(&masked, m.start(), true) {
+            continue;
+        }
+        let end = trim_end_dot(&masked, m.start(), m.end());
+        if m.start() < end {
+            candidates.push((m.start(), end, RefKind::Branch));
+        }
+    }
+
+    for cap in EN_BOOKKEEPING.captures_iter(&masked) {
+        let m = cap.get(0).unwrap();
+        let is_run = cap["kind"].eq_ignore_ascii_case("run");
+        if is_run
+            && cap.name("hash").is_none()
+            && let Some(next) = trailing_word(&masked, m.end())
+            && RUN_COUNT_FOLLOWERS.contains(&next.to_ascii_lowercase().as_str())
+        {
+            continue;
+        }
+        candidates.push((m.start(), m.end(), RefKind::RunOrTaskNumber));
+    }
+
+    for m in KO_BOOKKEEPING.find_iter(&masked) {
+        let after = &masked[m.end()..];
+        let is_quantity = !m.as_str().ends_with('번')
+            && KO_QUANTITY_SUFFIXES
+                .iter()
+                .any(|suffix| after.starts_with(suffix));
+        if is_quantity {
+            continue;
+        }
+        candidates.push((m.start(), m.end(), RefKind::RunOrTaskNumber));
+    }
+
+    candidates.sort_by_key(|&(start, end, kind)| {
+        (std::cmp::Reverse(end - start), kind_priority(kind), start)
+    });
+    let mut kept: Vec<(usize, usize, RefKind)> = Vec::new();
+    for (start, end, kind) in candidates {
+        if kept.iter().any(|&(a, b, _)| start < b && end > a) {
+            continue;
+        }
+        kept.push((start, end, kind));
+    }
+    kept.sort_by_key(|&(start, _, _)| start);
+
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for (start, end, kind) in kept {
+        let slice = &masked[start..end];
+        let key = if case_sensitive(kind) {
+            slice.to_owned()
+        } else {
+            slice.to_lowercase()
+        };
+        if seen.insert(key) {
+            found.push(FoundRef {
+                kind,
+                text: slice.to_owned(),
+            });
+        }
+    }
+    found
 }
 
 const KO_PARTICLES: &[&str] = &[
@@ -307,139 +411,6 @@ fn trim_path_end(text: &str, start: usize, end: usize) -> usize {
         }
     }
     end
-}
-
-fn push_unique(
-    found: &mut Vec<FoundRef>,
-    taken: &mut Vec<(usize, usize)>,
-    seen: &mut HashSet<String>,
-    kind: RefKind,
-    text: &str,
-    start: usize,
-    end: usize,
-) {
-    if start >= end || is_overlapped(taken, start, end) {
-        return;
-    }
-    taken.push((start, end));
-    let slice = &text[start..end];
-    let key = if case_sensitive(kind) {
-        slice.to_owned()
-    } else {
-        slice.to_lowercase()
-    };
-    if seen.insert(key) {
-        found.push(FoundRef {
-            kind,
-            text: slice.to_owned(),
-        });
-    }
-}
-
-/// Returns internal core references found in `text` (core ids, run/task numbers, work folder paths, branch names).
-pub fn find_internal_refs(text: &str) -> Vec<FoundRef> {
-    let masked = mask_addresses(text);
-    let mut found = Vec::new();
-    let mut taken = Vec::new();
-    let mut seen = HashSet::new();
-
-    for m in CORE_ID.find_iter(&masked) {
-        let end = if m.as_str().len() >= 5 && m.as_str()[..5].eq_ignore_ascii_case("file:") {
-            trim_path_end(&masked, m.start(), m.end())
-        } else {
-            trim_end_dot(&masked, m.start(), m.end())
-        };
-        push_unique(
-            &mut found,
-            &mut taken,
-            &mut seen,
-            RefKind::CoreId,
-            &masked,
-            m.start(),
-            end,
-        );
-    }
-
-    for m in WORK_PATH.find_iter(&masked) {
-        let raw = m.as_str();
-        let file_uri = raw
-            .get(..7)
-            .is_some_and(|p| p.eq_ignore_ascii_case("file://"));
-        let windows = raw.as_bytes().get(1) == Some(&b':');
-        let disallow_dash = !file_uri && !windows && !raw.starts_with(['/', '~', '.']);
-        if !file_uri && !leading_clear(&masked, m.start(), disallow_dash) {
-            continue;
-        }
-        let end = trim_path_end(&masked, m.start(), m.end());
-        push_unique(
-            &mut found,
-            &mut taken,
-            &mut seen,
-            RefKind::WorkPath,
-            &masked,
-            m.start(),
-            end,
-        );
-    }
-
-    for m in BRANCH.find_iter(&masked) {
-        if !leading_clear(&masked, m.start(), true) {
-            continue;
-        }
-        let end = trim_end_dot(&masked, m.start(), m.end());
-        push_unique(
-            &mut found,
-            &mut taken,
-            &mut seen,
-            RefKind::Branch,
-            &masked,
-            m.start(),
-            end,
-        );
-    }
-
-    for cap in EN_BOOKKEEPING.captures_iter(&masked) {
-        let m = cap.get(0).unwrap();
-        let is_run = cap["kind"].eq_ignore_ascii_case("run");
-        if is_run
-            && cap.name("hash").is_none()
-            && let Some(next) = trailing_word(&masked, m.end())
-            && RUN_COUNT_FOLLOWERS.contains(&next.to_ascii_lowercase().as_str())
-        {
-            continue;
-        }
-        push_unique(
-            &mut found,
-            &mut taken,
-            &mut seen,
-            RefKind::RunOrTaskNumber,
-            &masked,
-            m.start(),
-            m.end(),
-        );
-    }
-
-    for m in KO_BOOKKEEPING.find_iter(&masked) {
-        let after = &masked[m.end()..];
-        let is_quantity = !m.as_str().ends_with('번')
-            && KO_QUANTITY_SUFFIXES
-                .iter()
-                .any(|suffix| after.starts_with(suffix));
-        if is_quantity {
-            continue;
-        }
-        push_unique(
-            &mut found,
-            &mut taken,
-            &mut seen,
-            RefKind::RunOrTaskNumber,
-            &masked,
-            m.start(),
-            m.end(),
-        );
-    }
-
-    found
 }
 
 /// Checks whether `owner_text` contains the complete reference token `needle` (not a prefix of a
@@ -717,6 +688,27 @@ mod tests {
         assert_eq!(
             find_internal_refs("Compare refs/heads/Release and refs/heads/release").len(),
             2
+        );
+        let id_only = ["550e8400-e29b-41d4-a716-446655440000"];
+        assert_eq!(
+            unspoken_internal_refs(
+                "Check /tmp/550e8400-e29b-41d4-a716-446655440000/out.txt",
+                &id_only
+            ),
+            vec![FoundRef {
+                kind: RefKind::WorkPath,
+                text: "/tmp/550e8400-e29b-41d4-a716-446655440000/out.txt".to_owned(),
+            }]
+        );
+        assert_eq!(
+            unspoken_internal_refs(
+                "Review feat/550e8400-e29b-41d4-a716-446655440000-fix",
+                &id_only
+            ),
+            vec![FoundRef {
+                kind: RefKind::Branch,
+                text: "feat/550e8400-e29b-41d4-a716-446655440000-fix".to_owned(),
+            }]
         );
     }
 
