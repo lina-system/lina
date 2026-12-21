@@ -16,6 +16,8 @@ use super::{
     owner_client, scalar, skill_md, wait_until,
 };
 
+#[path = "turn/approval_check.rs"]
+mod approval_check;
 #[path = "turn/figure_checks.rs"]
 mod figure_checks;
 #[path = "turn/node_undo.rs"]

@@ -291,6 +291,29 @@ enum AnswerBody {
 #[serde(deny_unknown_fields)]
 struct OptionBody {
     option: String,
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    revision: Option<String>,
+    #[serde(default)]
+    decision_id: Option<i64>,
+}
+#[derive(Clone, Debug, Default)]
+struct ExpectedBinding {
+    action: Option<String>,
+    target: Option<String>,
+    revision: Option<String>,
+    decision_id: Option<i64>,
+}
+impl ExpectedBinding {
+    fn any(&self) -> bool {
+        self.action.is_some()
+            || self.target.is_some()
+            || self.revision.is_some()
+            || self.decision_id.is_some()
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -531,28 +554,45 @@ async fn answer(
         )
     })?;
     let words;
-    let given = match &body {
-        AnswerBody::Option(b) => Given {
-            kept: Answer::Option(&b.option),
-            typed: "",
-        },
-        AnswerBody::Text(b) if b.text.trim().is_empty() => Given {
-            kept: Answer::Text(""),
-            typed: "",
-        },
+    let (given, expected) = match &body {
+        AnswerBody::Option(b) => (
+            Given {
+                kept: Answer::Option(&b.option),
+                typed: "",
+            },
+            ExpectedBinding {
+                action: b.action.clone(),
+                target: b.target.clone(),
+                revision: b.revision.clone(),
+                decision_id: b.decision_id,
+            },
+        ),
+        AnswerBody::Text(b) if b.text.trim().is_empty() => (
+            Given {
+                kept: Answer::Text(""),
+                typed: "",
+            },
+            ExpectedBinding::default(),
+        ),
         AnswerBody::Text(b) => {
             words = Input::from_words(client, &b.text);
-            Given {
-                kept: Answer::Text(words.words()),
-                typed: &b.text,
-            }
+            (
+                Given {
+                    kept: Answer::Text(words.words()),
+                    typed: &b.text,
+                },
+                ExpectedBinding::default(),
+            )
         }
         AnswerBody::Rest(RestBody {
             rest: AsRecommended::AsRecommended,
-        }) => Given {
-            kept: Answer::Rest,
-            typed: "",
-        },
+        }) => (
+            Given {
+                kept: Answer::Rest,
+                typed: "",
+            },
+            ExpectedBinding::default(),
+        ),
     };
     let todo = TodoId(id);
     let (keeper, spend) = app
@@ -570,7 +610,13 @@ async fn answer(
         ));
     }
     if let Some(keeper) = keeper.filter(|_| !spend) {
-        return answer_todo(&app, todo, given, &keeper, client, device).await;
+        return answer_todo(&app, todo, given, expected, &keeper, client, device).await;
+    }
+    if expected.any() {
+        return Err(Refusal::conflict(
+            "approval_mismatch",
+            "The item does not match the expected approval binding.",
+        ));
     }
     let items = app
         .shared(async |tx| {
@@ -997,6 +1043,7 @@ async fn answer_todo(
     app: &Arc<App>,
     todo: TodoId,
     given: Given<'_>,
+    expected: ExpectedBinding,
     keeper: &AgentId,
     client: Client,
     device: Option<Device>,
@@ -1017,9 +1064,83 @@ async fn answer_todo(
             if proposal.is_some() && device.is_none() {
                 return Ok(Err(Refusal::new(StatusCode::FORBIDDEN,"not_owner_device","Only an owner device can answer a connection request.")));
             }
+            let pre_told = goals::todo_told(tx, todo).await?;
+            let is_approval = pre_told.as_ref().is_some_and(|told| {
+                told.approval.is_some()
+                    || told.once_key.as_deref().is_some_and(|k| {
+                        k.starts_with("outward:")
+                            || matches!(
+                                Key::parse(k),
+                                Some(Key::Question {
+                                    kind: Kind::Approval,
+                                    ..
+                                })
+                            )
+                    })
+            });
+            if app.owner.anybody() && is_approval && device.is_none() {
+                return Ok(Err(Refusal::new(
+                    StatusCode::FORBIDDEN,
+                    "not_owner_device",
+                    "Only an owner device can answer an approval request.",
+                )));
+            }
+            if expected.any() || matches!(answer, Answer::Option(APPROVE)) {
+                let binding = pre_told.as_ref().and_then(|told| {
+                    crate::permissions::ask::todo::approval_binding(
+                        told.approval.as_ref(),
+                        told.once_key.as_deref(),
+                    )
+                });
+                if expected.any() {
+                    let Some(binding) = &binding else {
+                        return Ok(Err(Refusal::conflict(
+                            "approval_mismatch",
+                            "The item carries no matching approval request.",
+                        )));
+                    };
+                    if expected
+                        .action
+                        .as_deref()
+                        .is_some_and(|want| want != binding.action)
+                        || expected
+                            .target
+                            .as_deref()
+                            .is_some_and(|want| want != binding.target)
+                        || expected
+                            .decision_id
+                            .is_some_and(|want| Some(want) != binding.decision_id)
+                    {
+                        return Ok(Err(Refusal::conflict(
+                            "approval_mismatch",
+                            "The approval request does not match the expected action, target, or decision.",
+                        )));
+                    }
+                    if expected
+                        .revision
+                        .as_deref()
+                        .is_some_and(|want| want != binding.revision)
+                    {
+                        return Ok(Err(Refusal::conflict(
+                            "approval_stale",
+                            "The approval request revision does not match the current request.",
+                        )));
+                    }
+                }
+                if matches!(answer, Answer::Option(APPROVE))
+                    && let Some(decision_id) =
+                        expected.decision_id.or_else(|| binding.and_then(|b| b.decision_id))
+                    && !crate::permissions::decision::standing_exists(tx, decision_id).await?
+                {
+                    return Ok(Err(Refusal::conflict(
+                        "decision_withdrawn",
+                        "The decision referenced by this approval request is no longer standing.",
+                    )));
+                }
+            }
             let mut registration = None;
             if let Answer::Text(_) = answer
-                && let Some(told) = goals::todo_told(tx, todo).await?
+                && let Some(told) = &pre_told
                 && let Some(once_key) = told.once_key.as_deref()
                 && Setting::of(once_key, typed).is_some_and(|s| !s.long_enough())
             {

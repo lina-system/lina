@@ -493,6 +493,68 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     .await;
     let sign_in = started.json()["ask"].as_str().unwrap().to_owned();
     let prompt = format!("/nodes/box/sign-in/{sign_in}/prompt");
+    let approval_card = Uuid::new_v4();
+    let approval_revision =
+        permissions::content_version("bash", &json!({"command": "chmod 777 contract-path"}));
+    let approval_once = format!("question:{conv}:approval:{approval_revision}");
+    let approval_json = json!({
+        "action": "world_writable",
+        "target": "chmod 777 contract-path",
+        "revision": approval_revision,
+        "code": "world_writable"
+    });
+    store
+        .scoped(&alpha, async |tx| {
+            let todo_id = goals::TodoId(approval_card);
+            tx.execute(
+                "INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, once_key, options, state, shown_at)
+                 VALUES ($1, 'alpha', 'world/other-writable permissions', 'Confirm', 'agent', $2, '{approve,reject}', 'open', now())",
+                &[&todo_id.0, &approval_once],
+            )
+            .await?;
+            goals::todo_approval(tx, todo_id, &approval_json).await
+        })
+        .await
+        .unwrap();
+    let approved_resp = send(
+        with(
+            format!("/goals/items/{approval_card}/answer"),
+            json!({
+                "option": "approve",
+                "action": "world_writable",
+                "target": "chmod 777 contract-path",
+                "revision": approval_revision
+            }),
+        )
+        .req(&core, "POST")
+        .header("x-lina-token", TOKEN),
+    )
+    .await;
+    assert_eq!(approved_resp.status, 200, "{}", approved_resp.body);
+    let answer_list = get(
+        &core,
+        "GET /decisions",
+        "/decisions?agent=alpha&kind=approval_answer",
+    )
+    .await
+    .json();
+    let contract_answer_id = answer_list["decisions"][0]["id"].as_i64().unwrap();
+    let approval_check_ok = json!({
+        "card_id": approval_card,
+        "answer_id": contract_answer_id,
+        "action": "world_writable",
+        "target": "chmod 777 contract-path",
+        "revision": approval_revision,
+        "consume": false
+    });
+    let approval_check_bad = json!({
+        "card_id": approval_card,
+        "answer_id": contract_answer_id,
+        "action": "world_writable",
+        "target": "chmod 777 contract-path",
+        "revision": "wrong-revision",
+        "consume": false
+    });
     let rows = ops! {
         "permissions" "POST /oauth/flows" => start(), start().other_device();
         "permissions" "GET /oauth/flows/{flow_id}" => to(&path), to(&path).other_device();
@@ -543,7 +605,10 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "GET /previews" => to("/previews");
         "goals" "POST /runs/{run}/preview" => to(format!("/runs/{}/preview", serving.run.0)), to(format!("/runs/{z}/preview"));
         "goals" "POST /runs/{run}/cancel" => to(format!("/runs/{s}/cancel")), to(format!("/runs/{r}/cancel"));
+        "permissions" "GET /decisions" => to("/decisions?agent=alpha&limit=10"), to("/decisions?limit=0");
+        "permissions" "GET /decisions/{id}" => to(format!("/decisions/{undone}")), to("/decisions/99999999");
         "permissions" "POST /decisions/{id}/undo" => to(format!("/decisions/{undone}/undo")), to(format!("/decisions/{undone}/undo"));
+        "permissions" "POST /approvals/check" => with("/approvals/check", approval_check_ok), with("/approvals/check", approval_check_bad);
         "talk" "GET /notices" => to("/notices"), to(format!("/notices?before={z}"));
         "talk" "POST /notices/{id}/read" => to(format!("/notices/{n}/read")), to(format!("/notices/{z}/read"));
         "talk" "POST /notices/read" => with("/notices/read", json!({"through": n})), with("/notices/read", json!({"through": z}));

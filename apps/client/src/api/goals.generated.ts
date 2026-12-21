@@ -855,7 +855,12 @@ export interface components {
             seq: components["schemas"]["ActivitySeq"];
         };
         Answer: {
+            action?: string;
+            /** Format: int64 */
+            decision_id?: number;
             option: string;
+            revision?: string;
+            target?: string;
         } | {
             text: string;
         } | {
@@ -1615,10 +1620,18 @@ export interface components {
                 /** @enum {string|null} */
                 answered_by: "person" | "agent" | "core" | null;
                 approval?: {
+                    action?: string;
                     code?: string;
                     data?: {
                         [key: string]: unknown;
                     };
+                    decision?: {
+                        choice: string;
+                        /** Format: int64 */
+                        id: number;
+                        kind: string;
+                    };
+                    revision?: string;
                     target: string;
                     words: components["schemas"]["ApprovalWords"];
                 };

@@ -1,11 +1,12 @@
 //! Stored one-shot approval grants in `permissions.call_grants`.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::permissions::ask::Act;
 use crate::permissions::ask::todo::{Key, Kind};
+use crate::permissions::decision;
 use crate::store::{AgentId, StoreError, Transaction};
 
 #[derive(Clone, Copy, Debug)]
@@ -13,6 +14,40 @@ pub struct ApprovalRef {
     pub answer_id: i64,
     pub card_id: Uuid,
     pub request_turn: Uuid,
+}
+
+#[derive(Clone, Debug)]
+pub struct GrantCheck<'a> {
+    pub agent: &'a AgentId,
+    pub conversation: Uuid,
+    pub content_version: &'a str,
+    pub card_id: Uuid,
+    pub summary: &'a str,
+    pub answer_id: i64,
+    pub action: &'a str,
+    pub target: &'a str,
+    pub revision: &'a str,
+    pub decision_id: Option<i64>,
+    pub consume: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrantRefusal {
+    Mismatch(&'static str),
+    Rejected,
+    Unauthenticated(&'static str),
+    Stale(&'static str),
+    Revoked(&'static str),
+    AlreadyUsed,
+    Expired,
+    DecisionWithdrawn,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedGrant {
+    pub consumed: bool,
+    pub request_turn: Option<Uuid>,
+    pub allowed_decision_id: Option<i64>,
 }
 
 // A card can be reopened. Its id and content version alone cannot identify an answer.
@@ -36,7 +71,7 @@ const GRANT: &str = "INSERT INTO permissions.call_grants (agent_id, conversation
         DO UPDATE SET summary = excluded.summary, granted_at = now(), used_at = NULL,
             answer_id = excluded.answer_id, revoked_at = NULL";
 
-const TAKE: &str = "UPDATE permissions.call_grants g SET used_at = clock_timestamp()
+const TAKE_WITH_ANSWER: &str = "UPDATE permissions.call_grants g SET used_at = clock_timestamp()
     WHERE g.conversation_id=$1 AND g.content_version=$2 AND g.used_at IS NULL AND g.revoked_at IS NULL
       AND g.summary=CASE WHEN $4::bigint IS NULL THEN $3 ELSE encode(sha256(convert_to($3, 'UTF8')), 'hex') END
       AND (starts_with(g.content_version, 'act:') OR g.granted_at > clock_timestamp() - interval '24 hours')
@@ -48,7 +83,25 @@ const TAKE: &str = "UPDATE permissions.call_grants g SET used_at = clock_timesta
             (d.evidence->'forget'='true'::jsonb AND d.decision_id=$4 AND d.evidence->'card'=to_jsonb($5::uuid)
               AND d.evidence->'request_turn'=to_jsonb($6::uuid) AND d.evidence #>> '{by,device}' IS NOT NULL
               AND d.evidence->>'method'='button')
-          )))";
+          )))
+    RETURNING g.answer_id";
+
+const ANSWER_ROW: &str = "SELECT d.agent_id, d.conversation_id, d.kind, d.choice, d.evidence
+     FROM permissions.decisions d
+     WHERE d.decision_id = $1 FOR SHARE";
+const GRANT_ROW: &str =
+    "SELECT g.summary, g.answer_id, g.used_at IS NOT NULL, g.revoked_at IS NOT NULL,
+        NOT (starts_with(g.content_version, 'act:') OR g.granted_at > clock_timestamp() - interval '24 hours'),
+        encode(sha256(convert_to($3, 'UTF8')), 'hex')
+     FROM permissions.call_grants g
+     WHERE g.conversation_id = $1 AND g.content_version = $2 FOR UPDATE";
+const CONSUME_EXACT: &str =
+    "UPDATE permissions.call_grants g SET used_at = clock_timestamp()
+     WHERE g.conversation_id = $1 AND g.content_version = $2 AND g.answer_id = $3
+       AND g.used_at IS NULL AND g.revoked_at IS NULL
+       AND (starts_with(g.content_version, 'act:') OR g.granted_at > clock_timestamp() - interval '24 hours')";
+const HAS_CARD_ANSWER: &str = "SELECT EXISTS (SELECT FROM permissions.decisions
+     WHERE decision_id = $1 AND kind = 'approval_answer' AND evidence ->> 'card' = $2::uuid::text)";
 
 pub async fn grant(
     tx: &Transaction<'_>,
@@ -73,9 +126,21 @@ pub async fn take(
     summary: &str,
     expected: Option<ApprovalRef>,
 ) -> Result<bool, StoreError> {
+    Ok(take_with_answer(tx, conv, version, summary, expected)
+        .await?
+        .is_some())
+}
+
+pub async fn take_with_answer(
+    tx: &Transaction<'_>,
+    conv: Uuid,
+    version: &str,
+    summary: &str,
+    expected: Option<ApprovalRef>,
+) -> Result<Option<Option<i64>>, StoreError> {
     Ok(tx
-        .execute(
-            TAKE,
+        .query_opt(
+            TAKE_WITH_ANSWER,
             &[
                 &conv,
                 &version,
@@ -86,7 +151,187 @@ pub async fn take(
             ],
         )
         .await?
-        == 1)
+        .map(|row| row.get(0)))
+}
+
+pub async fn has_card_answer(
+    tx: &Transaction<'_>,
+    answer_id: i64,
+    card_id: Uuid,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(HAS_CARD_ANSWER, &[&answer_id, &card_id])
+        .await?
+        .get(0))
+}
+
+/// Checks a specific authenticated approval answer against the active grant for `(conversation, content_version)`.
+/// When `consume` is true, atomically marks the grant used and writes an `allowed` decision row in the same tx.
+pub async fn check_and_take<F>(
+    tx: &Transaction<'_>,
+    check: &GrantCheck<'_>,
+    owner_admits: impl Fn(&str, &str) -> bool,
+    turn_complete: F,
+) -> Result<Result<CheckedGrant, GrantRefusal>, StoreError>
+where
+    F: AsyncFnOnce(&Transaction<'_>, Uuid, Uuid) -> Result<bool, StoreError>,
+{
+    if let Some(decision_id) = check.decision_id
+        && !decision::standing_exists(tx, decision_id).await?
+    {
+        return Ok(Err(GrantRefusal::DecisionWithdrawn));
+    }
+    let Some(ans) = tx.query_opt(ANSWER_ROW, &[&check.answer_id]).await? else {
+        return Ok(Err(GrantRefusal::Mismatch(
+            "the approval answer was not found for this card",
+        )));
+    };
+    let (ans_agent, ans_conv, ans_kind, ans_choice, evidence): (
+        String,
+        Option<Uuid>,
+        String,
+        String,
+        Value,
+    ) = (ans.get(0), ans.get(1), ans.get(2), ans.get(3), ans.get(4));
+    if ans_agent != check.agent.as_str()
+        || ans_conv != Some(check.conversation)
+        || ans_kind != "approval_answer"
+        || evidence["card"].as_str() != Some(&check.card_id.to_string())
+        || evidence["version"].as_str() != Some(check.content_version)
+    {
+        return Ok(Err(GrantRefusal::Mismatch(
+            "the approval answer does not match this card and revision",
+        )));
+    }
+    if ans_choice == "reject" {
+        return Ok(Err(GrantRefusal::Rejected));
+    }
+    if ans_choice != "approve" {
+        return Ok(Err(GrantRefusal::Mismatch(
+            "the answer did not approve the request",
+        )));
+    }
+    if evidence["method"].as_str() != Some("button") {
+        return Ok(Err(GrantRefusal::Unauthenticated(
+            "the approval was not given by an explicit owner action",
+        )));
+    }
+    let (Some(principal), Some(device)) = (
+        evidence.pointer("/by/principal").and_then(Value::as_str),
+        evidence.pointer("/by/device").and_then(Value::as_str),
+    ) else {
+        return Ok(Err(GrantRefusal::Unauthenticated(
+            "the approval was not recorded from a registered owner device",
+        )));
+    };
+    if !owner_admits(principal, device) {
+        return Ok(Err(GrantRefusal::Unauthenticated(
+            "the device that answered is not an admitted owner device",
+        )));
+    }
+    let request_turn = evidence["request_turn"]
+        .as_str()
+        .and_then(|s| Uuid::parse_str(s).ok());
+    if let Some(turn) = request_turn
+        && !turn_complete(tx, check.conversation, turn).await?
+    {
+        return Ok(Err(GrantRefusal::Revoked(
+            "the turn that requested this approval did not complete",
+        )));
+    }
+    let Some(grant) = tx
+        .query_opt(
+            GRANT_ROW,
+            &[&check.conversation, &check.content_version, &check.summary],
+        )
+        .await?
+    else {
+        return Ok(Err(GrantRefusal::Stale(
+            "no active grant exists for this approval revision",
+        )));
+    };
+    let (stored_summary, bound_answer, used, revoked, expired, summary_sha): (
+        String,
+        Option<i64>,
+        bool,
+        bool,
+        bool,
+        String,
+    ) = (
+        grant.get(0),
+        grant.get(1),
+        grant.get(2),
+        grant.get(3),
+        grant.get(4),
+        grant.get(5),
+    );
+    if bound_answer != Some(check.answer_id) {
+        return Ok(Err(GrantRefusal::Stale(
+            "a newer answer replaced this approval",
+        )));
+    }
+    if revoked {
+        return Ok(Err(GrantRefusal::Revoked("the approval was revoked")));
+    }
+    if used {
+        return Ok(Err(GrantRefusal::AlreadyUsed));
+    }
+    if expired {
+        return Ok(Err(GrantRefusal::Expired));
+    }
+    let expected_summary = if evidence["forget"] == Value::Bool(true) {
+        summary_sha.as_str()
+    } else {
+        check.summary
+    };
+    if stored_summary != expected_summary {
+        return Ok(Err(GrantRefusal::Mismatch(
+            "the approval summary does not match the current request",
+        )));
+    }
+    if !check.consume {
+        return Ok(Ok(CheckedGrant {
+            consumed: false,
+            request_turn,
+            allowed_decision_id: None,
+        }));
+    }
+    if tx
+        .execute(
+            CONSUME_EXACT,
+            &[
+                &check.conversation,
+                &check.content_version,
+                &check.answer_id,
+            ],
+        )
+        .await?
+        != 1
+    {
+        return Ok(Err(GrantRefusal::AlreadyUsed));
+    }
+    let allowed_id = decision::allowed(
+        tx,
+        check.agent,
+        Some(check.conversation),
+        &format!("{} {}", check.action, check.target),
+        "approval.grant",
+        "allowed by the owner's explicit approval on its card",
+        json!({
+            "card": check.card_id,
+            "answer_id": check.answer_id,
+            "action": check.action,
+            "target": check.target,
+            "revision": check.revision,
+            "decision": check.decision_id,
+        }),
+    )
+    .await?;
+    Ok(Ok(CheckedGrant {
+        consumed: true,
+        request_turn,
+        allowed_decision_id: Some(allowed_id),
+    }))
 }
 
 pub async fn reopened(
@@ -102,6 +347,14 @@ pub async fn reopened(
         &[&card],
     )
     .await?;
+    if once_key.starts_with("outward:") {
+        tx.execute(
+            "UPDATE permissions.call_grants SET revoked_at=clock_timestamp()
+             WHERE content_version=$1 AND used_at IS NULL AND revoked_at IS NULL",
+            &[&once_key],
+        )
+        .await?;
+    }
     // Before 0302 the call and the summary shown on the card were the only grant identity.
     if let Some(Key::Question {
         kind: Kind::Approval,

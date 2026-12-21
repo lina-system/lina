@@ -293,9 +293,9 @@ impl Host<'_> {
     /// Keeps a snapshot of what `text` may change and writes its decision row (lina#609). Nothing is kept for a
     /// command that only reads, or where the terminal is held to its scratch folder, which is disposable. An error is
     /// a command whose snapshot could not be kept, which then asks.
-    async fn keep(&self, call: &str, text: &str) -> Result<(), Unkept> {
+    async fn keep(&self, call: &str, text: &str) -> Result<bool, Unkept> {
         if (landlock::available() && self.scratch.is_some()) || command::scope::read_only(text) {
-            return Ok(());
+            return Ok(false);
         }
         let owned = text.to_owned();
         let made = self.kept(move |place| keep::command(&owned, place)).await;
@@ -329,6 +329,7 @@ impl Host<'_> {
             .collect();
         self.record(call, &format!("{tool} {}", shown.join(" ")), &rules, made)
             .await
+            .map(drop)
     }
 
     async fn kept(
@@ -360,9 +361,9 @@ impl Host<'_> {
         what: &str,
         rules: &[&str],
         made: Result<Option<keep::Handle>, Unkept>,
-    ) -> Result<(), Unkept> {
+    ) -> Result<bool, Unkept> {
         let Some(handle) = made? else {
-            return Ok(());
+            return Ok(false);
         };
         match self
             .scoped(async |tx| {
@@ -378,7 +379,7 @@ impl Host<'_> {
                         call: call.to_owned(),
                         pending: Pending::Kept(id, handle),
                     });
-                Ok(())
+                Ok(true)
             }
             Err(error) => {
                 report(&error);
@@ -387,6 +388,40 @@ impl Host<'_> {
                     "its decision row could not be written".into(),
                 ))
             }
+        }
+    }
+
+    async fn record_allowed(&self, ask: &Ask, what: &str, allowed: policy::AllowRule) {
+        let targets: Vec<String> = ask
+            .targets
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|t| redact::file_content(t, false))
+            .collect();
+        let mut evidence = json!({"tool": ask.tool, "call": ask.call});
+        if let Some(server) = &ask.server {
+            evidence["server"] = json!(server);
+        }
+        if !targets.is_empty() {
+            evidence["targets"] = json!(targets);
+        }
+        if let Err(error) = self
+            .scoped(async |tx| {
+                decision::allowed(
+                    tx,
+                    self.agent,
+                    Some(self.conversation),
+                    what,
+                    allowed.id(),
+                    allowed.reason(),
+                    evidence,
+                )
+                .await
+            })
+            .await
+        {
+            report(&error);
         }
     }
 
@@ -525,7 +560,7 @@ impl Host<'_> {
         if let (Some(text), Some((host, inner))) = (text, ssh)
             && matches!(
                 &rule,
-                Rule::Allow
+                Rule::Allow(_)
                     | Rule::Card(Question::Approval {
                         code: Some("unkept"),
                         ..
@@ -552,8 +587,8 @@ impl Host<'_> {
                     .await;
             }
         }
-        let question = match rule {
-            Rule::Allow => None,
+        let (allowed_rule, question) = match rule {
+            Rule::Allow(allowed) => (Some(allowed), None),
             Rule::Block(reason) => return Verdict::Block { reason },
             Rule::Refused(reason) => {
                 let what = text.map_or_else(
@@ -573,21 +608,32 @@ impl Host<'_> {
                 }
                 return Verdict::Block { reason };
             }
-            Rule::Card(question) => Some(question),
+            Rule::Card(question) => (None, Some(question)),
             // Commands share the snapshot and unkept approval path below.
-            Rule::Keep(_) if text.is_some() => None,
+            Rule::Keep(_) if text.is_some() => (None, None),
             Rule::Keep(question) => {
                 let targets = ask.targets.as_deref().unwrap_or_default();
                 if self.keep_files(&ask.call, &ask.tool, targets).await.is_ok() {
                     return Verdict::Allow;
                 }
-                Some(question)
+                (None, Some(question))
             }
         };
         let Some(text) = text else {
             return match question {
                 Some(question) => self.asked(ask, &question).await,
-                None => Verdict::Allow,
+                None => {
+                    if let Some(allowed) = allowed_rule {
+                        let targets = ask.targets.as_deref().unwrap_or_default();
+                        let what = if targets.is_empty() {
+                            ask.tool.clone()
+                        } else {
+                            format!("{} {}", ask.tool, targets.join(" "))
+                        };
+                        self.record_allowed(ask, &what, allowed).await;
+                    }
+                    Verdict::Allow
+                }
             };
         };
         if let Some(question) = question {
@@ -626,7 +672,16 @@ impl Host<'_> {
             }
         }
         match self.keep(&ask.call, text).await {
-            Ok(()) => {
+            Ok(kept_row) => {
+                if !kept_row && let Some(allowed) = allowed_rule {
+                    let effective =
+                        if self.held_scratch().is_some() && !command::scope::read_only(text) {
+                            policy::AllowRule::BashScratchHeld
+                        } else {
+                            allowed
+                        };
+                    self.record_allowed(ask, text, effective).await;
+                }
                 self.watch_held(&ask.call, text);
                 Verdict::Allow
             }
@@ -744,7 +799,36 @@ impl Host<'_> {
         };
         self.scoped(async |tx| {
             for (key, what) in std::iter::once(&exact).chain(&acts) {
-                if crate::talk::approval::take(tx, self.conversation, key, what, None).await? {
+                if let Some(answer_id) =
+                    crate::talk::approval::take_with_answer(tx, self.conversation, key, what, None)
+                        .await?
+                {
+                    let (rule_id, reason) = if key.starts_with("act:") {
+                        (
+                            "approval.act_grant",
+                            "allowed by the owner's explicit yes to the named act",
+                        )
+                    } else {
+                        (
+                            "approval.grant",
+                            "allowed by the owner's explicit approval on its card",
+                        )
+                    };
+                    decision::allowed(
+                        tx,
+                        self.agent,
+                        Some(self.conversation),
+                        what,
+                        rule_id,
+                        reason,
+                        json!({
+                            "tool": name,
+                            "call": call,
+                            "grant_key": key,
+                            "answer_id": answer_id,
+                        }),
+                    )
+                    .await?;
                     let record = crate::talk::tool_calls::stage_approved(
                         tx,
                         self.conversation,
@@ -801,7 +885,15 @@ pub(crate) async fn record_card(
     question: &Question,
     label: Option<&str>,
 ) -> Result<(), StoreError> {
-    let card = Todo::new(conversation, name, arguments, question);
+    let mut card = Todo::new(conversation, name, arguments, question);
+    if let Some(target) = card
+        .approval()
+        .and_then(|a| a["target"].as_str())
+        .map(str::to_owned)
+    {
+        let applicable = decision::applicable(tx, agent, Some(conversation), &target).await?;
+        card = card.with_decision(applicable);
+    }
     if let Some(conv) = card.conversation() {
         let new = goals::QuestionCard {
             prefix: &todo::prefix(conv),

@@ -246,7 +246,18 @@ async fn decide(
     let todo = todo_open(tx, &holder.agent, new)
         .await?
         .expect("under the lock no card of this act is open");
-    todo_approval(tx, todo, &card.approval(run.0, holder.n)).await?;
+    let mut approval = card.approval(run.0, holder.n);
+    if let Some(decision) = crate::permissions::decision::applicable(
+        tx,
+        &holder.agent,
+        Some(holder.conversation),
+        card.kind.as_str(),
+    )
+    .await?
+    {
+        approval["decision"] = decision;
+    }
+    todo_approval(tx, todo, &approval).await?;
     drive::point_card(tx, &holder.agent, todo).await?;
     Ok(Standing::Wait { todo })
 }

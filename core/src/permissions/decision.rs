@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::nodes::{self, MachineId};
 use crate::permissions::keep::{self, Handle, Unrestored};
+use crate::permissions::redact;
 use crate::scheduler::{self, Move, RoutineId};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 
@@ -80,6 +81,67 @@ const PRIOR_REFUSED_OUTSIDE: &str = "SELECT decision_id, choice FROM permissions
 const ACT: &str =
     "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
     VALUES ($1, NULL, 'act', $2, $3, $4)";
+const ALLOWED: &str =
+    "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
+    VALUES ($1, $2, 'allowed', $3, $4, $5) RETURNING decision_id";
+const APPLICABLE: &str = "SELECT decision_id, kind, choice FROM permissions.standing_decisions
+    WHERE agent_id = $1
+      AND (conversation_id IS NULL OR conversation_id IS NOT DISTINCT FROM $2)
+      AND what = $3
+    ORDER BY decision_id DESC
+    LIMIT 1";
+const STANDING_BY_ID: &str = "SELECT 1 FROM permissions.standing_decisions WHERE decision_id = $1";
+const LIST: &str = "SELECT jsonb_build_object(
+        'id', d.decision_id,
+        'agent', d.agent_id,
+        'conversation_id', d.conversation_id,
+        'kind', d.kind,
+        'what', d.what,
+        'choice', d.choice,
+        'evidence', d.evidence,
+        'standing', (d.kind NOT IN ('withdrawn', 'approval_answer', 'allowed')
+            AND NOT EXISTS (
+                SELECT FROM permissions.decisions AS w
+                WHERE w.kind = 'withdrawn' AND w.evidence -> 'decision' = to_jsonb(d.decision_id)
+            )),
+        'at', floor(extract(epoch FROM d.at))::bigint,
+        'spent_by', d.spent_by
+    )
+    FROM permissions.decisions AS d
+    WHERE ($1::text IS NULL OR d.agent_id = $1)
+      AND ($2::uuid IS NULL OR d.conversation_id = $2)
+      AND ($3::text IS NULL OR d.kind = $3)
+    ORDER BY d.decision_id DESC
+    LIMIT $4";
+const GET: &str = "SELECT jsonb_build_object(
+        'id', d.decision_id,
+        'agent', d.agent_id,
+        'conversation_id', d.conversation_id,
+        'kind', d.kind,
+        'what', d.what,
+        'choice', d.choice,
+        'evidence', d.evidence,
+        'standing', (d.kind NOT IN ('withdrawn', 'approval_answer', 'allowed')
+            AND NOT EXISTS (
+                SELECT FROM permissions.decisions AS w
+                WHERE w.kind = 'withdrawn' AND w.evidence -> 'decision' = to_jsonb(d.decision_id)
+            )),
+        'at', floor(extract(epoch FROM d.at))::bigint,
+        'spent_by', d.spent_by
+    )
+    FROM permissions.decisions AS d
+    WHERE d.decision_id = $1";
+pub const KINDS: &[&str] = &[
+    "kept",
+    "undone",
+    "removed",
+    "refused",
+    "act",
+    "routine",
+    "withdrawn",
+    "approval_answer",
+    "allowed",
+];
 const SETTLE: &str = "UPDATE permissions.decisions SET undo = jsonb_set(undo, '{after}', $2)
     WHERE decision_id = $1 AND NOT undo ? 'after'";
 const ROW: &str = "SELECT agent_id, what, undo, spent_by, CASE WHEN kind = 'routine' THEN (undo->>'routine')::uuid END, extract(epoch FROM clock_timestamp() - at)::float8 FROM permissions.decisions WHERE decision_id = $1 FOR UPDATE";
@@ -239,6 +301,90 @@ pub async fn act(
     tx.execute(ACT, &[&agent.as_str(), &what, &choice, &Json(evidence)])
         .await?;
     Ok(())
+}
+
+/// Records the rule or recorded decision that allowed a call (lina#586, lina#2213).
+pub async fn allowed(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Option<Uuid>,
+    what: &str,
+    rule: &str,
+    reason: &str,
+    mut evidence: Value,
+) -> Result<i64, StoreError> {
+    let what = redact::stored(what);
+    if !evidence.is_object() {
+        evidence = json!({});
+    }
+    evidence["rule"] = json!(rule);
+    Ok(tx
+        .query_one(
+            ALLOWED,
+            &[
+                &agent.as_str(),
+                &conversation,
+                &what,
+                &reason,
+                &Json(evidence),
+            ],
+        )
+        .await?
+        .get(0))
+}
+
+/// Returns the latest non-withdrawn standing decision matching `(agent, conversation, what)`.
+pub async fn applicable(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Option<Uuid>,
+    what: &str,
+) -> Result<Option<Value>, StoreError> {
+    Ok(tx
+        .query_opt(APPLICABLE, &[&agent.as_str(), &conversation, &what])
+        .await?
+        .map(|row| {
+            json!({
+                "id": row.get::<_, i64>(0),
+                "kind": row.get::<_, String>(1),
+                "choice": row.get::<_, String>(2),
+            })
+        }))
+}
+
+/// True when `decision_id` still stands in `permissions.standing_decisions` (visible under current RLS).
+pub async fn standing_exists(tx: &Transaction<'_>, decision_id: i64) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_opt(STANDING_BY_ID, &[&decision_id])
+        .await?
+        .is_some())
+}
+
+/// Reads recent decision rows matching the optional filters.
+pub async fn list(
+    tx: &Transaction<'_>,
+    agent: Option<&AgentId>,
+    conversation: Option<Uuid>,
+    kind: Option<&str>,
+    limit: i64,
+) -> Result<Vec<Value>, StoreError> {
+    Ok(tx
+        .query(
+            LIST,
+            &[&agent.map(AgentId::as_str), &conversation, &kind, &limit],
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect())
+}
+
+/// Reads one decision row by id.
+pub async fn get(tx: &Transaction<'_>, decision_id: i64) -> Result<Option<Value>, StoreError> {
+    Ok(tx
+        .query_opt(GET, &[&decision_id])
+        .await?
+        .map(|row| row.get(0)))
 }
 
 /// Records how each kept path looked once the command ended, which an undo compares with.
