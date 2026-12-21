@@ -137,6 +137,38 @@ async fn a_person_reads_nothing_of_another_persons_memory_or_of_a_group_they_are
     let other_holder = format!("roster:{other_pid}");
     let foreign_group = format!("group:{foreign_gid}");
 
+    // Also place the owner in a member group that has its own app conversation for alpha:
+    // opening the owner's chat must select only the owner's personal app conversation.
+    let owner_pid: i64 = o
+        .query_one("SELECT person_id FROM memory.people WHERE owner", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let member_gid: i64 = o
+        .query_one(
+            "INSERT INTO memory.groups (name) VALUES ('Member Group') RETURNING group_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    o.execute(
+        "INSERT INTO memory.group_members (group_id, person_id) VALUES ($1, $2)",
+        &[&member_gid, &owner_pid],
+    )
+    .await
+    .unwrap();
+    let member_group = format!("group:{member_gid}");
+    let member_group_conv: uuid::Uuid = o
+        .query_one(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, holder, kind, system_prompt)
+             VALUES (gen_random_uuid(), 'alpha', $1, 'app', 'x') RETURNING conversation_id",
+            &[&member_group],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
     let second = seed_holder(&o, &other_holder, "second", "cobaltsecret", Some(&other_holder)).await;
     let group = seed_holder(&o, &foreign_group, "group", "onyxsecret", None).await;
 
@@ -204,6 +236,15 @@ async fn a_person_reads_nothing_of_another_persons_memory_or_of_a_group_they_are
     });
     let core = Core::start(&db, &m);
     say_ok(&core, "Check memories.").await;
+    let owner_conv: uuid::Uuid = o
+        .query_one(
+            "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app' AND holder = 'owner'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_ne!(owner_conv, member_group_conv);
 
     // Scripted search returns none of the second person's or foreign group's rows.
     for id in ["s-second", "s-group"] {

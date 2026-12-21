@@ -611,3 +611,88 @@ async fn lina_app_cannot_write_another_person_or_group_and_writers_take_no_holde
     );
     exec(&app, "COMMIT").await;
 }
+
+#[tokio::test]
+async fn two_people_create_and_remember_same_subject_independently() {
+    let (db, o) = open_owner("holder_same_subject_pages").await;
+    let s = seed_world(&o).await;
+    let app = agent(&db, "alpha").await;
+
+    let remember_pair = async |holder: &str, msg_id: i64, fact: &str| {
+        exec(&app, "BEGIN").await;
+        as_holder(&app, Some(holder), None).await;
+        let person_shared: String =
+            one(&app, "SELECT memory.page_of('person:pat', false)", &[]).await;
+        let person_private: String =
+            one(&app, "SELECT memory.page_of('person:pat', true)", &[]).await;
+        let agent_shared: String =
+            one(&app, "SELECT memory.page_of('agent:beta', false)", &[]).await;
+        let org_shared: String = one(
+            &app,
+            "SELECT memory.page_for('organization', 'Acme', ARRAY['krx:005930'], false, true)",
+            &[],
+        )
+        .await;
+        for slug in [&person_shared, &person_private, &agent_shared, &org_shared] {
+            let outcome: String = one(
+                &app,
+                "SELECT outcome FROM memory.remember_line($1, current_date, $2, $3, NULL, NULL)",
+                &[slug, &format!("{fact} on {slug}"), &msg_id],
+            )
+            .await;
+            assert_eq!(outcome, "added", "{holder} {slug}");
+        }
+        exec(&app, "COMMIT").await;
+        (person_shared, person_private, agent_shared, org_shared)
+    };
+
+    let own = remember_pair("owner", s.owner_msg_id, "owner fact").await;
+    let other = remember_pair(&s.other_holder, s.other_msg_id, "other fact").await;
+
+    assert_eq!(own.0, "person:pat");
+    assert_eq!(own.1, "person:pat@alpha");
+    assert_eq!(own.2, "agent:beta");
+    assert_eq!(own.3, "organization:Acme (krx:005930)");
+    assert_eq!(other.0, format!("person:pat~{}", s.other_holder));
+    assert_eq!(other.1, format!("person:pat@alpha~{}", s.other_holder));
+    assert_eq!(other.2, format!("agent:beta~{}", s.other_holder));
+    assert_eq!(
+        other.3,
+        format!("organization:Acme (krx:005930)~{}", s.other_holder)
+    );
+
+    exec(&app, "BEGIN").await;
+    as_holder(&app, Some(&s.other_holder), None).await;
+    let seen_by_other = q1::<String>(
+        &app,
+        "SELECT text FROM memory.lines WHERE page_slug = ANY($1) ORDER BY text",
+        &[&vec![
+            own.0.clone(),
+            own.1.clone(),
+            own.2.clone(),
+            own.3.clone(),
+            other.0.clone(),
+            other.1.clone(),
+            other.2.clone(),
+            other.3.clone(),
+        ]],
+    )
+    .await;
+    assert_eq!(seen_by_other.len(), 4);
+    assert!(seen_by_other.iter().all(|t| t.starts_with("other fact")));
+    exec(&app, "COMMIT").await;
+
+    exec(&app, "BEGIN").await;
+    as_holder(&app, Some("owner"), None).await;
+    let seen_by_owner = q1::<String>(
+        &app,
+        "SELECT text FROM memory.lines WHERE page_slug = ANY($1) ORDER BY text",
+        &[&vec![
+            own.0, own.1, own.2, own.3, other.0, other.1, other.2, other.3,
+        ]],
+    )
+    .await;
+    assert_eq!(seen_by_owner.len(), 4);
+    assert!(seen_by_owner.iter().all(|t| t.starts_with("owner fact")));
+    exec(&app, "COMMIT").await;
+}

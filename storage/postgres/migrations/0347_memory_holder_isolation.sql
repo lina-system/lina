@@ -134,6 +134,11 @@ ALTER TABLE memory.summary_inputs
 SELECT public.lina_apply_holder_rls('memory.summaries'::regclass);
 SELECT public.lina_apply_holder_rls('memory.summary_inputs'::regclass);
 
+-- Keep reverse summary-input lookup index-only under restrictive holder RLS.
+DROP INDEX memory.summary_inputs_source;
+CREATE INDEX summary_inputs_source
+    ON memory.summary_inputs (source_kind, source_id, summary_id, agent_id, holder);
+
 -- Owner-only memory tables keep CHECK (holder = 'owner') and enforce restrictive holder RLS.
 ALTER TABLE memory.routine_bindings ALTER COLUMN holder SET DEFAULT public.lina_current_person();
 ALTER TABLE memory.routine_evidence ALTER COLUMN holder SET DEFAULT public.lina_current_person();
@@ -199,6 +204,11 @@ END $$;
 -- Allow one app conversation per (agent_id, holder) so adding another person needs no second migration.
 DROP INDEX talk.conversations_one_app;
 CREATE UNIQUE INDEX conversations_one_app ON talk.conversations (agent_id, holder) WHERE kind = 'app';
+
+-- Allow different holders to keep independent person pages about the same subject.
+ALTER TABLE memory.pages
+    DROP CONSTRAINT pages_agent_id_person_key,
+    ADD CONSTRAINT pages_agent_id_person_holder_key UNIQUE (agent_id, person, holder);
 
 -- Goals, to-dos, and decisions are visible only in owner conversations (lina#144).
 DO $$
@@ -375,7 +385,10 @@ BEGIN
         CASE WHEN cardinality(persons) = 1 THEN 'person:' || persons[1]
              ELSE page_for.kind || ':' || page_for.name
                  || coalesce(' (' || (SELECT g FROM unnest(given) AS g WHERE g NOT LIKE 'person:%' LIMIT 1) || ')', '')
-        END || CASE WHEN page_for.private THEN '@' || owner ELSE '' END, NFC);
+        END
+        || CASE WHEN page_for.private THEN '@' || owner ELSE '' END
+        || CASE WHEN caller_holder = 'owner' THEN '' ELSE '~' || caller_holder END,
+        NFC);
     INSERT INTO memory.pages (slug, agent_id, holder, person, type, title, compiled_truth, codes)
     VALUES (made, owner, caller_holder, persons[1], page_for.kind, page_for.name, '',
             coalesce((SELECT array_agg(g) FROM unnest(given) AS g WHERE g NOT LIKE 'person:%'), '{}'));
