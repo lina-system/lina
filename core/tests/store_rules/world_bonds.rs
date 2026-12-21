@@ -874,6 +874,61 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
         .await
         .unwrap();
 
+    // Interleaved easing turns (A, B, A) lower a strong mood by at most two words total.
+    seed_agent(&owner, "interleave", "Plain speaker.").await;
+    let interleave = AgentId::new("interleave");
+    store
+        .scoped(&interleave, async |tx| {
+            let turn_a = Uuid::new_v4();
+            let turn_b = Uuid::new_v4();
+            let mut rough_i = BondEventInput::deriver_reading(
+                EventKind::RoughWords,
+                "interleave-rough",
+                day(2026, 12, 20),
+                at,
+            );
+            rough_i.about_phrase = Some("interleaved snap".to_owned());
+            assert_eq!(
+                bonds::apply(tx, &rough_i).await.unwrap().mood_strength,
+                Some(MoodStrength::Strong)
+            );
+            let mut ea1 = BondEventInput::deriver_reading(
+                EventKind::Acknowledgement,
+                "interleave-a1",
+                day(2026, 12, 20),
+                at + TimeDelta::minutes(1),
+            );
+            ea1.turn_id = Some(turn_a);
+            assert_eq!(
+                bonds::apply(tx, &ea1).await.unwrap().mood_strength,
+                Some(MoodStrength::Moderate)
+            );
+            let mut eb = BondEventInput::deriver_reading(
+                EventKind::FairPoint,
+                "interleave-b",
+                day(2026, 12, 20),
+                at + TimeDelta::minutes(2),
+            );
+            eb.turn_id = Some(turn_b);
+            assert_eq!(
+                bonds::apply(tx, &eb).await.unwrap().mood_strength,
+                Some(MoodStrength::Mild)
+            );
+            let mut ea2 = BondEventInput::deriver_reading(
+                EventKind::MakingUp,
+                "interleave-a2",
+                day(2026, 12, 20),
+                at + TimeDelta::minutes(3),
+            );
+            ea2.turn_id = Some(turn_a);
+            let res_a2 = bonds::apply(tx, &ea2).await.unwrap();
+            assert_eq!(res_a2.mood_name, Some(MoodName::Hurt));
+            assert_eq!(res_a2.mood_strength, Some(MoodStrength::Mild));
+            Ok(())
+        })
+        .await
+        .unwrap();
+
     // 3. Heavy-news and reluctant-reply facts stay out of goals, workers, and protected turns.
     let snap = Snapshot {
         agent: "alpha".to_owned(),

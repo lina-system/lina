@@ -160,7 +160,7 @@ CREATE TABLE world.bonds (
     mood_acknowledged boolean NOT NULL DEFAULT false,
     mood_since timestamptz,
     mood_decayed_at timestamptz,
-    mood_last_eased_key text,
+    mood_eased_keys text[] NOT NULL DEFAULT '{}'::text[],
     mood_entry_id uuid,
     mood_message_id bigint,
     mood_source_revision text,
@@ -297,7 +297,7 @@ DECLARE
     v_ack boolean := false;
     v_since timestamptz := NULL;
     v_decayed_at timestamptz := NULL;
-    v_last_eased_key text := NULL;
+    v_eased_keys text[] := '{}'::text[];
     v_ease_key text;
     v_mood_entry uuid := NULL;
     v_mood_msg bigint := NULL;
@@ -357,7 +357,7 @@ BEGIN
                     v_ack := false;
                     v_since := NULL;
                     v_decayed_at := NULL;
-                    v_last_eased_key := NULL;
+                    v_eased_keys := '{}'::text[];
                     v_mood_entry := NULL;
                     v_mood_msg := NULL;
                     v_mood_rev := NULL;
@@ -378,16 +378,16 @@ BEGIN
                     v_ack := true;
                 END IF;
                 v_ease_key := coalesce('turn:' || v_ev.turn_id::text, 'msg:' || v_ev.message_id::text);
-                IF v_ease_key IS NOT NULL AND v_last_eased_key IS DISTINCT FROM v_ease_key THEN
+                IF v_ease_key IS NOT NULL AND NOT (v_ease_key = ANY(v_eased_keys)) THEN
                     v_strength := v_strength - 1;
-                    v_last_eased_key := v_ease_key;
+                    v_eased_keys := array_append(v_eased_keys, v_ease_key);
                     IF v_strength <= 0 THEN
                         v_mood := NULL;
                         v_strength := 0;
                         v_ack := false;
                         v_since := NULL;
                         v_decayed_at := NULL;
-                        v_last_eased_key := NULL;
+                        v_eased_keys := '{}'::text[];
                         v_mood_entry := NULL;
                         v_mood_msg := NULL;
                         v_mood_rev := NULL;
@@ -423,7 +423,7 @@ BEGIN
                 END IF;
                 v_ack := false;
                 v_decayed_at := v_ev.occurred_at;
-                v_last_eased_key := NULL;
+                v_eased_keys := '{}'::text[];
                 v_mood_entry := v_ev.entry_id;
                 v_mood_msg := v_ev.message_id;
                 v_mood_rev := v_ev.source_revision;
@@ -433,7 +433,7 @@ BEGIN
                 v_ack := false;
                 v_since := v_ev.occurred_at;
                 v_decayed_at := v_ev.occurred_at;
-                v_last_eased_key := NULL;
+                v_eased_keys := '{}'::text[];
                 v_mood_entry := v_ev.entry_id;
                 v_mood_msg := v_ev.message_id;
                 v_mood_rev := v_ev.source_revision;
@@ -495,7 +495,7 @@ BEGIN
                 v_ack := false;
                 v_since := NULL;
                 v_decayed_at := NULL;
-                v_last_eased_key := NULL;
+                v_eased_keys := '{}'::text[];
                 v_mood_entry := NULL;
                 v_mood_msg := NULL;
                 v_mood_rev := NULL;
@@ -526,7 +526,7 @@ BEGIN
             mood_acknowledged = v_ack,
             mood_since = v_since,
             mood_decayed_at = v_decayed_at,
-            mood_last_eased_key = v_last_eased_key,
+            mood_eased_keys = v_eased_keys,
             mood_entry_id = v_mood_entry,
             mood_message_id = v_mood_msg,
             mood_source_revision = v_mood_rev,
@@ -538,12 +538,12 @@ BEGIN
         INSERT INTO world.bonds (
             agent_id, person_id, affection_step, last_affection_shift_at,
             mood_name, mood_strength, mood_about, mood_expected, mood_acknowledged,
-            mood_since, mood_decayed_at, mood_last_eased_key, mood_entry_id,
+            mood_since, mood_decayed_at, mood_eased_keys, mood_entry_id,
             mood_message_id, mood_source_revision, last_spoke_at, revision, updated_at
         ) VALUES (
             p_agent_id, p_person_id, v_affection, v_last_aff_shift,
             v_mood, world.bond_strength_word(v_strength), v_about, v_expected, v_ack,
-            v_since, v_decayed_at, v_last_eased_key, v_mood_entry,
+            v_since, v_decayed_at, v_eased_keys, v_mood_entry,
             v_mood_msg, v_mood_rev, v_last_spoke, 1, v_now
         );
     END IF;
