@@ -40,6 +40,7 @@ const SUMMARY_NODES: &str = "WITH marked AS (
                     WHERE up.conversation_id = s.conversation_id AND up.depth = s.depth + 1
                         AND up.from_turn <= s.from_turn AND up.to_turn >= s.to_turn) AS held
         FROM memory.summaries AS s
+        WHERE s.holder = public.lina_current_person()
     ), placed AS (
         SELECT *,
             coalesce(lag(held) OVER (PARTITION BY conversation_id, depth ORDER BY from_turn), false) AS after_held,

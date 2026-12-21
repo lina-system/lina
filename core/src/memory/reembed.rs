@@ -28,14 +28,25 @@ const REMOVE_PREVIOUS: &str =
 fn missing(target: Width) -> String {
     format!(
         "WITH indexed AS (
-            SELECT kind, item_id, agent_id FROM memory.embeddings WHERE kind IN ('msg', 'sum', 'line', 'page')
-            UNION SELECT kind, item_id, agent_id FROM memory.embeddings_2048
-        ) SELECT count(DISTINCT (i.kind, i.item_id)), min(i.agent_id) FROM indexed AS i
-        WHERE (i.kind <> 'line' OR EXISTS (
-            SELECT FROM memory.lines AS l
-            WHERE l.line_id = i.item_id AND l.state IN ('current', 'contested')
-        ))
-        AND NOT EXISTS (SELECT FROM {} AS n WHERE (n.kind, n.item_id, n.model) = (i.kind, i.item_id, $1))",
+            SELECT kind, item_id, agent_id, holder FROM memory.embeddings
+                WHERE kind IN ('msg', 'sum', 'line', 'page')
+            UNION SELECT kind, item_id, agent_id, holder FROM memory.embeddings_2048
+        ), unmigrated AS (
+            SELECT DISTINCT i.kind, i.item_id, i.agent_id, i.holder
+            FROM indexed AS i
+            WHERE (i.kind <> 'line' OR EXISTS (
+                SELECT FROM memory.lines AS l
+                WHERE l.line_id = i.item_id AND l.state IN ('current', 'contested')
+            ))
+            AND NOT EXISTS (SELECT FROM {} AS n WHERE (n.kind, n.item_id, n.model) = (i.kind, i.item_id, $1))
+        )
+        SELECT (SELECT count(*) FROM unmigrated), next.agent_id, next.holder
+        FROM (SELECT 1) AS one
+        LEFT JOIN LATERAL (
+            SELECT agent_id, holder FROM unmigrated
+            ORDER BY (holder LIKE 'group:%'), (holder <> 'owner'), holder, agent_id
+            LIMIT 1
+        ) AS next ON true",
         target.table()
     )
 }
@@ -64,6 +75,10 @@ pub enum Error {
     Width { answered: usize, asked: usize },
     #[error("an indexed row has no readable source. The serving model is unchanged")]
     Unreadable,
+    #[error(
+        "an indexed row belongs to a group holder that cannot be reembedded yet. The serving model is unchanged"
+    )]
+    UnmigratedGroup,
 }
 
 pub async fn serving(owner: &Client, configured: Magpie) -> Result<Magpie, tokio_postgres::Error> {
@@ -202,6 +217,12 @@ pub async fn run(owner: &mut Client, store: &Store, embedding: &Embedding) -> Re
             }
             continue;
         };
+        let holder = remaining
+            .get::<_, Option<String>>(2)
+            .ok_or(Error::Unreadable)?;
+        if holder.starts_with("group:") {
+            return Err(Error::UnmigratedGroup);
+        }
         eprintln!("lina-core: {left} rows left");
         let agent = if id == "*" {
             store
@@ -213,8 +234,14 @@ pub async fn run(owner: &mut Client, store: &Store, embedding: &Embedding) -> Re
         } else {
             AgentId::new(id)
         };
+        let load_holder = holder.clone();
         let batch = store
             .scoped(&agent, async |tx| {
+                tx.execute(
+                    "SELECT set_config('lina.holder', $1, true)",
+                    &[&load_holder],
+                )
+                .await?;
                 Batch::load(tx, target.clone(), true).await
             })
             .await?
@@ -228,7 +255,11 @@ pub async fn run(owner: &mut Client, store: &Store, embedding: &Embedding) -> Re
                 error => Error::Gateway(error.into_failure().cause.name()),
             })?;
         store
-            .scoped(&agent, async |tx| batch.save(tx, &vectors).await)
+            .scoped(&agent, async |tx| {
+                tx.execute("SELECT set_config('lina.holder', $1, true)", &[&holder])
+                    .await?;
+                batch.save(tx, &vectors).await
+            })
             .await?;
     }
 }
