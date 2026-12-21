@@ -12,6 +12,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use lina_core::talk::{
+    before,
+    lines::{self, Derived},
+};
 use lina_core::wire::frame::{
     CommandEnv, Effort, FromEngine, Open, Outcome, Settled, Tier, ToEngine, Tool, ToolLoadMode,
     Verdict, When,
@@ -1944,23 +1948,131 @@ async fn cancellation_reaps_children_in_both_candidates() {
     );
 }
 
+const SESSION_CREATED_AT: &str = "2026-01-01T00:00:00.000Z";
+const SESSION_CREATED_MS: i64 = 1_767_225_600_000;
+
 fn replay_lines(rec: &SessionRecord) -> Vec<String> {
-    rec.history
-        .iter()
-        .enumerate()
-        .map(|(i, msg)| {
+    if rec.history.is_empty() {
+        return Vec::new();
+    }
+    let header = json!({
+        "type": "session",
+        "version": 3,
+        "id": rec.session_id,
+        "timestamp": SESSION_CREATED_AT,
+        "cwd": "",
+    });
+    let mut out = vec![before::title_slot(SESSION_CREATED_AT), header.to_string()];
+    let mut parent: Option<String> = None;
+    for (i, msg) in rec.history.iter().enumerate() {
+        let id = format!("{:08x}", i + 1);
+        let at = SESSION_CREATED_MS + i64::try_from(i).unwrap() * 1000;
+        let blocks = json!([{"type": "text", "text": msg.text}]);
+        let message = match msg.role {
+            "user" => json!({"role": "user", "content": blocks, "timestamp": at}),
+            "tool" => json!({
+                "role": "toolResult",
+                "toolCallId": msg.call_id.as_deref().unwrap_or(""),
+                "toolName": SYNTHETIC_TOOL,
+                "content": blocks,
+                "isError": false,
+                "timestamp": at,
+            }),
+            "assistant" => json!({
+                "role": "assistant",
+                "content": blocks,
+                "api": "openai-completions",
+                "provider": "lina-0",
+                "model": "scripted",
+                "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "total": 0
+                    }
+                },
+                "stopReason": "stop",
+                "timestamp": at,
+            }),
+            other => panic!("unexpected role {other}"),
+        };
+        out.push(
             json!({
                 "type": "message",
-                "id": format!("msg-{i}"),
-                "message": {
-                    "role": msg.role,
-                    "content": msg.text,
-                    "call_id": msg.call_id,
-                }
+                "id": id,
+                "parentId": parent,
+                "timestamp": SESSION_CREATED_AT,
+                "message": message,
             })
-            .to_string()
-        })
-        .collect()
+            .to_string(),
+        );
+        parent = Some(id);
+    }
+    validate_hosted_session_lines(&out, &rec.session_id);
+    out
+}
+
+/// Validates hosted JSONL session invariants matching `core/src/talk/before.rs`,
+/// `core/src/talk/lines.rs::derive`, and `session-loader.ts::isValidSessionHeader`.
+fn validate_hosted_session_lines(lines: &[String], expected_session_id: &str) {
+    assert!(
+        lines.len() >= 2,
+        "hosted session requires title slot and header"
+    );
+    assert_eq!(
+        lines[0].len(),
+        255,
+        "title slot must be 255 bytes before LF"
+    );
+    let slot: Value = serde_json::from_str(&lines[0]).unwrap();
+    assert_eq!(slot["type"], "title");
+    assert_eq!(slot["v"], 1);
+    assert!(slot["updatedAt"].is_string());
+
+    let header: Value = serde_json::from_str(&lines[1]).unwrap();
+    assert_eq!(header["type"], "session");
+    assert_eq!(header["version"], 3);
+    assert_eq!(header["id"], expected_session_id);
+    assert!(header["timestamp"].is_string());
+    assert_eq!(header["cwd"], "");
+
+    let mut expected_parent: Option<String> = None;
+    for line in &lines[2..] {
+        let entry: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(entry["type"], "message");
+        let id = entry["id"].as_str().expect("message id");
+        match expected_parent.as_deref() {
+            None => assert!(entry["parentId"].is_null()),
+            Some(parent) => assert_eq!(entry["parentId"].as_str(), Some(parent)),
+        }
+        expected_parent = Some(id.to_owned());
+        let role = entry["message"]["role"].as_str().expect("message role");
+        assert!(matches!(role, "user" | "assistant" | "toolResult"));
+        assert!(entry["message"]["content"].is_array());
+        let derived = lines::derive(line, None);
+        match role {
+            "toolResult" => {
+                assert!(
+                    matches!(derived.as_slice(), [Derived::Tool { call_id, name, .. }] if name == SYNTHETIC_TOOL && call_id == entry["message"]["toolCallId"].as_str().unwrap()),
+                    "failed to derive toolResult line: {derived:?}"
+                );
+            }
+            "assistant" => {
+                assert!(
+                    matches!(derived.as_slice(), [Derived::Assistant { .. }]),
+                    "failed to derive assistant line: {derived:?}"
+                );
+            }
+            _ => {}
+        }
+    }
 }
 
 fn start_hosted_sm_with_lines(session_id: &str, lines: Vec<String>) -> (Session, Vec<String>) {
@@ -2225,16 +2337,15 @@ async fn reversible_migration_switches_adapters_behind_one_authority() {
 async fn benchmark_identical_synthetic_load() {
     const TURNS: usize = 20;
 
-    let prior_lines: Vec<String> = (0..TURNS)
-        .map(|i| {
-            json!({
-                "type": "message",
-                "id": format!("prior-{i}"),
-                "message": {"role": "user", "content": format!("Prior turn {i}")}
-            })
-            .to_string()
-        })
-        .collect();
+    let mut prior_rec = SessionRecord::new("perf-hosted-resume", true);
+    for i in 0..TURNS {
+        prior_rec.append_message(Message {
+            role: "user",
+            text: format!("Prior turn {i}"),
+            call_id: None,
+        });
+    }
+    let prior_lines = replay_lines(&prior_rec);
 
     // 1. Hosted control subprocess (`engine-stand-in` via `wire::pump::start`).
     let t_start = Instant::now();

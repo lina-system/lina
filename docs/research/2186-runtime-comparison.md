@@ -131,7 +131,7 @@ MIGRATION turns=3 committed=3 duplicates=0 reused=m1,m2 usage_calls=7 sequence=h
 Sequence executed against one `CoreAuthority`:
 1. **Turn 1 (`hosted`)**: checks grant, persists `CallState::Attempted`, executes tool `m1/k1`, commits receipt + message + assistant reply + usage.
 2. **Turn 2 (`step-driven`)**: loads prior state from `CoreAuthority`, verifies `turn-1-hosted` and `reply-1` are present, replays pending `m1/k1` to confirm receipt reuse with zero re-execution, then executes `m2/k2` once and commits receipt + `reply-2` + usage.
-3. **Turn 3 (`hosted` rollback)**: replays all serialized lines from Turns 1 and 2 via `Session::start` / `Hello` (asserting every prior prompt, receipt, and reply is emitted as `ToEngine::Line`), replays pending `m2/k2` to confirm receipt reuse with zero re-execution, then executes `m3/k3` once and commits receipt + `reply-3` + usage.
+3. **Turn 3 (`hosted` rollback)**: serializes Turns 1 and 2 via `replay_lines()` matching `core/src/talk/before.rs` (255-byte `title_slot`, v3 `session` header, contiguous `parentId` chain, and `user`/`toolResult`/`assistant` content blocks validated with `lina_core::talk::lines::derive`), replays all lines via `Session::start` / `Hello` (asserting every line is emitted as `ToEngine::Line`), replays pending `m2/k2` to confirm receipt reuse with zero re-execution, then executes `m3/k3` once and commits receipt + `reply-3` + usage.
 
 Final invariants: `committed=3`, `attempts=3`, `duplicates=0`, `usage_calls=7`, all 3 receipts in `CallState::Committed`.
 
@@ -143,6 +143,7 @@ Final invariants: `committed=3`, `attempts=3`, `duplicates=0`, `usage_calls=7`, 
 
 ## 9. Verification Limits (`NOT RUN`)
 
+- `NOT RUN: live session-loader.ts parse of rollback lines (agent-runtime/node_modules not installed locally; lines are validated against core/src/talk/before::title_slot, core/src/talk/lines::derive, and isValidSessionHeader invariants)`
 - `NOT RUN: live lina-agent-runtime benchmark (agent-runtime/node_modules and agent-runtime/packages/coding-agent/dist not built locally)`
 - `NOT RUN: core/tests/engine_contract.rs with real lina-agent-runtime (requires built agent-runtime binary and PostgreSQL harness; covered by CI Engine contract jobs on engine edits)`
 - `NOT RUN: Linux Landlock confinement check (local host is macOS arm64)`
