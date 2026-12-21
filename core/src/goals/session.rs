@@ -32,6 +32,10 @@ const RENDERED: &str = "UPDATE talk.conversations SET system_prompt = $2, prompt
 const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE conversation_id = $1";
 const OF_GOAL: &str =
     "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE goal_id = $1";
+const ITEM_PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id, w.once_key,
+           CASE WHEN g.goal_id = i.item_id THEN g.state END
+    FROM goals.items i LEFT JOIN goals.goals g ON g.conversation_id = i.conversation_id
+    LEFT JOIN goals.todos w ON w.todo_id = i.item_id WHERE i.item_id = $1";
 const TASK: &str = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND n = $2";
 /// A goal that follows another was opened by the person's correction, whose pictures and forwarded or pasted text its
 /// first turns read.
@@ -332,6 +336,28 @@ pub(crate) async fn refresh_prompt_if_stale(
     tx.execute(RENDERED, &[&turn.conversation, &sys, &rules_json])
         .await?;
     Ok(Some((sys, receipts)))
+}
+
+pub(crate) struct ItemPlace {
+    pub agent: AgentId,
+    pub conversation: Option<Uuid>,
+    pub once_key: Option<String>,
+    pub goal_state: Option<String>,
+}
+
+pub(crate) async fn item_place(
+    tx: &Transaction<'_>,
+    item: Uuid,
+) -> Result<Option<ItemPlace>, StoreError> {
+    Ok(tx
+        .query_opt(ITEM_PLACE, &[&item])
+        .await?
+        .map(|row| ItemPlace {
+            agent: AgentId::new(row.get::<_, String>(0)),
+            conversation: row.get(1),
+            once_key: row.get(2),
+            goal_state: row.get(3),
+        }))
 }
 
 pub(crate) async fn final_record(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {

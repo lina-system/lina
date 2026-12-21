@@ -24,7 +24,7 @@ const SECRET_USE_ADD: &str = "INSERT INTO permissions.secret_uses
     SELECT coalesce(
         (SELECT g.agent FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
          WHERE r.run_id = $7),
-        (SELECT c.agent_id FROM talk.tool_calls c WHERE c.conversation_id = $8 AND c.call_id = $9)),
+        $10::text),
         $1, $2, $3, $4, $5, $6, $7, $8, $9";
 
 /// Records one vault read of `titles`; item-specific failures mark only that item.
@@ -58,7 +58,11 @@ pub enum SecretAction<'a> {
 #[derive(Clone, Copy, Debug)]
 pub enum SecretBy<'a> {
     Run(RunId),
-    Call { conversation: Uuid, call: &'a str },
+    Call {
+        conversation: Uuid,
+        call: &'a str,
+        agent: Option<&'a str>,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -83,9 +87,13 @@ pub async fn secret_use(
         SecretAction::Delete => ("delete", None, None),
         SecretAction::Share(addrs) => ("share", None, Some(addrs)),
     };
-    let (run, conversation, call) = match row.by {
-        SecretBy::Run(run) => (Some(run.0), None, None),
-        SecretBy::Call { conversation, call } => (None, Some(conversation), Some(call)),
+    let (run, conversation, call, agent) = match row.by {
+        SecretBy::Run(run) => (Some(run.0), None, None, None),
+        SecretBy::Call {
+            conversation,
+            call,
+            agent,
+        } => (None, Some(conversation), Some(call), agent),
     };
     transaction
         .execute(
@@ -100,6 +108,7 @@ pub async fn secret_use(
                 &run,
                 &conversation,
                 &call,
+                &agent,
             ],
         )
         .await?;
