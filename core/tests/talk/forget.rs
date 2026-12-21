@@ -4101,3 +4101,333 @@ async fn forget_line_redacts_byte_trimmed_open_msg_slice_ending_mid_external_dat
     let restart_body = restarted.requests()[0].body.to_string();
     lacks! { &restart_body; GONE };
 }
+
+#[tokio::test]
+async fn forget_in_alpha_during_beta_digest_lookup_revalidates_before_delivery() {
+    const FACT_GONE: &str = "Rowan keeps opal compasses in the boathouse.";
+    const FACT_KEPT: &str = "Rowan keeps opal lanterns by the door.";
+    let (db, _, _) = start_agents("talk_forget_digest_gap", &["alpha", "beta"], vec![]);
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-opal-gone', '*', 'concept', 'Boathouse', ''),
+                ('page-opal-kept', '*', 'concept', 'Door', '')",
+        &[],
+    )
+    .await;
+    let gone_id = line(&db, "page-opal-gone", "agent", FACT_GONE).await;
+    let _kept_id = line(&db, "page-opal-kept", "agent", FACT_KEPT).await;
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search_digest_gap", search {"query": "opal"}),
+            says("Checked opal notes."),
+        },
+    );
+
+    let setup = owner(&db).await;
+    setup
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'alpha', 'app', 'sys')
+             ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
+            &[&uuid::Uuid::new_v4()],
+        )
+        .await
+        .unwrap();
+    let alpha_conv: uuid::Uuid = setup
+        .query_one(
+            "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let alpha_turn = uuid::Uuid::new_v4();
+    setup
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, 'alpha', $2, 'running', 'test-model', 'medium')",
+            &[&alpha_turn, &alpha_conv],
+        )
+        .await
+        .unwrap();
+    let order_text = format!("Forget line:{gone_id}.");
+    let alpha_order: i64 = setup
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+             VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'owner', 'owner', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now())
+             RETURNING message_id",
+            &[&format!("owner:alpha:{gone_id}"), &alpha_conv.to_string(), &alpha_turn, &order_text],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    // Seed one unrelated prior search result in beta so Postgres evaluates the SELECT policy during load_tool_digests.
+    let beta_conv = uuid::Uuid::new_v4();
+    setup
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'beta', 'app', 'sys')
+             ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
+            &[&beta_conv],
+        )
+        .await
+        .unwrap();
+    let beta_conv: uuid::Uuid = setup
+        .query_one(
+            "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'beta' AND kind = 'app'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let beta_prior_turn = uuid::Uuid::new_v4();
+    setup
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, 'beta', $2, 'complete', 'test-model', 'medium')",
+            &[&beta_prior_turn, &beta_conv],
+        )
+        .await
+        .unwrap();
+    setup
+        .execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, scope, content, content_sha256, ts, tool_call_id, tool_name)
+             VALUES ($1, 'agent', 'beta', $2, $2, $3, 'tool', 'agent', '{\"hits\":[]}', encode(sha256(convert_to('{\"hits\":[]}', 'UTF8')), 'hex'), now(), 'call_unrelated_prior', 'search')",
+            &[&format!("agent:beta:{}:prior:0", beta_conv.simple()), &beta_conv.to_string(), &beta_prior_turn],
+        )
+        .await
+        .unwrap();
+
+    // Block beta inside push_answer's load_tool_digests query after search already passed validation.
+    setup
+        .batch_execute(
+            "CREATE FUNCTION talk.hold_digest_select() RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $$
+             BEGIN
+                 IF current_setting('lina.agent_id', true) = 'beta'
+                    AND current_query() LIKE '%content_sha256%'
+                    AND current_query() LIKE '%tool_name IN (''search'', ''open'')%'
+                    AND EXISTS (SELECT 1 FROM talk.tool_calls WHERE call_id = 'call_search_digest_gap' AND state = 'done')
+                 THEN
+                     PERFORM pg_advisory_xact_lock(177302);
+                 END IF;
+                 RETURN true;
+             END $$;
+             CREATE POLICY hold_digest_select_policy ON talk.messages
+                 AS RESTRICTIVE FOR SELECT TO lina_app
+                 USING (talk.hold_digest_select());",
+        )
+        .await
+        .unwrap();
+
+    let blocker = owner(&db).await;
+    blocker
+        .batch_execute("SELECT pg_advisory_lock(177302);")
+        .await
+        .unwrap();
+    let watcher = owner(&db).await;
+    let alpha_conn = owner(&db).await;
+
+    let beta_turn = post(&core, "beta", "Search opal.");
+    let alpha_forget = async {
+        until("beta blocked inside push_answer digest lookup", || async {
+            let waiting: i64 = watcher
+                .query_one(
+                    "SELECT count(*) FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+                     WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            (waiting >= 1).then_some(())
+        })
+        .await;
+        alpha_conn
+            .batch_execute(
+                "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+            )
+            .await
+            .unwrap();
+        let outcome: String = alpha_conn
+            .query_one(
+                "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+                &[&gone_id, &alpha_order],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        alpha_conn.batch_execute("COMMIT").await.unwrap();
+        assert_eq!(outcome, "forgotten");
+        blocker
+            .batch_execute("SELECT pg_advisory_unlock(177302);")
+            .await
+            .unwrap();
+    };
+    let (beta_frames, ()) = tokio::join!(beta_turn, alpha_forget);
+    done(&beta_frames);
+
+    let next_body = m.requests().last().unwrap().body.to_string();
+    lacks! { &next_body; FACT_GONE };
+    has! { &next_body; FACT_KEPT };
+    let stored: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_search_digest_gap'",
+        &[],
+    )
+    .await;
+    lacks! { &stored; FACT_GONE };
+    has! { &stored; FACT_KEPT };
+}
+
+#[tokio::test]
+async fn forget_in_alpha_during_beta_message_persist_scrubs_and_restarts_clean() {
+    const FACT_GONE: &str = "Rowan keeps quartz whistles in the boathouse.";
+    const FACT_KEPT: &str = "Rowan keeps quartz bells by the door.";
+    let (db, _, _) = start_agents("talk_forget_persist_gap", &["alpha", "beta"], vec![]);
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-quartz-gone', '*', 'concept', 'Boathouse', ''),
+                ('page-quartz-kept', '*', 'concept', 'Door', '')",
+        &[],
+    )
+    .await;
+    let gone_id = line(&db, "page-quartz-gone", "agent", FACT_GONE).await;
+    let _kept_id = line(&db, "page-quartz-kept", "agent", FACT_KEPT).await;
+
+    let (_m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search_persist_gap", search {"query": "quartz"}),
+            says("Checked quartz notes."),
+            says("After restart."),
+        },
+    );
+
+    let setup = owner(&db).await;
+    setup
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'alpha', 'app', 'sys')
+             ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
+            &[&uuid::Uuid::new_v4()],
+        )
+        .await
+        .unwrap();
+    let alpha_conv: uuid::Uuid = setup
+        .query_one(
+            "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let alpha_turn = uuid::Uuid::new_v4();
+    setup
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, 'alpha', $2, 'running', 'test-model', 'medium')",
+            &[&alpha_turn, &alpha_conv],
+        )
+        .await
+        .unwrap();
+    let order_text = format!("Forget line:{gone_id}.");
+    let alpha_order: i64 = setup
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+             VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'owner', 'owner', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now())
+             RETURNING message_id",
+            &[&format!("owner:alpha:{gone_id}"), &alpha_conv.to_string(), &alpha_turn, &order_text],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    // Block beta inside lines::append right before the validated toolResult row enters talk.messages.
+    setup
+        .batch_execute(
+            "CREATE FUNCTION talk.hold_tool_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.role = 'tool' AND NEW.tool_call_id = 'call_search_persist_gap' THEN
+                     PERFORM pg_advisory_xact_lock(177303);
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER hold_tool_insert BEFORE INSERT ON talk.messages
+                 FOR EACH ROW EXECUTE FUNCTION talk.hold_tool_insert();",
+        )
+        .await
+        .unwrap();
+
+    let blocker = owner(&db).await;
+    blocker
+        .batch_execute("SELECT pg_advisory_lock(177303);")
+        .await
+        .unwrap();
+    let watcher = owner(&db).await;
+    let alpha_conn = owner(&db).await;
+
+    let beta_turn = post(&core, "beta", "Search quartz.");
+    let alpha_forget = async {
+        until("beta blocked inserting search toolResult", || async {
+            let waiting: i64 = watcher
+                .query_one(
+                    "SELECT count(*) FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+                     WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            (waiting >= 1).then_some(())
+        })
+        .await;
+        alpha_conn
+            .batch_execute(
+                "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+            )
+            .await
+            .unwrap();
+        let outcome: String = alpha_conn
+            .query_one(
+                "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+                &[&gone_id, &alpha_order],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        alpha_conn.batch_execute("COMMIT").await.unwrap();
+        assert_eq!(outcome, "forgotten");
+        blocker
+            .batch_execute("SELECT pg_advisory_unlock(177303);")
+            .await
+            .unwrap();
+    };
+    let (beta_frames, ()) = tokio::join!(beta_turn, alpha_forget);
+    done(&beta_frames);
+
+    let stored: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_search_persist_gap'",
+        &[],
+    )
+    .await;
+    lacks! { &stored; FACT_GONE };
+    let session_text: String = q1(
+        &db,
+        "SELECT coalesce(string_agg(line, E'\\n'), '') FROM talk.session_lines WHERE line LIKE '%call_search_persist_gap%'",
+        &[],
+    )
+    .await;
+    lacks! { &session_text; FACT_GONE };
+    drop(core);
+
+    let (restarted, core2) = run(&db, rs! { says("Restarted.") });
+    say_ok(&core2, "Still there?").await;
+    let restart_body = restarted.requests()[0].body.to_string();
+    lacks! { &restart_body; FACT_GONE };
+}

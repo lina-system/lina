@@ -125,7 +125,45 @@ enum Course {
 
 type Cover<'a> = BoxFuture<'a, Result<bool, StoreError>>;
 type Heard = Result<Option<String>, StoreError>;
-type PendingAnswer = (Answer, Heard, Result<HashMap<String, String>, Failure>);
+type ForgetMark = (i64, i64, i64, i64);
+type PendingAnswer = (
+    Answer,
+    Heard,
+    Result<Option<HashMap<String, String>>, Failure>,
+    Result<bool, Failure>,
+    Option<(String, ForgetMark)>,
+);
+
+const RACY_TOOL_NOTE: &str = "Memory changed while reading; try again.";
+
+struct WorldRecheck {
+    sent: Option<String>,
+    kind: Kind,
+    talk: bool,
+    awaiting: bool,
+    reset_reply: bool,
+    final_record: bool,
+}
+
+impl WorldRecheck {
+    async fn check(&self, services: &Services, turn: &Turn) -> Result<bool, Failure> {
+        if self.sent.is_none() {
+            return Ok(false);
+        }
+        world_slot_changed(
+            &services.store,
+            &*services.world_state,
+            turn,
+            self.sent.as_deref(),
+            self.kind,
+            self.talk,
+            self.awaiting,
+            self.reset_reply,
+            self.final_record,
+        )
+        .await
+    }
+}
 
 enum Length<'a> {
     Idle,
@@ -895,6 +933,7 @@ pub async fn run(
                 sent_background: HashSet::new(),
                 wake_delivered: false,
                 server_access: host.servers.clone(),
+                pending_tool_marks: HashMap::new(),
             };
             let ended = match (c.converse(&host, stop).await, c.repeated.take()) {
                 (Ended::Stopped, Some(failure)) => Ended::Failed(failure),
@@ -1788,10 +1827,7 @@ fn folder(services: &Services, turn: &Turn, workdir: Option<String>) -> PathBuf 
         })
 }
 
-async fn load_forget_mark(
-    store: &crate::store::Store,
-    turn: &Turn,
-) -> Result<(i64, i64, i64, i64), Failure> {
+async fn load_forget_mark(store: &crate::store::Store, turn: &Turn) -> Result<ForgetMark, Failure> {
     turn.scoped(store, async |tx| crate::memory::forget::mark(tx).await)
         .await
         .map_err(Failure::store)
@@ -1819,30 +1855,72 @@ impl Drop for PendingSearch {
     }
 }
 
+async fn load_tool_digests_and_mark(
+    store: &crate::store::Store,
+    turn: &Turn,
+) -> Result<(HashMap<String, String>, ForgetMark), Failure> {
+    turn.scoped(store, async |tx| {
+        // Read tool digests before forget_mark() so under READ COMMITTED a concurrent forget
+        // committing during the digest SELECT is guaranteed to advance the returned mark.
+        let rows = tx
+            .query(
+                "SELECT uid, content_sha256
+                 FROM talk.messages
+                 WHERE conversation_id = $1
+                   AND role = 'tool'
+                   AND tool_name IN ('search', 'open')
+                   AND forgotten_at IS NULL",
+                &[&turn.conversation.to_string()],
+            )
+            .await?;
+        let mark = crate::memory::forget::mark(tx).await?;
+        Ok((
+            rows.into_iter()
+                .map(|row| (row.get(0), row.get(1)))
+                .collect(),
+            mark,
+        ))
+    })
+    .await
+    .map_err(Failure::store)
+}
+
 async fn load_tool_digests(
     store: &crate::store::Store,
     turn: &Turn,
 ) -> Result<HashMap<String, String>, Failure> {
-    let rows = turn
-        .scoped(store, async |tx| {
-            Ok(tx
-                .query(
-                    "SELECT uid, content_sha256
-                     FROM talk.messages
-                     WHERE conversation_id = $1
-                       AND role = 'tool'
-                       AND tool_name IN ('search', 'open')
-                       AND forgotten_at IS NULL",
-                    &[&turn.conversation.to_string()],
-                )
-                .await?)
-        })
+    load_tool_digests_and_mark(store, turn)
         .await
-        .map_err(Failure::store)?;
-    Ok(rows
-        .into_iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect())
+        .map(|(digests, _)| digests)
+}
+
+fn tool_result_info(
+    agent: &crate::store::AgentId,
+    conversation: Uuid,
+    scope: Option<Uuid>,
+    line: &str,
+) -> Option<(String, String, String, String)> {
+    if !line.contains("\"toolResult\"")
+        || (!line.contains("\"search\"") && !line.contains("\"open\""))
+    {
+        return None;
+    }
+    for row in lines::derive(line, None) {
+        if let Derived::Tool {
+            id,
+            call_id,
+            name,
+            content,
+            ..
+        } = row
+            && matches!(name.as_str(), "search" | "open")
+        {
+            let uid = lines::uid(agent, conversation, &lines::named(scope, &id), 0);
+            let sha = base16ct::lower::encode_string(&Sha256::digest(content.as_bytes()));
+            return Some((id, call_id, uid, sha));
+        }
+    }
+    None
 }
 
 fn tool_result_digest(
@@ -1851,23 +1929,89 @@ fn tool_result_digest(
     scope: Option<Uuid>,
     line: &str,
 ) -> Option<(String, String)> {
-    if !line.contains("\"toolResult\"")
-        || (!line.contains("\"search\"") && !line.contains("\"open\""))
-    {
-        return None;
-    }
-    for row in lines::derive(line, None) {
-        if let Derived::Tool {
-            id, name, content, ..
-        } = row
-            && matches!(name.as_str(), "search" | "open")
-        {
-            let uid = lines::uid(agent, conversation, &lines::named(scope, &id), 0);
-            let sha = base16ct::lower::encode_string(&Sha256::digest(content.as_bytes()));
-            return Some((uid, sha));
+    tool_result_info(agent, conversation, scope, line).map(|(_, _, uid, sha)| (uid, sha))
+}
+
+fn scrub_tool_line_json(line: &str, note: &str) -> Option<String> {
+    let mut entry: Value = serde_json::from_str(line).ok()?;
+    let msg = entry.get_mut("message")?.as_object_mut()?;
+    msg.remove("details");
+    msg.insert(
+        "content".to_owned(),
+        serde_json::json!([{"type": "text", "text": note}]),
+    );
+    msg.insert("isError".to_owned(), Value::Bool(true));
+    serde_json::to_string(&entry).ok()
+}
+
+async fn scrub_racy_tool_result(
+    store: &crate::store::Store,
+    turn: &Turn,
+    uid: &str,
+    entry_id: &str,
+    call_id: &str,
+    scrub_session_lines: bool,
+) -> Result<(), Failure> {
+    turn.scoped(store, async |tx| {
+        tx.execute(
+            "UPDATE talk.messages
+             SET content = $2,
+                 content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'),
+                 native = jsonb_set(coalesce(native, '{}'::jsonb), '{failed}', 'true'::jsonb)
+             WHERE agent_id = $3
+               AND uid = $1
+               AND role = 'tool'
+               AND tool_name IN ('search', 'open')
+               AND forgotten_at IS NULL",
+            &[&uid, &RACY_TOOL_NOTE, &turn.agent.as_str()],
+        )
+        .await?;
+        if scrub_session_lines {
+            let rows = tx
+                .query(
+                    "SELECT seq, line
+                     FROM talk.session_lines
+                     WHERE agent_id = $1
+                       AND conversation_id = $2
+                       AND strpos(line, $3) > 0
+                     ORDER BY seq",
+                    &[&turn.agent.as_str(), &turn.conversation, &entry_id],
+                )
+                .await?;
+            for row in rows {
+                let seq: i64 = row.get(0);
+                let line: String = row.get(1);
+                let matches = serde_json::from_str::<Value>(&line).ok().is_some_and(|v| {
+                    v["type"] == "message"
+                        && v["id"] == entry_id
+                        && v["message"]["role"] == "toolResult"
+                        && v["message"]["toolCallId"] == call_id
+                });
+                if matches && let Some(rewritten) = scrub_tool_line_json(&line, RACY_TOOL_NOTE) {
+                    tx.execute(
+                        "UPDATE talk.session_lines
+                         SET line = $3
+                         WHERE agent_id = $4
+                           AND conversation_id = $1
+                           AND seq = $2",
+                        &[&turn.conversation, &seq, &rewritten, &turn.agent.as_str()],
+                    )
+                    .await?;
+                }
+            }
+            tx.execute(
+                "UPDATE talk.conversations
+                 SET stale = true
+                 WHERE conversation_id = $1
+                   AND agent_id = $2",
+                &[&turn.conversation, &turn.agent.as_str()],
+            )
+            .await?;
         }
-    }
-    None
+        Ok(())
+    })
+    .await
+    .map_err(Failure::store)
 }
 
 fn tool_digests_stale(prev: &HashMap<String, String>, current: &HashMap<String, String>) -> bool {
@@ -2002,6 +2146,8 @@ struct Conversing<'a, 's> {
     sent_background: HashSet<Uuid>,
     wake_delivered: bool,
     server_access: BTreeMap<String, Access>,
+    /// Validated forget marks for in-flight search/open results awaiting `Event::Line` persistence.
+    pending_tool_marks: HashMap<String, ForgetMark>,
 }
 
 fn now_millis() -> u64 {
@@ -2089,23 +2235,25 @@ impl<'a> Conversing<'a, '_> {
                         Length::Idle | Length::Long | Length::Holding => unreachable!("only a cover ends"),
                     }
                 }
-                Some((mut answer, heard, digests)) = answers.next() => {
-                    // Recheck earlier search/open tool results (fetched inside the answer future so
-                    // waiting on the store pool never stalls sibling tool calls) and the loaded World slot.
+                Some((mut answer, heard, digests, stale_world, validated_mark)) = answers.next() => {
+                    // All store checks (steers, World slot, tool digests, and final forget_mark
+                    // for search/open) completed inside the answer future so no DB await occurs
+                    // between the final freshness validation and `deliver`.
                     let stale_tools = match digests {
-                        Ok(current) => self.check_tool_digests(current),
+                        Ok(Some(current)) => self.check_tool_digests(current),
+                        Ok(None) => false,
                         Err(failure) => return Ended::Failed(failure),
                     };
-                    if stale_tools {
-                        match &mut answer {
-                            Answer::Result { hold, .. } | Answer::Verdict { hold, .. } => *hold = true,
-                        }
-                    }
-                    let stale_world = match self.recheck_world_for_answer(&mut answer).await {
+                    let stale_world = match stale_world {
                         Ok(changed) => changed,
                         Err(failure) => return Ended::Failed(failure),
                     };
                     let stale_context = stale_world || stale_tools;
+                    if stale_context {
+                        match &mut answer {
+                            Answer::Result { hold, .. } | Answer::Verdict { hold, .. } => *hold = true,
+                        }
+                    }
                     match heard {
                         Ok(Some(note)) if course == Course::Running => {
                             let note = Words::from(note);
@@ -2120,6 +2268,9 @@ impl<'a> Conversing<'a, '_> {
                         }
                         Ok(_) => {}
                         Err(e) => return Ended::Failed(Failure::store(e)),
+                    }
+                    if let Some((call_id, mark)) = validated_mark {
+                        self.pending_tool_marks.insert(call_id, mark);
                     }
                     self.deliver(answer, &mut length);
                     if held_waiting_for_answers && answers.is_empty() {
@@ -2146,76 +2297,37 @@ impl<'a> Conversing<'a, '_> {
                                     Answer::Result { hold: false, id: call.id, text, is_error: true, note: None }
                                 });
                             }
-                            Gate::Open(note) => {
-                                let revalidate = matches!(call.tool.as_str(), "search" | "open");
-                                let hold_for_term = self.setup.term_slot_sent.is_some();
+                            Gate::Open(note) if matches!(call.tool.as_str(), "search" | "open") => {
                                 let pending = PendingSearch(
                                     (call.tool == "search")
                                         .then(|| (host.tools.recall(), call.call.clone())),
                                 );
-                                let (services, turn) = (self.services, self.turn);
+                                self.push_revalidated_answer(
+                                    &mut answers,
+                                    &mut length,
+                                    host,
+                                    call,
+                                    note,
+                                    pending,
+                                );
+                            }
+                            Gate::Open(note) => {
+                                let hold_for_term = self.setup.term_slot_sent.is_some();
                                 self.push_answer(&mut answers, &mut length, async move {
-                                    if !revalidate {
-                                        let (text, is_error) = host.tool_call(&call).await;
-                                        // Hold after rule(end) or rule(correct) commits a scoped term
-                                        // change so the continuation drops or replaces it without
-                                        // querying the pool inside recheck_world_for_answer.
-                                        let hold = call.tool == "forget"
-                                            || (hold_for_term
-                                                && changed_scoped_term(
-                                                    &call.tool, is_error, &text,
-                                                ));
-                                        return Answer::Result {
-                                            hold,
-                                            id: call.id,
-                                            text,
-                                            is_error,
-                                            note,
-                                        };
-                                    }
-                                    let Ok(mut before) = load_forget_mark(&services.store, turn).await else {
-                                        return Answer::Result {
-                                            hold: true,
-                                            id: call.id,
-                                            text: r#"{"error":"Could not verify memory freshness; try again."}"#.to_owned(),
-                                            is_error: true,
-                                            note,
-                                        };
-                                    };
-                                    let (mut text, mut is_error) = host.tool_call(&call).await;
-                                    // Re-run read if a forget committed while the result was only in memory (e.g. during DONE write).
-                                    for _ in 0..3 {
-                                        let Ok(after) = load_forget_mark(&services.store, turn).await else {
-                                            return Answer::Result {
-                                                hold: true,
-                                                id: call.id,
-                                                text: r#"{"error":"Could not verify memory freshness; try again."}"#.to_owned(),
-                                                is_error: true,
-                                                note,
-                                            };
-                                        };
-                                        if after == before {
-                                            if !is_error {
-                                                pending.commit();
-                                            }
-                                            return Answer::Result {
-                                                hold: false,
-                                                id: call.id,
-                                                text,
-                                                is_error,
-                                                note,
-                                            };
-                                        }
-                                        // Unmark hits from the discarded attempt so the retry can return surviving hits.
-                                        pending.rollback();
-                                        before = after;
-                                        (text, is_error) = host.tool_call(&call).await;
-                                    }
+                                    let (text, is_error) = host.tool_call(&call).await;
+                                    // Hold after rule(end) or rule(correct) commits a scoped term
+                                    // change so the continuation drops or replaces it without
+                                    // querying the pool inside recheck_world_for_answer.
+                                    let hold = call.tool == "forget"
+                                        || (hold_for_term
+                                            && changed_scoped_term(
+                                                &call.tool, is_error, &text,
+                                            ));
                                     Answer::Result {
-                                        hold: true,
+                                        hold,
                                         id: call.id,
-                                        text: r#"{"error":"Memory changed while reading; try again."}"#.to_owned(),
-                                        is_error: true,
+                                        text,
+                                        is_error,
                                         note,
                                     }
                                 });
@@ -2282,13 +2394,54 @@ impl<'a> Conversing<'a, '_> {
                                 crate::store::report(&err);
                             }
                         }
+                        let scope = (self.setup.kind == Kind::Goal).then_some(self.turn.id);
+                        let mut line = line;
+                        let mut racy_scrubbed = false;
+                        if !line_held
+                            && !self.pending_tool_marks.is_empty()
+                            && let Some((entry_id, call_id, uid, _)) = tool_result_info(
+                                &self.turn.agent,
+                                self.turn.conversation,
+                                scope,
+                                &line,
+                            )
+                            && let Some(validated_mark) = self.pending_tool_marks.remove(&call_id)
+                        {
+                            // A forget that raced between `deliver` and `lines::append` could not
+                            // see this row yet, so scrub the persisted copy immediately and hold.
+                            let current = load_forget_mark(&self.services.store, self.turn).await;
+                            if !matches!(current, Ok(mark) if mark == validated_mark) {
+                                if let Err(failure) = scrub_racy_tool_result(
+                                    &self.services.store,
+                                    self.turn,
+                                    &uid,
+                                    &entry_id,
+                                    &call_id,
+                                    self.setup.kind == Kind::App,
+                                )
+                                .await
+                                {
+                                    return Ended::Failed(failure);
+                                }
+                                if let Some(scrubbed) = scrub_tool_line_json(&line, RACY_TOOL_NOTE) {
+                                    line = scrubbed;
+                                }
+                                self.handle.hold();
+                                if matches!(length, Length::Idle | Length::Long) {
+                                    length = Length::Holding;
+                                }
+                                racy_scrubbed = true;
+                            }
+                        }
                         self.stream.line(&line, &host.tools);
                         host.ended(&line).await;
                         if line_held {
                             self.deferred_read_lines.push(line);
                         } else {
-                            self.keep_reads(host, &line).await;
-                            self.record_tool_digest(&line);
+                            if !racy_scrubbed {
+                                self.keep_reads(host, &line).await;
+                                self.record_tool_digest(&line);
+                            }
                             if self.setup.kind == Kind::Goal { self.setup.goal_lines.push(line); }
                         }
                     }
@@ -2512,33 +2665,20 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
+    fn world_recheck(&self) -> WorldRecheck {
+        WorldRecheck {
+            sent: self.setup.world_slot_sent.clone(),
+            kind: self.setup.kind,
+            talk: self.setup.talk,
+            awaiting: self.setup.awaiting,
+            reset_reply: self.setup.reset_reply,
+            final_record: self.setup.final_record,
+        }
+    }
+
     /// A turn the repeats end gets `hold` first, then the refusal, then `stop`. The refusal goes before the stop,
     /// which would cancel the engine's wait for it, and the engine may start its next model request once it has
     /// the refusal, before it reads the stop: the hold is what that request waits at.
-    async fn recheck_world_for_answer(&mut self, answer: &mut Answer) -> Result<bool, Failure> {
-        if self.setup.world_slot_sent.is_none() {
-            return Ok(false);
-        }
-        let changed = world_slot_changed(
-            &self.services.store,
-            &*self.services.world_state,
-            self.turn,
-            self.setup.world_slot_sent.as_deref(),
-            self.setup.kind,
-            self.setup.talk,
-            self.setup.awaiting,
-            self.setup.reset_reply,
-            self.setup.final_record,
-        )
-        .await?;
-        if changed {
-            match answer {
-                Answer::Result { hold, .. } | Answer::Verdict { hold, .. } => *hold = true,
-            }
-        }
-        Ok(changed)
-    }
-
     fn check_tool_digests(&mut self, current: HashMap<String, String>) -> bool {
         match &self.setup.tool_digests {
             Some(prev) => tool_digests_stale(prev, &current),
@@ -2600,12 +2740,105 @@ impl<'a> Conversing<'a, '_> {
             };
         }
         let tz = (self.setup.kind == Kind::Goal).then(|| self.setup.timezone.clone());
+        let world_recheck = self.world_recheck();
         let (services, turn) = (self.services, self.turn);
         answers.push(Box::pin(async move {
             let answer = fut.await;
             let heard = hear(services, turn, tz).await;
-            let digests = load_tool_digests(&services.store, turn).await;
-            (answer, heard, digests)
+            let stale_world = world_recheck.check(services, turn).await;
+            let digests = load_tool_digests(&services.store, turn).await.map(Some);
+            (answer, heard, digests, stale_world, None)
+        }));
+    }
+
+    fn push_revalidated_answer<'h>(
+        &self,
+        answers: &mut FuturesUnordered<BoxFuture<'h, PendingAnswer>>,
+        length: &mut Length<'a>,
+        host: &'h Host<'h>,
+        call: frame::Call,
+        note: Option<String>,
+        pending: PendingSearch,
+    ) where
+        'a: 'h,
+    {
+        if matches!(length, Length::Long) && self.setup.kind == Kind::Goal {
+            self.handle.hold();
+            *length = Length::Holding;
+        } else if matches!(length, Length::Long) {
+            *length = Length::Covering {
+                cover: self.cover(),
+                kept: Vec::new(),
+            };
+        }
+        let tz = (self.setup.kind == Kind::Goal).then(|| self.setup.timezone.clone());
+        let world_recheck = self.world_recheck();
+        let (services, turn) = (self.services, self.turn);
+        answers.push(Box::pin(async move {
+            let Ok(mut before) = load_forget_mark(&services.store, turn).await else {
+                let answer = Answer::Result {
+                    hold: true,
+                    id: call.id,
+                    text: r#"{"error":"Could not verify memory freshness; try again."}"#.to_owned(),
+                    is_error: true,
+                    note,
+                };
+                return (answer, Ok(None), Ok(None), Ok(false), None);
+            };
+            let (mut text, mut is_error) = host.tool_call(&call).await;
+            let heard = hear(services, turn, tz).await;
+            let mut last_digests = None;
+            let mut last_stale_world = Ok(false);
+            // Check steers and the World slot before the final combined (digests, forget_mark)
+            // query so no store await sits between freshness validation and delivery.
+            for _ in 0..3 {
+                last_stale_world = world_recheck.check(services, turn).await;
+                let Ok((digests, after)) = load_tool_digests_and_mark(&services.store, turn).await
+                else {
+                    let answer = Answer::Result {
+                        hold: true,
+                        id: call.id,
+                        text: r#"{"error":"Could not verify memory freshness; try again."}"#
+                            .to_owned(),
+                        is_error: true,
+                        note,
+                    };
+                    return (answer, heard, Ok(None), last_stale_world, None);
+                };
+                if after == before {
+                    if !is_error {
+                        pending.commit();
+                    }
+                    let validated = (!is_error).then_some((call.call, after));
+                    let answer = Answer::Result {
+                        hold: false,
+                        id: call.id,
+                        text,
+                        is_error,
+                        note,
+                    };
+                    return (
+                        answer,
+                        heard,
+                        Ok(Some(digests)),
+                        last_stale_world,
+                        validated,
+                    );
+                }
+                last_digests = Some(digests);
+                // Unmark hits from the discarded attempt so the retry can return surviving hits.
+                pending.rollback();
+                before = after;
+                (text, is_error) = host.tool_call(&call).await;
+            }
+            let answer = Answer::Result {
+                hold: true,
+                id: call.id,
+                text: format!(r#"{{"error":"{RACY_TOOL_NOTE}"}}"#),
+                is_error: true,
+                note,
+            };
+            (answer, heard, Ok(last_digests), last_stale_world, None)
         }));
     }
 
