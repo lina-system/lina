@@ -550,6 +550,19 @@ pub(crate) async fn has_owner_message_since(
         .get(0))
 }
 
+pub(crate) async fn message_content_by_uid(
+    tx: &Transaction<'_>,
+    uid: &str,
+) -> Result<Option<String>, StoreError> {
+    Ok(tx
+        .query_opt(
+            "SELECT content FROM talk.messages WHERE uid = $1 AND forgotten_at IS NULL",
+            &[&uid],
+        )
+        .await?
+        .map(|row| row.get(0)))
+}
+
 pub(crate) async fn app_conversation_id(
     tx: &Transaction<'_>,
     agent: &str,

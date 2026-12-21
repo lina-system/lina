@@ -505,40 +505,7 @@ async fn open(app: &App, conversation: Uuid, candidate: Candidate) -> Open {
             .services
             .store
             .scoped(&note.agent, async |tx| {
-                let Some(row) = talk::agent(tx, &note.agent).await? else {
-                    return Ok(None);
-                };
-                let turn_id = Uuid::new_v4();
-                let turn = match goals::session::of_conversation(tx, conversation).await? {
-                    Some(goal) => {
-                        goals::session::admit_note(
-                            tx,
-                            &goal,
-                            &row,
-                            turn_id,
-                            &note.content,
-                            Some(note.native),
-                        )
-                        .await?
-                    }
-                    None => {
-                        talk::queue_agent_note_with_uid(
-                            tx,
-                            &note.agent,
-                            &row,
-                            conversation,
-                            turn_id,
-                            talk::AgentNote {
-                                uid: &note.uid,
-                                content: &note.content,
-                                native: &note.native,
-                            },
-                        )
-                        .await?
-                    }
-                };
-                crate::intake::retarget_delivery_turn(tx, note.delivery_id, turn_id).await?;
-                Ok(Some(turn))
+                crate::intake::admit_note_and_retarget(tx, &note).await
             })
             .await;
         return match admitted {

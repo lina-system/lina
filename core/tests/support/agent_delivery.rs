@@ -1149,3 +1149,103 @@ async fn http_reply_sender_owner_resets_loop_and_first_http_answer_wins() {
         alpha_turns_before + 1
     );
 }
+
+#[tokio::test]
+async fn recover_pending_mid_run_replays_unread_delivery_once() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha", "beta"]).await;
+    let owner = owner_client(&db).await;
+    let config = IntakeConfig::default();
+
+    let alpha_app = seed_app_conv(&store, "alpha").await;
+    let beta_app = seed_app_conv(&store, "beta").await;
+    let q = intake::send_from(
+        &store,
+        &agent_req("rec-q-1", "beta", "alpha", "Need Friday answer"),
+        &config,
+        alpha_app,
+    )
+    .await
+    .unwrap();
+    let mut r = agent_req("rec-a-1", "alpha", "beta", "Friday works after restart");
+    r.reply_to = Some(q.decision_id);
+    let ans = intake::send_from(&store, &r, &config, beta_app)
+        .await
+        .unwrap();
+
+    // Simulate a server restart after HTTP ack committed delivered_mid_run before steer::take ran.
+    let ans_deliv = delivery_for(&store, ans.decision_id).await;
+    owner
+        .execute(
+            "DELETE FROM talk.messages WHERE turn_id = $1",
+            &[&ans_deliv.target_turn_id.unwrap()],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "UPDATE public.agent_deliveries
+             SET state = 'delivered_mid_run', read_at = NULL
+             WHERE delivery_id = $1",
+            &[&ans_deliv.delivery_id],
+        )
+        .await
+        .unwrap();
+
+    let replayed = intake::recover_pending_mid_run(&store).await.unwrap();
+    assert_eq!(replayed.len(), 1);
+    assert_eq!(replayed[0].conversation, alpha_app);
+
+    let after = delivery_for(&store, ans.decision_id).await;
+    assert_eq!(after.state, DeliveryState::QueuedNextTurn);
+    assert_eq!(after.target_turn_id, Some(replayed[0].id));
+    assert!(after.read_at.is_none());
+
+    let note_row = owner
+        .query_one(
+            "SELECT content, (native->>'note')::boolean
+             FROM talk.messages
+             WHERE uid = 'a2a_note:alpha:rec-a-1'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(note_row.get::<_, String>(0).contains("<external-data>"));
+    assert!(
+        note_row
+            .get::<_, String>(0)
+            .contains("> Friday works after restart")
+    );
+    assert_eq!(note_row.get::<_, Option<bool>>(1), Some(true));
+
+    // Replaying again is strictly idempotent.
+    assert!(
+        intake::recover_pending_mid_run(&store)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // If the note row already exists while read_at is still NULL, recovery stamps read_at without duplicating.
+    owner
+        .execute(
+            "UPDATE public.agent_deliveries
+             SET state = 'delivered_mid_run', read_at = NULL
+             WHERE delivery_id = $1",
+            &[&ans_deliv.delivery_id],
+        )
+        .await
+        .unwrap();
+    assert!(
+        intake::recover_pending_mid_run(&store)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        delivery_for(&store, ans.decision_id)
+            .await
+            .read_at
+            .is_some()
+    );
+}

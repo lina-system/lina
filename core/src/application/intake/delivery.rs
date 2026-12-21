@@ -563,6 +563,47 @@ pub async fn mark_delivery_read_by_id(
     Ok(())
 }
 
+/// Unread mid-run delivery persisted before an in-memory steer was consumed.
+pub(crate) struct PendingMidRun {
+    pub delivery_id: Uuid,
+    pub target_agent: String,
+    pub message_id: String,
+    pub sender_agent: String,
+    pub reply_to_decision_id: Option<Uuid>,
+    pub agent_chat_message_uid: String,
+    pub target_conversation: Uuid,
+}
+
+/// List unread `delivered_mid_run` rows so server startup can replay them as queued turns.
+pub(crate) async fn pending_mid_run(
+    tx: &Transaction<'_>,
+) -> Result<Vec<PendingMidRun>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT delivery_id, target_agent, message_id, sender_agent, reply_to_decision_id,
+                    agent_chat_message_uid, target_conversation
+             FROM public.agent_deliveries
+             WHERE state = 'delivered_mid_run'
+               AND read_at IS NULL
+               AND target_conversation IS NOT NULL
+             ORDER BY created_at ASC, delivery_id ASC",
+            &[],
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| PendingMidRun {
+            delivery_id: row.get(0),
+            target_agent: row.get(1),
+            message_id: row.get(2),
+            sender_agent: row.get(3),
+            reply_to_decision_id: row.get(4),
+            agent_chat_message_uid: row.get(5),
+            target_conversation: row.get(6),
+        })
+        .collect())
+}
+
 /// Update `target_turn_id` when a mid-run steer falls back to the next turn after turn end.
 pub async fn retarget_delivery_turn(
     tx: &Transaction<'_>,

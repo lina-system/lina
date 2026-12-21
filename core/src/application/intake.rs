@@ -1889,6 +1889,98 @@ pub async fn delivery_status(
     delivery::find_by_id(tx, id).await
 }
 
+/// Admit a core-marked agent note as a queued turn (goal or app session) and retarget its receipt.
+pub(crate) async fn admit_note_and_retarget(
+    tx: &Transaction<'_>,
+    note: &talk::steer::NoteSteer,
+) -> Result<Option<talk::Turn>, StoreError> {
+    let Some(row) = talk::agent(tx, &note.agent).await? else {
+        return Ok(None);
+    };
+    let turn_id = Uuid::new_v4();
+    let turn = match goals::session::of_conversation(tx, note.conversation).await? {
+        Some(goal) => {
+            goals::session::admit_note(
+                tx,
+                &goal,
+                &row,
+                turn_id,
+                &note.content,
+                Some(note.native.clone()),
+            )
+            .await?
+        }
+        None => {
+            talk::queue_agent_note_with_uid(
+                tx,
+                &note.agent,
+                &row,
+                note.conversation,
+                turn_id,
+                talk::AgentNote {
+                    uid: &note.uid,
+                    content: &note.content,
+                    native: &note.native,
+                },
+            )
+            .await?
+        }
+    };
+    delivery::retarget_delivery_turn(tx, note.delivery_id, turn_id).await?;
+    Ok(Some(turn))
+}
+
+/// Replay unread `delivered_mid_run` receipts left behind by a restart before `steer::take` ran.
+pub async fn recover_pending_mid_run(store: &Store) -> Result<Vec<talk::Turn>, StoreError> {
+    let pending = store.shared(delivery::pending_mid_run).await?;
+    let mut turns = Vec::new();
+    for item in pending {
+        let agent = AgentId::new(&item.target_agent);
+        let recovered = store
+            .scoped(&agent, async |tx| {
+                let note_uid =
+                    delivery::agent_note_message_uid(&item.target_agent, &item.message_id);
+                if talk::queries::message_content_by_uid(tx, &note_uid)
+                    .await?
+                    .is_some()
+                {
+                    delivery::mark_delivery_read_by_id(tx, item.delivery_id).await?;
+                    return Ok(None);
+                }
+                let Some(content) =
+                    talk::queries::message_content_by_uid(tx, &item.agent_chat_message_uid).await?
+                else {
+                    eprintln!(
+                        "lina-core: missing agent chat message {} for delivery {}",
+                        item.agent_chat_message_uid, item.delivery_id
+                    );
+                    return Ok(None);
+                };
+                let note = talk::steer::NoteSteer {
+                    agent: agent.clone(),
+                    conversation: item.target_conversation,
+                    delivery_id: item.delivery_id,
+                    uid: note_uid,
+                    content,
+                    native: serde_json::json!({
+                        "note": true,
+                        "a2a": {
+                            "message_id": item.message_id,
+                            "sender": item.sender_agent,
+                            "reply_to": item.reply_to_decision_id,
+                        }
+                    }),
+                };
+                admit_note_and_retarget(tx, &note).await
+            })
+            .await?;
+        if let Some(turn) = recovered {
+            turns.push(turn);
+        }
+    }
+    Ok(turns)
+}
+
 /// Read an agent delivery receipt by `(target_agent, message_id)`.
 pub async fn delivery_status_by_message(
     tx: &Transaction<'_>,
