@@ -5,9 +5,9 @@ mod images;
 use serde_json::json;
 
 use super::{Ctx, Needs, Step, Tools, arg_str, err, one_line, store_err};
-use crate::goals::session;
+use crate::goals::{self, NewReport, ReportImage, session};
 use crate::talk;
-use crate::talk::point::{self, NewReport, Pointer, PointerKind};
+use crate::talk::point::{self, Pointer, PointerKind};
 use crate::talk::presend::PendingReport;
 
 const TITLE_MAX: usize = 200;
@@ -53,7 +53,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             if let Some(held_reports) = &held_reports
                 && held_reports.is_active()
             {
-                let id = point::new_report_id();
+                let id = goals::new_report_id();
                 if held_reports.push_if_active(PendingReport {
                     id: id.clone(),
                     call_id: call.clone(),
@@ -67,12 +67,26 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 }
                 return Err(err("the report buffer became inactive before saving"));
             }
-            let saved = ctx.store.scoped(&ctx.agent, async |tx| {
+            let report_images: Vec<ReportImage<'_>> = images
+                .iter()
+                .map(|image| ReportImage {
+                    media: image.media,
+                    bytes: &image.bytes,
+                })
+                .collect();
+            let (report_id, message) = ctx.store.scoped(&ctx.agent, async |tx| {
                 let item = session::of_conversation(tx, ctx.conv).await?.map(|g| g.id.0);
-                point::report_save(tx, ctx.conv, &NewReport { title: &title, summary: &summary, body: &body, images: &images, line, item }).await
+                let report_id = goals::report_save(
+                    tx,
+                    &ctx.agent,
+                    ctx.conv,
+                    &NewReport { title: &title, summary: &summary, body: &body, images: &report_images, item },
+                ).await?;
+                let message = point::report_message(tx, ctx.conv, &report_id, line).await?;
+                Ok((report_id, message))
             }).await.map_err(store_err)?;
-            talk::pointed(&ctx.frames, saved.message, Pointer::to(PointerKind::Report, saved.report.clone()), line, Some(call), None);
-            Ok(json!({"report_id": saved.report}))
+            talk::pointed(&ctx.frames, message, Pointer::to(PointerKind::Report, report_id.clone()), line, Some(call), None);
+            Ok(json!({"report_id": report_id}))
         },
     );
 }

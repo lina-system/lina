@@ -17,7 +17,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::point::{self, NewReport, Pointer, PointerKind};
+use super::point::{self, Pointer, PointerKind};
 use super::presend::{CheckOutcome, DraftReply, HeldReports, PendingReport, SafePath, TurnContext};
 use super::repeats::{self, Repeats};
 use super::{Kind, Turn, cold, compact, end_frames, send, steer, subagent};
@@ -2738,23 +2738,38 @@ async fn completed(
                                 .await?
                                 .map(|g| g.id.0);
                             for report in &commit.reports {
-                                let saved = point::report_save_with_id(
+                                let report_images: Vec<crate::goals::ReportImage<'_>> = report
+                                    .images
+                                    .iter()
+                                    .map(|image| crate::goals::ReportImage {
+                                        media: image.media,
+                                        bytes: &image.bytes,
+                                    })
+                                    .collect();
+                                let report_id = crate::goals::report_save_with_id(
                                     tx,
+                                    &turn.agent,
                                     turn.conversation,
                                     &report.id,
-                                    &NewReport {
+                                    &crate::goals::NewReport {
                                         title: &report.title,
                                         summary: &report.summary,
                                         body: &report.body,
-                                        images: &report.images,
-                                        line: &report.line,
+                                        images: &report_images,
                                         item,
                                     },
                                 )
                                 .await?;
+                                let message = point::report_message(
+                                    tx,
+                                    turn.conversation,
+                                    &report_id,
+                                    &report.line,
+                                )
+                                .await?;
                                 saved_reports.push((
-                                    saved.message,
-                                    saved.report,
+                                    message,
+                                    report_id,
                                     report.line.clone(),
                                     report.call_id.clone(),
                                 ));

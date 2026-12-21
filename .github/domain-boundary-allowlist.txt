@@ -65,9 +65,6 @@ core/src/permissions/secrets.rs read talk.tool_calls
 core/src/permissions/secrets.rs use crate::goals::RunId
 core/src/talk.rs read world.agents
 core/src/talk/compact.rs read world.agents
-core/src/talk/notice.rs read goals.goals 2
-core/src/talk/point.rs write goals.report_versions
-core/src/talk/point.rs write goals.reports
 core/src/talk/run.rs read world.agents
 core/src/talk/run.rs read world.person
 
