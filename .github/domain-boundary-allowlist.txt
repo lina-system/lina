@@ -2,36 +2,11 @@
 # One crossing per line: <path> <use|read|write|call> <target> [<count>], as the script's docstring defines.
 # The list only shrinks: when code stops crossing, run the script with --shrink, so the crossing cannot come back.
 # An added line accepts a new crossing; the pull request says why the owning domain's code cannot serve it.
-core/src/goals/drive.rs read talk.notices
-core/src/goals/drive.rs read talk.turns 3
 core/src/goals/drive.rs read world.agents
-core/src/goals/drive.rs use crate::talk
-core/src/goals/drive.rs use crate::talk::Opener
-core/src/goals/drive.rs use crate::talk::Said
-core/src/goals/drive.rs use crate::talk::Turn
-core/src/goals/drive.rs use crate::talk::point
-core/src/goals/drive.rs use crate::talk::speech::speech
-core/src/goals/end.rs read talk.messages
-core/src/goals/end.rs read talk.turns 2
-core/src/goals/end.rs use crate::talk
-core/src/goals/end.rs use crate::talk::Opener
-core/src/goals/end.rs use crate::talk::Said
-core/src/goals/end.rs use crate::talk::Turn
 core/src/goals/read.rs read world.agent_list 2
 core/src/goals/read.rs read world.person
-core/src/goals/session.rs read talk.conversations
-core/src/goals/session.rs read talk.messages 5
-core/src/goals/session.rs read talk.turns 4
 core/src/goals/session.rs read world.agent_list
 core/src/goals/session.rs read world.person
-core/src/goals/session.rs use crate::talk
-core/src/goals/session.rs use crate::talk::Kind
-core/src/goals/session.rs use crate::talk::Opener
-core/src/goals/session.rs use crate::talk::Said
-core/src/goals/session.rs use crate::talk::Turn
-core/src/goals/session.rs use crate::talk::input::Input
-core/src/goals/session.rs write talk.conversations 2
-core/src/goals/session.rs write talk.messages
 core/src/memory/briefing.rs read world.agents 2
 core/src/memory/channel_notice.rs use crate::goals::cards
 core/src/memory/channel_notice.rs use crate::goals::cards::keeper
@@ -121,49 +96,6 @@ core/src/forge/pulls/required.rs read goals.pull_request_checks
 core/src/forge/pulls/required.rs read goals.runs
 core/src/forge/pulls/required.rs read goals.tasks
 core/src/forge/pulls/required.rs write goals.forge_jobs 4
-core/src/goals/drive.rs use crate::talk::NoticeOwed
-core/src/goals/drive.rs use crate::talk::Opener::Note
-core/src/goals/drive.rs use crate::talk::Reference::Title
-core/src/goals/drive.rs use crate::talk::Reference::Words
-core/src/goals/drive.rs use crate::talk::Said::Core
-core/src/goals/drive.rs use crate::talk::agent
-core/src/goals/drive.rs use crate::talk::app_conversation
-core/src/goals/drive.rs use crate::talk::at_known_limit
-core/src/goals/drive.rs use crate::talk::last_limited
-core/src/goals/drive.rs use crate::talk::last_past_limits
-core/src/goals/drive.rs use crate::talk::notice_say
-core/src/goals/drive.rs use crate::talk::notices_owed
-core/src/goals/drive.rs use crate::talk::pending_owner_references
-core/src/goals/drive.rs use crate::talk::point::card
-core/src/goals/drive.rs use crate::talk::queue
-core/src/goals/drive.rs use crate::talk::turn_of_message_complete
-core/src/goals/end.rs use crate::talk::Opener::Goal
-core/src/goals/end.rs use crate::talk::Said::Core
-core/src/goals/end.rs use crate::talk::agent
-core/src/goals/end.rs use crate::talk::app_conversation
-core/src/goals/end.rs use crate::talk::insert_message
-core/src/goals/end.rs use crate::talk::queue_turn
-core/src/goals/session.rs use crate::talk::Carried::default
-core/src/goals/session.rs use crate::talk::Kind::Goal
-core/src/goals/session.rs use crate::talk::Opener::Goal
-core/src/goals/session.rs use crate::talk::Opener::Note
-core/src/goals/session.rs use crate::talk::Said::Core
-core/src/goals/session.rs use crate::talk::Said::Owner
-core/src/goals/session.rs use crate::talk::Said::Relayed
-core/src/goals/session.rs use crate::talk::agent
-core/src/goals/session.rs use crate::talk::app_conversation
-core/src/goals/session.rs use crate::talk::at_known_limit
-core/src/goals/session.rs use crate::talk::carried
-core/src/goals/session.rs use crate::talk::history::entries
-core/src/goals/session.rs use crate::talk::insert_carried
-core/src/goals/session.rs use crate::talk::insert_message
-core/src/goals/session.rs use crate::talk::owner_words
-core/src/goals/session.rs use crate::talk::queue_turn_with_model
-core/src/goals/session.rs use crate::talk::required_agent
-core/src/goals/session.rs use crate::talk::set_prompt_rules
-core/src/goals/session.rs use crate::talk::stalls_quoted
-core/src/goals/session.rs use crate::talk::uid
-core/src/goals/session.rs use crate::talk::words
 core/src/application/intake/exchange.rs read goals.goals
 core/src/application/intake/store.rs read goals.goals 5
 core/src/application/intake/store.rs read goals.runs
@@ -299,23 +231,15 @@ core/src/adapters/tools/work_list.rs read world.agent_list
 core/src/adapters/tools/work_list.rs read world.person
 core/src/application/evaluation/voice.rs read goals.items
 core/src/application/evaluation/voice.rs read goals.todos
-storage/postgres/migrations/0206_domain_schemas.sql:memory.check_sources read talk.messages
-storage/postgres/migrations/0206_domain_schemas.sql:memory.record_standing_rule read talk.messages
 storage/postgres/migrations/0206_domain_schemas.sql:world.taste_check_evidence read talk.messages
-storage/postgres/migrations/0254_channel_confirmation.sql:memory.confirm_line read talk.messages
-storage/postgres/migrations/0254_channel_confirmation.sql:memory.promotion_evidence read talk.messages
 storage/postgres/migrations/0269_extraction_outbox.sql:memory.expand_turns read talk.messages
 storage/postgres/migrations/0269_extraction_outbox.sql:memory.kept_for_source read talk.messages
 storage/postgres/migrations/0269_extraction_outbox.sql:memory.source_is_live read talk.messages
-storage/postgres/migrations/0274_brain_history.sql:memory.shared_line_forgotten read talk.messages
 storage/postgres/migrations/0276_memory_reads.sql:memory.check_read_sources read talk.messages
 storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.goals
 storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.runs
 storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.tasks
 storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read talk.turns
-storage/postgres/migrations/0276_memory_reads.sql:memory.line_readable read talk.messages
-storage/postgres/migrations/0276_memory_reads.sql:memory.rule_readable read talk.messages
-storage/postgres/migrations/0276_memory_reads.sql:memory.span_readable read talk.messages
 storage/postgres/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_accounts
 storage/postgres/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_messages
 storage/postgres/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_passes
@@ -323,21 +247,15 @@ storage/postgres/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown rea
 storage/postgres/migrations/0287_routine_outcomes.sql:world.agent_list read talk.conversations
 storage/postgres/migrations/0287_routine_outcomes.sql:world.agent_list read talk.messages
 storage/postgres/migrations/0287_routine_outcomes.sql:world.agent_list read talk.turns
-storage/postgres/migrations/0292_contested_facts.sql:memory.line_trust_evidence read talk.messages
 storage/postgres/migrations/0308_owner_report.sql:talk.settle_mail_report read memory.channel_passes
 storage/postgres/migrations/0308_owner_report.sql:talk.settle_mail_report read memory.routine_bindings
 storage/postgres/migrations/0309_goal_handoff.sql:goals.request_change read world.agents
-storage/postgres/migrations/0312_search_width_cast.sql:memory.search read goals.decisions
-storage/postgres/migrations/0312_search_width_cast.sql:memory.search read goals.goals
-storage/postgres/migrations/0312_search_width_cast.sql:memory.search read goals.todos
-storage/postgres/migrations/0312_search_width_cast.sql:memory.search read talk.messages
 storage/postgres/migrations/0313_handoff_work.sql:goals.bound_display read talk.conversations
 storage/postgres/migrations/0313_handoff_work.sql:goals.bound_display read talk.messages
 storage/postgres/migrations/0313_handoff_work.sql:goals.bound_display read talk.turns
 storage/postgres/migrations/0313_handoff_work.sql:goals.handoff_view read memory.standing_rules
 storage/postgres/migrations/0313_handoff_work.sql:goals.handoff_view read talk.messages
 storage/postgres/migrations/0313_handoff_work.sql:goals.handoff_view read world.agents
-storage/postgres/migrations/0317_agent_pages.sql:memory.write_line read talk.messages
 storage/postgres/migrations/0320_receipt_tokens_at_least.sql:goals.goal_receipts read talk.turns
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_check_order read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_check_order read talk.turns
@@ -347,7 +265,6 @@ storage/postgres/migrations/0321_forget_source.sql:memory.forget_order_context r
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_page read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_source read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_span read talk.messages
-storage/postgres/migrations/0321_forget_source.sql:memory.index read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.line_sources_prevent_forgotten read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.lock_extraction_message read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:talk.forget_message read memory.forgotten
@@ -360,7 +277,22 @@ storage/postgres/migrations/0321_forget_source.sql:talk.forget_message write mem
 storage/postgres/migrations/0323_rule_feedback.sql:memory.check_decline read permissions.decisions
 storage/postgres/migrations/0336_summary_tree.sql:memory.messages_forgotten_cascade read permissions.decisions
 storage/postgres/migrations/0336_summary_tree.sql:memory.messages_forgotten_cascade write permissions.decisions
-storage/postgres/migrations/0336_summary_tree.sql:memory.put_vector read talk.messages
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.check_sources read talk.messages
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.confirm_line read talk.messages
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.index read talk.messages
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.line_readable read talk.messages
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.line_trust_evidence read talk.messages
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.promotion_evidence read talk.messages
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.put_vector read talk.messages
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.record_standing_rule read talk.messages
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.rule_readable read talk.messages
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.search read goals.decisions
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.search read goals.goals
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.search read goals.todos
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.search read talk.messages
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.shared_line_forgotten read talk.messages
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.span_readable read talk.messages
+storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.write_line read talk.messages
 
 # Permanent allowances. Keep each scoped to the listed operation and count.
 # In 0281, permissions.withdraw_grounds enforces the same source integrity through the transition table gone.

@@ -708,11 +708,22 @@ async fn upgrading_does_not_publish_existing_knowledge_or_change_its_sources() {
         INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now());
         INSERT INTO memory.lines (page_slug, at, grade, text) VALUES ('person:owner', current_date, 'agent', 'Existing knowledge');
         INSERT INTO memory.line_sources (line_id, message_id) SELECT line_id, message_id FROM memory.lines CROSS JOIN talk.messages WHERE uid = 'a:source';");
-    let snapshot = "SELECT jsonb_build_array(to_jsonb(p), to_jsonb(l) - 'subject_key', to_jsonb(s))::text FROM memory.pages p JOIN memory.lines l ON l.page_slug=p.slug JOIN memory.line_sources s USING (line_id) WHERE p.slug='person:owner'";
+    let snapshot = "SELECT jsonb_build_array(to_jsonb(p) - 'holder', to_jsonb(l) - 'subject_key' - 'holder', to_jsonb(s) - 'holder')::text FROM memory.pages p JOIN memory.lines l ON l.page_slug=p.slug JOIN memory.line_sources s USING (line_id) WHERE p.slug='person:owner'";
     let before: String = q1!(c, snapshot);
     db.migrate("lina");
     let after: String = q1!(c, snapshot);
     assert_eq!(before, after);
+    let holders: (String, String, String) = {
+        let row = c
+            .query_one(
+                "SELECT p.holder, l.holder, s.holder FROM memory.pages p JOIN memory.lines l ON l.page_slug = p.slug JOIN memory.line_sources s USING (line_id) WHERE p.slug = 'person:owner'",
+                &[],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1), row.get(2))
+    };
+    assert_eq!(holders, ("owner".into(), "owner".into(), "owner".into()));
     assert_eq!(cnt!(c, "memory.lines WHERE subject_key IS NOT NULL"), 0);
     assert_eq!(cnt!(c, "memory.refinement_heads"), 0);
 }

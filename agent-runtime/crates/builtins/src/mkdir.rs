@@ -397,7 +397,10 @@ fn create_single_dir(
 			}
 			Ok(())
 		},
-		Err(source) => Err(MkdirError::io(source)),
+		Err(source) => Err(MkdirError::Io {
+			context: Some(format!("cannot create directory {}", path.quote())),
+			source,
+		}),
 	}
 }
 
@@ -460,5 +463,16 @@ mod tests {
 			.mode()
 			& 0o777;
 		assert_eq!(parent_mode & 0o300, 0o300);
+	}
+
+	#[test]
+	fn reports_path_when_create_dir_fails() {
+		let cwd = tempfile::tempdir().unwrap();
+		let (code, capture) = run_util::<Mkdir>(&["missing/child"], "", cwd.path());
+		assert_eq!(code, 1);
+		assert_eq!(
+			capture.err(),
+			"mkdir: cannot create directory 'missing/child': No such file or directory\n"
+		);
 	}
 }
