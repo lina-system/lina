@@ -24,6 +24,7 @@ pub(crate) mod numbered;
 pub(crate) mod period;
 pub(crate) mod picture;
 pub mod point;
+pub mod presend;
 pub(crate) mod records;
 pub(crate) mod references;
 pub(crate) mod repeats;
@@ -40,8 +41,8 @@ pub(crate) mod transfer_show;
 
 pub(crate) use notice::notice_reference;
 pub use notice::{
-    Notice, NoticeId, NoticeOwed, NoticeRead, Reference, notice_add, notice_desk_saved,
-    notice_read, notice_say, notices_owed, notices_read_through,
+    Notice, NoticeId, NoticeOwed, NoticeRead, Reference, notice_add, notice_add_with_id,
+    notice_desk_saved, notice_read, notice_say, notices_owed, notices_read_through,
 };
 
 use std::path::PathBuf;
@@ -199,6 +200,45 @@ impl Turn {
         Conversation {
             agent: self.agent.clone(),
             id: self.conversation,
+        }
+    }
+
+    #[cfg(feature = "test-tools")]
+    pub fn test_new(
+        agent: AgentId,
+        conversation: Uuid,
+        id: Uuid,
+        message: String,
+        content: String,
+        routine: bool,
+    ) -> Self {
+        Self {
+            agent,
+            conversation,
+            id,
+            message,
+            reset_for: None,
+            content,
+            routine,
+        }
+    }
+
+    #[cfg(feature = "test-tools")]
+    pub fn test_with_reset_for(mut self, message: String) -> Self {
+        self.reset_for = Some(message);
+        self
+    }
+
+    #[cfg(feature = "test-tools")]
+    pub fn test_clone(&self) -> Self {
+        Self {
+            agent: self.agent.clone(),
+            conversation: self.conversation,
+            id: self.id,
+            message: self.message.clone(),
+            reset_for: self.reset_for.clone(),
+            content: self.content.clone(),
+            routine: self.routine,
         }
     }
 }
@@ -1244,4 +1284,75 @@ pub async fn test_goal_system_prompt(
         .expect("agent exists for goal render");
     let (system, _) = crate::goals::session::system_prompt(tx, agent, &row).await?;
     Ok(system)
+}
+
+#[cfg(feature = "test-tools")]
+pub use frames::Frame as TestFrame;
+
+#[cfg(feature = "test-tools")]
+pub struct TestServices(pub(crate) std::sync::Arc<crate::services::Services>);
+
+#[cfg(feature = "test-tools")]
+impl Clone for TestServices {
+    fn clone(&self) -> Self {
+        Self(std::sync::Arc::clone(&self.0))
+    }
+}
+
+#[cfg(feature = "test-tools")]
+impl TestServices {
+    pub fn new(
+        store: Store,
+        home: PathBuf,
+        presend: std::sync::Arc<dyn presend::Boundary>,
+    ) -> Self {
+        let magpie = model::Magpie::new("http://127.0.0.1:9", "synthetic-key").unwrap();
+        Self(std::sync::Arc::new(crate::services::Services {
+            app_tools: crate::services::AppTools::All,
+            embed: magpie.embedding(),
+            forge: None,
+            home,
+            mcp_oauth: None,
+            model: magpie,
+            presend,
+            refine: tokio::sync::Notify::new(),
+            running: running::Running::default(),
+            secrets: None,
+            shells: shells::Shells::default(),
+            steers: steer::Steers::default(),
+            store,
+            tool_limit: std::time::Duration::from_secs(5),
+            world_state: std::sync::Arc::new(crate::world::context::Disabled),
+        }))
+    }
+}
+
+#[cfg(feature = "test-tools")]
+pub fn test_engine(program: PathBuf, home: PathBuf) -> run::Engine {
+    run::Engine {
+        engines: crate::wire::engines::Engines::new(4),
+        program,
+        home,
+    }
+}
+
+#[cfg(feature = "test-tools")]
+pub async fn test_run_turn(
+    services: &TestServices,
+    engine: &run::Engine,
+    turn: Turn,
+    frames: UnboundedSender<Frame>,
+    stop: impl std::future::Future<Output = ()>,
+) {
+    run::run(&services.0, engine, turn, frames, stop, || {}).await;
+}
+
+#[cfg(feature = "test-tools")]
+pub async fn test_history_json(
+    services: &TestServices,
+    agent: &AgentId,
+) -> Result<Option<Value>, StoreError> {
+    Ok(history::history(&services.0, agent)
+        .await?
+        .map(|h| serde_json::to_value(h).expect("history serializes")))
 }

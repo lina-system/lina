@@ -161,3 +161,491 @@ async fn a_nightly_batch_does_not_ask_a_stopped_embedding_model() {
     core.logged("lina-core: the nightly batch ended: ").await;
     eq! { calls.load(Ordering::SeqCst), 1 };
 }
+
+fn collect_index_scans(plan: &serde_json::Value, out: &mut Vec<(String, String, String, u64)>) {
+    if let Some(rel) = plan.get("Relation Name").and_then(|v| v.as_str()) {
+        let node = plan
+            .get("Node Type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        let idx = plan
+            .get("Index Name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        let heap = plan
+            .get("Heap Fetches")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(u64::MAX);
+        out.push((node, rel.to_owned(), idx, heap));
+    }
+    if let Some(plans) = plan.get("Plans").and_then(|v| v.as_array()) {
+        for child in plans {
+            collect_index_scans(child, out);
+        }
+    }
+}
+
+async fn summary_input_rows(
+    c: &Client,
+    summary_id: i64,
+) -> Vec<(i32, String, String, String, String)> {
+    rows! {
+        c,
+        "SELECT ordinal, holder, source_kind, source_id, revision
+         FROM memory.summary_inputs
+         WHERE summary_id = $1
+         ORDER BY ordinal",
+        summary_id
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+    }
+}
+
+async fn turn_for(
+    o: &Client,
+    agent: &str,
+    conv: Uuid,
+    speaker: &str,
+    text: &str,
+) -> (i64, i64, String) {
+    let row = o
+        .query_one(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES (gen_random_uuid(), $1, $2, 'complete', 'test-model', 'medium')
+             RETURNING turn_id, seq",
+            &[&agent, &conv],
+        )
+        .await
+        .unwrap();
+    let tid: Uuid = row.get(0);
+    let msg = o
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts, turn_id, speaker)
+             VALUES ($1::uuid::text, 'agent', $2, 'user', 'agent', $3, 'x', now(), $1, $4)
+             RETURNING message_id, message_id::text || ':' || xmin::text",
+            &[&tid, &agent, &text, &speaker],
+        )
+        .await
+        .unwrap();
+    (row.get(1), msg.get(0), msg.get(1))
+}
+
+#[tokio::test]
+async fn new_summaries_record_stream_and_ordered_input_revisions_atomically() {
+    let db = support::database("summaries_stream_and_inputs");
+    set_agents(&db, &["a", "b"]);
+    let o = owner(&db).await;
+    let conv_a = open_conv(&o, "a", "app").await;
+    let conv_b = open_conv(&o, "b", "app").await;
+
+    let (s0, m0, r0) = turn_for(&o, "a", conv_a, "owner", "first").await;
+    let skipped = o
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts, turn_id, speaker, forgotten_at)
+             SELECT t.turn_id::text || '-gone', 'agent', 'a', 'assistant', 'agent', 'gone', 'y', now(), t.turn_id, 'agent', now()
+             FROM talk.turns t WHERE t.conversation_id = $1 AND t.seq = $2
+             RETURNING message_id",
+            &[&conv_a, &s0],
+        )
+        .await
+        .unwrap()
+        .get::<_, i64>(0);
+    let (s1, m1, r1) = turn_for(&o, "a", conv_a, "owner", "second").await;
+    let (s2, m2, r2) = turn_for(&o, "a", conv_a, "owner", "third").await;
+    let (s3, m3, r3) = turn_for(&o, "a", conv_a, "owner", "fourth").await;
+    let (sb, mb, rb) = turn_for(&o, "b", conv_b, "owner", "other").await;
+
+    let s = store(&db, 2).await;
+
+    // A stale revision write must store neither a summary nor any input rows.
+    let stale_rev = format!("{m0}:0");
+    sc! { &s, "a", |tx| {
+        tx.execute(
+            "SELECT memory.store_summary($1, 0, $2, $3, $4, 'stale')",
+            &[&conv_a, &s0, &s1, &vec![stale_rev, r1.clone()]],
+        ).await?;
+        Ok(())
+    }};
+    eq! { cnt!(o, "memory.summaries"), 0 };
+    eq! { cnt!(o, "memory.summary_inputs"), 0 };
+
+    // An in-place update changes xmin so a caller holding the old revision stores nothing.
+    ex! { o, "UPDATE talk.messages SET content = 'third updated' WHERE message_id = $1", m2 };
+    let r2_live: String = q1! { o, "SELECT message_id::text || ':' || xmin::text FROM talk.messages WHERE message_id = $1", m2 };
+    assert_ne!(r2_live, r2);
+    sc! { &s, "a", |tx| {
+        tx.execute(
+            "SELECT memory.store_summary($1, 0, $2, $3, $4, 'stale-xmin')",
+            &[&conv_a, &s2, &s3, &vec![r2, r3.clone()]],
+        ).await?;
+        Ok(())
+    }};
+    eq! { cnt!(o, "memory.summaries"), 0 };
+    eq! { cnt!(o, "memory.summary_inputs"), 0 };
+
+    // Store two leaves and one parent in the same way the summary refiner does.
+    sc! { &s, "a", |tx| {
+        tx.execute(
+            "SELECT memory.store_summary($1, 0, $2, $3, $4, 'leaf-1')",
+            &[&conv_a, &s0, &s1, &vec![r0.clone(), r1.clone()]],
+        ).await?;
+        tx.execute(
+            "SELECT memory.store_summary($1, 0, $2, $3, $4, 'leaf-1-dup')",
+            &[&conv_a, &s0, &s1, &vec![r0.clone(), r1.clone()]],
+        ).await?;
+        tx.execute(
+            "SELECT memory.store_summary($1, 0, $2, $3, $4, 'leaf-2')",
+            &[&conv_a, &s2, &s3, &vec![r2_live.clone(), r3.clone()]],
+        ).await?;
+        Ok(())
+    }};
+    sc! { &s, "b", |tx| {
+        tx.execute(
+            "SELECT memory.store_summary($1, 0, $2, $3, $4, 'b-leaf')",
+            &[&conv_b, &sb, &sb, &vec![rb.clone()]],
+        ).await?;
+        Ok(())
+    }};
+
+    let leaves: Vec<(i64, String, String, String, String)> = rows! {
+        o,
+        "SELECT summary_id, stream_kind, stream_id, holder, summary_id::text || ':' || xmin::text
+         FROM memory.summaries WHERE agent_id = 'a' AND depth = 0 ORDER BY from_turn"
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+    };
+    eq! { leaves.len(), 2 };
+    let (leaf1, leaf1_rev) = (leaves[0].0, leaves[0].4.clone());
+    let (leaf2, leaf2_rev) = (leaves[1].0, leaves[1].4.clone());
+    for (_, kind, stream_id, holder, _) in &leaves {
+        eq! { (kind.as_str(), stream_id.as_str(), holder.as_str()), ("talk", conv_a.to_string().as_str(), "owner") };
+    }
+    eq! {
+        summary_input_rows(&o, leaf1).await,
+        vec![
+            (0, "owner".into(), "message".into(), m0.to_string(), r0.clone()),
+            (1, "owner".into(), "message".into(), m1.to_string(), r1.clone()),
+        ]
+    };
+    eq! {
+        summary_input_rows(&o, leaf2).await,
+        vec![
+            (0, "owner".into(), "message".into(), m2.to_string(), r2_live.clone()),
+            (1, "owner".into(), "message".into(), m3.to_string(), r3.clone()),
+        ]
+    };
+    // The forgotten message in turn s0 must not appear in summary_inputs.
+    eq! { cnt!(o, "memory.summary_inputs WHERE source_kind = 'message' AND source_id = $1", skipped.to_string()), 0 };
+
+    sc! { &s, "a", |tx| {
+        tx.execute(
+            "SELECT memory.store_summary($1, 1, $2, $3, $4, 'parent')",
+            &[&conv_a, &s0, &s3, &vec![leaf1_rev.clone(), leaf2_rev.clone()]],
+        ).await?;
+        Ok(())
+    }};
+    let parent: (i64, String, String, String) = o
+        .query_one(
+            "SELECT summary_id, stream_kind, stream_id, holder
+             FROM memory.summaries WHERE agent_id = 'a' AND depth = 1",
+            &[],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .unwrap();
+    eq! {
+        (parent.1.as_str(), parent.2.as_str(), parent.3.as_str()),
+        ("talk", conv_a.to_string().as_str(), "owner")
+    };
+    eq! {
+        summary_input_rows(&o, parent.0).await,
+        vec![
+            (0, "owner".into(), "summary".into(), leaf1.to_string(), leaf1_rev),
+            (1, "owner".into(), "summary".into(), leaf2.to_string(), leaf2_rev),
+        ]
+    };
+
+    // Reverse lookup via index-only scan matches the range query at every depth.
+    ex! { o, "VACUUM (ANALYZE) memory.summary_inputs" };
+    let range_ids: Vec<i64> = rows! {
+        o,
+        "SELECT s.summary_id
+         FROM memory.summaries s
+         JOIN talk.turns t ON t.conversation_id = s.conversation_id
+         JOIN talk.messages m ON m.turn_id = t.turn_id
+         WHERE m.message_id = $1 AND t.seq BETWEEN s.from_turn AND s.to_turn
+         ORDER BY s.summary_id",
+        m0
+    };
+    eq! { range_ids, vec![leaf1, parent.0] };
+
+    let (lookup_ids, plan): (Vec<i64>, serde_json::Value) = sc! { &s, "a", |tx| {
+        let ids: Vec<i64> = tx
+            .query("SELECT summary_id FROM memory.summaries_for_message($1)", &[&m0])
+            .await?
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
+        tx.batch_execute("SET LOCAL enable_seqscan = off").await?;
+        let plan: serde_json::Value = tx
+            .query_one(
+                "EXPLAIN (ANALYZE, FORMAT JSON)
+                 WITH RECURSIVE built(summary_id) AS (
+                     SELECT i.summary_id
+                     FROM memory.summary_inputs AS i
+                     WHERE i.source_kind = 'message' AND i.source_id = $1::bigint::text
+                     UNION
+                     SELECT i.summary_id
+                     FROM built AS b
+                     JOIN memory.summary_inputs AS i
+                       ON i.source_kind = 'summary' AND i.source_id = b.summary_id::text
+                 )
+                 SELECT summary_id FROM built ORDER BY summary_id",
+                &[&m0],
+            )
+            .await?
+            .get(0);
+        Ok((ids, plan))
+    }};
+    eq! { lookup_ids, range_ids };
+    let mut scans = Vec::new();
+    collect_index_scans(&plan[0]["Plan"], &mut scans);
+    assert!(!scans.is_empty(), "expected index scans in {plan}");
+    for (node, rel, idx, heap) in scans {
+        eq! { rel, "summary_inputs", "plan touched unexpected table: {plan}" };
+        eq! { idx, "summary_inputs_source", "plan used wrong index: {plan}" };
+        eq! { node, "Index Only Scan", "plan was not index-only: {plan}" };
+        eq! { heap, 0, "index-only scan fetched heap pages: {plan}" };
+    }
+
+    // RLS, grants, and holder checks isolate agents and prevent mutating provenance directly.
+    let rls: Vec<(String, bool, bool, String)> = rows! {
+        o,
+        "SELECT c.relname::text, c.relrowsecurity, c.relforcerowsecurity, p.polname::text
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         JOIN pg_policy p ON p.polrelid = c.oid
+         WHERE n.nspname = 'memory' AND c.relname IN ('summaries', 'summary_inputs')
+         ORDER BY c.relname"
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3))
+    };
+    eq! {
+        rls,
+        vec![
+            ("summaries".into(), true, true, "lina_agent_rows".into()),
+            ("summary_inputs".into(), true, true, "lina_agent_rows".into()),
+        ]
+    };
+
+    let (b_sums, b_inputs, b_lookup): (Vec<i64>, i64, Vec<i64>) = sc! { &s, "b", |tx| {
+        let b_sums: Vec<i64> = tx
+            .query("SELECT summary_id FROM memory.summaries ORDER BY summary_id", &[])
+            .await?
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
+        let b_inputs: i64 = tx
+            .query_one("SELECT count(*) FROM memory.summary_inputs WHERE agent_id = 'a'", &[])
+            .await?
+            .get(0);
+        let b_lookup: Vec<i64> = tx
+            .query("SELECT summary_id FROM memory.summaries_for_message($1)", &[&m0])
+            .await?
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
+        Ok((b_sums, b_inputs, b_lookup))
+    }};
+    assert!(!b_sums.contains(&leaf1) && !b_sums.contains(&parent.0));
+    eq! { b_sums.len(), 1 };
+    eq! { b_inputs, 0 };
+    eq! { b_lookup, Vec::<i64>::new() };
+    let b_seen_mb: Vec<i64> = sc! { &s, "b", |tx| {
+        Ok(tx
+            .query("SELECT summary_id FROM memory.summaries_for_message($1)", &[&mb])
+            .await?
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect())
+    }};
+    eq! { b_seen_mb.len(), 1 };
+
+    let bad_holder = s
+        .scoped(&AgentId::new("a"), async |tx| {
+            tx.execute(
+                "INSERT INTO memory.summaries (agent_id, holder, conversation_id, depth, from_turn, to_turn, text)
+                 VALUES ('a', 'roster:1', $1, 2, $2, $3, 'bad')",
+                &[&conv_a, &s0, &s3],
+            )
+            .await
+            .map_err(StoreError::from)
+        })
+        .await
+        .unwrap_err();
+    let StoreError::Postgres(err) = bad_holder else {
+        panic!("expected postgres error");
+    };
+    eq! { err.code(), Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION) };
+
+    let bad_insert = s
+        .scoped(&AgentId::new("b"), async |tx| {
+            tx.execute(
+                "INSERT INTO memory.summary_inputs (summary_id, ordinal, agent_id, holder, source_kind, source_id, revision)
+                 VALUES ($1, 9, 'a', 'owner', 'message', $2, $3)",
+                &[&leaf1, &m0.to_string(), &r0],
+            )
+            .await
+            .map_err(StoreError::from)
+        })
+        .await
+        .unwrap_err();
+    let StoreError::Postgres(err) = bad_insert else {
+        panic!("expected postgres error");
+    };
+    eq! { err.code(), Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE) };
+
+    let bad_update = s
+        .scoped(&AgentId::new("a"), async |tx| {
+            tx.execute(
+                "UPDATE memory.summary_inputs SET revision = 'tampered' WHERE summary_id = $1",
+                &[&leaf1],
+            )
+            .await
+            .map_err(StoreError::from)
+        })
+        .await
+        .unwrap_err();
+    let StoreError::Postgres(err) = bad_update else {
+        panic!("expected postgres error");
+    };
+    eq! { err.code(), Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE) };
+
+    let bad_delete = s
+        .scoped(&AgentId::new("a"), async |tx| {
+            tx.execute(
+                "DELETE FROM memory.summary_inputs WHERE summary_id = $1",
+                &[&leaf1],
+            )
+            .await
+            .map_err(StoreError::from)
+        })
+        .await
+        .unwrap_err();
+    let StoreError::Postgres(err) = bad_delete else {
+        panic!("expected postgres error");
+    };
+    eq! { err.code(), Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE) };
+
+    // Deleting a source message withdraws its summaries and cascades away their input rows.
+    ex! { o, "DELETE FROM talk.messages WHERE message_id = $1", m0 };
+    eq! { cnt!(o, "memory.summary_inputs WHERE summary_id = ANY($1)", vec![leaf1, parent.0]), 0 };
+    eq! { summary_input_rows(&o, leaf2).await.len(), 2 };
+}
+
+#[tokio::test]
+async fn migrate_backfills_summary_streams_and_inputs_from_ranges() {
+    let next = crate::migrate::number_of("_summary_stream_and_inputs.sql");
+    let (db, o) = crate::migrate::store_below(&next).await;
+    batch! { o, "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model'), ('b', 'test-model')" };
+    let conv_a = open_conv(&o, "a", "app").await;
+    let conv_b = open_conv(&o, "b", "app").await;
+
+    let (s0, m0, _) = turn_for(&o, "a", conv_a, "owner", "zero").await;
+    ex! { o, "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts, turn_id, speaker, forgotten_at)
+               SELECT t.turn_id::text || '-forgotten', 'agent', 'a', 'assistant', 'agent', 'hidden', 'y', now(), t.turn_id, 'agent', now()
+               FROM talk.turns t WHERE t.conversation_id = $1 AND t.seq = $2", conv_a, s0 };
+    let (s1, m1, _) = turn_for(&o, "a", conv_a, "owner", "one").await;
+    let (s2, m2, _) = turn_for(&o, "a", conv_a, "owner", "two").await;
+    let (sb, mb, _) = turn_for(&o, "b", conv_b, "owner", "b-zero").await;
+
+    let leaf1: i64 = q1! { o, "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES ('a', $1, 0, $2, $3, 'l1') RETURNING summary_id", conv_a, s0, s1 };
+    let leaf2: i64 = q1! { o, "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES ('a', $1, 0, $2, $2, 'l2') RETURNING summary_id", conv_a, s2 };
+    let parent: i64 = q1! { o, "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES ('a', $1, 1, $2, $3, 'p') RETURNING summary_id", conv_a, s0, s2 };
+    let b_leaf: i64 = q1! { o, "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES ('b', $1, 0, $2, $2, 'b') RETURNING summary_id", conv_b, sb };
+
+    db.migrate("lina");
+
+    let meta: Vec<(i64, String, String, String)> = rows! {
+        o,
+        "SELECT summary_id, stream_kind, stream_id, holder FROM memory.summaries ORDER BY summary_id"
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3))
+    };
+    eq! {
+        meta,
+        vec![
+            (leaf1, "talk".into(), conv_a.to_string(), "owner".into()),
+            (leaf2, "talk".into(), conv_a.to_string(), "owner".into()),
+            (parent, "talk".into(), conv_a.to_string(), "owner".into()),
+            (b_leaf, "talk".into(), conv_b.to_string(), "owner".into()),
+        ]
+    };
+
+    // Every leaf and parent summary matches its range query in count, order, and live revision.
+    let expected_l1: Vec<(i32, String, String, String, String)> = rows! {
+        o,
+        "SELECT (row_number() OVER (ORDER BY seq, message_id) - 1)::integer,
+                'owner', 'message', message_id::text, revision
+         FROM talk.summary_inputs($1, $2, $3)",
+        conv_a, s0, s1
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+    };
+    eq! { expected_l1.len(), 2 };
+    eq! { expected_l1[0].3, m0.to_string() };
+    eq! { expected_l1[1].3, m1.to_string() };
+    eq! { summary_input_rows(&o, leaf1).await, expected_l1 };
+
+    let expected_l2: Vec<(i32, String, String, String, String)> = rows! {
+        o,
+        "SELECT (row_number() OVER (ORDER BY seq, message_id) - 1)::integer,
+                'owner', 'message', message_id::text, revision
+         FROM talk.summary_inputs($1, $2, $2)",
+        conv_a, s2
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+    };
+    eq! { expected_l2[0].3, m2.to_string() };
+    eq! { summary_input_rows(&o, leaf2).await, expected_l2 };
+
+    let expected_parent: Vec<(i32, String, String, String, String)> = rows! {
+        o,
+        "SELECT (row_number() OVER (ORDER BY from_turn) - 1)::integer,
+                'owner', 'summary', summary_id::text, summary_id::text || ':' || xmin::text
+         FROM memory.summaries
+         WHERE conversation_id = $1 AND depth = 0 AND from_turn >= $2 AND to_turn <= $3",
+        conv_a, s0, s2
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+    };
+    eq! { expected_parent.len(), 2 };
+    eq! { summary_input_rows(&o, parent).await, expected_parent };
+
+    let expected_b: Vec<(i32, String, String, String, String)> = rows! {
+        o,
+        "SELECT (row_number() OVER (ORDER BY seq, message_id) - 1)::integer,
+                'owner', 'message', message_id::text, revision
+         FROM talk.summary_inputs($1, $2, $2)",
+        conv_b, sb
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+    };
+    eq! { expected_b[0].3, mb.to_string() };
+    eq! { summary_input_rows(&o, b_leaf).await, expected_b };
+
+    let s = Store::connect(&db.app_dsn("lina"), 1).await.unwrap();
+    let a_lookup: Vec<i64> = sc! { &s, "a", |tx| {
+        Ok(tx
+            .query("SELECT summary_id FROM memory.summaries_for_message($1)", &[&m0])
+            .await?
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect())
+    }};
+    eq! { a_lookup, vec![leaf1, parent] };
+
+    let b_lookup: Vec<i64> = sc! { &s, "b", |tx| {
+        Ok(tx
+            .query("SELECT summary_id FROM memory.summaries_for_message($1)", &[&m0])
+            .await?
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect())
+    }};
+    eq! { b_lookup, Vec::<i64>::new() };
+}

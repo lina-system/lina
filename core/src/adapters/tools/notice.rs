@@ -1,10 +1,12 @@
 //! notice: one line the goal's agent tells the person (crate::talk::notice_add).
 
 use serde_json::json;
+use uuid::Uuid;
 
 use super::{Ctx, Needs, Step, Tools, arg_str, one_line};
 use crate::goals::session;
-use crate::talk::{self, Notice};
+use crate::talk::presend::PendingNotice;
+use crate::talk::{self, Notice, NoticeId};
 
 const BUDGET: usize = 200;
 
@@ -16,11 +18,20 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Step::Other,
         Some(BUDGET),
         |args| one_line(arg_str(args, "line")),
-        Ctx::new(needs),
-        |ctx, args, _| async move {
+        (Ctx::new(needs), needs.held_outputs.clone()),
+        |(ctx, held_outputs), args, _| async move {
             let line = arg_str(&args, "line").trim();
             ensure!(!line.is_empty(), "a notice needs a line: one sentence for the person");
             ensure!(crate::voice::checks::sole_sentence(line), "a notice is one line and one sentence");
+            if let Some(held_outputs) = &held_outputs {
+                let id = NoticeId(Uuid::new_v4());
+                if held_outputs.push_notice_if_active(PendingNotice {
+                    id,
+                    line: line.to_owned(),
+                }) {
+                    return Ok(json!({"notice_id": id.0}));
+                }
+            }
             Ok(ctx.tx(async |tx| {
                 let g = session::of_conversation(tx, ctx.conv).await?;
                 let id = talk::notice_add(tx, &ctx.agent, Notice::Word(line), g.map(|g| g.id.0)).await?;

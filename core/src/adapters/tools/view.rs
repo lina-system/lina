@@ -12,6 +12,7 @@ use crate::goals::{self, GoalId};
 use crate::store::{self, StoreError};
 use crate::talk;
 use crate::talk::point;
+use crate::talk::presend::{HeldOutputs, PendingViewCard};
 use crate::views::access::DeskAccess;
 use crate::views::{self, Actor, Edit, Place, Refused, Write};
 
@@ -22,6 +23,7 @@ const LINE_MAX: usize = 280;
 struct Desk {
     ctx: Ctx,
     forge: Option<Arc<Git>>,
+    held_outputs: Option<HeldOutputs>,
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
@@ -41,7 +43,11 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Step::Other,
         None,
         shown,
-        Desk { ctx: Ctx::new(needs), forge: needs.services.forge.clone() },
+        Desk {
+            ctx: Ctx::new(needs),
+            forge: needs.services.forge.clone(),
+            held_outputs: needs.held_outputs.clone(),
+        },
         |desk, args, call| async move { run(&desk, &args, &call).await },
     );
     tools.step_by("view", step);
@@ -209,6 +215,16 @@ async fn run(desk: &Desk, args: &Value, call: &str) -> Result<Value, Value> {
         arg_str(&answer["definition"], "id"),
         arg_str(&answer["definition"], "title"),
     );
+    if let Some(held_outputs) = &desk.held_outputs
+        && held_outputs.push_view_card_if_active(PendingViewCard {
+            call_id: call.to_owned(),
+            view: view.to_owned(),
+            title: title.to_owned(),
+            line: line.clone(),
+        })
+    {
+        return Ok(answer);
+    }
     let (message, pointer) = desk
         .ctx
         .store

@@ -332,6 +332,7 @@ pub async fn serve_with_routine_clock(
             home: core.home,
             mcp_oauth: Some(mcp_oauth),
             model,
+            presend: Arc::new(crate::talk::presend::Disabled),
             refine: Notify::new(),
             running: Running::default(),
             secrets: core.secrets,

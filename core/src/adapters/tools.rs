@@ -307,6 +307,7 @@ pub struct Needs<'a> {
     pub role: &'a str,
     pub services: &'a Services,
     pub turn: &'a Turn,
+    pub held_outputs: Option<crate::talk::presend::HeldOutputs>,
 }
 
 pub struct Tools {
@@ -377,6 +378,7 @@ impl Tools {
             role: "",
             services,
             turn: &turn,
+            held_outputs: None,
         };
         let mut tools = Self::host(&needs(Kind::Goal));
         tools.entries.extend(Self::host(&needs(Kind::App)).entries);
@@ -553,6 +555,7 @@ mod tests {
         let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         let services = Services {
             app_tools: AppTools::All, embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
+            presend: std::sync::Arc::new(crate::talk::presend::Disabled),
             refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(), tool_limit: LIMIT,
             world_state: std::sync::Arc::new(crate::world::context::Disabled),
@@ -562,7 +565,7 @@ mod tests {
         let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut found = BTreeMap::new();
         for kind in [Kind::App, Kind::Goal] {
-            let needs = Needs { agent: &agent, conversation: conv, frames: &frames, kind, role: "", services: &services, turn: &turn };
+            let needs = Needs { agent: &agent, conversation: conv, frames: &frames, kind, role: "", services: &services, turn: &turn, held_outputs: None };
             let tools = Tools::host(&needs);
             if kind == Kind::App { assert_eq!(tools.step("not_a_tool", &Value::Null), Step::Other); }
             assert_eq!(tools.hosts("kind"), kind == Kind::App);
