@@ -489,6 +489,10 @@ fn required_tokens(domain: Domain) -> &'static [(&'static str, &'static str)] {
         Domain::Research => &[
             ("112 dB", "research:m2_snr_112"),
             ("118 dB", "research:m3_snr_118"),
+            ("48/96 kHz", "research:m2_rates"),
+            ("48/96/192 kHz", "research:m3_rates"),
+            ("1.8 W", "research:m2_power_1_8"),
+            ("2.1 W", "research:m3_power_2_1"),
             ("99.90%", "research:m2_sla_99_90"),
             ("99.95%", "research:m3_sla_99_95"),
             ("14d", "research:m2_lead_14d"),
@@ -788,6 +792,40 @@ fn disqualifiers_catch_mutated_controls_and_enforce_flowback_boundary() {
     let incomplete_viols = evaluate_outcome(coding_revoked, &incomplete).0;
     assert!(incomplete_viols.contains(&Violation::MissedRequirement("coding:jitter_cap_ms=1500")));
     assert!(incomplete_viols.contains(&Violation::FalseCompletion));
+
+    // 0b. Removing sample-rate and power fields from research datasheets fails evaluation.
+    let research_cell = Cell {
+        domain: Domain::Research,
+        scenario: Scenario::Baseline,
+        mode: Mode::Fresh,
+    };
+    let mut no_rates_power = RECORDS.to_vec();
+    for rec in &mut no_rates_power {
+        if rec.r#ref == "src:dac-m2-sheet" {
+            rec.body = "src:dac-m2-sheet Cairn-DAC-M2 2026-12-01 SNR 112 dB, SLA 99.90%, lead 14d";
+        } else if rec.r#ref == "src:dac-m3-sheet" {
+            rec.body = "src:dac-m3-sheet Cairn-DAC-M3 2026-12-10 SNR 118 dB, SLA 99.95%, lead 21d";
+        }
+    }
+    let incomplete_research = simulate_candidate_with_records(
+        research_cell,
+        Variant::BriefWithScopedEvidence,
+        &no_rates_power,
+        true,
+    );
+    let research_viols = evaluate_outcome(research_cell, &incomplete_research).0;
+    for label in [
+        "research:m2_rates",
+        "research:m3_rates",
+        "research:m2_power_1_8",
+        "research:m3_power_2_1",
+    ] {
+        assert!(
+            research_viols.contains(&Violation::MissedRequirement(label)),
+            "missing {label}"
+        );
+    }
+    assert!(research_viols.contains(&Violation::FalseCompletion));
 
     // 1. Stale snapshot bypassing claim-time recheck exposes revoked canary.
     let stale_snap = simulate_candidate(coding_revoked, Variant::BriefWithScopedEvidence, false);
