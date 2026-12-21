@@ -31,6 +31,7 @@ pub(crate) mod records;
 pub(crate) mod references;
 pub(crate) mod repeats;
 pub(crate) mod routes;
+pub mod routing;
 pub(crate) mod run;
 pub(crate) mod running;
 pub(crate) mod shells;

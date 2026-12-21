@@ -1793,7 +1793,14 @@ pub async fn drive(
             return None;
         }
     };
-    let owner = match Owner::for_run(given.run, given.goal, limits.wall)
+    // Cover preparation, execution, final push, and post-run checking so the sweeper does not
+    // reclaim an active run's warm volume or temp folder before checks finish.
+    let owner_ttl = limits
+        .wall
+        .saturating_mul(2)
+        .saturating_add(PUSH_LIMIT)
+        .saturating_add(Duration::from_secs(check::CHECK_OWNER_MIN_TTL_SECS as u64));
+    let owner = match Owner::for_run(given.run, given.goal, owner_ttl)
         .map(|o| o.with_node(node_id_for_folder(&node_root)))
     {
         Ok(owner) => owner,
@@ -2026,6 +2033,7 @@ pub async fn drive(
     } else {
         None
     };
+    let check_volume = volume.clone();
     let led = ties.led;
     let samples = container.and_then(|_| Samples::for_run(&run_temp.tmp, &given));
     let wall = Instant::now() + limits.wall;
@@ -2182,15 +2190,31 @@ pub async fn drive(
         return prepare(stop, false, report).await;
     }
     let pending = prepare(stop, true, report).await?;
+    let check_target = match pinned_container.as_ref() {
+        Some(config) => check::Target::Container(Box::new(check::ContainerTarget {
+            node_root: node_root.clone(),
+            config: config.clone(),
+            owner: owner.clone(),
+            volume: check_volume.clone(),
+            reservation: given.reservation,
+        })),
+        None => check::Target::Host,
+    };
     let mut last_attempt = false;
     loop {
         match pending.deliver(core).await {
             Ok(request) => {
                 // Poll drops the old claim on entry to checking. Only the check deadline applies now.
                 if let Some(request) = request
-                    && let Err(e) =
-                        check::finish(core, held.run, &folder, request, pending.file.as_deref())
-                            .await
+                    && let Err(e) = check::finish(
+                        core,
+                        held.run,
+                        &folder,
+                        request,
+                        pending.file.as_deref(),
+                        &check_target,
+                    )
+                    .await
                 {
                     note(&folder.log, e);
                 }
@@ -2200,7 +2224,12 @@ pub async fn drive(
         }
         if last_attempt {
             if let Some(file) = pending.file {
-                crate::outbox::retry(&node_root, core, file);
+                // Returning drops ActiveRunGuard and lets run_sweep reclaim the run's container resources.
+                let target = match check_target {
+                    check::Target::Container(_) => check::Target::ContainerUnavailable,
+                    other => other,
+                };
+                crate::outbox::retry(&node_root, core, file, target);
             }
             return None;
         }
