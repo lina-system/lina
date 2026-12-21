@@ -1207,3 +1207,168 @@ async fn saving_goal_edit_refreshes_later_queued_goal_digests() {
         "{refreshed}"
     );
 }
+
+#[tokio::test]
+async fn saving_goal_edit_and_holding_later_turn_share_lock_order() {
+    let (_db, store, _magpie, core) = setup("talk_queued_goal_lock_order").await;
+    let alpha = AgentId::new("alpha");
+    let goal_conv = Uuid::new_v4();
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'sys')",
+                &[&goal_conv],
+            )
+            .await?;
+            lina_core::goals::goal_open(
+                tx,
+                &alpha,
+                goal_conv,
+                "Lock order",
+                "Check save vs hold",
+                None,
+                None,
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let (_, _, first_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        goal_conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 11:00 UTC]\n\nOriginal A",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Original A"}]}}),
+    )
+    .await;
+    let (second_turn, _, digest_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        goal_conv,
+        "queued",
+        "user",
+        "[LINA goal 2026-12-21 11:01 UTC]\n\nGoal: Lock order\nEarlier in this conversation:\n- person: Original A\n\nWhy you are woken: The person sent a message.",
+        json!({"note": {}, "digest": {}}),
+    )
+    .await;
+
+    let hold_a: Value = post_edit(&core, "alpha", &first_uid, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let edit_a = hold_a["edit_id"].as_str().unwrap().to_owned();
+
+    // Simulate hold(B) after LOCK_MESSAGE_TURN and before events::append():
+    // hold B's turn row lock while save(A) starts and waits for B's turn row lock.
+    let (b_locked_tx, b_locked_rx) = tokio::sync::oneshot::channel();
+    let (acquire_events_tx, acquire_events_rx) = tokio::sync::oneshot::channel();
+    let hold_store = store.clone();
+    let hold_agent = alpha.clone();
+    let hold_task = tokio::spawn(async move {
+        hold_store
+            .scoped(&hold_agent, async |tx| {
+                tx.query_one(
+                    "SELECT 1 FROM talk.turns WHERE turn_id = $1 FOR UPDATE",
+                    &[&second_turn],
+                )
+                .await?;
+                let _ = b_locked_tx.send(());
+                acquire_events_rx.await.unwrap();
+                tx.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))",
+                    &[],
+                )
+                .await?;
+                Ok(())
+            })
+            .await
+    });
+    b_locked_rx.await.unwrap();
+
+    let agents_url = core.agents.clone();
+    let first_uid_for_save = first_uid.clone();
+    let save_task = tokio::spawn(async move {
+        client()
+            .post(format!(
+                "{agents_url}/alpha/talk/messages/{first_uid_for_save}/edit/save"
+            ))
+            .header("x-lina-token", TOKEN)
+            .json(&json!({
+                "edit_id": edit_a,
+                "parts": [{"type": "text", "text": "Updated A"}]
+            }))
+            .send()
+            .await
+            .unwrap()
+    });
+
+    // Wait until save(A) is blocked waiting on B's turn-row lock (or events::LOCK).
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = store
+                .scoped(&alpha, async |tx| {
+                    Ok(tx
+                        .query_one(
+                            "SELECT EXISTS (
+                                SELECT 1 FROM pg_stat_activity
+                                WHERE wait_event_type = 'Lock'
+                                  AND state = 'active'
+                                  AND query LIKE '%FOR UPDATE OF t%'
+                                  AND query LIKE '%talk.turns%'
+                            )",
+                            &[],
+                        )
+                        .await?
+                        .get(0))
+                })
+                .await
+                .unwrap();
+            if waiting {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("save(A) did not wait on B's turn lock");
+
+    // If save(A) acquired events::LOCK before locking B's turn row, this deadlocks.
+    let _ = acquire_events_tx.send(());
+    let hold_res = timeout(Duration::from_secs(5), hold_task)
+        .await
+        .expect("hold(B) timed out")
+        .unwrap();
+    let save_res = timeout(Duration::from_secs(5), save_task)
+        .await
+        .expect("save(A) timed out")
+        .unwrap();
+
+    hold_res.expect("hold(B) must acquire events lock without deadlocking save(A)");
+    assert_eq!(
+        save_res.status(),
+        200,
+        "save(A) must succeed without deadlock: {}",
+        save_res.text().await.unwrap()
+    );
+
+    let refreshed: String = store
+        .scoped(&alpha, async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT content FROM talk.messages WHERE uid = $1",
+                    &[&digest_uid],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert!(refreshed.contains("Updated A"), "{refreshed}");
+    assert!(!refreshed.contains("Original A"), "{refreshed}");
+}

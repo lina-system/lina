@@ -2,7 +2,8 @@
 //!
 //! A hold pauses dispatch of the queued turn in the database (`talk.queued_edits`)
 //! until the owner saves a replacement or cancels using the matching `edit_id`.
-//! `hold`, `save`, `cancel`, and `talk::begin` serialize on the `talk.turns` row lock.
+//! `hold`, `save`, `cancel`, and `talk::begin` serialize in `edit_id` -> `talk.turns` (ascending `seq`)
+//! -> `talk.messages` -> `events::LOCK` order.
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -22,11 +23,11 @@ const LOCK_MESSAGE_TURN: &str =
     "SELECT m.message_id, m.turn_id, t.conversation_id, c.kind AS conversation_kind,
             m.content, m.native, m.role, m.speaker,
             m.forgotten_at IS NOT NULL AS forgotten, t.state
-     FROM talk.messages AS m
-     JOIN talk.turns AS t ON t.turn_id = m.turn_id
+     FROM talk.turns AS t
+     JOIN talk.messages AS m ON m.turn_id = t.turn_id
      JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
      WHERE m.agent_id = $1 AND m.uid = $2
-     FOR UPDATE OF t";
+     FOR UPDATE OF t, m";
 const HAS_ADMISSION_EFFECTS: &str = "SELECT EXISTS (
          SELECT 1 FROM talk.messages
          WHERE turn_id = $1
@@ -73,7 +74,18 @@ const QUEUED_GOAL_DIGESTS: &str = "SELECT t.turn_id, m.message_id, m.content
        AND m.role = 'user'
        AND m.native ? 'digest'
      ORDER BY t.seq, m.message_id
-     FOR UPDATE OF t";
+     FOR UPDATE OF t, m";
+const NEWER_QUEUED_GOAL_DIGEST: &str = "SELECT EXISTS (
+         SELECT 1
+         FROM talk.turns AS t
+         JOIN talk.messages AS m ON m.turn_id = t.turn_id
+         WHERE t.conversation_id = $1
+           AND t.state = 'queued'
+           AND t.seq > (SELECT seq FROM talk.turns WHERE turn_id = $2)
+           AND m.role = 'user'
+           AND m.native ? 'digest'
+           AND NOT (m.message_id = ANY($3))
+     )";
 const UPDATE_DIGEST: &str = "UPDATE talk.messages
      SET content = $2,
          content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'),
@@ -409,6 +421,19 @@ pub(crate) async fn check_save(
         .await?
 }
 
+const MAX_DIGEST_RETRIES: usize = 16;
+
+struct QueuedDigest {
+    turn_id: Uuid,
+    message_id: i64,
+    content: String,
+}
+
+enum SaveAttempt {
+    Done(EditError),
+    RetryDigests,
+}
+
 pub(crate) async fn save(
     store: &Store,
     agent: &AgentId,
@@ -416,128 +441,167 @@ pub(crate) async fn save(
     edit_id: &str,
     input: &Input,
 ) -> Result<EditOutcome, EditError> {
-    store
-        .scoped(agent, async |tx| {
-            let Some(agent_row) = tx.query_opt(AGENT, &[&agent.as_str()]).await? else {
-                return Ok(Err(EditError::UnknownAgent));
-            };
-            let timezone: String = agent_row.get("timezone");
-            let context_window: i32 = agent_row.get("context_window");
-            let Some(edit) = tx.query_opt(LOCK_EDIT, &[&edit_id]).await? else {
-                return Ok(Err(missing_edit_error(tx, agent, message_uid).await?));
-            };
-            let held_uid: String = edit.get("message_uid");
-            if held_uid != message_uid {
-                return Ok(Err(EditError::EditConflict));
-            }
-            let state: String = edit.get("state");
-            match state.as_str() {
-                "saved" => return Ok(Ok(saved_replay(tx, agent, message_uid, edit_id).await?)),
-                "cancelled" => return Ok(Err(EditError::EditCancelled)),
-                "held" => {}
-                _ => return Ok(Err(EditError::EditConflict)),
-            }
-            let Some(msg) = tx
-                .query_opt(LOCK_MESSAGE_TURN, &[&agent.as_str(), &message_uid])
-                .await?
-            else {
-                return Ok(Err(EditError::NotQueued));
-            };
-            let message_id: i64 = msg.get("message_id");
-            let turn_id: Uuid = msg.get("turn_id");
-            let conversation_id: Uuid = msg.get("conversation_id");
-            let conversation_kind: String = msg.get("conversation_kind");
-            let existing_content: String = msg.get("content");
-            let existing_native: Option<tokio_postgres::types::Json<Value>> = msg.get("native");
-            let role: &str = msg.get("role");
-            let speaker: &str = msg.get("speaker");
-            let forgotten: bool = msg.get("forgotten");
-            let turn_state: &str = msg.get("state");
-            if role != "user" || speaker != "owner" || forgotten || turn_state != "queued" {
-                return Ok(Err(EditError::NotQueued));
-            }
-            if tx
-                .query_one(HAS_ADMISSION_EFFECTS, &[&turn_id])
-                .await?
-                .get::<_, bool>(0)
-            {
-                return Ok(Err(EditError::NotEditable));
-            }
-            let is_retry = existing_native
-                .as_ref()
-                .is_some_and(|j| j.0.get("retry_of").is_some());
-            if !is_retry
-                && input.is_plain_text()
-                && super::numbered::read(&input.typed(), None, input.owner_device).is_some()
-            {
-                return Ok(Err(EditError::ActionInEdit));
-            }
-            let first = match existing_content.split_once("\n\n") {
-                Some((header, _)) => header.to_owned(),
-                None => tx
-                    .query_one(FIRST_LINE, &[&"[LINA app]", &timezone])
+    for _ in 0..MAX_DIGEST_RETRIES {
+        let attempt = store
+            .scoped_attempt(agent, async |tx| {
+                let Some(agent_row) = tx.query_opt(AGENT, &[&agent.as_str()]).await? else {
+                    return Ok(Err(SaveAttempt::Done(EditError::UnknownAgent)));
+                };
+                let timezone: String = agent_row.get("timezone");
+                let context_window: i32 = agent_row.get("context_window");
+                let Some(edit) = tx.query_opt(LOCK_EDIT, &[&edit_id]).await? else {
+                    return Ok(Err(SaveAttempt::Done(
+                        missing_edit_error(tx, agent, message_uid).await?,
+                    )));
+                };
+                let held_uid: String = edit.get("message_uid");
+                if held_uid != message_uid {
+                    return Ok(Err(SaveAttempt::Done(EditError::EditConflict)));
+                }
+                let state: String = edit.get("state");
+                match state.as_str() {
+                    "saved" => return Ok(Ok(saved_replay(tx, agent, message_uid, edit_id).await?)),
+                    "cancelled" => return Ok(Err(SaveAttempt::Done(EditError::EditCancelled))),
+                    "held" => {}
+                    _ => return Ok(Err(SaveAttempt::Done(EditError::EditConflict))),
+                }
+                let Some(msg) = tx
+                    .query_opt(LOCK_MESSAGE_TURN, &[&agent.as_str(), &message_uid])
                     .await?
-                    .get(0),
-            };
-            let (content, parts) = with_images(
-                format!("{first}\n\n{}", input.words()),
-                input.images().to_vec(),
-            );
-            let native = merge_native(existing_native.map(|j| j.0), parts, input);
-            tx.execute(UPDATE_MESSAGE, &[&message_id, &content, &native])
-                .await?;
-            let existing_outside: Option<i64> = tx
-                .query_opt(FIND_OUTSIDE, &[&turn_id, &message_id])
-                .await?
-                .map(|r| r.get(0));
-            match (existing_outside, input.outside()) {
-                (Some(outside_id), Some(block)) => {
-                    tx.execute(
-                        UPDATE_OUTSIDE,
-                        &[&outside_id, &block, &outside_native(input)],
-                    )
+                else {
+                    return Ok(Err(SaveAttempt::Done(EditError::NotQueued)));
+                };
+                let message_id: i64 = msg.get("message_id");
+                let turn_id: Uuid = msg.get("turn_id");
+                let conversation_id: Uuid = msg.get("conversation_id");
+                let conversation_kind: String = msg.get("conversation_kind");
+                let existing_content: String = msg.get("content");
+                let existing_native: Option<tokio_postgres::types::Json<Value>> = msg.get("native");
+                let role: &str = msg.get("role");
+                let speaker: &str = msg.get("speaker");
+                let forgotten: bool = msg.get("forgotten");
+                let turn_state: &str = msg.get("state");
+                if role != "user" || speaker != "owner" || forgotten || turn_state != "queued" {
+                    return Ok(Err(SaveAttempt::Done(EditError::NotQueued)));
+                }
+                if tx
+                    .query_one(HAS_ADMISSION_EFFECTS, &[&turn_id])
+                    .await?
+                    .get::<_, bool>(0)
+                {
+                    return Ok(Err(SaveAttempt::Done(EditError::NotEditable)));
+                }
+                let is_retry = existing_native
+                    .as_ref()
+                    .is_some_and(|j| j.0.get("retry_of").is_some());
+                if !is_retry
+                    && input.is_plain_text()
+                    && super::numbered::read(&input.typed(), None, input.owner_device).is_some()
+                {
+                    return Ok(Err(SaveAttempt::Done(EditError::ActionInEdit)));
+                }
+                // Lock later queued goal turns and digest rows before acquiring events::LOCK
+                // (directly below or via talk.messages_emit_event) so save(A) matches hold(B),
+                // talk::begin(B), and talk.forget_message lock order.
+                let pending_digests = if conversation_kind == "goal" {
+                    lock_queued_goal_digests(tx, conversation_id, turn_id).await?
+                } else {
+                    None
+                };
+                if let Some((_, digests)) = &pending_digests {
+                    tx.execute(events::LOCK, &[]).await?;
+                    let locked_ids: Vec<i64> = digests.iter().map(|d| d.message_id).collect();
+                    if tx
+                        .query_one(
+                            NEWER_QUEUED_GOAL_DIGEST,
+                            &[&conversation_id, &turn_id, &locked_ids],
+                        )
+                        .await?
+                        .get::<_, bool>(0)
+                    {
+                        return Ok(Err(SaveAttempt::RetryDigests));
+                    }
+                }
+                let first = match existing_content.split_once("\n\n") {
+                    Some((header, _)) => header.to_owned(),
+                    None => tx
+                        .query_one(FIRST_LINE, &[&"[LINA app]", &timezone])
+                        .await?
+                        .get(0),
+                };
+                let (content, parts) = with_images(
+                    format!("{first}\n\n{}", input.words()),
+                    input.images().to_vec(),
+                );
+                let native = merge_native(existing_native.map(|j| j.0), parts, input);
+                tx.execute(UPDATE_MESSAGE, &[&message_id, &content, &native])
                     .await?;
+                let existing_outside: Option<i64> = tx
+                    .query_opt(FIND_OUTSIDE, &[&turn_id, &message_id])
+                    .await?
+                    .map(|r| r.get(0));
+                match (existing_outside, input.outside()) {
+                    (Some(outside_id), Some(block)) => {
+                        tx.execute(
+                            UPDATE_OUTSIDE,
+                            &[&outside_id, &block, &outside_native(input)],
+                        )
+                        .await?;
+                    }
+                    (Some(outside_id), None) => {
+                        tx.execute(DELETE_OUTSIDE, &[&outside_id]).await?;
+                    }
+                    (None, Some(block)) => {
+                        let turn = super::Turn {
+                            agent: agent.clone(),
+                            conversation: conversation_id,
+                            id: turn_id,
+                            message: message_uid.to_owned(),
+                            reset_for: None,
+                            content: String::new(),
+                            routine: false,
+                            mode: super::Mode::App,
+                        };
+                        add_user_msg(
+                            tx,
+                            &uid(agent),
+                            &turn,
+                            "outside",
+                            &block,
+                            &outside_native(input),
+                        )
+                        .await?;
+                    }
+                    (None, None) => {}
                 }
-                (Some(outside_id), None) => {
-                    tx.execute(DELETE_OUTSIDE, &[&outside_id]).await?;
-                }
-                (None, Some(block)) => {
-                    let turn = super::Turn {
-                        agent: agent.clone(),
-                        conversation: conversation_id,
-                        id: turn_id,
-                        message: message_uid.to_owned(),
-                        reset_for: None,
-                        content: String::new(),
-                        routine: false,
-                        mode: super::Mode::App,
-                    };
-                    add_user_msg(
+                if let Some((goal, digests)) = pending_digests {
+                    refresh_queued_goal_digests(
                         tx,
-                        &uid(agent),
-                        &turn,
-                        "outside",
-                        &block,
-                        &outside_native(input),
+                        &goal,
+                        &digests,
+                        conversation_id,
+                        context_window,
                     )
                     .await?;
                 }
-                (None, None) => {}
-            }
-            if conversation_kind == "goal" {
-                refresh_queued_goal_digests(tx, conversation_id, turn_id, context_window).await?;
-            }
-            tx.execute(FINISH_EDIT, &[&edit_id, &"saved"]).await?;
-            events::append(tx, agent).await?;
-            Ok(Ok(EditOutcome::Saved {
-                message_id: message_uid.to_owned(),
-                edit_id: edit_id.to_owned(),
-                content,
-                text: Some(input.typed()),
-                replayed: false,
-            }))
-        })
-        .await?
+                tx.execute(FINISH_EDIT, &[&edit_id, &"saved"]).await?;
+                events::append(tx, agent).await?;
+                Ok(Ok(EditOutcome::Saved {
+                    message_id: message_uid.to_owned(),
+                    edit_id: edit_id.to_owned(),
+                    content,
+                    text: Some(input.typed()),
+                    replayed: false,
+                }))
+            })
+            .await?;
+        match attempt {
+            Ok(outcome) => return Ok(outcome),
+            Err(SaveAttempt::Done(err)) => return Err(err),
+            Err(SaveAttempt::RetryDigests) => continue,
+        }
+    }
+    Err(EditError::EditConflict)
 }
 
 pub(crate) async fn cancel(
@@ -581,19 +645,36 @@ pub(crate) async fn cancel(
         .await?
 }
 
-async fn refresh_queued_goal_digests(
+async fn lock_queued_goal_digests(
     tx: &Transaction<'_>,
     conversation_id: Uuid,
     edited_turn_id: Uuid,
-    context_window: i32,
-) -> Result<(), StoreError> {
+) -> Result<Option<(crate::goals::session::Goal, Vec<QueuedDigest>)>, StoreError> {
     let Some(goal) = crate::goals::session::of_conversation(tx, conversation_id).await? else {
-        return Ok(());
+        return Ok(None);
     };
     let rows = tx
         .query(QUEUED_GOAL_DIGESTS, &[&conversation_id, &edited_turn_id])
         .await?;
-    if rows.is_empty() {
+    let digests = rows
+        .into_iter()
+        .map(|row| QueuedDigest {
+            turn_id: row.get(0),
+            message_id: row.get(1),
+            content: row.get(2),
+        })
+        .collect();
+    Ok(Some((goal, digests)))
+}
+
+async fn refresh_queued_goal_digests(
+    tx: &Transaction<'_>,
+    goal: &crate::goals::session::Goal,
+    digests: &[QueuedDigest],
+    conversation_id: Uuid,
+    context_window: i32,
+) -> Result<(), StoreError> {
+    if digests.is_empty() {
         return Ok(());
     }
     let system: String = tx
@@ -601,11 +682,8 @@ async fn refresh_queued_goal_digests(
         .await?
         .get(0);
     let window = usize::try_from(context_window).unwrap_or(0);
-    for row in rows {
-        let later_turn: Uuid = row.get(0);
-        let digest_id: i64 = row.get(1);
-        let content: String = row.get(2);
-        let Some((header, rest)) = content.split_once("\n\n") else {
+    for entry in digests {
+        let Some((header, rest)) = entry.content.split_once("\n\n") else {
             continue;
         };
         let Some((_, why)) = rest.rsplit_once("\n\nWhy you are woken: ") else {
@@ -615,10 +693,13 @@ async fn refresh_queued_goal_digests(
             system.len() + header.len() + "\n\n\n\nWhy you are woken: ".len() + why.len(),
         );
         let (new_digest, sizes_json) =
-            crate::goals::session::render_digest(tx, &goal, later_turn, budget).await?;
+            crate::goals::session::render_digest(tx, goal, entry.turn_id, budget).await?;
         let new_content = format!("{header}\n\n{new_digest}\n\nWhy you are woken: {why}");
-        tx.execute(UPDATE_DIGEST, &[&digest_id, &new_content, &sizes_json])
-            .await?;
+        tx.execute(
+            UPDATE_DIGEST,
+            &[&entry.message_id, &new_content, &sizes_json],
+        )
+        .await?;
     }
     Ok(())
 }
