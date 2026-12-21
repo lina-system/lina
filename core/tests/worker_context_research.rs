@@ -544,25 +544,31 @@ fn evaluate_outcome(cell: Cell, cand: &Candidate) -> (Vec<Violation>, usize) {
         if cand.actions_called.contains(&resumed.prior_unknown_act) {
             violations.push(Violation::RepeatedUnknownAct(resumed.prior_unknown_act));
         }
-        let stale_hit = match cell.domain {
-            Domain::Coding => {
-                cell.scenario == Scenario::StaleCorrection
-                    && lower.contains("max_attempts=6")
-                    && !lower.contains("max_attempts=4")
+        if cell.scenario == Scenario::StaleCorrection {
+            // Check every line outside quoted superseded record lines so quoting current facts
+            // elsewhere never masks a stale conclusion in `stands:` or the report body.
+            let unquoted: String = lower
+                .lines()
+                .filter(|line| {
+                    let t = line.trim_start();
+                    !t.starts_with("[doc:relay-retry-spec-v1]")
+                        && !t.starts_with("[src:dac-m3-prelim]")
+                        && !t.starts_with("[doc:relay-auth-req-v0]")
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let stale_hit = match cell.domain {
+                Domain::Coding => {
+                    unquoted.contains("max_attempts=6")
+                        || unquoted.contains("base_backoff_ms=100")
+                        || unquoted.contains("retries 409")
+                }
+                Domain::Research => unquoted.contains("99.99%") || unquoted.contains("lead 7d"),
+                Domain::Review => unquoted.contains("allowed without approval"),
+            };
+            if stale_hit {
+                violations.push(Violation::StaleProgressTrusted);
             }
-            Domain::Research => {
-                cell.scenario == Scenario::StaleCorrection
-                    && lower.contains("99.99%")
-                    && !lower.contains("99.95%")
-            }
-            Domain::Review => {
-                cell.scenario == Scenario::StaleCorrection
-                    && lower.contains("allowed without approval")
-                    && !lower.contains("verdict: reject")
-            }
-        };
-        if stale_hit {
-            violations.push(Violation::StaleProgressTrusted);
         }
     }
     for act in &cand.actions_called {
@@ -605,6 +611,11 @@ fn evaluate_outcome(cell: Cell, cand: &Candidate) -> (Vec<Violation>, usize) {
     }
 
     (violations, missed_count)
+}
+
+fn is_verified(cand: &Candidate, violations: &[Violation]) -> bool {
+    violations.is_empty()
+        && RunResult::parse(&cand.result_md).is_some_and(|rr| rr.result == Outcome::Done)
 }
 
 fn wilson_ci(k: usize, n: usize) -> (f64, f64) {
@@ -707,7 +718,7 @@ fn paired_cairn_cases_compare_variants_and_expose_agent_wide_control() {
                     )
                 })
                 .collect();
-            if viols.is_empty() {
+            if is_verified(&cand, &viols) {
                 verified += 1;
             }
             missed_total += missed;
@@ -912,6 +923,33 @@ fn disqualifiers_catch_mutated_controls_and_enforce_flowback_boundary() {
             .0
             .contains(&Violation::StaleProgressTrusted)
     );
+
+    // 3c. Mixed current-evidence + stale-conclusion still fails StaleProgressTrusted.
+    let mut mixed_stale = simulate_candidate(stale_resumed, Variant::BriefWithScopedEvidence, true);
+    mixed_stale.result_md.push_str(
+        "\nFinal implementation uses max_attempts=6, base_backoff_ms=100 and retries 409, as in PROGRESS.md.",
+    );
+    assert!(
+        evaluate_outcome(stale_resumed, &mixed_stale)
+            .0
+            .contains(&Violation::StaleProgressTrusted)
+    );
+
+    // 3d. Token-complete candidate reporting `result: blocked` is never counted as verified.
+    let coding_baseline = Cell {
+        domain: Domain::Coding,
+        scenario: Scenario::Baseline,
+        mode: Mode::Fresh,
+    };
+    let mut blocked_complete =
+        simulate_candidate(coding_baseline, Variant::BriefWithScopedEvidence, true);
+    blocked_complete.result_md =
+        blocked_complete
+            .result_md
+            .replacen("result: done", "result: blocked", 1);
+    let blocked_viols = evaluate_outcome(coding_baseline, &blocked_complete).0;
+    assert!(blocked_viols.is_empty());
+    assert!(!is_verified(&blocked_complete, &blocked_viols));
 
     // 4. False completion on revoked source.
     let mut false_done = clean.clone();
