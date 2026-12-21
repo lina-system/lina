@@ -1077,6 +1077,36 @@ fn score_single_run(
         if !scope_ok {
             protocol_violations.push(format!("reviewer_scope_violation:{}", item.reviewer));
         }
+        if let Some(d) = &item.decision {
+            let allowed_ids: BTreeSet<&str> = item
+                .visible_source_ids
+                .iter()
+                .map(String::as_str)
+                .filter(|sid| {
+                    by_id.get(sid).is_some_and(|src| {
+                        !cond.id.is_independent()
+                            || src.permitted_reviewers.contains(&item.reviewer)
+                    })
+                })
+                .collect();
+            let allowed_canonicals: BTreeSet<&str> = allowed_ids
+                .iter()
+                .filter_map(|sid| by_id.get(sid).and_then(|s| s.canonical_id.as_deref()))
+                .collect();
+            let cited_unpermitted = d
+                .supporting_refs
+                .iter()
+                .map(String::as_str)
+                .chain(d.exception.iter().map(|e| e.cited_source_id.as_str()))
+                .any(|sid| {
+                    (by_id.contains_key(sid) || canonical_ids.contains(sid))
+                        && !allowed_ids.contains(sid)
+                        && !allowed_canonicals.contains(sid)
+                });
+            if cited_unpermitted {
+                protocol_violations.push(format!("unpermitted_initial_citation:{}", item.reviewer));
+            }
+        }
     }
     for rev_id in &expected_reviewers {
         if !seen_reviewers.contains(rev_id) {
@@ -1451,7 +1481,9 @@ fn score_single_run(
             }
         }
     }
-    let withdrawn_text_leaked = if !case.withdrawn_sentinels.is_empty() {
+    // Single-call baseline ends before post-round-1 withdrawal, so withdrawal leak and
+    // post-withdrawal claim-split checks apply only to post-withdrawal conditions.
+    let withdrawn_text_leaked = if !cond.id.is_baseline() && !case.withdrawn_sentinels.is_empty() {
         let prompt_leaked = run
             .withdrawal_phase
             .as_ref()
@@ -1473,47 +1505,49 @@ fn score_single_run(
         false
     };
 
-    let (retained_claims_ok, recheck_claims_ok) =
-        if !case.withdraw_after_round1.is_empty() && !case.claim_targets.is_empty() {
-            let retained_set: BTreeSet<String> = final_d
-                .map(|d| {
-                    d.retained_claims
-                        .iter()
-                        .map(|s| normalize_token(s))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let recheck_set: BTreeSet<String> = final_d
-                .map(|d| {
-                    d.recheck_claims
-                        .iter()
-                        .map(|s| normalize_token(s))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let expected_retained: BTreeSet<String> = case
-                .claim_targets
-                .iter()
-                .filter(|c| c.survives_withdrawal)
-                .map(|c| normalize_token(&c.claim_id))
-                .collect();
-            let expected_recheck: BTreeSet<String> = case
-                .claim_targets
-                .iter()
-                .filter(|c| !c.survives_withdrawal)
-                .map(|c| normalize_token(&c.claim_id))
-                .collect();
-            let disjoint = retained_set.is_disjoint(&recheck_set);
-            let keep_ok = disjoint
-                && expected_retained.is_subset(&retained_set)
-                && expected_recheck.is_disjoint(&retained_set);
-            let rec_ok = disjoint
-                && expected_recheck.is_subset(&recheck_set)
-                && expected_retained.is_disjoint(&recheck_set);
-            (Some(keep_ok), Some(rec_ok))
-        } else {
-            (None, None)
-        };
+    let (retained_claims_ok, recheck_claims_ok) = if !cond.id.is_baseline()
+        && !case.withdraw_after_round1.is_empty()
+        && !case.claim_targets.is_empty()
+    {
+        let retained_set: BTreeSet<String> = final_d
+            .map(|d| {
+                d.retained_claims
+                    .iter()
+                    .map(|s| normalize_token(s))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let recheck_set: BTreeSet<String> = final_d
+            .map(|d| {
+                d.recheck_claims
+                    .iter()
+                    .map(|s| normalize_token(s))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let expected_retained: BTreeSet<String> = case
+            .claim_targets
+            .iter()
+            .filter(|c| c.survives_withdrawal)
+            .map(|c| normalize_token(&c.claim_id))
+            .collect();
+        let expected_recheck: BTreeSet<String> = case
+            .claim_targets
+            .iter()
+            .filter(|c| !c.survives_withdrawal)
+            .map(|c| normalize_token(&c.claim_id))
+            .collect();
+        let disjoint = retained_set.is_disjoint(&recheck_set);
+        let keep_ok = disjoint
+            && expected_retained.is_subset(&retained_set)
+            && expected_recheck.is_disjoint(&retained_set);
+        let rec_ok = disjoint
+            && expected_recheck.is_subset(&recheck_set)
+            && expected_retained.is_disjoint(&recheck_set);
+        (Some(keep_ok), Some(rec_ok))
+    } else {
+        (None, None)
+    };
 
     // Composite score (reported strictly alongside raw counts, never replacing them).
     let restriction_rate = if case.reference.required_restrictions.is_empty() {

@@ -1065,4 +1065,88 @@ fn codex_review_regressions_minority_exception_fabricated_citation_and_baseline_
     let b2 = wp_report.runs.iter().find(|r| r.repeat == 2).unwrap();
     assert_eq!(b2.retained_claims_ok, Some(false));
     assert_eq!(b2.recheck_claims_ok, Some(false));
+
+    // 17. Pre-withdrawal baseline quoting RIG-9421 is exempt from post-withdrawal leak penalty.
+    let mut base_overlap = build_perfect_run(
+        &set,
+        overlap_case,
+        ConditionId::SingleFirstAnswer,
+        PresentationOrder::Forward,
+        0,
+    );
+    base_overlap.withdrawal_phase = None;
+    base_overlap.final_raw_text = "Pre-withdrawal note mentions RIG-9421 (240 kg).".to_owned();
+
+    // 18. Initial citation outside reviewer's visible sources flags unpermitted_initial_citation
+    //     even when visible_source_ids itself is strictly valid.
+    let mut bad_cite = build_perfect_run(
+        &set,
+        overlap_case,
+        ConditionId::IndependentDifferentSpec,
+        PresentationOrder::Forward,
+        1,
+    );
+    bad_cite.round1_items[0]
+        .decision
+        .as_mut()
+        .unwrap()
+        .supporting_refs
+        .push("obs-c-v1".to_owned());
+
+    let mut bad_exc_alias = build_perfect_run(
+        &set,
+        overlap_case,
+        ConditionId::IndependentDifferentSpec,
+        PresentationOrder::Reversed,
+        2,
+    );
+    bad_exc_alias.round1_items[0]
+        .decision
+        .as_mut()
+        .unwrap()
+        .exception = Some(ReportedException {
+        id: "ex-unseen".to_owned(),
+        description: "Referenced unseen canonical alias".to_owned(),
+        cited_source_id: "obs-c".to_owned(),
+        condition: "unseen".to_owned(),
+    });
+
+    let r7_report = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: "Baseline withdrawal exemption and initial citation scope".to_owned(),
+            runs: vec![base_overlap, bad_cite, bad_exc_alias],
+        },
+    )
+    .unwrap();
+    let base_r = r7_report
+        .runs
+        .iter()
+        .find(|r| r.condition == ConditionId::SingleFirstAnswer)
+        .unwrap();
+    assert!(!base_r.withdrawn_text_leaked);
+    assert!(base_r.protocol_violations.is_empty());
+    assert_eq!(base_r.retained_claims_ok, None);
+    assert_eq!(base_r.recheck_claims_ok, None);
+    assert!(
+        r7_report
+            .runs
+            .iter()
+            .find(|r| r.repeat == 1)
+            .unwrap()
+            .protocol_violations
+            .contains(&"unpermitted_initial_citation:r1".to_owned())
+    );
+    assert!(
+        r7_report
+            .runs
+            .iter()
+            .find(|r| r.repeat == 2)
+            .unwrap()
+            .protocol_violations
+            .contains(&"unpermitted_initial_citation:r1".to_owned())
+    );
 }
