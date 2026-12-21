@@ -317,7 +317,7 @@ async fn private_exchange_keeps_only_outcome_and_post_points_separately_to_event
     // Absent agent cannot publish a post about an event it never observed.
     let unauthorized_post = owner
         .execute(
-            "SELECT world.publish_post(NULL, $1, 'gamma', 'I was totally there.', '2026-12-02T08:00:00Z')",
+            "SELECT world.publish_post(NULL, $1, 1, 'gamma', 'I was totally there.', '2026-12-02T08:00:00Z')",
             &[&event_id],
         )
         .await;
@@ -325,7 +325,7 @@ async fn private_exchange_keeps_only_outcome_and_post_points_separately_to_event
 
     let post_id: Uuid = one(
         &owner,
-        "SELECT world.publish_post(NULL, $1, 'alpha', 'Good catch-up this week.', '2026-12-02T08:00:00Z')",
+        "SELECT world.publish_post(NULL, $1, 1, 'alpha', 'Good catch-up this week.', '2026-12-02T08:00:00Z')",
         &[&event_id],
     )
     .await;
@@ -381,7 +381,7 @@ async fn retelling_the_same_event_or_shared_original_counts_as_one_source() {
     .await;
     let p1: Uuid = one(
         &owner,
-        "SELECT world.publish_post(NULL, $1, 'alpha', 'Bakery closed early today.', '2026-12-01T16:00:00Z')",
+        "SELECT world.publish_post(NULL, $1, 1, 'alpha', 'Bakery closed early today.', '2026-12-01T16:00:00Z')",
         &[&e1],
     )
     .await;
@@ -588,6 +588,7 @@ async fn correction_and_withdrawal_propagate_to_observations_posts_derived_event
         &otx,
         None,
         e1.event_id,
+        e1.revision,
         "alpha",
         "The shop looked closed.",
         Some("2026-12-01T09:30:00Z"),
@@ -762,6 +763,7 @@ async fn correction_and_withdrawal_propagate_to_observations_posts_derived_event
         &otx,
         None,
         e4.event_id,
+        e4.revision,
         "alpha",
         "Plans moved to Friday.",
         Some("2026-12-02T09:15:00Z"),
@@ -846,7 +848,7 @@ async fn server_sets_fiction_origin_separate_from_trust_grade_and_blocks_marking
     .await;
     let post_id: Uuid = one(
         &owner,
-        "SELECT world.publish_post(NULL, $1, 'alpha', 'Fictional post.', '2026-12-01T21:00:00Z')",
+        "SELECT world.publish_post(NULL, $1, 1, 'alpha', 'Fictional post.', '2026-12-01T21:00:00Z')",
         &[&event_id],
     )
     .await;
@@ -1314,6 +1316,29 @@ async fn derived_events_require_current_parent_revision_and_deduplicate_diamond_
         )
         .await;
     check! { err_code(stale_correct) => SqlState::CHECK_VIOLATION; }
+
+    // Publishing a post generated from revision 1 after parent advanced to revision 2 must fail.
+    let stale_post = owner
+        .execute(
+            "SELECT world.publish_post(NULL, $1, 1, 'alpha', 'Stale post body.', '2026-12-06T09:18:00Z')",
+            &[&parent],
+        )
+        .await;
+    check! { err_code(stale_post) => SqlState::T_R_SERIALIZATION_FAILURE; }
+    let current_post: Uuid = one(
+        &owner,
+        "SELECT world.publish_post(NULL, $1, 2, 'alpha', 'Revised post body.', '2026-12-06T09:19:00Z')",
+        &[&parent],
+    )
+    .await;
+    check! {
+        one::<i32>(
+            &owner,
+            "SELECT event_revision FROM world.posts WHERE post_id = $1",
+            &[&current_post],
+        )
+        .await => 2;
+    }
 
     // Current revision 2 succeeds.
     let (child, _, _) = commit_regular_event(

@@ -10,7 +10,7 @@
 --         world.record_heard_observation_from_post(uuid, text, uuid, timestamptz),
 --         world.list_published_posts(integer),
 --         world.read_published_post(uuid),
---         world.publish_post(uuid, uuid, text, text, timestamptz),
+--         world.publish_post(uuid, uuid, integer, text, text, timestamptz),
 --         world.record_heard_observation_from_obs(uuid, text, uuid, text, timestamptz),
 --         world.commit_event(uuid, text, timestamptz, text[], text, uuid, text, jsonb, text[], text, jsonb),
 --         world.dependent_events(uuid),
@@ -859,6 +859,7 @@ REVOKE ALL ON FUNCTION world.record_heard_observation_from_obs(uuid, text, uuid,
 CREATE FUNCTION world.publish_post(
     p_post_id uuid,
     p_event_id uuid,
+    p_expected_event_revision integer,
     p_author_agent text,
     p_body text,
     p_published_at timestamptz
@@ -876,6 +877,10 @@ BEGIN
         RAISE EXCEPTION 'post body must not be blank'
             USING ERRCODE = 'check_violation';
     END IF;
+    IF p_expected_event_revision IS NULL OR p_expected_event_revision < 1 THEN
+        RAISE EXCEPTION 'expected event revision must be positive'
+            USING ERRCODE = 'check_violation';
+    END IF;
 
     SELECT e.* INTO v_ev
     FROM world.events AS e
@@ -885,6 +890,10 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'event is missing or withdrawn'
             USING ERRCODE = 'check_violation';
+    END IF;
+    IF v_ev.revision <> p_expected_event_revision THEN
+        RAISE EXCEPTION 'stale expected event revision % (current %)', p_expected_event_revision, v_ev.revision
+            USING ERRCODE = 'serialization_failure';
     END IF;
 
     PERFORM 1
@@ -910,7 +919,7 @@ BEGIN
 
     RETURN v_post_id;
 END $$;
-REVOKE ALL ON FUNCTION world.publish_post(uuid, uuid, text, text, timestamptz) FROM PUBLIC, lina_app;
+REVOKE ALL ON FUNCTION world.publish_post(uuid, uuid, integer, text, text, timestamptz) FROM PUBLIC, lina_app;
 
 -- Timeline published-post read interface: returns only published fields, never private event
 -- state (cause, participants, outcome) or raw observations.

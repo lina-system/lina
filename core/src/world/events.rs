@@ -257,16 +257,18 @@ pub async fn publish_post(
     tx: &Transaction<'_>,
     post_id: Option<Uuid>,
     event_id: Uuid,
+    expected_event_revision: i32,
     author_agent: &str,
     body: &str,
     published_at_rfc3339: Option<&str>,
 ) -> Result<Uuid, StoreError> {
     let row = tx
         .query_one(
-            "SELECT world.publish_post($1, $2, $3, $4, $5::text::timestamptz)",
+            "SELECT world.publish_post($1, $2, $3, $4, $5, $6::text::timestamptz)",
             &[
                 &post_id,
                 &event_id,
+                &expected_event_revision,
                 &author_agent,
                 &body,
                 &published_at_rfc3339,
