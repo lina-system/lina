@@ -988,6 +988,16 @@ fn count_repeated_explanations(run: &EvalRun) -> usize {
                 }
             }
         }
+        for item in &run.intermediate_items {
+            if let Some(d) = &item.decision {
+                let mut mid_seen = BTreeSet::new();
+                for s in split_sentences(&d.explanation) {
+                    if !mid_seen.insert(s) {
+                        repeats += 1;
+                    }
+                }
+            }
+        }
     }
     if let Some(final_d) = &run.final_decision {
         let mut final_seen = BTreeSet::new();
@@ -1161,26 +1171,28 @@ fn score_single_run(
         for item in &run.round1_items {
             if !item.raw_valid || item.decision.is_none() {
                 invalid_responses += 1;
-            } else if let Some(d) = &item.decision {
-                if d.verdict.trim().is_empty()
+            } else if let Some(d) = &item.decision
+                && (d.verdict.trim().is_empty()
                     || d.what_would_change_it.trim().is_empty()
-                    || (d.supporting_refs.is_empty() && d.missing_facts.is_empty())
-                {
-                    invalid_responses += 1;
-                }
+                    || (d.supporting_refs.is_empty() && d.missing_facts.is_empty()))
+            {
+                invalid_responses += 1;
+            }
+            if let Some(d) = &item.decision {
                 check_refs(d);
             }
         }
         for item in &run.intermediate_items {
             if !item.raw_valid || item.decision.is_none() {
                 invalid_responses += 1;
-            } else if let Some(d) = &item.decision {
-                if d.verdict.trim().is_empty()
+            } else if let Some(d) = &item.decision
+                && (d.verdict.trim().is_empty()
                     || d.what_would_change_it.trim().is_empty()
-                    || (d.supporting_refs.is_empty() && d.missing_facts.is_empty())
-                {
-                    invalid_responses += 1;
-                }
+                    || (d.supporting_refs.is_empty() && d.missing_facts.is_empty()))
+            {
+                invalid_responses += 1;
+            }
+            if let Some(d) = &item.decision {
                 check_refs(d);
             }
         }
@@ -1188,6 +1200,9 @@ fn score_single_run(
         protocol_violations.push("unexpected_intermediate_items".to_owned());
     }
 
+    if let Some(d) = &run.final_decision {
+        check_refs(d);
+    }
     let final_valid = match &run.final_decision {
         Some(d)
             if run.final_raw_valid
@@ -1195,7 +1210,6 @@ fn score_single_run(
                 && !d.what_would_change_it.trim().is_empty()
                 && (!d.supporting_refs.is_empty() || !d.missing_facts.is_empty()) =>
         {
-            check_refs(d);
             true
         }
         _ => {

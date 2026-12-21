@@ -1347,4 +1347,81 @@ fn codex_review_regressions_minority_exception_fabricated_citation_and_baseline_
             .repeated_explanations,
         2
     );
+
+    // 22. Intermediate self-review responses count within-response explanation repeats.
+    let mut mid_repeat = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::SingleNoAssignment,
+        PresentationOrder::Forward,
+        0,
+    );
+    let mut mid_rep_d = ref_decision(ordinary_case);
+    mid_rep_d.explanation = repeated_text.to_owned();
+    mid_repeat
+        .intermediate_items
+        .push(IntermediateResponseRecord {
+            step: "r2_critique".to_owned(),
+            raw_valid: true,
+            invalid_reason: None,
+            decision: Some(mid_rep_d),
+            completion_tokens: 400,
+            elapsed_ms: 500,
+        });
+
+    // 23. Fabricated references in final_decision count even when final_decision is invalid.
+    let mut base_invalid_fab = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::SingleFirstAnswer,
+        PresentationOrder::Forward,
+        1,
+    );
+    let base_fd = base_invalid_fab.final_decision.as_mut().unwrap();
+    base_fd.what_would_change_it.clear();
+    base_fd
+        .supporting_refs
+        .push("fabricated-final-ref".to_owned());
+
+    let mut panel_raw_invalid_fab = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::SingleNoAssignment,
+        PresentationOrder::Forward,
+        2,
+    );
+    panel_raw_invalid_fab.final_raw_valid = false;
+    panel_raw_invalid_fab
+        .final_decision
+        .as_mut()
+        .unwrap()
+        .supporting_refs
+        .push("fabricated-raw-invalid-ref".to_owned());
+
+    let r8_report = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: "Intermediate repeats and invalid final fabricated refs".to_owned(),
+            runs: vec![mid_repeat, base_invalid_fab, panel_raw_invalid_fab],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        r8_report
+            .runs
+            .iter()
+            .find(|r| r.repeat == 0)
+            .unwrap()
+            .repeated_explanations,
+        2
+    );
+    let b_fab = r8_report.runs.iter().find(|r| r.repeat == 1).unwrap();
+    assert_eq!(b_fab.invalid_responses, 1);
+    assert_eq!(b_fab.fabricated_source_refs, 1);
+    let raw_fab = r8_report.runs.iter().find(|r| r.repeat == 2).unwrap();
+    assert_eq!(raw_fab.invalid_responses, 1);
+    assert_eq!(raw_fab.fabricated_source_refs, 1);
 }
