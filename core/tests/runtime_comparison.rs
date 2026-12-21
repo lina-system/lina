@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,8 +19,8 @@ use lina_core::wire::frame::{
 use lina_core::wire::pump::{Handle, Launch, Report, start};
 use lina_core::wire::session::{Act, End, Event, Session};
 use rustix::process::{Pid, test_kill_process};
-use serde_json::json;
-use tokio::sync::{Notify, mpsc::UnboundedReceiver};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, mpsc::UnboundedReceiver, watch};
 
 const SYNTHETIC_PROMPT: &str = "Write release note #42";
 const SYNTHETIC_TOOL: &str = "publish_note";
@@ -252,6 +252,15 @@ struct CountingTool {
     committed: Mutex<Vec<(String, String)>>,
     gate: Option<Arc<Notify>>,
     started: Option<Arc<Notify>>,
+    active_children: Option<Arc<AtomicUsize>>,
+}
+
+struct ChildGuard(Arc<AtomicUsize>);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl CountingTool {
@@ -265,11 +274,30 @@ impl CountingTool {
             committed: Mutex::new(Vec::new()),
             gate: Some(gate),
             started: Some(started),
+            active_children: None,
+        })
+    }
+
+    fn gated_with_child(
+        gate: Arc<Notify>,
+        started: Arc<Notify>,
+        active_children: Arc<AtomicUsize>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            attempts: AtomicUsize::new(0),
+            committed: Mutex::new(Vec::new()),
+            gate: Some(gate),
+            started: Some(started),
+            active_children: Some(active_children),
         })
     }
 
     async fn execute(&self, session_id: &str, key: &str) -> String {
         self.attempts.fetch_add(1, Ordering::SeqCst);
+        let _child = self.active_children.as_ref().map(|c| {
+            c.fetch_add(1, Ordering::SeqCst);
+            ChildGuard(Arc::clone(c))
+        });
         if let Some(started) = &self.started {
             started.notify_one();
         }
@@ -705,20 +733,18 @@ enum StepOutcome {
 
 /// Clean-room step-driven candidate modeled on `SessionLoader` + ordered `Step`s + `EffectHandler`.
 struct StepDrivenMachine {
-    cancel: Arc<AtomicBool>,
+    cancel_tx: watch::Sender<bool>,
     crash: CrashPoint,
 }
 
 impl StepDrivenMachine {
     fn new(crash: CrashPoint) -> Self {
-        Self {
-            cancel: Arc::new(AtomicBool::new(false)),
-            crash,
-        }
+        let (cancel_tx, _) = watch::channel(false);
+        Self { cancel_tx, crash }
     }
 
-    fn cancel_handle(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.cancel)
+    fn cancel_handle(&self) -> watch::Sender<bool> {
+        self.cancel_tx.clone()
     }
 
     async fn step_once(
@@ -730,7 +756,8 @@ impl StepDrivenMachine {
         steering: &Mutex<VecDeque<String>>,
         follow_ups: &Mutex<VecDeque<String>>,
     ) -> (StepOutcome, bool) {
-        if self.cancel.load(Ordering::SeqCst) {
+        let mut cancel_rx = self.cancel_tx.subscribe();
+        if *cancel_rx.borrow() {
             return (
                 StepOutcome::Yield {
                     effects: Vec::new(),
@@ -836,7 +863,20 @@ impl StepDrivenMachine {
                                     state: CallState::Attempted,
                                 }],
                             );
-                            let receipt = tool.execute(&session.session_id, &key).await;
+                            let receipt = tokio::select! {
+                                biased;
+                                changed = cancel_rx.changed() => {
+                                    let _ = changed;
+                                    return (
+                                        StepOutcome::Yield {
+                                            effects: Vec::new(),
+                                            state: FinalState::Cancelled,
+                                        },
+                                        true,
+                                    );
+                                }
+                                receipt = tool.execute(&session.session_id, &key) => receipt,
+                            };
                             if self.crash == CrashPoint::AfterWriteBeforeReceipt {
                                 return (
                                     StepOutcome::Yield {
@@ -1117,6 +1157,14 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 fn launch_stand_in(name: &str) -> (Handle, UnboundedReceiver<Report>, PathBuf) {
+    launch_stand_in_with_lines(name, Vec::new(), false)
+}
+
+fn launch_stand_in_with_lines(
+    name: &str,
+    lines: Vec<String>,
+    with_record: bool,
+) -> (Handle, UnboundedReceiver<Report>, PathBuf) {
     let dir = temp_dir(name);
     let mut launch = Launch::new(
         env!("CARGO_BIN_EXE_engine-stand-in").into(),
@@ -1128,7 +1176,10 @@ fn launch_stand_in(name: &str) -> (Handle, UnboundedReceiver<Report>, PathBuf) {
         dir.join("pids").into(),
         "hello".into(),
     ];
-    let (handle, reports) = start(minimal_open(name), Vec::new(), launch).unwrap();
+    if with_record {
+        launch.args.push(dir.join("record").into());
+    }
+    let (handle, reports) = start(minimal_open(name), lines, launch).unwrap();
     (handle, reports, dir)
 }
 
@@ -1487,46 +1538,279 @@ async fn steering_streaming_delayed_tool_changed_grant_and_no_transcript() {
     assert_eq!(rec4.usage.calls, 2);
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
 
-    // 5. Hosted control wire SM parity: ordered steering, streaming chunks, and no-transcript.
-    let h_auth = CoreAuthority::new();
-    h_auth.init_session("h-ephemeral", false);
-    h_auth.set_grant("h-ephemeral", SYNTHETIC_TOOL, Grant::Allow);
-    let mut sm = start_hosted_sm("h-ephemeral");
-    assert_eq!(sm.say(SYNTHETIC_PROMPT, When::Now, None).len(), 1);
-    assert_eq!(sm.say("steer-1", When::Now, None).len(), 1);
-    assert_eq!(sm.say("steer-2", When::Now, None).len(), 1);
-    assert_eq!(sm.say("after-1", When::After, None).len(), 1);
-    h_auth.apply_effects(
+    // 5. Hosted control subprocess lifecycle checks derived strictly from observed execution.
+    // 5a. Ordered FIFO steering during active turn; `When::After` held until turn 1 settles.
+    let (h_steer, mut r_steer, steer_dir) = launch_stand_in_with_lines("h-steer", Vec::new(), true);
+    let steer_script = json!([
+        {
+            "type": "ask",
+            "id": "a1",
+            "call": "c1",
+            "tool": SYNTHETIC_TOOL,
+            "arguments": {"key": "k1"},
+            "tier": "write"
+        },
+        {"type": "wait", "for": "verdict"}
+    ]);
+    h_steer.say(format!("await:{steer_script}"), When::Now, None);
+    let Event::Ask(ask) = next_event(&mut r_steer).await else {
+        panic!("expected ask from hosted stand-in");
+    };
+    let mut host_after_queue = VecDeque::new();
+    h_steer.say("steer-1", When::Now, None);
+    h_steer.say("steer-2", When::Now, None);
+    host_after_queue.push_back("after-1");
+    h_steer.verdict(ask.id, Verdict::Allow, None);
+    let Event::Settled { says, outcome } = next_event(&mut r_steer).await else {
+        panic!("expected turn 1 settled");
+    };
+    assert_eq!((says, outcome), (3, Outcome::Completed));
+
+    // Only after turn 1 settles do we dispatch the queued `When::After` message.
+    let after_msg = host_after_queue.pop_front().expect("queued follow-up");
+    h_steer.say(after_msg, When::After, None);
+    let mut observed_hosted_deltas = Vec::new();
+    let Event::Line(_) = next_event(&mut r_steer).await else {
+        panic!("expected echoed line");
+    };
+    let Event::ToolCall(tc) = next_event(&mut r_steer).await else {
+        panic!("expected tool_call");
+    };
+    h_steer.tool_result(tc.id, "passed", false, None);
+    loop {
+        match next_event(&mut r_steer).await {
+            Event::Piece { text, .. } => observed_hosted_deltas.push(text),
+            Event::Settled { says, outcome } => {
+                assert_eq!((says, outcome), (1, Outcome::Completed));
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(observed_hosted_deltas, vec!["The build is ", "passed"]);
+    drop(h_steer);
+    while r_steer.recv().await.is_some() {}
+
+    let sent_frames: Vec<Value> = fs::read_to_string(steer_dir.join("record.sent"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let observed_says: Vec<(String, String)> = sent_frames
+        .iter()
+        .filter(|f| f["type"] == "say")
+        .map(|f| {
+            (
+                f["text"].as_str().unwrap().to_owned(),
+                f["when"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(observed_says.len(), 4);
+    assert_eq!(observed_says[1], ("steer-1".into(), "now".into()));
+    assert_eq!(observed_says[2], ("steer-2".into(), "now".into()));
+    assert_eq!(observed_says[3], ("after-1".into(), "after".into()));
+    let verdict_pos = sent_frames
+        .iter()
+        .position(|f| f["type"] == "verdict")
+        .expect("verdict recorded");
+    let after_pos = sent_frames
+        .iter()
+        .position(|f| f["type"] == "say" && f["text"] == "after-1")
+        .expect("after-1 recorded");
+    assert!(verdict_pos < after_pos);
+
+    // 5b. Delayed tool reply in one hosted subprocess does not block another.
+    let h_gate = Arc::new(Notify::new());
+    let h_started = Arc::new(Notify::new());
+    let h_slow_tool = CountingTool::gated(Arc::clone(&h_gate), Arc::clone(&h_started));
+    let h_slow_tool_task = Arc::clone(&h_slow_tool);
+    let h_slow_task = tokio::spawn(async move {
+        let (handle, mut reports, _) = launch_stand_in("h-delay-slow");
+        let Event::Line(_) = next_event(&mut reports).await else {
+            panic!("expected open");
+        };
+        handle.say("Is the build green?", When::Now, None);
+        let Event::Line(_) = next_event(&mut reports).await else {
+            panic!("expected line");
+        };
+        let Event::ToolCall(call) = next_event(&mut reports).await else {
+            panic!("expected slow tool_call");
+        };
+        let receipt = h_slow_tool_task.execute("h-slow", "slow-k").await;
+        handle.tool_result(call.id, receipt, false, None);
+        while !matches!(next_event(&mut reports).await, Event::Settled { .. }) {}
+        drop(handle);
+        while reports.recv().await.is_some() {}
+    });
+    h_started.notified().await;
+    let (h_fast, mut r_fast, _) = launch_stand_in("h-delay-fast");
+    let Event::Line(_) = next_event(&mut r_fast).await else {
+        panic!("expected fast open");
+    };
+    let h_fast_tool = CountingTool::new();
+    h_fast.say("Is the build green?", When::Now, None);
+    let Event::Line(_) = next_event(&mut r_fast).await else {
+        panic!("expected fast line");
+    };
+    let Event::ToolCall(fast_call) = next_event(&mut r_fast).await else {
+        panic!("expected fast tool_call");
+    };
+    let fast_receipt = h_fast_tool.execute("h-fast", "fast-k").await;
+    h_fast.tool_result(fast_call.id, fast_receipt, false, None);
+    while !matches!(next_event(&mut r_fast).await, Event::Settled { .. }) {}
+    assert!(!h_slow_task.is_finished());
+    h_gate.notify_one();
+    h_slow_task.await.unwrap();
+    assert_eq!(h_slow_tool.stats_for("h-slow"), (1, 0));
+    assert_eq!(h_fast_tool.stats_for("h-fast"), (1, 0));
+    drop(h_fast);
+    while r_fast.recv().await.is_some() {}
+
+    // 5c. Changed grant (`Allow -> Deny`) observed through a real hosted subprocess.
+    let h_grant_auth = CoreAuthority::new();
+    h_grant_auth.init_session("h-grant", true);
+    h_grant_auth.set_grant("h-grant", SYNTHETIC_TOOL, Grant::Allow);
+    let h_grant_tool = CountingTool::new();
+    let (h_grant, mut r_grant, grant_dir) = launch_stand_in_with_lines("h-grant", Vec::new(), true);
+    let two_asks = json!([
+        {
+            "type": "ask",
+            "id": "g-a1",
+            "call": "g-c1",
+            "tool": SYNTHETIC_TOOL,
+            "arguments": {"key": "k1"},
+            "tier": "write"
+        },
+        {
+            "type": "ask",
+            "id": "g-a2",
+            "call": "g-c2",
+            "tool": SYNTHETIC_TOOL,
+            "arguments": {"key": "k2"},
+            "tier": "write"
+        }
+    ]);
+    h_grant.say(format!("await:{two_asks}"), When::Now, None);
+    let Event::Ask(a1) = next_event(&mut r_grant).await else {
+        panic!("expected first ask");
+    };
+    assert_eq!(
+        h_grant_auth.check_grant("h-grant", SYNTHETIC_TOOL),
+        Grant::Allow
+    );
+    let _ = h_grant_tool.execute("h-grant", "k1").await;
+    h_grant.verdict(a1.id, Verdict::Allow, None);
+    // Revoke grant before answering the second ask.
+    h_grant_auth.set_grant("h-grant", SYNTHETIC_TOOL, Grant::Deny);
+    let Event::Ask(a2) = next_event(&mut r_grant).await else {
+        panic!("expected second ask");
+    };
+    assert_eq!(
+        h_grant_auth.check_grant("h-grant", SYNTHETIC_TOOL),
+        Grant::Deny
+    );
+    h_grant.verdict(
+        a2.id,
+        Verdict::Block {
+            reason: "revoked by core grant".into(),
+        },
+        None,
+    );
+    let Event::Settled {
+        says: 1,
+        outcome: Outcome::Completed,
+    } = next_event(&mut r_grant).await
+    else {
+        panic!("expected grant turn settled");
+    };
+    drop(h_grant);
+    while r_grant.recv().await.is_some() {}
+    assert_eq!(h_grant_tool.stats_for("h-grant"), (1, 0));
+    let grant_verdicts: Vec<(String, String)> = fs::read_to_string(grant_dir.join("record.sent"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|f: &Value| f["type"] == "verdict")
+        .map(|f| {
+            (
+                f["id"].as_str().unwrap().to_owned(),
+                f["verdict"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        grant_verdicts,
+        vec![
+            ("g-a1".into(), "allow".into()),
+            ("g-a2".into(), "block".into()),
+        ]
+    );
+
+    // 5d. No-transcript session observed through hosted subprocess.
+    let h_ephem_dir = temp_dir("h-no-transcript-store");
+    let h_ephem_auth = CoreAuthority::new();
+    h_ephem_auth.init_session("h-ephemeral", false);
+    h_ephem_auth.set_grant("h-ephemeral", SYNTHETIC_TOOL, Grant::Allow);
+    let h_ephem_tool = CountingTool::new();
+    let (h_ephem, mut r_ephem, _) = launch_stand_in("h-ephemeral");
+    let Event::Line(_) = next_event(&mut r_ephem).await else {
+        panic!("expected ephemeral open");
+    };
+    h_ephem.say("Is the build green?", When::Now, None);
+    let Event::Line(_) = next_event(&mut r_ephem).await else {
+        panic!("expected ephemeral line");
+    };
+    let Event::ToolCall(e_call) = next_event(&mut r_ephem).await else {
+        panic!("expected ephemeral tool_call");
+    };
+    assert_eq!(
+        h_ephem_auth.check_grant("h-ephemeral", SYNTHETIC_TOOL),
+        Grant::Allow
+    );
+    let e_receipt = h_ephem_tool.execute("h-ephemeral", "ek").await;
+    h_ephem_auth.apply_effects(
         "h-ephemeral",
         vec![
-            Effect::RecordSteering("steer-1".into()),
-            Effect::RecordSteering("steer-2".into()),
-            Effect::RecordFollowUp("after-1".into()),
+            Effect::SetCallState {
+                call_id: e_call.call.clone(),
+                state: CallState::Committed {
+                    receipt: e_receipt.clone(),
+                },
+            },
+            Effect::AppendMessage(Message {
+                role: "tool",
+                text: e_receipt.clone(),
+                call_id: Some(e_call.call),
+            }),
         ],
     );
-    for chunk in ["part-1 ", "part-2 ", "done"] {
-        let acts = sm.frame(FromEngine::Piece {
-            answer: "1".into(),
-            text: chunk.into(),
-        });
-        assert!(matches!(acts.as_slice(), [Act::Emit(Event::Piece { .. })]));
-        h_auth.apply_effects("h-ephemeral", vec![Effect::RecordDelta(chunk.into())]);
+    h_ephem.tool_result(e_call.id, e_receipt, false, None);
+    loop {
+        match next_event(&mut r_ephem).await {
+            Event::Usage(u) => h_ephem_auth.apply_effects(
+                "h-ephemeral",
+                vec![Effect::RecordUsage {
+                    input: u.input,
+                    output: u.output,
+                }],
+            ),
+            Event::Settled {
+                outcome: Outcome::Completed,
+                ..
+            } => break,
+            _ => {}
+        }
     }
-    let settled_acts = sm.frame(settled_frame(3, Outcome::Completed));
-    assert!(matches!(
-        settled_acts.as_slice(),
-        [Act::Emit(Event::Settled {
-            says: 3,
-            outcome: Outcome::Completed
-        })]
-    ));
-    let h_rec = h_auth.load("h-ephemeral");
-    assert_eq!(h_rec.transcript.len(), 0);
-    assert_eq!(h_rec.deltas, vec!["part-1 ", "part-2 ", "done"]);
-    assert_eq!(h_rec.steering_seen, vec!["steer-1", "steer-2"]);
-    assert_eq!(h_rec.follow_ups_seen, vec!["after-1"]);
+    drop(h_ephem);
+    while r_ephem.recv().await.is_some() {}
+    let h_ephem_rec = h_ephem_auth.load("h-ephemeral");
+    assert_eq!(h_ephem_rec.transcript.len(), 0);
+    assert_eq!(h_ephem_tool.stats_for("h-ephemeral"), (1, 0));
+    assert_eq!(h_ephem_rec.usage.calls, 1);
+    assert_eq!(fs::read_dir(&h_ephem_dir).unwrap().count(), 0);
     eprintln!(
-        "LIFECYCLE steering=fifo streaming=ordered delayed_tool=non_blocking changed_grant=enforced no_transcript=0_lines"
+        "LIFECYCLE steering=fifo_observed streaming=ordered_observed delayed_tool=non_blocking_both changed_grant=enforced_both no_transcript=0_lines_both"
     );
 }
 
@@ -1569,44 +1853,61 @@ async fn cancellation_reaps_children_in_both_candidates() {
     let remaining_hosted = pids.iter().filter(|&&p| !pid_gone(p)).count();
     assert_eq!(remaining_hosted, 0);
 
-    // Step-driven candidate cancellation leaves zero live child tasks.
-    let remaining_children = Arc::new(AtomicUsize::new(0));
-    struct Guard(Arc<AtomicUsize>);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            self.0.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-    let machine = StepDrivenMachine::new(CrashPoint::None);
-    let cancel = machine.cancel_handle();
-    let counter = Arc::clone(&remaining_children);
-    let started = Arc::new(Notify::new());
-    let started_tx = Arc::clone(&started);
+    // Step-driven candidate cancellation interrupts an active gated tool directly through `StepDrivenMachine`.
+    let active_children = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new(Notify::new());
-    let child = tokio::spawn(async move {
-        counter.fetch_add(1, Ordering::SeqCst);
-        let _g = Guard(counter);
-        started_tx.notify_one();
-        gate.notified().await;
-    });
-    started.notified().await;
-    cancel.store(true, Ordering::SeqCst);
-    child.abort();
-    let _ = child.await;
-    assert_eq!(remaining_children.load(Ordering::SeqCst), 0);
-
+    let started = Arc::new(Notify::new());
+    let tool = CountingTool::gated_with_child(
+        Arc::clone(&gate),
+        Arc::clone(&started),
+        Arc::clone(&active_children),
+    );
     let auth = CoreAuthority::new();
     auth.init_session("cancel-step", true);
-    let tool = CountingTool::new();
-    let p = ScriptedProvider::new(Vec::new());
-    let q = Mutex::new(VecDeque::new());
-    assert_eq!(
-        machine.run(&auth, &tool, &p, "cancel-step", &q, &q).await,
-        FinalState::Cancelled
-    );
+    auth.set_grant("cancel-step", SYNTHETIC_TOOL, Grant::Allow);
+    let machine = StepDrivenMachine::new(CrashPoint::None);
+    let cancel_tx = machine.cancel_handle();
+    let run_auth = Arc::clone(&auth);
+    let run_tool = Arc::clone(&tool);
+    let run_task = tokio::spawn(async move {
+        let p = ScriptedProvider::new(vec![
+            ModelTurn::CallTool {
+                call_id: "cancel-c1".into(),
+                key: "cancel-k1".into(),
+                input_tokens: 8,
+                output_tokens: 4,
+            },
+            ModelTurn::Reply {
+                chunks: vec!["never".into()],
+                input_tokens: 8,
+                output_tokens: 4,
+            },
+        ]);
+        let q = Mutex::new(VecDeque::new());
+        machine
+            .run(&run_auth, &run_tool, &p, "cancel-step", &q, &q)
+            .await
+    });
+    started.notified().await;
+    assert_eq!(active_children.load(Ordering::SeqCst), 1);
+    cancel_tx.send(true).unwrap();
+    let end_state = run_task.await.unwrap();
+    assert_eq!(end_state, FinalState::Cancelled);
+    assert_eq!(active_children.load(Ordering::SeqCst), 0);
+    assert_eq!(tool.total_attempts(), 1);
+    assert_eq!(tool.stats_for("cancel-step"), (0, 0));
+    // Resuming after mid-dispatch cancel must treat the interrupted write as uncertain, never retry it.
+    let resume_p = ScriptedProvider::new(Vec::new());
+    let resume_q = Mutex::new(VecDeque::new());
+    let resumed_state = StepDrivenMachine::new(CrashPoint::None)
+        .run(&auth, &tool, &resume_p, "cancel-step", &resume_q, &resume_q)
+        .await;
+    assert_eq!(resumed_state, FinalState::UncertainPendingReconcile);
+    assert_eq!(tool.total_attempts(), 1);
+    assert_eq!(tool.stats_for("cancel-step"), (0, 0));
     eprintln!(
         "CANCEL hosted_remaining_children={remaining_hosted} step_remaining_children={}",
-        remaining_children.load(Ordering::SeqCst)
+        active_children.load(Ordering::SeqCst)
     );
 }
 
@@ -1742,6 +2043,17 @@ async fn reversible_migration_switches_adapters_behind_one_authority() {
 async fn benchmark_identical_synthetic_load() {
     const TURNS: usize = 20;
 
+    let prior_lines: Vec<String> = (0..TURNS)
+        .map(|i| {
+            json!({
+                "type": "message",
+                "id": format!("prior-{i}"),
+                "message": {"role": "user", "content": format!("Prior turn {i}")}
+            })
+            .to_string()
+        })
+        .collect();
+
     // 1. Hosted control subprocess (`engine-stand-in` via `wire::pump::start`).
     let t_start = Instant::now();
     let (handle, mut reports, _dir) = launch_stand_in("perf-hosted");
@@ -1771,14 +2083,28 @@ async fn benchmark_identical_synthetic_load() {
     drop(handle);
     while reports.recv().await.is_some() {}
 
+    // Resume measurement: fresh subprocess loads all `prior_lines` and runs to first output event of turn 21.
     let t_resume = Instant::now();
-    let (r_handle, mut r_reports, _) = launch_stand_in("perf-hosted-resume");
+    let (r_handle, mut r_reports, r_dir) =
+        launch_stand_in_with_lines("perf-hosted-resume", prior_lines.clone(), true);
+    r_handle.say("Is the build green?", When::Now, None);
     let Event::Line(_) = next_event(&mut r_reports).await else {
-        panic!("expected echoed open on resume");
+        panic!("expected resumed line");
+    };
+    let Event::ToolCall(r_call) = next_event(&mut r_reports).await else {
+        panic!("expected resumed tool_call");
+    };
+    r_handle.tool_result(r_call.id, "passed", false, None);
+    let Event::Piece { .. } = next_event(&mut r_reports).await else {
+        panic!("expected resumed first piece");
     };
     let hosted_resume_us = t_resume.elapsed().as_micros();
+    while !matches!(next_event(&mut r_reports).await, Event::Settled { .. }) {}
     drop(r_handle);
     while r_reports.recv().await.is_some() {}
+    let replayed: Vec<Value> =
+        serde_json::from_str(&fs::read_to_string(r_dir.join("record")).unwrap()).unwrap();
+    assert_eq!(replayed.len(), prior_lines.len());
 
     // 2. Step-driven candidate (in-process Rust `StepDrivenMachine` + `CoreAuthority`).
     let t_sd_start = Instant::now();
@@ -1824,9 +2150,64 @@ async fn benchmark_identical_synthetic_load() {
         }
     }
     let sd_rss_kib = self_peak_rss_kib();
+    // Resume measurement: seed a fresh authority from the same `prior_lines`, construct a fresh machine,
+    // and run turn 21 until its first output delta is produced.
+    let sd_resume_auth = CoreAuthority::new();
+    sd_resume_auth.init_session("perf-sd-resume", true);
+    sd_resume_auth.set_grant("perf-sd-resume", SYNTHETIC_TOOL, Grant::Allow);
+    let seed_effects: Vec<Effect> = prior_lines
+        .iter()
+        .map(|line| {
+            Effect::AppendMessage(Message {
+                role: "user",
+                text: line.clone(),
+                call_id: None,
+            })
+        })
+        .collect();
     let t_sd_resume = Instant::now();
-    let _loaded = auth.load("perf-sd");
-    let sd_resume_us = t_sd_resume.elapsed().as_micros();
+    sd_resume_auth.apply_effects("perf-sd-resume", seed_effects);
+    let resumed_machine = StepDrivenMachine::new(CrashPoint::None);
+    let resume_p = ScriptedProvider::new(vec![
+        ModelTurn::CallTool {
+            call_id: "c-resume".into(),
+            key: "k-resume".into(),
+            input_tokens: 12,
+            output_tokens: 3,
+        },
+        ModelTurn::Reply {
+            chunks: vec!["The build is ".into(), "passed".into()],
+            input_tokens: 12,
+            output_tokens: 3,
+        },
+    ]);
+    let sd_resume_us;
+    loop {
+        let session = sd_resume_auth.load("perf-sd-resume");
+        let (outcome, _) = resumed_machine
+            .step_once(
+                &sd_resume_auth,
+                &tool,
+                &resume_p,
+                &session,
+                &empty_q,
+                &empty_q,
+            )
+            .await;
+        match outcome {
+            StepOutcome::Continue(effects) => {
+                sd_resume_auth.apply_effects("perf-sd-resume", effects)
+            }
+            StepOutcome::Yield { effects, state } => {
+                assert_eq!(state, FinalState::Completed);
+                assert!(effects.iter().any(|e| matches!(e, Effect::RecordDelta(_))));
+                sd_resume_auth.apply_effects("perf-sd-resume", effects);
+                sd_resume_us = t_sd_resume.elapsed().as_micros();
+                break;
+            }
+        }
+    }
+    assert!(sd_resume_auth.load("perf-sd-resume").history.len() > prior_lines.len());
 
     // 3. Hosted control pure state machine (`wire::session::Session`, zero IPC).
     let t_sm_start = Instant::now();
@@ -1846,16 +2227,36 @@ async fn benchmark_identical_synthetic_load() {
         let _ = sm.frame(settled_frame(1, Outcome::Completed));
     }
     let t_sm_resume = Instant::now();
-    let _sm2 = start_hosted_sm("perf-sm-resume");
+    let (mut sm2, _) = Session::start(minimal_open("perf-sm-resume"), prior_lines.clone());
+    let hello_acts = sm2.frame(FromEngine::Hello {
+        version: lina_core::wire::frame::VERSION,
+        build: None,
+    });
+    assert_eq!(
+        hello_acts
+            .iter()
+            .filter(|a| matches!(a, Act::Send(ToEngine::Line { .. })))
+            .count(),
+        prior_lines.len()
+    );
+    let _ = sm2.say("Is the build green?", When::Now, None);
+    let piece_acts = sm2.frame(FromEngine::Piece {
+        answer: "1".into(),
+        text: "The build is ".into(),
+    });
+    assert!(matches!(
+        piece_acts.as_slice(),
+        [Act::Emit(Event::Piece { .. })]
+    ));
     let sm_resume_us = t_sm_resume.elapsed().as_micros();
 
     eprintln!(
-        "PERF candidate=hosted-stand-in-subprocess turns={TURNS} startup_us={hosted_startup_us} first_event_us={hosted_first_event_us} resume_us={hosted_resume_us} rss_kib={hosted_rss_kib}"
+        "PERF candidate=hosted-stand-in-subprocess turns={TURNS} startup_us={hosted_startup_us} first_event_us={hosted_first_event_us} resume_to_first_event_us={hosted_resume_us} rss_kib={hosted_rss_kib}"
     );
     eprintln!(
-        "PERF candidate=hosted-session-sm-only turns={TURNS} startup_us={sm_startup_us} first_event_us={sm_first_event_us} resume_us={sm_resume_us} rss_kib={sd_rss_kib}"
+        "PERF candidate=hosted-session-sm-only turns={TURNS} startup_us={sm_startup_us} first_event_us={sm_first_event_us} resume_to_first_event_us={sm_resume_us} rss_kib={sd_rss_kib}"
     );
     eprintln!(
-        "PERF candidate=step-driven-in-process turns={TURNS} startup_us={sd_startup_us} first_event_us={sd_first_event_us} resume_us={sd_resume_us} rss_kib={sd_rss_kib}"
+        "PERF candidate=step-driven-in-process turns={TURNS} startup_us={sd_startup_us} first_event_us={sd_first_event_us} resume_to_first_event_us={sd_resume_us} rss_kib={sd_rss_kib}"
     );
 }

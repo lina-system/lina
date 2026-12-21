@@ -81,27 +81,27 @@ All checks passed for both `hosted-control` and `step-driven` under `core/tests/
 | Check | Result |
 | --- | --- |
 | Identical text, conflicting permissions (`Allow` vs. `Deny`) | `ISOLATION step_allow=1/0 step_deny=0/0 hosted_allow=1/0 hosted_deny=0/0` (committed/duplicates); denied sessions record `CallState::Denied` with zero cross-session bleed |
-| Cancellation and child reaping | `CANCEL hosted_remaining_children=0 step_remaining_children=0` (`hosted` kills `ignore-stop-apart` orphan spawned in its own session via `wire::pump`; `step-driven` aborts tracked task guard) |
-| Ordered steering & queued follow-up | FIFO steering `["steer-1", "steer-2"]` processed before next dispatch/inference; `after-1` held until turn completion |
-| Streaming deltas | Ordered chunks `["part-1 ", "part-2 ", "done"]` emitted before terminal completion |
-| Delayed tool reply | Gated slow session paused on `Notify` while independent fast session completed; releasing gate finished slow session with `1` commit |
-| Changed grant (`Allow -> Deny`) | First call committed under `Allow`; grant revoked before second call; second call blocked immediately (`committed=1, duplicates=0`) |
-| No-transcript session (`record_transcript = false`) | `0` transcript entries persisted and `0` files created in session tempdir, while grants, receipts, and usage accounting remained enforced |
+| Cancellation and child reaping | `CANCEL hosted_remaining_children=0 step_remaining_children=0` (`hosted` kills `ignore-stop-apart` orphan spawned in its own session via `wire::pump`; `step-driven` cancels its active gated tool future via `watch::Sender`, dropping the live `ChildGuard` with zero manual abort and leaving the interrupted call in `uncertain_pending_reconcile` on resume with `attempts=1, committed=0, duplicates=0`) |
+| Ordered steering & queued follow-up | `LIFECYCLE steering=fifo_observed`: `step-driven` drains `["steer-1", "steer-2"]` FIFO before dispatch and defers `after-1`; `hosted` subprocess `record.sent` records `[steer-1 (now), steer-2 (now)]` before `verdict` (`Event::Settled { says: 3 }`) and dispatches `after-1 (after)` only after turn 1 settles |
+| Streaming deltas | `streaming=ordered_observed`: ordered chunks (`["part-1 ", "part-2 ", "done"]` on `step-driven`; `["The build is ", "passed"]` emitted by `engine-stand-in`) before terminal completion |
+| Delayed tool reply | `delayed_tool=non_blocking_both`: gated slow session paused on `Notify` while an independent fast session completed on both `step-driven` and concurrent `engine-stand-in` subprocesses; releasing the gate finished each slow session with `1` commit |
+| Changed grant (`Allow -> Deny`) | `changed_grant=enforced_both`: first call allowed/committed, grant revoked to `Deny`, second call blocked immediately on both `step-driven` and `engine-stand-in` (`record.sent` records `allow` for `g-a1` and `block` for `g-a2`; `committed=1, duplicates=0`) |
+| No-transcript session (`record_transcript = false`) | `no_transcript=0_lines_both`: `0` transcript entries persisted and `0` files created in session tempdir on both candidates, while grants, receipts, and usage accounting remained enforced |
 
 ## 6. Performance and Memory Under Identical 20-Turn Synthetic Load
 
 Captured verbatim from `benchmark_identical_synthetic_load` (20 sequential turns, 1 tool call + streamed chunks per turn, macOS arm64, debug profile):
 
-| Candidate | Cold startup (`us`) | First event (`us`) | Resume (`us`) | RSS (`KiB`) | Scope of measurement |
+| Candidate | Cold startup (`us`) | First event (`us`) | Resume to first event (`us`) | RSS (`KiB`) | Scope of measurement |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `hosted-stand-in-subprocess` | 69,598 | 381 | 2,347 | 2,896 | Compiled Rust `engine-stand-in` child process via `wire::pump::start` (`ps -o rss=` of child PID) |
-| `hosted-session-sm-only` | 18 | 1 | 4 | 10,528 | Pure `wire::session::Session` state machine (no IPC); RSS is `RUSAGE_SELF` of whole test binary |
-| `step-driven-in-process` | 79 | 61 | 4 | 10,528 | In-process `StepDrivenMachine` + `CoreAuthority`; RSS is `RUSAGE_SELF` of whole test binary |
+| `hosted-stand-in-subprocess` | 310,186 | 255 | 2,815 | 2,880 | Compiled Rust `engine-stand-in` child process via `wire::pump::start`; resume replays all 20 `prior_lines` into a fresh subprocess and runs turn 21 to its first `Event::Piece` (`ps -o rss=` of child PID) |
+| `hosted-session-sm-only` | 8 | 0 | 5 | 10,592 | Pure `wire::session::Session` state machine (no IPC); resume replays all 20 `prior_lines` on `Hello` and runs to first `Event::Piece`; RSS is `RUSAGE_SELF` of whole test binary |
+| `step-driven-in-process` | 30 | 62 | 10 | 10,592 | In-process `StepDrivenMachine` + `CoreAuthority`; resume seeds a fresh authority with the same 20 `prior_lines`, constructs a fresh machine, and runs turn 21 to its first `Effect::RecordDelta`; RSS is `RUSAGE_SELF` of whole test binary |
 
 Notes on interpreting these numbers:
 - `hosted-stand-in-subprocess` measures IPC, JSON-line framing, process spawn, and reaping overhead only. It does **not** include Bun startup, native add-on extraction, or JavaScript heap of `lina-agent-runtime` (see Section 9).
-- First-event latency for `step-driven-in-process` (`61 us`) is ~6x lower than `hosted-stand-in-subprocess` (`381 us`) on this synthetic load, and warm subprocess respawn (`2,347 us`) is ~580x slower than loading in-process state (`4 us`), reflecting the cost of OS process isolation and pipe IPC.
-- `10,528 KiB` is the high-water mark (`RUSAGE_SELF`) of the entire test executable including Tokio and `lina-core`, not the marginal footprint of one session.
+- First-event latency for `step-driven-in-process` (`62 us`) is ~4.1x lower than `hosted-stand-in-subprocess` (`255 us`) on this synthetic load. On the equivalent 20-turn resume-to-first-event boundary, `hosted-stand-in-subprocess` (`2,815 us`, including subprocess spawn and stdin replay of all 20 lines) is ~282x slower than `step-driven-in-process` (`10 us`), reflecting the cost of OS process isolation and pipe IPC.
+- `10,592 KiB` is the high-water mark (`RUSAGE_SELF`) of the entire test executable including Tokio and `lina-core`, not the marginal footprint of one session.
 
 ## 7. Trade-offs and Rejection Criteria
 
