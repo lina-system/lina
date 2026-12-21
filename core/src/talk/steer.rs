@@ -419,10 +419,29 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
         }
         Err(error) => {
             let failure = Failure::store(error);
-            for _ in &taken {
-                if let Some(Entry::Owner(steer)) = services.steers.pop_entry(turn.conversation) {
-                    steer.fail(failure.clone());
+            let mut failed_owners = Vec::new();
+            {
+                let mut waiting = services.steers.waiting();
+                if let Some(queue) = waiting.get_mut(&turn.conversation) {
+                    let mut kept_notes = VecDeque::new();
+                    for _ in &taken {
+                        match queue.pop_front() {
+                            Some(Entry::Owner(steer)) => failed_owners.push(*steer),
+                            Some(Entry::Note(note)) => kept_notes.push_back(Entry::Note(note)),
+                            None => break,
+                        }
+                    }
+                    // Retain agent notes ahead of newer entries so the worker retries or falls back.
+                    while let Some(note) = kept_notes.pop_back() {
+                        queue.push_front(note);
+                    }
+                    if queue.is_empty() {
+                        waiting.remove(&turn.conversation);
+                    }
                 }
+            }
+            for steer in failed_owners {
+                steer.fail(failure.clone());
             }
             Err(failure)
         }
@@ -607,5 +626,62 @@ mod tests {
             Outcome::Failed(ref failure) if failure.cause == Cause::Store
         ));
         assert!(services.steers.pop(conv).is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_steer_insert_retains_agent_notes_in_order() {
+        let services = services();
+        let (alpha, conv) = (AgentId::new("alpha"), Uuid::new_v4());
+        let turn = turn(&alpha, conv);
+
+        let (other_tx, _) = broadcast::channel(4);
+        let (active, _, mut rx_active) =
+            mk_steer(&alpha, conv, "still active", other_tx.subscribe());
+        let active_uuid = active.id;
+
+        let n1 = super::NoteSteer {
+            agent: alpha.clone(),
+            conversation: conv,
+            delivery_id: Uuid::new_v4(),
+            uid: "a2a_note:alpha:n1".into(),
+            content: "<external-data>\n> first\n</external-data>".into(),
+            native: serde_json::json!({ "note": true }),
+        };
+        let n2 = super::NoteSteer {
+            agent: alpha.clone(),
+            conversation: conv,
+            delivery_id: Uuid::new_v4(),
+            uid: "a2a_note:alpha:n2".into(),
+            content: "<external-data>\n> second\n</external-data>".into(),
+            native: serde_json::json!({ "note": true }),
+        };
+        let (n1_id, n2_id) = (n1.delivery_id, n2.delivery_id);
+
+        services.steers.push_note(conv, n1);
+        services.steers.push(conv, active);
+        services.steers.push_note(conv, n2);
+
+        let mut active_wait = services.steers.pending(active_uuid).unwrap().outcome;
+        let error = take(&services, &turn, "UTC")
+            .await
+            .expect_err("active items reach the unconnected store");
+        assert_eq!(error.cause, Cause::Store);
+        assert!(matches!(
+            rx_active.try_recv(),
+            Ok(Frame::Error(failure)) if failure.cause == Cause::Store
+        ));
+        assert!(matches!(
+            *active_wait.borrow_and_update(),
+            Outcome::Failed(ref failure) if failure.cause == Cause::Store
+        ));
+        assert_eq!(
+            services.steers.pop_note(conv).map(|n| n.delivery_id),
+            Some(n1_id)
+        );
+        assert_eq!(
+            services.steers.pop_note(conv).map(|n| n.delivery_id),
+            Some(n2_id)
+        );
+        assert!(services.steers.pop_note(conv).is_none());
     }
 }
