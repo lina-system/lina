@@ -1820,3 +1820,269 @@ async fn frozen_context_at_creation_and_compaction_worker_exclusion_and_summary_
         internal.evidence[0].source_revision => "rev:1";
     }
 }
+
+async fn wait_until_lock_waiting(observer: &Client, backend_pid: i32) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let waiting: bool = one(
+            observer,
+            "SELECT coalesce((SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = $1), false)",
+            &[&backend_pid],
+        )
+        .await;
+        if waiting {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "backend {backend_pid} never waited on a lock"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn late_or_concurrent_message_forget_and_correction_block_evidence_and_whereabouts() {
+    let (db, owner) = open_owner("world_tastes_msg_lock").await;
+    seed_agent(&owner, "alpha", "Alpha.").await;
+    seed_agent(&owner, "beta", "Beta.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+
+    let conv = Uuid::new_v4();
+    owner
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'alpha', 'app', 'BASE')",
+            &[&conv],
+        )
+        .await
+        .unwrap();
+    let turn = insert_turn(&owner, "alpha", conv, "complete").await;
+    let (m_forgotten, m_forgotten_rev) =
+        insert_msg(&owner, "alpha", conv, turn, "alpha:fg", "liked tea").await;
+    let (m_revised, m_revised_rev) =
+        insert_msg(&owner, "alpha", conv, turn, "alpha:rv", "original note").await;
+    let (m_agent_speaker, m_agent_rev) = owner
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+                 role, speaker, scope, content, content_sha256, ts, native)
+             VALUES ('alpha:as', 'agent', 'alpha', $1, $1, $2, 'assistant', 'agent', 'agent', 'hi',
+                 encode(sha256(convert_to('hi', 'UTF8')), 'hex'), now(), '{}'::jsonb)
+             RETURNING message_id, message_id::text || ':' || xmin::text",
+            &[&conv.to_string(), &turn],
+        )
+        .await
+        .map(|r| (r.get::<_, i64>(0), r.get::<_, String>(1)))
+        .unwrap();
+    let (m_race_ev, m_race_ev_rev) =
+        insert_msg(&owner, "alpha", conv, turn, "alpha:race-ev", "race taste").await;
+    let (m_race_wb, m_race_wb_rev) =
+        insert_msg(&owner, "alpha", conv, turn, "alpha:race-wb", "race place").await;
+    let (m_hold_wb, m_hold_wb_rev) =
+        insert_msg(&owner, "alpha", conv, turn, "alpha:hold-wb", "hold place").await;
+
+    owner
+        .execute(
+            "UPDATE talk.messages SET forgotten_at = now(), content = '', content_sha256 = 'forgotten'
+             WHERE message_id = $1",
+            &[&m_forgotten],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "UPDATE talk.messages SET content = 'corrected note' WHERE message_id = $1",
+            &[&m_revised],
+        )
+        .await
+        .unwrap();
+
+    // Forgotten message, stale revision, and non-owner speaker are rejected before inserting.
+    let res_fg = store
+        .scoped(&alpha, async |tx| {
+            let mut inp = taste_ev(
+                TasteKind::Media,
+                "green tea",
+                Valence::Like,
+                Valence::Like,
+                "conv:fg:2026-12-01",
+                "2026-12-01",
+                SourceKind::AgentReaction,
+                "msg:alpha:fg",
+            );
+            inp.message_id = Some(m_forgotten);
+            inp.source_revision = m_forgotten_rev.clone();
+            tastes::record_evidence(tx, &inp).await
+        })
+        .await;
+    assert!(res_fg.is_err());
+
+    let res_rv = store
+        .scoped(&alpha, async |tx| {
+            let mut inp = taste_ev(
+                TasteKind::Media,
+                "green tea",
+                Valence::Like,
+                Valence::Like,
+                "conv:rv:2026-12-01",
+                "2026-12-01",
+                SourceKind::AgentReaction,
+                "msg:alpha:rv",
+            );
+            inp.message_id = Some(m_revised);
+            inp.source_revision = m_revised_rev.clone();
+            tastes::record_evidence(tx, &inp).await
+        })
+        .await;
+    assert!(res_rv.is_err());
+
+    for (mid, rev, label) in [
+        (m_forgotten, m_forgotten_rev, "forgotten"),
+        (m_revised, m_revised_rev, "stale"),
+        (m_agent_speaker, m_agent_rev, "non_owner"),
+    ] {
+        let res = store
+            .scoped(&alpha, async |tx| {
+                tastes::state_whereabouts(
+                    tx,
+                    &StatedWhereaboutsInput {
+                        place: "harbor porch".to_owned(),
+                        time_of_day: Some("mornings".to_owned()),
+                        days: vec!["weekdays".to_owned()],
+                        observed_on: "2026-12-01".to_owned(),
+                        source_ref: format!("msg:wb:{label}"),
+                        source_revision: rev,
+                        message_id: mid,
+                        note: None,
+                        at_rfc3339: Some("2026-12-01T09:00:00Z".to_owned()),
+                    },
+                )
+                .await
+            })
+            .await;
+        assert!(res.is_err(), "expected refusal for {label}");
+    }
+
+    // Interleaving 1: owner forgets m_race_ev while uncommitted; concurrent record_taste_evidence
+    // waits on talk.messages FOR SHARE, then fails after commit rather than inserting stale evidence.
+    let mut forgetter = connect(&db.owner_dsn()).await;
+    let mut writer1 = agent(&db, "alpha").await;
+    let writer1_pid: i32 = one(&writer1, "SELECT pg_backend_pid()", &[]).await;
+    let fg_tx = forgetter.transaction().await.unwrap();
+    fg_tx
+        .execute(
+            "UPDATE talk.messages SET forgotten_at = now(), content = '', content_sha256 = 'forgotten'
+             WHERE message_id = $1",
+            &[&m_race_ev],
+        )
+        .await
+        .unwrap();
+    let ev_task = tokio::spawn(async move {
+        let tx = writer1.transaction().await.unwrap();
+        let res = tx
+            .query_one(
+                "SELECT * FROM world.record_taste_evidence(
+                    'taste', 'media', 'matcha tea', 'like', 1::smallint, 'conv:race:2026-12-01',
+                    'conversation', '2026-12-01'::date, 'agent_reaction', 'msg:alpha:race-ev', $1,
+                    $2, NULL, NULL, NULL, 'real', false, '{}', NULL, '{}', NULL,
+                    '2026-12-01T12:00:00Z'::timestamptz
+                )",
+                &[&m_race_ev_rev, &m_race_ev],
+            )
+            .await;
+        if res.is_ok() {
+            tx.commit().await.unwrap();
+        }
+        res
+    });
+    wait_until_lock_waiting(&owner, writer1_pid).await;
+    fg_tx.commit().await.unwrap();
+    check! { err_code(ev_task.await.unwrap()) => SqlState::CHECK_VIOLATION; }
+
+    // Interleaving 2: owner revises m_race_wb while uncommitted; concurrent state_whereabouts
+    // waits on talk.messages FOR SHARE, then fails after commit because xmin changed.
+    let mut corrector = connect(&db.owner_dsn()).await;
+    let mut writer2 = agent(&db, "alpha").await;
+    let writer2_pid: i32 = one(&writer2, "SELECT pg_backend_pid()", &[]).await;
+    let cr_tx = corrector.transaction().await.unwrap();
+    cr_tx
+        .execute(
+            "UPDATE talk.messages SET content = 'changed place' WHERE message_id = $1",
+            &[&m_race_wb],
+        )
+        .await
+        .unwrap();
+    let wb_task = tokio::spawn(async move {
+        let tx = writer2.transaction().await.unwrap();
+        let res = tx
+            .query_one(
+                "SELECT world.state_whereabouts(
+                    'canal bench', 'mornings', ARRAY['weekdays'], '2026-12-02'::date,
+                    'msg:alpha:race-wb', $1, $2, NULL, '2026-12-02T09:00:00Z'::timestamptz
+                )",
+                &[&m_race_wb_rev, &m_race_wb],
+            )
+            .await;
+        if res.is_ok() {
+            tx.commit().await.unwrap();
+        }
+        res
+    });
+    wait_until_lock_waiting(&owner, writer2_pid).await;
+    cr_tx.commit().await.unwrap();
+    check! { err_code(wb_task.await.unwrap()) => SqlState::CHECK_VIOLATION; }
+
+    // Interleaving 3: state_whereabouts holds FOR SHARE on m_hold_wb while uncommitted; concurrent
+    // forget waits on talk.messages, then withdraws the newly committed whereabouts after commit.
+    let mut writer3 = agent(&db, "alpha").await;
+    let mut forgetter3 = connect(&db.owner_dsn()).await;
+    let forgetter3_pid: i32 = one(&forgetter3, "SELECT pg_backend_pid()", &[]).await;
+    let wb3_tx = writer3.transaction().await.unwrap();
+    let hold_wb_id: i64 = wb3_tx
+        .query_one(
+            "SELECT world.state_whereabouts(
+                'pine terrace', 'evenings', ARRAY['Fridays'], '2026-12-03'::date,
+                'msg:alpha:hold-wb', $1, $2, NULL, '2026-12-03T18:00:00Z'::timestamptz
+            )",
+            &[&m_hold_wb_rev, &m_hold_wb],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let fg3_task = tokio::spawn(async move {
+        let tx = forgetter3.transaction().await.unwrap();
+        tx.execute(
+            "UPDATE talk.messages SET forgotten_at = now(), content = '', content_sha256 = 'forgotten'
+             WHERE message_id = $1",
+            &[&m_hold_wb],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    });
+    wait_until_lock_waiting(&owner, forgetter3_pid).await;
+    wb3_tx.commit().await.unwrap();
+    fg3_task.await.unwrap();
+
+    let after_hold = store
+        .scoped(&alpha, async |tx| {
+            tastes::inspect_internal(tx, hold_wb_id).await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    check! {
+        after_hold.record.status => TasteStatus::Candidate;
+        after_hold.record.whereabouts_time => None;
+        after_hold.evidence.is_empty() => true;
+    }
+    let list_after = store
+        .scoped(&alpha, async |tx| tastes::list_for_agent(tx).await)
+        .await
+        .unwrap();
+    assert!(!list_after.iter().any(|r| r.label == "green tea"
+        || r.label == "matcha tea"
+        || r.label == "harbor porch"
+        || r.label == "canal bench"));
+}

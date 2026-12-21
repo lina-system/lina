@@ -625,6 +625,40 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION world.recompute_taste_state(text, bigint, timestamptz) FROM PUBLIC, lina_app;
 
+-- Lock and validate a cited talk.messages source inside schema talk so World functions verify
+-- liveness, revision, owning agent, and optional owner speaker without cross-domain table reads.
+CREATE FUNCTION talk.lock_taste_message_source(
+    p_agent_id text,
+    p_message_id bigint,
+    p_expected_revision text,
+    p_require_owner boolean
+) RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_ok boolean := false;
+BEGIN
+    IF p_message_id IS NULL THEN
+        RETURN true;
+    END IF;
+    PERFORM 1
+    FROM talk.messages AS m
+    WHERE m.message_id = p_message_id
+      AND m.agent_id = p_agent_id
+    FOR SHARE;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+    SELECT m.forgotten_at IS NULL
+           AND (m.message_id::text || ':' || m.xmin::text) = btrim(p_expected_revision)
+           AND (NOT p_require_owner OR m.speaker = 'owner')
+      INTO v_ok
+    FROM talk.messages AS m
+    WHERE m.message_id = p_message_id
+      AND m.agent_id = p_agent_id;
+    RETURN coalesce(v_ok, false);
+END $$;
+REVOKE ALL ON FUNCTION talk.lock_taste_message_source(text, bigint, text, boolean) FROM PUBLIC, lina_app;
+
 -- 8. World writer functions (callable by lina_app strictly inside the calling agent's scope).
 CREATE FUNCTION world.record_taste_evidence(
     p_record_kind text,
@@ -724,6 +758,17 @@ BEGIN
     END IF;
     IF p_source_kind = 'person_entry' THEN
         RAISE EXCEPTION 'use world.state_whereabouts for owner-stated whereabouts'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    -- Lock order: talk.messages -> world.shared_events -> world.observations -> world.tastes.
+    IF p_message_id IS NOT NULL AND NOT talk.lock_taste_message_source(
+        v_agent,
+        p_message_id,
+        p_source_revision,
+        false
+    ) THEN
+        RAISE EXCEPTION 'cited source message is missing, forgotten, stale, or not owned by the calling agent'
             USING ERRCODE = 'check_violation';
     END IF;
 
@@ -908,6 +953,15 @@ BEGIN
     END LOOP;
     IF p_source_ref IS NULL OR btrim(p_source_ref) = '' OR p_source_revision IS NULL OR btrim(p_source_revision) = '' THEN
         RAISE EXCEPTION 'source_ref and source_revision must not be blank'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF NOT talk.lock_taste_message_source(
+        v_agent,
+        p_message_id,
+        p_source_revision,
+        true
+    ) THEN
+        RAISE EXCEPTION 'owner whereabouts source message is missing, forgotten, stale, or not from the owner'
             USING ERRCODE = 'check_violation';
     END IF;
 
