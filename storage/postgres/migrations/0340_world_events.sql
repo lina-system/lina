@@ -14,6 +14,7 @@
 --         world.record_heard_observation_from_obs(uuid, text, uuid, text, timestamptz),
 --         world.commit_event(uuid, text, timestamptz, text[], text, uuid, text, jsonb, text[], text, jsonb),
 --         world.dependent_events(uuid),
+--         world.lock_verified_observations(text, uuid[]),
 --         world.verified_observations(text, uuid[]),
 --         world.root_sources(uuid[]),
 --         world.valid_outcome(jsonb),
@@ -304,6 +305,45 @@ CREATE FUNCTION world.verified_observations(p_agent_id text, p_observation_ids u
 $$;
 REVOKE ALL ON FUNCTION world.verified_observations(text, uuid[]) FROM PUBLIC, lina_app;
 
+-- Locking counterpart used by interpretation writes and recomputes to serialize against
+-- world.correct_event and world.withdraw_event. Lock order: world.events -> world.observations.
+CREATE FUNCTION world.lock_verified_observations(p_agent_id text, p_observation_ids uuid[])
+    RETURNS TABLE (
+        observation_id uuid,
+        event_id uuid,
+        event_revision integer,
+        root_source_keys text[]
+    )
+    LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_obs_ids uuid[] := coalesce(p_observation_ids, '{}'::uuid[]);
+    v_event_ids uuid[];
+BEGIN
+    SELECT coalesce(array_agg(DISTINCT o.event_id ORDER BY o.event_id), '{}'::uuid[])
+      INTO v_event_ids
+    FROM world.observations AS o
+    WHERE o.observation_id = ANY (v_obs_ids)
+      AND o.agent_id = p_agent_id;
+
+    PERFORM 1
+    FROM world.events AS e
+    WHERE e.event_id = ANY (v_event_ids)
+    ORDER BY e.event_id
+    FOR SHARE;
+
+    PERFORM 1
+    FROM world.observations AS o
+    WHERE o.observation_id = ANY (v_obs_ids)
+      AND o.agent_id = p_agent_id
+    ORDER BY o.observation_id
+    FOR SHARE;
+
+    RETURN QUERY
+    SELECT vo.observation_id, vo.event_id, vo.event_revision, vo.root_source_keys
+    FROM world.verified_observations(p_agent_id, v_obs_ids) AS vo;
+END $$;
+REVOKE ALL ON FUNCTION world.lock_verified_observations(text, uuid[]) FROM PUBLIC, lina_app;
+
 CREATE FUNCTION world.dependent_events(p_root_event_id uuid) RETURNS uuid[]
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     WITH RECURSIVE deps(event_id, path) AS (
@@ -375,7 +415,7 @@ BEGIN
 
     WITH verified AS (
         SELECT vo.observation_id, vo.event_id, vo.root_source_keys
-        FROM world.verified_observations(v_agent, v_obs) AS vo
+        FROM world.lock_verified_observations(v_agent, v_obs) AS vo
     ),
     keys AS (
         SELECT DISTINCT k
@@ -502,6 +542,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_agent text := public.lina_current_agent();
     v_at timestamptz := coalesce(p_at, now());
+    v_obs_ids uuid[];
     v_rec record;
     v_verified_count integer;
     v_events uuid[];
@@ -516,20 +557,23 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
-    SELECT wi.*
-      INTO v_rec
+    -- Read surviving observation ids without locking memory first so the lock order matches
+    -- world.correct_event / world.withdraw_event (events -> observations -> interpretations).
+    SELECT wi.observation_ids
+      INTO v_obs_ids
     FROM memory.world_interpretations AS wi
     WHERE wi.interpretation_id = p_interpretation_id
       AND wi.agent_id = v_agent
-    FOR UPDATE;
+      AND wi.state = 'stale'
+      AND wi.revision = p_expected_revision;
 
-    IF NOT FOUND OR v_rec.state <> 'stale' OR v_rec.revision <> p_expected_revision THEN
+    IF NOT FOUND THEN
         RETURN false;
     END IF;
 
     WITH verified AS (
         SELECT vo.observation_id, vo.event_id, vo.root_source_keys
-        FROM world.verified_observations(v_agent, v_rec.observation_ids) AS vo
+        FROM world.lock_verified_observations(v_agent, v_obs_ids) AS vo
     ),
     keys AS (
         SELECT DISTINCT k
@@ -541,7 +585,19 @@ BEGIN
            (SELECT coalesce(array_agg(k ORDER BY k), '{}'::text[]) FROM keys)
       INTO v_verified_count, v_events, v_sources;
 
-    IF v_verified_count <> cardinality(v_rec.observation_ids) OR cardinality(v_sources) = 0 THEN
+    SELECT wi.*
+      INTO v_rec
+    FROM memory.world_interpretations AS wi
+    WHERE wi.interpretation_id = p_interpretation_id
+      AND wi.agent_id = v_agent
+    FOR UPDATE;
+
+    IF NOT FOUND
+       OR v_rec.state <> 'stale'
+       OR v_rec.revision <> p_expected_revision
+       OR v_rec.observation_ids IS DISTINCT FROM v_obs_ids
+       OR v_verified_count <> cardinality(v_obs_ids)
+       OR cardinality(v_sources) = 0 THEN
         RETURN false;
     END IF;
 
@@ -624,6 +680,12 @@ BEGIN
       INTO v_made_from
     FROM unnest(coalesce(p_made_from, '{}'::text[])) AS k;
 
+    PERFORM 1
+    FROM world.events AS e
+    WHERE 'world:event:' || e.event_id::text = ANY (v_made_from)
+    ORDER BY e.event_id
+    FOR SHARE;
+
     IF EXISTS (
         SELECT 1
         FROM unnest(v_made_from) AS k
@@ -702,10 +764,24 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
+    SELECT o.event_id INTO v_ev
+    FROM world.observations AS o
+    WHERE o.observation_id = p_source_observation_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'source observation is missing or inactive'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    PERFORM 1
+    FROM world.events AS e
+    WHERE e.event_id = v_ev.event_id
+    FOR SHARE;
+
     SELECT o.* INTO v_src
     FROM world.observations AS o
     WHERE o.observation_id = p_source_observation_id
-      AND o.state = 'active';
+      AND o.state = 'active'
+    FOR SHARE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'source observation is missing or inactive'
             USING ERRCODE = 'check_violation';
@@ -763,20 +839,22 @@ BEGIN
     SELECT e.* INTO v_ev
     FROM world.events AS e
     WHERE e.event_id = p_event_id
-      AND e.state = 'active';
+      AND e.state = 'active'
+    FOR SHARE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'event is missing or withdrawn'
             USING ERRCODE = 'check_violation';
     END IF;
 
-    IF NOT EXISTS (
-        SELECT 1
-        FROM world.observations AS o
-        WHERE o.event_id = p_event_id
-          AND o.event_revision = v_ev.revision
-          AND o.agent_id = btrim(p_author_agent)
-          AND o.state = 'active'
-    ) THEN
+    PERFORM 1
+    FROM world.observations AS o
+    WHERE o.event_id = p_event_id
+      AND o.event_revision = v_ev.revision
+      AND o.agent_id = btrim(p_author_agent)
+      AND o.state = 'active'
+    ORDER BY o.observation_id
+    FOR SHARE;
+    IF NOT FOUND THEN
         RAISE EXCEPTION 'author has no active observation for this event revision'
             USING ERRCODE = 'insufficient_privilege';
     END IF;
@@ -862,6 +940,19 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
+    SELECT p.event_id INTO v_post
+    FROM world.posts AS p
+    WHERE p.post_id = p_post_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'post is missing, withdrawn, or based on a superseded event revision'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    PERFORM 1
+    FROM world.events AS e
+    WHERE e.event_id = v_post.event_id
+    FOR SHARE;
+
     SELECT p.* INTO v_post
     FROM world.posts AS p
     JOIN world.events AS e
@@ -869,7 +960,8 @@ BEGIN
     WHERE p.post_id = p_post_id
       AND p.state = 'published'
       AND e.state = 'active'
-      AND e.revision = p.event_revision;
+      AND e.revision = p.event_revision
+    FOR SHARE OF p;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'post is missing, withdrawn, or based on a superseded event revision'
             USING ERRCODE = 'check_violation';
@@ -927,10 +1019,16 @@ DECLARE
     v_obs_id uuid;
     v_new_obs_ids uuid[] := '{}'::uuid[];
 BEGIN
+    v_all_events := world.dependent_events(p_event_id);
+    PERFORM 1
+    FROM world.events AS e
+    WHERE e.event_id = ANY (v_all_events)
+    ORDER BY e.event_id
+    FOR UPDATE;
+
     SELECT e.* INTO v_ev
     FROM world.events AS e
-    WHERE e.event_id = p_event_id
-    FOR UPDATE;
+    WHERE e.event_id = p_event_id;
     IF NOT FOUND OR v_ev.state <> 'active' THEN
         RAISE EXCEPTION 'event is missing or withdrawn'
             USING ERRCODE = 'check_violation';
@@ -985,17 +1083,10 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
-    v_all_events := world.dependent_events(p_event_id);
     SELECT coalesce(array_agg(id ORDER BY id), '{}'::uuid[])
       INTO v_child_events
     FROM unnest(v_all_events) AS id
     WHERE id <> p_event_id;
-
-    PERFORM 1
-    FROM world.events AS e
-    WHERE e.event_id = ANY (v_child_events)
-    ORDER BY e.event_id
-    FOR UPDATE;
 
     WITH updated_children AS (
         UPDATE world.events AS e
@@ -1020,12 +1111,27 @@ BEGIN
           AND (
               k = 'world:event:' || p_event_id::text
               OR k = ANY (ARRAY(SELECT 'world:event:' || id::text FROM unnest(v_child_events) AS id))
-              OR NOT EXISTS (
-                  SELECT 1
-                  FROM world.events AS e
-                  WHERE 'world:event:' || e.event_id::text = k
-                    AND e.state = 'active'
-              )
+          )
+    ) THEN
+        RAISE EXCEPTION 'made_from references a missing, cyclic, or withdrawn world event'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    PERFORM 1
+    FROM world.events AS e
+    WHERE 'world:event:' || e.event_id::text = ANY (v_made_from)
+    ORDER BY e.event_id
+    FOR SHARE;
+
+    IF EXISTS (
+        SELECT 1
+        FROM unnest(v_made_from) AS k
+        WHERE starts_with(k, 'world:event:')
+          AND NOT EXISTS (
+              SELECT 1
+              FROM world.events AS e
+              WHERE 'world:event:' || e.event_id::text = k
+                AND e.state = 'active'
           )
     ) THEN
         RAISE EXCEPTION 'made_from references a missing, cyclic, or withdrawn world event'
@@ -1129,10 +1235,16 @@ DECLARE
     v_obs uuid[];
     v_posts uuid[];
 BEGIN
+    v_all_events := world.dependent_events(p_event_id);
+    PERFORM 1
+    FROM world.events AS e
+    WHERE e.event_id = ANY (v_all_events)
+    ORDER BY e.event_id
+    FOR UPDATE;
+
     SELECT e.* INTO v_ev
     FROM world.events AS e
-    WHERE e.event_id = p_event_id
-    FOR UPDATE;
+    WHERE e.event_id = p_event_id;
     IF NOT FOUND THEN
         RETURN QUERY SELECT '{}'::uuid[], '{}'::uuid[], '{}'::uuid[];
         RETURN;
@@ -1145,13 +1257,6 @@ BEGIN
         RETURN QUERY SELECT '{}'::uuid[], '{}'::uuid[], '{}'::uuid[];
         RETURN;
     END IF;
-
-    v_all_events := world.dependent_events(p_event_id);
-    PERFORM 1
-    FROM world.events AS e
-    WHERE e.event_id = ANY (v_all_events)
-    ORDER BY e.event_id
-    FOR UPDATE;
 
     WITH withdrawn_events AS (
         UPDATE world.events AS e

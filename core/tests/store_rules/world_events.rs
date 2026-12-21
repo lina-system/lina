@@ -16,28 +16,29 @@ use uuid::Uuid;
 
 use crate::*;
 
-async fn commit_regular_event(
-    owner: &Client,
-    occurred_at: &str,
-    participants: &[&str],
-    cause: &str,
-    summary: &str,
-    made_from: &[&str],
-    trust_grade: &str,
+struct RegularEvent<'a> {
+    occurred_at: &'a str,
+    participants: &'a [&'a str],
+    cause: &'a str,
+    summary: &'a str,
+    made_from: &'a [&'a str],
+    trust_grade: &'a str,
     views: serde_json::Value,
-) -> (Uuid, i32, Vec<Uuid>) {
+}
+
+async fn commit_regular_event(owner: &Client, ev: RegularEvent<'_>) -> (Uuid, i32, Vec<Uuid>) {
     let row = owner
         .query_one(
             "SELECT event_id, revision, observation_ids
              FROM world.commit_event(NULL, 'event', $1::text::timestamptz, $2, $3, NULL, $4, NULL, $5, $6, $7)",
             &[
-                &occurred_at,
-                &participants,
-                &cause,
-                &summary,
-                &made_from,
-                &trust_grade,
-                &views,
+                &ev.occurred_at,
+                &ev.participants,
+                &ev.cause,
+                &ev.summary,
+                &ev.made_from,
+                &ev.trust_grade,
+                &ev.views,
             ],
         )
         .await
@@ -53,13 +54,15 @@ async fn shared_event_is_written_only_by_world_and_keeps_identity_time_participa
 
     let (event_id, revision, obs_ids) = commit_regular_event(
         &owner,
-        "2026-12-01T09:00:00Z",
-        &["beta", "alpha", "alpha"],
-        "morning_rain",
-        "Shared shelter at the lantern cafe.",
-        &[],
-        "external",
-        json!({"alpha": "Met beta under the awning.", "beta": "Met alpha under the awning."}),
+        RegularEvent {
+            occurred_at: "2026-12-01T09:00:00Z",
+            participants: &["beta", "alpha", "alpha"],
+            cause: "morning_rain",
+            summary: "Shared shelter at the lantern cafe.",
+            made_from: &[],
+            trust_grade: "external",
+            views: json!({"alpha": "Met beta under the awning.", "beta": "Met alpha under the awning."}),
+        },
     )
     .await;
 
@@ -94,16 +97,18 @@ async fn observations_isolate_two_participants_and_absent_agent_with_heard_sourc
     let (db, owner) = open_owner("world_events_observations").await;
     let (event_id, _, obs_ids) = commit_regular_event(
         &owner,
-        "2026-12-01T10:00:00Z",
-        &["alpha", "beta"],
-        "secret_event_cause",
-        "Private summary with hidden detail",
-        &[],
-        "external",
-        json!({
-            "alpha": "Alpha saw a blue umbrella.",
-            "beta": "Beta heard footsteps in the lane."
-        }),
+        RegularEvent {
+            occurred_at: "2026-12-01T10:00:00Z",
+            participants: &["alpha", "beta"],
+            cause: "secret_event_cause",
+            summary: "Private summary with hidden detail",
+            made_from: &[],
+            trust_grade: "external",
+            views: json!({
+                "alpha": "Alpha saw a blue umbrella.",
+                "beta": "Beta heard footsteps in the lane."
+            }),
+        },
     )
     .await;
 
@@ -184,16 +189,18 @@ async fn two_agents_keep_distinct_interpretations_without_mutating_event_or_sibl
     let (db, owner) = open_owner("world_events_interpretations").await;
     let (event_id, _, obs_ids) = commit_regular_event(
         &owner,
-        "2026-12-01T12:00:00Z",
-        &["alpha", "beta"],
-        "late_arrival",
-        "Beta arrived ten minutes after noon.",
-        &[],
-        "external",
-        json!({
-            "alpha": "Waited ten minutes for beta.",
-            "beta": "Arrived ten minutes after noon."
-        }),
+        RegularEvent {
+            occurred_at: "2026-12-01T12:00:00Z",
+            participants: &["alpha", "beta"],
+            cause: "late_arrival",
+            summary: "Beta arrived ten minutes after noon.",
+            made_from: &[],
+            trust_grade: "external",
+            views: json!({
+                "alpha": "Waited ten minutes for beta.",
+                "beta": "Arrived ten minutes after noon."
+            }),
+        },
     )
     .await;
     let (alpha_obs, beta_obs) = (obs_ids[0], obs_ids[1]);
@@ -361,13 +368,15 @@ async fn retelling_the_same_event_or_shared_original_counts_as_one_source() {
     let (db, owner) = open_owner("world_events_retelling").await;
     let (e1, _, obs1) = commit_regular_event(
         &owner,
-        "2026-12-01T15:00:00Z",
-        &["alpha", "beta"],
-        "rumor",
-        "The bakery changed its closing hour.",
-        &[],
-        "external",
-        json!({"alpha": "Bakery closed early.", "beta": "Bakery closed early."}),
+        RegularEvent {
+            occurred_at: "2026-12-01T15:00:00Z",
+            participants: &["alpha", "beta"],
+            cause: "rumor",
+            summary: "The bakery changed its closing hour.",
+            made_from: &[],
+            trust_grade: "external",
+            views: json!({"alpha": "Bakery closed early.", "beta": "Bakery closed early."}),
+        },
     )
     .await;
     let p1: Uuid = one(
@@ -398,13 +407,15 @@ async fn retelling_the_same_event_or_shared_original_counts_as_one_source() {
     let e1_ref = format!("world:event:{e1}");
     let (_, _, obs_retell) = commit_regular_event(
         &owner,
-        "2026-12-01T17:00:00Z",
-        &["gamma"],
-        "retelling",
-        "Gamma retold the bakery story.",
-        &[e1_ref.as_str()],
-        "external",
-        json!({"gamma": "Retold the bakery story."}),
+        RegularEvent {
+            occurred_at: "2026-12-01T17:00:00Z",
+            participants: &["gamma"],
+            cause: "retelling",
+            summary: "Gamma retold the bakery story.",
+            made_from: &[e1_ref.as_str()],
+            trust_grade: "external",
+            views: json!({"gamma": "Retold the bakery story."}),
+        },
     )
     .await;
 
@@ -425,24 +436,28 @@ async fn retelling_the_same_event_or_shared_original_counts_as_one_source() {
     // Two distinct events derived from the same upstream original still count as one source.
     let (_, _, obs_orig_a) = commit_regular_event(
         &owner,
-        "2026-12-01T18:00:00Z",
-        &["gamma"],
-        "from_msg_a",
-        "First note from msg 42.",
-        &["msg:42:42:100"],
-        "external",
-        json!({"gamma": "First note from msg 42."}),
+        RegularEvent {
+            occurred_at: "2026-12-01T18:00:00Z",
+            participants: &["gamma"],
+            cause: "from_msg_a",
+            summary: "First note from msg 42.",
+            made_from: &["msg:42:42:100"],
+            trust_grade: "external",
+            views: json!({"gamma": "First note from msg 42."}),
+        },
     )
     .await;
     let (_, _, obs_orig_b) = commit_regular_event(
         &owner,
-        "2026-12-01T18:05:00Z",
-        &["gamma"],
-        "from_msg_b",
-        "Second note from msg 42.",
-        &["msg:42:42:100"],
-        "external",
-        json!({"gamma": "Second note from msg 42."}),
+        RegularEvent {
+            occurred_at: "2026-12-01T18:05:00Z",
+            participants: &["gamma"],
+            cause: "from_msg_b",
+            summary: "Second note from msg 42.",
+            made_from: &["msg:42:42:100"],
+            trust_grade: "external",
+            views: json!({"gamma": "Second note from msg 42."}),
+        },
     )
     .await;
     let shared_row = gamma
@@ -461,13 +476,15 @@ async fn retelling_the_same_event_or_shared_original_counts_as_one_source() {
     // Adding an unrelated event raises the independent source count to 2.
     let (e_indep, _, obs_indep) = commit_regular_event(
         &owner,
-        "2026-12-01T19:00:00Z",
-        &["gamma"],
-        "separate_visit",
-        "Gamma walked past a shuttered door.",
-        &[],
-        "external",
-        json!({"gamma": "Saw the door shuttered."}),
+        RegularEvent {
+            occurred_at: "2026-12-01T19:00:00Z",
+            participants: &["gamma"],
+            cause: "separate_visit",
+            summary: "Gamma walked past a shuttered door.",
+            made_from: &[],
+            trust_grade: "external",
+            views: json!({"gamma": "Saw the door shuttered."}),
+        },
     )
     .await;
     let two_row = gamma
@@ -815,13 +832,15 @@ async fn server_sets_fiction_origin_separate_from_trust_grade_and_blocks_marking
     let (db, owner) = open_owner("world_events_origin_immutable").await;
     let (event_id, _, obs_ids) = commit_regular_event(
         &owner,
-        "2026-12-01T20:00:00Z",
-        &["alpha"],
-        "owner_cited_story",
-        "A fictional scene built near an owner grade.",
-        &[],
-        "owner",
-        json!({"alpha": "Fictional walk with owner trust grade."}),
+        RegularEvent {
+            occurred_at: "2026-12-01T20:00:00Z",
+            participants: &["alpha"],
+            cause: "owner_cited_story",
+            summary: "A fictional scene built near an owner grade.",
+            made_from: &[],
+            trust_grade: "owner",
+            views: json!({"alpha": "Fictional walk with owner trust grade."}),
+        },
     )
     .await;
     let post_id: Uuid = one(
@@ -859,5 +878,234 @@ async fn server_sets_fiction_origin_separate_from_trust_grade_and_blocks_marking
         "UPDATE memory.world_interpretations SET origin = 'real'";
         "INSERT INTO world.events (occurred_at, participants, cause, summary, origin) VALUES (now(), ARRAY['alpha'], 'c', 's', 'real')";
         "INSERT INTO memory.world_interpretations (agent_id, subject_key, event_ids, observation_ids, source_keys, independent_source_count, text, origin) VALUES ('alpha', 's', ARRAY[gen_random_uuid()], ARRAY[gen_random_uuid()], ARRAY['k'], 1, 't', 'real')";
+    }
+}
+
+async fn wait_until_lock_waiting(observer: &Client, backend_pid: i32) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let waiting: bool = one(
+            observer,
+            "SELECT coalesce((SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = $1), false)",
+            &[&backend_pid],
+        )
+        .await;
+        if waiting {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "backend {backend_pid} never waited on a lock"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn concurrent_interpretation_write_serializes_with_event_withdrawal_and_correction() {
+    let (db, owner) = open_owner("world_events_concurrent_withdraw").await;
+
+    // Interleaving 1: alpha records an interpretation and holds its transaction open;
+    // owner starts withdrawal, waits on alpha's source lock, then alpha commits and owner
+    // must withdraw the newly committed interpretation instead of leaving it active.
+    let (e1, _, obs1) = commit_regular_event(
+        &owner,
+        RegularEvent {
+            occurred_at: "2026-12-01T09:00:00Z",
+            participants: &["alpha"],
+            cause: "rain",
+            summary: "Walk in the rain.",
+            made_from: &[],
+            trust_grade: "external",
+            views: json!({"alpha": "Got caught in the rain."}),
+        },
+    )
+    .await;
+
+    let mut alpha = agent(&db, "alpha").await;
+    let mut withdrawer = connect(&db.owner_dsn()).await;
+    let withdrawer_pid: i32 = one(&withdrawer, "SELECT pg_backend_pid()", &[]).await;
+
+    let alpha_tx = alpha.transaction().await.unwrap();
+    let interp_id: Uuid = alpha_tx
+        .query_one(
+            "SELECT interpretation_id
+             FROM memory.record_world_interpretation(NULL, 'rain', $1, 'Will dry off soon.', 'external', now())",
+            &[&vec![obs1[0]]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    let withdraw_task = tokio::spawn(async move {
+        let tx = withdrawer.transaction().await.unwrap();
+        let row = tx
+            .query_one(
+                "SELECT withdrawn_event_ids FROM world.withdraw_event($1, 1, '2026-12-01T10:00:00Z')",
+                &[&e1],
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        row.get::<_, Vec<Uuid>>(0)
+    });
+
+    wait_until_lock_waiting(&owner, withdrawer_pid).await;
+    alpha_tx.commit().await.unwrap();
+    let withdrawn_events = withdraw_task.await.unwrap();
+    check! {
+        withdrawn_events => vec![e1];
+        r2::<String, String>(
+            &alpha,
+            "SELECT state, text FROM memory.world_interpretations WHERE interpretation_id = $1",
+            &[&interp_id],
+        ).await => ("withdrawn".into(), "".into());
+    }
+
+    // Interleaving 2: owner corrects E2 without committing; alpha tries to record an
+    // interpretation from the rev 1 observation and waits on owner's event lock; once owner
+    // commits rev 2, alpha's insert must fail rather than creating an active stale row.
+    let (e2, _, obs2) = commit_regular_event(
+        &owner,
+        RegularEvent {
+            occurred_at: "2026-12-02T09:00:00Z",
+            participants: &["alpha"],
+            cause: "typo",
+            summary: "Original summary.",
+            made_from: &[],
+            trust_grade: "external",
+            views: json!({"alpha": "Original view."}),
+        },
+    )
+    .await;
+
+    let mut corrector = connect(&db.owner_dsn()).await;
+    let mut alpha2 = agent(&db, "alpha").await;
+    let alpha2_pid: i32 = one(&alpha2, "SELECT pg_backend_pid()", &[]).await;
+
+    let correct_tx = corrector.transaction().await.unwrap();
+    correct_tx
+        .query_one(
+            "SELECT new_revision FROM world.correct_event(
+                $1, 1, '2026-12-02T09:00:00Z', ARRAY['alpha'], 'fixed',
+                'Corrected summary.', NULL, '{}', 'external', '{\"alpha\":\"Corrected view.\"}',
+                '2026-12-02T09:30:00Z'
+            )",
+            &[&e2],
+        )
+        .await
+        .unwrap();
+
+    let insert_task = tokio::spawn(async move {
+        let tx = alpha2.transaction().await.unwrap();
+        let res = tx
+            .query_one(
+                "SELECT interpretation_id
+                 FROM memory.record_world_interpretation(NULL, 'typo', $1, 'Stale read.', 'external', now())",
+                &[&vec![obs2[0]]],
+            )
+            .await;
+        if res.is_ok() {
+            tx.commit().await.unwrap();
+        }
+        res
+    });
+
+    wait_until_lock_waiting(&owner, alpha2_pid).await;
+    correct_tx.commit().await.unwrap();
+    check! {
+        err_code(insert_task.await.unwrap()) => SqlState::CHECK_VIOLATION;
+        count_of(
+            &alpha,
+            "SELECT count(*) FROM memory.world_interpretations WHERE state = 'active'",
+            &[],
+        ).await => 0;
+    }
+
+    // Interleaving 3: alpha recomputes a stale mixed interpretation while owner withdraws its
+    // surviving event; owner waits on alpha's source lock, then withdraws the recomputed row.
+    let (e3, _, obs3) = commit_regular_event(
+        &owner,
+        RegularEvent {
+            occurred_at: "2026-12-03T09:00:00Z",
+            participants: &["alpha"],
+            cause: "first",
+            summary: "First event.",
+            made_from: &[],
+            trust_grade: "external",
+            views: json!({"alpha": "First view."}),
+        },
+    )
+    .await;
+    let (e4, _, obs4) = commit_regular_event(
+        &owner,
+        RegularEvent {
+            occurred_at: "2026-12-03T10:00:00Z",
+            participants: &["alpha"],
+            cause: "second",
+            summary: "Second event.",
+            made_from: &[],
+            trust_grade: "external",
+            views: json!({"alpha": "Second view."}),
+        },
+    )
+    .await;
+    let mixed_id: Uuid = one(
+        &alpha,
+        "SELECT interpretation_id
+         FROM memory.record_world_interpretation(NULL, 'mixed', $1, 'Both events.', 'external', now())",
+        &[&vec![obs3[0], obs4[0]]],
+    )
+    .await;
+    owner
+        .query_one(
+            "SELECT * FROM world.withdraw_event($1, 1, '2026-12-03T11:00:00Z')",
+            &[&e3],
+        )
+        .await
+        .unwrap();
+    let stale_rev: i32 = one(
+        &alpha,
+        "SELECT revision FROM memory.world_interpretations WHERE interpretation_id = $1",
+        &[&mixed_id],
+    )
+    .await;
+
+    let mut withdrawer2 = connect(&db.owner_dsn()).await;
+    let withdrawer2_pid: i32 = one(&withdrawer2, "SELECT pg_backend_pid()", &[]).await;
+    let alpha_recompute_tx = alpha.transaction().await.unwrap();
+    let recomputed: bool = alpha_recompute_tx
+        .query_one(
+            "SELECT memory.recompute_world_interpretation($1, $2, 'Only second remains.', now())",
+            &[&mixed_id, &stale_rev],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(recomputed);
+
+    let withdraw2_task = tokio::spawn(async move {
+        let tx = withdrawer2.transaction().await.unwrap();
+        let row = tx
+            .query_one(
+                "SELECT withdrawn_event_ids FROM world.withdraw_event($1, 1, '2026-12-03T12:00:00Z')",
+                &[&e4],
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        row.get::<_, Vec<Uuid>>(0)
+    });
+
+    wait_until_lock_waiting(&owner, withdrawer2_pid).await;
+    alpha_recompute_tx.commit().await.unwrap();
+    let withdrawn_e4 = withdraw2_task.await.unwrap();
+    check! {
+        withdrawn_e4 => vec![e4];
+        r2::<String, String>(
+            &alpha,
+            "SELECT state, text FROM memory.world_interpretations WHERE interpretation_id = $1",
+            &[&mixed_id],
+        ).await => ("withdrawn".into(), "".into());
     }
 }
