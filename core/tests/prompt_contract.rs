@@ -122,6 +122,7 @@ enum PartKind {
     SubagentBlock,
     WorkerSystem,
     PerTurnHead,
+    HiddenNote,
     SkillsNote,
     Playbook,
     WorldSlot,
@@ -149,6 +150,7 @@ impl PartKind {
             "subagent_block" => Self::SubagentBlock,
             "worker_system" => Self::WorkerSystem,
             "per_turn_head" => Self::PerTurnHead,
+            "hidden_note" => Self::HiddenNote,
             "skills_note" => Self::SkillsNote,
             "playbook" => Self::Playbook,
             "world_slot" => Self::WorldSlot,
@@ -177,6 +179,7 @@ impl PartKind {
             Self::SubagentBlock => "subagent_block",
             Self::WorkerSystem => "worker_system",
             Self::PerTurnHead => "per_turn_head",
+            Self::HiddenNote => "hidden_note",
             Self::SkillsNote => "skills_note",
             Self::Playbook => "playbook",
             Self::WorldSlot => "world_slot",
@@ -211,6 +214,7 @@ const BUDGETS: &[(PartKind, usize)] = &[
     (PartKind::SubagentBlock, 2_000),
     (PartKind::WorkerSystem, 8_000),
     (PartKind::PerTurnHead, 1_200),
+    (PartKind::HiddenNote, 16_000),
     // core/src/platform/assets/skills.rs SKILLS_NOTE_CAP
     (PartKind::SkillsNote, 10_000),
     // core/src/talk/tools/kind.rs:11 BUDGET (2 x 1,500 playbook::PART_MAX + escapes)
@@ -554,6 +558,43 @@ fn split_system_parts(
     }
     flush(&mut current, &mut out);
     out.extend(trailing);
+    out
+}
+
+fn split_say_notes(notes: &str) -> Vec<(PartKind, Placement, String)> {
+    let mut out = Vec::new();
+    let mut current: Option<(PartKind, Placement, Vec<&str>)> = None;
+    let flush = |current: &mut Option<(PartKind, Placement, Vec<&str>)>,
+                 out: &mut Vec<(PartKind, Placement, String)>| {
+        if let Some((kind, placement, paras)) = current.take() {
+            out.push((kind, placement, paras.join("\n\n")));
+        }
+    };
+    for (idx, chunk) in notes.split("\n\n").enumerate() {
+        if chunk.is_empty() {
+            continue;
+        }
+        let next = if chunk.starts_with("[LINA skills]") {
+            Some(PartKind::SkillsNote)
+        } else if chunk.starts_with("[LINA playbook]") {
+            Some(PartKind::Playbook)
+        } else if chunk.starts_with("[LINA ") {
+            Some(PartKind::HiddenNote)
+        } else if idx == 0 {
+            Some(PartKind::PerTurnHead)
+        } else {
+            None
+        };
+        if let Some(kind) = next {
+            flush(&mut current, &mut out);
+            current = Some((kind, Placement::PerTurn, vec![chunk]));
+        } else if let Some((_, _, paras)) = current.as_mut() {
+            paras.push(chunk);
+        } else {
+            current = Some((PartKind::HiddenNote, Placement::PerTurn, vec![chunk]));
+        }
+    }
+    flush(&mut current, &mut out);
     out
 }
 
@@ -1138,6 +1179,32 @@ async fn all_session_kinds_open_frames_tools_and_old_names() {
     for s in &say_owned {
         model_texts.push(("say.text", s));
     }
+    let say_notes_owned: Vec<String> = says
+        .iter()
+        .filter_map(|s| {
+            s["notes"]
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .map(str::to_owned)
+        })
+        .collect();
+    assert!(
+        !say_notes_owned.is_empty(),
+        "expected at least one say.notes frame"
+    );
+    let mut saw_per_turn_head = false;
+    for notes in &say_notes_owned {
+        let note_parts = split_say_notes(notes);
+        if note_parts
+            .iter()
+            .any(|(k, _, _)| *k == PartKind::PerTurnHead)
+        {
+            saw_per_turn_head = true;
+        }
+        validate_assembled_parts(&note_parts);
+        model_texts.push(("say.notes", notes));
+    }
+    assert!(saw_per_turn_head, "expected PerTurnHead inside say.notes");
     let tool_desc_owned: Vec<(String, String)> = [conv_open, goal_open, sub_open, worker]
         .into_iter()
         .flat_map(|o| {
@@ -1256,6 +1323,20 @@ fn budget_table_rejects_over_budget_and_unknown_kind_and_enforces_130_caps() {
         split_err.contains("persona") && split_err.contains("9000") && split_err.contains("8000"),
         "expected cumulative persona overflow, got: {split_err}"
     );
+
+    // Oversized per-turn header in say.notes fails naming per_turn_head and both numbers.
+    let big_head = format!("Today is 2026-12-22.\n{}", "가".repeat(1_250));
+    let head_entries: Vec<(&str, Part)> = split_say_notes(&big_head)
+        .into_iter()
+        .map(|(k, pl, s)| (k.as_str(), Part::from_text(k, pl, &s, 0)))
+        .collect();
+    let head_err = validate_parts(&head_entries).unwrap_err();
+    assert!(
+        head_err.contains("per_turn_head")
+            && head_err.contains("1271")
+            && head_err.contains("1200"),
+        "expected per_turn_head overflow, got: {head_err}"
+    );
 }
 
 #[tokio::test]
@@ -1319,11 +1400,15 @@ async fn growing_korean_supplementary_skill_isolates_other_parts_and_tool_list()
     };
 
     let first_conv = open_goal("Skill baseline").await;
-    wait_until("first goal open captured", async || {
-        (stand_in.of("open").len() == 1).then_some(())
+    wait_until("first goal open and say captured", async || {
+        (stand_in.of("open").len() == 1 && stand_in.of("say").len() == 1).then_some(())
     })
     .await;
     let small_open = stand_in.of("open").into_iter().next().unwrap();
+    let small_say = stand_in.of("say").into_iter().next().unwrap();
+    let small_say_notes = small_say["notes"].as_str().expect("first goal say.notes");
+    assert!(small_say_notes.contains("- arena: Compare options."));
+    assert!(small_say_notes.contains("- swarm: 한글 요약 𐐷 😀."));
     let small_note: String = owner
         .query_one(
             "SELECT content FROM talk.messages WHERE conversation_id = $1 AND native->'skills' = 'true'::jsonb ORDER BY message_id DESC LIMIT 1",
@@ -1336,7 +1421,7 @@ async fn growing_korean_supplementary_skill_isolates_other_parts_and_tool_list()
     assert!(small_note.contains("- swarm: 한글 요약 𐐷 😀."));
 
     let mut small_parts = split_system_parts("goal", small_open["system_prompt"].as_str().unwrap());
-    small_parts.push((PartKind::SkillsNote, Placement::PerTurn, small_note));
+    small_parts.extend(split_say_notes(small_say_notes));
     let small_table = validate_assembled_parts(&small_parts);
     let small_tools = tools_json_string(&small_open);
 
@@ -1349,11 +1434,22 @@ async fn growing_korean_supplementary_skill_isolates_other_parts_and_tool_list()
     .unwrap();
 
     let second_conv = open_goal("Skill overflow").await;
-    wait_until("second goal open captured", async || {
-        (stand_in.of("open").len() >= 2).then_some(())
+    wait_until("second goal open and say captured", async || {
+        (stand_in.of("open").len() >= 2 && stand_in.of("say").len() >= 2).then_some(())
     })
     .await;
     let grown_open = stand_in.of("open").into_iter().nth(1).unwrap();
+    let grown_say = stand_in.of("say").into_iter().nth(1).unwrap();
+    let grown_say_notes = grown_say["notes"].as_str().expect("second goal say.notes");
+    assert!(grown_say_notes.contains("- arena: Compare options."));
+    assert!(
+        grown_say_notes.contains("1 more skill does not fit here and is not shown."),
+        "missing omission line in say.notes: {grown_say_notes}"
+    );
+    assert!(
+        !grown_say_notes.contains("- swarm:"),
+        "oversized skill leaked into say.notes"
+    );
     let grown_note: String = owner
         .query_one(
             "SELECT content FROM talk.messages WHERE conversation_id = $1 AND native->'skills' = 'true'::jsonb ORDER BY message_id DESC LIMIT 1",
@@ -1378,7 +1474,7 @@ async fn growing_korean_supplementary_skill_isolates_other_parts_and_tool_list()
     );
 
     let mut grown_parts = split_system_parts("goal", grown_open["system_prompt"].as_str().unwrap());
-    grown_parts.push((PartKind::SkillsNote, Placement::PerTurn, grown_note));
+    grown_parts.extend(split_say_notes(grown_say_notes));
     let grown_table = validate_assembled_parts(&grown_parts);
     let grown_tools = tools_json_string(&grown_open);
 
