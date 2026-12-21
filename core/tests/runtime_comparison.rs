@@ -1944,10 +1944,41 @@ async fn cancellation_reaps_children_in_both_candidates() {
     );
 }
 
-#[derive(Clone, Copy)]
-enum AdapterKind {
-    Hosted,
-    StepDriven,
+fn replay_lines(rec: &SessionRecord) -> Vec<String> {
+    rec.history
+        .iter()
+        .enumerate()
+        .map(|(i, msg)| {
+            json!({
+                "type": "message",
+                "id": format!("msg-{i}"),
+                "message": {
+                    "role": msg.role,
+                    "content": msg.text,
+                    "call_id": msg.call_id,
+                }
+            })
+            .to_string()
+        })
+        .collect()
+}
+
+fn start_hosted_sm_with_lines(session_id: &str, lines: Vec<String>) -> (Session, Vec<String>) {
+    let expected = lines.len();
+    let (mut sm, _) = Session::start(minimal_open(session_id), lines);
+    let acts = sm.frame(FromEngine::Hello {
+        version: lina_core::wire::frame::VERSION,
+        build: None,
+    });
+    let replayed: Vec<String> = acts
+        .into_iter()
+        .filter_map(|act| match act {
+            Act::Send(ToEngine::Line { line }) => Some(line),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replayed.len(), expected);
+    (sm, replayed)
 }
 
 #[tokio::test]
@@ -1958,108 +1989,226 @@ async fn reversible_migration_switches_adapters_behind_one_authority() {
     auth.set_grant(sid, SYNTHETIC_TOOL, Grant::Allow);
     let tool = CountingTool::new();
 
-    let run_turn = |adapter: AdapterKind, call_id: &'static str, key: &'static str| {
-        let auth = Arc::clone(&auth);
-        let tool = Arc::clone(&tool);
-        async move {
-            let p = ScriptedProvider::new(vec![
-                ModelTurn::CallTool {
-                    call_id: call_id.into(),
-                    key: key.into(),
-                    input_tokens: 10,
-                    output_tokens: 4,
+    // Turn 1: hosted commits user prompt, receipt m1/k1, and assistant reply.
+    let prior_t1 = replay_lines(&auth.load(sid));
+    let (mut sm1, replayed_t1) = start_hosted_sm_with_lines(sid, prior_t1);
+    assert!(replayed_t1.is_empty());
+    assert_eq!(sm1.say("turn-1-hosted", When::Now, None).len(), 1);
+    auth.apply_effects(
+        sid,
+        vec![
+            Effect::AppendMessage(Message {
+                role: "user",
+                text: "turn-1-hosted".into(),
+                call_id: None,
+            }),
+            Effect::RecordUsage {
+                input: 10,
+                output: 4,
+            },
+            Effect::SetPendingToolCall(Some(("m1".into(), "k1".into()))),
+        ],
+    );
+    let _ = sm1.frame(FromEngine::Ask(lina_core::wire::frame::Ask {
+        id: "a1".into(),
+        call: "m1".into(),
+        tool: SYNTHETIC_TOOL.into(),
+        arguments: serde_json::Map::from_iter([("key".into(), json!("k1"))]),
+        tier: Tier::Write,
+        targets: None,
+        server: None,
+        subagent: false,
+        search: false,
+    }));
+    assert_eq!(auth.check_grant(sid, SYNTHETIC_TOOL), Grant::Allow);
+    auth.apply_effects(
+        sid,
+        vec![Effect::SetCallState {
+            call_id: "m1".into(),
+            state: CallState::Attempted,
+        }],
+    );
+    let r1 = tool.execute(sid, "k1").await;
+    auth.apply_effects(
+        sid,
+        vec![
+            Effect::SetCallState {
+                call_id: "m1".into(),
+                state: CallState::Committed {
+                    receipt: r1.clone(),
                 },
-                ModelTurn::Reply {
-                    chunks: vec!["ok".into()],
-                    input_tokens: 12,
-                    output_tokens: 3,
-                },
-            ]);
-            match adapter {
-                AdapterKind::Hosted => {
-                    let mut sm = start_hosted_sm(sid);
-                    assert_eq!(sm.say(call_id, When::Now, None).len(), 1);
-                    let ModelTurn::CallTool {
-                        call_id: cid,
-                        key: k,
-                        input_tokens,
-                        output_tokens,
-                    } = p.next_turn()
-                    else {
-                        unreachable!()
-                    };
-                    auth.apply_effects(
-                        sid,
-                        vec![
-                            Effect::RecordUsage {
-                                input: input_tokens,
-                                output: output_tokens,
-                            },
-                            Effect::SetPendingToolCall(Some((cid.clone(), k.clone()))),
-                        ],
-                    );
-                    let _ = sm.frame(FromEngine::Ask(lina_core::wire::frame::Ask {
-                        id: "a1".into(),
-                        call: cid.clone(),
-                        tool: SYNTHETIC_TOOL.into(),
-                        arguments: serde_json::Map::from_iter([("key".into(), json!(k))]),
-                        tier: Tier::Write,
-                        targets: None,
-                        server: None,
-                        subagent: false,
-                        search: false,
-                    }));
-                    assert_eq!(auth.check_grant(sid, SYNTHETIC_TOOL), Grant::Allow);
-                    auth.apply_effects(
-                        sid,
-                        vec![Effect::SetCallState {
-                            call_id: cid.clone(),
-                            state: CallState::Attempted,
-                        }],
-                    );
-                    let receipt = tool.execute(sid, &k).await;
-                    auth.apply_effects(
-                        sid,
-                        vec![
-                            Effect::SetCallState {
-                                call_id: cid.clone(),
-                                state: CallState::Committed {
-                                    receipt: receipt.clone(),
-                                },
-                            },
-                            Effect::AppendMessage(Message {
-                                role: "tool",
-                                text: receipt,
-                                call_id: Some(cid),
-                            }),
-                            Effect::SetPendingToolCall(None),
-                        ],
-                    );
-                    let _ = sm.verdict("a1".into(), Verdict::Allow, None);
-                    assert_eq!(
-                        resume_hosted_from_authority(&auth, &tool, &p, sid).await,
-                        FinalState::Completed
-                    );
-                }
-                AdapterKind::StepDriven => {
-                    let q = Mutex::new(VecDeque::new());
-                    let st = StepDrivenMachine::new(CrashPoint::None)
-                        .run(&auth, &tool, &p, sid, &q, &q)
-                        .await;
-                    assert_eq!(st, FinalState::Completed);
-                }
-            }
-        }
-    };
+            },
+            Effect::AppendMessage(Message {
+                role: "tool",
+                text: r1.clone(),
+                call_id: Some("m1".into()),
+            }),
+            Effect::SetPendingToolCall(None),
+            Effect::AppendMessage(Message {
+                role: "assistant",
+                text: "reply-1".into(),
+                call_id: None,
+            }),
+            Effect::RecordUsage {
+                input: 12,
+                output: 3,
+            },
+        ],
+    );
+    let _ = sm1.verdict("a1".into(), Verdict::Allow, None);
+    let _ = sm1.frame(settled_frame(1, Outcome::Completed));
+    assert_eq!(tool.stats_for(sid), (1, 0));
 
-    // Turn 1: hosted -> Turn 2: step-driven -> Turn 3: rollback to hosted.
-    run_turn(AdapterKind::Hosted, "m1", "k1").await;
-    run_turn(AdapterKind::StepDriven, "m2", "k2").await;
-    run_turn(AdapterKind::Hosted, "m3", "k3").await;
+    // Switch 1 (hosted -> step-driven):
+    // Step-driven restores prior state from CoreAuthority, reuses committed receipt m1/k1 without re-running it,
+    // and then runs turn 2 (m2/k2) to completion.
+    let loaded_before_t2 = auth.load(sid);
+    assert!(
+        loaded_before_t2
+            .history
+            .iter()
+            .any(|m| m.text == "turn-1-hosted")
+    );
+    assert!(loaded_before_t2.history.iter().any(|m| m.text == "reply-1"));
+    auth.apply_effects(
+        sid,
+        vec![
+            Effect::AppendMessage(Message {
+                role: "user",
+                text: "turn-2-step".into(),
+                call_id: None,
+            }),
+            Effect::SetPendingToolCall(Some(("m1".into(), "k1".into()))),
+        ],
+    );
+    let q = Mutex::new(VecDeque::new());
+    let reuse_p2 = ScriptedProvider::new(vec![
+        ModelTurn::CallTool {
+            call_id: "m2".into(),
+            key: "k2".into(),
+            input_tokens: 10,
+            output_tokens: 4,
+        },
+        ModelTurn::Reply {
+            chunks: vec!["reply-2".into()],
+            input_tokens: 12,
+            output_tokens: 3,
+        },
+    ]);
+    let st2 = StepDrivenMachine::new(CrashPoint::None)
+        .run(&auth, &tool, &reuse_p2, sid, &q, &q)
+        .await;
+    assert_eq!(st2, FinalState::Completed);
+    // m1 was reused from CoreAuthority (not re-executed); only m2 ran.
+    assert_eq!(tool.stats_for(sid), (2, 0));
+    assert_eq!(tool.total_attempts(), 2);
+
+    // Switch 2 (step-driven -> hosted rollback):
+    // Hosted replays all prior lines (from both Turn 1 hosted and Turn 2 step-driven),
+    // reuses committed receipt m2/k2 without re-running it, and then runs Turn 3 (m3/k3).
+    let before_t3 = auth.load(sid);
+    let lines_t3 = replay_lines(&before_t3);
+    let (mut sm3, replayed_t3) = start_hosted_sm_with_lines(sid, lines_t3);
+    let joined_t3 = replayed_t3.join("\n");
+    for expected in [
+        "turn-1-hosted",
+        "reply-1",
+        &r1,
+        "turn-2-step",
+        "receipt-2-mig-1-k2",
+        "reply-2",
+    ] {
+        assert!(
+            joined_t3.contains(expected),
+            "missing replayed state {expected:?}"
+        );
+    }
+    // Replay already-committed call m2 on rollback; authority must reuse receipt without calling tool.
+    auth.apply_effects(
+        sid,
+        vec![Effect::SetPendingToolCall(Some(("m2".into(), "k2".into())))],
+    );
+    let reuse_p3 = ScriptedProvider::new(vec![ModelTurn::Reply {
+        chunks: vec!["reused-m2".into()],
+        input_tokens: 4,
+        output_tokens: 2,
+    }]);
+    assert_eq!(
+        resume_hosted_from_authority(&auth, &tool, &reuse_p3, sid).await,
+        FinalState::Completed
+    );
+    assert_eq!(tool.stats_for(sid), (2, 0));
+    assert_eq!(tool.total_attempts(), 2);
+
+    // Execute Turn 3 (m3/k3) on rolled-back hosted adapter.
+    assert_eq!(sm3.say("turn-3-hosted", When::Now, None).len(), 1);
+    auth.apply_effects(
+        sid,
+        vec![
+            Effect::AppendMessage(Message {
+                role: "user",
+                text: "turn-3-hosted".into(),
+                call_id: None,
+            }),
+            Effect::RecordUsage {
+                input: 10,
+                output: 4,
+            },
+            Effect::SetPendingToolCall(Some(("m3".into(), "k3".into()))),
+        ],
+    );
+    let _ = sm3.frame(FromEngine::Ask(lina_core::wire::frame::Ask {
+        id: "a3".into(),
+        call: "m3".into(),
+        tool: SYNTHETIC_TOOL.into(),
+        arguments: serde_json::Map::from_iter([("key".into(), json!("k3"))]),
+        tier: Tier::Write,
+        targets: None,
+        server: None,
+        subagent: false,
+        search: false,
+    }));
+    assert_eq!(auth.check_grant(sid, SYNTHETIC_TOOL), Grant::Allow);
+    auth.apply_effects(
+        sid,
+        vec![Effect::SetCallState {
+            call_id: "m3".into(),
+            state: CallState::Attempted,
+        }],
+    );
+    let r3 = tool.execute(sid, "k3").await;
+    auth.apply_effects(
+        sid,
+        vec![
+            Effect::SetCallState {
+                call_id: "m3".into(),
+                state: CallState::Committed {
+                    receipt: r3.clone(),
+                },
+            },
+            Effect::AppendMessage(Message {
+                role: "tool",
+                text: r3,
+                call_id: Some("m3".into()),
+            }),
+            Effect::SetPendingToolCall(None),
+        ],
+    );
+    let _ = sm3.verdict("a3".into(), Verdict::Allow, None);
+    let final_p = ScriptedProvider::new(vec![ModelTurn::Reply {
+        chunks: vec!["reply-3".into()],
+        input_tokens: 12,
+        output_tokens: 3,
+    }]);
+    assert_eq!(
+        resume_hosted_from_authority(&auth, &tool, &final_p, sid).await,
+        FinalState::Completed
+    );
 
     let rec = auth.load(sid);
     assert_eq!(tool.stats_for(sid), (3, 0));
-    assert_eq!(rec.usage.calls, 6);
+    assert_eq!(tool.total_attempts(), 3);
+    assert_eq!(rec.usage.calls, 7);
     assert_eq!(rec.receipts.len(), 3);
     assert!(
         rec.receipts
@@ -2067,7 +2216,7 @@ async fn reversible_migration_switches_adapters_behind_one_authority() {
             .all(|s| matches!(s, CallState::Committed { .. }))
     );
     eprintln!(
-        "MIGRATION turns=3 committed=3 duplicates=0 usage_calls={} sequence=hosted->step-driven->hosted",
+        "MIGRATION turns=3 committed=3 duplicates=0 reused=m1,m2 usage_calls={} sequence=hosted->step-driven->hosted",
         rec.usage.calls
     );
 }
