@@ -664,6 +664,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/usage/world": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description World model requests and measured cost grouped by local day, World step, model, and agent, separate from /usage/agents purpose totals. Missing costs are never reported as zero. */
+        get: operations["getWorldUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1657,6 +1674,35 @@ export interface components {
         ValidationError: {
             detail: string;
             errors: components["schemas"]["PathError"][];
+        };
+        WorldUsageRow: {
+            agent: string;
+            /** Format: date */
+            day: string;
+            failed: number;
+            /** @description Sum of reported costs in millionths of a US dollar; null when no request in this bucket reported a cost. */
+            measuredMicroUsd: number | null;
+            missingCost: number;
+            model: string;
+            requests: number;
+            /** @enum {string} */
+            step: "inner_judgment" | "day_generation" | "speak_check" | "pair_exchange" | "picture_review" | "owner_text";
+        };
+        WorldUsageTotals: {
+            failed: number;
+            /** @description Sum of reported costs in millionths of a US dollar; null when no request reported a cost. */
+            measuredMicroUsd: number | null;
+            missingCost: number;
+            requests: number;
+        };
+        WorldUsageView: {
+            at: number;
+            /** Format: date */
+            date: string | null;
+            rows: components["schemas"]["WorldUsageRow"][];
+            total: components["schemas"]["WorldUsageTotals"];
+            version: number;
+            zone: string;
         };
         WriteResult: {
             changes: components["schemas"]["Change"][];
@@ -3001,6 +3047,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CacheBreaksView"];
+                };
+            };
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getWorldUsage: {
+        parameters: {
+            query?: {
+                /** @description Optional local day filter, YYYY-MM-DD, in the person's time zone. */
+                date?: string;
+            };
+            header?: {
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorldUsageView"];
                 };
             };
             304: {

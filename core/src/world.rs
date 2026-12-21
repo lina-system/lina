@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod context;
 pub(crate) mod folders;
+pub mod models;
 pub(crate) mod others;
 
 macro_rules! current_agent_watches {

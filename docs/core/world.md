@@ -83,6 +83,25 @@ When an original changes or is withdrawn, the core coordinates each owning domai
 
 World makes no delivery of its own. A spoken chance goes to the shared platform dispatcher (`core/src/platform/outgoing.rs`, `public.outgoing`), which enforces the single do-not-disturb setting and pacing policy ([outgoing notifications](goals.md#outgoing-notifications-and-pacing)). Delivery to an outside messenger goes through `channels` ([#1914](https://github.com/lina-system/lina/issues/1914)), which receives released rows from the dispatcher and records each sent message once in `channels`.
 
+### Model routing and usage logging
+
+Per the owner decision of 2026-12-18 ([#1951](https://github.com/lina-system/lina/issues/1951)), no pre-call money allowance or cap blocks World calls; conversation turns, goals, and workers stay isolated from World's usage.
+
+`core/src/world/models.rs` holds the single `TABLE` mapping every `WorldStep` to its model tier and reasoning effort:
+
+| Step | Selection tag | Tier | Owner reads text | Default effort |
+| --- | --- | --- | --- | --- |
+| `inner_judgment` | `world:inner_judgment` | `cheap` | No | `low` |
+| `day_generation` | `world:day_generation` | `cheap` | No | `low` |
+| `speak_check` | `world:speak_check` | `cheap` | No | `low` |
+| `pair_exchange` | `world:pair_exchange` | `cheap` | No | `low` |
+| `picture_review` | `world:picture_review` | `cheap` | No | `low` |
+| `owner_text` | `world:owner_text` | `strong` | Yes | `medium` |
+
+`WorldClient::send` (`core/src/platform/models/model/world.rs`) resolves the model and effort exclusively from `TABLE` and accepts no per-call override. Each physical request (including retries, cancelled calls, silent checks, and failed reviews) writes one `public.model_calls` row with `agent_id`, `run_id` set to the World `activity` UUID, `request_id` matching the `x-lina-request-id` header sent to the gateway, `model`, `reasoning_effort`, and `selection = 'world:<step>'`. Until a dedicated `world` purpose exists, `purpose` stores `'judge'` for `inner_judgment`, `speak_check`, and `picture_review`, and `'sentence'` for `day_generation`, `pair_exchange`, and `owner_text`.
+
+`GET /api/lina/usage/world` (optional `?date=YYYY-MM-DD`, respecting the owner's time zone and `day_start_hour`) aggregates World rows by `(day, step, model, agent)` in each agent's own RLS scope. Missing or invalid reported costs count in `missingCost` and yield `measuredMicroUsd: null` rather than zero; a reported `0` counts as measured zero. `GET /api/lina/usage/agents` excludes rows where `selection LIKE 'world:%'` so existing purpose totals stay untouched.
+
 ## Agents and settings
 
 - **[Schema](../store.md#schemas).** `world.agents` stores each agent's identity and runtime settings. `world.person` stores the owner profile, including the default keeper agent `lina_agent`. `world.tastes`, `world.taste_evidence`, `world.taste_events`, and `world.taste_voice_measurements` exist in PostgreSQL for per-agent tastes, and the core neither writes nor reads them yet.
