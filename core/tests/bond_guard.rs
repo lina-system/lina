@@ -435,8 +435,15 @@ async fn unheld_upset_repeated_admission_and_unavailable_judge_are_held_back() {
         message: "msg".to_owned(),
         routine: false,
         owner_talk: true,
+        eligible_social: true,
         attempt: 0,
     };
+    let protected_ctx = TurnContext {
+        eligible_social: false,
+        ..ctx0.clone()
+    };
+    assert!(boundary.needs_check(&ctx0));
+    assert!(!boundary.needs_check(&protected_ctx));
     let draft = DraftReply {
         messages: vec!["Fine, since what I think does not matter.".to_owned()],
     };

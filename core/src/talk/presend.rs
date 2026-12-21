@@ -23,6 +23,8 @@ pub struct TurnContext {
     pub message: String,
     pub routine: bool,
     pub owner_talk: bool,
+    /// True only when `world::context::request_kind` classifies this turn as `EligibleSocial`.
+    pub eligible_social: bool,
     pub attempt: u32,
 }
 

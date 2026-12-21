@@ -199,9 +199,11 @@ CREATE TABLE world.bond_events (
     state text NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'withdrawn')),
     withdrawn_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (agent_id, person_id, episode_key),
     CHECK ((state = 'withdrawn') = (withdrawn_at IS NOT NULL))
 );
+CREATE UNIQUE INDEX bond_events_active_episode
+    ON world.bond_events (agent_id, person_id, episode_key)
+    WHERE state = 'active';
 CREATE INDEX bond_events_pair_active_time
     ON world.bond_events (agent_id, person_id, occurred_at, entry_id)
     WHERE state = 'active';
@@ -695,7 +697,8 @@ BEGIN
     FROM world.bond_events AS e
     WHERE e.agent_id = v_agent
       AND e.person_id = v_person
-      AND e.episode_key = v_ep;
+      AND e.episode_key = v_ep
+      AND e.state = 'active';
     IF FOUND THEN
         SELECT * INTO v_bond
         FROM world.bonds AS b

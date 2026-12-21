@@ -84,9 +84,10 @@ impl BondReplyBoundary {
 
 impl Boundary for BondReplyBoundary {
     fn needs_check(&self, turn: &TurnContext) -> bool {
-        // Check eligible social turns even when no mood holds so an unprovoked upset reply is
-        // still caught by `bond_reply`.
-        self.enabled && turn.owner_talk && !turn.routine
+        // Check only eligible social requests (matching `world::context::request_kind`), even when
+        // no mood holds, so protected work turns are never blocked and unprovoked upset replies on
+        // social turns are still caught by `bond_reply`.
+        self.enabled && turn.eligible_social
     }
 
     fn check<'a>(

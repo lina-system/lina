@@ -706,6 +706,47 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
         .unwrap();
     assert!(after_correct.mood.is_none());
 
+    // A fresh derivation citing the corrected message revision may replace the withdrawn episode
+    // under the same episode_key while keeping the withdrawn row and deduping active repeats.
+    let corrected_rev: String = owner
+        .query_one(
+            "SELECT message_id::text || ':' || xmin::text FROM talk.messages WHERE message_id = $1",
+            &[&msg2],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    store
+        .scoped(&alpha, async |tx| {
+            let mut ev = BondEventInput::deriver_reading(
+                EventKind::RepeatedDislike,
+                "msg-ep-2",
+                day(2026, 12, 20),
+                at + TimeDelta::minutes(2),
+            );
+            ev.message_id = Some(msg2);
+            ev.source_revision = Some(corrected_rev.clone());
+            ev.about_phrase = Some("corrected cause".to_owned());
+            let r_new = bonds::apply(tx, &ev).await.unwrap();
+            assert_eq!(r_new.outcome, ApplyOutcome::Applied);
+            assert_eq!(r_new.mood_name, Some(MoodName::Annoyed));
+            let r_dup = bonds::apply(tx, &ev).await.unwrap();
+            assert_eq!(r_dup.outcome, ApplyOutcome::Duplicate);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (withdrawn_n, active_n) = r2::<i64, i64>(
+        &owner,
+        "SELECT count(*) FILTER (WHERE state = 'withdrawn'),
+                count(*) FILTER (WHERE state = 'active')
+         FROM world.bond_events
+         WHERE agent_id = 'alpha' AND person_id = 'owner' AND episode_key = 'msg-ep-2'",
+        &[],
+    )
+    .await;
+    assert_eq!((withdrawn_n, active_n), (1, 1));
+
     // Late/stale derivation citing the old revision or the forgotten message is rejected.
     let stale_err = store
         .scoped(&alpha, async |tx| {
@@ -808,7 +849,7 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
                 EventKind::RoughWords,
                 "ease-setup",
                 day(2026, 12, 20),
-                at,
+                at + TimeDelta::minutes(5),
             );
             rough.about_phrase = Some("snap during review".to_owned());
             bonds::apply(tx, &rough).await.unwrap();
@@ -821,7 +862,7 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
                     k,
                     format!("ease-msg-{idx}"),
                     day(2026, 12, 20),
-                    at + TimeDelta::minutes(idx),
+                    at + TimeDelta::minutes(5 + idx),
                 );
                 ev.message_id = Some(ease_msg_id);
                 ev.source_revision = Some(ease_msg_rev.clone());

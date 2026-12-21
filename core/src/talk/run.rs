@@ -322,6 +322,7 @@ struct Setup {
     /// The turn follows messages no reply has followed, and it ends with no words when nothing needs an answer.
     awaiting: bool,
     reset_reply: bool,
+    protected_work: bool,
     digest: Option<Value>,
     notes: String,
     /// Redacted World slot currently loaded into the running engine, if any.
@@ -335,6 +336,16 @@ struct Setup {
 
 impl Setup {
     fn turn_context(&self, turn: &Turn) -> TurnContext {
+        let eligible_social = crate::world::context::request_kind(
+            self.kind == Kind::Goal,
+            self.talk,
+            turn.routine,
+            self.reset_reply,
+            self.awaiting,
+            self.final_record,
+            super::transfer_show::review(turn),
+            self.protected_work,
+        ) == crate::world::context::RequestKind::EligibleSocial;
         TurnContext {
             agent: turn.agent.clone(),
             conversation: turn.conversation,
@@ -342,6 +353,7 @@ impl Setup {
             message: turn.message.clone(),
             routine: turn.routine,
             owner_talk: self.talk,
+            eligible_social,
             attempt: self.presend_attempt,
         }
     }
@@ -1691,6 +1703,11 @@ async fn setup(
     };
     // Expanded references and attachments belong in the prompt, not the language sample.
     let typed: Option<String> = row.get(13);
+    let protected_work = if kind == Kind::App {
+        tx.query_one(PROTECTED_WORK, &[&turn.id]).await?.get(0)
+    } else {
+        false
+    };
     Ok(Setup {
         kind,
         goal_lines: Vec::new(),
@@ -1714,6 +1731,7 @@ async fn setup(
         cut: Cut::new(talk, typed.as_deref().unwrap_or_default()),
         awaiting: row.get(11),
         reset_reply: turn.reset_for.is_some(),
+        protected_work,
         digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
         world_slot_sent: None,
@@ -2615,6 +2633,19 @@ impl<'a> Conversing<'a, '_> {
         };
         let opening_missing = self.setup.kind == Kind::App
             && opener_missing(&self.setup.notes, &self.setup.said.text, &mut heard);
+        // Refresh protected-work classification in case a steer added `ref`/`answers`/`kind`.
+        if self.setup.kind == Kind::App {
+            self.setup.protected_work = self
+                .turn
+                .scoped(&self.services.store, async |tx| {
+                    Ok(tx
+                        .query_one(PROTECTED_WORK, &[&self.turn.id])
+                        .await?
+                        .get::<_, bool>(0))
+                })
+                .await
+                .map_err(Failure::store)?;
+        }
         let needs_check = self
             .services
             .presend
