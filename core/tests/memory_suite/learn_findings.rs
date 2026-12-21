@@ -1492,3 +1492,148 @@ async fn notebook_evidence_trace_to_search_receipt_and_erasure() {
     let fv = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 1).await }.unwrap();
     assert!(!fv.summary.contains("Verify date columns"));
 }
+
+#[tokio::test]
+async fn knowledge_replacement_invalidates_compiled_and_reconciles_contested_partner() {
+    let db = db_init("learn_knowledge_replace", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+
+    let root = tmp_dir("learn_replace_forge");
+    let forge = repository(&root);
+    let (_, _, sp1, _) =
+        seed_source_span(&o, &s, "alpha", conv1, "rep-1", "Corroboration A", 0, 15).await;
+    let (_, _, sp2, _) =
+        seed_source_span(&o, &s, "alpha", conv2, "rep-2", "Corroboration B", 0, 15).await;
+
+    // Case A: replacing a line without knowledge.compiled invalidates stale compiled_truth.
+    ex!(
+        o,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('stale-kb', '*', 'concept', 'Stale KB', 'LegacySummaryToken settlement takes T+5 days.')"
+    );
+    let old_line: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, in_file)
+         VALUES ('*', 'stale-kb', '2026-01-01', 'agent', 'LegacyLineToken settlement takes T+5 days.', false)
+         RETURNING line_id"
+    );
+    let res_a: String = sc! { &s, "alpha", |tx| {
+        Ok(tx.query_one(
+            "SELECT outcome FROM memory.apply_learned_knowledge('stale-kb', '2026-02-01'::date, 'CorrectedLineToken settlement takes T+2 days.', $1, $2, NULL)",
+            &[&vec![sp1, sp2], &old_line],
+        ).await?.get(0))
+    }};
+    eq!(res_a, "applied");
+    let compiled_after: String = q1!(
+        o,
+        "SELECT compiled_truth FROM memory.pages WHERE slug = 'stale-kb'"
+    );
+    eq!(
+        compiled_after,
+        "",
+        "replacing a fact without compiled must invalidate stale compiled_truth"
+    );
+    let stale_hits: i64 = sc! { &s, "alpha", |tx| {
+        Ok(tx.query("SELECT ref FROM memory.search(ARRAY['LegacySummaryToken'], NULL, NULL, 10)", &[]).await?.len() as i64)
+    }};
+    eq!(stale_hits, 0);
+    let fresh_hits: i64 = sc! { &s, "alpha", |tx| {
+        Ok(tx.query("SELECT ref FROM memory.search(ARRAY['CorrectedLineToken'], NULL, NULL, 10)", &[]).await?.len() as i64)
+    }};
+    eq!(fresh_hits, 1);
+
+    // Case B: replacing one side of a contested pair reconciles the surviving partner to current
+    // so Refinements/<page_id>.md publishes it cleanly.
+    ex!(
+        o,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('contest-kb', '*', 'concept', 'Contest KB', '')"
+    );
+    let side_a: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, in_file, state, subject_key)
+         VALUES ('*', 'contest-kb', '2026-01-10', 'agent', 'ContestedSideA value is 10.', false, 'current', 'rate')
+         RETURNING line_id"
+    );
+    let side_b: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, in_file, state, subject_key)
+         VALUES ('*', 'contest-kb', '2026-01-10', 'agent', 'ContestedSideB value is 20.', false, 'current', 'rate')
+         RETURNING line_id"
+    );
+    ex!(
+        o,
+        "UPDATE memory.lines
+         SET state = 'contested',
+             contested_with = CASE WHEN line_id = $1 THEN $2 ELSE $1 END
+         WHERE line_id IN ($1, $2)",
+        side_a,
+        side_b
+    );
+    // Attach a live source to side_b so history::publish accepts it as a current line.
+    ex!(
+        o,
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id, seen, span_id)
+         SELECT $1, s.message_id, '*', '2026-01-10'::date, sp.span_id
+         FROM memory.spans sp JOIN memory.sources s USING (source_id) WHERE sp.span_id = $2",
+        side_b,
+        sp2
+    );
+
+    let (res_b, new_c): (String, i64) = sc! { &s, "alpha", |tx| {
+        let row = tx.query_one(
+            "SELECT outcome, line_id FROM memory.apply_learned_knowledge('contest-kb', '2026-02-01'::date, 'ResolvedSideC value is 30.', $1, $2, NULL)",
+            &[&vec![sp1, sp2], &side_a],
+        ).await?;
+        Ok((row.get(0), row.get(1)))
+    }};
+    eq!(res_b, "applied");
+
+    let (a_state, a_rep, a_cw): (String, Option<i64>, Option<i64>) = {
+        let r = o
+            .query_one(
+                "SELECT state, replaced_by, contested_with FROM memory.lines WHERE line_id = $1",
+                &[&side_a],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1), r.get(2))
+    };
+    eq!(a_state, "replaced");
+    eq!(a_rep, Some(new_c));
+    eq!(a_cw, None);
+
+    let (b_state, b_cw): (String, Option<i64>) = {
+        let r = o
+            .query_one(
+                "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+                &[&side_b],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1))
+    };
+    eq!(b_state, "current");
+    eq!(b_cw, None);
+
+    pages::sync(&s, &forge).await.unwrap();
+    let page_id: i64 = q1!(
+        o,
+        "SELECT page_id FROM memory.pages WHERE slug = 'contest-kb'"
+    );
+    let published = String::from_utf8(
+        forge
+            .read(BRAIN, None, &format!("Refinements/{page_id}.md"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        published.contains("ContestedSideB value is 20."),
+        "surviving reconciled partner must be published: {published}"
+    );
+    assert!(published.contains("ResolvedSideC value is 30."));
+}

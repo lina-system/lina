@@ -971,8 +971,40 @@ BEGIN
         UPDATE memory.lines
         SET state = 'replaced', replaced_by = v_line_id, contested_with = NULL
         WHERE memory.lines.line_id = v_prior.line_id;
+        -- Reconcile any surviving contested partner just like memory.write_line does so it is not
+        -- stranded pointing at a replaced line and omitted from Refinements publication.
+        UPDATE memory.lines AS l
+        SET state = CASE
+                WHEN EXISTS (
+                    SELECT 1 FROM memory.lines AS o
+                    WHERE o.line_id <> l.line_id AND o.line_id <> v_prior.line_id
+                        AND o.state = 'contested'
+                        AND (o.contested_with = l.line_id
+                             OR (l.page_slug IS NOT NULL AND l.subject_key IS NOT NULL
+                                 AND o.page_slug = l.page_slug
+                                 AND memory.fold(o.subject_key) = memory.fold(l.subject_key)
+                                 AND o.at = l.at))
+                ) THEN 'contested'
+                ELSE 'current'
+            END,
+            contested_with = (
+                SELECT o.line_id FROM memory.lines AS o
+                WHERE o.line_id <> l.line_id AND o.line_id <> v_prior.line_id
+                    AND o.state = 'contested'
+                    AND (o.contested_with = l.line_id
+                         OR (l.page_slug IS NOT NULL AND l.subject_key IS NOT NULL
+                             AND o.page_slug = l.page_slug
+                             AND memory.fold(o.subject_key) = memory.fold(l.subject_key)
+                             AND o.at = l.at))
+                ORDER BY o.line_id LIMIT 1
+            )
+        WHERE l.state = 'contested'
+            AND (l.line_id = v_prior.contested_with OR l.contested_with = v_prior.line_id);
         INSERT INTO memory.line_events (line_id, kind, before)
         VALUES (v_prior.line_id, 'replaced', left(v_prior.text, 300));
+        IF p_compiled IS NULL THEN
+            PERFORM memory.stale_compiled(v_prior.page_slug);
+        END IF;
     END IF;
 
     IF p_compiled IS NOT NULL THEN
