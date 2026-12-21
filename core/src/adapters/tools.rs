@@ -646,7 +646,7 @@ mod tests {
             world_state: std::sync::Arc::new(crate::world::context::Disabled),
         };
         let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());
-        let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true };
+        let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true, mode: crate::talk::Mode::App };
         let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
         let needs = |kind| Needs { agent: &agent, conversation: conv, frames: &frames, kind, role: "", services: &services, turn: &turn, held_outputs: None };
         let app = Tools::host(&needs(Kind::App));
