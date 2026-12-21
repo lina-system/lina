@@ -1117,6 +1117,13 @@ mod tests {
                 "touch outside/note.txt".to_owned(),
             ),
             (
+                format!(
+                    "mkdir: cannot create directory '{}': Permission denied",
+                    outside_file.display()
+                ),
+                format!("mkdir '{}'", outside_file.display()),
+            ),
+            (
                 format!("cp: cannot create regular file '{}': Permission denied", outside_file.display()),
                 "cp \"$TMPDIR/note\" outside/note.txt".to_owned(),
             ),
