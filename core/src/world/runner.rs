@@ -292,6 +292,14 @@ impl WorldRunner {
         &self,
         spec: &ExchangeSpec,
     ) -> Result<ExchangeOutcome, RunnerError> {
+        self.run_pair_exchange_for(spec, None).await
+    }
+
+    async fn run_pair_exchange_for(
+        &self,
+        spec: &ExchangeSpec,
+        expected_generation: Option<i64>,
+    ) -> Result<ExchangeOutcome, RunnerError> {
         let ValidatedExchange {
             occurred_at,
             participants,
@@ -302,6 +310,10 @@ impl WorldRunner {
         if !state.enabled {
             return Ok(ExchangeOutcome::Disabled);
         }
+        if expected_generation.is_some_and(|g| state.generation != g) {
+            return Ok(ExchangeOutcome::CancelledStaleGeneration);
+        }
+        let generation = expected_generation.unwrap_or(state.generation);
         if precedes_resume(occurred_at, &state) {
             return Ok(ExchangeOutcome::SkippedReplay);
         }
@@ -381,7 +393,7 @@ impl WorldRunner {
         let tx = oc.transaction().await?;
         let committed = friendships::record_private_exchange(
             &tx,
-            Some(state.generation),
+            Some(generation),
             &event,
             &draft.peer_updates,
         )
@@ -411,6 +423,14 @@ impl WorldRunner {
     /// Generates one later-day fictional World event for a single agent using only that agent's
     /// own RLS-scoped observations and directional friendships.
     pub async fn run_day_generation(&self, spec: &DaySpec) -> Result<DayOutcome, RunnerError> {
+        self.run_day_generation_for(spec, None).await
+    }
+
+    async fn run_day_generation_for(
+        &self,
+        spec: &DaySpec,
+        expected_generation: Option<i64>,
+    ) -> Result<DayOutcome, RunnerError> {
         let agent_name = spec.agent.trim();
         if agent_name.is_empty() {
             return Err(RunnerError::InvalidInput("agent must not be blank".into()));
@@ -420,6 +440,10 @@ impl WorldRunner {
         if !state.enabled {
             return Ok(DayOutcome::Disabled);
         }
+        if expected_generation.is_some_and(|g| state.generation != g) {
+            return Ok(DayOutcome::CancelledStaleGeneration);
+        }
+        let generation = expected_generation.unwrap_or(state.generation);
         if precedes_resume(occurred_at, &state) {
             return Ok(DayOutcome::SkippedReplay);
         }
@@ -511,7 +535,7 @@ impl WorldRunner {
 
         let mut oc = self.owner_store.client().await?;
         let tx = oc.transaction().await?;
-        let committed = commit_day_event(&tx, state.generation, &event).await;
+        let committed = commit_day_event(&tx, generation, &event).await;
         match committed {
             Ok(event) => {
                 tx.commit().await?;
@@ -533,15 +557,27 @@ impl WorldRunner {
     }
 
     /// Runs scheduled encounters before later-day entries so day generation reflects completed
-    /// exchanges. Stops immediately if World is disabled or its generation changes mid-cycle.
+    /// exchanges. Captures one engine `generation` for the whole cycle and stops immediately if
+    /// World is disabled or restarted.
     pub async fn run_cycle(&self, plan: &CyclePlan) -> Result<CycleOutcome, RunnerError> {
-        if !self.engine_state().await?.enabled {
+        let state = self.engine_state().await?;
+        if !state.enabled {
             return Ok(CycleOutcome::Disabled);
         }
+        self.run_cycle_for(plan, state.generation).await
+    }
+
+    async fn run_cycle_for(
+        &self,
+        plan: &CyclePlan,
+        expected_generation: i64,
+    ) -> Result<CycleOutcome, RunnerError> {
         let mut exchanges = Vec::with_capacity(plan.exchanges.len());
         let mut days = Vec::with_capacity(plan.days.len());
         for spec in &plan.exchanges {
-            let outcome = self.run_pair_exchange(spec).await?;
+            let outcome = self
+                .run_pair_exchange_for(spec, Some(expected_generation))
+                .await?;
             let halted = outcome.halted_by_switch();
             exchanges.push(outcome);
             if halted {
@@ -553,7 +589,9 @@ impl WorldRunner {
             }
         }
         for spec in &plan.days {
-            let outcome = self.run_day_generation(spec).await?;
+            let outcome = self
+                .run_day_generation_for(spec, Some(expected_generation))
+                .await?;
             let halted = outcome.halted_by_switch();
             days.push(outcome);
             if halted {
@@ -600,12 +638,16 @@ impl WorldRunner {
                 continue;
             }
             let now = DateTime::<Utc>::from(SystemTime::now());
-            let Some(plan) = source.next_cycle(now, &state).await else {
+            let maybe_plan = tokio::select! {
+                _ = stop.changed() => return,
+                plan = source.next_cycle(now, &state) => plan,
+            };
+            let Some(plan) = maybe_plan else {
                 continue;
             };
             tokio::select! {
                 _ = stop.changed() => return,
-                result = self.run_cycle(&plan) => {
+                result = self.run_cycle_for(&plan, state.generation) => {
                     if let Err(error) = result {
                         eprintln!("lina-core: world runner cycle failed: {error}");
                     }

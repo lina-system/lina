@@ -762,3 +762,185 @@ async fn disabled_mid_flight_and_restart_skip_replay_and_loop_respects_switch() 
         1
     );
 }
+
+struct BounceSchedule {
+    owner_store: OwnerStore,
+    done: Arc<tokio::sync::Notify>,
+    sent: AtomicBool,
+    plan: CyclePlan,
+}
+
+impl ScheduleSource for BounceSchedule {
+    async fn next_cycle(&mut self, _now: DateTime<Utc>, _state: &EngineState) -> Option<CyclePlan> {
+        if self.sent.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let mut oc = self.owner_store.client().await.unwrap();
+        let otx = oc.transaction().await.unwrap();
+        friendships::set_enabled(&otx, false, Some("2026-12-02T08:05:00Z"))
+            .await
+            .unwrap();
+        friendships::set_enabled(&otx, true, Some("2026-12-02T08:10:00Z"))
+            .await
+            .unwrap();
+        otx.commit().await.unwrap();
+        self.done.notify_one();
+        Some(self.plan.clone())
+    }
+}
+
+struct HangingSchedule(Arc<tokio::sync::Notify>);
+
+impl ScheduleSource for HangingSchedule {
+    async fn next_cycle(&mut self, _now: DateTime<Utc>, _state: &EngineState) -> Option<CyclePlan> {
+        self.0.notify_one();
+        std::future::pending::<Option<CyclePlan>>().await
+    }
+}
+
+#[tokio::test]
+async fn run_cycle_pins_generation_across_steps_and_pending_schedule_stops_promptly() {
+    let (db, owner) = open_owner("world_runner_cycle_gen_and_stop").await;
+    seed_agents(
+        &owner,
+        &[
+            ("alpha", "Alpha", "Botany", "Calm."),
+            ("beta", "Beta", "Transit", "Direct."),
+        ],
+    )
+    .await;
+    let (owner_store, app_store) = stores(&db).await;
+
+    let mut oc = owner_store.client().await.unwrap();
+    let otx = oc.transaction().await.unwrap();
+    friendships::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
+        .await
+        .unwrap();
+    otx.commit().await.unwrap();
+
+    let (release_step1, gate_step1) = mpsc::channel();
+    let magpie = Magpie::start(vec![
+        Reply::Gated(
+            vec![
+                json!({
+                    "summary": "Step 1 reply after generation bounce.",
+                    "participant_views": {"alpha": "a", "beta": "b"},
+                    "peer_updates": []
+                })
+                .to_string(),
+            ],
+            gate_step1,
+        ),
+        json_reply(json!({
+            "cause": "should_not_run",
+            "summary": "Step 2 must not run under a newer generation.",
+            "detail": "Never committed."
+        })),
+    ]);
+    let runner = Arc::new(runner_for(owner_store.clone(), app_store, &magpie));
+
+    // Toggle OFF -> ON while step 1 is in flight with resumed_at before step 2's timestamp.
+    // The whole cycle must halt on stale generation without dispatching step 2.
+    let cycle_runner = Arc::clone(&runner);
+    let cycle_task = tokio::spawn(async move {
+        cycle_runner
+            .run_cycle(&CyclePlan {
+                exchanges: vec![ExchangeSpec {
+                    occurred_at_rfc3339: "2026-12-01T09:00:00Z".into(),
+                    participants: vec!["alpha".into(), "beta".into()],
+                    cause: "cycle_step_1".into(),
+                    topic: "tea".into(),
+                    caused_by_event_id: None,
+                    made_from: Vec::new(),
+                    trust_grade: TrustGrade::External,
+                }],
+                days: vec![DaySpec {
+                    agent: "alpha".into(),
+                    occurred_at_rfc3339: "2026-12-02T09:00:00Z".into(),
+                    hint: None,
+                }],
+            })
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let otx = oc.transaction().await.unwrap();
+    friendships::set_enabled(&otx, false, Some("2026-12-01T09:05:00Z"))
+        .await
+        .unwrap();
+    friendships::set_enabled(&otx, true, Some("2026-12-02T08:00:00Z"))
+        .await
+        .unwrap();
+    otx.commit().await.unwrap();
+    release_step1.send(()).unwrap();
+    let outcome = cycle_task.await.unwrap().unwrap();
+    assert_eq!(
+        outcome,
+        CycleOutcome::Completed {
+            exchanges: vec![ExchangeOutcome::CancelledStaleGeneration],
+            days: Vec::new(),
+            halted_by_switch: true,
+        }
+    );
+    assert_eq!(magpie.requests().len(), 1);
+    assert_eq!(
+        count_of(&owner, "SELECT count(*) FROM world.shared_events").await,
+        0
+    );
+
+    // Bouncing World OFF -> ON between generation capture and step dispatch skips the cycle
+    // before any model request is sent (even when the step timestamp is after resumed_at).
+    let bounce_done = Arc::new(tokio::sync::Notify::new());
+    let (bounce_stop_tx, bounce_stop_rx) = watch::channel(false);
+    let bounce_runner = Arc::clone(&runner);
+    let bounce_schedule = BounceSchedule {
+        owner_store,
+        done: Arc::clone(&bounce_done),
+        sent: AtomicBool::new(false),
+        plan: CyclePlan {
+            exchanges: Vec::new(),
+            days: vec![DaySpec {
+                agent: "alpha".into(),
+                occurred_at_rfc3339: "2026-12-02T09:00:00Z".into(),
+                hint: None,
+            }],
+        },
+    };
+    let bounce_handle = tokio::spawn(async move {
+        bounce_runner
+            .run_loop(bounce_schedule, Duration::from_millis(25), bounce_stop_rx)
+            .await;
+    });
+    tokio::time::timeout(Duration::from_secs(2), bounce_done.notified())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    bounce_stop_tx.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), bounce_handle)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(magpie.requests().len(), 1);
+    assert_eq!(
+        count_of(&owner, "SELECT count(*) FROM world.shared_events").await,
+        0
+    );
+
+    // Shutdown interrupts a pending ScheduleSource::next_cycle await promptly.
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let loop_runner = Arc::clone(&runner);
+    let schedule = HangingSchedule(Arc::clone(&entered));
+    let handle = tokio::spawn(async move {
+        loop_runner
+            .run_loop(schedule, Duration::from_millis(25), stop_rx)
+            .await;
+    });
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .unwrap();
+    stop_tx.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .unwrap()
+        .unwrap();
+}
