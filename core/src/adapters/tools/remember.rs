@@ -12,13 +12,7 @@ const BUDGET: usize = 2_000;
 const MAX_CHARS: usize = 300;
 const MAX_SUBJECT_KEY_CHARS: usize = 80;
 
-const SOURCE: &str = "SELECT m.message_id,
-        to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE a.timezone, 'YYYY-MM-DD'), coalesce(m.content, '')
-    FROM talk.messages AS m, world.agents AS a
-    WHERE m.turn_id = $1 AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
-        AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\" && @.type != \"pasted\")'))
-        AND a.agent_id = $2
-    ORDER BY m.message_id DESC LIMIT 1";
+const AGENT_TZ: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 const PAGE: &str = "SELECT memory.page_of($1, $2)";
 const REMEMBER: &str =
     "SELECT outcome, line_id FROM memory.remember_line($1, $2::text::date, $3, $4, $5, $6, $7)";
@@ -130,15 +124,20 @@ async fn remember(
             (format!("agent:{id}"), false)
         }
     };
-    let source = tx
-        .query_opt(SOURCE, &[&ctx.turn, &ctx.agent.as_str()])
+    let Some(tz): Option<String> = tx
+        .query_opt(AGENT_TZ, &[&ctx.agent.as_str()])
+        .await?
+        .map(|r| r.get(0))
+    else {
+        return Err(err("This turn holds no message of the person's to keep a line from.").into());
+    };
+    let (source, date, content) = crate::talk::queries::remember_source_message(tx, ctx.turn, &tz)
         .await?
         .ok_or_else(|| err("This turn holds no message of the person's to keep a line from."))?;
     if let Some(reason) = admission::screen(text) {
         return Ok(reason);
     }
-    let words = crate::talk::words(source.get(2));
-    let (source, date): (i64, String) = (source.get(0), source.get(1));
+    let words = crate::talk::words(&content);
     let outside = crate::talk::records::outside_texts(tx, ctx.turn).await?;
     let prev_reply = crate::talk::records::prev_reply(tx, source).await?;
     let outside_refs: Vec<&str> = outside.iter().map(String::as_str).collect();

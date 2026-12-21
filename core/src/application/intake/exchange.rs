@@ -23,14 +23,7 @@ pub async fn send_from(
     let sender = AgentId::new(request.sender.trim());
     let owns = store
         .scoped(&sender, async |tx| {
-            Ok(tx
-                .query_opt(
-                    "SELECT 1 FROM talk.conversations
-                     WHERE conversation_id = $1 AND agent_id = $2 AND kind IN ('app', 'goal')",
-                    &[&from, &sender.as_str()],
-                )
-                .await?
-                .is_some())
+            crate::talk::queries::owns_conversation(tx, from, sender.as_str()).await
         })
         .await?;
     if !owns {
@@ -68,11 +61,8 @@ pub(super) async fn destination(
     let question_row = tx
         .query_opt(
             "SELECT d.source_conversation FROM public.intake_decisions d
-             JOIN talk.conversations c ON c.conversation_id = d.source_conversation AND c.agent_id = d.sender
              WHERE d.decision_id = $1 AND d.source = 'agent' AND d.agent = $2 AND d.sender = $3
                AND d.route = 'pass' AND d.answer_to IS NULL
-               AND (c.kind = 'app' OR (c.kind = 'goal' AND EXISTS (
-                 SELECT 1 FROM goals.goals g WHERE g.conversation_id = c.conversation_id AND g.agent = c.agent_id)))
              FOR UPDATE OF d",
             &[&question, &sender, &agent.as_str()],
         )
@@ -80,9 +70,28 @@ pub(super) async fn destination(
     let Some(row) = question_row else {
         return Ok(Destination::Unknown);
     };
+    let source_conversation: Uuid = row.get(0);
+    let live =
+        match crate::talk::queries::conversation_kind(tx, source_conversation, agent.as_str())
+            .await?
+            .as_deref()
+        {
+            Some("app") => true,
+            Some("goal") => tx
+                .query_opt(
+                    "SELECT 1 FROM goals.goals WHERE conversation_id = $1 AND agent = $2",
+                    &[&source_conversation, &agent.as_str()],
+                )
+                .await?
+                .is_some(),
+            _ => false,
+        };
+    if !live {
+        return Ok(Destination::Unknown);
+    }
     if let Some(mut answer) = store::find_answer(tx, question).await? {
         answer.decision.deduplicated = true;
         return Ok(Destination::Answered(Box::new(answer)));
     }
-    Ok(Destination::Original(row.get(0)))
+    Ok(Destination::Original(source_conversation))
 }

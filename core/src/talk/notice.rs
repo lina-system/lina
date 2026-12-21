@@ -284,3 +284,107 @@ pub async fn notices_read_through(
 ) -> Result<NoticeRead, StoreError> {
     mark_read(tx, READ_THROUGH, notice).await
 }
+
+macro_rules! notice_obj {
+    () => {
+        "jsonb_build_object('id', notice_id, 'agent', agent, 'kind', kind, 'sentence', coalesce(sentence, ''),
+            'data', data, 'item_id', item_id, 'at', extract(epoch FROM at)::bigint, 'read', read_at IS NOT NULL)"
+    };
+}
+const NOTICES_LIST: &str = concat!(
+    "SELECT ",
+    notice_obj!(),
+    " FROM talk.notices WHERE kind <> 'list' ORDER BY at DESC, notice_id DESC LIMIT $1"
+);
+/// Keyset pagination by `(at, notice_id)` so notices sharing `at` are neither skipped nor repeated.
+const NOTICES_BEFORE: &str = concat!(
+    "SELECT ",
+    notice_obj!(),
+    " FROM talk.notices WHERE kind <> 'list' AND (at, notice_id) < (SELECT at, notice_id FROM talk.notices WHERE notice_id = $1) ORDER BY at DESC, notice_id DESC LIMIT $2"
+);
+const NOTICES_UNREAD: &str = "SELECT count(*) FROM talk.notices WHERE read_at IS NULL";
+const NOTICE_ONE: &str = concat!(
+    "SELECT ",
+    notice_obj!(),
+    " FROM talk.notices WHERE notice_id = $1"
+);
+const NOTICE_ITEM_ID: &str = "SELECT item_id FROM talk.notices WHERE notice_id = $1";
+const MAIL_FAILING_NOTICE: &str = "SELECT at, data->>'channel', data->>'machine', data->>'code'
+    FROM talk.notices
+    WHERE notice_id = $1 AND kind = 'channel_failing' AND data->'held' = 'true'::jsonb
+      AND data->>'channel' IS NOT NULL AND data->>'machine' IS NOT NULL AND data->>'code' IS NOT NULL";
+
+pub(crate) async fn notices_list(
+    tx: &Transaction<'_>,
+    before: Option<Uuid>,
+    limit: i64,
+) -> Result<Option<Vec<Value>>, StoreError> {
+    if let Some(id) = before
+        && tx.query_opt(KNOWN, &[&id]).await?.is_none()
+    {
+        return Ok(None);
+    }
+    let rows = match before {
+        Some(id) => tx.query(NOTICES_BEFORE, &[&id, &limit]).await?,
+        None => tx.query(NOTICES_LIST, &[&limit]).await?,
+    };
+    Ok(Some(rows.into_iter().map(|r| r.get(0)).collect()))
+}
+
+pub(crate) async fn notices_unread(tx: &Transaction<'_>) -> Result<i64, StoreError> {
+    Ok(tx.query_one(NOTICES_UNREAD, &[]).await?.get(0))
+}
+
+pub(crate) async fn notice_one(
+    tx: &Transaction<'_>,
+    id: Uuid,
+) -> Result<Option<Value>, StoreError> {
+    Ok(tx.query_opt(NOTICE_ONE, &[&id]).await?.map(|r| r.get(0)))
+}
+
+pub(crate) async fn notice_item_id(
+    tx: &Transaction<'_>,
+    notice_id: Uuid,
+) -> Result<Option<Option<Uuid>>, StoreError> {
+    Ok(tx
+        .query_opt(NOTICE_ITEM_ID, &[&notice_id])
+        .await?
+        .map(|row| row.get(0)))
+}
+
+pub(crate) struct MailFailingNotice {
+    pub at: std::time::SystemTime,
+    pub channel: String,
+    pub machine: String,
+    pub code: String,
+}
+
+pub(crate) async fn mail_failing_notice(
+    tx: &Transaction<'_>,
+    notice_id: Uuid,
+) -> Result<Option<MailFailingNotice>, StoreError> {
+    Ok(tx
+        .query_opt(MAIL_FAILING_NOTICE, &[&notice_id])
+        .await?
+        .map(|r| MailFailingNotice {
+            at: r.get(0),
+            channel: r.get(1),
+            machine: r.get(2),
+            code: r.get(3),
+        }))
+}
+
+pub(crate) async fn mail_failing_notice_client(
+    client: &tokio_postgres::Client,
+    notice_id: Uuid,
+) -> Result<Option<MailFailingNotice>, tokio_postgres::Error> {
+    Ok(client
+        .query_opt(MAIL_FAILING_NOTICE, &[&notice_id])
+        .await?
+        .map(|r| MailFailingNotice {
+            at: r.get(0),
+            channel: r.get(1),
+            machine: r.get(2),
+            code: r.get(3),
+        }))
+}

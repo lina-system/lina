@@ -85,7 +85,7 @@ async fn receive_and_schedule(
     })?
 }
 
-pub(super) async fn receive_for_owner_chat(
+pub(crate) async fn receive_for_owner_chat(
     app: &Arc<App>,
     request: IntakeRequest,
     config: IntakeConfig,
