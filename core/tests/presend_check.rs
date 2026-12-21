@@ -119,6 +119,15 @@ for step in steps:
             if frame.get("type") == "tool_result":
                 open(os.path.join(plan_dir, f"tool-{frame['id']}.json"), "w").write(json.dumps(frame))
                 break
+    elif step["type"] == "wait_verdict":
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                sys.exit(0)
+            frame = json.loads(raw)
+            if frame.get("type") == "verdict":
+                open(os.path.join(plan_dir, f"verdict-{frame['id']}.json"), "w").write(json.dumps(frame))
+                break
     elif step["type"] == "wait_stop":
         while True:
             raw = sys.stdin.readline()
@@ -1759,4 +1768,114 @@ async fn goal_retry_preserves_opening_line_when_relay_runs_ahead_of_converse() {
         .unwrap()
         .get(0);
     assert_eq!(state, "complete");
+}
+
+#[tokio::test]
+async fn held_mutation_stays_staged_until_commit_and_recovers_if_discarded() {
+    for (case, outcome, expected_state, expected_unknown) in [
+        (
+            "discarded",
+            CheckOutcome::SafePath(SafePath::HoldBack),
+            "unknown",
+            1_i64,
+        ),
+        ("committed", CheckOutcome::Pass, "done", 0_i64),
+    ] {
+        let db = support::database(&format!("presend_held_mut_{case}"));
+        let own = owner(&db).await;
+        let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+        let turn = seed_turn(&own).await;
+        let tool_call = json!({
+            "type": "message",
+            "id": "a_mut",
+            "message": {
+                "role": "assistant",
+                "timestamp": 100,
+                "stopReason": "toolUse",
+                "content": [
+                    {"type": "text", "text": "Checking now."},
+                    {"type": "toolCall", "id": "c_held_mut", "name": "bash", "arguments": {"command": "echo hi > \"$TMPDIR/held653.txt\""}}
+                ]
+            }
+        })
+        .to_string();
+        let tool_result = json!({
+            "type": "message",
+            "id": "tr_mut",
+            "parentId": "a_mut",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "c_held_mut",
+                "toolName": "bash",
+                "content": [{"type": "text", "text": "ok"}],
+                "isError": false,
+                "timestamp": 101
+            }
+        })
+        .to_string();
+        let eng = ScriptedEngine::new(
+            &format!("held_mut_{case}"),
+            json!([[
+                {"type": "line", "line": user_line("u1", "hello")},
+                {"type": "line", "line": tool_call},
+                {"type": "ask", "id": "ask_mut", "call": "c_held_mut", "tool": "bash", "arguments": {"command": "echo hi > \"$TMPDIR/held653.txt\""}, "tier": "exec"},
+                {"type": "wait_verdict"},
+                {"type": "line", "line": tool_result},
+                {"type": "touch", "file": "held"},
+                {"type": "wait_file", "file": "release"},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ]]),
+        );
+        let boundary = Arc::new(ScriptedBoundary::new(vec![outcome], SafePath::HoldBack));
+        let svc = services(store, eng.dir.join("home"), boundary);
+        let engine = Arc::new(talk::test_engine(eng.script.clone(), eng.dir.join("home")));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let t = clone_turn(&turn);
+        let task = tokio::spawn(async move {
+            talk::test_run_turn(&svc, &engine, t, tx, std::future::pending()).await;
+        });
+
+        eng.wait_for("held").await;
+        let mid_state: String = own
+            .query_one(
+                "SELECT state FROM talk.tool_calls WHERE turn_id = $1 AND call_id = 'c_held_mut'",
+                &[&turn.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            mid_state, "staged",
+            "{case}: held mutation must stay staged until Held::commit_in_tx commits"
+        );
+
+        eng.touch("release");
+        task.await.unwrap();
+        let _ = drain_frames(&mut rx);
+
+        let final_state: String = own
+            .query_one(
+                "SELECT state FROM talk.tool_calls WHERE turn_id = $1 AND call_id = 'c_held_mut'",
+                &[&turn.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            final_state, expected_state,
+            "{case}: wrong final call state"
+        );
+        let unknown_msgs: i64 = own
+            .query_one(
+                "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = 'c_held_mut' AND native->>'outcome_unknown' = 'true'",
+                &[&turn.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            unknown_msgs, expected_unknown,
+            "{case}: wrong outcome_unknown message count"
+        );
+    }
 }

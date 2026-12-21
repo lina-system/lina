@@ -163,6 +163,7 @@ struct HeldCommit {
     fresh: bool,
     model: String,
     replacement: Option<String>,
+    pending_calls: Vec<(String, String)>,
 }
 
 fn fail(cause: Cause, text: impl Into<String>) -> Failure {
@@ -942,6 +943,7 @@ pub async fn run(
                     fresh: c.setup.kind == Kind::Goal,
                     model: c.setup.model.clone(),
                     replacement: c.replacement.take(),
+                    pending_calls: Vec::new(),
                 });
                 deferred_reads = mem::take(&mut c.deferred_read_lines);
                 held_background = mem::take(&mut c.held_background);
@@ -973,7 +975,17 @@ pub async fn run(
             if stopped {
                 c.stream.stop();
             }
-            host.close().await;
+            let defer_settle = held_commit
+                .as_ref()
+                .is_some_and(|commit| commit.held.is_some() && commit.replacement.is_none());
+            if defer_settle {
+                if let Some(commit) = held_commit.as_mut() {
+                    commit.pending_calls = host.take_pending_calls();
+                }
+                host.close_detached().await;
+            } else {
+                host.close().await;
+            }
             ended
         }
     };
@@ -1908,10 +1920,11 @@ impl<'a> Conversing<'a, '_> {
                             }
                         }
                         self.stream.line(&line, &host.tools);
-                        host.ended(&line).await;
                         if line_held {
                             self.deferred_read_lines.push(line);
                         } else {
+                            // Settle only persisted lines here; held results settle atomically in Held::commit_in_tx.
+                            host.ended(&line).await;
                             self.keep_reads(host, &line).await;
                             if self.setup.kind == Kind::Goal { self.setup.goal_lines.push(line); }
                         }
@@ -2957,16 +2970,28 @@ async fn completed(
                     if let Some(text) = &commit.replacement {
                         store_replacement(tx, &session, commit.rows, &commit.model, text).await?;
                     } else {
-                        if let Some(held) = &commit.held
-                            && held
+                        if let Some(held) = &commit.held {
+                            let (fit, settled_calls) = held
                                 .commit_in_tx(tx, &session, Some(commit.rows), commit.fresh)
-                                .await?
-                                != Fit::Applied
-                        {
-                            tx.execute("ROLLBACK TO SAVEPOINT presend_commit", &[])
                                 .await?;
-                            tx.execute("RELEASE SAVEPOINT presend_commit", &[]).await?;
-                            return Ok(Err(ended_early(&End::Size)));
+                            if fit != Fit::Applied {
+                                tx.execute("ROLLBACK TO SAVEPOINT presend_commit", &[])
+                                    .await?;
+                                tx.execute("RELEASE SAVEPOINT presend_commit", &[]).await?;
+                                return Ok(Err(ended_early(&End::Size)));
+                            }
+                            for (call_id, record) in &commit.pending_calls {
+                                if settled_calls.contains(call_id) {
+                                    crate::talk::tool_calls::mark_done(
+                                        tx,
+                                        turn.conversation,
+                                        record,
+                                        turn.id,
+                                    )
+                                    .await?;
+                                }
+                            }
+                            crate::talk::settle_turn_calls(tx, turn.id).await?;
                         }
                         if !commit.outputs.reports.is_empty()
                             || !commit.outputs.view_cards.is_empty()
@@ -3041,6 +3066,8 @@ async fn completed(
                         }
                     }
                     tx.execute("RELEASE SAVEPOINT presend_commit", &[]).await?;
+                } else {
+                    crate::talk::settle_turn_calls(tx, turn.id).await?;
                 }
             }
             if super::complete(tx, turn, &usage).await? {

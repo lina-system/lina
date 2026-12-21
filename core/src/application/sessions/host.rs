@@ -250,6 +250,30 @@ impl Host<'_> {
         self.close_detached().await;
     }
 
+    /// Drains pending engine/MCP call records (`(wire_call_id, db_record_id)`) so a deferred
+    /// pre-send commit can mark them `done` atomically with `Held::commit_in_tx`.
+    pub(crate) fn take_pending_calls(&self) -> Vec<(String, String)> {
+        let mut pending: Vec<(String, String)> = std::mem::take(
+            &mut *self
+                .staged_asks
+                .lock()
+                .expect("staged_asks is never poisoned"),
+        )
+        .into_iter()
+        .collect();
+        let mut settling = self.settling.lock().expect("settling is never poisoned");
+        let (granted, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *settling)
+            .into_iter()
+            .partition(|s| matches!(s.pending, Pending::Granted(..)));
+        *settling = rest;
+        for s in granted {
+            if let Pending::Granted(record, _) = s.pending {
+                pending.push((s.call, record));
+            }
+        }
+        pending
+    }
+
     /// Settles pending records belonging to this host without marking another turn's staged calls `unknown`.
     pub async fn close_detached(&self) {
         let mut rest =
@@ -924,7 +948,7 @@ impl Host<'_> {
     }
 }
 
-fn settled_tool_calls(line: &str) -> Vec<String> {
+pub(crate) fn settled_tool_calls(line: &str) -> Vec<String> {
     if let Ok(entry) = serde_json::from_str::<Value>(line) {
         let details = &entry["message"]["details"];
         if details["synthetic"] == true

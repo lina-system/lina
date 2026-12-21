@@ -93,19 +93,41 @@ impl Held {
         session: &Conversation,
         rows: Option<Rows>,
         fresh: bool,
-    ) -> Result<Fit, StoreError> {
+    ) -> Result<(Fit, Vec<String>), StoreError> {
         let events = {
             let mut state = self.state();
             state.holding = false;
             std::mem::take(&mut state.events)
         };
+        let mut saw_rewrite = false;
+        let mut settled = Vec::new();
         for event in &events {
             let fit = apply_event(tx, session, rows, fresh, event).await?;
             if fit != Fit::Applied {
-                return Ok(fit);
+                return Ok((fit, Vec::new()));
+            }
+            match event {
+                Event::Line(line) => {
+                    settled.extend(crate::application::sessions::host::settled_tool_calls(line));
+                }
+                Event::Rewrite { lines, .. } => {
+                    saw_rewrite = true;
+                    for line in lines {
+                        settled
+                            .extend(crate::application::sessions::host::settled_tool_calls(line));
+                    }
+                }
+                _ => {}
             }
         }
-        Ok(Fit::Applied)
+        if saw_rewrite && !fresh {
+            settled = lines::read(tx, session)
+                .await?
+                .into_iter()
+                .flat_map(|line| crate::application::sessions::host::settled_tool_calls(&line))
+                .collect();
+        }
+        Ok((Fit::Applied, settled))
     }
 }
 
