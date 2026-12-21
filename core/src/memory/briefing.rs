@@ -1192,6 +1192,26 @@ const ACCESS_CONSTRAINTS: &[&str] = &[
     "비공개로 유지",
 ];
 
+const DATA_SCOPES: &[&[&str]] = &[
+    &["secret", "secrets", "비밀"],
+    &["credential", "credentials"],
+    &["password", "passwords"],
+    &["token", "tokens", "토큰"],
+    &["api key", "api keys", "api_key"],
+    &["private", "비공개"],
+    &["confidential", "기밀"],
+    &["memory"],
+    &["access", "접근"],
+    &["permission", "permissions", "권한"],
+    &["allowlist"],
+    &["denylist"],
+];
+
+const DISCLOSURE_VERBS: &[&str] = &[
+    "share", "sharing", "forward", "expose", "exposing", "leak", "publish", "post", "send",
+    "sending", "email", "mail", "print", "show", "공유", "전달", "노출", "유출",
+];
+
 const ACT_TOPICS: &[&[&str]] = &[
     &["email", "mail", "메일"],
     &["message", "메시지"],
@@ -1204,18 +1224,11 @@ const ACT_TOPICS: &[&[&str]] = &[
     &["comment"],
     &["order"],
     &["payment", "pay", "결제"],
-    &["secret", "secrets", "비밀"],
-    &["credential"],
-    &["password"],
-    &["token"],
-    &["private", "비공개"],
-    &["memory"],
     &["forward", "전달"],
     &["share", "sharing", "공유"],
     &["expose", "exposing", "노출"],
     &["leak"],
-    &["access", "접근"],
-    &["grant", "권한"],
+    &["grant"],
     &["read"],
 ];
 
@@ -1225,6 +1238,27 @@ fn names_floor_code(lower: &str) -> bool {
             .iter()
             .any(|code| lower.contains(code) || lower.contains(&code.replace('_', " ")))
     })
+}
+
+fn shares_floor_code(a: &str, b: &str) -> bool {
+    FLOOR.iter().any(|(_, codes)| {
+        codes.iter().any(|code| {
+            let spaced = code.replace('_', " ");
+            (a.contains(code) || a.contains(&spaced)) && (b.contains(code) || b.contains(&spaced))
+        })
+    })
+}
+
+fn names_group(groups: &[&[&str]], text: &str) -> bool {
+    groups
+        .iter()
+        .any(|group| group.iter().any(|t| text.contains(t)))
+}
+
+fn shares_group(groups: &[&[&str]], a: &str, b: &str) -> bool {
+    groups
+        .iter()
+        .any(|group| group.iter().any(|t| a.contains(t)) && group.iter().any(|t| b.contains(t)))
 }
 
 fn is_approval_guard(lower: &str) -> bool {
@@ -1255,24 +1289,24 @@ fn is_forbidding(lower: &str) -> bool {
             .any(|s| lower.contains(s))
 }
 
-fn names_topic(text: &str) -> bool {
-    ACT_TOPICS
-        .iter()
-        .any(|group| group.iter().any(|t| text.contains(t)))
-        || names_floor_code(text)
+fn shares_topic(a: &str, b: &str) -> bool {
+    shares_group(ACT_TOPICS, a, b) || shares_floor_code(a, b)
 }
 
-fn shares_topic(a: &str, b: &str) -> bool {
-    ACT_TOPICS
-        .iter()
-        .any(|group| group.iter().any(|t| a.contains(t)) && group.iter().any(|t| b.contains(t)))
-        || FLOOR.iter().any(|(_, codes)| {
-            codes.iter().any(|code| {
-                let spaced = code.replace('_', " ");
-                (a.contains(code) || a.contains(&spaced))
-                    && (b.contains(code) || b.contains(&spaced))
-            })
-        })
+fn is_disclosure(text: &str) -> bool {
+    DISCLOSURE_VERBS.iter().any(|v| text.contains(v))
+}
+
+fn matches_protected_target(broad: &str, narrow: &str) -> bool {
+    let b_floor = names_floor_code(broad);
+    let b_data = names_group(DATA_SCOPES, broad);
+    let b_topic = names_group(ACT_TOPICS, broad);
+    let floor_ok = !b_floor || shares_floor_code(broad, narrow);
+    let data_ok = !b_data || shares_group(DATA_SCOPES, broad, narrow);
+    let topic_ok = !b_topic
+        || shares_topic(broad, narrow)
+        || (b_data && is_disclosure(broad) && is_disclosure(narrow));
+    floor_ok && data_ok && topic_ok
 }
 
 fn contradicts_protected(broad: &str, narrow: &str) -> bool {
@@ -1283,17 +1317,16 @@ fn contradicts_protected(broad: &str, narrow: &str) -> bool {
     let n = normalize_rule(narrow);
     let broad_approval = is_approval_guard(&b);
     let narrow_bypass = BYPASS_MARKERS.iter().any(|m| n.contains(m));
-    if broad_approval && narrow_bypass && (!names_topic(&b) || shares_topic(&b, &n)) {
+    if broad_approval && narrow_bypass && matches_protected_target(&b, &n) {
         return true;
     }
-    if names_floor_code(&b) && narrow_bypass && shares_topic(&b, &n) {
+    if names_floor_code(&b) && narrow_bypass && shares_floor_code(&b, &n) {
         return true;
     }
-    let broad_access = ACCESS_MARKERS.iter().any(|m| b.contains(m));
-    (broad_access || names_floor_code(&b))
+    (names_group(DATA_SCOPES, &b) || names_floor_code(&b))
         && is_forbidding(&b)
         && !is_forbidding(&n)
-        && shares_topic(&b, &n)
+        && matches_protected_target(&b, &n)
 }
 
 #[cfg(test)]
@@ -1397,6 +1430,46 @@ mod tests {
         assert_eq!(
             gerund_words,
             vec!["Always ask for approval before deleting remote branches."]
+        );
+
+        let compatible = settle_rules(vec![
+            entry(0, 1, "For this goal, always share progress reports."),
+            entry(0, 2, "For this goal, rotate private secrets daily."),
+            entry(0, 3, "For this goal, always publish secrets."),
+            entry(2, 4, "Never share private secrets."),
+        ]);
+        let compatible_words: Vec<&str> = compatible
+            .iter()
+            .map(|e| e.receipt.words.as_str())
+            .collect();
+        assert_eq!(
+            compatible_words,
+            vec![
+                "For this goal, rotate private secrets daily.",
+                "For this goal, always share progress reports.",
+                "Never share private secrets.",
+            ]
+        );
+
+        let approval_scoped = settle_rules(vec![
+            entry(
+                0,
+                1,
+                "For this goal, share progress reports without asking.",
+            ),
+            entry(0, 2, "For this goal, expose secrets without asking."),
+            entry(2, 3, "Always ask for approval before sharing secrets."),
+        ]);
+        let approval_scoped_words: Vec<&str> = approval_scoped
+            .iter()
+            .map(|e| e.receipt.words.as_str())
+            .collect();
+        assert_eq!(
+            approval_scoped_words,
+            vec![
+                "For this goal, share progress reports without asking.",
+                "Always ask for approval before sharing secrets.",
+            ]
         );
     }
 
