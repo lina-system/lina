@@ -1315,6 +1315,16 @@ async fn assemble_open_prompt_with_slots(
     Ok((prompt, redacted_slot, redacted_terms))
 }
 
+fn ended_scoped_term(tool: &str, is_error: bool, text: &str) -> bool {
+    if tool != "rule" || is_error {
+        return false;
+    }
+    serde_json::from_str::<Value>(text).is_ok_and(|v| {
+        v.get("scope").and_then(Value::as_str) == Some("person+subject")
+            && v.get("status").and_then(Value::as_str) == Some("ended")
+    })
+}
+
 async fn term_slot_changed(
     store: &crate::store::Store,
     turn: &Turn,
@@ -1922,10 +1932,25 @@ impl<'a> Conversing<'a, '_> {
                                 }
                                 self.deliver(answer, &mut length);
                             }
-                            Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
-                                let (text, is_error) = host.tool_call(&call).await;
-                                Answer::Result { hold: call.tool == "forget", id: call.id, text, is_error, note }
-                            }),
+                            Gate::Open(note) => {
+                                let hold_for_term = self.setup.term_slot_sent.is_some();
+                                self.push_answer(&mut answers, &mut length, async move {
+                                    let (text, is_error) = host.tool_call(&call).await;
+                                    // Hold after rule(end) commits a scoped term withdrawal so the
+                                    // continuation drops it from the prompt without querying the pool
+                                    // inside recheck_world_for_answer.
+                                    let hold = call.tool == "forget"
+                                        || (hold_for_term
+                                            && ended_scoped_term(&call.tool, is_error, &text));
+                                    Answer::Result {
+                                        hold,
+                                        id: call.id,
+                                        text,
+                                        is_error,
+                                        note,
+                                    }
+                                });
+                            }
                             Gate::Shut { reason, ends } => {
                                 let answer = Answer::Result { hold: false, id: call.id, text: reason, is_error: true, note: None };
                                 if let Err(failure) = self.shut(answer, ends, &mut length, &mut course).await {
@@ -3414,7 +3439,10 @@ fn clear_held_state(
 
 #[cfg(test)]
 mod tests {
-    use super::{Label, Stream, clear_held_state, opener_missing, should_defer_world_reopen};
+    use super::{
+        Label, Stream, clear_held_state, ended_scoped_term, opener_missing,
+        should_defer_world_reopen,
+    };
     use crate::store::AgentId;
     use crate::talk::Turn;
     use crate::talk::kept;
@@ -3480,5 +3508,24 @@ mod tests {
         assert!(matches!(stream.label, Label::Pending { .. }));
         assert!(deferred.is_empty());
         assert!(held_background.is_empty());
+    }
+
+    #[test]
+    fn ended_scoped_term_matches_only_successful_term_withdrawals() {
+        let ended = r#"{"id":"22222222-2222-4222-8222-222222222222","status":"ended","scope":"person+subject"}"#;
+        assert!(ended_scoped_term("rule", false, ended));
+        assert!(!ended_scoped_term("rule", true, ended));
+        assert!(!ended_scoped_term("forget", false, ended));
+        assert!(!ended_scoped_term(
+            "rule",
+            false,
+            r#"{"id":"22222222-2222-4222-8222-222222222222","status":"ended","scope":"agent"}"#
+        ));
+        assert!(!ended_scoped_term(
+            "rule",
+            false,
+            r#"{"id":"22222222-2222-4222-8222-222222222222","status":"active","scope":"person+subject"}"#
+        ));
+        assert!(!ended_scoped_term("rule", false, "not json"));
     }
 }

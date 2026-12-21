@@ -74,6 +74,8 @@ async fn rule_records_lists_and_withdraws_scoped_korean_terms() {
     );
     let listed = result_of(&sent[3].body, "t_list");
     assert_eq!(listed["terms"].as_array().unwrap().len(), 2);
+    assert!(sys(&sent[4]).contains("현황판"));
+    assert!(!sys(&sent[5]).contains("현황판"));
     assert_eq!(result_of(&sent[5].body, "t_end")["status"], "ended");
     let after = result_of(&sent[7].body, "t_after");
     assert_eq!(after["terms"].as_array().unwrap().len(), 1);
