@@ -328,15 +328,22 @@ pub(crate) fn outside_permission_denied(
         let led_full = read::led(&full);
         !allowed(&led_full) && (!is_shell_redirect || matches_redirect(&led_full))
     };
+    let mut targets = Vec::new();
     for line in content.lines() {
         let trimmed = line.trim();
         let Some((before, _)) = trimmed.split_once("Permission denied") else {
             continue;
         };
-        if let Some(before) = before.trim_end().strip_suffix(':')
-            && let Some((target, quoted, allow_bare, is_shell_redirect)) =
-                denied_write_before(before)
-            && outside(target, quoted, allow_bare, is_shell_redirect)
+        let Some(before) = before.trim_end().strip_suffix(':') else {
+            continue;
+        };
+        targets.clear();
+        push_denied_writes(before, &mut targets);
+        if targets
+            .iter()
+            .any(|&(target, quoted, allow_bare, is_shell_redirect)| {
+                outside(target, quoted, allow_bare, is_shell_redirect)
+            })
         {
             return true;
         }
@@ -344,53 +351,79 @@ pub(crate) fn outside_permission_denied(
     false
 }
 
-fn denied_write_before(before: &str) -> Option<(&str, bool, bool, bool)> {
+fn push_denied_writes<'a>(before: &'a str, out: &mut Vec<(&'a str, bool, bool, bool)>) {
     let before = before.trim_end();
     if before.contains(": cd: ") || before.starts_with("cd: ") {
-        return None;
+        return;
+    }
+    let verb_match = WRITE_VERBS
+        .iter()
+        .filter_map(|&v| {
+            before
+                .match_indices(v)
+                .find(|(i, _)| *i == 0 || before[..*i].ends_with(": "))
+                .map(|(i, _)| (i, v))
+        })
+        .min_by_key(|(i, _)| *i);
+    if let Some((i, verb)) = verb_match {
+        let rest = &before[i + verb.len()..];
+        let rest = [
+            "regular file ",
+            "directory ",
+            "symbolic link ",
+            "hard link ",
+            "special file ",
+            "sparse file ",
+            "fifo ",
+            "temporary file in ",
+        ]
+        .iter()
+        .find_map(|kind| rest.strip_prefix(kind))
+        .unwrap_or(rest);
+        let is_move = matches!(verb, "cannot move " | "cannot rename ");
+        if let Some((first, after)) = take_quoted(rest) {
+            out.push((first, true, false, false));
+            if is_move && let Some((second, _)) = after.strip_prefix(" to ").and_then(take_quoted) {
+                out.push((second, true, false, false));
+            }
+        } else if is_move && let Some((first, second)) = rest.split_once(" to ") {
+            out.push((first, false, true, false));
+            out.push((second, false, true, false));
+        } else {
+            out.push((rest, false, true, false));
+        }
+        return;
     }
     for quote in ['\'', '"'] {
         if let Some((prefix, quoted)) = before
             .strip_suffix(quote)
             .and_then(|s| s.rsplit_once(quote))
         {
-            let clause = prefix.rsplit_once(": ").map_or(prefix, |(_, t)| t);
-            if WRITE_VERBS.iter().any(|v| clause.starts_with(v)) {
-                return Some((quoted, true, false, false));
-            }
             let head = prefix.trim_end().strip_suffix(':').map(str::trim_end);
             if head == Some("tee") {
-                return Some((quoted, true, false, false));
+                out.push((quoted, true, false, false));
+            } else if head.is_some_and(is_shell_diag_head) {
+                out.push((quoted, true, false, true));
             }
-            if head.is_some_and(is_shell_diag_head) {
-                return Some((quoted, true, false, true));
-            }
-            return None;
+            return;
         }
     }
     let (head, tail) = match before.rsplit_once(": ") {
         Some((h, t)) => (Some(h), t),
         None => (None, before),
     };
-    if let Some(target) = WRITE_VERBS.iter().find_map(|v| tail.strip_prefix(v)) {
-        let target = [
-            "regular file ",
-            "directory ",
-            "symbolic link ",
-            "hard link ",
-        ]
-        .iter()
-        .find_map(|kind| target.strip_prefix(kind))
-        .unwrap_or(target);
-        return Some((target, false, true, false));
-    }
     if head == Some("tee") && !tail.contains(char::is_whitespace) {
-        return Some((tail, false, true, false));
+        out.push((tail, false, true, false));
+    } else if head.is_some_and(is_shell_diag_head) {
+        out.push((tail, false, true, true));
     }
-    if head.is_some_and(is_shell_diag_head) {
-        return Some((tail, false, true, true));
-    }
-    None
+}
+
+fn take_quoted(s: &str) -> Option<(&str, &str)> {
+    let quote = s.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let rest = &s[quote.len_utf8()..];
+    let end = rest.find(quote)?;
+    Some((&rest[..end], &rest[end + quote.len_utf8()..]))
 }
 
 fn expand_known_root(
@@ -1092,6 +1125,30 @@ mod tests {
                 "mv a outside/note.txt".to_owned(),
             ),
             (
+                format!(
+                    "mv: cannot move '{}' to '{}': Permission denied",
+                    outside_file.display(),
+                    scratch_file.display()
+                ),
+                format!("mv '{}' '{}'", outside_file.display(), scratch_file.display()),
+            ),
+            (
+                format!(
+                    "cp: cannot create symbolic link '{}' to '{}': Permission denied",
+                    outside_file.display(),
+                    scratch_file.display()
+                ),
+                format!("cp -s '{}' '{}'", scratch_file.display(), outside_file.display()),
+            ),
+            (
+                format!(
+                    "ln: failed to create hard link '{}' => '{}': Permission denied",
+                    outside_file.display(),
+                    scratch_file.display()
+                ),
+                format!("ln '{}' '{}'", scratch_file.display(), outside_file.display()),
+            ),
+            (
                 format!("tee: {}: Permission denied", outside_file.display()),
                 format!("echo x | tee '{}'", outside_file.display()),
             ),
@@ -1162,6 +1219,30 @@ mod tests {
             (
                 format!("cp: cannot open '{}' for reading: Permission denied", outside_file.display()),
                 format!("cp '{}' \"$TMPDIR/ok\"", outside_file.display()),
+            ),
+            (
+                format!(
+                    "mv: cannot move '{}' to '{}': Permission denied",
+                    scratch_file.display(),
+                    scratch_canon.join("dst").display()
+                ),
+                format!("mv '{}' \"$TMPDIR/dst\"", scratch_file.display()),
+            ),
+            (
+                format!(
+                    "cp: cannot create symbolic link '{}' to '{}': Permission denied",
+                    scratch_canon.join("new_link").display(),
+                    outside_file.display()
+                ),
+                format!("cp -s '{}' \"$TMPDIR/new_link\"", outside_file.display()),
+            ),
+            (
+                format!(
+                    "ln: failed to create hard link '{}' => '{}': Permission denied",
+                    scratch_canon.join("hard").display(),
+                    outside_file.display()
+                ),
+                format!("ln '{}' \"$TMPDIR/hard\"", outside_file.display()),
             ),
             (
                 format!("jq: error: Could not open file '{}': Permission denied", outside_file.display()),
