@@ -78,7 +78,13 @@ pub enum Embed {
     Fail,
     Unknown,
 }
-type Embedder = Box<dyn Fn(&Value, &str) -> Embed + Send>;
+type SerialEmbedder = Box<dyn Fn(&Value, &str) -> Embed + Send>;
+type ConcurrentEmbedder = Arc<dyn Fn(&Value, &str) -> Embed + Send + Sync>;
+
+enum Embedder {
+    Serial(SerialEmbedder),
+    Concurrent(ConcurrentEmbedder),
+}
 
 #[derive(Clone, Default)]
 struct Shared {
@@ -193,7 +199,14 @@ impl Magpie {
     }
     /// Each text's answer, knowing the request it came in (its model and `dimensions`).
     pub fn embeddings_asked(&self, embedder: impl Fn(&Value, &str) -> Embed + Send + 'static) {
-        *self.shared.embedder.lock().unwrap() = Some(Box::new(embedder));
+        *self.shared.embedder.lock().unwrap() = Some(Embedder::Serial(Box::new(embedder)));
+    }
+    /// Like [`Self::embeddings_asked`], but drops the gateway lock before invoking `embedder` so a held request never blocks concurrent `/embeddings` calls.
+    pub fn embeddings_concurrent(
+        &self,
+        embedder: impl Fn(&Value, &str) -> Embed + Send + Sync + 'static,
+    ) {
+        *self.shared.embedder.lock().unwrap() = Some(Embedder::Concurrent(Arc::new(embedder)));
     }
     pub fn embedding_usage(&self, usage: Value) {
         *self.shared.embedding_usage.lock().unwrap() = Some(usage);
@@ -294,10 +307,22 @@ fn models_reply(
 }
 
 fn embedded(embedder: &Mutex<Option<Embedder>>, usage: Option<Value>, request: &Request) -> Reply {
-    let guard = embedder.lock().unwrap();
-    let Some(embedder) = guard.as_ref() else {
-        return err_reply(404, "no embeddings");
+    let concurrent = {
+        let guard = embedder.lock().unwrap();
+        match guard.as_ref() {
+            None => return err_reply(404, "no embeddings"),
+            Some(Embedder::Serial(f)) => return answer_embed(f.as_ref(), usage, request),
+            Some(Embedder::Concurrent(f)) => Arc::clone(f),
+        }
     };
+    answer_embed(concurrent.as_ref(), usage, request)
+}
+
+fn answer_embed(
+    embedder: &(impl Fn(&Value, &str) -> Embed + ?Sized),
+    usage: Option<Value>,
+    request: &Request,
+) -> Reply {
     let mut data = Vec::new();
     for (index, text) in request.body["input"]
         .as_array()
@@ -560,4 +585,57 @@ fn sse_events(events: &[Value], done: bool) -> Vec<String> {
         .map(|e| format!("data: {e}\n\n"))
         .chain(tail)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn post_embed(addr: SocketAddr, input: &str) -> String {
+        let body = json!({"model": "m", "input": [input]}).to_string();
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            stream,
+            "POST /v1/embeddings HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        resp
+    }
+
+    #[test]
+    fn concurrent_embedder_answers_second_request_while_first_is_held() {
+        let gateway = Magpie::concurrent(|_| panic!("unused"));
+        let addr = gateway.address;
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let entered_tx = Mutex::new(entered_tx);
+        let release_rx = Mutex::new(release_rx);
+        gateway.embeddings_concurrent(move |_, text| {
+            if text == "hold" {
+                let _ = entered_tx.lock().unwrap().send(());
+                let _ = release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+                Embed::Vector(vec![1.0])
+            } else {
+                Embed::Vector(vec![0.0])
+            }
+        });
+        let held = std::thread::spawn(move || post_embed(addr, "hold"));
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let fast = post_embed(addr, "fast");
+        assert!(fast.starts_with("HTTP/1.1 200 Mock"), "{fast}");
+        release_tx.send(()).unwrap();
+        let held_resp = held.join().unwrap();
+        assert!(held_resp.starts_with("HTTP/1.1 200 Mock"), "{held_resp}");
+    }
 }
