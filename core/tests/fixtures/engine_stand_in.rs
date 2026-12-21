@@ -124,7 +124,11 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
         .to_owned();
         let is_bg = serde_json::from_str::<Value>(&open)
             .ok()
-            .and_then(|v| v["session"].as_str().map(|s| s.starts_with("bg-")))
+            .and_then(|v| {
+                v["system_prompt"]
+                    .as_str()
+                    .map(|s| s.contains("You are detached and read-only:"))
+            })
             .unwrap_or(false);
         let next = (!is_bg)
             .then_some(record)

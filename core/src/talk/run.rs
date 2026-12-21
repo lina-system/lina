@@ -304,7 +304,7 @@ struct Setup {
     // A goal starts fresh on every wake. Only this turn can reopen these lines.
     goal_lines: Vec<String>,
     rounds: u32,
-    subagent_requests: u32,
+    subagent_budget: super::background::TurnBudget,
     final_record: bool,
     said: Words,
     model: String,
@@ -1374,7 +1374,7 @@ async fn launch(
         write: None,
         subagents: frame::Subagents {
             models: setup.subagent_models.clone(),
-            turn_requests_used: Some(setup.subagent_requests),
+            turn_requests_used: Some(setup.subagent_budget.used()),
             ..subagent::LIMITS
         },
         agents: Vec::new(),
@@ -1598,7 +1598,7 @@ async fn setup(
         kind,
         goal_lines: Vec::new(),
         rounds: 0,
-        subagent_requests: 0,
+        subagent_budget: super::background::TurnBudget::new(subagent::LIMITS.turn_requests),
         final_record,
         said: Words {
             text: texts.join("\n\n"),
@@ -1885,7 +1885,7 @@ impl<'a> Conversing<'a, '_> {
                     // A subagent's request is spent on this turn, but it says nothing about the turn's own conversation:
                     // not its retry state, its stored usage, or how long it has grown.
                     Some(Report::Event(Event::Usage(usage))) if usage.subagent => {
-                        self.setup.subagent_requests = self.setup.subagent_requests.saturating_add(1);
+                        self.setup.subagent_budget.record_inline();
                         self.record(&usage).await;
                     }
                     Some(Report::Event(Event::Usage(usage))) => {
@@ -2440,6 +2440,14 @@ impl<'a> Conversing<'a, '_> {
                 .detach_accepted(req.id, None, Some("Detached task is empty.".to_owned()));
             return;
         }
+        if self.setup.subagent_budget.remaining() == 0 {
+            self.handle.detach_accepted(
+                req.id,
+                None,
+                Some("This turn has used its subagent request limit.".to_owned()),
+            );
+            return;
+        }
         let job_id = match super::background::start_job(
             &self.services.store,
             &self.turn.agent,
@@ -2476,6 +2484,7 @@ impl<'a> Conversing<'a, '_> {
             role: self.setup.role.clone(),
             servers: self.setup.servers.clone(),
             access: self.server_access.clone(),
+            budget: self.setup.subagent_budget.clone(),
             request: super::background::StartRequest {
                 call_id: req.call,
                 label: req.label,

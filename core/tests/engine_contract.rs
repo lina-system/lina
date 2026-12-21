@@ -1226,7 +1226,19 @@ async fn a_subagents_hardline_command_is_blocked_with_the_cores_reason() {
     let s = Served::start("contract_subagent", m, &[]).await;
     let stream = s.say("Have a helper look.").await;
     assert!(stream.last().unwrap().0 == "done");
-    let reqs = s.m.requests();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let reqs = loop {
+        let reqs = s.m.requests();
+        let has_refusal = reqs
+            .iter()
+            .filter(|r| subagent(r))
+            .flat_map(tool_results)
+            .any(|r| r.contains("format filesystem (mkfs)"));
+        if has_refusal || tokio::time::Instant::now() >= deadline {
+            break reqs;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     let main = |r: &Request| !subagent(r);
     let sr: Vec<_> = reqs.iter().filter(|r| !main(r)).collect();
     let sub: Vec<_> = sr.into_iter().flat_map(tool_results).collect();

@@ -161,6 +161,22 @@ async fn delayed_result_delivers_once_after_new_message_without_goal_or_task_log
     )
     .await;
 
+    // Seed an in-flight parent tool call; finishing the detached job must not mark it `unknown`.
+    let turn1_id: Uuid = scalar(
+        &owner,
+        "SELECT turn_id FROM talk.turns ORDER BY seq LIMIT 1",
+        &[],
+    )
+    .await;
+    owner
+        .execute(
+            "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
+             VALUES ($1, 'parent-inflight', 'alpha', $2, 'staged', 'search')",
+            &[&conv, &turn1_id],
+        )
+        .await
+        .unwrap();
+
     // Release the detached subagent while Turn 2 is running; core observes, queues, pushes, and records delivered_at.
     std::fs::write(&release_file, "go").unwrap();
     let rec = wait_until("detached result delivered to running turn 2", async || {
@@ -168,6 +184,15 @@ async fn delayed_result_delivers_once_after_new_message_without_goal_or_task_log
         (rec.state == "delivered").then_some(rec)
     })
     .await;
+    assert_eq!(
+        scalar::<String>(
+            &owner,
+            "SELECT state FROM talk.tool_calls WHERE call_id = 'parent-inflight'",
+            &[],
+        )
+        .await,
+        "staged"
+    );
     let stream = tokio::time::timeout(super::WAIT, turn2)
         .await
         .expect("turn 2 stream finished")
@@ -523,7 +548,11 @@ async fn hosted_stop_cancels_running_detached_job_without_waking() {
         stand_in
             .of("open")
             .into_iter()
-            .any(|f| f["session"].as_str().is_some_and(|s| s.starts_with("bg-")))
+            .any(|f| {
+                f["system_prompt"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("You are detached and read-only:"))
+            })
             .then_some(())
     })
     .await;

@@ -167,6 +167,11 @@ impl Host<'_> {
 
     pub async fn close(&self) {
         self.write(UNKNOWN, &[&self.turn]).await;
+        self.close_detached().await;
+    }
+
+    /// Settles pending records belonging to this host without marking another turn's staged calls `unknown`.
+    pub async fn close_detached(&self) {
         let mut rest =
             std::mem::take(&mut *self.settling.lock().expect("settling is never poisoned"));
         rest.retain(|s| !matches!(s.pending, Pending::Granted(_)));
@@ -409,6 +414,41 @@ impl Host<'_> {
                 pending: Pending::Remote(decision, remote),
             });
         Some(())
+    }
+
+    /// Evaluates hardline/denial policy rules without opening an approval card or writing to `talk.tool_calls`.
+    pub async fn block_reason(&self, ask: &Ask) -> Option<String> {
+        let text = (ask.server.is_none() && ask.tool == "bash")
+            .then(|| ask.arguments.get("command").and_then(Value::as_str))
+            .flatten();
+        let own = if text.and_then(command::ssh).is_some()
+            || text.and_then(command::copy_host).is_some()
+        {
+            self.store
+                .shared(async |tx| crate::nodes::own_hosts(tx).await)
+                .await
+                .unwrap_or_else(|error| {
+                    report(&error);
+                    Vec::new()
+                })
+        } else {
+            Vec::new()
+        };
+        let roots = Roots {
+            workdir: &self.workdir,
+            home: &self.home,
+            scratch: self.scratch.as_deref(),
+            role: &self.role,
+            own: &own,
+        };
+        let rule = match &ask.server {
+            Some(server) => policy::served(ask, server, &self.servers),
+            None => policy::rule(ask, &roots),
+        };
+        match rule {
+            Rule::Block(reason) | Rule::Refused(reason) => Some(reason),
+            _ => None,
+        }
     }
 
     pub async fn ask(&self, ask: &Ask) -> Verdict {
