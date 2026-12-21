@@ -82,6 +82,14 @@ Each request writes one row in `public.model_calls`. The row keeps the parent `t
 
 For example, an agent using `model-a` at `medium` continues to chat with those settings while its next goal turn uses `model-b` at `high`. Clearing the override makes the next turn of the same goal use `model-a` at `medium` again.
 
+## Conversation model lifetime
+
+An ordinary `app` conversation pins its `(model, reasoning_effort)` when its first turn is queued and keeps that pair across agent settings changes, compaction, restarts, and automatic turns inside that conversation ([research note](../research/2167-conversation-model-lifetime.md), [#2167](https://github.com/lina-system/lina/issues/2167)). Only an explicit owner switch between turns (recorded in the conversation) or a new conversation changes it. True unavailability fails explicitly without silent fallback. Changing the model leaves `persona`, memory, grants, and unfinished work untouched; changing `persona` leaves the pinned model untouched; cache lifetime ([#128](https://github.com/lina-system/lina/issues/128)) does not trigger a switch.
+
+Per-goal model choice stays separate: `goals/session.rs` continues to read `model_uses.goal` (or the agent's default in `world.agents` when `null`) at each wake turn.
+
+*Status:* decided, not yet implemented in `core/src/talk.rs`, which currently snapshots `world.agents.(model, reasoning_effort)` per turn in `talk.turns`. Because `talk.conversations` allows one `app` conversation per agent today, the explicit between-turns switch action must ship with the conversation pin. See the [research note](../research/2167-conversation-model-lifetime.md) for the six-event comparison and proposed follow-up issues.
+
 ## World steps
 
 World steps do not use `model_uses` overrides or a pre-call spending allowance ([#1951](https://github.com/lina-system/lina/issues/1951)). Every step resolves its model tier and effort from the single `TABLE` in `core/src/world/models.rs` via `WorldClient::send` (`core/src/platform/models/model/world.rs`): `inner_judgment`, `day_generation`, `speak_check`, `pair_exchange`, and `picture_review` use the configured cheap model at `low`; only `owner_text` uses the stronger model at `medium`.
