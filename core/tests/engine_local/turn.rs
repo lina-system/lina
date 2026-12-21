@@ -393,6 +393,7 @@ fn arguments(tool: &str) -> Value {
     match tool {
         "cache_breaks" => json!({}),
         "area_page" => json!({}),
+        "ask" => json!({"question": "What notes are saved?"}),
         "calculate" => super::calculation_args(),
         "clarify" => {
             json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "The room is free on Monday."})
