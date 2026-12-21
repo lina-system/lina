@@ -1174,6 +1174,18 @@ fn rules_contradict(winner: &str, candidate: &str) -> bool {
                 upper: ub_hi,
             },
         ) => sa == sb && ua == ub && bounds_conflict(*la, *ua_hi, *lb, *ub_hi),
+        (
+            Replace {
+                from: fa,
+                to: ta,
+                scope: sa,
+            },
+            Replace {
+                from: fb,
+                to: tb,
+                scope: sb,
+            },
+        ) => sa == sb && (fa == fb || fa == tb || ta == fb),
         (Replace { from, to, scope }, Require(cmd))
         | (Require(cmd), Replace { from, to, scope }) => {
             let target = cmd
@@ -1508,6 +1520,30 @@ mod tests {
         assert_eq!(
             of_at_least_words,
             vec!["For this goal, keep drafts under a page."]
+        );
+
+        let replaced = settle_rules(vec![
+            entry(
+                0,
+                1,
+                "For this goal, use beta instead of alpha for headings.",
+            ),
+            entry(1, 2, "Use alpha instead of beta for headings."),
+            entry(
+                0,
+                3,
+                "For this goal, use gamma instead of delta for footnotes.",
+            ),
+            entry(1, 4, "Use epsilon instead of zeta for footnotes."),
+        ]);
+        let replaced_words: Vec<&str> = replaced.iter().map(|e| e.receipt.words.as_str()).collect();
+        assert_eq!(
+            replaced_words,
+            vec![
+                "For this goal, use gamma instead of delta for footnotes.",
+                "For this goal, use beta instead of alpha for headings.",
+                "Use epsilon instead of zeta for footnotes.",
+            ]
         );
     }
 
