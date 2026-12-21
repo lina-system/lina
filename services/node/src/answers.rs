@@ -10,7 +10,7 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
-use lina_core::goals::{RunAnswer, answers_file};
+use lina_core::goals::contract::{RunAnswer, answers_file};
 use rustix::fs::Mode;
 
 use crate::folder::Dir;
@@ -84,7 +84,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
 
-    use lina_core::goals::{AnsweredBy, RunAnswer};
+    use lina_core::goals::contract::{AnsweredBy, RunAnswer};
     use uuid::Uuid;
 
     use super::{Answers, mount};

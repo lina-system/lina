@@ -3,7 +3,7 @@ use super::{
     Facts,
     capacity::{Charge, Host, Policy, WorkVolume},
 };
-use lina_core::goals::sizing::capacity::{Live, Pressure};
+use lina_core::goals::contract::sizing::capacity::{Live, Pressure};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]

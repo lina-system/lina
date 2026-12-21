@@ -42,7 +42,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use lina_core::goals::node_tools::{self, Mode};
+use lina_core::goals::contract::node_tools::{self, Mode};
 use lina_core::nodes::{Facts, Gpu, Os, Permissions as HostPermissions};
 use rustix::io::Errno;
 use rustix::process::{self, Pid};
@@ -55,7 +55,7 @@ use capacity::Host;
 use disk::Full;
 use drive::Limits;
 use fetch::FetchError;
-use lina_core::goals::sizing::capacity::{Live, Pressure};
+use lina_core::goals::contract::sizing::capacity::{Live, Pressure};
 use protocol::{CallError, Core, Failing, Given, Held, Noted, Probe};
 use upkeep::{AssignedGpu, Every, Kept, Note, ProbedGpu};
 

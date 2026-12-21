@@ -9,8 +9,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::stream;
 use lina_core::artifacts;
-use lina_core::goals::activity::Line;
-use lina_core::goals::check::{Request, Submission};
+use lina_core::goals::contract::activity::Line;
+use lina_core::goals::contract::check::{Request, Submission};
 use lina_core::large_files::{POINTER_LIMIT, Sha256, transfer_address};
 use lina_core::nodes::{Facts, Failure};
 use reqwest::header::CONTENT_LENGTH;
@@ -55,7 +55,7 @@ pub struct Answer {
     pub reclaim_check: bool,
     pub prepare: Option<Given>,
     #[serde(default)]
-    pub protected: lina_core::goals::runtime::ProtectedVersions,
+    pub protected: lina_core::goals::contract::runtime::ProtectedVersions,
     pub sign_in: Option<lina_core::nodes::SignIn>,
     pub active_sign_ins: Option<Vec<Uuid>>,
     pub run: Option<Given>,
@@ -93,21 +93,21 @@ pub struct Noted {
     pub answer: Option<Uuid>,
     /// The answer the note hands: it is in the run's answers file before the note reaches the tool (lina#573).
     #[serde(default)]
-    pub answered: Option<lina_core::goals::RunAnswer>,
+    pub answered: Option<lina_core::goals::contract::RunAnswer>,
 }
 
 #[derive(Deserialize)]
 pub struct Given {
     #[serde(skip)]
     pub samples: std::sync::Arc<std::sync::OnceLock<std::fs::File>>,
-    pub reservation: Option<lina_core::goals::sizing::capacity::Reservation>,
+    pub reservation: Option<lina_core::goals::contract::sizing::capacity::Reservation>,
     pub workspace_head: Option<String>,
     pub setup: Option<String>,
     pub kit: Option<String>,
-    pub pinned: Option<lina_core::goals::runtime::Runtime>,
+    pub pinned: Option<lina_core::goals::contract::runtime::Runtime>,
     #[serde(default)]
     pub supports_end_report: bool,
-    pub checkpoint: Option<lina_core::goals::resume::Assignment>,
+    pub checkpoint: Option<lina_core::goals::contract::resume::Assignment>,
     #[serde(default)]
     pub supports_command_until: bool,
     /// The last activity sequence number the core has for the run; the next row is one more.
@@ -115,7 +115,7 @@ pub struct Given {
     pub activity_after: i64,
     #[serde(default)]
     pub activity_usage: BTreeMap<String, u64>,
-    pub engine: Option<lina_core::goals::worker::Engine>,
+    pub engine: Option<lina_core::goals::contract::worker::Engine>,
     pub run: Uuid,
     pub claim: Uuid,
     pub task: Uuid,
@@ -127,14 +127,14 @@ pub struct Given {
     pub brief: String,
     /// The person's answers on the task, which the node writes to the run's answers file (lina#573).
     #[serde(default)]
-    pub answers: Vec<lina_core::goals::RunAnswer>,
-    pub worker: Option<lina_core::goals::worker::Worker>,
+    pub answers: Vec<lina_core::goals::contract::RunAnswer>,
+    pub worker: Option<lina_core::goals::contract::worker::Worker>,
     pub repo: Option<String>,
     pub base: Option<String>,
     #[serde(default)]
-    pub skills: Option<lina_core::goals::run_skills::Skills>,
+    pub skills: Option<lina_core::goals::contract::run_skills::Skills>,
     #[serde(default)]
-    pub after: Vec<lina_core::goals::run_after::AfterFile>,
+    pub after: Vec<lina_core::goals::contract::run_after::AfterFile>,
     #[serde(default)]
     pub secrets: Vec<Handed>,
     #[serde(default)]
@@ -181,7 +181,7 @@ pub struct Leak {
     pub file: String,
 }
 
-pub use lina_core::goals::recovery::ReportCause as Cause;
+pub use lina_core::goals::contract::recovery::ReportCause as Cause;
 
 #[derive(Serialize)]
 pub struct Resources {
@@ -196,9 +196,9 @@ pub struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resources: Option<Resources>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub checkpoint: Option<lina_core::goals::resume::Save>,
+    pub checkpoint: Option<lina_core::goals::contract::resume::Save>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub resume_error: Option<lina_core::goals::resume::Failure>,
+    pub resume_error: Option<lina_core::goals::contract::resume::Failure>,
     pub cause: Cause,
     pub exit_code: Option<i32>,
     pub result: Option<String>,
@@ -458,7 +458,10 @@ impl Core {
         &self,
         facts: &Facts,
         room: u32,
-        capacity: (&[u32], Option<&lina_core::goals::sizing::capacity::Live>),
+        capacity: (
+            &[u32],
+            Option<&lina_core::goals::contract::sizing::capacity::Live>,
+        ),
         (tools, failing): (&[&str], &[Failing]),
         claims: &[Held],
         exited: &[Exited],
@@ -499,7 +502,7 @@ impl Core {
     pub async fn accept(
         &self,
         held: Held,
-        observed: &lina_core::goals::runtime::Runtime,
+        observed: &lina_core::goals::contract::runtime::Runtime,
     ) -> Result<Option<Given>, CallError> {
         let body = json!({"start":{"run":held.run,"claim":held.claim,"observed":observed}});
         let url = Url::parse(&format!("{}/poll", self.base))?;
@@ -527,7 +530,7 @@ impl Core {
     pub async fn restored(
         &self,
         held: Held,
-        ack: lina_core::goals::resume::Restored,
+        ack: lina_core::goals::contract::resume::Restored,
     ) -> Result<(), CallError> {
         let url = Url::parse(&format!("{}/runs/{}/activity", self.base, held.run))?;
         let req = self
@@ -601,8 +604,10 @@ impl Core {
             report,
         };
         let bytes = serde_json::to_vec(&end).expect("serializable worker end report");
-        if report.checkpoint.is_some() && bytes.len() > lina_core::goals::resume::REPORT_LIMIT {
-            let mut failure = json!({"claim":held.claim,"cause":"exit","exit_code":null,"head":null,"result":null,"resume_error":lina_core::goals::resume::Failure::Snapshot});
+        if report.checkpoint.is_some()
+            && bytes.len() > lina_core::goals::contract::resume::REPORT_LIMIT
+        {
+            let mut failure = json!({"claim":held.claim,"cause":"exit","exit_code":null,"head":null,"result":null,"resume_error":lina_core::goals::contract::resume::Failure::Snapshot});
             if let Some(resources) = &report.resources {
                 failure["resources"] = json!(resources);
             }
@@ -618,8 +623,8 @@ impl Core {
         checks: bool,
         durable: bool,
     ) -> Result<Option<Request>, CallError> {
-        use lina_core::goals::delivery::{DIGEST, OUTCOME};
-        let digest = lina_core::goals::resume::hash(body);
+        use lina_core::goals::contract::delivery::{DIGEST, OUTCOME};
+        let digest = lina_core::goals::contract::resume::hash(body);
         let routes: &[&str] = if durable {
             &["end-report", "end"]
         } else {

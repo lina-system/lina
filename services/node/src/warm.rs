@@ -6,7 +6,7 @@ pub(crate) use storage::reclaim_volume;
 #[cfg(test)]
 mod tests;
 use crate::{ActiveRunGuard, Runner, capacity, disk, drive, owner, slot};
-use lina_core::goals::sizing::capacity::{Pressure, Warm};
+use lina_core::goals::contract::sizing::capacity::{Pressure, Warm};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
