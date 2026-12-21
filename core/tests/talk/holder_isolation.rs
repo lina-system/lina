@@ -168,6 +168,34 @@ async fn a_person_reads_nothing_of_another_persons_memory_or_of_a_group_they_are
         .await
         .unwrap()
         .get(0);
+    // Seed matching singleton briefing pages in both owner and member_group so briefing lookups
+    // must pick the active person's pages instead of failing with multiple rows or leaking group text.
+    let group_agent_slug = format!("agent:alpha~{member_group}");
+    let group_rel_slug = format!("person:owner@alpha~{member_group}");
+    o.execute(
+        "INSERT INTO memory.pages (slug, agent_id, holder, type, title, compiled_truth)
+         VALUES ('agent:alpha', '*', 'owner', 'agent', 'alpha', 'owneralpha compiled'),
+                ($1, '*', $2, 'agent', 'alpha', 'groupalpha compiled')",
+        &[&group_agent_slug, &member_group],
+    )
+    .await
+    .unwrap();
+    o.execute(
+        "INSERT INTO memory.pages (slug, agent_id, holder, person, type, title, compiled_truth)
+         VALUES ('person:owner@alpha', 'alpha', 'owner', 'owner', 'person', 'owner', 'ownerrel compiled'),
+                ($1, 'alpha', $2, 'owner', 'person', 'owner', 'grouprel compiled')",
+        &[&group_rel_slug, &member_group],
+    )
+    .await
+    .unwrap();
+    o.execute(
+        "INSERT INTO memory.pages (slug, agent_id, holder, path, person, marked_person, type, title, compiled_truth, content_sha256, compiled_at)
+         VALUES ('people/owner-marked', '*', 'owner', 'people/owner-marked.md', 'owner', 'owner', 'person', 'owner', 'ownermarked compiled', 'x', '2026-11-20 12:00+00'),
+                ('people/member-group-marked', '*', $1, 'people/member-group-marked.md', NULL, 'owner', 'person', 'membergroup', 'groupmarked compiled', 'x', '2026-11-20 12:00+00')",
+        &[&member_group],
+    )
+    .await
+    .unwrap();
 
     let second = seed_holder(&o, &other_holder, "second", "cobaltsecret", Some(&other_holder)).await;
     let group = seed_holder(&o, &foreign_group, "group", "onyxsecret", None).await;
@@ -273,9 +301,26 @@ async fn a_person_reads_nothing_of_another_persons_memory_or_of_a_group_they_are
         has(&result(&m, &id), &["is not readable"]);
     }
 
-    // New conversation's cards hold none of their text.
+    // New conversation's cards hold none of their text and pick only the active person's singleton pages.
     let prompt = sys(&m.requests()[0]).to_owned();
-    lacks(&prompt, &[&second.word, &group.word]);
+    lacks(
+        &prompt,
+        &[
+            &second.word,
+            &group.word,
+            "groupalpha compiled",
+            "grouprel compiled",
+            "groupmarked compiled",
+        ],
+    );
+    has(
+        &prompt,
+        &[
+            "owneralpha compiled",
+            "ownerrel compiled",
+            "ownermarked compiled",
+        ],
+    );
 
     // Direct read of each table as lina_app scoped to alpha returns 0 of their rows.
     let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
