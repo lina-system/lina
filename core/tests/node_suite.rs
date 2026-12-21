@@ -8,6 +8,8 @@ pub mod mac_slot;
 pub mod owner;
 #[path = "../../services/node/src/protocol.rs"]
 pub mod protocol;
+#[path = "../../services/node/src/reclaim.rs"]
+pub mod reclaim;
 #[path = "../../services/node/src/slot.rs"]
 pub mod slot;
 use lina_mock_magpie as magpie;
@@ -55,6 +57,8 @@ mod owner_labels;
 mod preview;
 #[path = "node_suite/progress.rs"]
 mod progress;
+#[path = "node_suite/reclaim.rs"]
+mod reclaim_tests;
 #[path = "node_suite/routing.rs"]
 mod routing;
 #[path = "node_suite/run_checks.rs"]
