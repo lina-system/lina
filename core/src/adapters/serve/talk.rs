@@ -1252,9 +1252,9 @@ async fn work(app: Arc<App>, conversation: Uuid) {
             next
         };
         let (mut next_turn, next_frames, next_stops) = next;
-        // Subscribe before reading hold state so a release right after the query still wakes this loop.
+        // Subscribe to edit_released before reading hold state; avoid store.subscribe()
+        // because read-only Store::scoped() transactions also call notify() and would spin.
         let mut released = app.edit_released.subscribe();
-        let mut commits = app.services.store.subscribe();
         match queued_edit::dispatch_state(
             &app.services.store,
             &next_turn.agent,
@@ -1286,7 +1286,6 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                     biased;
                     () = stopped(next_stops, hold_agent.clone()) => true,
                     _ = released.changed() => false,
-                    _ = commits.changed() => false,
                 };
                 if was_stopped {
                     let mut waiting = app.waiting.lock().await;
@@ -1343,31 +1342,39 @@ async fn work(app: Arc<App>, conversation: Uuid) {
         let retry_reset_for = next_turn.reset_for.clone();
         let retry_frames = next_frames.clone();
         let ran = turn(&app, (next_turn, next_frames, next_stops)).await;
-        if matches!(
-            queued_edit::dispatch_state(&app.services.store, &retry_agent, retry_id, &retry_msg)
-                .await,
-            Ok(DispatchState::Held)
-        ) {
-            let mut waiting = app.waiting.lock().await;
-            let retry_turn = Turn {
-                agent: retry_agent,
-                conversation,
-                id: retry_id,
-                message: retry_msg,
-                reset_for: retry_reset_for,
-                content: String::new(),
-                routine: retry_routine,
-            };
-            let retry_stops = Stops {
-                agent: app.stops.subscribe(),
-                conversation: app.replies.subscribe(conversation),
-            };
-            waiting.entry(conversation).or_default().push_front((
-                retry_turn,
-                retry_frames,
-                retry_stops,
-            ));
-            continue;
+        // Every non-hold exit from turn() transitions state out of 'queued', so Held or Ready here
+        // means a hold raced with talk::begin() and the turn must stay at the front of the queue.
+        match queued_edit::dispatch_state(&app.services.store, &retry_agent, retry_id, &retry_msg)
+            .await
+        {
+            Ok(state @ (DispatchState::Held | DispatchState::Ready(_))) => {
+                let content = match state {
+                    DispatchState::Ready(content) => content,
+                    _ => String::new(),
+                };
+                let mut waiting = app.waiting.lock().await;
+                let retry_turn = Turn {
+                    agent: retry_agent,
+                    conversation,
+                    id: retry_id,
+                    message: retry_msg,
+                    reset_for: retry_reset_for,
+                    content,
+                    routine: retry_routine,
+                };
+                let retry_stops = Stops {
+                    agent: app.stops.subscribe(),
+                    conversation: app.replies.subscribe(conversation),
+                };
+                waiting.entry(conversation).or_default().push_front((
+                    retry_turn,
+                    retry_frames,
+                    retry_stops,
+                ));
+                continue;
+            }
+            Ok(DispatchState::Gone) => {}
+            Err(error) => crate::store::report(&error),
         }
         ended = Some(ran);
     }
