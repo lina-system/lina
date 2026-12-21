@@ -591,4 +591,35 @@ mod tests {
         };
         assert!(contract.iter().all(|s| ok("tool.completed", Some(s))) && !ok("tool.started", None) && !ok("tool.started", Some("searching the web")));
     }
+
+    #[test]
+    fn search_description_marks_own_words_and_summaries_unconfirmed_and_keeps_work_records() {
+        let home = tmp();
+        std::fs::create_dir_all(&home).unwrap();
+        let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
+        let services = Services {
+            app_tools: AppTools::All, embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
+            refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
+            steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(), tool_limit: LIMIT,
+            world_state: std::sync::Arc::new(crate::world::context::Disabled),
+        };
+        let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());
+        let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true };
+        let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
+        for (label, kind) in [("app", Kind::App), ("goal", Kind::Goal)] {
+            let needs = Needs { agent: &agent, conversation: conv, frames: &frames, kind, role: "", services: &services, turn: &turn };
+            let tools = Tools::host(&needs);
+            let desc = tools.engine_tools(kind).into_iter().find(|t| t.name == "search").unwrap().description;
+            for phrase in [
+                "shows what you said, not that it is true",
+                "a summary (sum) is a pointer to what it stands for",
+                "Open the original before you rely on either for a fact, a date or an amount",
+                "if only your earlier answer exists, say you could not confirm it",
+                "A goal, to-do or decision remains a record of work.",
+            ] {
+                assert!(desc.contains(phrase), "{label} search description missing {phrase:?}: {desc}");
+            }
+            assert_eq!(desc.matches("A line is on the page every agent shares or on your own page, and the hit names which.").count(), 1);
+        }
+    }
 }
