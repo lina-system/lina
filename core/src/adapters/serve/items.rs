@@ -1173,7 +1173,16 @@ async fn answer_todo(
         Ok(())
     };
     for setting in settings {
-        setting.set(&app.services.shells);
+        match &setting.value {
+            Some(value) => app
+                .services
+                .shells
+                .set(setting.conversation, &setting.variable, value),
+            None => app
+                .services
+                .shells
+                .decline(setting.conversation, &setting.variable),
+        }
     }
     for turn in turns {
         talk::push_quiet(app, &mut waiting, turn);

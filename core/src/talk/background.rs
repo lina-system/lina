@@ -856,6 +856,7 @@ impl DetachedHost {
         Services {
             app_tools: self.app_tools,
             background: self.background.clone(),
+            briefing: crate::memory::briefing::Options::default(),
             embed: self.embed.clone(),
             forge: self.forge.clone(),
             home: self.home.clone(),
@@ -984,6 +985,7 @@ async fn run_detached(
         reset_for: None,
         content: String::new(),
         routine: false,
+        mode: crate::talk::Mode::App,
     };
     let (frames, _frames_rx) = tokio::sync::mpsc::unbounded_channel::<Frame>();
     let tools = Tools::host(&Needs {

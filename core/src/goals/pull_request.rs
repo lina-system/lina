@@ -3,6 +3,7 @@
 //! and the earlier one stays as it was: a run after the person took the branch over pushes `lina/<task id>-<n>`
 //! (lina#600).
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_postgres::{Row, types::Json};
 use uuid::Uuid;
@@ -12,6 +13,129 @@ use super::check::{Condition, Observation, Outcome, evaluate, parse_condition};
 use super::verify::{Found, code, with_branch_check};
 use super::{Check, RunId, TaskId, branch, lock, query_map, run_check};
 use crate::store::{StoreError, Transaction};
+
+pub(crate) const CHANGED_TESTS_CHECK: &str = "changed_tests";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestChangeKind {
+    Removed,
+    Skipped,
+    ExpectationChanged,
+}
+
+impl TestChangeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Removed => "removed",
+            Self::Skipped => "skipped",
+            Self::ExpectationChanged => "expectation_changed",
+        }
+    }
+}
+
+/// One test that existed on the merge base and was removed, skipped, or had its expectations
+/// changed on a branch. Information for review only; never assumes a changed expectation is weaker.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ChangedTest {
+    pub change: TestChangeKind,
+    pub location: String,
+    pub test: String,
+    pub reason: Option<String>,
+}
+
+/// A `ChangedTest` bound to the run and head that produced it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequestChangedTest {
+    pub run: RunId,
+    pub head: String,
+    pub change: TestChangeKind,
+    pub location: String,
+    pub test: String,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FindingStatus {
+    AlreadyPresent,
+    Unsure,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum BaseEvidence {
+    Check {
+        merge_base: String,
+        head: String,
+        check: String,
+        base_failure: String,
+        head_failure: String,
+    },
+    Quote {
+        merge_base: String,
+        head: String,
+        base_lines: String,
+        head_lines: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Finding {
+    pub priority: String,
+    pub location: String,
+    pub reason: String,
+    pub resolved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub already_present: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<FindingStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_evidence: Option<BaseEvidence>,
+}
+
+impl Finding {
+    pub(crate) fn mark_unverified(&mut self) {
+        if self.already_present == Some(true) {
+            self.status = Some(FindingStatus::Unsure);
+            self.resolved = false;
+        } else {
+            self.status = None;
+            self.base_evidence = None;
+        }
+    }
+
+    pub(crate) fn set_base_verdict(&mut self, valid: bool) {
+        if self.already_present == Some(true) {
+            if valid {
+                self.status = Some(FindingStatus::AlreadyPresent);
+            } else {
+                self.status = Some(FindingStatus::Unsure);
+                self.resolved = false;
+            }
+        } else {
+            self.status = None;
+            self.base_evidence = None;
+        }
+    }
+}
+
+pub(crate) fn format_changed_tests(items: &[ChangedTest]) -> Vec<String> {
+    items
+        .iter()
+        .map(|item| {
+            let reason = item.reason.as_deref().unwrap_or("none given");
+            format!(
+                "- {} {} ({}); run reason: {:?}",
+                item.change.as_str(),
+                item.location,
+                item.test,
+                reason
+            )
+        })
+        .collect()
+}
 
 /// Only a full commit id counts as a pushed head: anything else is no commit the checks could be kept with.
 const CODE_CHECKING: &str =
@@ -41,7 +165,7 @@ const ONE: &str = "SELECT repo, branch, base, head, floor(extract(epoch FROM ope
     FROM goals.pull_requests WHERE pull_request_id = $1";
 const CHECKS: &str =
     "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint, base_tip, at
-    FROM goals.pull_request_checks WHERE pull_request_id = $1
+    FROM goals.pull_request_checks WHERE pull_request_id = $1 AND name <> 'changed_tests'
     UNION ALL
     SELECT j.run_id, j.name, j.head, j.status='passed',
         concat_ws(' ', j.platform, j.status, array_to_string(j.logs, E'\\n')),
@@ -49,9 +173,14 @@ const CHECKS: &str =
     FROM goals.forge_jobs j JOIN goals.runs r USING(run_id)
     WHERE r.pull_request='/forge/pulls/' || $1::uuid::text AND j.status<>'obsolete'
     ORDER BY at, name";
+const CHANGED_TESTS: &str = "SELECT run_id, head, detail
+    FROM goals.pull_request_checks
+    WHERE pull_request_id = $1 AND name = 'changed_tests' AND detail IS NOT NULL
+    ORDER BY at";
 const RUN_CHECKS: &str =
     "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint, base_tip
-    FROM goals.pull_request_checks WHERE run_id = $1 AND pull_request_id = $2 AND head = $3
+    FROM goals.pull_request_checks
+    WHERE run_id = $1 AND pull_request_id = $2 AND head = $3 AND name <> 'changed_tests'
     UNION ALL
     SELECT j.run_id,j.name,j.head,j.status='passed',array_to_string(j.logs,E'\\n'),
         floor(extract(epoch FROM j.finished_at))::bigint,j.tip
@@ -126,13 +255,35 @@ pub(super) async fn enqueue(tx: &Transaction<'_>, run: RunId) -> Result<(), Stor
 pub(crate) enum Decision {
     Review {
         approved: bool,
-        findings: Value,
+        findings: Vec<Finding>,
     },
     Documents {
         base_tip: String,
         paths: Vec<String>,
     },
     Cancel,
+}
+
+pub(crate) async fn pull_request_target(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    run: RunId,
+    head: &str,
+) -> Result<Option<(String, String, Option<String>)>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT p.repo, p.base,
+                (SELECT c.base_tip FROM goals.pull_request_checks c
+                 WHERE c.run_id = r.run_id AND c.pull_request_id = p.pull_request_id
+                   AND c.head = r.head AND c.base_tip IS NOT NULL
+                 ORDER BY c.at LIMIT 1)
+             FROM goals.pull_requests p
+             JOIN goals.runs r ON r.pull_request = '/forge/pulls/' || p.pull_request_id::text
+             WHERE p.pull_request_id = $1 AND r.run_id = $2 AND r.head = $3",
+            &[&id, &run.0, &head],
+        )
+        .await?;
+    Ok(row.map(|r| (r.get(0), r.get(1), r.get(2))))
 }
 
 pub(crate) async fn decide(
@@ -145,8 +296,36 @@ pub(crate) async fn decide(
 ) -> Result<bool, StoreError> {
     lock(tx).await?;
     let (review, findings, tip, paths, cancel) = match decision {
-        Decision::Review { approved, findings } => {
-            (Some(approved), Some(Json(findings)), None, None, false)
+        Decision::Review {
+            approved,
+            mut findings,
+        } => {
+            for f in &mut findings {
+                if f.already_present == Some(true) {
+                    let proven = f.status == Some(FindingStatus::AlreadyPresent)
+                        && f.base_evidence.as_ref().is_some_and(|e| match e {
+                            BaseEvidence::Check { head: eh, .. }
+                            | BaseEvidence::Quote { head: eh, .. } => eh == head,
+                        });
+                    if !proven {
+                        f.mark_unverified();
+                    }
+                } else {
+                    f.status = None;
+                    f.base_evidence = None;
+                }
+            }
+            let blocked = findings
+                .iter()
+                .any(|f| !f.resolved && matches!(f.priority.as_str(), "P0" | "P1"));
+            let value = serde_json::to_value(&findings).expect("findings serialize");
+            (
+                Some(approved && !blocked),
+                Some(Json(value)),
+                None,
+                None,
+                false,
+            )
         }
         Decision::Documents { base_tip, paths } => (None, None, Some(base_tip), Some(paths), false),
         Decision::Cancel => (None, None, None, None, true),
@@ -183,7 +362,9 @@ const CURRENT: &str = "SELECT
             jsonb_array_elements(d.findings) f
         WHERE d.run_id=$1 AND d.head=$2 AND f->>'priority' IN ('P0','P1')
         ORDER BY f->>'location', f->>'reason', d.decision DESC, f->>'resolved'
-    ) latest WHERE f->>'resolved' IS DISTINCT FROM 'true') AS reviewed,
+    ) latest WHERE f->>'resolved' IS DISTINCT FROM 'true'
+        OR f->>'status' = 'unsure'
+        OR (f->>'already_present' = 'true' AND f->>'status' IS DISTINCT FROM 'already_present')) AS reviewed,
     (SELECT paths FROM goals.forge_decisions WHERE run_id=$1 AND head=$2 AND base_tip=$3
         AND paths IS NOT NULL ORDER BY decision DESC LIMIT 1) AS allowed,
     EXISTS (SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
@@ -474,6 +655,7 @@ pub struct PullRequest {
     /// Every run checked on this pull request, whether or not it has a verdict yet.
     pub runs: Vec<RunHead>,
     pub checks: Vec<RunCheck>,
+    pub changed_tests: Vec<PullRequestChangedTest>,
     pub reviews: Vec<Review>,
     pub merges: Vec<Merge>,
     pub decisions: Vec<Value>,
@@ -643,6 +825,24 @@ pub async fn pull_request(
         return Ok(None);
     };
     let link = pull_request_link(id);
+    let mut changed_tests = Vec::new();
+    for r in tx.query(CHANGED_TESTS, &[&id]).await? {
+        let run = RunId(r.get(0));
+        let head: String = r.get(1);
+        let detail: String = r.get(2);
+        if let Ok(items) = serde_json::from_str::<Vec<ChangedTest>>(&detail) {
+            for item in items {
+                changed_tests.push(PullRequestChangedTest {
+                    run,
+                    head: head.clone(),
+                    change: item.change,
+                    location: item.location,
+                    test: item.test,
+                    reason: item.reason,
+                });
+            }
+        }
+    }
     Ok(Some(PullRequest {
         id,
         repo: row.get(0),
@@ -656,6 +856,7 @@ pub async fn pull_request(
         })
         .await?,
         checks: query_map(tx, CHECKS, &[&id], check_of).await?,
+        changed_tests,
         reviews: query_map(tx, REVIEWS, &[&link], review_of).await?,
         decisions: query_map(tx, "SELECT (to_jsonb(d) - 'criteria' - 'run_id' - 'decision') ||
             jsonb_build_object('run',d.run_id,'preview',left(coalesce(d.findings->0->>'reason',''),400))

@@ -1102,6 +1102,22 @@ export interface components {
             task: string;
             title: string;
         };
+        ForgeBaseEvidence: {
+            base_failure: string;
+            check: string;
+            head: string;
+            head_failure: string;
+            /** @enum {string} */
+            kind: "check";
+            merge_base: string;
+        } | {
+            base_lines: string;
+            head: string;
+            head_lines: string;
+            /** @enum {string} */
+            kind: "quote";
+            merge_base: string;
+        };
         ForgeBranch: {
             head: components["schemas"]["CommitId"];
             name: string;
@@ -1128,11 +1144,15 @@ export interface components {
             run: string;
         };
         ForgeFinding: {
+            already_present?: boolean;
+            base_evidence?: components["schemas"]["ForgeBaseEvidence"];
             location: string;
             /** @enum {string} */
             priority: "P0" | "P1" | "P2" | "P3";
             reason: string;
             resolved: boolean;
+            /** @enum {string} */
+            status?: "already_present" | "unsure";
         };
         GoalItem: {
             agent: string;
@@ -1370,6 +1390,7 @@ export interface components {
         PullRequest: {
             base: string;
             branch: string;
+            changed_tests: components["schemas"]["PullRequestChangedTest"][];
             checks: components["schemas"]["PullRequestCheck"][];
             decisions: components["schemas"]["ForgeDecision"][];
             head: components["schemas"]["CommitId"];
@@ -1380,6 +1401,17 @@ export interface components {
             repo: string;
             reviews: components["schemas"]["PullRequestReview"][];
             runs: components["schemas"]["PullRequestRun"][];
+        };
+        /** @description Information for review only: a test that existed on the merge base and was removed, skipped, or had its expectations changed on this run and head. New tests are omitted, and a changed expectation is not assumed weaker. */
+        PullRequestChangedTest: {
+            /** @enum {string} */
+            change: "removed" | "skipped" | "expectation_changed";
+            head: components["schemas"]["CommitId"];
+            location: string;
+            reason: string | null;
+            /** Format: uuid */
+            run: string;
+            test: string;
         };
         /** @description One check of one run, as it ran on the head that run pushed against the base at base_tip; a result is never read for another run, another head or another base. base_tip is null for a check kept before the core recorded it, and such a check never counts toward a merge. The detail is in the core's own words and is null for a check that passed. */
         PullRequestCheck: {

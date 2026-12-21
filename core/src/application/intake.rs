@@ -4,6 +4,7 @@
 //! [`IntakeDecision`] keyed by `request_key`, writes a one-line timeline record, and routes
 //! work without changing any session's system prompt, toolset, or earlier context.
 
+pub mod eval;
 mod exchange;
 pub use exchange::send_from;
 mod model;

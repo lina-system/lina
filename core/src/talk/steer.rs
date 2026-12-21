@@ -13,7 +13,7 @@ use crate::store::AgentId;
 use crate::talk::failure::Failure;
 use crate::talk::frames::{Delivery, Frame};
 use crate::talk::input::Input;
-use crate::talk::{Said, Target, Turn, end_frames, insert_message, opening, pointing, send};
+use crate::talk::{Mode, Said, Target, Turn, end_frames, insert_message, opening, pointing, send};
 use crate::wire::frame::Words;
 
 #[derive(Clone)]
@@ -263,21 +263,37 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
         .scoped(&services.store, async |tx| {
             let mut stored = Vec::new();
             for (message, input, target) in &taken {
-                if let Some(goal) = target.direct_goal
-                    && !crate::goals::session::lock_destination(tx, goal, turn.conversation).await?
-                {
-                    stored.push(None);
-                    continue;
-                }
-                let content = insert_message(
-                    tx,
-                    turn,
-                    message,
-                    timezone,
-                    Said::Owner(input),
-                    pointing(target.item),
-                )
-                .await?;
+                let is_goal =
+                    target.direct_goal.is_some() || matches!(turn.mode, Mode::Goal { .. });
+                let content = if is_goal {
+                    match crate::goals::session::receive_steer(
+                        tx,
+                        turn,
+                        message,
+                        input,
+                        timezone,
+                        target.item,
+                        target.direct_goal,
+                    )
+                    .await?
+                    {
+                        Some(content) => content,
+                        None => {
+                            stored.push(None);
+                            continue;
+                        }
+                    }
+                } else {
+                    insert_message(
+                        tx,
+                        turn,
+                        message,
+                        timezone,
+                        Said::Owner(input),
+                        pointing(target.item),
+                    )
+                    .await?
+                };
                 let own = model::text(&content, input.images().len());
                 let text = match input.outside() {
                     Some(block) => format!("{own}\n\n{block}"),
@@ -344,6 +360,7 @@ mod tests {
         Services {
             app_tools: AppTools::All,
             background: crate::talk::background::Background::default(),
+            briefing: crate::memory::briefing::Options::default(),
             embed: magpie.embedding(),
             forge: None,
             home: PathBuf::new(),
@@ -372,6 +389,7 @@ mod tests {
             reset_for: None,
             content: "Hello.".to_owned(),
             routine: false,
+            mode: crate::talk::Mode::App,
         }
     }
 

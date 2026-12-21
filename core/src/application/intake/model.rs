@@ -4,8 +4,10 @@
 //! Every call is recorded in `public.model_calls` under `Purpose::Intake`.
 
 use std::fmt::Write as _;
+use std::time::Instant;
 
 use serde::Deserialize;
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::rules::{Route, Source, SpeakerKind, WorkSize, quote_for_session};
@@ -74,8 +76,17 @@ fn format_open_goals(open_goals: &[OpenGoalCandidate]) -> String {
     out
 }
 
-/// Run a single tool-free classification request through Magpie and parse the JSON decision.
-pub async fn classify(model: &Magpie, input: &ClassifyInput<'_>) -> Option<ModelDecision> {
+pub(crate) struct ClassifyCall {
+    pub decision: Option<ModelDecision>,
+    pub response_model: Option<String>,
+    pub usage: Option<Value>,
+    pub duration_ms: u64,
+    pub fallback: Option<&'static str>,
+}
+
+/// Run a single tool-free classification request through Magpie and return both the parsed
+/// decision and gateway metadata for evaluation reports.
+pub(crate) async fn classify_with_meta(model: &Magpie, input: &ClassifyInput<'_>) -> ClassifyCall {
     let open_goals_section = format_open_goals(input.open_goals);
     let speaker = input.source.speaker_kind();
     let payload = if speaker == SpeakerKind::Owner {
@@ -101,22 +112,69 @@ pub async fn classify(model: &Magpie, input: &ClassifyInput<'_>) -> Option<Model
         system: SYSTEM,
         input: &payload,
     };
-    let done = model.complete(request).await.ok()?;
-    parse_decision(&done.text, input.model_name, input.source, input.open_goals)
+    let started = Instant::now();
+    let done = match model.complete(request).await {
+        Ok(done) => done,
+        Err(_) => {
+            return ClassifyCall {
+                decision: None,
+                response_model: None,
+                usage: None,
+                duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                fallback: Some("request_failed"),
+            };
+        }
+    };
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let (decision, fallback) = match parse_decision_checked(
+        &done.text,
+        input.model_name,
+        input.source,
+        input.open_goals,
+    ) {
+        Ok(decision) => (Some(decision), None),
+        Err(why) => (None, Some(why)),
+    };
+    ClassifyCall {
+        decision,
+        response_model: done.model,
+        usage: done.usage,
+        duration_ms,
+        fallback,
+    }
 }
 
+/// Run a single tool-free classification request through Magpie and parse the JSON decision.
+pub async fn classify(model: &Magpie, input: &ClassifyInput<'_>) -> Option<ModelDecision> {
+    classify_with_meta(model, input).await.decision
+}
+
+#[cfg(test)]
 pub(crate) fn parse_decision(
     raw: &str,
     model_name: &str,
     source: Source,
     open_goals: &[OpenGoalCandidate],
 ) -> Option<ModelDecision> {
-    let slice = raw.get(raw.find('{')?..=raw.rfind('}')?)?;
-    let wire: WireDecision = serde_json::from_str(slice).ok()?;
-    let route = Route::parse(wire.route.trim())?;
+    parse_decision_checked(raw, model_name, source, open_goals).ok()
+}
+
+fn parse_decision_checked(
+    raw: &str,
+    model_name: &str,
+    source: Source,
+    open_goals: &[OpenGoalCandidate],
+) -> Result<ModelDecision, &'static str> {
+    let slice = raw
+        .find('{')
+        .zip(raw.rfind('}'))
+        .and_then(|(start, end)| raw.get(start..=end))
+        .ok_or("invalid_json")?;
+    let wire: WireDecision = serde_json::from_str(slice).map_err(|_| "invalid_json")?;
+    let route = Route::parse(wire.route.trim()).ok_or("invalid_route")?;
     // Outside items cannot be elevated by model output into arbitrary owner actions.
     if source == Source::Outside && matches!(route, Route::NewGoal | Route::OwnerTodo) {
-        return None;
+        return Err("outside_elevation_refused");
     }
     let target_id = if route == Route::AttachGoal {
         let parsed = wire
@@ -124,9 +182,10 @@ pub(crate) fn parse_decision(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .and_then(|s| Uuid::parse_str(s).ok())?;
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .ok_or("invalid_attach_target")?;
         if !open_goals.iter().any(|g| g.goal_id == parsed) {
-            return None;
+            return Err("invalid_attach_target");
         }
         Some(parsed)
     } else {
@@ -142,7 +201,7 @@ pub(crate) fn parse_decision(
     } else {
         wire.reason.trim().to_owned()
     };
-    Some(ModelDecision {
+    Ok(ModelDecision {
         route,
         target_id,
         kind,

@@ -67,7 +67,7 @@ async fn a_question_answered_in_this_conversation_gets_its_answer_back_and_a_new
 #[tokio::test]
 async fn a_judgement_or_a_question_about_an_act_is_asked_again_whatever_was_answered() {
     let act = json!({"act": {"command": "rm -rf old-builds"}, "yes": "Monday"});
-    let judged = json!({"judgement": true});
+    let judged = json!({"judgement": true, "reason": "The booking commits the team; changing it later loses the slot."});
     // The first question is answered; the same one asked again as a judgement, or about an act, asks again.
     for (name, first, again) in [
         ("asked_again_judgement", judged.clone(), judged),
