@@ -8,28 +8,22 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::desk::{desk_repo, forge, hex_commit, refused};
 use super::{AppState, JsonRes, Refusal};
-use crate::goals::{self, Merge, Merged, PullRequest, Review, Reviewer, RunCheck, RunHead};
+use crate::goals::{
+    self, ForgeFinding, Merge, Merged, PullRequest, PullRequestChangedTest, Review, Reviewer,
+    RunCheck, RunHead,
+};
 
 pub(super) fn routes() -> Router<Arc<super::App>> {
     Router::new()
         .route("/forge/pulls/{id}", get(pull_request))
         .route("/forge/pulls/{id}/decision", post(decision))
         .route("/forge/repos/{repo}/branches", get(branches))
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Finding {
-    priority: String,
-    location: String,
-    reason: String,
-    resolved: bool,
 }
 
 #[derive(Deserialize)]
@@ -39,7 +33,7 @@ enum Submission {
         run: Uuid,
         head: String,
         approved: bool,
-        findings: Vec<Finding>,
+        findings: Vec<ForgeFinding>,
     },
     Documents {
         run: Uuid,
@@ -73,7 +67,7 @@ async fn decision(
             run,
             head,
             approved,
-            findings,
+            mut findings,
         } => {
             if findings.iter().any(|f| {
                 !matches!(f.priority.as_str(), "P0" | "P1" | "P2" | "P3")
@@ -82,16 +76,28 @@ async fn decision(
             }) {
                 return Err(invalid());
             }
-            let blocked = findings
-                .iter()
-                .any(|f| !f.resolved && matches!(f.priority.as_str(), "P0" | "P1"));
+            if findings.iter().any(|f| f.already_present == Some(true)) {
+                let target = app
+                    .shared(async |tx| {
+                        goals::pull_request_target(tx, id, goals::RunId(run), &head).await
+                    })
+                    .await?;
+                let Some((repo, base, base_tip)) = target else {
+                    return Err(unknown_pull_request());
+                };
+                crate::forge::pulls::verify_base_evidence(
+                    app.services.forge.as_deref(),
+                    &repo,
+                    base_tip.as_deref().unwrap_or(&base),
+                    &head,
+                    &mut findings,
+                )
+                .await;
+            }
             (
                 run,
                 head,
-                goals::ForgeDecision::Review {
-                    approved: approved && !blocked,
-                    findings: json!(findings),
-                },
+                goals::ForgeDecision::Review { approved, findings },
             )
         }
         Submission::Documents {
@@ -139,6 +145,10 @@ fn check_json(c: &RunCheck) -> Value {
     json!({"run": c.run.0, "name": c.name, "head": c.head, "base_tip": c.base_tip, "passed": c.passed, "detail": c.detail, "at": c.at})
 }
 
+fn changed_test_json(t: &PullRequestChangedTest) -> Value {
+    json!({"run": t.run.0, "head": t.head, "change": t.change.as_str(), "location": t.location, "test": t.test, "reason": t.reason})
+}
+
 fn merge_json(m: &Merge) -> Value {
     let (merged, refused) = match &m.outcome {
         Merged::Into(tip) => (Some(tip), None),
@@ -161,6 +171,7 @@ fn pull_request_json(p: &PullRequest) -> Value {
         "id": p.id, "repo": p.repo, "branch": p.branch, "base": p.base, "head": p.head, "opened_at": p.opened_at,
         "runs": p.runs.iter().map(run_json).collect::<Vec<_>>(),
         "checks": p.checks.iter().map(check_json).collect::<Vec<_>>(),
+        "changed_tests": p.changed_tests.iter().map(changed_test_json).collect::<Vec<_>>(),
         "reviews": p.reviews.iter().map(review_json).collect::<Vec<_>>(),
         "decisions": p.decisions,
         "merges": p.merges.iter().map(merge_json).collect::<Vec<_>>(),

@@ -1,0 +1,956 @@
+//! Informational summary of tests that existed on the merge base and were removed, skipped,
+//! or had their expectations changed on the branch (lina#1761).
+
+use std::collections::BTreeMap;
+
+use crate::goals::run_result::RunResult;
+use crate::goals::{ChangedTest, TestChangeKind};
+
+const REASON_MAX_CHARS: usize = 240;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedTest {
+    key: String,
+    name: String,
+    line: usize,
+    skipped: bool,
+    expectations: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Lang {
+    Rust,
+    Js,
+    Python,
+    Go,
+}
+
+pub(super) fn is_test_source(path: &str) -> bool {
+    language_of(path).is_some()
+}
+
+fn language_of(path: &str) -> Option<Lang> {
+    if path.ends_with(".rs") {
+        Some(Lang::Rust)
+    } else if path.ends_with(".py") {
+        Some(Lang::Python)
+    } else if path.ends_with(".go") {
+        Some(Lang::Go)
+    } else if [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"]
+        .iter()
+        .any(|ext| path.ends_with(ext))
+    {
+        Some(Lang::Js)
+    } else {
+        None
+    }
+}
+
+/// Compares `base` and `head` contents of `path` and returns tests that existed on `base`
+/// and were removed, newly skipped, or had their expectation lines changed.
+/// New tests added on `head` are never returned.
+pub(super) fn diff_file(
+    path: &str,
+    base: &str,
+    head: &str,
+    run_result: Option<&str>,
+) -> Vec<ChangedTest> {
+    let Some(lang) = language_of(path) else {
+        return Vec::new();
+    };
+    let base_tests = parse_tests(lang, base);
+    if base_tests.is_empty() {
+        return Vec::new();
+    }
+    let head_map: BTreeMap<String, ParsedTest> = parse_tests(lang, head)
+        .into_iter()
+        .map(|t| (t.key.clone(), t))
+        .collect();
+    let mut changes = Vec::new();
+    for old in base_tests {
+        let Some(new) = head_map.get(&old.key) else {
+            changes.push(ChangedTest {
+                change: TestChangeKind::Removed,
+                location: format!("{path}:{}", old.line),
+                test: old.key.clone(),
+                reason: find_reason(run_result, path, &old.name, &old.key),
+            });
+            continue;
+        };
+        if !old.skipped && new.skipped {
+            changes.push(ChangedTest {
+                change: TestChangeKind::Skipped,
+                location: format!("{path}:{}", new.line),
+                test: old.key.clone(),
+                reason: find_reason(run_result, path, &old.name, &old.key),
+            });
+        } else if old.expectations != new.expectations {
+            changes.push(ChangedTest {
+                change: TestChangeKind::ExpectationChanged,
+                location: format!("{path}:{}", new.line),
+                test: old.key.clone(),
+                reason: find_reason(run_result, path, &old.name, &old.key),
+            });
+        }
+    }
+    changes
+}
+
+fn parse_tests(lang: Lang, source: &str) -> Vec<ParsedTest> {
+    match lang {
+        Lang::Rust => parse_rust(source),
+        Lang::Js => parse_js(source),
+        Lang::Python => parse_python(source),
+        Lang::Go => parse_go(source),
+    }
+}
+
+fn normalize_ws(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn normalize_statement(text: &str) -> String {
+    let mut out = String::new();
+    let mut prev_space = false;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let raw = text.as_bytes();
+    for (idx, ch) in text.char_indices() {
+        if let Some(q) = quote {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch as u32 == q as u32 {
+                quote = None;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            prev_space = !out.is_empty();
+            continue;
+        }
+        if matches!(ch, '"' | '`') {
+            if prev_space {
+                out.push(' ');
+                prev_space = false;
+            }
+            quote = Some(ch as u8);
+            out.push(ch);
+            continue;
+        }
+        if ch == '\'' {
+            let rest = &raw[idx..];
+            let is_char_literal = rest.len() >= 3 && (rest[1] == b'\\' || rest[2] == b'\'');
+            if is_char_literal {
+                if prev_space {
+                    out.push(' ');
+                }
+                quote = Some(b'\'');
+            } else if prev_space && !out.ends_with(['(', '[']) {
+                out.push(' ');
+            }
+            prev_space = false;
+            out.push(ch);
+            continue;
+        }
+        if prev_space && !matches!(ch, ')' | ']' | ',' | ';') && !out.ends_with(['(', '[']) {
+            out.push(' ');
+        }
+        prev_space = false;
+        out.push(ch);
+    }
+    out
+}
+
+fn clip(text: &str) -> String {
+    let single = normalize_ws(text);
+    if single.chars().count() <= REASON_MAX_CHARS {
+        return single;
+    }
+    let mut end = 0;
+    for (count, (idx, ch)) in single.char_indices().enumerate() {
+        if count == REASON_MAX_CHARS - 1 {
+            end = idx;
+            break;
+        }
+        end = idx + ch.len_utf8();
+    }
+    format!("{}...", &single[..end])
+}
+
+fn mentions_word(line: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = line.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = line[start..].find(needle) {
+        let pos = start + rel;
+        let end = pos + needle.len();
+        let before_ok = pos == 0 || !is_word(bytes[pos - 1]);
+        let after_ok = end == bytes.len() || !is_word(bytes[end]);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
+}
+
+fn find_reason(
+    run_result: Option<&str>,
+    path: &str,
+    short_name: &str,
+    key: &str,
+) -> Option<String> {
+    let raw = run_result?;
+    let mut candidates = Vec::new();
+    if let Some(parsed) = RunResult::parse(raw) {
+        if !parsed.stands.trim().is_empty() {
+            candidates.push(parsed.stands);
+        }
+        candidates.extend(
+            parsed
+                .body
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned),
+        );
+    } else {
+        candidates.extend(
+            raw.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned),
+        );
+    }
+    let basename = path.rsplit('/').next().unwrap_or(path);
+    for needle in [key, short_name] {
+        if let Some(found) = candidates.iter().find(|line| mentions_word(line, needle)) {
+            return Some(clip(found));
+        }
+    }
+    candidates
+        .iter()
+        .find(|line| line.contains(path) || (basename != path && line.contains(basename)))
+        .map(|found| clip(found))
+}
+
+/// Scans a C-like source slice starting at `open_brace` (`{`) and returns the byte index right after
+/// its matching `}`, skipping strings, chars, raw Rust strings, and comments.
+fn matching_brace(src: &str, open_brace: usize, rust_raw: bool) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let mut i = open_brace;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+            b'r' if rust_raw => {
+                let mut hashes = 0usize;
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j] == b'#' {
+                    hashes += 1;
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'"' {
+                    i = j + 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'"'
+                            && i + hashes < bytes.len()
+                            && bytes[i + 1..i + 1 + hashes].iter().all(|&b| b == b'#')
+                        {
+                            i += 1 + hashes;
+                            break;
+                        }
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            b'"' | b'`' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if bytes[i] == quote {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'\'' => {
+                // Distinguish Rust lifetimes (`'a`) from char literals (`'x'`, `'\n'`).
+                if rust_raw
+                    && (i + 2 >= bytes.len() || (bytes[i + 1] != b'\\' && bytes[i + 2] != b'\''))
+                {
+                    i += 1;
+                    continue;
+                }
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if bytes[i] == b'\'' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                i += 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn line_number(src: &str, byte_idx: usize) -> usize {
+    src[..byte_idx].bytes().filter(|&b| b == b'\n').count() + 1
+}
+
+/// Strips `//` comments outside string literals for statement matching.
+fn strip_line_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else if matches!(b, b'"' | b'\'' | b'`') {
+            quote = Some(b);
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            return &line[..i];
+        }
+        i += 1;
+    }
+    line
+}
+
+fn collect_statements(body: &str, is_assertion: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut statements = Vec::new();
+    let mut current = String::new();
+    let mut paren_depth = 0i32;
+    let mut active = false;
+    for raw in body.lines() {
+        let clean = strip_line_comment(raw).trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if !active {
+            if !is_assertion(clean) {
+                continue;
+            }
+            active = true;
+            current.clear();
+            paren_depth = 0;
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(clean);
+        for b in clean.bytes() {
+            match b {
+                b'(' | b'[' => paren_depth += 1,
+                b')' | b']' => paren_depth -= 1,
+                _ => {}
+            }
+        }
+        if paren_depth <= 0 && (clean.ends_with(';') || paren_depth == 0) {
+            statements.push(normalize_statement(&current));
+            active = false;
+            current.clear();
+            paren_depth = 0;
+        }
+    }
+    if active && !current.is_empty() {
+        statements.push(normalize_statement(&current));
+    }
+    statements
+}
+
+fn is_rust_test_attr(attr: &str) -> bool {
+    let inner = attr
+        .trim()
+        .strip_prefix("#[")
+        .and_then(|s| s.strip_suffix(']'))
+        .map(str::trim);
+    let Some(inner) = inner else {
+        return false;
+    };
+    let head = inner.split('(').next().unwrap_or(inner).trim();
+    matches!(head, "test" | "rstest" | "test_case")
+        || head.ends_with("::test")
+        || head.ends_with("::rstest")
+}
+
+fn is_rust_ignore_attr(attr: &str) -> bool {
+    let inner = attr
+        .trim()
+        .strip_prefix("#[")
+        .and_then(|s| s.strip_suffix(']'))
+        .map(str::trim);
+    inner.is_some_and(|s| s == "ignore" || s.starts_with("ignore(") || s.starts_with("ignore ="))
+}
+
+fn is_rust_should_panic_attr(attr: &str) -> bool {
+    let inner = attr
+        .trim()
+        .strip_prefix("#[")
+        .and_then(|s| s.strip_suffix(']'))
+        .map(str::trim);
+    inner.is_some_and(|s| s == "should_panic" || s.starts_with("should_panic("))
+}
+
+fn parse_rust_fn_name(line: &str) -> Option<&str> {
+    let mut rest = line.trim();
+    loop {
+        let stripped = [
+            "pub(crate) ",
+            "pub(super) ",
+            "pub ",
+            "async ",
+            "unsafe ",
+            "const ",
+        ]
+        .into_iter()
+        .find_map(|prefix| rest.strip_prefix(prefix));
+        match stripped {
+            Some(next) => rest = next.trim_start(),
+            None => break,
+        }
+    }
+    let after_fn = rest.strip_prefix("fn ")?.trim_start();
+    let end = after_fn
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(after_fn.len());
+    (end > 0).then_some(&after_fn[..end])
+}
+
+fn parse_rust_mod_name(line: &str) -> Option<&str> {
+    let rest = line.trim();
+    let rest = rest
+        .strip_prefix("pub(crate) ")
+        .or_else(|| rest.strip_prefix("pub(super) "))
+        .or_else(|| rest.strip_prefix("pub "))
+        .unwrap_or(rest);
+    let after = rest.strip_prefix("mod ")?.trim_start();
+    if !line.contains('{') {
+        return None;
+    }
+    let end = after
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(after.len());
+    (end > 0).then_some(&after[..end])
+}
+
+fn is_rust_assertion(line: &str) -> bool {
+    [
+        "assert!",
+        "assert_eq!",
+        "assert_ne!",
+        "assert_matches!",
+        "debug_assert!",
+        "debug_assert_eq!",
+        "debug_assert_ne!",
+        "panic!",
+        ".expect(",
+        ".expect_err(",
+        ".unwrap_err(",
+        "assert_",
+    ]
+    .iter()
+    .any(|token| {
+        line.contains(token)
+            && (*token != "assert_"
+                || line
+                    .find("assert_")
+                    .is_some_and(|i| line[i..].contains('(')))
+    })
+}
+
+fn parse_rust(source: &str) -> Vec<ParsedTest> {
+    let mut tests = Vec::new();
+    let mut attrs: Vec<String> = Vec::new();
+    let mut mods: Vec<(String, usize)> = Vec::new();
+    let mut offset = 0usize;
+    for (line_idx, raw) in source.split_inclusive('\n').enumerate() {
+        let cur_line = line_idx + 1;
+        let line_start = offset;
+        offset += raw.len();
+        let trimmed = strip_line_comment(raw).trim();
+        if let Some(mod_name) = parse_rust_mod_name(trimmed)
+            && let Some(rel_brace) = raw.find('{')
+            && let Some(end) = matching_brace(source, line_start + rel_brace, true)
+        {
+            mods.push((mod_name.to_owned(), end));
+        }
+        while mods.last().is_some_and(|(_, end)| line_start >= *end) {
+            mods.pop();
+        }
+        if trimmed.starts_with("#[") {
+            attrs.push(trimmed.to_owned());
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(name) = parse_rust_fn_name(trimmed) {
+            if attrs.iter().any(|a| is_rust_test_attr(a)) {
+                let skipped = attrs.iter().any(|a| is_rust_ignore_attr(a));
+                let mut expectations: Vec<String> = attrs
+                    .iter()
+                    .filter(|a| is_rust_should_panic_attr(a))
+                    .map(|a| normalize_statement(a))
+                    .collect();
+                if let Some(rel_brace) = source[line_start..].find('{')
+                    && let Some(end) = matching_brace(source, line_start + rel_brace, true)
+                {
+                    let body = &source[line_start + rel_brace + 1..end - 1];
+                    expectations.extend(collect_statements(body, is_rust_assertion));
+                }
+                let key = if mods.is_empty() {
+                    name.to_owned()
+                } else {
+                    let prefix = mods
+                        .iter()
+                        .map(|(m, _)| m.as_str())
+                        .collect::<Vec<_>>()
+                        .join("::");
+                    format!("{prefix}::{name}")
+                };
+                tests.push(ParsedTest {
+                    key,
+                    name: name.to_owned(),
+                    line: cur_line,
+                    skipped,
+                    expectations,
+                });
+            }
+            attrs.clear();
+        } else if !trimmed.starts_with("//") {
+            attrs.clear();
+        }
+    }
+    tests
+}
+
+fn parse_js_call(line: &str) -> Option<(&'static str, String, bool)> {
+    let trimmed = line.trim();
+    const FORMS: &[(&str, &str, bool)] = &[
+        ("describe.skip(", "describe", true),
+        ("xdescribe(", "describe", true),
+        ("describe(", "describe", false),
+        ("test.skip(", "test", true),
+        ("test.todo(", "test", true),
+        ("it.skip(", "test", true),
+        ("it.todo(", "test", true),
+        ("xtest(", "test", true),
+        ("xit(", "test", true),
+        ("test.only(", "test", false),
+        ("it.only(", "test", false),
+        ("test(", "test", false),
+        ("it(", "test", false),
+    ];
+    for (prefix, kind, skipped) in FORMS {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let rest = rest.trim_start();
+            let quote = rest.as_bytes().first().copied()?;
+            if !matches!(quote, b'"' | b'\'' | b'`') {
+                return None;
+            }
+            let after_quote = &rest[1..];
+            let end = after_quote.find(quote as char)?;
+            return Some((kind, after_quote[..end].to_owned(), *skipped));
+        }
+    }
+    None
+}
+
+fn is_js_assertion(line: &str) -> bool {
+    [
+        "expect(", "assert(", "assert.", "assert_", ".should", "rejects", "resolves",
+    ]
+    .iter()
+    .any(|token| line.contains(token))
+}
+
+fn parse_js(source: &str) -> Vec<ParsedTest> {
+    let mut tests = Vec::new();
+    let mut suites: Vec<(String, bool, usize)> = Vec::new();
+    let mut offset = 0usize;
+    for raw in source.split_inclusive('\n') {
+        let line_start = offset;
+        offset += raw.len();
+        while suites.last().is_some_and(|(_, _, end)| line_start >= *end) {
+            suites.pop();
+        }
+        let clean = strip_line_comment(raw).trim();
+        let Some((kind, name, call_skipped)) = parse_js_call(clean) else {
+            continue;
+        };
+        let parent_skipped = suites.iter().any(|(_, s, _)| *s);
+        if kind == "describe" {
+            if let Some(rel_brace) = raw.find('{')
+                && let Some(end) = matching_brace(source, line_start + rel_brace, false)
+            {
+                suites.push((name, parent_skipped || call_skipped, end));
+            }
+            continue;
+        }
+        let mut expectations = Vec::new();
+        let mut body_skip = false;
+        if let Some(rel_brace) = raw.find('{')
+            && let Some(end) = matching_brace(source, line_start + rel_brace, false)
+        {
+            let body = &source[line_start + rel_brace + 1..end - 1];
+            body_skip = body.contains("t.skip(") || body.contains("this.skip(");
+            expectations = collect_statements(body, is_js_assertion);
+        }
+        let key = if suites.is_empty() {
+            name.clone()
+        } else {
+            let prefix = suites
+                .iter()
+                .map(|(s, _, _)| s.as_str())
+                .collect::<Vec<_>>()
+                .join("::");
+            format!("{prefix}::{name}")
+        };
+        tests.push(ParsedTest {
+            key,
+            name,
+            line: line_number(source, line_start),
+            skipped: parent_skipped || call_skipped || body_skip,
+            expectations,
+        });
+    }
+    tests
+}
+
+fn is_python_skip_decorator(line: &str) -> bool {
+    let trimmed = line.trim();
+    [
+        "@pytest.mark.skip",
+        "@pytest.mark.skipif",
+        "@unittest.skip",
+        "@unittest.skipIf",
+        "@unittest.skipUnless",
+    ]
+    .iter()
+    .any(|prefix| {
+        trimmed
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('(') || rest.starts_with(' '))
+    })
+}
+
+fn is_python_assertion(line: &str) -> bool {
+    [
+        "assert ",
+        "assert(",
+        "self.assert",
+        "pytest.raises",
+        "assertRaises",
+    ]
+    .iter()
+    .any(|token| line.contains(token))
+}
+
+fn indent_of(line: &str) -> usize {
+    line.bytes()
+        .take_while(|b| matches!(b, b' ' | b'\t'))
+        .count()
+}
+
+fn parse_python_fn_name(trimmed: &str) -> Option<&str> {
+    let after = trimmed
+        .strip_prefix("async def ")
+        .or_else(|| trimmed.strip_prefix("def "))?
+        .trim_start();
+    let end = after.find('(')?;
+    let name = after[..end].trim();
+    name.starts_with("test_").then_some(name)
+}
+
+fn parse_python_class_name(trimmed: &str) -> Option<&str> {
+    let after = trimmed.strip_prefix("class ")?.trim_start();
+    let end = after
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(after.len());
+    (end > 0).then_some(&after[..end])
+}
+
+fn parse_python(source: &str) -> Vec<ParsedTest> {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut tests = Vec::new();
+    let mut decorators: Vec<&str> = Vec::new();
+    let mut classes: Vec<(usize, String)> = Vec::new();
+    for (idx, raw) in lines.iter().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = indent_of(raw);
+        while classes.last().is_some_and(|(ci, _)| indent <= *ci) {
+            classes.pop();
+        }
+        if trimmed.starts_with('@') {
+            decorators.push(trimmed);
+            continue;
+        }
+        if let Some(cls) = parse_python_class_name(trimmed) {
+            classes.push((indent, cls.to_owned()));
+            decorators.clear();
+            continue;
+        }
+        if let Some(name) = parse_python_fn_name(trimmed) {
+            let skipped_dec = decorators.iter().any(|d| is_python_skip_decorator(d));
+            let mut body_lines = Vec::new();
+            for next in &lines[idx + 1..] {
+                let nt = next.trim();
+                if nt.is_empty() || nt.starts_with('#') {
+                    continue;
+                }
+                if indent_of(next) <= indent {
+                    break;
+                }
+                body_lines.push(nt);
+            }
+            let body_skip = body_lines.iter().any(|l| {
+                l.contains("pytest.skip(")
+                    || l.contains("self.skipTest(")
+                    || l.contains("unittest.SkipTest")
+            });
+            let expectations = body_lines
+                .into_iter()
+                .filter(|l| is_python_assertion(l))
+                .map(normalize_statement)
+                .collect();
+            let key = if classes.is_empty() {
+                name.to_owned()
+            } else {
+                let prefix = classes
+                    .iter()
+                    .map(|(_, c)| c.as_str())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                format!("{prefix}::{name}")
+            };
+            tests.push(ParsedTest {
+                key,
+                name: name.to_owned(),
+                line: idx + 1,
+                skipped: skipped_dec || body_skip,
+                expectations,
+            });
+        }
+        decorators.clear();
+    }
+    tests
+}
+
+fn parse_go_fn_name(trimmed: &str) -> Option<&str> {
+    let after = trimmed.strip_prefix("func ")?.trim_start();
+    let end = after.find('(')?;
+    let name = after[..end].trim();
+    name.starts_with("Test").then_some(name)
+}
+
+fn is_go_assertion(line: &str) -> bool {
+    ["t.Error", "t.Fatal", "t.Fail", "assert.", "require."]
+        .iter()
+        .any(|token| line.contains(token))
+}
+
+fn parse_go(source: &str) -> Vec<ParsedTest> {
+    let mut tests = Vec::new();
+    let mut offset = 0usize;
+    for raw in source.split_inclusive('\n') {
+        let line_start = offset;
+        offset += raw.len();
+        let trimmed = strip_line_comment(raw).trim();
+        let Some(name) = parse_go_fn_name(trimmed) else {
+            continue;
+        };
+        let mut skipped = false;
+        let mut expectations = Vec::new();
+        if let Some(rel_brace) = raw.find('{')
+            && let Some(end) = matching_brace(source, line_start + rel_brace, false)
+        {
+            let body = &source[line_start + rel_brace + 1..end - 1];
+            skipped = body.contains("t.Skip(")
+                || body.contains("t.Skipf(")
+                || body.contains("t.SkipNow()");
+            expectations = collect_statements(body, is_go_assertion);
+        }
+        tests.push(ParsedTest {
+            key: name.to_owned(),
+            name: name.to_owned(),
+            line: line_number(source, line_start),
+            skipped,
+            expectations,
+        });
+    }
+    tests
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rust_reports_removed_skipped_and_changed_tests_but_not_new_ones() {
+        let base = r#"
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn kept() {
+        assert_eq!(1 + 1, 2);
+    }
+
+    #[test]
+    fn removed_case() {
+        assert_eq!(2 + 2, 4);
+    }
+
+    #[test]
+    fn skipped_case() {
+        assert!(true);
+    }
+
+    #[test]
+    fn changed_case() {
+        assert_eq!(sum(1, 2), 3);
+    }
+}
+"#;
+        let head = r#"
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn kept() {
+        assert_eq!(
+            1 + 1,
+            2
+        );
+    }
+
+    #[test]
+    #[ignore = "flaky on ci"]
+    fn skipped_case() {
+        assert!(true);
+    }
+
+    #[test]
+    fn changed_case() {
+        assert_eq!(sum(1, 2), 4);
+    }
+
+    #[test]
+    fn new_case() {
+        assert_eq!(3 + 3, 6);
+    }
+}
+"#;
+        let memo = "result: done\nstands: Updated math tests.\nnext: Review.\n\n\
+            removed_case: replaced by integration suite.\n\
+            skipped_case: waiting for fixture update.\n\
+            changed_case: rounding changed from 3 to 4.\n";
+        let got = diff_file("src/math.rs", base, head, Some(memo));
+        assert_eq!(
+            got,
+            vec![
+                ChangedTest {
+                    change: TestChangeKind::Removed,
+                    location: "src/math.rs:10".into(),
+                    test: "tests::removed_case".into(),
+                    reason: Some("removed_case: replaced by integration suite.".into()),
+                },
+                ChangedTest {
+                    change: TestChangeKind::Skipped,
+                    location: "src/math.rs:14".into(),
+                    test: "tests::skipped_case".into(),
+                    reason: Some("skipped_case: waiting for fixture update.".into()),
+                },
+                ChangedTest {
+                    change: TestChangeKind::ExpectationChanged,
+                    location: "src/math.rs:19".into(),
+                    test: "tests::changed_case".into(),
+                    reason: Some("changed_case: rounding changed from 3 to 4.".into()),
+                },
+            ]
+        );
+        let serialized = serde_json::to_string(&got).unwrap();
+        assert!(!serialized.contains("weak"), "{serialized}");
+    }
+
+    #[test]
+    fn js_python_and_go_skip_new_tests_and_catch_edits() {
+        let js_base = "describe('suite', () => {\n  it('old', () => {\n    expect(1).toBe(1);\n  });\n  it('keep', () => {\n    expect(2).toBe(2);\n  });\n});\n";
+        let js_head = "describe('suite', () => {\n  it.skip('old', () => {\n    expect(1).toBe(1);\n  });\n  it('keep', () => {\n    expect(2).toBe(2);\n  });\n  it('added', () => {\n    expect(3).toBe(3);\n  });\n});\n";
+        let js = diff_file("app.test.ts", js_base, js_head, None);
+        assert_eq!(js.len(), 1);
+        assert_eq!(js[0].change, TestChangeKind::Skipped);
+        assert_eq!(js[0].test, "suite::old");
+
+        let py_base =
+            "def test_old():\n    assert total == 1\n\ndef test_gone():\n    assert True\n";
+        let py_head =
+            "def test_old():\n    assert total == 2\n\ndef test_new():\n    assert True\n";
+        let py = diff_file("test_math.py", py_base, py_head, None);
+        assert_eq!(py.len(), 2);
+        assert_eq!(py[0].change, TestChangeKind::ExpectationChanged);
+        assert_eq!(py[1].change, TestChangeKind::Removed);
+
+        let go_base = "func TestOld(t *testing.T) {\n\tt.Fatal(\"boom\")\n}\n";
+        let go_head = "func TestOld(t *testing.T) {\n\tt.Skip(\"later\")\n\tt.Fatal(\"boom\")\n}\nfunc TestNew(t *testing.T) {\n\tt.Fatal(\"x\")\n}\n";
+        let go = diff_file("math_test.go", go_base, go_head, None);
+        assert_eq!(go.len(), 1);
+        assert_eq!(go[0].change, TestChangeKind::Skipped);
+        assert_eq!(go[0].test, "TestOld");
+
+        let life_base = "#[test]\nfn life() {\n    assert_eq!(x as &'a str, \"a  b\");\n}\n";
+        let life_head = "#[test]\nfn life() {\n    assert_eq!(\n        x as &'a str,\n        \"a  b\"\n    );\n}\n";
+        assert!(diff_file("life.rs", life_base, life_head, None).is_empty());
+    }
+}

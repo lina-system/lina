@@ -63,9 +63,11 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
         CASE WHEN r.state IN ('proven', 'accepted') THEN {} END, m.name, coalesce(r.tool, t.tool), r.state_at,
         t.purpose, t.needs->>'replaces', t.recheck, r.head, r.pull_request, p.head,
         (SELECT string_agg(c.name || CASE WHEN c.passed THEN ' passed' ELSE ' failed' END, ', ' ORDER BY c.name)
-            FROM goals.pull_request_checks c WHERE c.run_id = r.run_id AND c.head = r.head),
+            FROM goals.pull_request_checks c WHERE c.run_id = r.run_id AND c.head = r.head AND c.name <> 'changed_tests'),
         (SELECT string_agg(n.note_id::text || ' ' || coalesce(n.outcome, 'pending'), ', ' ORDER BY n.at, n.note_id)
-            FROM goals.run_notes n WHERE n.run_id = r.run_id)
+            FROM goals.run_notes n WHERE n.run_id = r.run_id),
+        (SELECT c.detail FROM goals.pull_request_checks c
+            WHERE c.run_id = r.run_id AND c.head = r.head AND c.name = 'changed_tests')
     FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
         LEFT JOIN goals.pull_requests p ON r.pull_request = '/forge/pulls/' || p.pull_request_id::text
         LEFT JOIN {} m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
@@ -1017,6 +1019,17 @@ fn pushed(row: &Row) -> Option<String> {
         let _ = write!(line, ", which is now at {now}");
     }
     push_opt(&mut line, ", checks: ", row.get(25));
+    if let Some(detail) = row.get::<_, Option<&str>>(27)
+        && let Ok(items) = serde_json::from_str::<Vec<goals::ChangedTest>>(detail)
+        && !items.is_empty()
+    {
+        line.push_str(
+            "\n     Changed tests (information only; a changed expectation is not assumed weaker):",
+        );
+        for item in goals::format_changed_tests(&items) {
+            let _ = write!(line, "\n       {item}");
+        }
+    }
     Some(line)
 }
 

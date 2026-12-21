@@ -42,7 +42,8 @@ mod plan;
 pub mod progress;
 mod pull_request;
 pub(crate) use pull_request::{
-    Decision as ForgeDecision, decide, gate as merge_gate, pending_pull, prepare_merge,
+    BaseEvidence, CHANGED_TESTS_CHECK, Decision as ForgeDecision, Finding as ForgeFinding, decide,
+    format_changed_tests, gate as merge_gate, pending_pull, prepare_merge, pull_request_target,
     still_current,
 };
 mod read;
@@ -108,9 +109,9 @@ pub(crate) use outward::blocked_send;
 pub use outward::{OutwardAct, outward_begin};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in, tasks_hold};
 pub use pull_request::{
-    Checked, CodeRun, Merge, MergeReady, Merged, Opened, PullRequest, Review, Reviewer, RunCheck,
-    RunHead, code_checking, merge_ready, merge_record, pull_request, pull_request_link,
-    pull_request_record,
+    ChangedTest, Checked, CodeRun, Merge, MergeReady, Merged, Opened, PullRequest,
+    PullRequestChangedTest, Review, Reviewer, RunCheck, RunHead, TestChangeKind, code_checking,
+    merge_ready, merge_record, pull_request, pull_request_link, pull_request_record,
 };
 pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
