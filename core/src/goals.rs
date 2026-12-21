@@ -80,8 +80,10 @@ use crate::store::{AgentId, StoreError, Transaction};
 
 pub use crate::wire::worker::ROUND_LIMIT;
 pub use acts::{
-    AGAIN, Begun, NewAct, Outcome, Reported, Seen, Standing, Unknown, WAS_DONE, act_begin, act_end,
-    act_key,
+    AGAIN, ActEvidence, ActLookup, Begun, DEFAULT_READ_LIMIT, DEFAULT_READ_WINDOW, NewAct, Outcome,
+    OutcomeSource, PriorReceipt, Reported, Seen, Standing, Unknown, WAS_DONE, account_ref,
+    act_begin, act_begin_checked, act_end, act_key, act_retry_target, destination_ref,
+    prior_receipts,
 };
 pub(crate) use answers::unread as run_unread;
 pub use answers::{AnsweredBy, RunAnswer, answers_file, task_answers};
@@ -93,7 +95,7 @@ pub use artifact::{
 };
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
 pub(crate) use drive::shell_script;
-pub use drive::{acts_settle, go_ahead, show_held};
+pub use drive::{acts_settle, acts_settle_with, go_ahead, show_held};
 pub use end::admit as ends;
 pub use evidence::{TodosChecked, todos_check};
 pub use goal::{
@@ -107,7 +109,7 @@ pub use goal::{
 pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub(crate) use outward::blocked_send;
-pub use outward::{OutwardAct, outward_begin};
+pub use outward::{OutwardAct, outward_begin, outward_begin_checked};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in, tasks_hold};
 pub use proposals::open_pending as open_proposal_cards;
 pub use pull_request::{

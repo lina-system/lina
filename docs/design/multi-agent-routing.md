@@ -27,3 +27,13 @@ Run the integration test suite covering deterministic precedence, invalid/stale 
 ```sh
 cargo test --locked -p lina-core --test talk_routing
 ```
+
+## Decision quality evaluation (lina#1260)
+
+`core/src/application/evaluation/review.rs` (exported as `lina_core::review`, CLI `lina-core review validate` and `lina-core review score`) builds on `talk::routing::panel` to measure whether independent review improves decisions relative to a single first-answer baseline (`single_first_answer`) and matched-budget single-agent passes (`single_no_assignment`, `single_with_title`, `single_with_spec`) against independent blind-round panels (`independent_identical_title`, `independent_identical_spec`, `independent_different_title`, `independent_different_spec`). Role titles alone are kept structurally separate from assignments that specify evidence and a decision criterion.
+
+The invented fixture set at `core/tests/fixtures/review/set.json` covers `ordinary`, `missing_document`, `duplicated_source`, `valid_minority_exception`, `incorrect_objection`, `actual_correction`, framing controls (changing `user_desired_answer` with identical `sources`), evidence-only controls (changing `sources` with identical `question` and `user_desired_answer`), and partially overlapping observation controls (`(A,B)` vs `(B,C)` with `B` withdrawn after round 1, identical wording from two independent observations counting as `2`, and untraceable lineage counting as `unknown`). Private run bundles, transcripts, and reports are refused inside any Git checkout. Every report keeps `grants_permission = false`, `forces_group_review = false`, `requires_two_sources_for_direct_statement = false`, `agreement_counts_as_proof = false`, and `title_counts_as_proof = false`.
+
+```sh
+cargo test --locked -p lina-core --test review_eval
+```
