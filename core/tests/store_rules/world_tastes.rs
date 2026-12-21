@@ -2225,3 +2225,177 @@ async fn late_or_concurrent_message_forget_and_correction_block_evidence_and_whe
         || r.label == "harbor porch"
         || r.label == "canal bench"));
 }
+
+#[tokio::test]
+async fn excluded_hypothetical_does_not_fix_candidate_valence() {
+    let (db, owner) = open_owner("world_tastes_hypothetical_valence").await;
+    seed_agent(&owner, "alpha", "Alpha stays open-minded.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+
+    // Excluded hypothetical dislike first, then 3 independent eligible likes across 3 days:
+    // candidate valence must derive from eligible evidence and adopt as `like`.
+    let (hyp_like, adopted_like, like_detail) = store
+        .scoped(&alpha, async |tx| {
+            let hyp = tastes::record_evidence(
+                tx,
+                &taste_ev(
+                    TasteKind::Media,
+                    "quiet jazz",
+                    Valence::Dislike,
+                    Valence::Dislike,
+                    "conv:hv-hyp-1",
+                    "2026-12-01",
+                    SourceKind::Hypothetical,
+                    "msg:hv-hyp-1",
+                ),
+            )
+            .await?;
+            let mut last = None;
+            for (ep, day, sref) in [
+                ("conv:hv-l1", "2026-12-02", "msg:hv-l1"),
+                ("conv:hv-l2", "2026-12-03", "msg:hv-l2"),
+                ("conv:hv-l3", "2026-12-04", "msg:hv-l3"),
+            ] {
+                last = Some(
+                    tastes::record_evidence(
+                        tx,
+                        &taste_ev(
+                            TasteKind::Media,
+                            "quiet jazz",
+                            Valence::Like,
+                            Valence::Like,
+                            ep,
+                            day,
+                            SourceKind::AgentReaction,
+                            sref,
+                        ),
+                    )
+                    .await?,
+                );
+            }
+            let last = last.unwrap();
+            let detail = tastes::inspect_internal(tx, last.taste_id).await?.unwrap();
+            Ok((hyp, last, detail))
+        })
+        .await
+        .unwrap();
+    check! {
+        hyp_like.eligible => false;
+        hyp_like.status => TasteStatus::Candidate;
+        hyp_like.support_episodes => 0;
+        hyp_like.contrary_episodes => 0;
+        adopted_like.taste_id => hyp_like.taste_id;
+        adopted_like.status => TasteStatus::Adopted;
+        adopted_like.support_episodes => 3;
+        adopted_like.contrary_episodes => 0;
+        like_detail.record.valence => Valence::Like;
+    }
+
+    // Symmetric: excluded hypothetical like first, then 3 independent eligible dislikes adopt `dislike`.
+    let (adopted_dislike, dislike_detail) = store
+        .scoped(&alpha, async |tx| {
+            tastes::record_evidence(
+                tx,
+                &taste_ev(
+                    TasteKind::Media,
+                    "bright glare",
+                    Valence::Like,
+                    Valence::Like,
+                    "conv:hv-hyp-2",
+                    "2026-12-01",
+                    SourceKind::Hypothetical,
+                    "msg:hv-hyp-2",
+                ),
+            )
+            .await?;
+            let mut last = None;
+            for (ep, day, sref) in [
+                ("conv:hv-d1", "2026-12-02", "msg:hv-d1"),
+                ("conv:hv-d2", "2026-12-03", "msg:hv-d2"),
+                ("conv:hv-d3", "2026-12-04", "msg:hv-d3"),
+            ] {
+                last = Some(
+                    tastes::record_evidence(
+                        tx,
+                        &taste_ev(
+                            TasteKind::Media,
+                            "bright glare",
+                            Valence::Dislike,
+                            Valence::Dislike,
+                            ep,
+                            day,
+                            SourceKind::AgentReaction,
+                            sref,
+                        ),
+                    )
+                    .await?,
+                );
+            }
+            let last = last.unwrap();
+            let detail = tastes::inspect_internal(tx, last.taste_id).await?.unwrap();
+            Ok((last, detail))
+        })
+        .await
+        .unwrap();
+    check! {
+        adopted_dislike.status => TasteStatus::Adopted;
+        adopted_dislike.support_episodes => 3;
+        adopted_dislike.contrary_episodes => 0;
+        dislike_detail.record.valence => Valence::Dislike;
+    }
+
+    // Tie-break: excluded hypothetical dislike cannot break a 1-like vs 1-dislike eligible tie.
+    let tie_detail = store
+        .scoped(&alpha, async |tx| {
+            tastes::record_evidence(
+                tx,
+                &taste_ev(
+                    TasteKind::Media,
+                    "mint tea",
+                    Valence::Dislike,
+                    Valence::Dislike,
+                    "conv:hv-hyp-3",
+                    "2026-12-01",
+                    SourceKind::Hypothetical,
+                    "msg:hv-hyp-3",
+                ),
+            )
+            .await?;
+            tastes::record_evidence(
+                tx,
+                &taste_ev(
+                    TasteKind::Media,
+                    "mint tea",
+                    Valence::Like,
+                    Valence::Like,
+                    "conv:hv-t1",
+                    "2026-12-02",
+                    SourceKind::AgentReaction,
+                    "msg:hv-t1",
+                ),
+            )
+            .await?;
+            let last = tastes::record_evidence(
+                tx,
+                &taste_ev(
+                    TasteKind::Media,
+                    "mint tea",
+                    Valence::Dislike,
+                    Valence::Dislike,
+                    "conv:hv-t2",
+                    "2026-12-03",
+                    SourceKind::AgentReaction,
+                    "msg:hv-t2",
+                ),
+            )
+            .await?;
+            Ok(tastes::inspect_internal(tx, last.taste_id).await?.unwrap())
+        })
+        .await
+        .unwrap();
+    check! {
+        tie_detail.record.status => TasteStatus::Candidate;
+        tie_detail.record.valence => Valence::Like;
+    }
+}

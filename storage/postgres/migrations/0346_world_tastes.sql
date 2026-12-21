@@ -441,12 +441,17 @@ DECLARE
     v_support_ep integer := 0;
     v_support_days integer := 0;
     v_contrary_ep integer := 0;
+    v_like_ep integer := 0;
+    v_like_days integer := 0;
+    v_dislike_ep integer := 0;
+    v_dislike_days integer := 0;
     v_later_contrary_ep integer := 0;
     v_has_world boolean := false;
     v_latest_entry record;
     v_last_ev timestamptz;
     v_max_seq bigint := 0;
     v_new_status text;
+    v_new_valence text;
     v_new_origin text;
     v_new_adopted_at timestamptz;
     v_new_adopted_on date;
@@ -477,6 +482,7 @@ BEGIN
     v_new_src_msg := v_row.source_message_id;
     v_new_src_rev := v_row.source_revision;
     v_gate_status := v_row.status::text;
+    v_new_valence := v_row.valence::text;
 
     SELECT coalesce(max(e.evidence_seq), 0)
       INTO v_max_seq
@@ -499,6 +505,7 @@ BEGIN
         IF FOUND THEN
             v_use_episode_gate := false;
             v_new_status := 'adopted';
+            v_new_valence := 'like';
             v_new_origin := 'real';
             v_new_is_person_entry := true;
             v_new_adopted_at := coalesce(v_row.adopted_at, v_at);
@@ -521,9 +528,57 @@ BEGIN
     END IF;
 
     IF v_use_episode_gate THEN
-        SELECT s.episode_count, s.day_count
-          INTO v_support_ep, v_support_days
-        FROM world.independent_episode_stats(p_agent_id, p_taste_id, v_support_sign, NULL) AS s;
+        IF v_gate_status = 'candidate' THEN
+            SELECT s.episode_count, s.day_count
+              INTO v_like_ep, v_like_days
+            FROM world.independent_episode_stats(p_agent_id, p_taste_id, 1::smallint, NULL) AS s;
+
+            SELECT s.episode_count, s.day_count
+              INTO v_dislike_ep, v_dislike_days
+            FROM world.independent_episode_stats(p_agent_id, p_taste_id, (-1)::smallint, NULL) AS s;
+
+            -- Derive candidate valence from eligible evidence so excluded attempts cannot pin it.
+            IF v_like_ep > 0 AND v_dislike_ep = 0 THEN
+                v_new_valence := 'like';
+            ELSIF v_dislike_ep > 0 AND v_like_ep = 0 THEN
+                v_new_valence := 'dislike';
+            ELSIF v_like_ep > 0 AND v_dislike_ep > 0 THEN
+                IF v_like_ep > v_dislike_ep THEN
+                    v_new_valence := 'like';
+                ELSIF v_dislike_ep > v_like_ep THEN
+                    v_new_valence := 'dislike';
+                ELSE
+                    SELECT CASE WHEN e.sign = 1 THEN 'like' ELSE 'dislike' END
+                      INTO v_new_valence
+                    FROM world.taste_evidence AS e
+                    WHERE e.agent_id = p_agent_id
+                      AND e.taste_id = p_taste_id
+                      AND NOT e.is_legacy
+                      AND e.eligible
+                    ORDER BY e.observed_on ASC, e.evidence_seq ASC
+                    LIMIT 1;
+                END IF;
+            END IF;
+
+            v_support_sign := CASE WHEN v_new_valence = 'like' THEN 1 ELSE -1 END;
+            IF v_support_sign = 1 THEN
+                v_support_ep := v_like_ep;
+                v_support_days := v_like_days;
+                v_contrary_ep := v_dislike_ep;
+            ELSE
+                v_support_ep := v_dislike_ep;
+                v_support_days := v_dislike_days;
+                v_contrary_ep := v_like_ep;
+            END IF;
+        ELSE
+            SELECT s.episode_count, s.day_count
+              INTO v_support_ep, v_support_days
+            FROM world.independent_episode_stats(p_agent_id, p_taste_id, v_support_sign, NULL) AS s;
+
+            SELECT s.episode_count
+              INTO v_contrary_ep
+            FROM world.independent_episode_stats(p_agent_id, p_taste_id, (-v_support_sign)::smallint, NULL) AS s;
+        END IF;
 
         SELECT coalesce(bool_or(e.origin_kind = 'world'), false),
                max(e.observed_on::timestamptz)
@@ -534,10 +589,6 @@ BEGIN
           AND NOT e.is_legacy
           AND e.eligible
           AND e.sign = v_support_sign;
-
-        SELECT s.episode_count
-          INTO v_contrary_ep
-        FROM world.independent_episode_stats(p_agent_id, p_taste_id, (-v_support_sign)::smallint, NULL) AS s;
 
         IF v_row.record_kind = 'whereabouts' THEN
             SELECT e.statement_time, e.statement_days
@@ -597,6 +648,7 @@ BEGIN
 
     UPDATE world.tastes
     SET status = v_new_status::world.taste_status,
+        valence = v_new_valence::world.taste_valence,
         origin_kind = v_new_origin,
         adopted_at = v_new_adopted_at,
         adopted_on = v_new_adopted_on,
