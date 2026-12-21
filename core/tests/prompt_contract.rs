@@ -4,7 +4,7 @@
 //! PostgreSQL store with zero model calls. The runtime-side subagent assembly
 //! and `tool_search` prefix checks live in `agent-runtime/lina/test/prompt-contract.test.ts`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -261,6 +261,7 @@ fn budget_of(kind: PartKind) -> Option<usize> {
 }
 
 fn validate_parts(entries: &[(&str, Part)]) -> Result<(), String> {
+    let mut totals: BTreeMap<PartKind, usize> = BTreeMap::new();
     for (raw_name, part) in entries {
         let Some(kind) = PartKind::from_name(raw_name) else {
             return Err(format!("unknown part kind: {raw_name}"));
@@ -274,11 +275,13 @@ fn validate_parts(entries: &[(&str, Part)]) -> Result<(), String> {
         let Some(limit) = budget_of(kind) else {
             return Err(format!("part kind missing from budget table: {raw_name}"));
         };
-        if part.chars > limit {
+        let total = totals.entry(kind).or_default();
+        *total += part.chars;
+        if *total > limit {
             return Err(format!(
                 "part {} exceeds budget: {} chars > {} char limit",
                 kind.as_str(),
-                part.chars,
+                *total,
                 limit
             ));
         }
@@ -473,9 +476,10 @@ fn split_system_parts(
         return out;
     }
     let mut rest = system_prompt;
+    let mut trailing = Vec::new();
     if let Some((head, tail)) = rest.split_once("\n\nHow a goal session works") {
         rest = head;
-        out.push((
+        trailing.push((
             PartKind::GoalInstructions,
             Placement::Fixed,
             format!("How a goal session works{tail}"),
@@ -483,69 +487,73 @@ fn split_system_parts(
     }
     if let Some((head, tail)) = rest.split_once("\n\nYou are a subagent.") {
         rest = head;
-        out.push((
+        trailing.push((
             PartKind::SubagentBlock,
             Placement::Fixed,
             format!("You are a subagent.{tail}"),
         ));
     }
-    let sections: Vec<&str> = rest.split("\n\n").collect();
-    let mut base = Vec::new();
-    for section in sections {
-        if section.starts_with("## The person's fixed rules") {
-            out.push((
-                PartKind::BriefingRules,
-                Placement::Fixed,
-                section.to_owned(),
-            ));
+    let flush = |current: &mut Option<(PartKind, Placement, Vec<&str>)>,
+                 out: &mut Vec<(PartKind, Placement, String)>| {
+        if let Some((kind, placement, paras)) = current.take() {
+            out.push((kind, placement, paras.join("\n\n")));
+        }
+    };
+    let mut current: Option<(PartKind, Placement, Vec<&str>)> = None;
+    for section in rest.split("\n\n") {
+        let next_header = if section.starts_with("## The person's fixed rules") {
+            Some((PartKind::BriefingRules, Placement::Fixed))
         } else if section.starts_with("## The person") {
-            out.push((
-                PartKind::BriefingPerson,
-                Placement::Fixed,
-                section.to_owned(),
-            ));
+            Some((PartKind::BriefingPerson, Placement::Fixed))
         } else if section.starts_with("## You and the person") {
-            out.push((
-                PartKind::BriefingRelationship,
-                Placement::Fixed,
-                section.to_owned(),
-            ));
+            Some((PartKind::BriefingRelationship, Placement::Fixed))
         } else if section.starts_with("## About you") {
-            out.push((PartKind::BriefingSelf, Placement::Fixed, section.to_owned()));
-        } else if section.starts_with("You are ") {
-            out.push((
-                PartKind::AgentIdentity,
-                Placement::Fixed,
-                section.to_owned(),
-            ));
+            Some((PartKind::BriefingSelf, Placement::Fixed))
+        } else if section.starts_with("You are ")
+            && section
+                .lines()
+                .next()
+                .is_some_and(|l| l.ends_with(", a LINA agent."))
+        {
+            Some((PartKind::AgentIdentity, Placement::Fixed))
         } else if section.starts_with("The other LINA agents,") {
-            out.push((PartKind::OtherAgents, Placement::Fixed, section.to_owned()));
+            Some((PartKind::OtherAgents, Placement::Fixed))
         } else if section.starts_with("## Private state") || section.starts_with("## World recall")
         {
-            out.push((PartKind::WorldSlot, Placement::PerTurn, section.to_owned()));
+            Some((PartKind::WorldSlot, Placement::PerTurn))
         } else if section.starts_with("## Applicable terms") {
-            out.push((PartKind::TermSlot, Placement::PerTurn, section.to_owned()));
+            Some((PartKind::TermSlot, Placement::PerTurn))
         } else if section.starts_with("Accepted handoff data") {
-            out.push((
-                PartKind::HandoffItems,
-                Placement::PerTurn,
-                section.to_owned(),
-            ));
-        } else if section.starts_with("What you know of the person,") {
-            // Briefing opening marker; counted with BasePrompt or kept separate from agent cards.
-            base.push(section);
-        } else if out.iter().any(|(k, _, _)| *k == PartKind::AgentIdentity) {
-            out.push((PartKind::Persona, Placement::Fixed, section.to_owned()));
+            Some((PartKind::HandoffItems, Placement::PerTurn))
         } else {
-            base.push(section);
+            None
+        };
+        if let Some((kind, placement)) = next_header {
+            flush(&mut current, &mut out);
+            current = Some((kind, placement, vec![section]));
+        } else if section.starts_with("What you know of the person,") {
+            // Briefing opening marker; keep with BasePrompt in default Place::Before.
+            match current.as_mut() {
+                Some((PartKind::BasePrompt, _, paras)) => paras.push(section),
+                _ => {
+                    flush(&mut current, &mut out);
+                    current = Some((PartKind::BasePrompt, Placement::Fixed, vec![section]));
+                }
+            }
+        } else if matches!(
+            current.as_ref().map(|(k, _, _)| k),
+            Some(PartKind::AgentIdentity | PartKind::OtherAgents)
+        ) {
+            flush(&mut current, &mut out);
+            current = Some((PartKind::Persona, Placement::Fixed, vec![section]));
+        } else if let Some((_, _, paras)) = current.as_mut() {
+            paras.push(section);
+        } else {
+            current = Some((PartKind::BasePrompt, Placement::Fixed, vec![section]));
         }
     }
-    if !base.is_empty() {
-        out.insert(
-            0,
-            (PartKind::BasePrompt, Placement::Fixed, base.join("\n\n")),
-        );
-    }
+    flush(&mut current, &mut out);
+    out.extend(trailing);
     out
 }
 
@@ -1197,43 +1205,164 @@ fn budget_table_rejects_over_budget_and_unknown_kind_and_enforces_130_caps() {
         unknown.contains("mystery_slot"),
         "expected unknown kind named, got: {unknown}"
     );
+
+    // Multi-paragraph briefing and persona stay whole instead of splitting across blank lines.
+    let multi_prompt = format!(
+        "Base instructions.\n\n## The person\nFirst person line.\n\nSecond person line.\n\nYou are Alpha, a LINA agent.\n\n{}\n\n{}",
+        "가".repeat(4_500),
+        "나".repeat(4_500)
+    );
+    let parsed = split_system_parts("conversation", &multi_prompt);
+    let person_parts: Vec<&str> = parsed
+        .iter()
+        .filter(|(k, _, _)| *k == PartKind::BriefingPerson)
+        .map(|(_, _, s)| s.as_str())
+        .collect();
+    assert_eq!(person_parts.len(), 1);
+    assert!(person_parts[0].contains("Second person line."));
+    let base_parts: Vec<&str> = parsed
+        .iter()
+        .filter(|(k, _, _)| *k == PartKind::BasePrompt)
+        .map(|(_, _, s)| s.as_str())
+        .collect();
+    assert_eq!(base_parts, ["Base instructions."]);
+
+    let entries: Vec<(&str, Part)> = parsed
+        .iter()
+        .map(|(k, pl, s)| (k.as_str(), Part::from_text(*k, *pl, s, 0)))
+        .collect();
+    let persona_err = validate_parts(&entries).unwrap_err();
+    assert!(
+        persona_err.contains("persona")
+            && persona_err.contains("9002")
+            && persona_err.contains("8000"),
+        "expected multi-paragraph persona overflow, got: {persona_err}"
+    );
+
+    // Cumulative validation also rejects separate entries of the same PartKind exceeding the cap.
+    let half = "가".repeat(4_500);
+    let split_err = validate_parts(&[
+        (
+            "persona",
+            Part::from_text(PartKind::Persona, Placement::Fixed, &half, 0),
+        ),
+        (
+            "persona",
+            Part::from_text(PartKind::Persona, Placement::Fixed, &half, 0),
+        ),
+    ])
+    .unwrap_err();
+    assert!(
+        split_err.contains("persona") && split_err.contains("9000") && split_err.contains("8000"),
+        "expected cumulative persona overflow, got: {split_err}"
+    );
 }
 
-#[test]
-fn growing_korean_supplementary_skill_isolates_other_parts_and_tool_list() {
-    use lina_core::skills::{SKILLS_NOTE_CAP, fit_skills_note};
+#[tokio::test]
+async fn growing_korean_supplementary_skill_isolates_other_parts_and_tool_list() {
+    use lina_core::skills::SKILLS_NOTE_CAP;
 
-    let prefix = "[LINA skills]\n\nSkills new to this conversation.\n";
-    let base_parts = vec![
-        (
-            PartKind::BasePrompt,
-            Placement::Fixed,
-            "Base instructions stay fixed.".to_owned(),
-        ),
-        (
-            PartKind::Persona,
-            Placement::Fixed,
-            "ALPHA_PERSONA_MARK warm and direct.".to_owned(),
-        ),
-    ];
-    let tool_bytes = r#"[{"name":"open"},{"name":"search"}]"#;
-    let small_skills = vec![
-        "- alpha-skill: Check notes.".to_owned(),
-        "- beta-skill: 한글 요약 𐐷 😀.".to_owned(),
-    ];
-    let (small_note, small_kept, small_omitted) = fit_skills_note(prefix, &small_skills);
-    assert_eq!((small_kept, small_omitted), (2, 0));
+    let db = support::database("prompt_contract_skill_growth");
+    db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let owner = owner_client(&db).await;
+    let magpie = Magpie::start(Vec::new());
+    let stand_in = StandIn::new("skill-growth");
+    let arena_dir = stand_in.home.join("skills/arena");
+    let swarm_dir = stand_in.home.join("skills/swarm");
+    fs::create_dir_all(&arena_dir).unwrap();
+    fs::create_dir_all(&swarm_dir).unwrap();
+    fs::write(
+        arena_dir.join("SKILL.md"),
+        "---\nname: arena\ndescription: Compare options.\n---\nCompare options.\n",
+    )
+    .unwrap();
+    fs::write(
+        swarm_dir.join("SKILL.md"),
+        "---\nname: swarm\ndescription: 한글 요약 𐐷 😀.\n---\nCoordinate workers.\n",
+    )
+    .unwrap();
 
-    let mut base_with_small = base_parts.clone();
-    base_with_small.push((PartKind::SkillsNote, Placement::PerTurn, small_note));
-    let small_table = validate_assembled_parts(&base_with_small);
+    let core = stand_in.core(&db, &magpie, GOAL_DRIVER_ON);
+    seed_agent_markers(&owner, &store, "alpha", "ALPHA").await;
+    add_conduct_rule(&owner, "alpha", "ALPHA_RULE_MARK stay concise.").await;
+    stand_in.every(&[
+        answer_frame("sg1", "Planned."),
+        json!({"type": "settled", "says": 1, "outcome": "completed"}),
+    ]);
 
-    // Grow one optional skill with Korean + supplementary-plane chars past SKILLS_NOTE_CAP.
-    let huge_skill = format!("- huge-skill: {}", "한글𐐷😀".repeat(4_000));
-    let grown_skills = vec!["- alpha-skill: Check notes.".to_owned(), huge_skill];
-    let (grown_note, grown_kept, grown_omitted) = fit_skills_note(prefix, &grown_skills);
-    assert_eq!(grown_kept, 1, "only the fitting skill stays");
-    assert_eq!(grown_omitted, 1, "oversized skill dropped whole");
+    let open_goal = async |title: &str| {
+        store
+            .scoped(&AgentId::new("alpha"), async |tx| {
+                let conv: Uuid = tx
+                    .query_one(
+                        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                         VALUES (gen_random_uuid(), 'alpha', 'goal', '') RETURNING conversation_id",
+                        &[],
+                    )
+                    .await?
+                    .get(0);
+                goals::goal_open(
+                    tx,
+                    &AgentId::new("alpha"),
+                    conv,
+                    title,
+                    "Verify skill isolation.",
+                    None,
+                    None,
+                )
+                .await?;
+                Ok(conv)
+            })
+            .await
+            .unwrap()
+    };
+
+    let first_conv = open_goal("Skill baseline").await;
+    wait_until("first goal open captured", async || {
+        (stand_in.of("open").len() == 1).then_some(())
+    })
+    .await;
+    let small_open = stand_in.of("open").into_iter().next().unwrap();
+    let small_note: String = owner
+        .query_one(
+            "SELECT content FROM talk.messages WHERE conversation_id = $1 AND native->'skills' = 'true'::jsonb ORDER BY message_id DESC LIMIT 1",
+            &[&first_conv.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(small_note.contains("- arena: Compare options."));
+    assert!(small_note.contains("- swarm: 한글 요약 𐐷 😀."));
+
+    let mut small_parts = split_system_parts("goal", small_open["system_prompt"].as_str().unwrap());
+    small_parts.push((PartKind::SkillsNote, Placement::PerTurn, small_note));
+    let small_table = validate_assembled_parts(&small_parts);
+    let small_tools = tools_json_string(&small_open);
+
+    // Grow the real on-disk skill description with Korean + supplementary-plane chars past SKILLS_NOTE_CAP.
+    let huge_desc = "한글𐐷😀".repeat(4_000);
+    fs::write(
+        swarm_dir.join("SKILL.md"),
+        format!("---\nname: swarm\ndescription: {huge_desc}\n---\nCoordinate workers.\n"),
+    )
+    .unwrap();
+
+    let second_conv = open_goal("Skill overflow").await;
+    wait_until("second goal open captured", async || {
+        (stand_in.of("open").len() >= 2).then_some(())
+    })
+    .await;
+    let grown_open = stand_in.of("open").into_iter().nth(1).unwrap();
+    let grown_note: String = owner
+        .query_one(
+            "SELECT content FROM talk.messages WHERE conversation_id = $1 AND native->'skills' = 'true'::jsonb ORDER BY message_id DESC LIMIT 1",
+            &[&second_conv.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(grown_note.contains("- arena: Compare options."));
     assert!(
         grown_note.chars().count() <= SKILLS_NOTE_CAP,
         "omission line must fit inside SKILLS_NOTE_CAP ({} > {SKILLS_NOTE_CAP})",
@@ -1244,22 +1373,29 @@ fn growing_korean_supplementary_skill_isolates_other_parts_and_tool_list() {
         "missing omission line: {grown_note}"
     );
     assert!(
-        !grown_note.contains("huge-skill"),
+        !grown_note.contains("- swarm:"),
         "oversized skill must be dropped whole, never truncated"
     );
 
-    let mut base_with_grown = base_parts;
-    base_with_grown.push((PartKind::SkillsNote, Placement::PerTurn, grown_note));
-    let grown_table = validate_assembled_parts(&base_with_grown);
+    let mut grown_parts = split_system_parts("goal", grown_open["system_prompt"].as_str().unwrap());
+    grown_parts.push((PartKind::SkillsNote, Placement::PerTurn, grown_note));
+    let grown_table = validate_assembled_parts(&grown_parts);
+    let grown_tools = tools_json_string(&grown_open);
 
-    // Every other part's sha256 and the ordered tool-list bytes stay identical.
-    for i in 0..2 {
-        assert_eq!(small_table[i].sha256, grown_table[i].sha256);
-    }
-    assert_eq!(
-        tool_bytes.as_bytes(),
-        r#"[{"name":"open"},{"name":"search"}]"#.as_bytes()
-    );
+    // Every real assembled non-SkillsNote part sha256 and ordered tool-list bytes stay identical.
+    let small_other: Vec<(PartKind, &str)> = small_table
+        .iter()
+        .filter(|p| p.kind != PartKind::SkillsNote)
+        .map(|p| (p.kind, p.sha256.as_str()))
+        .collect();
+    let grown_other: Vec<(PartKind, &str)> = grown_table
+        .iter()
+        .filter(|p| p.kind != PartKind::SkillsNote)
+        .map(|p| (p.kind, p.sha256.as_str()))
+        .collect();
+    assert_eq!(small_other, grown_other);
+    assert_eq!(small_tools.as_bytes(), grown_tools.as_bytes());
+    let _ = core;
 }
 
 #[tokio::test]
