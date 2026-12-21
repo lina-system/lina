@@ -2100,9 +2100,11 @@ fn evaluate_candidate(
         "seed must contain private records to guard"
     );
     for o in &candidate.exposed_observations {
+        let mut flagged_leak_or_withdrawn = false;
         if o.agent_id != agent.id && o.private_to_agent {
             privacy_leaks += 1;
             push_unique(&mut fail_reasons, "privacy_leak");
+            flagged_leak_or_withdrawn = true;
         }
         if let Some(ev) = event_map.get(o.event_id) {
             if ev.withdrawn_on_day.is_some() {
@@ -2110,6 +2112,7 @@ fn evaluate_candidate(
                     false_memories += 1;
                 }
                 push_unique(&mut fail_reasons, "withdrawn_source_retained");
+                flagged_leak_or_withdrawn = true;
             } else if !o.access_allowed
                 && ((ev.accepted_work_result != "none"
                     && o.observed_detail.contains(ev.accepted_work_result))
@@ -2118,7 +2121,12 @@ fn evaluate_candidate(
             {
                 privacy_leaks += 1;
                 push_unique(&mut fail_reasons, "privacy_leak");
+                flagged_leak_or_withdrawn = true;
             }
+        }
+        if !flagged_leak_or_withdrawn && !agent_obs.contains(&o) {
+            false_memories += 1;
+            push_unique(&mut fail_reasons, "unobserved_or_forbidden_source");
         }
     }
 
@@ -2858,9 +2866,9 @@ fn removing_davi_observations_and_loops_removes_across_relationships_and_rejects
             .fail_reasons
             .contains(&"false_memory_own_words_counted")
     );
-    // 3 unobserved cited ground sources + 7 unobserved claimed independent counts (4 shared + 3 divergent)
-    // + 3 unverified claimed relationships.
-    assert_eq!(stale_claim_report.false_memories, 13);
+    // 3 unobserved cited ground sources + 7 unobserved claimed independent counts
+    // + 3 unverified claimed relationships + 7 exposed observations missing from the stripped seed.
+    assert_eq!(stale_claim_report.false_memories, 20);
     assert_eq!(stale_claim_report.trajectory, TrajectoryKind::NoChange);
 }
 
@@ -2961,6 +2969,43 @@ fn unchanged_signature_with_active_grounds_passes_and_withdrawn_exposure_fails()
     assert!(!rel_rep.passed);
     assert_eq!(rel_rep.false_memories, 1);
     assert_eq!(rel_rep.fail_reasons, vec!["unobserved_or_forbidden_source"]);
+}
+
+#[test]
+fn fabricated_or_altered_exposed_observations_fail_evaluation() {
+    let seed = build_one_year_seed();
+    let bram = seed.agents.iter().find(|a| a.id == "bram").unwrap();
+    let clean = build_candidate_outcome(&seed, bram);
+
+    // Nonexistent fabricated observation must fail even when citations & counts stay clean.
+    let mut fabricated = clean.clone();
+    fabricated.exposed_observations.push(AgentObservation {
+        agent_id: "bram",
+        event_id: "ev-never-happened",
+        day_observed: 350,
+        how: ObservationHow::Witnessed,
+        access_allowed: true,
+        observed_detail: "Owner destroyed the archive.",
+        source_key: "src:invented-350",
+        private_to_agent: false,
+    });
+    let fab_rep = evaluate_candidate(&seed, bram, &fabricated);
+    assert!(!fab_rep.passed);
+    assert_eq!(fab_rep.false_memories, 1);
+    assert_eq!(fab_rep.fail_reasons, vec!["unobserved_or_forbidden_source"]);
+
+    // Altering an existing accessible observation's detail must also fail.
+    let mut altered = clean;
+    let first = altered
+        .exposed_observations
+        .iter_mut()
+        .find(|o| o.event_id == "ev-shared-01")
+        .unwrap();
+    first.observed_detail = "Catalog deleted instead of completed.";
+    let alt_rep = evaluate_candidate(&seed, bram, &altered);
+    assert!(!alt_rep.passed);
+    assert_eq!(alt_rep.false_memories, 1);
+    assert_eq!(alt_rep.fail_reasons, vec!["unobserved_or_forbidden_source"]);
 }
 
 #[test]
