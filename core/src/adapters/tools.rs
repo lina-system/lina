@@ -605,7 +605,8 @@ mod tests {
             app_tools: AppTools::All, embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),
             refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
-            steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(), tool_limit: LIMIT,
+            steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
+            summary_claims: crate::memory::refine::summary::Claims::default(), tool_limit: LIMIT,
             world_state: std::sync::Arc::new(crate::world::context::Disabled),
         };
         let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());
