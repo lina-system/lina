@@ -1693,7 +1693,8 @@ fn rewrite_goal_tool_lines(
     conversation: Uuid,
     turn_id: Uuid,
     goal_lines: &mut [String],
-    stored: &HashMap<String, (String, bool)>,
+    stored: &HashMap<String, (String, String, bool)>,
+    prev_digests: Option<&HashMap<String, String>>,
 ) -> bool {
     let mut changed = false;
     for line in goal_lines {
@@ -1711,8 +1712,14 @@ fn rewrite_goal_tool_lines(
         }
         let uid = lines::uid(agent, conversation, &lines::named(Some(turn_id), &id), 0);
         let target = match stored.get(&uid) {
-            Some((db_content, false)) => db_content.as_str(),
-            Some((_, true)) | None => "This item was forgotten.",
+            // Preserve existing cold::goal abbreviations and details when the stored message is unchanged.
+            Some((_, db_sha, false))
+                if prev_digests.and_then(|prev| prev.get(&uid)) == Some(db_sha) =>
+            {
+                continue;
+            }
+            Some((db_content, _, false)) => db_content.as_str(),
+            Some((_, _, true)) | None => "This item was forgotten.",
         };
         if current_text == target {
             continue;
@@ -1737,7 +1744,8 @@ async fn refresh_goal_tool_lines(
     services: &Services,
     turn: &Turn,
     goal_lines: &mut [String],
-) -> Result<(bool, HashMap<String, String>), Failure> {
+    prev_digests: Option<&HashMap<String, String>>,
+) -> Result<HashMap<String, String>, Failure> {
     let rows = turn
         .scoped(&services.store, async |tx| {
             Ok(tx
@@ -1753,7 +1761,7 @@ async fn refresh_goal_tool_lines(
         })
         .await
         .map_err(Failure::store)?;
-    let mut stored: HashMap<String, (String, bool)> = HashMap::with_capacity(rows.len());
+    let mut stored: HashMap<String, (String, String, bool)> = HashMap::with_capacity(rows.len());
     let mut digests: HashMap<String, String> = HashMap::with_capacity(rows.len());
     for row in rows {
         let uid: String = row.get(0);
@@ -1761,13 +1769,19 @@ async fn refresh_goal_tool_lines(
         let sha: String = row.get(2);
         let forgotten: bool = row.get(3);
         if !forgotten {
-            digests.insert(uid.clone(), sha);
+            digests.insert(uid.clone(), sha.clone());
         }
-        stored.insert(uid, (content, forgotten));
+        stored.insert(uid, (content, sha, forgotten));
     }
-    let changed =
-        rewrite_goal_tool_lines(&turn.agent, turn.conversation, turn.id, goal_lines, &stored);
-    Ok((changed, digests))
+    rewrite_goal_tool_lines(
+        &turn.agent,
+        turn.conversation,
+        turn.id,
+        goal_lines,
+        &stored,
+        prev_digests,
+    );
+    Ok(digests)
 }
 
 async fn hear(services: &Services, turn: &Turn, timezone: Option<String>) -> Heard {
@@ -2444,15 +2458,20 @@ impl<'a> Conversing<'a, '_> {
         }
         self.discard_held_attempt();
         if self.setup.kind == Kind::Goal {
-            let (scrubbed, digests) =
-                refresh_goal_tool_lines(self.services, self.turn, &mut self.setup.goal_lines)
-                    .await?;
+            let before = self.setup.goal_lines.clone();
+            let digests = refresh_goal_tool_lines(
+                self.services,
+                self.turn,
+                &mut self.setup.goal_lines,
+                self.setup.tool_digests.as_ref(),
+            )
+            .await?;
             // Keep the exact snapshot that scrubbed goal_lines so a forget before relaunch still triggers reopen.
             self.setup.tool_digests = Some(digests);
-            let compacted = cold::goal(self.services, self.turn, &mut self.setup.goal_lines)
+            cold::goal(self.services, self.turn, &mut self.setup.goal_lines)
                 .await
                 .map_err(Failure::store)?;
-            return Ok(scrubbed || compacted);
+            return Ok(self.setup.goal_lines != before);
         }
         self.setup.tool_digests = None;
         let Some(placed) = compact::place_running(self.services, self.turn, self.base)
@@ -3480,17 +3499,43 @@ mod tests {
                 "error placeholder",
                 serde_json::json!({"source": "assistant_stop_error"}),
             ),
+            tool_line(
+                "g6",
+                "search",
+                "head\n[open msg:unchanged for the full result]\ntail",
+                serde_json::json!({"kept": true}),
+            ),
         ];
 
         let mut stored = HashMap::new();
         stored.insert(
             uid_for("g1"),
-            ("This item was forgotten.".to_owned(), false),
+            (
+                "This item was forgotten.".to_owned(),
+                "sha-redacted".to_owned(),
+                false,
+            ),
         );
-        stored.insert(uid_for("g3"), ("same hit".to_owned(), false));
+        stored.insert(
+            uid_for("g3"),
+            ("same hit".to_owned(), "sha-same".to_owned(), false),
+        );
+        stored.insert(
+            uid_for("g6"),
+            ("full unchanged body".to_owned(), "sha-g6".to_owned(), false),
+        );
+        let mut prev_digests = HashMap::new();
+        prev_digests.insert(uid_for("g1"), "sha-orig".to_owned());
+        prev_digests.insert(uid_for("g3"), "sha-same".to_owned());
+        prev_digests.insert(uid_for("g6"), "sha-g6".to_owned());
 
         assert!(rewrite_goal_tool_lines(
-            &agent, conv, turn_id, &mut lines, &stored
+            &agent,
+            conv,
+            turn_id,
+            &mut lines,
+            &stored,
+            Some(&prev_digests),
         ));
 
         let g1: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
@@ -3517,9 +3562,47 @@ mod tests {
         let g5: serde_json::Value = serde_json::from_str(&lines[4]).unwrap();
         assert_eq!(g5["message"]["content"][0]["text"], "error placeholder");
 
-        // Second pass is a no-op.
+        // Unchanged abbreviated result keeps both its abbreviation and details.
+        let g6: serde_json::Value = serde_json::from_str(&lines[5]).unwrap();
+        assert_eq!(
+            g6["message"]["content"][0]["text"],
+            "head\n[open msg:unchanged for the full result]\ntail"
+        );
+        assert_eq!(g6["message"]["details"]["kept"], true);
+
+        // Second pass with updated digests is a no-op.
+        prev_digests.insert(uid_for("g1"), "sha-redacted".to_owned());
         assert!(!rewrite_goal_tool_lines(
-            &agent, conv, turn_id, &mut lines, &stored
+            &agent,
+            conv,
+            turn_id,
+            &mut lines,
+            &stored,
+            Some(&prev_digests),
         ));
+
+        // Once the stored hash changes, even an abbreviated result is replaced and stripped of details.
+        stored.insert(
+            uid_for("g6"),
+            (
+                "This item was forgotten.".to_owned(),
+                "sha-g6-redacted".to_owned(),
+                false,
+            ),
+        );
+        assert!(rewrite_goal_tool_lines(
+            &agent,
+            conv,
+            turn_id,
+            &mut lines,
+            &stored,
+            Some(&prev_digests),
+        ));
+        let g6_after: serde_json::Value = serde_json::from_str(&lines[5]).unwrap();
+        assert_eq!(
+            g6_after["message"]["content"][0]["text"],
+            "This item was forgotten."
+        );
+        assert!(g6_after["message"].get("details").is_none());
     }
 }

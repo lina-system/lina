@@ -404,10 +404,10 @@ storage/postgres/migrations/0323_rule_feedback.sql:memory.check_decline read per
 storage/postgres/migrations/0336_summary_tree.sql:memory.messages_forgotten_cascade read permissions.decisions
 storage/postgres/migrations/0336_summary_tree.sql:memory.messages_forgotten_cascade write permissions.decisions
 storage/postgres/migrations/0336_summary_tree.sql:memory.put_vector read talk.messages
-storage/postgres/migrations/0343_forget_quoted_results.sql:memory.forget_line read talk.messages
-storage/postgres/migrations/0343_forget_quoted_results.sql:memory.forget_page read talk.messages
-storage/postgres/migrations/0343_forget_quoted_results.sql:memory.forget_source read talk.messages
-storage/postgres/migrations/0343_forget_quoted_results.sql:memory.forget_span read talk.messages
+storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_line read talk.messages
+storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_page read talk.messages
+storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_source read talk.messages
+storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_span read talk.messages
 
 # Permanent allowances. Keep each scoped to the listed operation and count.
 # In 0281, permissions.withdraw_grounds enforces the same source integrity through the transition table gone.
