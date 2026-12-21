@@ -332,7 +332,14 @@ async fn give(
     folder: Option<&Folder>,
     files: Option<String>,
     mut claimed: Claimed,
-) -> Result<Option<(Given, Vec<secrets::Entry>)>, StoreError> {
+) -> Result<
+    Option<(
+        Given,
+        Vec<secrets::Entry>,
+        Vec<goals::lessons::LessonReceipt>,
+    )>,
+    StoreError,
+> {
     let entries = std::mem::take(&mut claimed.secrets);
     // Before any vault read: no value is resolved for a run that cannot be given it.
     if let Some(entry) = entries.iter().find(|e| e.file) {
@@ -496,7 +503,6 @@ async fn give(
         .map(|rule| (rule.rule_id, rule.version))
         .collect();
     goals::runtime::record_delivery(tx, claimed.run, &delivered).await?;
-    goals::lessons::record_run(tx, claimed.run, &lesson_receipts).await?;
     if !rule_receipts.is_empty() || run_skills.is_some_and(|s| !s.skills.is_empty()) {
         tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
             .await?;
@@ -572,7 +578,7 @@ async fn give(
             hosts,
         },
     };
-    Ok(Some((given, entries)))
+    Ok(Some((given, entries, lesson_receipts)))
 }
 
 /// Reads secrets outside any transaction so slow vaults hold no lock, then records usage under the claim.
@@ -1411,14 +1417,16 @@ async fn poll(
     if !supports_device && let Some(selected) = selection.take() {
         app.prompts.remove(selected.id);
     }
-    let run = match run {
-        Some((given, entries)) => match fill(&app, given).await? {
-            Some(given) => handed(&app, given, &entries).await?,
-            None => None,
-        },
-        None => None,
+    let (mut run, lesson_receipts) = match run {
+        Some((given, entries, receipts)) => {
+            let given = match fill(&app, given).await? {
+                Some(given) => handed(&app, given, &entries).await?,
+                None => None,
+            };
+            (given, receipts)
+        }
+        None => (None, Vec::new()),
     };
-    let mut run = run;
     // Older nodes treat a host alone as permission for every write.
     if headers.get("x-lina-write-policy").is_none_or(|v| v != "1")
         && let Some(given) = &mut run
@@ -1490,7 +1498,11 @@ async fn poll(
     if let Some(given) = &run
         && !app
             .shared(async |tx| {
-                goals::runtime::authorized(tx, machine.0, given.run, given.claim).await
+                if !goals::runtime::authorized(tx, machine.0, given.run, given.claim).await? {
+                    return Ok(false);
+                }
+                goals::lessons::record_run(tx, RunId(given.run), &lesson_receipts).await?;
+                Ok(true)
             })
             .await?
     {

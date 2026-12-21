@@ -535,3 +535,72 @@ async fn lessons_deduplicate_recompleted_retro_and_enforce_constraints_and_appen
         Some(SqlState::INSUFFICIENT_PRIVILEGE)
     );
 }
+
+#[tokio::test]
+async fn failed_handoff_records_no_lesson_receipts() {
+    let h = Harness::new("lessons_failed_handoff").await;
+    let (_, token) = h.join("box").await;
+    let runner = h.scripted(&token);
+
+    h.shared(async |tx| {
+        lessons::record(
+            tx,
+            "alpha",
+            None,
+            "area:album",
+            "Keep checks focused",
+            Outcome::Helpful,
+        )
+        .await
+    })
+    .await;
+
+    let goal = open_goal_in_area(&h, "alpha", "secret handoff failure", Some("album")).await;
+    let run = shared(&h.store, async |tx| {
+        let entry = lina_core::permissions::secrets::Entry {
+            item: "api-key".into(),
+            field: "value".into(),
+            env: "API_KEY".into(),
+            file: false,
+        };
+        super::person_names(tx, goal, std::slice::from_ref(&entry.item)).await?;
+        let nt = NewTask {
+            title: "ship".into(),
+            purpose: "ship".into(),
+            done_when: "it is shipped".into(),
+            kind: TaskKind::Other { doer: None },
+            brief: "use api key".into(),
+            skills: Vec::new(),
+            tool: Some("claude".into()),
+            after: Vec::new(),
+            needs: TaskNeeds::own(Default::default()),
+            secrets: vec![entry],
+            proof: Vec::new(),
+            outward: Vec::new(),
+        };
+        let task = goals::plan_change(tx, goal, &[nt], &[]).await?[0];
+        Ok(goals::run_queue(
+            tx,
+            task,
+            NewRun {
+                brief: "use api key",
+                started_by: StartedBy::Plan,
+                tool: Some("claude"),
+            },
+        )
+        .await?
+        .unwrap())
+    })
+    .await;
+
+    let polled = runner
+        .poll_and_start(json!({"room": 1, "tools": ["claude"], "claims": [], "facts": facts()}))
+        .await;
+    assert!(polled["run"].is_null(), "expected failed handoff: {polled}");
+    assert!(
+        h.shared(async |tx| lessons::received_by_run(tx, run).await)
+            .await
+            .is_empty(),
+        "run that failed handoff must record no lesson receipts"
+    );
+}
