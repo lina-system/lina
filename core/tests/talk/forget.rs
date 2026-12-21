@@ -1472,3 +1472,76 @@ async fn forget_line_redacts_paginated_open_page_msg_copy() {
     has! { s0_after; &format!("[{gone_first_ref}] This item was forgotten."), &format!("[{gone_split_ref}] This item was forgotten."), FACT_KEPT_MID };
     has! { s1_after; "This item was forgotten.", "next" };
 }
+
+#[tokio::test]
+async fn forget_line_redacts_compiled_prefix_continuation_in_open_page_msg_copy() {
+    const COMPILE_HEAD: &str = "Rowan keeps amber astrolabes in the loft.";
+    const COMPILE_TAIL: &str = "jade sextants.";
+    const FACT_KEPT: &str = "Kept pine crates.";
+    const FACT_GONE: &str = "Forgotten pearl ring.";
+    let db = alpha_db("talk_forget_compiled_cont_msg_copy");
+    // Envelope before "text" is ~57 chars, so ~7900 chars of compiled truth puts COMPILE_TAIL
+    // past serialized offset 8000, followed by \n\n[line:...] with FACT_KEPT inside open's 8000-char body.
+    let compiled = format!("{COMPILE_HEAD} {} {COMPILE_TAIL}", "c".repeat(7_898));
+    page(&db, PAGE, "*", &compiled).await;
+    let _kept_id = line(&db, PAGE, "agent", FACT_KEPT).await;
+    let gone_id = line(&db, PAGE, "agent", FACT_GONE).await;
+    let gone_ref = format!("line:{gone_id}");
+
+    let page_ref = format!("page:{PAGE}");
+    let (_, core) = run(
+        &db,
+        rs! { rcall!("call_open_page_comp", open {"ref": &page_ref}), says("Opened page.") },
+    );
+    say_ok(&core, "Open the owner page.").await;
+    drop(core);
+
+    let page_row = qrow(
+        &db,
+        "SELECT uid, content FROM talk.messages WHERE tool_call_id = 'call_open_page_comp'",
+        &[],
+    )
+    .await;
+    let page_uid: String = page_row.get(0);
+    let page_content: String = page_row.get(1);
+    let s0_raw: String = page_content.chars().take(8_000).collect();
+    let s1_raw: String = page_content.chars().skip(8_000).collect();
+    assert!(
+        s0_raw.contains(COMPILE_HEAD)
+            && s1_raw.contains(COMPILE_TAIL)
+            && s1_raw.contains("\\n\\n[line:")
+            && s1_raw.contains(FACT_KEPT),
+        "unexpected split: s1={s1_raw:?}"
+    );
+
+    let open_ref = format!("msg:{page_uid}");
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_cmsg_0", open {"ref": &open_ref, "at": 0}),
+            rcall!("call_open_cmsg_1", open {"ref": &open_ref, "at": 8000}),
+            says("Opened both slices."),
+            rcall!("call_forget_cmsg", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Open both slices of the compiled page result.").await;
+    let before = m.requests();
+    has! { vs(paired_tool_result(&before[2], "call_open_cmsg_0"), "content"); COMPILE_HEAD };
+    has! { vs(paired_tool_result(&before[2], "call_open_cmsg_1"), "content"); COMPILE_TAIL, FACT_KEPT };
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let after_forget = m.requests().last().unwrap().clone();
+    lacks! { &after_forget.body.to_string(); COMPILE_HEAD, COMPILE_TAIL, FACT_GONE };
+    let s0_after = vs(
+        paired_tool_result(&after_forget, "call_open_cmsg_0"),
+        "content",
+    );
+    let s1_after = vs(
+        paired_tool_result(&after_forget, "call_open_cmsg_1"),
+        "content",
+    );
+    has! { s0_after; "This item was forgotten." };
+    has! { s1_after; "This item was forgotten.", FACT_KEPT };
+    lacks! { s1_after; COMPILE_TAIL, FACT_GONE };
+}

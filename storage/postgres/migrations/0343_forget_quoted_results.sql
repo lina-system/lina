@@ -275,7 +275,7 @@ BEGIN
                                         ))
                                 )
                             THEN
-                                secrets := array_append(secrets, regexp_replace(prefix_text, E'\\n+$', ''));
+                                secrets := array_append(secrets, regexp_replace(prefix_text, E'\n+$', ''));
                             END IF;
                         END IF;
                     ELSE
@@ -417,6 +417,7 @@ DECLARE
     sec text;
     sec_json text;
     frag text;
+    body_tail text;
     changed boolean := false;
 BEGIN
     IF slice IS NULL OR slice = '' THEN
@@ -657,14 +658,22 @@ BEGIN
         END IF;
 
         IF NOT starts_with(rebuilt, '{"') AND NOT starts_with(rebuilt, '[{"') THEN
-            frag := substring(rebuilt FROM '^(?:> )?((?:\\.|[^"\\])+?)(?="|\\n\[(?:line:[0-9]+\]|[0-9]+\] source:)|$)');
-            IF frag IS NULL OR right(sec_json, length(frag)) <> frag THEN
-                frag := substring(rebuilt FROM '^(?:> )?((?:\\.|[^"\\])+)(?="|\\n)');
+            -- Strip optional "> " prefix before matching so PostgreSQL's ARE engine preserves lazy +?.
+            obj_pos := CASE WHEN starts_with(rebuilt, '> ') THEN 3 ELSE 1 END;
+            body_tail := substr(rebuilt, obj_pos);
+            frag := substring(body_tail FROM '^((?:\\.|[^"\\])+?)(?="|\\n\[(?:line:[0-9]+\]|[0-9]+\] source:)|$)');
+            IF frag IS NOT NULL AND NOT (right(sec_json, length(frag)) = frag) THEN
+                -- Strip blank literal "\n" separators before a following [line:...] or source header.
+                WHILE right(frag, 2) = '\n' LOOP
+                    frag := substr(frag, 1, length(frag) - 2);
+                END LOOP;
             END IF;
-            IF frag IS NOT NULL AND frag <> 'This item was forgotten.'
+            IF frag IS NULL OR frag = '' OR right(sec_json, length(frag)) <> frag THEN
+                frag := substring(body_tail FROM '^((?:\\[^n]|[^"\\])+?)(?="|\\n)');
+            END IF;
+            IF frag IS NOT NULL AND frag <> '' AND frag <> 'This item was forgotten.'
                 AND right(sec_json, length(frag)) = frag
             THEN
-                obj_pos := CASE WHEN starts_with(rebuilt, '> ') THEN 3 ELSE 1 END;
                 rebuilt := substr(rebuilt, 1, obj_pos - 1) || 'This item was forgotten.' || substr(rebuilt, obj_pos + length(frag));
                 changed := true;
             END IF;
