@@ -767,9 +767,73 @@ fn build_tree(
     (nodes, level_ids[0])
 }
 
-/// Counts `open` calls to reach and read a target leaf message from the root summary.
-/// - `targeted`: agent knows which child summary covers the target leaf and reads its exact page.
-/// - `no_index`: agent descends the tree from root and scans leaves linearly from leaf 0 at `PAGE_CHARS`.
+/// Exact text `memory::summaries::open()` returns for an internal node (`depth > 0`).
+fn open_internal_text(nodes: &[SummaryNode], id: usize) -> (String, Vec<(usize, usize)>) {
+    let mut body = String::new();
+    let mut child_marker_ends = Vec::with_capacity(nodes[id].children.len());
+    for (idx, &cid) in nodes[id].children.iter().enumerate() {
+        if idx > 0 {
+            body.push_str("\n\n");
+        }
+        let header = format!("[sum:{cid}]");
+        body.push_str(&header);
+        // The agent can call `open sum:<cid>` once the entire `[sum:<cid>]` ref appears.
+        let marker_end = body.chars().count();
+        child_marker_ends.push((cid, marker_end));
+        body.push('\n');
+        body.push_str(&nodes[cid].text);
+    }
+    (body, child_marker_ends)
+}
+
+fn char_pos_of(haystack: &str, needle: &str) -> usize {
+    haystack.find(needle).map_or_else(
+        || haystack.chars().count(),
+        |b| haystack[..b].chars().count(),
+    )
+}
+
+fn scan_subtree(
+    conv: &Conversation,
+    nodes: &[SummaryNode],
+    id: usize,
+    target_leaf: usize,
+    target_value: &str,
+    calls: &mut usize,
+) -> bool {
+    let node = &nodes[id];
+    if node.depth == 0 {
+        let body = open_leaf_text(conv, node.leaf_start);
+        if node.leaf_start == target_leaf {
+            let pos = char_pos_of(&body, target_value);
+            *calls += (pos / PAGE_CHARS) + 1;
+            return true;
+        }
+        *calls += body.chars().count().div_ceil(PAGE_CHARS);
+        return false;
+    }
+
+    let (_, marker_ends) = open_internal_text(nodes, id);
+    let mut pages_read = 0usize;
+    for (cid, marker_end) in marker_ends {
+        let needed_pages = marker_end.div_ceil(PAGE_CHARS).max(1);
+        if needed_pages > pages_read {
+            *calls += needed_pages - pages_read;
+            pages_read = needed_pages;
+        }
+        if scan_subtree(conv, nodes, cid, target_leaf, target_value, calls) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Counts actual `open` pages (`PAGE_CHARS = 8_000`) to reach and read a target value
+/// using `memory::summaries::open()` pagination from `at = 0`:
+/// - `no_index`: demand-driven DFS that reads internal pages only as each child ref is needed
+///   and stops as soon as the target value is reached.
+/// - `targeted`: follows the known child branch from root to `target_leaf`, charging the pages
+///   needed to expose each child ref and to read up to the target value inside the leaf.
 fn open_cost_for_fact(
     conv: &Conversation,
     nodes: &[SummaryNode],
@@ -777,35 +841,39 @@ fn open_cost_for_fact(
     target_leaf: usize,
     target_value: &str,
 ) -> (usize, usize) {
-    let depth = nodes[root_id].depth;
-    // Targeted descent: 1 open per internal summary level (`depth` calls) + 1 open for the leaf page.
-    let targeted = depth + 1;
-
-    // Unindexed linear scan: open internal summary nodes along the subtree plus pages up to match.
     let mut no_index = 0usize;
-    let mut stack = vec![root_id];
-    let mut leaf_order = Vec::new();
-    while let Some(id) = stack.pop() {
-        let node = &nodes[id];
-        if node.depth == 0 {
-            leaf_order.push(node.leaf_start);
-            continue;
-        }
-        no_index += 1; // `open sum:<id>` returns child summary refs
-        for &cid in node.children.iter().rev() {
-            stack.push(cid);
-        }
+    let found = scan_subtree(
+        conv,
+        nodes,
+        root_id,
+        target_leaf,
+        target_value,
+        &mut no_index,
+    );
+    debug_assert!(found, "target leaf {target_leaf} must exist under root");
+
+    let mut targeted = 0usize;
+    let mut current = root_id;
+    while nodes[current].depth > 0 {
+        let (_, marker_ends) = open_internal_text(nodes, current);
+        let next_cid = nodes[current]
+            .children
+            .iter()
+            .copied()
+            .find(|&cid| nodes[cid].leaf_start <= target_leaf && target_leaf <= nodes[cid].leaf_end)
+            .expect("branch must cover target_leaf");
+        let marker_end = marker_ends
+            .iter()
+            .find(|&&(cid, _)| cid == next_cid)
+            .map(|&(_, end)| end)
+            .expect("marker exists for child");
+        targeted += marker_end.div_ceil(PAGE_CHARS).max(1);
+        current = next_cid;
     }
-    for leaf in leaf_order {
-        let body = open_leaf_text(conv, leaf);
-        if leaf == target_leaf {
-            let pos = body.find(target_value).unwrap_or(body.len());
-            let pages = (pos / PAGE_CHARS) + 1;
-            no_index += pages;
-            break;
-        }
-        no_index += body.chars().count().div_ceil(PAGE_CHARS);
-    }
+    let body = open_leaf_text(conv, target_leaf);
+    let pos = char_pos_of(&body, target_value);
+    targeted += (pos / PAGE_CHARS) + 1;
+
     (no_index, targeted)
 }
 
@@ -1013,6 +1081,36 @@ fn edge_fallback_matches_summary_rs_constants_and_drops_middle() {
         }
     }
     assert!(!open_leaf_text(&forgotten, 0).contains("P8841209"));
+
+    // Verify demand-driven paged traversal on the 16-leaf `edge-fallback` tree:
+    // - leaf 0 page 0 takes exactly 3 calls (root p0 -> child 0 p0 -> leaf 0 p0);
+    // - root response exceeds PAGE_CHARS (8,000) so child 3 requires a second page.
+    let conv16 = build_conversation(FAN * FAN, 2);
+    let (nodes16, root16) = build_tree(
+        &conv16,
+        Regime::EdgeFallback,
+        Variant::BaselineTree,
+        0,
+        None,
+    );
+    let (root_body, root_markers) = open_internal_text(&nodes16, root16);
+    assert!(
+        root_body.chars().count() > PAGE_CHARS,
+        "16-leaf fallback root must span multiple open pages: {}",
+        root_body.chars().count()
+    );
+    assert!(
+        root_markers[3].1 > PAGE_CHARS,
+        "fourth child ref must lie past page 0: {}",
+        root_markers[3].1
+    );
+    assert_eq!(
+        open_cost_for_fact(&conv16, &nodes16, root16, 0, "$14,250.00"),
+        (3, 3)
+    );
+    let (_, tgt_leaf15) = open_cost_for_fact(&conv16, &nodes16, root16, 15, "2026-04-17");
+    let leaf15_pages = (char_pos_of(&open_leaf_text(&conv16, 15), "2026-04-17") / PAGE_CHARS) + 1;
+    assert_eq!(tgt_leaf15, 2 + 2 + leaf15_pages);
 }
 
 #[test]
