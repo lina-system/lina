@@ -175,6 +175,8 @@ struct Given {
     original_input: String,
     #[serde(skip)]
     branch_start: Option<String>,
+    #[serde(skip)]
+    kit_settings_rev: Option<i32>,
     run: Uuid,
     claim: Uuid,
     supports_command_until: bool,
@@ -437,6 +439,74 @@ async fn give(
             handoff.requires_proof(),
         )
     };
+    let (research_cfg, operations_cfg, kit_settings_rev) =
+        if !shell && engine && worker::has_owner_settings(task, &claimed.skills) {
+            let existing = goals::runtime::started_scope(tx, claimed.run).await?;
+            let loaded = match existing {
+                None => {
+                    let rev = crate::settings::settings_revision(tx, None)
+                        .await?
+                        .expect("the newest revision always exists: no row is r0");
+                    Ok((rev.settings, Some(rev.rev)))
+                }
+                Some(serde_json::Value::Object(scope)) => match scope.get("kit_settings_rev") {
+                    // Legacy run started before kit settings revisions were pinned.
+                    None => Ok((serde_json::Value::Null, None)),
+                    Some(val) => match val
+                        .as_i64()
+                        .and_then(|n| i32::try_from(n).ok())
+                        .filter(|&n| n >= 0)
+                    {
+                        Some(rev) => match crate::settings::settings_revision(tx, Some(rev)).await?
+                        {
+                            Some(found) => Ok((found.settings, Some(found.rev))),
+                            None => Err(format!("kit settings: revision r{rev} is unavailable")),
+                        },
+                        None => Err("kit settings: pinned revision is invalid".to_owned()),
+                    },
+                },
+                Some(_) => Err("kit settings: pinned scope is invalid".to_owned()),
+            };
+            let (settings_val, rev) = match loaded {
+                Ok(pair) => pair,
+                Err(cause) => {
+                    goals::run_unstarted(tx, claimed.run, claimed.claim, &cause).await?;
+                    return Ok(None);
+                }
+            };
+            let (research_cfg, operations_cfg) = if goals::kit::research::asked(&claimed.skills) {
+                match goals::kit::research::Config::from_settings(&settings_val) {
+                    Ok(cfg) => (Some(cfg), None),
+                    Err(err) => {
+                        goals::run_unstarted(
+                            tx,
+                            claimed.run,
+                            claimed.claim,
+                            &format!("kit settings: {err}"),
+                        )
+                        .await?;
+                        return Ok(None);
+                    }
+                }
+            } else {
+                match goals::kit::operations::Config::from_settings(&settings_val) {
+                    Ok(cfg) => (None, Some(cfg)),
+                    Err(err) => {
+                        goals::run_unstarted(
+                            tx,
+                            claimed.run,
+                            claimed.claim,
+                            &format!("kit settings: {err}"),
+                        )
+                        .await?;
+                        return Ok(None);
+                    }
+                }
+            };
+            (research_cfg, operations_cfg, rev)
+        } else {
+            (None, None, None)
+        };
     let (skills, worker) = if shell || (!engine && claimed.skills.is_empty()) {
         (None, None)
     } else {
@@ -451,7 +521,14 @@ async fn give(
                     skills::role_may_start(text, role)
                 })
                 .map(|s| (Some(s), None)),
-            None => worker::kit(folder, task, &claimed.skills).map(|kit| {
+            None => worker::kit_with_config(
+                folder,
+                task,
+                &claimed.skills,
+                research_cfg.as_ref(),
+                operations_cfg.as_ref(),
+            )
+            .map(|kit| {
                 let mut worker = Worker::new(brief.clone(), kit);
                 // A review-only handoff or a custom kit with no playbooks has no step proof to check.
                 worker.verify_steps = task == guidance::Task::Code
@@ -570,6 +647,7 @@ async fn give(
         branch_pushed: claimed.branch_pushed,
         branch_at: claimed.branch_at,
         branch_start: claimed.branch_start,
+        kit_settings_rev,
         preview,
         write: claimed.write,
         outbound: outbound::Outbound {
@@ -1461,7 +1539,10 @@ async fn poll(
                 given.branch_at.as_ref().or(given.branch_start.as_ref()),
                 given.after
             ]);
-            let access = serde_json::json!({"write":given.write,"hosts":given.outbound.hosts});
+            let mut access = serde_json::json!({"write":given.write,"hosts":given.outbound.hosts});
+            if let Some(rev) = given.kit_settings_rev {
+                access["kit_settings_rev"] = serde_json::json!(rev);
+            }
             let Some(original)=app.shared(async |tx|Ok(tx.query_opt("UPDATE goals.runs SET started_scope=coalesce(started_scope,$3) WHERE run_id=$1 AND claim=$2 AND start_accepted AND lease_until>clock_timestamp() RETURNING started_scope",&[&given.run,&given.claim,&access]).await?.map(|row|row.get::<_,serde_json::Value>(0)))).await? else {return Err(stale_claim())};
             if original["write"] != access["write"] {
                 given.write = None;

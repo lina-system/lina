@@ -134,6 +134,14 @@ impl Config {
         serde_norway::from_str(text)
     }
 
+    /// Reads the owner's operations kit config from `public.settings`. Returns the sample when unset.
+    pub fn from_settings(settings: &Value) -> Result<Config, serde_json::Error> {
+        match settings.pointer("/kits/operations") {
+            None | Some(Value::Null) => Ok(Config::sample().clone()),
+            Some(value) => serde_json::from_value(value.clone()),
+        }
+    }
+
     /// The sample config the kit ships, which a run is given until the owner keeps one in core storage.
     pub fn sample() -> &'static Config {
         static SAMPLE_CONFIG: LazyLock<Config> = LazyLock::new(|| {

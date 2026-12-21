@@ -356,6 +356,19 @@ pub(crate) async fn renew(
         == 1)
 }
 
+pub(crate) async fn started_scope(
+    tx: &Transaction<'_>,
+    run: RunId,
+) -> Result<Option<Value>, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT started_scope FROM goals.runs WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await?
+        .get(0))
+}
+
 pub(crate) async fn authorized(
     tx: &Transaction<'_>,
     machine: Uuid,
