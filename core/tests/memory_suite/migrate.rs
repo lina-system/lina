@@ -1568,6 +1568,44 @@ async fn the_world_friendships_migration_keeps_existing_world_rows_and_protects_
 }
 
 #[tokio::test]
+async fn the_world_tastes_migration_keeps_existing_legacy_taste_rows_and_extends_schema() {
+    let (store, c) = store_below(&number_of("_world_tastes.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha');
+    INSERT INTO talk.messages (agent_id, uid, source, content_sha256) VALUES ('alpha', 'j1', 'heart', 'x'), ('alpha', 't1', 'agent', 'x');
+    INSERT INTO world.tastes (agent_id, target_kind, label, valence, strength, status, origin)
+        VALUES ('alpha', 'method', 'grid sorting', 'like', 0.4, 'active', 'outcome');
+    INSERT INTO world.taste_evidence (agent_id, taste_id, journal_uid, message_uids, observed_on, route, sign, weight, note)
+        SELECT 'alpha', id, 'j1', ARRAY['t1'], CURRENT_DATE, 'outcome', 1, 0.15, 'legacy' FROM world.tastes;
+    INSERT INTO world.taste_events (agent_id, taste_id, reason, changed_by, to_strength)
+        SELECT 'alpha', id, 'created', 'review', 0.4 FROM world.tastes;" };
+    let before: Value = q1! { c, "SELECT jsonb_build_object(
+        'tastes', (SELECT jsonb_agg(jsonb_build_array(agent_id, target_kind, label, status::text, strength)) FROM world.tastes),
+        'evidence', (SELECT jsonb_agg(jsonb_build_array(agent_id, journal_uid, weight)) FROM world.taste_evidence),
+        'events', (SELECT jsonb_agg(jsonb_build_array(agent_id, reason, changed_by)) FROM world.taste_events)
+    )" };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, "SELECT jsonb_build_object(
+        'tastes', (SELECT jsonb_agg(jsonb_build_array(agent_id, target_kind, label, status::text, strength)) FROM world.tastes),
+        'evidence', (SELECT jsonb_agg(jsonb_build_array(agent_id, journal_uid, weight)) FROM world.taste_evidence),
+        'events', (SELECT jsonb_agg(jsonb_build_array(agent_id, reason, changed_by)) FROM world.taste_events)
+    )" };
+    eq! { after, before };
+    let modes: (String, bool) = {
+        let row = c
+            .query_one(
+                "SELECT t.entry_mode, e.is_legacy FROM world.tastes t JOIN world.taste_evidence e ON e.taste_id = t.id",
+                &[],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+    eq! { modes, ("legacy".to_owned(), true) };
+}
+
+#[tokio::test]
 async fn the_summary_reads_migration_keeps_existing_receipts_and_accepts_summary_rows() {
     let (store, c) = store_below(&number_of("_summary_reads.sql")).await;
     batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
