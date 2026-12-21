@@ -209,7 +209,8 @@ struct AgentProfilePrompt {
 struct FriendshipPrompt {
     peer_agent_id: String,
     stance: &'static str,
-    note: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
     direct_event_count: i32,
     indirect_event_count: i32,
     work_event_count: i32,
@@ -319,19 +320,40 @@ impl WorldRunner {
         }
 
         let allowed_participants: BTreeSet<String> = participants.iter().cloned().collect();
+        let explicit_made_from: BTreeSet<String> = spec
+            .made_from
+            .iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
         let mut participant_prompts = Vec::with_capacity(participants.len());
         let mut expected_friendships: Vec<(String, String, i32)> = Vec::new();
         for name in &participants {
             let id = AgentId::new(name.clone());
-            let (profile, peers) = self
+            let (profile, observations, peers) = self
                 .app_store
                 .scoped(&id, async |tx| {
                     let profile = read_agent_profile(tx, name).await?;
+                    let observations = events::list_active_observations(tx).await?;
                     let peers = friendships::list_for_agent(tx).await?;
-                    Ok((profile, peers))
+                    Ok((profile, observations, peers))
                 })
                 .await?;
+            let obs_refs: BTreeMap<Uuid, String> = observations
+                .into_iter()
+                .filter(|obs| obs.agent_id == *name)
+                .map(|obs| {
+                    (
+                        obs.observation_id,
+                        events::event_source_ref(obs.event_id, obs.event_revision),
+                    )
+                })
+                .collect();
             // Absent agents never enter the encounter prompt, even when a participant knows them.
+            // Only include a prior friendship note when its backing event is explicitly cited in
+            // `spec.made_from`, keeping independent encounters free of untracked note text so
+            // `world.root_sources` does not collapse distinct meetings while still cascading any
+            // withdrawal of cited prior encounters.
             let known_peers = peers
                 .into_iter()
                 .filter(|f| f.agent_id == *name && allowed_participants.contains(&f.peer_agent_id))
@@ -341,7 +363,11 @@ impl WorldRunner {
                         f.peer_agent_id.clone(),
                         f.revision,
                     ));
-                    friendship_prompt(f)
+                    let include_note = f
+                        .last_observation_id
+                        .and_then(|id| obs_refs.get(&id))
+                        .is_some_and(|r| explicit_made_from.contains(r));
+                    friendship_prompt(f, include_note)
                 })
                 .collect();
             participant_prompts.push(PairParticipantPrompt {
@@ -471,6 +497,7 @@ impl WorldRunner {
             .await?;
 
         let mut allowed_refs = BTreeSet::new();
+        let mut obs_refs = BTreeMap::new();
         let mut expected_observations: Vec<(Uuid, i32)> = Vec::new();
         let obs_prompts: Vec<ObservationPrompt> = observations
             .into_iter()
@@ -478,6 +505,7 @@ impl WorldRunner {
             .map(|obs| {
                 let event_ref = events::event_source_ref(obs.event_id, obs.event_revision);
                 allowed_refs.insert(event_ref.clone());
+                obs_refs.insert(obs.observation_id, event_ref.clone());
                 expected_observations.push((obs.observation_id, obs.event_revision));
                 ObservationPrompt {
                     event_ref,
@@ -491,6 +519,7 @@ impl WorldRunner {
             .collect();
         expected_observations.sort();
         let mut expected_friendships: Vec<(String, String, i32)> = Vec::new();
+        let mut note_refs: BTreeSet<String> = BTreeSet::new();
         let friendship_prompts: Vec<FriendshipPrompt> = friendships
             .into_iter()
             .filter(|f| f.agent_id == agent_name)
@@ -500,7 +529,12 @@ impl WorldRunner {
                     f.peer_agent_id.clone(),
                     f.revision,
                 ));
-                friendship_prompt(f)
+                let backing_ref = f.last_observation_id.and_then(|id| obs_refs.get(&id));
+                let include_note = backing_ref.is_some() && !f.note.trim().is_empty();
+                if include_note && let Some(src) = backing_ref {
+                    note_refs.insert(src.clone());
+                }
+                friendship_prompt(f, include_note)
             })
             .collect();
         expected_friendships.sort();
@@ -539,6 +573,8 @@ impl WorldRunner {
             .result
             .map_err(|e| RunnerError::Model(e.into_message()))?;
         let draft = parse_day_entry_draft(&completion.text, &allowed_refs)?;
+        let mut made_from: BTreeSet<String> = draft.made_from.into_iter().collect();
+        made_from.extend(note_refs);
 
         let mut views = BTreeMap::new();
         views.insert(agent_name.to_owned(), draft.detail);
@@ -551,7 +587,7 @@ impl WorldRunner {
             caused_by_event_id: None,
             summary: draft.summary,
             outcome: None,
-            made_from: draft.made_from,
+            made_from: made_from.into_iter().collect(),
             trust_grade: TrustGrade::External,
             participant_views: views,
         };
@@ -924,11 +960,14 @@ async fn read_agent_profile(tx: &Transaction<'_>, agent: &str) -> Result<AgentPr
     })
 }
 
-fn friendship_prompt(f: Friendship) -> FriendshipPrompt {
+fn friendship_prompt(f: Friendship, include_note: bool) -> FriendshipPrompt {
+    let note = include_note
+        .then(|| f.note.trim().to_owned())
+        .filter(|s| !s.is_empty());
     FriendshipPrompt {
         peer_agent_id: f.peer_agent_id,
         stance: f.stance.as_str(),
-        note: f.note,
+        note,
         direct_event_count: f.direct_event_count,
         indirect_event_count: f.indirect_event_count,
         work_event_count: f.work_event_count,

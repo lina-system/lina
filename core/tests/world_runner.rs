@@ -206,9 +206,11 @@ async fn pair_and_group_exchange_commits_world_state_and_day_generation_reflects
                     ]
                 }))
             } else {
-                // Group of 3: delta must remain absent.
+                // Group of 3 with empty made_from: delta stays absent, and prior note text from
+                // the uncited day-1 exchange is omitted so independent meetings stay separate.
                 let body = input.to_string();
                 assert!(!body.contains("delta"));
+                assert!(!body.contains("Shared easy talk about sketching."));
                 json_reply(json!({
                     "summary": "Looked over harbor tram maps together.",
                     "agreement": null,
@@ -973,17 +975,27 @@ async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
             "participant_views": {"alpha": "Met beta at the cafe.", "beta": "Brief chat."},
             "peer_updates": [{"agent_id": "alpha", "peer_agent_id": "beta", "effect": "closer", "note": "Old cafe note."}]
         })),
+        json_reply(json!({
+            "summary": "Independent second walk.",
+            "participant_views": {"alpha": "Walked near the pier.", "beta": "Brief walk."},
+            "peer_updates": [{"agent_id": "alpha", "peer_agent_id": "beta", "effect": "closer", "note": "Second independent outing."}]
+        })),
         Reply::Gated(
             vec![
                 json!({
-                    "summary": "Follow-up echoing stale friendship.",
-                    "participant_views": {"alpha": "Restored old note.", "beta": "Okay."},
-                    "peer_updates": [{"agent_id": "alpha", "peer_agent_id": "beta", "effect": "closer", "note": "Restored from old cafe note."}]
+                    "summary": "Follow-up citing day 2.",
+                    "participant_views": {"alpha": "Continued pier talk.", "beta": "Okay."},
+                    "peer_updates": [{"agent_id": "alpha", "peer_agent_id": "beta", "effect": "closer", "note": "Restored from second outing note."}]
                 })
                 .to_string(),
             ],
             gate_pair,
         ),
+        json_reply(json!({
+            "summary": "Committed follow-up citing day 2.",
+            "participant_views": {"alpha": "Referenced second outing.", "beta": "Okay."},
+            "peer_updates": [{"agent_id": "alpha", "peer_agent_id": "beta", "effect": "closer", "note": "Echoed second outing note."}]
+        })),
         json_reply(json!({
             "summary": "Second event to withdraw during day_generation.",
             "participant_views": {"alpha": "Saw rain on the canal.", "beta": "Saw rain."},
@@ -1022,7 +1034,44 @@ async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
         other => panic!("expected Committed day1, got {other:?}"),
     };
 
-    // Start day-2 pair_exchange whose prompt carries "Old cafe note."; withdraw day-1 mid-flight.
+    // Independent day-2 exchange (made_from: []) omits prior note text and advances stance to Warm.
+    let day2 = runner
+        .run_pair_exchange(&ExchangeSpec {
+            occurred_at_rfc3339: "2026-12-01T15:00:00Z".into(),
+            participants: vec!["alpha".into(), "beta".into()],
+            cause: "day2_pier".into(),
+            topic: "pier walk".into(),
+            caused_by_event_id: None,
+            made_from: Vec::new(),
+            trust_grade: TrustGrade::External,
+        })
+        .await
+        .unwrap();
+    let day2_ev = match day2 {
+        ExchangeOutcome::Committed { result, .. } => result.event.event_id,
+        other => panic!("expected Committed day2, got {other:?}"),
+    };
+    assert!(
+        !magpie.requests()[1].body["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Old cafe note.")
+    );
+    let warm_check = app_store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            friendships::list_for_agent(tx).await
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|f| f.peer_agent_id == "beta")
+        .unwrap();
+    assert_eq!(warm_check.stance, Stance::Warm);
+    assert_eq!(warm_check.direct_event_count, 2);
+
+    // Explicitly citing day-2 in made_from includes its note; withdrawing day-2 mid-flight cancels
+    // commit via snapshot revalidation.
+    let day2_ref = events::event_source_ref(day2_ev, 1);
     let pair_runner = Arc::clone(&runner);
     let inflight_pair = tokio::spawn(async move {
         pair_runner
@@ -1032,20 +1081,20 @@ async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
                 cause: "day2_followup".into(),
                 topic: "follow up".into(),
                 caused_by_event_id: None,
-                made_from: Vec::new(),
+                made_from: vec![day2_ref],
                 trust_grade: TrustGrade::External,
             })
             .await
     });
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert!(
-        magpie.requests()[1].body["messages"][1]["content"]
+        magpie.requests()[2].body["messages"][1]["content"]
             .as_str()
             .unwrap()
-            .contains("Old cafe note.")
+            .contains("Second independent outing.")
     );
     let wtx = oc.transaction().await.unwrap();
-    events::withdraw_event(&wtx, day1_ev, Some(1), Some("2026-12-02T09:05:00Z"))
+    events::withdraw_event(&wtx, day2_ev, Some(1), Some("2026-12-02T09:05:00Z"))
         .await
         .unwrap();
     wtx.commit().await.unwrap();
@@ -1054,6 +1103,33 @@ async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
         inflight_pair.await.unwrap().unwrap(),
         ExchangeOutcome::CancelledStaleSource
     );
+
+    // Post-commit withdrawal: citing day-1 in made_from includes "Old cafe note.", commits, and
+    // withdrawing day-1 afterward cascades to scrub the derived follow-up exchange and note too.
+    let followup = runner
+        .run_pair_exchange(&ExchangeSpec {
+            occurred_at_rfc3339: "2026-12-02T11:00:00Z".into(),
+            participants: vec!["alpha".into(), "beta".into()],
+            cause: "day1_followup".into(),
+            topic: "follow up".into(),
+            caused_by_event_id: None,
+            made_from: vec![events::event_source_ref(day1_ev, 1)],
+            trust_grade: TrustGrade::External,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(followup, ExchangeOutcome::Committed { .. }));
+    assert!(
+        magpie.requests()[3].body["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Old cafe note.")
+    );
+    let wtx = oc.transaction().await.unwrap();
+    events::withdraw_event(&wtx, day1_ev, Some(1), Some("2026-12-02T12:00:00Z"))
+        .await
+        .unwrap();
+    wtx.commit().await.unwrap();
 
     let alpha_beta = app_store
         .scoped(&AgentId::new("alpha"), async |tx| {
