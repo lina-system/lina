@@ -297,7 +297,7 @@ async fn recover_turns_preserves_unknown_and_sent_through_cutoff_and_double_reco
             "toolCallId": "c_unknown",
             "toolName": "edit",
             "content": [{"type": "text", "text": "aborted"}],
-            "details": {"source": "assistant_stop_error"},
+            "details": {"__synthetic": true, "source": "assistant_stop_error", "executed": false},
             "isError": true,
             "timestamp": 1001
         }
@@ -418,6 +418,31 @@ async fn recover_turns_preserves_unknown_and_sent_through_cutoff_and_double_reco
             lines, 1,
             "{call_id} must have exactly one core_outcome_unknown session line"
         );
+        assert_eq!(
+            scalar::<i64>(
+                &owner,
+                "SELECT count(*) FROM talk.session_lines WHERE conversation_id = $1 AND line::jsonb->'message'->>'role' = 'toolResult' AND line::jsonb->'message'->>'toolCallId' = $2",
+                &[&conv, &call_id],
+            )
+            .await,
+            1,
+            "{call_id} must not leave a cutoff toolResult ahead of core_outcome_unknown"
+        );
+        if call_id == "c_unknown" {
+            let replaced = owner
+                .query_one(
+                    "SELECT seq, line::jsonb->>'id', line::jsonb->>'parentId', line::jsonb->'message'->'content'->0->>'text'
+                     FROM talk.session_lines
+                     WHERE conversation_id = $1 AND line::jsonb->'message'->>'toolCallId' = 'c_unknown'",
+                    &[&conv],
+                )
+                .await
+                .unwrap();
+            assert_eq!(replaced.get::<_, i64>(0), 1);
+            assert_eq!(replaced.get::<_, String>(1), "cut1");
+            assert_eq!(replaced.get::<_, String>(2), "a1");
+            assert!(replaced.get::<_, String>(3).contains("outcome_unknown"));
+        }
     }
 
     for skipped in ["c_readonly", "c_not_sent"] {

@@ -21,8 +21,10 @@ DECLARE
     v_rec record;
     v_wire_call_id text;
     v_call_seq bigint;
+    v_replaced integer;
     v_next_seq bigint;
     v_parent_id text;
+    v_msg jsonb;
     v_line jsonb;
     v_now_ms bigint;
     v_now_iso text;
@@ -55,8 +57,17 @@ BEGIN
             WHERE m.turn_id = v_rec.turn_id
               AND m.role = 'tool'
               AND m.tool_call_id = v_wire_call_id
-              AND coalesce(m.native ->> 'source', '') <> 'cutoff'
+              AND coalesce(m.native ->> 'source', '') NOT IN (
+                  'cutoff',
+                  'assistant_stop_error',
+                  'assistant_stop_aborted',
+                  'assistant_stop_skipped',
+                  'assistant_stop_length',
+                  'interrupt_skipped'
+              )
               AND coalesce(m.native ->> 'synthetic', '') <> 'true'
+              AND coalesce(m.native ->> '__synthetic', '') <> 'true'
+              AND coalesce(m.native ->> '__interrupted', '') <> 'true'
         ) THEN
             v_native := jsonb_strip_nulls(jsonb_build_object(
                 'failed', true,
@@ -104,42 +115,81 @@ BEGIN
               AND strpos(sl.line, v_wire_call_id) > 0
               AND (sl.line::jsonb -> 'message' ->> 'role') = 'toolResult'
               AND (sl.line::jsonb -> 'message' ->> 'toolCallId') = v_wire_call_id
-              AND coalesce(sl.line::jsonb -> 'message' -> 'details' ->> 'source', '') <> 'assistant_stop_error'
+              AND coalesce(sl.line::jsonb -> 'message' -> 'details' ->> 'source', '') NOT IN (
+                  'assistant_stop_error',
+                  'assistant_stop_aborted',
+                  'assistant_stop_skipped',
+                  'assistant_stop_length',
+                  'interrupt_skipped'
+              )
               AND coalesce(sl.line::jsonb -> 'message' -> 'details' ->> 'synthetic', '') <> 'true'
+              AND coalesce(sl.line::jsonb -> 'message' -> 'details' ->> '__synthetic', '') <> 'true'
+              AND coalesce(sl.line::jsonb -> 'message' -> 'details' ->> '__interrupted', '') <> 'true'
         ) THEN
-            SELECT coalesce(max(seq) + 1, 0),
-                   (SELECT sl2.line::jsonb ->> 'id' FROM talk.session_lines sl2
-                    WHERE sl2.conversation_id = v_rec.conversation_id
-                    ORDER BY sl2.seq DESC LIMIT 1)
-            INTO v_next_seq, v_parent_id
-            FROM talk.session_lines
-            WHERE conversation_id = v_rec.conversation_id;
-
             v_now_ms := floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint;
             v_now_iso := to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
-            v_line := jsonb_strip_nulls(jsonb_build_object(
-                'type', 'message',
-                'id', 'ou-' || replace(gen_random_uuid()::text, '-', ''),
-                'parentId', v_parent_id,
-                'timestamp', v_now_iso,
-                'message', jsonb_build_object(
-                    'role', 'toolResult',
-                    'toolCallId', v_wire_call_id,
-                    'toolName', v_rec.tool_name,
-                    'content', jsonb_build_array(jsonb_build_object('type', 'text', 'text', v_content)),
-                    'details', jsonb_strip_nulls(jsonb_build_object(
-                        'source', 'core_outcome_unknown',
-                        'code', 'outcome_unknown',
-                        'dispatch', v_rec.dispatch,
-                        'request_ref', v_rec.request_ref,
-                        'act_id', v_rec.act_id
-                    )),
-                    'isError', true,
-                    'timestamp', v_now_ms
-                )
-            ));
-            INSERT INTO talk.session_lines (agent_id, conversation_id, seq, line)
-            VALUES (v_rec.agent_id, v_rec.conversation_id, v_next_seq, v_line::text);
+            v_msg := jsonb_build_object(
+                'role', 'toolResult',
+                'toolCallId', v_wire_call_id,
+                'toolName', v_rec.tool_name,
+                'content', jsonb_build_array(jsonb_build_object('type', 'text', 'text', v_content)),
+                'details', jsonb_strip_nulls(jsonb_build_object(
+                    'source', 'core_outcome_unknown',
+                    'code', 'outcome_unknown',
+                    'dispatch', v_rec.dispatch,
+                    'request_ref', v_rec.request_ref,
+                    'act_id', v_rec.act_id
+                )),
+                'isError', true,
+                'timestamp', v_now_ms
+            );
+
+            -- Replace any synthetic cutoff toolResult in place so transformMessages and replay-policy
+            -- see outcome_unknown rather than keeping an earlier "not executed" placeholder.
+            UPDATE talk.session_lines sl
+            SET line = (
+                (sl.line::jsonb - 'message')
+                || jsonb_build_object('type', 'message', 'timestamp', v_now_iso, 'message', v_msg)
+            )::text
+            WHERE sl.conversation_id = v_rec.conversation_id
+              AND sl.seq > v_call_seq
+              AND strpos(sl.line, '"toolResult"') > 0
+              AND strpos(sl.line, v_wire_call_id) > 0
+              AND (sl.line::jsonb -> 'message' ->> 'role') = 'toolResult'
+              AND (sl.line::jsonb -> 'message' ->> 'toolCallId') = v_wire_call_id
+              AND (
+                  coalesce(sl.line::jsonb -> 'message' -> 'details' ->> 'source', '') IN (
+                      'assistant_stop_error',
+                      'assistant_stop_aborted',
+                      'assistant_stop_skipped',
+                      'assistant_stop_length',
+                      'interrupt_skipped'
+                  )
+                  OR coalesce(sl.line::jsonb -> 'message' -> 'details' ->> 'synthetic', '') = 'true'
+                  OR coalesce(sl.line::jsonb -> 'message' -> 'details' ->> '__synthetic', '') = 'true'
+                  OR coalesce(sl.line::jsonb -> 'message' -> 'details' ->> '__interrupted', '') = 'true'
+              );
+            GET DIAGNOSTICS v_replaced = ROW_COUNT;
+
+            IF v_replaced = 0 THEN
+                SELECT coalesce(max(seq) + 1, 0),
+                       (SELECT sl2.line::jsonb ->> 'id' FROM talk.session_lines sl2
+                        WHERE sl2.conversation_id = v_rec.conversation_id
+                        ORDER BY sl2.seq DESC LIMIT 1)
+                INTO v_next_seq, v_parent_id
+                FROM talk.session_lines
+                WHERE conversation_id = v_rec.conversation_id;
+
+                v_line := jsonb_strip_nulls(jsonb_build_object(
+                    'type', 'message',
+                    'id', 'ou-' || replace(gen_random_uuid()::text, '-', ''),
+                    'parentId', v_parent_id,
+                    'timestamp', v_now_iso,
+                    'message', v_msg
+                ));
+                INSERT INTO talk.session_lines (agent_id, conversation_id, seq, line)
+                VALUES (v_rec.agent_id, v_rec.conversation_id, v_next_seq, v_line::text);
+            END IF;
         END IF;
     END LOOP;
 END $function$;

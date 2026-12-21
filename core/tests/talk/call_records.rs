@@ -314,3 +314,122 @@ async fn call_records_cut_off_and_repeated_ids() {
         );
     }
 }
+
+#[tokio::test]
+async fn call_records_cutoff_result_replaced_for_provider_replay() {
+    let add = call1(
+        "c_cut",
+        "secrets",
+        json!({"action": "add", "title": "c_cut", "fields": [{"label": "password", "source": "generate"}]}),
+    );
+    let r = rs! { add, says("Stored."), says("Checked.") };
+    let (db, m, core) = core_with_vault(
+        "engine_records_cutoff_replace",
+        json!({"mail": {"password": SECRET}}),
+        r,
+        &["--secrets", VAULT],
+    );
+    say(&core, "Store a login.").await;
+    drop(core);
+
+    let owner = owner(&db).await;
+    let res_row = owner
+        .query_one(
+            "SELECT conversation_id, seq, line FROM talk.session_lines WHERE line::jsonb->'message'->>'role' = 'toolResult' AND line::jsonb->'message'->>'toolCallId' = 'c_cut'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let conv: uuid::Uuid = res_row.get(0);
+    let cut_seq: i64 = res_row.get(1);
+    let mut entry: Value = serde_json::from_str(&res_row.get::<_, String>(2)).unwrap();
+    let cut_id = entry["id"].as_str().unwrap().to_owned();
+    let cut_parent = entry["parentId"].as_str().unwrap().to_owned();
+    entry["message"]["content"] = json!([{"type": "text", "text": "aborted"}]);
+    entry["message"]["details"] = json!({
+        "__synthetic": true,
+        "source": "assistant_stop_error",
+        "executed": false
+    });
+    entry["message"]["isError"] = json!(true);
+    owner
+        .execute(
+            "UPDATE talk.session_lines SET line = $1 WHERE conversation_id = $2 AND seq = $3",
+            &[&entry.to_string(), &conv, &cut_seq],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "DELETE FROM talk.session_lines WHERE conversation_id = $1 AND seq > $2",
+            &[&conv, &cut_seq],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "UPDATE talk.tool_calls SET state = 'staged', writes = true, dispatch = 'sent', request_ref = 'req-cut' WHERE call_id = 'c_cut'",
+            &[],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "UPDATE talk.messages SET native = '{\"source\":\"cutoff\",\"__synthetic\":true}'::jsonb WHERE role = 'tool' AND tool_call_id = 'c_cut'",
+            &[],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "UPDATE talk.turns SET state = 'running', ended_at = NULL WHERE conversation_id = $1",
+            &[&conv],
+        )
+        .await
+        .unwrap();
+
+    let home = scratch("engine_records_cutoff_replace-vault");
+    let vault = home.join("vault.json");
+    fs::write(&vault, json!({"mail": {"password": SECRET}}).to_string()).unwrap();
+    let env = [
+        ("LINA_HOME", home.to_str().unwrap()),
+        ("LINA_CORE_STAND_IN", vault.to_str().unwrap()),
+    ];
+    let core = Core::launch(&db, &m, &env, &["--secrets", VAULT]);
+
+    assert_eq!(
+        q1::<String>(
+            &db,
+            "SELECT state FROM talk.tool_calls WHERE call_id = 'c_cut'",
+            &[]
+        )
+        .await,
+        "unknown"
+    );
+    let stored = owner
+        .query(
+            "SELECT seq, line::jsonb->>'id', line::jsonb->>'parentId', line::jsonb->'message'->'details'->>'source'
+             FROM talk.session_lines
+             WHERE conversation_id = $1 AND line::jsonb->'message'->>'role' = 'toolResult' AND line::jsonb->'message'->>'toolCallId' = 'c_cut'",
+            &[&conv],
+        )
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].get::<_, i64>(0), cut_seq);
+    assert_eq!(stored[0].get::<_, String>(1), cut_id);
+    assert_eq!(stored[0].get::<_, String>(2), cut_parent);
+    assert_eq!(stored[0].get::<_, String>(3), "core_outcome_unknown");
+
+    say(&core, "What happened?").await;
+    let last = m.requests().pop().unwrap();
+    let replayed = result_of(&last.body, "c_cut").to_string();
+    assert!(
+        replayed.contains("outcome_unknown"),
+        "provider-facing replay must show outcome_unknown, got: {replayed}"
+    );
+    assert!(
+        !replayed.contains("aborted") && !replayed.contains("not executed"),
+        "provider-facing replay must not keep cutoff text, got: {replayed}"
+    );
+}

@@ -295,7 +295,8 @@ impl Host<'_> {
     }
 
     /// Records the engine's result and the final state of any paths the call changed.
-    /// Synthetic cutoff lines (`assistant_stop_error`, `core_outcome_unknown`, `synthetic: true`) cannot settle a call.
+    /// Synthetic or interrupted cutoff lines (`assistant_stop_*`, `interrupt_skipped`,
+    /// `core_outcome_unknown`, `synthetic`/`__synthetic`/`__interrupted: true`) cannot settle a call.
     pub async fn ended(&self, line: &str) {
         let calls = settled_tool_calls(line);
         if calls.is_empty() {
@@ -966,9 +967,18 @@ fn settled_tool_calls(line: &str) -> Vec<String> {
     if let Ok(entry) = serde_json::from_str::<Value>(line) {
         let details = &entry["message"]["details"];
         if details["synthetic"] == true
+            || details["__synthetic"] == true
+            || details["__interrupted"] == true
             || matches!(
                 details["source"].as_str(),
-                Some("assistant_stop_error" | "core_outcome_unknown")
+                Some(
+                    "assistant_stop_error"
+                        | "assistant_stop_aborted"
+                        | "assistant_stop_skipped"
+                        | "assistant_stop_length"
+                        | "interrupt_skipped"
+                        | "core_outcome_unknown"
+                )
             )
         {
             return Vec::new();
