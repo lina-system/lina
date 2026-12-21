@@ -309,12 +309,86 @@ fn find_reason(
         .map(|found| clip(found))
 }
 
+fn is_js_regex_keyword(word: &[u8]) -> bool {
+    matches!(
+        word,
+        b"return"
+            | b"throw"
+            | b"case"
+            | b"typeof"
+            | b"void"
+            | b"delete"
+            | b"in"
+            | b"instanceof"
+            | b"new"
+            | b"of"
+            | b"await"
+            | b"yield"
+            | b"else"
+            | b"do"
+    )
+}
+
+fn skip_js_regex(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    let mut in_class = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\n' => return None,
+            b'\\' => i = (i + 2).min(bytes.len()),
+            b'[' => {
+                in_class = true;
+                i += 1;
+            }
+            b']' => {
+                in_class = false;
+                i += 1;
+            }
+            b'/' if !in_class => {
+                i += 1;
+                while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                return Some(i);
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn js_token_allows_regex(b: u8) -> bool {
+    matches!(
+        b,
+        b'(' | b'['
+            | b'{'
+            | b','
+            | b';'
+            | b':'
+            | b'?'
+            | b'='
+            | b'!'
+            | b'&'
+            | b'|'
+            | b'^'
+            | b'~'
+            | b'+'
+            | b'-'
+            | b'*'
+            | b'%'
+            | b'<'
+            | b'>'
+            | b'/'
+    )
+}
+
 /// Scans a C-like source slice starting at `open_brace` (`{`) and returns the byte index right after
-/// its matching `}`, skipping strings, chars, raw Rust strings, and comments.
-fn matching_brace(src: &str, open_brace: usize, rust_raw: bool) -> Option<usize> {
+/// its matching `}`, skipping strings, chars, raw strings, JS regex literals, and comments.
+fn matching_brace(src: &str, open_brace: usize, style: CommentStyle) -> Option<usize> {
     let bytes = src.as_bytes();
     let mut i = open_brace;
     let mut depth = 0usize;
+    let mut can_start_regex = true;
     while i < bytes.len() {
         match bytes[i] {
             b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
@@ -324,13 +398,34 @@ fn matching_brace(src: &str, open_brace: usize, rust_raw: bool) -> Option<usize>
                 }
             }
             b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                let mut cdepth = 1usize;
                 i += 2;
-                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
+                while i < bytes.len() && cdepth > 0 {
+                    if style == CommentStyle::Rust
+                        && bytes[i] == b'/'
+                        && i + 1 < bytes.len()
+                        && bytes[i + 1] == b'*'
+                    {
+                        cdepth += 1;
+                        i += 2;
+                    } else if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                        cdepth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
                 }
-                i = (i + 2).min(bytes.len());
             }
-            b'r' if rust_raw => {
+            b'/' if style == CommentStyle::Js && can_start_regex => {
+                if let Some(end) = skip_js_regex(bytes, i) {
+                    i = end;
+                    can_start_regex = false;
+                } else {
+                    i += 1;
+                    can_start_regex = true;
+                }
+            }
+            b'r' if style == CommentStyle::Rust => {
                 let mut hashes = 0usize;
                 let mut j = i + 1;
                 while j < bytes.len() && bytes[j] == b'#' {
@@ -355,9 +450,10 @@ fn matching_brace(src: &str, open_brace: usize, rust_raw: bool) -> Option<usize>
             }
             b'"' | b'`' => {
                 let quote = bytes[i];
+                let allows_escape = !(style == CommentStyle::Go && quote == b'`');
                 i += 1;
                 while i < bytes.len() {
-                    if bytes[i] == b'\\' {
+                    if allows_escape && bytes[i] == b'\\' {
                         i = (i + 2).min(bytes.len());
                         continue;
                     }
@@ -367,10 +463,11 @@ fn matching_brace(src: &str, open_brace: usize, rust_raw: bool) -> Option<usize>
                     }
                     i += 1;
                 }
+                can_start_regex = false;
             }
             b'\'' => {
                 // Distinguish Rust lifetimes (`'a`) from char literals (`'x'`, `'\n'`).
-                if rust_raw
+                if style == CommentStyle::Rust
                     && (i + 2 >= bytes.len() || (bytes[i + 1] != b'\\' && bytes[i + 2] != b'\''))
                 {
                     i += 1;
@@ -388,17 +485,36 @@ fn matching_brace(src: &str, open_brace: usize, rust_raw: bool) -> Option<usize>
                     }
                     i += 1;
                 }
+                can_start_regex = false;
             }
             b'{' => {
                 depth += 1;
                 i += 1;
+                can_start_regex = true;
             }
             b'}' => {
                 depth -= 1;
                 i += 1;
+                can_start_regex = false;
                 if depth == 0 {
                     return Some(i);
                 }
+            }
+            b if style == CommentStyle::Js
+                && (b.is_ascii_alphabetic() || b == b'_' || b == b'$') =>
+            {
+                let start = i;
+                i += 1;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+                {
+                    i += 1;
+                }
+                can_start_regex = is_js_regex_keyword(&bytes[start..i]);
+            }
+            b if style == CommentStyle::Js && !b.is_ascii_whitespace() => {
+                can_start_regex = js_token_allows_regex(b);
+                i += 1;
             }
             _ => i += 1,
         }
@@ -585,11 +701,12 @@ enum CommentStyle {
     Go,
 }
 
-/// Replaces `//` and `/* ... */` comments with spaces while keeping newlines,
-/// strings, literals, and byte offsets intact.
-fn mask_comments(source: &str, style: CommentStyle) -> String {
+/// Replaces `//` and `/* ... */` comments (and string interiors when `mask_strings` is true)
+/// with spaces while keeping newlines, delimiters, and byte offsets intact.
+fn mask_comments(source: &str, style: CommentStyle, mask_strings: bool) -> String {
     let mut out = source.as_bytes().to_vec();
     let mut i = 0usize;
+    let mut can_start_regex = true;
     while i < out.len() {
         match out[i] {
             b'/' if i + 1 < out.len() && out[i + 1] == b'/' => {
@@ -629,6 +746,15 @@ fn mask_comments(source: &str, style: CommentStyle) -> String {
                     }
                 }
             }
+            b'/' if style == CommentStyle::Js && can_start_regex => {
+                if let Some(end) = skip_js_regex(&out, i) {
+                    i = end;
+                    can_start_regex = false;
+                } else {
+                    i += 1;
+                    can_start_regex = true;
+                }
+            }
             b'r' if style == CommentStyle::Rust => {
                 let mut hashes = 0usize;
                 let mut j = i + 1;
@@ -646,6 +772,9 @@ fn mask_comments(source: &str, style: CommentStyle) -> String {
                             i += 1 + hashes;
                             break;
                         }
+                        if mask_strings && out[i] != b'\n' {
+                            out[i] = b' ';
+                        }
                         i += 1;
                     }
                 } else {
@@ -656,6 +785,12 @@ fn mask_comments(source: &str, style: CommentStyle) -> String {
                 i += 1;
                 while i < out.len() {
                     if out[i] == b'\\' {
+                        if mask_strings {
+                            out[i] = b' ';
+                            if i + 1 < out.len() && out[i + 1] != b'\n' {
+                                out[i + 1] = b' ';
+                            }
+                        }
                         i = (i + 2).min(out.len());
                         continue;
                     }
@@ -663,13 +798,23 @@ fn mask_comments(source: &str, style: CommentStyle) -> String {
                         i += 1;
                         break;
                     }
+                    if mask_strings && out[i] != b'\n' {
+                        out[i] = b' ';
+                    }
                     i += 1;
                 }
+                can_start_regex = false;
             }
             b'`' if style != CommentStyle::Rust => {
                 i += 1;
                 while i < out.len() {
                     if style == CommentStyle::Js && out[i] == b'\\' {
+                        if mask_strings {
+                            out[i] = b' ';
+                            if i + 1 < out.len() && out[i + 1] != b'\n' {
+                                out[i + 1] = b' ';
+                            }
+                        }
                         i = (i + 2).min(out.len());
                         continue;
                     }
@@ -677,8 +822,12 @@ fn mask_comments(source: &str, style: CommentStyle) -> String {
                         i += 1;
                         break;
                     }
+                    if mask_strings && out[i] != b'\n' {
+                        out[i] = b' ';
+                    }
                     i += 1;
                 }
+                can_start_regex = false;
             }
             b'\'' => {
                 if style == CommentStyle::Rust
@@ -690,6 +839,12 @@ fn mask_comments(source: &str, style: CommentStyle) -> String {
                 i += 1;
                 while i < out.len() {
                     if out[i] == b'\\' {
+                        if mask_strings {
+                            out[i] = b' ';
+                            if i + 1 < out.len() && out[i + 1] != b'\n' {
+                                out[i + 1] = b' ';
+                            }
+                        }
                         i = (i + 2).min(out.len());
                         continue;
                     }
@@ -697,13 +852,33 @@ fn mask_comments(source: &str, style: CommentStyle) -> String {
                         i += 1;
                         break;
                     }
+                    if mask_strings && out[i] != b'\n' {
+                        out[i] = b' ';
+                    }
                     i += 1;
                 }
+                can_start_regex = false;
+            }
+            b if style == CommentStyle::Js
+                && (b.is_ascii_alphabetic() || b == b'_' || b == b'$') =>
+            {
+                let start = i;
+                i += 1;
+                while i < out.len()
+                    && (out[i].is_ascii_alphanumeric() || out[i] == b'_' || out[i] == b'$')
+                {
+                    i += 1;
+                }
+                can_start_regex = is_js_regex_keyword(&out[start..i]);
+            }
+            b if style == CommentStyle::Js && !b.is_ascii_whitespace() => {
+                can_start_regex = js_token_allows_regex(b);
+                i += 1;
             }
             _ => i += 1,
         }
     }
-    String::from_utf8(out).expect("masking ASCII comment bytes preserves UTF-8")
+    String::from_utf8(out).expect("masking ASCII bytes preserves UTF-8")
 }
 
 fn is_rust_cfg_attr(attr: &str) -> bool {
@@ -719,13 +894,14 @@ fn is_rust_cfg_attr(attr: &str) -> bool {
 }
 
 fn parse_rust(source: &str) -> Vec<ParsedTest> {
-    let source = mask_comments(source, CommentStyle::Rust);
+    let source = mask_comments(source, CommentStyle::Rust, false);
     let source = source.as_str();
+    let decl_source = mask_comments(source, CommentStyle::Rust, true);
     let mut tests = Vec::new();
     let mut attrs: Vec<String> = Vec::new();
     let mut mods: Vec<(String, usize, Vec<String>)> = Vec::new();
     let mut offset = 0usize;
-    for (line_idx, raw) in source.split_inclusive('\n').enumerate() {
+    for (line_idx, raw) in decl_source.split_inclusive('\n').enumerate() {
         let cur_line = line_idx + 1;
         let line_start = offset;
         offset += raw.len();
@@ -735,7 +911,7 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
         }
         if let Some(mod_name) = parse_rust_mod_name(trimmed)
             && let Some(rel_brace) = raw.find('{')
-            && let Some(end) = matching_brace(source, line_start + rel_brace, true)
+            && let Some(end) = matching_brace(source, line_start + rel_brace, CommentStyle::Rust)
         {
             let mod_cfgs = attrs
                 .iter()
@@ -747,7 +923,7 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
             continue;
         }
         if trimmed.starts_with("#[") {
-            attrs.push(trimmed.to_owned());
+            attrs.push(source[line_start..offset].trim().to_owned());
             continue;
         }
         if trimmed.is_empty() {
@@ -772,7 +948,8 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
                     .map(|a| normalize_statement(a, true))
                     .collect();
                 if let Some(rel_brace) = source[line_start..].find('{')
-                    && let Some(end) = matching_brace(source, line_start + rel_brace, true)
+                    && let Some(end) =
+                        matching_brace(source, line_start + rel_brace, CommentStyle::Rust)
                 {
                     let body = &source[line_start + rel_brace + 1..end - 1];
                     expectations.extend(collect_statements(body, true, is_rust_assertion));
@@ -837,6 +1014,7 @@ fn matching_paren(source: &str, open_paren: usize) -> Option<usize> {
     let mut i = open_paren;
     let mut depth = 0i32;
     let mut quote: Option<u8> = None;
+    let mut can_start_regex = true;
     while i < bytes.len() {
         let b = bytes[i];
         if let Some(q) = quote {
@@ -846,6 +1024,7 @@ fn matching_paren(source: &str, open_paren: usize) -> Option<usize> {
             }
             if b == q {
                 quote = None;
+                can_start_regex = false;
             }
             i += 1;
             continue;
@@ -864,6 +1043,15 @@ fn matching_paren(source: &str, open_paren: usize) -> Option<usize> {
                 }
                 i = (i + 2).min(bytes.len());
             }
+            b'/' if can_start_regex => {
+                if let Some(end) = skip_js_regex(bytes, i) {
+                    i = end;
+                    can_start_regex = false;
+                } else {
+                    i += 1;
+                    can_start_regex = true;
+                }
+            }
             b'"' | b'\'' | b'`' => {
                 quote = Some(b);
                 i += 1;
@@ -871,13 +1059,29 @@ fn matching_paren(source: &str, open_paren: usize) -> Option<usize> {
             b'(' => {
                 depth += 1;
                 i += 1;
+                can_start_regex = true;
             }
             b')' => {
                 depth -= 1;
                 i += 1;
+                can_start_regex = false;
                 if depth == 0 {
                     return Some(i);
                 }
+            }
+            b if b.is_ascii_alphabetic() || b == b'_' || b == b'$' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+                {
+                    i += 1;
+                }
+                can_start_regex = is_js_regex_keyword(&bytes[start..i]);
+            }
+            b if !b.is_ascii_whitespace() => {
+                can_start_regex = js_token_allows_regex(b);
+                i += 1;
             }
             _ => i += 1,
         }
@@ -892,6 +1096,7 @@ fn find_js_callback_body(source: &str, start: usize) -> Option<JsBody> {
     let mut quote: Option<u8> = None;
     let mut arrow_start: Option<usize> = None;
     let mut saw_function = false;
+    let mut can_start_regex = false;
     while i < bytes.len() {
         let b = bytes[i];
         if let Some(q) = quote {
@@ -901,6 +1106,7 @@ fn find_js_callback_body(source: &str, start: usize) -> Option<JsBody> {
             }
             if b == q {
                 quote = None;
+                can_start_regex = false;
             }
             i += 1;
             continue;
@@ -919,6 +1125,15 @@ fn find_js_callback_body(source: &str, start: usize) -> Option<JsBody> {
                 }
                 i = (i + 2).min(bytes.len());
             }
+            b'/' if can_start_regex => {
+                if let Some(end) = skip_js_regex(bytes, i) {
+                    i = end;
+                    can_start_regex = false;
+                } else {
+                    i += 1;
+                    can_start_regex = true;
+                }
+            }
             b'"' | b'\'' | b'`' => {
                 quote = Some(b);
                 i += 1;
@@ -930,6 +1145,7 @@ fn find_js_callback_body(source: &str, start: usize) -> Option<JsBody> {
             {
                 arrow_start = Some(i + 2);
                 i += 2;
+                can_start_regex = true;
             }
             b'f' if depth == 1
                 && arrow_start.is_none()
@@ -940,13 +1156,16 @@ fn find_js_callback_body(source: &str, start: usize) -> Option<JsBody> {
             {
                 saw_function = true;
                 i += 8;
+                can_start_regex = false;
             }
             b'(' => {
                 depth += 1;
                 i += 1;
+                can_start_regex = true;
             }
             b')' => {
                 depth -= 1;
+                can_start_regex = false;
                 if depth == 0 {
                     return arrow_start.map(|expr_start| JsBody::Expr(expr_start, i));
                 }
@@ -957,7 +1176,22 @@ fn find_js_callback_body(source: &str, start: usize) -> Option<JsBody> {
                     return Some(JsBody::Block(i));
                 }
                 // Skip test options objects before the callback.
-                i = matching_brace(source, i, false)?;
+                i = matching_brace(source, i, CommentStyle::Js)?;
+                can_start_regex = false;
+            }
+            b if b.is_ascii_alphabetic() || b == b'_' || b == b'$' => {
+                let word_start = i;
+                i += 1;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+                {
+                    i += 1;
+                }
+                can_start_regex = is_js_regex_keyword(&bytes[word_start..i]);
+            }
+            b if !b.is_ascii_whitespace() => {
+                can_start_regex = js_token_allows_regex(b);
+                i += 1;
             }
             _ => i += 1,
         }
@@ -1071,7 +1305,7 @@ fn is_js_assertion(line: &str) -> bool {
 }
 
 fn parse_js(source: &str) -> Vec<ParsedTest> {
-    let source = mask_comments(source, CommentStyle::Js);
+    let source = mask_comments(source, CommentStyle::Js, false);
     let source = source.as_str();
     let mut tests: Vec<(ParsedTest, bool)> = Vec::new();
     let mut suites: Vec<JsSuite> = Vec::new();
@@ -1093,7 +1327,7 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
         let parent_only = suites.iter().any(|s| s.only);
         if call.kind == "describe" {
             if let Some(JsBody::Block(brace_pos)) = call.body
-                && let Some(end) = matching_brace(source, brace_pos, false)
+                && let Some(end) = matching_brace(source, brace_pos, CommentStyle::Js)
             {
                 suites.push(JsSuite {
                     name: call.name,
@@ -1112,7 +1346,7 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
         let mut body_skip = false;
         match call.body {
             Some(JsBody::Block(brace_pos)) => {
-                if let Some(end) = matching_brace(source, brace_pos, false) {
+                if let Some(end) = matching_brace(source, brace_pos, CommentStyle::Js) {
                     let body = &source[brace_pos + 1..end - 1];
                     body_skip = body.contains("t.skip(") || body.contains("this.skip(");
                     expectations.extend(collect_statements(body, false, is_js_assertion));
@@ -1610,7 +1844,8 @@ fn collect_go_expectations(body: &str) -> Vec<String> {
                         ));
                     }
                 } else if let Some(rel_brace) = raw.find('{')
-                    && let Some(end) = matching_brace(body, line_start + rel_brace, false)
+                    && let Some(end) =
+                        matching_brace(body, line_start + rel_brace, CommentStyle::Go)
                 {
                     guards.push((cond, end));
                 }
@@ -1637,7 +1872,7 @@ fn collect_go_expectations(body: &str) -> Vec<String> {
 }
 
 fn parse_go(source: &str) -> Vec<ParsedTest> {
-    let source = mask_comments(source, CommentStyle::Go);
+    let source = mask_comments(source, CommentStyle::Go, false);
     let source = source.as_str();
     let mut tests = Vec::new();
     let mut offset = 0usize;
@@ -1651,7 +1886,7 @@ fn parse_go(source: &str) -> Vec<ParsedTest> {
         let mut skipped = false;
         let mut expectations = Vec::new();
         if let Some(rel_brace) = raw.find('{')
-            && let Some(end) = matching_brace(source, line_start + rel_brace, false)
+            && let Some(end) = matching_brace(source, line_start + rel_brace, CommentStyle::Go)
         {
             let body = &source[line_start + rel_brace + 1..end - 1];
             skipped = body.contains("t.Skip(")
@@ -2069,5 +2304,44 @@ mod tests {
         assert_eq!(edit_second.len(), 1);
         assert_eq!(edit_second[0].change, TestChangeKind::ExpectationChanged);
         assert_eq!(edit_second[0].location, "dup.test.ts:4");
+    }
+
+    #[test]
+    fn rust_raw_strings_and_js_regex_literals_are_handled() {
+        let rs_base = "#[test]\nfn disabled() {\n    assert_eq!(1, 1);\n}\n";
+        let rs_str = "pub const DISABLED: &str = r#\"\n#[test]\nfn disabled() {\n    assert_eq!(1, 1);\n}\n\"#;\n";
+        let rs_diff = diff_file("raw_str.rs", rs_base, rs_str, None);
+        assert_eq!(rs_diff.len(), 1);
+        assert_eq!(rs_diff[0].change, TestChangeKind::Removed);
+        assert_eq!(rs_diff[0].test, "disabled");
+
+        let rs_fixture_head = "#[test]\nfn real() {\n    let s = r#\"\n#[test]\nfn fake() {\n    assert_eq!(1, 1);\n}\n\"#;\n    assert!(!s.is_empty());\n}\n";
+        assert_eq!(
+            parse_rust(rs_fixture_head)
+                .iter()
+                .map(|t| t.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["real"]
+        );
+
+        let js_base = "test('regex', () => {\n  const end = /}/;\n  const cls = /[}/]/g;\n  expect(actual).toBe(1);\n});\n";
+        let js_head = "test('regex', () => {\n  const end = /}/;\n  const cls = /[}/]/g;\n  expect(actual).toBe(2);\n});\n";
+        let js_diff = diff_file("regex.test.ts", js_base, js_head, None);
+        assert_eq!(js_diff.len(), 1);
+        assert_eq!(js_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let js_div_base = "test('div', () => {\n  const x = a / b; const y = c / d;\n  expect(x + y).toBe(1);\n});\n";
+        let js_div_head = "test('div', () => {\n  const x = a / b; const y = c / d;\n  expect(x + y).toBe(2);\n});\n";
+        let js_div_diff = diff_file("div.test.ts", js_div_base, js_div_head, None);
+        assert_eq!(js_div_diff.len(), 1);
+        assert_eq!(js_div_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let js_pat_base =
+            "test('pat', () => {\n  const pat = /foo/*/;\n  expect(actual).toBe(1);\n});\n";
+        let js_pat_head =
+            "test('pat', () => {\n  const pat = /foo/*/;\n  expect(actual).toBe(2);\n});\n";
+        let js_pat_diff = diff_file("pat.test.ts", js_pat_base, js_pat_head, None);
+        assert_eq!(js_pat_diff.len(), 1);
+        assert_eq!(js_pat_diff[0].change, TestChangeKind::ExpectationChanged);
     }
 }
