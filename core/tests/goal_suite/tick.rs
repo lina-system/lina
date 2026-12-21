@@ -2253,3 +2253,80 @@ async fn undoing_monitor_and_follow_up_creation_stops_them() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn a_superseded_manual_monitor_run_reading_is_refused() {
+    use lina_core::scheduler::{Direction, ReadingOutcome, record_reading, routine_run};
+    let (_db, s) = store("tick_monitor_manual_superseded").await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let deadline = instant("2030-01-03T00:00:00Z");
+    let id = set(
+        &s,
+        "manual-edit",
+        structured_monitor("0 * * * *", "UTC", deadline),
+        now,
+    )
+    .await;
+    let turn = Uuid::new_v4();
+    let run_at = instant("2030-01-01T00:30:00Z");
+    let conv = s
+        .scoped(&alpha(), async |tx| {
+            let (conv, _) = routine_run(tx, &alpha(), id, turn, run_at)
+                .await?
+                .expect("manual monitor run started");
+            Ok(conv)
+        })
+        .await
+        .unwrap();
+
+    // Edit monitor to revision 2 while the manual run is in flight.
+    set(
+        &s,
+        "manual-edit",
+        RoutineChange {
+            measure: Some("cpu_temp"),
+            direction: Some(Direction::Above),
+            threshold: Some(80.0),
+            unit: Some("C"),
+            ..Default::default()
+        },
+        run_at,
+    )
+    .await;
+
+    let res = s
+        .scoped(&alpha(), async |tx| {
+            record_reading(
+                tx,
+                &alpha(),
+                conv,
+                turn,
+                95.0,
+                Some("stale manual reading"),
+                run_at + TimeDelta::minutes(1),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert_eq!(res, ReadingOutcome::Superseded);
+    assert_eq!(
+        q1::<String>(
+            &s,
+            "SELECT state FROM public.routines WHERE routine_id = $1",
+            &[&id.0]
+        )
+        .await,
+        "watching"
+    );
+    assert_eq!(
+        sq1::<i64>(
+            &s,
+            "alpha",
+            "SELECT count(*) FROM talk.messages WHERE native #>> '{ref,kind}' = 'monitor'",
+            &[],
+        )
+        .await,
+        0
+    );
+}

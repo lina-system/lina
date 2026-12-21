@@ -91,7 +91,7 @@ const RESUME: &str = "UPDATE public.routines SET state = 'on', routine_revision 
 const REMOVE: &str = "UPDATE public.routines SET state = 'removed', routine_revision = routine_revision + 1, state_at = now()
     WHERE routine_id = $1 AND keeper = $2 AND state <> 'removed'";
 const RUN: &str = "WITH live AS (
-        SELECT routine_id, conversation_id, kind, prompt,
+        SELECT routine_id, conversation_id, kind, prompt, routine_revision,
                monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline
         FROM public.routines
         WHERE routine_id = $1 AND keeper = $2
@@ -100,8 +100,11 @@ const RUN: &str = "WITH live AS (
               OR (kind = 'monitor' AND state = 'watching' AND monitor_deadline > $3::timestamptz)
           )),
     fired AS (
-        INSERT INTO public.fires (routine_id, slot, missed, turn_id)
-        SELECT routine_id, $3::timestamptz, 0, $4::uuid FROM live)
+        INSERT INTO public.fires (routine_id, slot, missed, turn_id, dispatch, routine_revision)
+        SELECT routine_id, $3::timestamptz, 0, $4::uuid,
+               CASE WHEN kind = 'monitor' THEN 'queued' END,
+               CASE WHEN kind = 'monitor' THEN routine_revision END
+        FROM live)
     SELECT conversation_id, kind, prompt,
            monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline
     FROM live";
@@ -1274,7 +1277,7 @@ pub async fn record_reading(
         return Ok(ReadingOutcome::AlreadyCrossed);
     }
 
-    if fire_revision.is_some_and(|rev| rev != routine_revision) {
+    if fire_revision != Some(routine_revision) {
         return Ok(ReadingOutcome::Superseded);
     }
 
