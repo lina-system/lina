@@ -506,6 +506,25 @@ pub struct TermHit {
     pub particle: String,
 }
 
+fn has_closing_backtick_run(
+    mut chars: std::iter::Peekable<std::str::Chars<'_>>,
+    run: usize,
+) -> bool {
+    while let Some(c) = chars.next() {
+        if c == '`' {
+            let mut n = 1;
+            while chars.peek() == Some(&'`') {
+                chars.next();
+                n += 1;
+            }
+            if n == run {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Masks quoted spans and inline/fenced code with spaces while preserving UTF-8 byte offsets.
 fn mask_quotes_and_code(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -513,43 +532,51 @@ fn mask_quotes_and_code(text: &str) -> String {
     let mut in_fence = false;
     let mut line_start = true;
     while let Some(ch) = chars.next() {
-        if line_start && ch == '`' {
+        if ch == '`' {
             let mut count = 1;
             while chars.peek() == Some(&'`') {
                 chars.next();
                 count += 1;
             }
-            if count >= 3 {
-                in_fence = !in_fence;
+            if in_fence || (line_start && count >= 3) {
+                if line_start && count >= 3 {
+                    in_fence = !in_fence;
+                }
                 for _ in 0..count {
                     out.push(' ');
                 }
                 line_start = false;
                 continue;
-            }
-            if in_fence {
-                for _ in 0..count {
-                    out.push(' ');
-                }
-                line_start = false;
-                continue;
-            }
-            // Inline backtick span.
-            out.push(' ');
-            for _ in 1..count {
-                out.push(' ');
-            }
-            for next in chars.by_ref() {
-                if next == '\n' {
-                    out.push('\n');
-                    break;
-                }
-                push_blank(&mut out, next);
-                if next == '`' {
-                    break;
-                }
             }
             line_start = false;
+            if has_closing_backtick_run(chars.clone(), count) {
+                for _ in 0..count {
+                    out.push(' ');
+                }
+                while let Some(next) = chars.next() {
+                    if next == '`' {
+                        let mut n = 1;
+                        while chars.peek() == Some(&'`') {
+                            chars.next();
+                            n += 1;
+                        }
+                        for _ in 0..n {
+                            out.push(' ');
+                        }
+                        if n == count {
+                            break;
+                        }
+                    } else if next == '\n' {
+                        out.push('\n');
+                    } else {
+                        push_blank(&mut out, next);
+                    }
+                }
+            } else {
+                for _ in 0..count {
+                    out.push('`');
+                }
+            }
             continue;
         }
         if ch == '\n' {
@@ -569,7 +596,6 @@ fn mask_quotes_and_code(text: &str) -> String {
             '‘' => Some('’'),
             '「' => Some('」'),
             '『' => Some('』'),
-            '`' => Some('`'),
             _ => None,
         };
         let apostrophe = ch == '\''
@@ -868,5 +894,19 @@ mod tests {
         let apostrophe_hits = find_term_hits("It's fine to mention '슬롯' or 슬롯.", "슬롯");
         assert_eq!(apostrophe_hits.len(), 1);
         assert_eq!(apostrophe_hits[0].matched, "슬롯");
+        assert!(find_term_hits("예시: ``슬롯``입니다.", "슬롯").is_empty());
+        let nested_code = "예시: ``슬롯 `내부` `` 슬롯도 확인했습니다.";
+        let nested_hits = find_term_hits(nested_code, "슬롯");
+        assert_eq!(nested_hits.len(), 1);
+        assert_eq!(nested_hits[0].matched, "슬롯도");
+        assert_eq!(
+            &nested_code[nested_hits[0].start..nested_hits[0].end],
+            "슬롯도"
+        );
+        assert_eq!(find_term_hits("예시: ``슬롯", "슬롯").len(), 1);
+        let multiline_code = "예시: ``슬롯\n다음줄`` 슬롯은 확인했습니다.";
+        let multiline_code_hits = find_term_hits(multiline_code, "슬롯");
+        assert_eq!(multiline_code_hits.len(), 1);
+        assert_eq!(multiline_code_hits[0].matched, "슬롯은");
     }
 }
