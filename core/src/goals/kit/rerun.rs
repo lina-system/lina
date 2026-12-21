@@ -3,9 +3,10 @@
 //! copy of the check, and the check runs there with no environment but `PATH` and a time limit.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write as _};
-use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -84,7 +85,12 @@ impl Check {
                 return Verdict::Broken(format!("the check's skill is not read: {error}"));
             }
         };
-        let root = std::env::temp_dir().join(format!("lina-rerun-{}", Uuid::new_v4().simple()));
+        let root = match std::path::absolute(
+            std::env::temp_dir().join(format!("lina-rerun-{}", Uuid::new_v4().simple())),
+        ) {
+            Ok(root) => root,
+            Err(error) => return Verdict::Broken(format!("the uploads were not staged: {error}")),
+        };
         let driver = self.driver;
         // The blocking job owns the folder until it hands it back, so a rerun dropped while staging still removes it.
         let placed = tokio::task::spawn_blocking(move || {
@@ -129,28 +135,54 @@ impl Check {
     /// Runs the check, or its driver, from `root/result` with no environment but `PATH`, and reads its exit and
     /// output together.
     pub async fn run(&self, root: &Path, script: &Path, limit: Duration) -> Verdict {
+        let path = std::env::var_os("PATH");
+        self.run_with_path(root, script, limit, path.as_deref())
+            .await
+    }
+
+    /// Like [`Self::run`], passing `path` as the child's `PATH` so missing-interpreter failures can be exercised
+    /// without mutating the process environment.
+    pub(super) async fn run_with_path(
+        &self,
+        root: &Path,
+        script: &Path,
+        limit: Duration,
+        path: Option<&OsStr>,
+    ) -> Verdict {
+        let cwd = root.join("result");
+        let entry = if self.driver.is_some() {
+            root.join("rerun.mjs")
+        } else {
+            script.to_path_buf()
+        };
+        if !entry.is_file() {
+            return Verdict::Broken(format!(
+                "the check did not start: staged check {} is missing",
+                entry.display()
+            ));
+        }
         let mut command = Command::new("node");
         if self.driver.is_some() {
             command
-                .arg(root.join("rerun.mjs"))
+                .arg(&entry)
                 .arg(script)
                 .args(self.kit.result.artifacts.iter().map(kits::Name::as_str));
         } else {
-            command.arg(script);
+            command.arg(&entry);
         }
         command
-            .current_dir(root.join("result"))
+            .current_dir(&cwd)
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        if let Some(path) = std::env::var_os("PATH") {
+        if let Some(path) = path {
             command.env("PATH", path);
         }
         let child = match command.spawn() {
             Ok(child) => child,
-            Err(error) => return Verdict::Broken(format!("the check did not start: {error}")),
+            Err(error) => return Verdict::Broken(spawn_failure(&cwd, path, &error)),
         };
         let output = match tokio::time::timeout(limit, child.wait_with_output()).await {
             Ok(Ok(output)) => output,
@@ -178,6 +210,38 @@ impl Check {
             }),
         }
     }
+}
+
+fn has_executable(name: &str, path: Option<&OsStr>) -> bool {
+    let Some(path) = path else {
+        return false;
+    };
+    std::env::split_paths(path).any(|dir| {
+        dir.join(name)
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+
+fn spawn_failure(cwd: &Path, path: Option<&OsStr>, error: &io::Error) -> String {
+    if error.kind() == io::ErrorKind::NotFound {
+        if !cwd.is_dir() {
+            return format!(
+                "the check did not start: working directory {} is missing: {error}",
+                cwd.display()
+            );
+        }
+        if !has_executable("node", path) {
+            return if path.is_none_or(OsStr::is_empty) {
+                format!(
+                    "the check did not start: node was not found because PATH is not set: {error}"
+                )
+            } else {
+                format!("the check did not start: node was not found on PATH: {error}")
+            };
+        }
+    }
+    format!("the check did not start: {error}")
 }
 
 /// Removes the staging folder however the rerun ends.
@@ -262,5 +326,68 @@ mod tests {
             check.unplaceable(&uploaded),
             ["\"a\" is both a file and a folder"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_missing_working_directory_staged_check_or_node_is_named_when_startup_fails() {
+        let check = Check {
+            kit: super::super::manifest("operations"),
+            driver: None,
+            failed: |_| Vec::new(),
+        };
+        let root =
+            std::env::temp_dir().join(format!("lina-rerun-diag-{}", Uuid::new_v4().simple()));
+        let staged = Staged(root.clone());
+        let skill = vec![SkillFile {
+            path: "scripts/check.mjs".into(),
+            executable: false,
+            content: b"process.stdout.write(JSON.stringify({ result: 'passed' }));\n".to_vec(),
+        }];
+        stage(&root, &skill, None, &BTreeMap::new()).unwrap();
+        let script = root.join("skill/scripts/check.mjs");
+        let real_path = std::env::var_os("PATH");
+        let empty_bin = root.join("empty-bin");
+        fs::create_dir(&empty_bin).unwrap();
+
+        let no_path = check
+            .run_with_path(&root, &script, Duration::from_secs(5), None)
+            .await;
+        assert!(
+            matches!(&no_path, Verdict::Broken(why) if why.contains("PATH is not set")),
+            "{no_path:?}"
+        );
+
+        let no_node = check
+            .run_with_path(
+                &root,
+                &script,
+                Duration::from_secs(5),
+                Some(empty_bin.as_os_str()),
+            )
+            .await;
+        assert!(
+            matches!(&no_node, Verdict::Broken(why) if why.contains("node was not found on PATH")),
+            "{no_node:?}"
+        );
+
+        fs::remove_file(&script).unwrap();
+        let no_script = check
+            .run_with_path(&root, &script, Duration::from_secs(5), real_path.as_deref())
+            .await;
+        assert!(
+            matches!(&no_script, Verdict::Broken(why) if why.contains("staged check") && why.contains("is missing")),
+            "{no_script:?}"
+        );
+
+        fs::write(&script, &skill[0].content).unwrap();
+        fs::remove_dir(root.join("result")).unwrap();
+        let no_cwd = check
+            .run_with_path(&root, &script, Duration::from_secs(5), real_path.as_deref())
+            .await;
+        assert!(
+            matches!(&no_cwd, Verdict::Broken(why) if why.contains("working directory") && why.contains("is missing")),
+            "{no_cwd:?}"
+        );
+        drop(staged);
     }
 }
