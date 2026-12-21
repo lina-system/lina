@@ -4299,7 +4299,7 @@ async fn forget_in_alpha_during_beta_message_persist_scrubs_and_restarts_clean()
     let gone_id = line(&db, "page-quartz-gone", "agent", FACT_GONE).await;
     let _kept_id = line(&db, "page-quartz-kept", "agent", FACT_KEPT).await;
 
-    let (_m, core) = run(
+    let (m, core) = run(
         &db,
         rs! {
             rcall!("call_search_persist_gap", search {"query": "quartz"}),
@@ -4410,6 +4410,8 @@ async fn forget_in_alpha_during_beta_message_persist_scrubs_and_restarts_clean()
     let (beta_frames, ()) = tokio::join!(beta_turn, alpha_forget);
     done(&beta_frames);
 
+    let next_body = m.requests().last().unwrap().body.to_string();
+    lacks! { &next_body; FACT_GONE };
     let stored: String = q1(
         &db,
         "SELECT content FROM talk.messages WHERE tool_call_id = 'call_search_persist_gap'",

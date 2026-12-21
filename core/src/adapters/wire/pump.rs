@@ -252,8 +252,8 @@ pub enum Stop {
 #[rustfmt::skip]
 enum Order {
     Note(uuid::Uuid, String),
-    Say(Words, When, Option<String>), MayEndEmpty, Stop, Retry(Option<bool>), Hold, Counted(String),
-    ToolResult(String, String, bool, Option<String>), Verdict(String, Verdict, Option<String>),
+    Say(Words, When, Option<String>), MayEndEmpty, Stop, Retry(Option<bool>), Hold, Counted(String), Continue(String),
+    ToolResult(String, String, bool, Option<String>, bool), Verdict(String, Verdict, Option<String>),
     DetachAccepted(String, Option<uuid::Uuid>, Option<String>), BackgroundResult(Vec<BackgroundItem>), End(End),
 }
 
@@ -279,6 +279,8 @@ impl Handle {
     pub fn hold(&self) { let _ = self.commands.send(Order::Hold); }
     /// Sent on the same queue as `hold`, so a hold for the count that ends the turn reaches the engine first.
     pub fn counted(&self, id: String) { let _ = self.commands.send(Order::Counted(id)); }
+    /// Release the model gate waiting on persisted and revalidated `tool_result` `id`.
+    pub fn continue_result(&self, id: String) { let _ = self.commands.send(Order::Continue(id)); }
     pub fn stop(&self) { self.stop_with(Stop::Whole); }
     pub fn stop_to_sent(&self) { self.stop_with(Stop::ToSent); }
     fn stop_with(&self, stop: Stop) {
@@ -287,7 +289,10 @@ impl Handle {
     }
     pub fn stopped(&self) -> watch::Receiver<Stop> { self.stopped.subscribe() }
     pub fn tool_result(&self, id: impl Into<String>, text: impl Into<String>, is_error: bool, note: Option<String>) {
-        let _ = self.commands.send(Order::ToolResult(id.into(), text.into(), is_error, note));
+        let _ = self.commands.send(Order::ToolResult(id.into(), text.into(), is_error, note, false));
+    }
+    pub fn tool_result_gated(&self, id: impl Into<String>, text: impl Into<String>, is_error: bool, note: Option<String>) {
+        let _ = self.commands.send(Order::ToolResult(id.into(), text.into(), is_error, note, true));
     }
     pub fn verdict(&self, id: impl Into<String>, verdict: Verdict, note: Option<String>) {
         let _ = self.commands.send(Order::Verdict(id.into(), verdict, note));
@@ -677,7 +682,8 @@ async fn run_pump(
                 Some(Order::Retry(images)) => session.retry(images),
                 Some(Order::Hold) => session.hold(),
                 Some(Order::Counted(id)) => session.counted(id),
-                Some(Order::ToolResult(id, text, err, note)) => session.tool_result(id, text, err, note),
+                Some(Order::Continue(id)) => session.continue_result(id),
+                Some(Order::ToolResult(id, text, err, note, gate)) => session.tool_result_gated(id, text, err, note, gate),
                 Some(Order::Verdict(id, verdict, note)) => session.verdict(id, verdict, note),
                 Some(Order::DetachAccepted(id, job_id, error)) => session.detach_accepted(id, job_id, error),
                 Some(Order::BackgroundResult(items)) => session.background_result(items),

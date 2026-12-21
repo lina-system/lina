@@ -262,3 +262,34 @@ describe("round_limit", () => {
 		expect(h.recorder.chatBodies).toHaveLength(4);
 	}, 90_000);
 });
+
+describe("result gate", () => {
+	test("a gated tool_result waits for continue before sending the next model request", async () => {
+		const engine = await open(await makeLayout());
+		h.recorder.script(search, { text: "Done." });
+		engine.send(say("is the build green?"));
+		const tc = await engine.nextOfType("tool_call");
+		engine.send({ ...toolResult(tc.id, "The last build passed."), gate: true });
+		await engine.nextOfType("line");
+		await Bun.sleep(400);
+		expect(h.recorder.chatBodies).toHaveLength(1);
+		engine.send({ type: "continue", id: tc.id });
+		expect(await engine.untilSettled()).toEqual({ type: "settled", says: 1, outcome: "completed" });
+		expect(h.recorder.chatBodies).toHaveLength(2);
+	}, 90_000);
+
+	test("hold releases a gated tool_result without sending the next model request", async () => {
+		const engine = await open(await makeLayout());
+		h.recorder.script(search, { text: "Never sent." });
+		engine.send(say("is the build green?"));
+		const tc = await engine.nextOfType("tool_call");
+		engine.send({ ...toolResult(tc.id, "Stale fact."), gate: true });
+		await engine.nextOfType("line");
+		await Bun.sleep(300);
+		expect(h.recorder.chatBodies).toHaveLength(1);
+		engine.send({ type: "hold" });
+		await engine.nextOfType("held");
+		await Bun.sleep(300);
+		expect(h.recorder.chatBodies).toHaveLength(1);
+	}, 90_000);
+});

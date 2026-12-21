@@ -126,6 +126,7 @@ enum Course {
 type Cover<'a> = BoxFuture<'a, Result<bool, StoreError>>;
 type Heard = Result<Option<String>, StoreError>;
 type ForgetMark = (i64, i64, i64, i64);
+type PendingToolMark = (String, ForgetMark, bool);
 type HeldToolMark = (String, String, String, ForgetMark);
 type RacyHeldTool = (String, String, String);
 type PendingAnswer = (
@@ -310,6 +311,7 @@ impl Retries {
 enum Answer {
     Result {
         hold: bool,
+        gate: bool,
         id: String,
         text: String,
         is_error: bool,
@@ -2203,8 +2205,8 @@ struct Conversing<'a, 's> {
     sent_background: HashSet<Uuid>,
     wake_delivered: bool,
     server_access: BTreeMap<String, Access>,
-    /// Validated forget marks for in-flight search/open results awaiting `Event::Line` persistence.
-    pending_tool_marks: HashMap<String, ForgetMark>,
+    /// Validated forget marks (frame_id, mark, gated) for in-flight search/open results awaiting `Event::Line`.
+    pending_tool_marks: HashMap<String, PendingToolMark>,
     /// Validated search/open results buffered in `self.held`, awaiting pre-send commit.
     held_tool_marks: Vec<HeldToolMark>,
     /// Buffered search/open results invalidated before commit; must be discarded or scrubbed.
@@ -2333,7 +2335,16 @@ impl<'a> Conversing<'a, '_> {
                         Err(e) => return Ended::Failed(Failure::store(e)),
                     }
                     if let Some((call_id, mark)) = validated_mark {
-                        self.pending_tool_marks.insert(call_id, mark);
+                        let gated = matches!(&answer, Answer::Result { hold: false, .. });
+                        if gated
+                            && let Answer::Result { gate, .. } = &mut answer
+                        {
+                            *gate = true;
+                        }
+                        if let Answer::Result { id, .. } = &answer {
+                            self.pending_tool_marks
+                                .insert(call_id, (id.clone(), mark, gated));
+                        }
                     }
                     self.deliver(answer, &mut length);
                     if held_waiting_for_answers && answers.is_empty() {
@@ -2357,7 +2368,7 @@ impl<'a> Conversing<'a, '_> {
                             Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
                                 self.push_answer(&mut answers, &mut length, async move {
-                                    Answer::Result { hold: false, id: call.id, text, is_error: true, note: None }
+                                    Answer::Result { hold: false, gate: false, id: call.id, text, is_error: true, note: None }
                                 });
                             }
                             Gate::Open(note) if matches!(call.tool.as_str(), "search" | "open") => {
@@ -2388,6 +2399,7 @@ impl<'a> Conversing<'a, '_> {
                                             ));
                                     Answer::Result {
                                         hold,
+                                        gate: false,
                                         id: call.id,
                                         text,
                                         is_error,
@@ -2396,7 +2408,7 @@ impl<'a> Conversing<'a, '_> {
                                 });
                             }
                             Gate::Shut { reason, ends } => {
-                                let answer = Answer::Result { hold: false, id: call.id, text: reason, is_error: true, note: None };
+                                let answer = Answer::Result { hold: false, gate: false, id: call.id, text: reason, is_error: true, note: None };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
                                     self.push_answer(&mut answers, &mut length, async move { answer });
                                 }
@@ -2460,6 +2472,7 @@ impl<'a> Conversing<'a, '_> {
                         let scope = (self.setup.kind == Kind::Goal).then_some(self.turn.id);
                         let mut line = line;
                         let mut racy_scrubbed = false;
+                        let mut continue_id = None;
                         if !self.pending_tool_marks.is_empty()
                             && let Some((entry_id, call_id, uid, _)) = tool_result_info(
                                 &self.turn.agent,
@@ -2467,17 +2480,22 @@ impl<'a> Conversing<'a, '_> {
                                 scope,
                                 &line,
                             )
-                            && let Some(validated_mark) = self.pending_tool_marks.remove(&call_id)
+                            && let Some((frame_id, validated_mark, gated)) =
+                                self.pending_tool_marks.remove(&call_id)
                         {
                             // A forget that raced between `deliver` and `Event::Line` could not
                             // see persisted rows yet (and buffered pre-send lines never hit the
-                            // store until commit), so validate both paths and track held marks.
+                            // store until commit), so validate both paths and release the runtime
+                            // model gate only once persistence and freshness checks succeed.
                             let current = load_forget_mark(&self.services.store, self.turn).await;
                             let fresh = matches!(current, Ok(mark) if mark == validated_mark);
                             if line_held {
                                 if fresh {
                                     self.held_tool_marks
                                         .push((entry_id, call_id, uid, validated_mark));
+                                    if gated {
+                                        continue_id = Some(frame_id);
+                                    }
                                 } else {
                                     self.racy_held_tools.push((entry_id, call_id, uid));
                                     if let Some(scrubbed) =
@@ -2513,6 +2531,8 @@ impl<'a> Conversing<'a, '_> {
                                     length = Length::Holding;
                                 }
                                 racy_scrubbed = true;
+                            } else if gated {
+                                continue_id = Some(frame_id);
                             }
                         }
                         self.stream.line(&line, &host.tools);
@@ -2525,6 +2545,9 @@ impl<'a> Conversing<'a, '_> {
                                 self.record_tool_digest(&line);
                             }
                             if self.setup.kind == Kind::Goal { self.setup.goal_lines.push(line); }
+                        }
+                        if let Some(frame_id) = continue_id {
+                            self.handle.continue_result(frame_id);
                         }
                     }
                     // A subagent's request is spent on this turn, but it says nothing about the turn's own conversation:
@@ -2883,6 +2906,7 @@ impl<'a> Conversing<'a, '_> {
             let Ok(mut before) = load_forget_mark(&services.store, turn).await else {
                 let answer = Answer::Result {
                     hold: true,
+                    gate: false,
                     id: call.id,
                     text: r#"{"error":"Could not verify memory freshness; try again."}"#.to_owned(),
                     is_error: true,
@@ -2902,6 +2926,7 @@ impl<'a> Conversing<'a, '_> {
                 else {
                     let answer = Answer::Result {
                         hold: true,
+                        gate: false,
                         id: call.id,
                         text: r#"{"error":"Could not verify memory freshness; try again."}"#
                             .to_owned(),
@@ -2914,9 +2939,10 @@ impl<'a> Conversing<'a, '_> {
                     if !is_error {
                         pending.commit();
                     }
-                    let validated = (!is_error).then_some((call.call, after));
+                    let validated = (!is_error && !call.subagent).then_some((call.call, after));
                     let answer = Answer::Result {
                         hold: false,
+                        gate: false,
                         id: call.id,
                         text,
                         is_error,
@@ -2938,6 +2964,7 @@ impl<'a> Conversing<'a, '_> {
             }
             let answer = Answer::Result {
                 hold: true,
+                gate: false,
                 id: call.id,
                 text: format!(r#"{{"error":"{RACY_TOOL_NOTE}"}}"#),
                 is_error: true,
@@ -2978,6 +3005,7 @@ impl<'a> Conversing<'a, '_> {
         match answer {
             Answer::Result {
                 hold,
+                gate,
                 id,
                 text,
                 is_error,
@@ -2988,7 +3016,11 @@ impl<'a> Conversing<'a, '_> {
                 if hold {
                     self.handle.hold();
                 }
-                self.handle.tool_result(id, text, is_error, note);
+                if gate {
+                    self.handle.tool_result_gated(id, text, is_error, note);
+                } else {
+                    self.handle.tool_result(id, text, is_error, note);
+                }
             }
             Answer::Verdict {
                 hold,

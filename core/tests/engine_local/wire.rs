@@ -135,6 +135,7 @@ fn core_frame(kind: &str) -> ToEngine {
             text: "The last build passed.".into(),
             is_error: false,
             note: Some("Note: this is the third identical `search` call in this turn. A fourth will not run, and a fifth ends the turn.".into()),
+            gate: false,
         },
         "verdict" => ToEngine::Verdict {
             id: "a1".into(),
