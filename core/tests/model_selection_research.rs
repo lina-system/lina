@@ -434,7 +434,7 @@ fn default_vs_explicit_preserves_choices_handles_unavailable_and_redacts_secrets
     };
     let saved_after = saved_before.clone();
     let secrets = vec![
-        "local-magpie".to_owned(),
+        "synth-gateway-key-2190".to_owned(),
         "sk-proj-SYNTH2190SecretValue".to_owned(),
     ];
 
@@ -449,14 +449,14 @@ fn default_vs_explicit_preserves_choices_handles_unavailable_and_redacts_secrets
             status: None,
             output_started: true,
             fallback_model: None,
-            diagnostic: "ok via Authorization: Bearer local-magpie".into(),
+            diagnostic: "ok via Authorization: Bearer synth-gateway-key-2190".into(),
         },
         &secrets,
     );
     assert!(
         check_comparison(&saved_before, &saved_after, &alias_obs, &secrets, true, 1).is_empty()
     );
-    assert!(!alias_obs.diagnostic.contains("local-magpie"));
+    assert!(!alias_obs.diagnostic.contains("synth-gateway-key-2190"));
     assert_ne!(
         alias_obs.requested_model,
         alias_obs.response_model.as_deref().unwrap()
