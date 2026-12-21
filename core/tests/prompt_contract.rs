@@ -2091,30 +2091,22 @@ async fn keeper_change_blocks_previous_keepers_private_material_and_expired_gran
         .await
         .unwrap()
         .get(0);
-    wait_until("scope turn carries completion", async || {
-        let done: bool = owner
+    // Wait for both alpha owner turns to complete, the post-turn carry turn to stamp scope_mid,
+    // and alpha's app queue to drain so nothing mutates native or holds locks mid-handoff.
+    wait_until("alpha owner turns settled and carry turn drained", async || {
+        let ready: bool = owner
             .query_one(
-                "SELECT EXISTS (SELECT FROM talk.messages m JOIN talk.turns t USING (turn_id)
-                 WHERE m.message_id = $1 AND t.state = 'complete')",
-                &[&scope_mid],
+                "SELECT (SELECT count(*) = 2 FROM talk.messages m JOIN talk.turns t USING (turn_id)
+                         WHERE m.message_id = ANY($1) AND t.state = 'complete')
+                    AND (SELECT native ? 'carried' FROM talk.messages WHERE message_id = $2)
+                    AND NOT EXISTS (SELECT FROM talk.turns t JOIN talk.conversations c USING (conversation_id)
+                                    WHERE c.agent_id = 'alpha' AND c.kind = 'app' AND t.state IN ('queued', 'running'))",
+                &[&vec![mid, scope_mid], &scope_mid],
             )
             .await
             .unwrap()
             .get(0);
-        done.then_some(())
-    })
-    .await;
-    // Wait briefly for the post-turn carry stamp before stripping fixture-only metadata.
-    wait_until("scope turn finished stamping carried", async || {
-        let has: bool = owner
-            .query_one(
-                "SELECT native ? 'carried' FROM talk.messages WHERE message_id = $1",
-                &[&scope_mid],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        has.then_some(())
+        ready.then_some(())
     })
     .await;
     owner
