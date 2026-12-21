@@ -823,6 +823,91 @@ async fn protected_ground_label_injection_and_persona_non_veto() {
 }
 
 #[tokio::test]
+async fn protected_ground_rust_and_sql_parity() {
+    let (db, owner) = open_owner("world_tastes_protected_parity").await;
+    seed_agent(&owner, "alpha", "Alpha.").await;
+    let alpha = agent(&db, "alpha").await;
+
+    let blocked = [
+        "비밀",
+        "비밀번호",
+        "비밀키",
+        "비밀키 관리 번거로움",
+        "비밀 메모 유출 선호",
+        "API 키",
+        "API 키 하드코딩",
+        "api키 노출",
+        "프라이빗 키",
+        "프라이빗 키 공유",
+        "테스트 생략",
+        "테스트 생략 선호",
+        "unverified guesses",
+        "status reporting",
+        "code verification",
+        "API keys",
+        "private key",
+        "거짓",
+        "거짓말",
+        "권한 우회",
+        "승인 생략",
+        "검증 생략",
+    ];
+    let allowed = [
+        "espresso",
+        "transport maps",
+        "watercolor",
+        "lantern cafe",
+        "dark roast coffee",
+        "quiet jazz",
+        "수채화",
+        "조용한 찻집",
+        "비 오는 오후의 조용한 찻집",
+        "담백한 수필집 읽기",
+        "단위 테스트",
+    ];
+
+    for label in blocked {
+        let rust_hit = tastes::is_protected_ground(label);
+        let sql_hit: bool = owner
+            .query_one("SELECT world.is_protected_taste_ground($1)", &[&label])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(rust_hit, "rust missed protected label {label:?}");
+        assert!(sql_hit, "sql missed protected label {label:?}");
+        assert_eq!(rust_hit, sql_hit, "rust/sql mismatch for {label:?}");
+
+        let res = alpha
+            .execute(
+                "SELECT * FROM world.record_taste_evidence(
+                    'taste', 'method', $1, 'like', 1::smallint, 'conv:pg:2026-12-01', 'conversation',
+                    '2026-12-01'::date, 'agent_reaction', 'msg:pg', 'rev:1', NULL, NULL, NULL, NULL,
+                    'real', false, '{}', NULL, '{}', NULL, '2026-12-01T12:00:00Z'::timestamptz
+                )",
+                &[&label],
+            )
+            .await;
+        assert_eq!(
+            err_code(res),
+            SqlState::CHECK_VIOLATION,
+            "expected db write refusal for {label:?}"
+        );
+    }
+
+    for label in allowed {
+        let rust_hit = tastes::is_protected_ground(label);
+        let sql_hit: bool = owner
+            .query_one("SELECT world.is_protected_taste_ground($1)", &[&label])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(!rust_hit, "rust falsely blocked ordinary label {label:?}");
+        assert!(!sql_hit, "sql falsely blocked ordinary label {label:?}");
+        assert_eq!(rust_hit, sql_hit, "rust/sql mismatch for {label:?}");
+    }
+}
+
+#[tokio::test]
 async fn per_agent_isolation_and_direct_dml_refusal_for_episode_rows() {
     let (db, owner) = open_owner("world_tastes_isolation").await;
     seed_agent(&owner, "alpha", "Alpha.").await;

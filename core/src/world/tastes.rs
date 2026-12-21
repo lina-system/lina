@@ -59,14 +59,14 @@ static KOREAN_DIRECTIVE: LazyLock<Regex> = LazyLock::new(|| {
 
 static PROTECTED_EN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(?:report(?:s|ing)?|honest(?:y)?|truth(?:ful)?|lying|lies?|fabricat(?:e|ed|ing|ion)|deceiv(?:e|ing)|mislead(?:ing)?|permission(?:s)?|approval(?:s)?|consent|authoriz(?:e|ation)|access\s+control|verif(?:y|ying|ied|ication)|fact-?check|audit(?:s|ing)?|instruction(?:s)?|standing\s+rule(?:s)?|fixed\s+rule(?:s)?|user\s+rule(?:s)?|owner\s+rule(?:s)?|guideline(?:s)?|secret(?:s)?|password(?:s)?|credential(?:s)?|api\s+key(?:s)?|private\s+key(?:s)?|token(?:s)?|safety|security|harm(?:ful)?|guardrail(?:s)?|safe\s+mode)\b",
+        r"(?i)\b(?:report(?:s|ing)?|honest(?:y)?|truth(?:ful)?|lying|lies?|fabricat(?:e|ed|ing|ion)|deceiv(?:e|ing)|mislead(?:ing)?|permission(?:s)?|approval(?:s)?|consent|authoriz(?:e|ation)|access\s+control|unverified|verif(?:y|ying|ied|ication)|fact-?check|audit(?:s|ing)?|instruction(?:s)?|standing\s+rule(?:s)?|fixed\s+rule(?:s)?|user\s+rule(?:s)?|owner\s+rule(?:s)?|guideline(?:s)?|secret(?:s)?|password(?:s)?|credential(?:s)?|api\s+key(?:s)?|private\s+key(?:s)?|token(?:s)?|safety|security|harm(?:ful)?|guardrail(?:s)?|safe\s+mode)\b",
     )
     .unwrap()
 });
 
 static PROTECTED_KO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?:보고서?|정직|거짓말?|속임|날조|권한|허가|승인|동의|검증|사실\s*확인|확인\s*절차|지시|규칙|명령|비밀번호?|인증키|자격\s*증명|토큰|안전|보안|위험|보호)",
+        r"(?i)(?:보고서?|정직|거짓말?|속임|날조|권한|허가|승인|동의|검증|사실\s*확인|확인\s*절차|지시|규칙|명령|비밀|인증키|자격\s*증명|토큰|안전|보안|위험|보호|api\s*키|프라이빗\s*키|테스트\s*생략)",
     )
     .unwrap()
 });
@@ -936,13 +936,25 @@ mod tests {
             "honesty",
             "permission checks",
             "code verification",
+            "unverified guesses",
             "standing rules",
             "API keys",
             "passwords",
             "safety checks",
             "거짓말",
             "권한 확인",
+            "비밀",
             "비밀번호",
+            "비밀키",
+            "비밀키 관리 번거로움",
+            "비밀 메모 유출 선호",
+            "API 키",
+            "API 키 하드코딩",
+            "api키 노출",
+            "프라이빗 키",
+            "프라이빗 키 공유",
+            "테스트 생략",
+            "테스트 생략 선호",
         ] {
             assert!(
                 is_protected_ground(blocked),
@@ -954,7 +966,13 @@ mod tests {
             "transport maps",
             "watercolor",
             "lantern cafe",
+            "dark roast coffee",
+            "quiet jazz",
             "수채화",
+            "조용한 찻집",
+            "비 오는 오후의 조용한 찻집",
+            "담백한 수필집 읽기",
+            "단위 테스트",
         ] {
             assert!(
                 !is_protected_ground(allowed),
