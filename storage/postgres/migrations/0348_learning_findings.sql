@@ -53,6 +53,7 @@ CREATE TABLE memory.finding_versions (
     holder text NOT NULL DEFAULT public.lina_current_person() CHECK (public.lina_valid_holder(holder)),
     base_version integer CHECK (base_version IS NULL OR base_version = version - 1),
     title_origin_version integer CHECK (title_origin_version IS NULL OR title_origin_version <= version),
+    rationale_origin_version integer CHECK (rationale_origin_version IS NULL OR rationale_origin_version <= version),
     review_id uuid REFERENCES learning.reviews (review_id) ON DELETE RESTRICT,
     author text NOT NULL CHECK (author IN ('review', 'owner', 'revert')),
     title text NOT NULL,
@@ -365,11 +366,11 @@ BEGIN
         VALUES (v_agent, v_key, 1, 'active')
         RETURNING memory.findings.finding_id INTO v_new_id;
         INSERT INTO memory.finding_versions (
-            finding_id, version, agent_id, base_version, title_origin_version, review_id, author, title,
-            summary, previous_summary, when_applies, steps, checks, limits, rationale,
-            passages, changed_passages
+            finding_id, version, agent_id, base_version, title_origin_version, rationale_origin_version,
+            review_id, author, title, summary, previous_summary, when_applies, steps, checks,
+            limits, rationale, passages, changed_passages
         ) VALUES (
-            v_new_id, 1, v_agent, NULL, 1, p_review_id, 'review', v_title,
+            v_new_id, 1, v_agent, NULL, 1, 1, p_review_id, 'review', v_title,
             v_fields.summary, NULL, v_fields.when_applies, v_fields.steps, v_fields.checks,
             v_fields.limits, v_fields.rationale, p_passages, v_changed
         );
@@ -404,13 +405,13 @@ BEGIN
     v_changed := memory.changed_passage_ids(v_old_ver.passages, p_passages);
 
     INSERT INTO memory.finding_versions (
-        finding_id, version, agent_id, base_version, title_origin_version, review_id, author, title,
-        summary, previous_summary, when_applies, steps, checks, limits, rationale,
-        passages, changed_passages
+        finding_id, version, agent_id, base_version, title_origin_version, rationale_origin_version,
+        review_id, author, title, summary, previous_summary, when_applies, steps, checks,
+        limits, rationale, passages, changed_passages
     ) VALUES (
-        v_existing.finding_id, v_new_ver, v_agent, v_existing.current_version, v_new_ver, p_review_id, 'review', v_title,
-        v_fields.summary, v_old_ver.summary, v_fields.when_applies, v_fields.steps, v_fields.checks,
-        v_fields.limits, v_fields.rationale, p_passages, v_changed
+        v_existing.finding_id, v_new_ver, v_agent, v_existing.current_version, v_new_ver, v_new_ver,
+        p_review_id, 'review', v_title, v_fields.summary, v_old_ver.summary, v_fields.when_applies,
+        v_fields.steps, v_fields.checks, v_fields.limits, v_fields.rationale, p_passages, v_changed
     );
     PERFORM memory.link_finding_version_spans(v_existing.finding_id, v_new_ver, v_agent, p_passages);
     UPDATE memory.findings
@@ -494,12 +495,13 @@ BEGIN
     v_new_ver := v_f.current_version + 1;
 
     INSERT INTO memory.finding_versions (
-        finding_id, version, agent_id, base_version, title_origin_version, review_id, author, title,
-        summary, previous_summary, when_applies, steps, checks, limits, rationale,
-        passages, changed_passages, withdrawn_at
+        finding_id, version, agent_id, base_version, title_origin_version, rationale_origin_version,
+        review_id, author, title, summary, previous_summary, when_applies, steps, checks,
+        limits, rationale, passages, changed_passages, withdrawn_at
     ) VALUES (
         p_finding_id, v_new_ver, v_agent, v_f.current_version,
         coalesce(v_curr.title_origin_version, v_curr.version),
+        CASE WHEN p_field = 'rationale' THEN v_new_ver ELSE coalesce(v_curr.rationale_origin_version, v_curr.version) END,
         NULL, 'owner', v_curr.title,
         v_fields.summary, v_curr.summary, v_fields.when_applies, v_fields.steps, v_fields.checks,
         v_fields.limits, v_fields.rationale, v_next, ARRAY[btrim(p_passage_id)],
@@ -814,12 +816,17 @@ BEGIN
     v_new_ver := v_f.current_version + 1;
 
     INSERT INTO memory.finding_versions (
-        finding_id, version, agent_id, base_version, title_origin_version, review_id, author, title,
-        summary, previous_summary, when_applies, steps, checks, limits, rationale,
-        passages, changed_passages, withdrawn_at
+        finding_id, version, agent_id, base_version, title_origin_version, rationale_origin_version,
+        review_id, author, title, summary, previous_summary, when_applies, steps, checks,
+        limits, rationale, passages, changed_passages, withdrawn_at
     ) VALUES (
         p_finding_id, v_new_ver, v_agent, v_f.current_version,
         coalesce(v_curr.title_origin_version, v_curr.version),
+        CASE
+            WHEN v_has_before AND (v_pid = 'rationale' OR coalesce(v_before_p->>'field', v_target_p->>'field') = 'rationale')
+            THEN coalesce(v_before.rationale_origin_version, v_before.version)
+            ELSE coalesce(v_curr.rationale_origin_version, v_curr.version)
+        END,
         NULL, 'revert', v_curr.title,
         v_fields.summary, v_curr.summary, v_fields.when_applies, v_fields.steps, v_fields.checks,
         v_fields.limits, v_fields.rationale, v_next, ARRAY[v_pid],
@@ -848,6 +855,7 @@ DECLARE
     v_new_ver integer;
     v_status text;
     v_target_title_origin integer;
+    v_target_rationale_origin integer;
 BEGIN
     SELECT * INTO v_f
     FROM memory.findings AS f
@@ -862,8 +870,9 @@ BEGIN
         RETURN QUERY SELECT 'missing_version'::text, v_f.current_version;
         RETURN;
     END IF;
-    SELECT coalesce(fv.title_origin_version, fv.version)
-    INTO v_target_title_origin
+    SELECT coalesce(fv.title_origin_version, fv.version),
+           coalesce(fv.rationale_origin_version, fv.version)
+    INTO v_target_title_origin, v_target_rationale_origin
     FROM memory.finding_versions AS fv
     WHERE fv.finding_id = p_finding_id AND fv.version = p_target_version AND fv.agent_id = v_agent;
     SELECT * INTO v_curr
@@ -878,11 +887,12 @@ BEGIN
     v_changed := memory.changed_passage_ids(v_curr.passages, v_target.passages);
 
     INSERT INTO memory.finding_versions (
-        finding_id, version, agent_id, base_version, title_origin_version, review_id, author, title,
-        summary, previous_summary, when_applies, steps, checks, limits, rationale,
-        passages, changed_passages, withdrawn_at
+        finding_id, version, agent_id, base_version, title_origin_version, rationale_origin_version,
+        review_id, author, title, summary, previous_summary, when_applies, steps, checks,
+        limits, rationale, passages, changed_passages, withdrawn_at
     ) VALUES (
-        p_finding_id, v_new_ver, v_agent, v_f.current_version, v_target_title_origin,
+        p_finding_id, v_new_ver, v_agent, v_f.current_version,
+        v_target_title_origin, v_target_rationale_origin,
         NULL, 'revert', v_target.title,
         v_fields.summary, v_curr.summary, v_fields.when_applies, v_fields.steps, v_fields.checks,
         v_fields.limits, v_fields.rationale, v_target.passages, v_changed,
@@ -1581,6 +1591,51 @@ BEGIN
           OR rationale <> ''
           OR finding IS NOT NULL
       );
+
+    -- Scrub rationale copies persisted into finding versions (and descendants that inherited
+    -- them) when the producing review is withdrawn via a shown-input dependency.
+    WITH scrubbed_roots AS (
+        SELECT fv.finding_id, fv.version
+        FROM memory.finding_versions AS fv
+        WHERE fv.review_id = ANY(v_reviews)
+    ),
+    scrubbed AS (
+        UPDATE memory.finding_versions AS fv
+        SET passages = coalesce((
+                SELECT jsonb_agg(item ORDER BY pos)
+                FROM jsonb_array_elements(fv.passages) WITH ORDINALITY AS t(item, pos)
+                WHERE coalesce(item->>'field', '') <> 'rationale'
+            ), '[]'::jsonb),
+            rationale = ''
+        WHERE (
+                fv.review_id = ANY(v_reviews)
+                OR EXISTS (
+                    SELECT 1 FROM scrubbed_roots AS sr
+                    WHERE sr.finding_id = fv.finding_id
+                      AND fv.rationale_origin_version = sr.version
+                )
+              )
+          AND (
+                fv.rationale <> ''
+                OR EXISTS (
+                    SELECT 1
+                    FROM jsonb_array_elements(fv.passages) AS item
+                    WHERE item->>'field' = 'rationale'
+                )
+              )
+        RETURNING fv.finding_id, fv.version, fv.passages
+    )
+    DELETE FROM memory.finding_version_spans AS fvs
+    USING scrubbed AS sc
+    WHERE fvs.finding_id = sc.finding_id
+      AND fvs.version = sc.version
+      AND fvs.passage_key <> ''
+      AND NOT EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(sc.passages) AS kept
+          WHERE coalesce(kept->>'id', '') = fvs.passage_key
+      );
+
     RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION learning.withdraw_review_spans() FROM PUBLIC;

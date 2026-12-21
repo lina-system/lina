@@ -3968,3 +3968,175 @@ async fn deferred_and_inflight_reviews_withdraw_when_rendered_existing_finding_l
     eq!(ef_status, "withdrawn");
     eq!(cnt!(o, "learning.evidence"), 4);
 }
+
+#[tokio::test]
+async fn kept_review_rationale_quoting_existing_finding_is_scrubbed_across_edits_and_restores() {
+    let db = db_init("learn_rationale_scrub", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let conv_a = open_conv(&o, "alpha", "app").await;
+    let conv_b = open_conv(&o, "alpha", "goal").await;
+    let conv_c = open_conv(&o, "alpha", "goal").await;
+    let conv_d = open_conv(&o, "alpha", "goal").await;
+
+    let (_, src_a, sp_a, _) =
+        seed_source_span(&o, &s, "alpha", conv_a, "krs-a", "Source A secret", 0, 15).await;
+    let (_, _, sp_b, _) =
+        seed_source_span(&o, &s, "alpha", conv_b, "krs-b", "Source B clean", 0, 14).await;
+    let (_, _, sp_c, key_c) =
+        seed_source_span(&o, &s, "alpha", conv_c, "krs-c", "Queue C clean", 0, 13).await;
+    let (_, _, sp_d, key_d) =
+        seed_source_span(&o, &s, "alpha", conv_d, "krs-d", "Queue D clean", 0, 13).await;
+
+    let ab_passages = json!([
+        {"id":"summary","field":"summary","text":"EXISTING-A-SECRET","by":"review","span_ids":[sp_a, sp_b]},
+    ]);
+    let fid_ab: Uuid = sc! { &s, "alpha", |tx| {
+        Ok(tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('existing-krs-ab', NULL, 'AB finding', $1, NULL)",
+            &[&ab_passages],
+        ).await?.get(0))
+    }};
+
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "krs-ev-c",
+        &conv_c.to_string(),
+        &key_c,
+        "sub:krs:c",
+        "C",
+        &[sp_c],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "krs-ev-d",
+            &conv_d.to_string(),
+            &key_d,
+            "sub:krs:d",
+            "D",
+            &[sp_d],
+        )
+        .await
+    );
+
+    let magpie = Magpie::start(vec![reply(
+        "kept",
+        "pattern_kept",
+        "Contrasts with EXISTING-A-SECRET.",
+        Some(json!({
+            "finding_key": "clean-cd-finding",
+            "title": "Clean CD title",
+            "summary": "Clean CD summary",
+            "spans": [sp_c, sp_d],
+        })),
+    )]);
+    let gw = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let StepOutcome::Settled(rec) = learn::step_at(
+        &s,
+        &gw,
+        &agent,
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_792_000_000),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected kept review");
+    };
+    eq!(rec.status, ReviewStatus::Kept);
+    let fid_cd: Uuid = q1!(
+        o,
+        "SELECT finding_id FROM memory.findings WHERE finding_key = 'clean-cd-finding'"
+    );
+    let v1_before = sc! { &s, "alpha", |tx| findings::read_version(tx, fid_cd, 1).await }.unwrap();
+    assert!(v1_before.rationale.contains("EXISTING-A-SECRET"));
+
+    // Owner edit v2 and restore v1 -> v3 both inherit v1's rationale passage.
+    eq!(
+        sc! { &s, "alpha", |tx| {
+            findings::edit_passage(tx, fid_cd, 1, "step:1", "step", "Owner step").await
+        }},
+        EditOutcome::Edited { version: 2 }
+    );
+    eq!(
+        sc! { &s, "alpha", |tx| findings::restore_version(tx, fid_cd, 1).await },
+        RestoreOutcome::Restored { version: 3 }
+    );
+
+    crate::forget::insert_turn_msg(
+        &o,
+        conv_a,
+        "alpha",
+        "running",
+        "alpha:krs-forget-a",
+        Some("person:owner"),
+        &format!("Forget source:{src_a}."),
+    )
+    .await;
+    let forget_a: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:krs-forget-a'"
+    );
+    forget::run(
+        &s,
+        None,
+        &agent,
+        forget_a,
+        &[TargetRef::Source(src_a)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    // AB finding and the review row are withdrawn; CD finding stays active without the rationale.
+    let ab_status: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid_ab
+    );
+    eq!(ab_status, "withdrawn");
+    let (r_status, r_reason, r_rat, r_find): (String, String, String, Option<Value>) = {
+        let r = o
+            .query_one(
+                "SELECT status, reason_code, rationale, finding FROM learning.reviews WHERE review_id = $1",
+                &[&rec.review_id],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1), r.get(2), r.get(3))
+    };
+    eq!(r_status, "deferred");
+    eq!(r_reason, "evidence_withdrawn");
+    eq!(r_rat, "");
+    assert!(r_find.is_none());
+
+    let cd_status: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid_cd
+    );
+    eq!(cd_status, "active");
+    for ver in 1..=3 {
+        let fv = sc! { &s, "alpha", |tx| findings::read_version(tx, fid_cd, ver).await }.unwrap();
+        eq!(fv.summary, "Clean CD summary");
+        eq!(fv.rationale, "");
+        assert!(!fv.passages.to_string().contains("EXISTING-A-SECRET"));
+    }
+    let diff12 = sc! { &s, "alpha", |tx| findings::diff_versions(tx, fid_cd, 1, 2).await }.unwrap();
+    let diff23 = sc! { &s, "alpha", |tx| findings::diff_versions(tx, fid_cd, 2, 3).await }.unwrap();
+    assert!(!diff12.to_string().contains("EXISTING-A-SECRET"));
+    assert!(!diff23.to_string().contains("EXISTING-A-SECRET"));
+
+    eq!(
+        sc! { &s, "alpha", |tx| findings::restore_version(tx, fid_cd, 1).await },
+        RestoreOutcome::Restored { version: 4 }
+    );
+    let v4 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid_cd, 4).await }.unwrap();
+    eq!(v4.rationale, "");
+    assert!(!v4.passages.to_string().contains("EXISTING-A-SECRET"));
+}
