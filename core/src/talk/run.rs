@@ -126,10 +126,12 @@ enum Course {
 type Cover<'a> = BoxFuture<'a, Result<bool, StoreError>>;
 type Heard = Result<Option<String>, StoreError>;
 type ForgetMark = (i64, i64, i64, i64);
+type HeldToolMark = (String, String, String, ForgetMark);
+type RacyHeldTool = (String, String, String);
 type PendingAnswer = (
     Answer,
     Heard,
-    Result<Option<HashMap<String, String>>, Failure>,
+    Result<Option<(HashMap<String, String>, ForgetMark)>, Failure>,
     Result<bool, Failure>,
     Option<(String, ForgetMark)>,
 );
@@ -203,6 +205,8 @@ struct HeldCommit {
     fresh: bool,
     model: String,
     replacement: Option<String>,
+    held_tool_marks: Vec<HeldToolMark>,
+    racy_held_tools: Vec<RacyHeldTool>,
 }
 
 fn fail(cause: Cause, text: impl Into<String>) -> Failure {
@@ -934,6 +938,8 @@ pub async fn run(
                 wake_delivered: false,
                 server_access: host.servers.clone(),
                 pending_tool_marks: HashMap::new(),
+                held_tool_marks: Vec::new(),
+                racy_held_tools: Vec::new(),
             };
             let ended = match (c.converse(&host, stop).await, c.repeated.take()) {
                 (Ended::Stopped, Some(failure)) => Ended::Failed(failure),
@@ -985,6 +991,8 @@ pub async fn run(
                     fresh: c.setup.kind == Kind::Goal,
                     model: c.setup.model.clone(),
                     replacement: c.replacement.take(),
+                    held_tool_marks: mem::take(&mut c.held_tool_marks),
+                    racy_held_tools: mem::take(&mut c.racy_held_tools),
                 });
                 deferred_reads = mem::take(&mut c.deferred_read_lines);
                 held_background = mem::take(&mut c.held_background);
@@ -1944,6 +1952,73 @@ fn scrub_tool_line_json(line: &str, note: &str) -> Option<String> {
     serde_json::to_string(&entry).ok()
 }
 
+async fn scrub_racy_tool_result_in_tx(
+    tx: &Transaction<'_>,
+    agent: &str,
+    conversation: Uuid,
+    uid: &str,
+    entry_id: &str,
+    call_id: &str,
+    scrub_session_lines: bool,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE talk.messages
+         SET content = $2,
+             content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'),
+             native = jsonb_set(coalesce(native, '{}'::jsonb), '{failed}', 'true'::jsonb)
+         WHERE agent_id = $3
+           AND uid = $1
+           AND role = 'tool'
+           AND tool_name IN ('search', 'open')
+           AND forgotten_at IS NULL",
+        &[&uid, &RACY_TOOL_NOTE, &agent],
+    )
+    .await?;
+    if scrub_session_lines {
+        let rows = tx
+            .query(
+                "SELECT seq, line
+                 FROM talk.session_lines
+                 WHERE agent_id = $1
+                   AND conversation_id = $2
+                   AND strpos(line, $3) > 0
+                 ORDER BY seq",
+                &[&agent, &conversation, &entry_id],
+            )
+            .await?;
+        for row in rows {
+            let seq: i64 = row.get(0);
+            let line: String = row.get(1);
+            let matches = serde_json::from_str::<Value>(&line).ok().is_some_and(|v| {
+                v["type"] == "message"
+                    && v["id"] == entry_id
+                    && v["message"]["role"] == "toolResult"
+                    && v["message"]["toolCallId"] == call_id
+            });
+            if matches && let Some(rewritten) = scrub_tool_line_json(&line, RACY_TOOL_NOTE) {
+                tx.execute(
+                    "UPDATE talk.session_lines
+                     SET line = $3
+                     WHERE agent_id = $4
+                       AND conversation_id = $1
+                       AND seq = $2",
+                    &[&conversation, &seq, &rewritten, &agent],
+                )
+                .await?;
+            }
+        }
+        tx.execute(
+            "UPDATE talk.conversations
+             SET stale = true
+             WHERE conversation_id = $1
+               AND agent_id = $2",
+            &[&conversation, &agent],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 async fn scrub_racy_tool_result(
     store: &crate::store::Store,
     turn: &Turn,
@@ -1953,65 +2028,47 @@ async fn scrub_racy_tool_result(
     scrub_session_lines: bool,
 ) -> Result<(), Failure> {
     turn.scoped(store, async |tx| {
-        tx.execute(
-            "UPDATE talk.messages
-             SET content = $2,
-                 content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'),
-                 native = jsonb_set(coalesce(native, '{}'::jsonb), '{failed}', 'true'::jsonb)
-             WHERE agent_id = $3
-               AND uid = $1
-               AND role = 'tool'
-               AND tool_name IN ('search', 'open')
-               AND forgotten_at IS NULL",
-            &[&uid, &RACY_TOOL_NOTE, &turn.agent.as_str()],
+        scrub_racy_tool_result_in_tx(
+            tx,
+            turn.agent.as_str(),
+            turn.conversation,
+            uid,
+            entry_id,
+            call_id,
+            scrub_session_lines,
         )
-        .await?;
-        if scrub_session_lines {
-            let rows = tx
-                .query(
-                    "SELECT seq, line
-                     FROM talk.session_lines
-                     WHERE agent_id = $1
-                       AND conversation_id = $2
-                       AND strpos(line, $3) > 0
-                     ORDER BY seq",
-                    &[&turn.agent.as_str(), &turn.conversation, &entry_id],
-                )
-                .await?;
-            for row in rows {
-                let seq: i64 = row.get(0);
-                let line: String = row.get(1);
-                let matches = serde_json::from_str::<Value>(&line).ok().is_some_and(|v| {
-                    v["type"] == "message"
-                        && v["id"] == entry_id
-                        && v["message"]["role"] == "toolResult"
-                        && v["message"]["toolCallId"] == call_id
-                });
-                if matches && let Some(rewritten) = scrub_tool_line_json(&line, RACY_TOOL_NOTE) {
-                    tx.execute(
-                        "UPDATE talk.session_lines
-                         SET line = $3
-                         WHERE agent_id = $4
-                           AND conversation_id = $1
-                           AND seq = $2",
-                        &[&turn.conversation, &seq, &rewritten, &turn.agent.as_str()],
-                    )
-                    .await?;
-                }
-            }
-            tx.execute(
-                "UPDATE talk.conversations
-                 SET stale = true
-                 WHERE conversation_id = $1
-                   AND agent_id = $2",
-                &[&turn.conversation, &turn.agent.as_str()],
-            )
-            .await?;
-        }
-        Ok(())
+        .await
     })
     .await
     .map_err(Failure::store)
+}
+
+fn scrub_held_goal_lines(
+    goal_lines: &mut [String],
+    held_tool_marks: &[HeldToolMark],
+    racy_held_tools: &[RacyHeldTool],
+) {
+    if held_tool_marks.is_empty() && racy_held_tools.is_empty() {
+        return;
+    }
+    for line in goal_lines.iter_mut() {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let entry_id = entry["id"].as_str().unwrap_or_default();
+        let call_id = entry["message"]["toolCallId"].as_str().unwrap_or_default();
+        let matched = entry["type"] == "message"
+            && entry["message"]["role"] == "toolResult"
+            && (held_tool_marks
+                .iter()
+                .any(|(eid, cid, _, _)| eid == entry_id && cid == call_id)
+                || racy_held_tools
+                    .iter()
+                    .any(|(eid, cid, _)| eid == entry_id && cid == call_id));
+        if matched && let Some(rewritten) = scrub_tool_line_json(line, RACY_TOOL_NOTE) {
+            *line = rewritten;
+        }
+    }
 }
 
 fn tool_digests_stale(prev: &HashMap<String, String>, current: &HashMap<String, String>) -> bool {
@@ -2148,6 +2205,10 @@ struct Conversing<'a, 's> {
     server_access: BTreeMap<String, Access>,
     /// Validated forget marks for in-flight search/open results awaiting `Event::Line` persistence.
     pending_tool_marks: HashMap<String, ForgetMark>,
+    /// Validated search/open results buffered in `self.held`, awaiting pre-send commit.
+    held_tool_marks: Vec<HeldToolMark>,
+    /// Buffered search/open results invalidated before commit; must be discarded or scrubbed.
+    racy_held_tools: Vec<RacyHeldTool>,
 }
 
 fn now_millis() -> u64 {
@@ -2240,8 +2301,10 @@ impl<'a> Conversing<'a, '_> {
                     // for search/open) completed inside the answer future so no DB await occurs
                     // between the final freshness validation and `deliver`.
                     let stale_tools = match digests {
-                        Ok(Some(current)) => self.check_tool_digests(current),
-                        Ok(None) => false,
+                        Ok(Some((current, mark))) => {
+                            self.check_tool_digests(current) || self.held_marks_stale(mark)
+                        }
+                        Ok(None) => !self.racy_held_tools.is_empty(),
                         Err(failure) => return Ended::Failed(failure),
                     };
                     let stale_world = match stale_world {
@@ -2397,8 +2460,7 @@ impl<'a> Conversing<'a, '_> {
                         let scope = (self.setup.kind == Kind::Goal).then_some(self.turn.id);
                         let mut line = line;
                         let mut racy_scrubbed = false;
-                        if !line_held
-                            && !self.pending_tool_marks.is_empty()
+                        if !self.pending_tool_marks.is_empty()
                             && let Some((entry_id, call_id, uid, _)) = tool_result_info(
                                 &self.turn.agent,
                                 self.turn.conversation,
@@ -2407,10 +2469,29 @@ impl<'a> Conversing<'a, '_> {
                             )
                             && let Some(validated_mark) = self.pending_tool_marks.remove(&call_id)
                         {
-                            // A forget that raced between `deliver` and `lines::append` could not
-                            // see this row yet, so scrub the persisted copy immediately and hold.
+                            // A forget that raced between `deliver` and `Event::Line` could not
+                            // see persisted rows yet (and buffered pre-send lines never hit the
+                            // store until commit), so validate both paths and track held marks.
                             let current = load_forget_mark(&self.services.store, self.turn).await;
-                            if !matches!(current, Ok(mark) if mark == validated_mark) {
+                            let fresh = matches!(current, Ok(mark) if mark == validated_mark);
+                            if line_held {
+                                if fresh {
+                                    self.held_tool_marks
+                                        .push((entry_id, call_id, uid, validated_mark));
+                                } else {
+                                    self.racy_held_tools.push((entry_id, call_id, uid));
+                                    if let Some(scrubbed) =
+                                        scrub_tool_line_json(&line, RACY_TOOL_NOTE)
+                                    {
+                                        line = scrubbed;
+                                    }
+                                    self.handle.hold();
+                                    if matches!(length, Length::Idle | Length::Long) {
+                                        length = Length::Holding;
+                                    }
+                                    racy_scrubbed = true;
+                                }
+                            } else if !fresh {
                                 if let Err(failure) = scrub_racy_tool_result(
                                     &self.services.store,
                                     self.turn,
@@ -2423,7 +2504,8 @@ impl<'a> Conversing<'a, '_> {
                                 {
                                     return Ended::Failed(failure);
                                 }
-                                if let Some(scrubbed) = scrub_tool_line_json(&line, RACY_TOOL_NOTE) {
+                                if let Some(scrubbed) = scrub_tool_line_json(&line, RACY_TOOL_NOTE)
+                                {
                                     line = scrubbed;
                                 }
                                 self.handle.hold();
@@ -2689,9 +2771,30 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
+    fn held_marks_stale(&self, current: ForgetMark) -> bool {
+        !self.racy_held_tools.is_empty()
+            || self
+                .held_tool_marks
+                .iter()
+                .any(|(_, _, _, mark)| *mark != current)
+    }
+
+    async fn held_tools_stale(&self) -> bool {
+        if !self.racy_held_tools.is_empty() {
+            return true;
+        }
+        if self.held_tool_marks.is_empty() {
+            return false;
+        }
+        match load_forget_mark(&self.services.store, self.turn).await {
+            Ok(current) => self.held_marks_stale(current),
+            Err(_) => true,
+        }
+    }
+
     async fn tool_results_changed(&mut self) -> Result<bool, Failure> {
-        let current = load_tool_digests(&self.services.store, self.turn).await?;
-        Ok(self.check_tool_digests(current))
+        let (current, mark) = load_tool_digests_and_mark(&self.services.store, self.turn).await?;
+        Ok(self.check_tool_digests(current) || self.held_marks_stale(mark))
     }
 
     fn record_tool_digest(&mut self, line: &str) {
@@ -2746,7 +2849,9 @@ impl<'a> Conversing<'a, '_> {
             let answer = fut.await;
             let heard = hear(services, turn, tz).await;
             let stale_world = world_recheck.check(services, turn).await;
-            let digests = load_tool_digests(&services.store, turn).await.map(Some);
+            let digests = load_tool_digests_and_mark(&services.store, turn)
+                .await
+                .map(Some);
             (answer, heard, digests, stale_world, None)
         }));
     }
@@ -2820,12 +2925,12 @@ impl<'a> Conversing<'a, '_> {
                     return (
                         answer,
                         heard,
-                        Ok(Some(digests)),
+                        Ok(Some((digests, after))),
                         last_stale_world,
                         validated,
                     );
                 }
-                last_digests = Some(digests);
+                last_digests = Some((digests, after));
                 // Unmark hits from the discarded attempt so the retry can return surviving hits.
                 pending.rollback();
                 before = after;
@@ -2919,6 +3024,13 @@ impl<'a> Conversing<'a, '_> {
     }
 
     fn discard_held_attempt(&mut self) {
+        if self.setup.kind == Kind::Goal {
+            scrub_held_goal_lines(
+                &mut self.setup.goal_lines,
+                &self.held_tool_marks,
+                &self.racy_held_tools,
+            );
+        }
         clear_held_state(
             self.held.as_ref(),
             self.held_outputs.as_ref(),
@@ -2926,6 +3038,8 @@ impl<'a> Conversing<'a, '_> {
             &mut self.held_background,
             self.stream,
         );
+        self.held_tool_marks.clear();
+        self.racy_held_tools.clear();
     }
 
     async fn check_held(
@@ -2941,15 +3055,23 @@ impl<'a> Conversing<'a, '_> {
         if let Some(outputs) = &self.held_outputs {
             messages.extend(outputs.draft_texts());
         }
-        if messages.is_empty() {
-            return HeldAction::Finish(end);
-        }
-        let draft = DraftReply { messages };
         let ctx = self.setup.turn_context(self.turn);
-        let outcome = tokio::select! {
-            biased;
-            () = &mut *stop => return HeldAction::Finish(Ended::Stopped),
-            outcome = self.services.presend.check(&ctx, &draft) => outcome,
+        let outcome = if self.held_tools_stale().await {
+            CheckOutcome::Retry
+        } else if messages.is_empty() {
+            return HeldAction::Finish(end);
+        } else {
+            let draft = DraftReply { messages };
+            let checked = tokio::select! {
+                biased;
+                () = &mut *stop => return HeldAction::Finish(Ended::Stopped),
+                outcome = self.services.presend.check(&ctx, &draft) => outcome,
+            };
+            if matches!(checked, CheckOutcome::Pass) && self.held_tools_stale().await {
+                CheckOutcome::Retry
+            } else {
+                checked
+            }
         };
         match outcome {
             CheckOutcome::Pass => HeldAction::Finish(end),
@@ -3644,6 +3766,38 @@ async fn completed(
                                 .await?;
                             tx.execute("RELEASE SAVEPOINT presend_commit", &[]).await?;
                             return Ok(Err(ended_early(&End::Size)));
+                        }
+                        if !commit.racy_held_tools.is_empty() || !commit.held_tool_marks.is_empty()
+                        {
+                            // Read forget_mark() in a separate statement after commit_in_tx so
+                            // any forget committed before or during commit_in_tx is observed.
+                            let current = crate::memory::forget::mark(tx).await?;
+                            for (entry_id, call_id, uid) in &commit.racy_held_tools {
+                                scrub_racy_tool_result_in_tx(
+                                    tx,
+                                    turn.agent.as_str(),
+                                    turn.conversation,
+                                    uid,
+                                    entry_id,
+                                    call_id,
+                                    !commit.fresh,
+                                )
+                                .await?;
+                            }
+                            for (entry_id, call_id, uid, mark) in &commit.held_tool_marks {
+                                if *mark != current {
+                                    scrub_racy_tool_result_in_tx(
+                                        tx,
+                                        turn.agent.as_str(),
+                                        turn.conversation,
+                                        uid,
+                                        entry_id,
+                                        call_id,
+                                        !commit.fresh,
+                                    )
+                                    .await?;
+                                }
+                            }
                         }
                         if !commit.outputs.reports.is_empty()
                             || !commit.outputs.view_cards.is_empty()
