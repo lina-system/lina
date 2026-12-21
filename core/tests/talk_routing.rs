@@ -226,6 +226,40 @@ async fn deterministic_reply_sole_task_and_single_member_skip_model() {
     assert_eq!(dec.invalid_mentions, vec!["retired"]);
     assert!(!dec.model_invoked);
 
+    // Direct reply to a closed or missing task fails closed instead of hitting an unrelated sole open task.
+    let closed_task_id = Uuid::new_v4();
+    let other_open_task_id = Uuid::new_v4();
+    let mut closed_task_reply = base_req("m-closed-task-reply", "cancel");
+    closed_task_reply.open_tasks = vec![
+        OpenTask {
+            task_id: closed_task_id,
+            owner: "alpha".to_owned(),
+            title: "Old finished task".to_owned(),
+            is_open: false,
+        },
+        OpenTask {
+            task_id: other_open_task_id,
+            owner: "beta".to_owned(),
+            title: "Unrelated active task".to_owned(),
+            is_open: true,
+        },
+    ];
+    closed_task_reply.reply_to_task = Some(closed_task_id);
+    let dec = route_with_model(&closed_task_reply, Some(&model), Some(&classifier_cfg())).await;
+    assert_eq!(dec.rule, RoutingRule::DefaultContact);
+    assert_eq!(dec.recipients, vec!["gamma"]);
+    assert_eq!(dec.invalid_mentions, vec![closed_task_id.to_string()]);
+    assert!(!dec.model_invoked);
+
+    let missing_task_id = Uuid::new_v4();
+    closed_task_reply.message_id = "m-missing-task-reply".to_owned();
+    closed_task_reply.reply_to_task = Some(missing_task_id);
+    let dec = route_with_model(&closed_task_reply, Some(&model), Some(&classifier_cfg())).await;
+    assert_eq!(dec.rule, RoutingRule::DefaultContact);
+    assert_eq!(dec.recipients, vec!["gamma"]);
+    assert_eq!(dec.invalid_mentions, vec![missing_task_id.to_string()]);
+    assert!(!dec.model_invoked);
+
     assert!(mock.requests().is_empty());
 }
 
@@ -248,6 +282,11 @@ async fn ambiguous_message_uses_single_toolless_classifier_call_and_validates_id
         ),
         // Gateway failure falls back to eligible default contact.
         Reply::Status(500, "boom".into()),
+        // Unsolicited all-agent broadcast when asks_multiple_opinions is false must fail closed.
+        Reply::Stream(
+            vec![r#"{"recipients":["alpha","beta","gamma"],"panel":false,"reason":"send to all"}"#.into()],
+            None,
+        ),
     ]);
     let model = Magpie::new(&mock.base_url(), "test-key").unwrap();
 
@@ -301,9 +340,17 @@ async fn ambiguous_message_uses_single_toolless_classifier_call_and_validates_id
     assert_eq!(dec.recipients, vec!["gamma"]);
     assert!(dec.model_invoked);
 
-    // Verify wire contract: exactly 4 one-shot calls, zero `tools`, includes summary & specialties.
+    // 5. Unsolicited all-agent broadcast with asks_multiple_opinions=false fails closed.
+    let req_bcast = base_req("m-cls-5", "Can someone look over this note?");
+    let dec = route_with_model(&req_bcast, Some(&model), Some(&classifier_cfg())).await;
+    assert_eq!(dec.rule, RoutingRule::DefaultContact);
+    assert_eq!(dec.recipients, vec!["gamma"]);
+    assert_eq!(dec.mode, ReplyMode::Single);
+    assert!(dec.model_invoked);
+
+    // Verify wire contract: exactly 5 one-shot calls, zero `tools`, includes summary & specialties.
     let requests = mock.requests();
-    assert_eq!(requests.len(), 4);
+    assert_eq!(requests.len(), 5);
     for r in &requests {
         assert!(
             r.body.get("tools").is_none(),

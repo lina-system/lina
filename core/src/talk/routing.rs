@@ -591,50 +591,60 @@ pub fn route_deterministic(request: &RoutingRequest) -> DeterministicOutcome {
         return DeterministicOutcome::InvalidTarget { invalid_mentions };
     }
 
-    // 2. Direct reply to an agent's prior message.
+    // 2. Direct reply to an agent's prior message. Missing/stale targets never fall through to
+    // unrelated continuation heuristics or single-member defaults.
     if let Some(reply_id) = request
         .reply_to_message
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        && let Some(msg) = request.messages.iter().find(|m| m.message_id == reply_id)
     {
-        if let Some((canonical, _)) = eligible.get_key_value(msg.author.trim()) {
-            return DeterministicOutcome::Decided(make_decision(
-                request,
-                &eligible,
-                vec![canonical.clone()],
-                Vec::new(),
-                RoutingRule::DirectReplyMessage,
-                false,
-                None,
-            ));
+        if let Some(msg) = request.messages.iter().find(|m| m.message_id == reply_id) {
+            if let Some((canonical, _)) = eligible.get_key_value(msg.author.trim()) {
+                return DeterministicOutcome::Decided(make_decision(
+                    request,
+                    &eligible,
+                    vec![canonical.clone()],
+                    Vec::new(),
+                    RoutingRule::DirectReplyMessage,
+                    false,
+                    None,
+                ));
+            }
+            return DeterministicOutcome::InvalidTarget {
+                invalid_mentions: vec![msg.author.trim().to_owned()],
+            };
         }
         return DeterministicOutcome::InvalidTarget {
-            invalid_mentions: vec![msg.author.trim().to_owned()],
+            invalid_mentions: vec![reply_id.to_owned()],
         };
     }
 
-    // 3. Direct reply to an open task.
-    if let Some(task_id) = request.reply_to_task
-        && let Some(task) = request
+    // 3. Direct reply to an open task. Closed or missing task references fail closed rather than
+    // falling through to another sole open task.
+    if let Some(task_id) = request.reply_to_task {
+        if let Some(task) = request
             .open_tasks
             .iter()
             .find(|t| t.task_id == task_id && t.is_open)
-    {
-        if let Some((canonical, _)) = eligible.get_key_value(task.owner.trim()) {
-            return DeterministicOutcome::Decided(make_decision(
-                request,
-                &eligible,
-                vec![canonical.clone()],
-                Vec::new(),
-                RoutingRule::DirectReplyTask,
-                false,
-                None,
-            ));
+        {
+            if let Some((canonical, _)) = eligible.get_key_value(task.owner.trim()) {
+                return DeterministicOutcome::Decided(make_decision(
+                    request,
+                    &eligible,
+                    vec![canonical.clone()],
+                    Vec::new(),
+                    RoutingRule::DirectReplyTask,
+                    false,
+                    None,
+                ));
+            }
+            return DeterministicOutcome::InvalidTarget {
+                invalid_mentions: vec![task.owner.trim().to_owned()],
+            };
         }
         return DeterministicOutcome::InvalidTarget {
-            invalid_mentions: vec![task.owner.trim().to_owned()],
+            invalid_mentions: vec![task_id.to_string()],
         };
     }
 
@@ -752,11 +762,13 @@ fn strip_json_fence(raw: &str) -> &str {
 }
 
 /// Validate a raw classifier JSON reply against the eligible participant set.
-/// Returns `Ok(validated_subset)` only when non-empty and every returned ID is eligible.
-/// Any invalid or stale ID fails closed with `Err(invalid_ids)` so nothing ever broadcasts.
+/// Returns `Ok(validated_subset)` only when non-empty, every returned ID is eligible, and an
+/// unsolicited all-agent broadcast is not returned when `asks_multiple_opinions` is `false`.
+/// Any invalid, stale, or unsolicited-broadcast reply fails closed with `Err(invalid_ids)`.
 pub fn parse_classifier_response(
     raw: &str,
     eligible: &BTreeMap<String, &Participant>,
+    asks_multiple_opinions: bool,
 ) -> Result<Vec<String>, Vec<String>> {
     let json_text = strip_json_fence(raw);
     let wire: WireClassifierReply = serde_json::from_str(json_text).map_err(|_| Vec::new())?;
@@ -781,6 +793,9 @@ pub fn parse_classifier_response(
         return Err(invalid.into_iter().filter(|s| !s.is_empty()).collect());
     }
     if valid.is_empty() {
+        return Err(Vec::new());
+    }
+    if !asks_multiple_opinions && eligible.len() >= 2 && valid.len() == eligible.len() {
         return Err(Vec::new());
     }
     Ok(valid.into_iter().collect())
@@ -820,7 +835,11 @@ pub async fn route_with_model(
             let Ok(completion) = magpie.complete(req).await else {
                 return fallback_decision(request, &eligible, Vec::new(), true, model_name);
             };
-            match parse_classifier_response(&completion.text, &eligible) {
+            match parse_classifier_response(
+                &completion.text,
+                &eligible,
+                request.asks_multiple_opinions,
+            ) {
                 Ok(recipients) => make_decision(
                     request,
                     &eligible,
