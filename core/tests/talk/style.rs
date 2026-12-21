@@ -355,3 +355,33 @@ async fn style_correction_captures_candidate_adopts_through_gate_places_after_ru
     assert!(!after_forget.contains("Just give me the answer."));
     assert!(after_forget.contains(BehaviorCode::AvoidLists.fixed_sentence()));
 }
+
+#[tokio::test]
+async fn short_owner_reply_to_long_assistant_reply_records_behavior_candidate_automatically() {
+    let long = "Here is a very detailed explanation. ".repeat(15);
+    let r = rs! {
+        says(&long),
+        says("Got it.")
+    };
+    let (db, _, core) = start_alpha("style_behavior_live", r);
+    say_ok(&core, "Explain everything in detail.").await;
+    say_ok(&core, "Ok, thanks.").await;
+    assert_eq!(
+        q1::<String>(
+            &db,
+            "SELECT behavior_code FROM memory.style_lines WHERE kind = 'behavior'",
+            &[],
+        )
+        .await,
+        "brief_replies"
+    );
+    assert_eq!(
+        q1::<String>(
+            &db,
+            "SELECT status FROM memory.style_lines WHERE kind = 'behavior'",
+            &[],
+        )
+        .await,
+        "candidate"
+    );
+}

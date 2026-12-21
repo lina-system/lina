@@ -751,3 +751,17 @@ pub async fn todo_keeper(
 pub async fn todos_raised(tx: &Transaction<'_>, prefix: &str) -> Result<Vec<TodoId>, StoreError> {
     query_map(tx, OPEN_RAISED, &[&prefix], |row| TodoId(row.get(0))).await
 }
+
+/// Returns whether `agent` currently has any open (non-done, non-stopped) goal.
+pub(crate) async fn has_running_goal(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT FROM goals.goals WHERE agent = $1 AND state NOT IN ('done', 'stopped'))",
+            &[&agent.as_str()],
+        )
+        .await?
+        .get(0))
+}

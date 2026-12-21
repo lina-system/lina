@@ -277,9 +277,9 @@ pub struct StyleLine {
 pub struct RecordedStyle {
     pub style_id: Uuid,
     pub status: StyleStatus,
-    pub support_conversations: i32,
+    pub support_episodes: i32,
     pub support_days: i32,
-    pub contrary_conversations: i32,
+    pub contrary_episodes: i32,
 }
 
 /// Validates a spoken style line against the person's own written message parts.
@@ -399,9 +399,9 @@ pub async fn record_said_evidence(
 ) -> Result<RecordedStyle, StoreError> {
     let row = tx
         .query_one(
-            "SELECT style_id, status, support_conversations, support_days, contrary_conversations
+            "SELECT style_id, status, support_episodes, support_days, contrary_episodes
              FROM memory.record_style_evidence(
-                 $1, 'said', $2, NULL, $3, $4, $5, $6, $7, $8, $9::text::date, $10::text::timestamptz
+                 $1, 'said', $2, NULL, $3, $4, $5, $6, $7, $8, $9, $10::text::date, $11::text::timestamptz
              )",
             &[
                 &person_ref,
@@ -440,7 +440,7 @@ pub async fn record_behavior_evidence(
 ) -> Result<RecordedStyle, StoreError> {
     let row = tx
         .query_one(
-            "SELECT style_id, status, support_conversations, support_days, contrary_conversations
+            "SELECT style_id, status, support_episodes, support_days, contrary_episodes
              FROM memory.record_style_evidence(
                  $1, 'behavior', NULL, $2, $3, $4, $5, $6, $7, NULL, $8, $9::text::date, $10::text::timestamptz
              )",
@@ -504,6 +504,27 @@ pub async fn section_is_fresh(
     Ok(true)
 }
 
+/// Returns whether an assistant reply contains a markdown bulleted or numbered list.
+pub fn has_list(text: &str) -> bool {
+    let items = text
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("- ")
+                || trimmed.starts_with("* ")
+                || trimmed.split_once(". ").is_some_and(|(num, _)| {
+                    !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit())
+                })
+        })
+        .count();
+    items >= 2
+}
+
+/// Returns whether an assistant reply ends by asking the person a question back.
+pub fn asks_question(text: &str) -> bool {
+    text.trim_end().ends_with('?') || text.trim_end().ends_with('？')
+}
+
 /// Compares one conversation exchange and returns deterministic behavioral signals, if any.
 /// Never reads or stores model-generated text.
 pub fn observe_answer(
@@ -536,9 +557,9 @@ fn decode_recorded(row: tokio_postgres::Row) -> RecordedStyle {
     RecordedStyle {
         style_id: row.get(0),
         status: StyleStatus::parse(row.get(1)),
-        support_conversations: row.get(2),
+        support_episodes: row.get(2),
         support_days: row.get(3),
-        contrary_conversations: row.get(4),
+        contrary_episodes: row.get(4),
     }
 }
 

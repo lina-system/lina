@@ -483,6 +483,109 @@ async fn system_with_tastes(
     Ok((text, rendered.rule_receipts().to_vec()))
 }
 
+/// Observes how the person answered the previous assistant reply in an app conversation and records
+/// fixed core behavioral signals (never model-authored prose) into `memory.style_lines`.
+pub(crate) async fn observe_style_reply(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    timezone: &str,
+) -> Result<(), StoreError> {
+    let Some(owner_row) = tx
+        .query_opt(
+            "SELECT message_id,
+                    (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
+                     FROM jsonb_array_elements(coalesce(native #> '{input,parts}', '[]'::jsonb))
+                          WITH ORDINALITY AS p(part, n)
+                     WHERE part->>'type' = 'text'),
+                    ts,
+                    extract(hour FROM ts AT TIME ZONE $2)::integer
+             FROM talk.messages
+             WHERE uid = $1 AND agent_id = public.lina_current_agent()
+               AND role = 'user' AND speaker = 'owner' AND grade = 'owner'
+               AND forgotten_at IS NULL AND NOT (coalesce(native, '{}'::jsonb) ? 'answers')",
+            &[&turn.message, &timezone],
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let owner_id: i64 = owner_row.get(0);
+    let Some(owner_text) = owner_row
+        .get::<_, Option<String>>(1)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Ok(());
+    };
+    let owner_ts: std::time::SystemTime = owner_row.get(2);
+    let hour: i32 = owner_row.get(3);
+    let Some(prev_row) = tx
+        .query_opt(
+            "SELECT content, ts
+             FROM talk.messages
+             WHERE conversation_id = $1 AND agent_id = public.lina_current_agent()
+               AND role = 'assistant' AND content <> '' AND forgotten_at IS NULL
+               AND message_id < $2
+             ORDER BY message_id DESC LIMIT 1",
+            &[&turn.conversation.to_string(), &owner_id],
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let prev_content: String = prev_row.get(0);
+    let prev_ts: std::time::SystemTime = prev_row.get(1);
+    let prev_had_list = crate::memory::style::has_list(&prev_content);
+    let prev_asked_q = crate::memory::style::asks_question(&prev_content);
+    let idle_gap = owner_ts
+        .duration_since(prev_ts)
+        .is_ok_and(|d| d >= model::CACHE_LIFE);
+    let reply_len = if prev_had_list && idle_gap {
+        None
+    } else {
+        Some(owner_text.chars().count())
+    };
+    let signals = crate::memory::style::observe_answer(
+        prev_content.chars().count(),
+        prev_had_list,
+        prev_asked_q,
+        reply_len,
+    );
+    if signals.is_empty() {
+        return Ok(());
+    }
+    let goal = if crate::goals::has_running_goal(tx, &turn.agent).await? {
+        crate::memory::style::GoalContext::GoalRunning
+    } else {
+        crate::memory::style::GoalContext::NoGoal
+    };
+    let time = match hour {
+        5..=11 => crate::memory::style::TimeContext::Morning,
+        12..=16 => crate::memory::style::TimeContext::Afternoon,
+        17..=21 => crate::memory::style::TimeContext::Evening,
+        _ => crate::memory::style::TimeContext::Night,
+    };
+    let context = crate::memory::style::StyleContext {
+        goal,
+        time,
+        state: crate::memory::style::StateContext::Any,
+    };
+    for (code, sign) in signals {
+        crate::memory::style::record_behavior_evidence(
+            tx,
+            "owner",
+            turn.conversation,
+            &turn.message,
+            code,
+            context,
+            sign,
+            None,
+            None,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// Who a user-role row is from. The owner's row is written only from an [`Input`], so every owner row keeps its client
 /// and its parts; the core writes its own words under an [`Opener`] and never carries images.
 #[derive(Clone, Copy)]

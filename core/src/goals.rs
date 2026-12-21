@@ -116,7 +116,7 @@ pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
     stand, todo_keeper, todo_told, todo_went, todos_raised,
 };
-pub(crate) use read::{item_for_board, items_with_contacts};
+pub(crate) use read::{has_running_goal, item_for_board, items_with_contacts};
 pub(crate) use run::{
     Availability, claim_queued, confirm_exit, leave_note, machine_can_take, pin_allows_claim,
     recover_with_contacts, run_round_limit, runs_recover_revoked, take_with_contacts,

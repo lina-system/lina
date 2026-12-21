@@ -117,6 +117,7 @@ CREATE TABLE memory.style_evidence (
     agent_id text NOT NULL,
     style_id uuid NOT NULL REFERENCES memory.style_lines (style_id),
     conversation_id uuid NOT NULL,
+    episode_key text NOT NULL CHECK (btrim(episode_key) <> ''),
     observed_on date NOT NULL,
     source_kind text NOT NULL CHECK (source_kind IN ('correction', 'behavior')),
     message_id bigint NOT NULL,
@@ -181,6 +182,8 @@ $$;
 REVOKE ALL ON FUNCTION memory.style_statement_hash(text, text, text, text, text) FROM PUBLIC, lina_app;
 
 -- 5. Lock and validate a cited owner message inside schema talk (zero cross-domain table reads).
+--    Computes episode_key from conversation_id plus the count of >= 1 hour idle gaps so the single
+--    persistent app conversation still separates independent chat sessions cleanly.
 CREATE FUNCTION talk.lock_style_message_source(
     p_agent_id text,
     p_message_uid text,
@@ -189,13 +192,15 @@ CREATE FUNCTION talk.lock_style_message_source(
     message_id bigint,
     owner_text text,
     source_revision text,
-    observed_on date
+    observed_on date,
+    episode_key text
 )
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
 DECLARE
     v_msg record;
     v_text text;
+    v_episode_key text;
 BEGIN
     SELECT m.message_id, m.native, m.ts, m.xmin
       INTO v_msg
@@ -224,36 +229,55 @@ BEGIN
         RETURN;
     END IF;
 
+    WITH ordered AS (
+        SELECT m.message_id,
+               m.ts,
+               lag(m.ts) OVER (ORDER BY m.message_id) AS prev_ts
+        FROM talk.messages AS m
+        WHERE m.agent_id = p_agent_id
+          AND m.conversation_id = p_conversation_id::text
+          AND m.role IN ('user', 'assistant')
+          AND m.forgotten_at IS NULL
+          AND m.message_id <= v_msg.message_id
+    )
+    SELECT p_conversation_id::text || ':' || coalesce(
+               sum(CASE WHEN prev_ts IS NOT NULL AND ts - prev_ts >= interval '1 hour' THEN 1 ELSE 0 END),
+               0
+           )::text
+      INTO v_episode_key
+    FROM ordered;
+
     RETURN QUERY SELECT
         v_msg.message_id,
         v_text,
         v_msg.message_id::text || ':' || v_msg.xmin::text,
-        coalesce((v_msg.ts AT TIME ZONE 'UTC')::date, current_date);
+        coalesce((v_msg.ts AT TIME ZONE 'UTC')::date, current_date),
+        v_episode_key;
 END $$;
 REVOKE ALL ON FUNCTION talk.lock_style_message_source(text, text, uuid) FROM PUBLIC, lina_app;
 
--- 6. Gate recomputation: 3+ independent conversations, 2+ distinct days, 0 contrary conversations.
+-- 6. Gate recomputation: 3+ independent episodes, 2+ distinct days, 0 contrary episodes.
 --    Demotes adopted -> candidate if surviving evidence drops below gate or 2+ later contrary
---    conversations arrive. Forgotten is terminal.
+--    episodes arrive. Forgotten is terminal.
 CREATE FUNCTION memory.recompute_style_state(
     p_agent_id text,
     p_style_id uuid,
     p_at timestamptz
 ) RETURNS TABLE (
     status text,
-    support_conversations integer,
+    support_episodes integer,
     support_days integer,
-    contrary_conversations integer
+    contrary_episodes integer
 )
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
 DECLARE
     v_at timestamptz := coalesce(p_at, now());
     v_row memory.style_lines%ROWTYPE;
-    v_support_conv integer := 0;
+    v_support_ep integer := 0;
     v_support_days integer := 0;
-    v_contrary_conv integer := 0;
-    v_later_contrary_conv integer := 0;
+    v_contrary_ep integer := 0;
+    v_later_contrary_ep integer := 0;
     v_last_ev timestamptz;
     v_max_seq bigint := 0;
     v_new_status text;
@@ -278,16 +302,16 @@ BEGIN
     WHERE e.agent_id = p_agent_id
       AND e.style_id = p_style_id;
 
-    SELECT coalesce(count(DISTINCT e.conversation_id), 0)::integer,
+    SELECT coalesce(count(DISTINCT e.episode_key), 0)::integer,
            coalesce(count(DISTINCT e.observed_on), 0)::integer
-      INTO v_support_conv, v_support_days
+      INTO v_support_ep, v_support_days
     FROM memory.style_evidence AS e
     WHERE e.agent_id = p_agent_id
       AND e.style_id = p_style_id
       AND e.sign = 1;
 
-    SELECT coalesce(count(DISTINCT e.conversation_id), 0)::integer
-      INTO v_contrary_conv
+    SELECT coalesce(count(DISTINCT e.episode_key), 0)::integer
+      INTO v_contrary_ep
     FROM memory.style_evidence AS e
     WHERE e.agent_id = p_agent_id
       AND e.style_id = p_style_id
@@ -299,22 +323,22 @@ BEGIN
     v_new_adopted_seq := v_row.adopted_after_seq;
 
     IF v_row.status = 'candidate' THEN
-        IF v_support_conv >= 3 AND v_support_days >= 2 AND v_contrary_conv = 0 THEN
+        IF v_support_ep >= 3 AND v_support_days >= 2 AND v_contrary_ep = 0 THEN
             v_new_status := 'adopted';
             v_new_adopted_at := v_at;
             v_new_adopted_on := v_at::date;
             v_new_adopted_seq := v_max_seq;
         END IF;
     ELSIF v_row.status = 'adopted' THEN
-        SELECT coalesce(count(DISTINCT e.conversation_id), 0)::integer
-          INTO v_later_contrary_conv
+        SELECT coalesce(count(DISTINCT e.episode_key), 0)::integer
+          INTO v_later_contrary_ep
         FROM memory.style_evidence AS e
         WHERE e.agent_id = p_agent_id
           AND e.style_id = p_style_id
           AND e.sign = -1
           AND e.evidence_seq > coalesce(v_row.adopted_after_seq, 0);
 
-        IF v_support_conv < 3 OR v_support_days < 2 OR v_later_contrary_conv >= 2 THEN
+        IF v_support_ep < 3 OR v_support_days < 2 OR v_later_contrary_ep >= 2 THEN
             v_new_status := 'candidate';
             v_new_adopted_at := NULL;
             v_new_adopted_on := NULL;
@@ -341,13 +365,13 @@ BEGIN
             v_new_status,
             CASE
                 WHEN v_new_status = 'adopted' THEN 'adoption gate satisfied'
-                WHEN v_later_contrary_conv >= 2 THEN 'two later contrary conversations'
+                WHEN v_later_contrary_ep >= 2 THEN 'two later contrary episodes'
                 ELSE 'surviving evidence below gate'
             END
         );
     END IF;
 
-    RETURN QUERY SELECT v_new_status, v_support_conv, v_support_days, v_contrary_conv;
+    RETURN QUERY SELECT v_new_status, v_support_ep, v_support_days, v_contrary_ep;
 END $$;
 REVOKE ALL ON FUNCTION memory.recompute_style_state(text, uuid, timestamptz) FROM PUBLIC, lina_app;
 
@@ -369,9 +393,9 @@ CREATE FUNCTION memory.record_style_evidence(
 ) RETURNS TABLE (
     style_id uuid,
     status text,
-    support_conversations integer,
+    support_episodes integer,
     support_days integer,
-    contrary_conversations integer
+    contrary_episodes integer
 )
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
@@ -463,10 +487,10 @@ BEGIN
     END IF;
 
     INSERT INTO memory.style_evidence (
-        agent_id, style_id, conversation_id, observed_on, source_kind,
+        agent_id, style_id, conversation_id, episode_key, observed_on, source_kind,
         message_id, message_uid, source_revision, correction_id, sign, created_at
     ) VALUES (
-        v_agent, v_style_id, p_conversation_id, coalesce(p_observed_on, v_src.observed_on), v_source_kind,
+        v_agent, v_style_id, p_conversation_id, v_src.episode_key, coalesce(p_observed_on, v_src.observed_on), v_source_kind,
         v_src.message_id, p_message_uid, v_src.source_revision, p_correction_id, p_sign, v_at
     )
     ON CONFLICT (agent_id, style_id, conversation_id, source_kind, message_id) DO NOTHING;
@@ -478,7 +502,7 @@ BEGIN
     END IF;
 
     RETURN QUERY
-    SELECT v_style_id, r.status, r.support_conversations, r.support_days, r.contrary_conversations
+    SELECT v_style_id, r.status, r.support_episodes, r.support_days, r.contrary_episodes
     FROM memory.recompute_style_state(v_agent, v_style_id, v_at) AS r;
 END $$;
 REVOKE ALL ON FUNCTION memory.record_style_evidence(

@@ -104,9 +104,9 @@ async fn style_lines_enforce_rls_direct_dml_block_and_own_text_source() {
         .await;
     assert_eq!(err_code(reword_err), SqlState::CHECK_VIOLATION);
 
-    let (style_id, status, convs, days): (Uuid, String, i32, i32) = r4(
+    let (style_id, status, episodes, days): (Uuid, String, i32, i32) = r4(
         &a,
-        "SELECT style_id, status, support_conversations, support_days
+        "SELECT style_id, status, support_episodes, support_days
          FROM memory.record_style_evidence(
              'owner', 'said', 'Keep it short.', NULL, 'goal_running', 'any', 'any',
              $1, 'a:own', NULL, 1::smallint, '2026-12-01'::date, '2026-12-01T10:05:00Z'::timestamptz
@@ -115,7 +115,7 @@ async fn style_lines_enforce_rls_direct_dml_block_and_own_text_source() {
     )
     .await;
     assert_eq!(status, "candidate");
-    assert_eq!((convs, days), (1, 1));
+    assert_eq!((episodes, days), (1, 1));
     assert_eq!(
         one::<String>(
             &a,
@@ -157,7 +157,7 @@ async fn style_lines_enforce_rls_direct_dml_block_and_own_text_source() {
 }
 
 #[tokio::test]
-async fn style_gate_requires_three_conversations_two_days_and_permanent_forget_spares_tastes() {
+async fn style_gate_adopts_across_idle_episodes_in_one_app_chat_and_spares_tastes() {
     let (db, owner) = open_owner("style_lines_gate").await;
     let a = agent(&db, "a").await;
     owner
@@ -168,38 +168,58 @@ async fn style_gate_requires_three_conversations_two_days_and_permanent_forget_s
         )
         .await
         .unwrap();
-    // Plant an adopted taste so we prove forgetting a style line never touches world.tastes.
-    let (c1, c2, c3, c4) = (
-        Uuid::new_v4(),
-        Uuid::new_v4(),
-        Uuid::new_v4(),
-        Uuid::new_v4(),
-    );
+    // Single persistent app conversation (respecting conversations_one_app).
+    let app_conv = Uuid::new_v4();
+    let order_conv = Uuid::new_v4();
     let m1 = seed_msg(
         &owner,
         "a",
-        c1,
+        app_conv,
         ("app", "complete"),
         "a:m1",
         serde_json::json!([{"type": "text", "text": "Keep it short."}]),
         "2026-12-01T09:00:00Z",
     )
     .await;
+    // Only 5 minutes later -> same episode!
     seed_msg(
         &owner,
         "a",
-        c2,
-        ("goal", "complete"),
+        app_conv,
+        ("app", "complete"),
+        "a:m1b",
+        serde_json::json!([{"type": "text", "text": "Keep it short."}]),
+        "2026-12-01T09:05:00Z",
+    )
+    .await;
+    // 2 hours later, same day -> episode 2, still day 1.
+    seed_msg(
+        &owner,
+        "a",
+        app_conv,
+        ("app", "complete"),
         "a:m2",
+        serde_json::json!([{"type": "text", "text": "Keep it short."}]),
+        "2026-12-01T11:30:00Z",
+    )
+    .await;
+    // 3 hours later, same day -> episode 3, still day 1 (needs 2+ distinct days).
+    seed_msg(
+        &owner,
+        "a",
+        app_conv,
+        ("app", "complete"),
+        "a:m2b",
         serde_json::json!([{"type": "text", "text": "Keep it short."}]),
         "2026-12-01T15:00:00Z",
     )
     .await;
+    // Next day -> episode 4, day 2 -> adopts!
     seed_msg(
         &owner,
         "a",
-        c3,
-        ("goal", "complete"),
+        app_conv,
+        ("app", "complete"),
         "a:m3",
         serde_json::json!([{"type": "text", "text": "Keep it short."}]),
         "2026-12-02T09:00:00Z",
@@ -208,7 +228,7 @@ async fn style_gate_requires_three_conversations_two_days_and_permanent_forget_s
     let order_msg = seed_msg(
         &owner,
         "a",
-        c4,
+        order_conv,
         ("goal", "running"),
         "a:m4",
         serde_json::json!([{"type": "text", "text": "Forget that style line."}]),
@@ -226,47 +246,136 @@ async fn style_gate_requires_three_conversations_two_days_and_permanent_forget_s
         .await
         .unwrap();
 
-    // 1st conversation -> candidate
-    let (style_id, st1): (Uuid, String) = r2(
-        &a,
-        "SELECT style_id, status FROM memory.record_style_evidence(
-            'owner', 'said', 'Keep it short.', NULL, 'goal_running', 'any', 'any',
-            $1, 'a:m1', NULL, 1::smallint, '2026-12-01'::date, '2026-12-01T09:00:00Z'::timestamptz
-        )",
-        &[&c1],
-    )
-    .await;
-    assert_eq!(st1, "candidate");
+    // Exercise the Rust SQL wrappers directly so parameter bindings are verified on real Postgres.
+    let store = lina_core::store::Store::connect(&db.app_dsn(), 4)
+        .await
+        .unwrap();
+    let alpha = lina_core::store::AgentId::new("a");
+    let ctx = lina_core::memory::style::StyleContext {
+        goal: lina_core::memory::style::GoalContext::GoalRunning,
+        time: lina_core::memory::style::TimeContext::Any,
+        state: lina_core::memory::style::StateContext::Any,
+    };
+    let style_id = store
+        .scoped(&alpha, async |tx| {
+            let r1 = lina_core::memory::style::record_said_evidence(
+                tx,
+                "owner",
+                app_conv,
+                "a:m1",
+                "Keep it short.",
+                ctx,
+                None,
+                1,
+                Some("2026-12-01"),
+                Some("2026-12-01T09:00:00Z"),
+            )
+            .await?;
+            assert_eq!(r1.status, lina_core::memory::style::StyleStatus::Candidate);
+            assert_eq!((r1.support_episodes, r1.support_days), (1, 1));
 
-    // 2nd conversation same day -> still candidate
-    let st2: String = one(
-        &a,
-        "SELECT status FROM memory.record_style_evidence(
-            'owner', 'said', 'Keep it short.', NULL, 'goal_running', 'any', 'any',
-            $1, 'a:m2', NULL, 1::smallint, '2026-12-01'::date, '2026-12-01T15:00:00Z'::timestamptz
-        )",
-        &[&c2],
-    )
-    .await;
-    assert_eq!(st2, "candidate");
+            // 5 minutes later in same episode -> still 1 episode, 1 day.
+            let r1b = lina_core::memory::style::record_said_evidence(
+                tx,
+                "owner",
+                app_conv,
+                "a:m1b",
+                "Keep it short.",
+                ctx,
+                None,
+                1,
+                Some("2026-12-01"),
+                Some("2026-12-01T09:05:00Z"),
+            )
+            .await?;
+            assert_eq!(r1b.status, lina_core::memory::style::StyleStatus::Candidate);
+            assert_eq!((r1b.support_episodes, r1b.support_days), (1, 1));
 
-    // 3rd conversation next day -> adopted!
-    let st3: String = one(
-        &a,
-        "SELECT status FROM memory.record_style_evidence(
-            'owner', 'said', 'Keep it short.', NULL, 'goal_running', 'any', 'any',
-            $1, 'a:m3', NULL, 1::smallint, '2026-12-02'::date, '2026-12-02T09:00:00Z'::timestamptz
-        )",
-        &[&c3],
-    )
-    .await;
-    assert_eq!(st3, "adopted");
+            // 2 hours later same day -> 2 episodes, 1 day -> still candidate.
+            let r2 = lina_core::memory::style::record_said_evidence(
+                tx,
+                "owner",
+                app_conv,
+                "a:m2",
+                "Keep it short.",
+                ctx,
+                None,
+                1,
+                Some("2026-12-01"),
+                Some("2026-12-01T11:30:00Z"),
+            )
+            .await?;
+            assert_eq!(r2.status, lina_core::memory::style::StyleStatus::Candidate);
+            assert_eq!((r2.support_episodes, r2.support_days), (2, 1));
 
-    // Source message withdrawal drops surviving evidence below gate -> demotes to candidate.
+            // 3rd episode same day -> 3 episodes, 1 day -> still candidate.
+            let r2b = lina_core::memory::style::record_said_evidence(
+                tx,
+                "owner",
+                app_conv,
+                "a:m2b",
+                "Keep it short.",
+                ctx,
+                None,
+                1,
+                Some("2026-12-01"),
+                Some("2026-12-01T15:00:00Z"),
+            )
+            .await?;
+            assert_eq!(r2b.status, lina_core::memory::style::StyleStatus::Candidate);
+            assert_eq!((r2b.support_episodes, r2b.support_days), (3, 1));
+
+            // Next day -> 4 episodes, 2 days -> adopted!
+            let r3 = lina_core::memory::style::record_said_evidence(
+                tx,
+                "owner",
+                app_conv,
+                "a:m3",
+                "Keep it short.",
+                ctx,
+                None,
+                1,
+                Some("2026-12-02"),
+                Some("2026-12-02T09:00:00Z"),
+            )
+            .await?;
+            assert_eq!(r3.status, lina_core::memory::style::StyleStatus::Adopted);
+            assert_eq!((r3.support_episodes, r3.support_days), (4, 2));
+
+            // Also verify record_behavior_evidence parameter binding executes cleanly.
+            let rb = lina_core::memory::style::record_behavior_evidence(
+                tx,
+                "owner",
+                app_conv,
+                "a:m1",
+                lina_core::memory::style::BehaviorCode::BriefReplies,
+                ctx,
+                1,
+                Some("2026-12-01"),
+                Some("2026-12-01T09:00:00Z"),
+            )
+            .await?;
+            assert_eq!(rb.status, lina_core::memory::style::StyleStatus::Candidate);
+
+            Ok(r1.style_id)
+        })
+        .await
+        .unwrap();
+
+    // Source withdrawal drops surviving distinct episodes below 3 -> demotes to candidate.
     owner
         .execute(
             "UPDATE talk.messages SET forgotten_at = '2026-12-02T12:00:00Z'::timestamptz WHERE message_id = $1",
             &[&m1],
+        )
+        .await
+        .unwrap();
+    // Wait: m1b stays live in the same episode; also forgetting m1b, m2, m2b drops below 3.
+    owner
+        .execute(
+            "UPDATE talk.messages SET forgotten_at = '2026-12-02T12:05:00Z'::timestamptz
+             WHERE uid IN ('a:m1b', 'a:m2')",
+            &[],
         )
         .await
         .unwrap();
@@ -310,9 +419,9 @@ async fn style_gate_requires_three_conversations_two_days_and_permanent_forget_s
         &a,
         "SELECT status FROM memory.record_style_evidence(
             'owner', 'said', 'Keep it short.', NULL, 'goal_running', 'any', 'any',
-            $1, 'a:m2', NULL, 1::smallint, '2026-12-04'::date, '2026-12-04T09:00:00Z'::timestamptz
+            $1, 'a:m3', NULL, 1::smallint, '2026-12-04'::date, '2026-12-04T09:00:00Z'::timestamptz
         )",
-        &[&c2],
+        &[&app_conv],
     )
     .await;
     assert_eq!(reproposed, "forgotten");
