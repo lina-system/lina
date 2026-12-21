@@ -6,11 +6,17 @@
 --     memory.forget_page from 0321_forget_source.sql, then DROP FUNCTION
 --     talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[]),
 --     memory.withdraw_summaries_returning(uuid),
---     talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], text[], text[]),
---     talk.redact_external_tool_msg(text, text[], text[], text[], text[], text[], text[], text[], text[], text[]),
---     talk.redact_tool_payload(text, text[], text[], text[], text[], text[], text[], text[], text[], text[]),
---     talk.redact_tool_slice(text, text[], text[], text[], text[], text[], text[], text[], text[], text[]),
---     talk.forgotten_json_secrets(text, text[], text[], text[], text[], text[], text[], text[], text[]),
+--     talk.collect_redaction_spans(text, text[], text[], text[], text[], text[], text[], text[], text[], jsonb),
+--     talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], text[]),
+--     talk.redact_external_tool_msg(text, text[], text[], text[], text[], text[], text[], text[], text[]),
+--     talk.redact_tool_payload(text, text[], text[], text[], text[], text[], text[], text[], text[]),
+--     talk.redact_tool_slice(text, text[], text[], text[], text[], text[], text[], text[], text[]),
+--     talk.external_block_spans(text, text[], text[], text[]),
+--     talk.clip_spans_to_slice(text, jsonb, text, integer),
+--     talk.escape_external_with_spans(text, jsonb),
+--     talk.json_encode_span_map(text, jsonb, integer),
+--     talk.apply_text_spans(text, jsonb),
+--     talk.json_string_val_span(text, integer, text),
 --     talk.try_jsonb(text),
 --     talk.redact_page_text(text, text[], boolean, text[]),
 --     talk.redact_external_block(text, text[], text[], text[]).
@@ -171,206 +177,354 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION talk.redact_page_text(text, text[], boolean, text[]) FROM PUBLIC;
 
--- Extract the quoted strings about to be redacted from a tool JSON row so paginated
--- character slices of that message can redact split fragments without erasing kept slices.
-CREATE FUNCTION talk.forgotten_json_secrets(
+-- Return 1-based [val_start, val_end) bounds of a JSON string property's raw value content
+-- at the object depth starting at search_from, skipping nested values and string literals.
+CREATE FUNCTION talk.json_string_val_span(
     raw text,
-    gone_lines text[],
-    gone_spans text[],
-    gone_pages text[],
-    cleared_pages text[],
-    gone_sums text[],
-    gone_msgs text[],
-    touched_pages text[] DEFAULT '{}',
-    gone_entries text[] DEFAULT '{}'
-) RETURNS text[]
+    search_from integer,
+    key_name text
+) RETURNS integer[]
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    doc jsonb;
-    gone_direct_refs text[];
-    gone_ext_refs text[];
-    secrets text[] := '{}';
+    total_len integer := length(raw);
+    i integer := search_from;
+    depth integer := 0;
+    ch text;
+    k_start integer;
+    k_end integer;
+    k_text text;
+    v_start integer;
+BEGIN
+    IF raw IS NULL OR key_name IS NULL OR i < 1 OR i > total_len THEN
+        RETURN NULL;
+    END IF;
+    IF substr(raw, i, 1) = '{' THEN
+        i := i + 1;
+    END IF;
+    WHILE i <= total_len LOOP
+        ch := substr(raw, i, 1);
+        IF ch IN ('{', '[') THEN
+            depth := depth + 1;
+            i := i + 1;
+        ELSIF ch IN ('}', ']') THEN
+            EXIT WHEN depth = 0;
+            depth := depth - 1;
+            i := i + 1;
+        ELSIF ch = '"' THEN
+            k_start := i + 1;
+            i := k_start;
+            WHILE i <= total_len LOOP
+                ch := substr(raw, i, 1);
+                IF ch = '\' THEN
+                    i := i + 2;
+                ELSIF ch = '"' THEN
+                    EXIT;
+                ELSE
+                    i := i + 1;
+                END IF;
+            END LOOP;
+            EXIT WHEN i > total_len;
+            k_end := i;
+            i := i + 1;
+            IF depth = 0 THEN
+                k_text := substr(raw, k_start, k_end - k_start);
+                IF k_text = key_name THEN
+                    WHILE i <= total_len AND substr(raw, i, 1) IN (' ', E'\t', E'\r', E'\n') LOOP
+                        i := i + 1;
+                    END LOOP;
+                    IF i <= total_len AND substr(raw, i, 1) = ':' THEN
+                        i := i + 1;
+                        WHILE i <= total_len AND substr(raw, i, 1) IN (' ', E'\t', E'\r', E'\n') LOOP
+                            i := i + 1;
+                        END LOOP;
+                        IF i <= total_len AND substr(raw, i, 1) = '"' THEN
+                            v_start := i + 1;
+                            i := v_start;
+                            WHILE i <= total_len LOOP
+                                ch := substr(raw, i, 1);
+                                IF ch = '\' THEN
+                                    i := i + 2;
+                                ELSIF ch = '"' THEN
+                                    RETURN ARRAY[v_start, i];
+                                ELSE
+                                    i := i + 1;
+                                END IF;
+                            END LOOP;
+                            RETURN NULL;
+                        END IF;
+                    END IF;
+                END IF;
+            END IF;
+        ELSE
+            i := i + 1;
+        END IF;
+    END LOOP;
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION talk.json_string_val_span(text, integer, text) FROM PUBLIC;
+
+-- Apply 1-based [start, end, repl] spans to raw text, merging overlaps and preserving
+-- everything outside the spans byte-for-byte.
+CREATE FUNCTION talk.apply_text_spans(raw text, spans jsonb) RETURNS text
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
     elem jsonb;
+    merged jsonb := '[]'::jsonb;
+    cur_s integer := NULL;
+    cur_e integer := NULL;
+    cur_r text := '';
+    s integer;
+    e integer;
+    r text;
+    out_text text := raw;
+    idx integer;
+BEGIN
+    IF raw IS NULL OR spans IS NULL OR jsonb_typeof(spans) <> 'array' OR jsonb_array_length(spans) = 0 THEN
+        RETURN raw;
+    END IF;
+    FOR elem IN
+        SELECT value FROM jsonb_array_elements(spans) AS t(value)
+        ORDER BY (value ->> 0)::integer ASC, (value ->> 1)::integer ASC
+    LOOP
+        s := (elem ->> 0)::integer;
+        e := (elem ->> 1)::integer;
+        r := elem ->> 2;
+        CONTINUE WHEN e <= s OR substr(raw, s, e - s) = r;
+        IF cur_s IS NULL THEN
+            cur_s := s; cur_e := e; cur_r := r;
+        ELSIF s < cur_e THEN
+            cur_e := greatest(cur_e, e);
+            IF cur_r = '' AND r <> '' THEN
+                cur_r := r;
+            END IF;
+        ELSE
+            merged := merged || jsonb_build_array(jsonb_build_array(cur_s, cur_e, cur_r));
+            cur_s := s; cur_e := e; cur_r := r;
+        END IF;
+    END LOOP;
+    IF cur_s IS NOT NULL THEN
+        merged := merged || jsonb_build_array(jsonb_build_array(cur_s, cur_e, cur_r));
+    END IF;
+    IF jsonb_array_length(merged) = 0 THEN
+        RETURN raw;
+    END IF;
+    FOR idx IN REVERSE (jsonb_array_length(merged) - 1)..0 LOOP
+        elem := merged -> idx;
+        s := (elem ->> 0)::integer;
+        e := (elem ->> 1)::integer;
+        r := elem ->> 2;
+        out_text := substr(out_text, 1, s - 1) || r || substr(out_text, e);
+    END LOOP;
+    RETURN out_text;
+END $$;
+REVOKE ALL ON FUNCTION talk.apply_text_spans(text, jsonb) FROM PUBLIC;
+
+-- Map 1-based spans inside a decoded string into raw JSON string coordinates starting at val_start.
+CREATE FUNCTION talk.json_encode_span_map(
+    plain text,
+    spans jsonb,
+    val_start integer
+) RETURNS jsonb
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    elem jsonb;
+    out_spans jsonb := '[]'::jsonb;
+    s integer;
+    e integer;
+    r text;
+    j_s integer;
+    j_e integer;
+    j_r text;
+BEGIN
+    IF spans IS NULL OR jsonb_typeof(spans) <> 'array' OR jsonb_array_length(spans) = 0 THEN
+        RETURN '[]'::jsonb;
+    END IF;
+    FOR elem IN SELECT value FROM jsonb_array_elements(spans) LOOP
+        s := (elem ->> 0)::integer;
+        e := (elem ->> 1)::integer;
+        r := elem ->> 2;
+        j_s := val_start + length(to_jsonb(substr(plain, 1, s - 1))::text) - 2;
+        j_e := val_start + length(to_jsonb(substr(plain, 1, e - 1))::text) - 2;
+        j_r := substr(to_jsonb(r)::text, 2, length(to_jsonb(r)::text) - 2);
+        out_spans := out_spans || jsonb_build_array(jsonb_build_array(j_s, j_e, j_r));
+    END LOOP;
+    RETURN out_spans;
+END $$;
+REVOKE ALL ON FUNCTION talk.json_encode_span_map(text, jsonb, integer) FROM PUBLIC;
+
+-- Mirror open.rs's <external-data> fence escaping while shifting 1-based span offsets accordingly.
+CREATE FUNCTION talk.escape_external_with_spans(
+    raw text,
+    spans jsonb
+) RETURNS jsonb
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    rest text := raw;
+    out_text text := '';
+    tag text;
+    tag_pos integer;
+    orig_pos integer := 1;
+    lt_positions integer[] := '{}';
+    shifted jsonb := '[]'::jsonb;
+    elem jsonb;
+    s integer;
+    e integer;
+    shift_s integer;
+    shift_e integer;
+    lt_p integer;
+BEGIN
+    LOOP
+        tag := substring(rest FROM '(?i)<\s*/?\s*external-data');
+        EXIT WHEN tag IS NULL;
+        tag_pos := strpos(rest, tag);
+        lt_positions := array_append(lt_positions, orig_pos + tag_pos - 1);
+        out_text := out_text || substr(rest, 1, tag_pos - 1) || '&lt;' || substr(tag, 2);
+        rest := substr(rest, tag_pos + length(tag));
+        orig_pos := orig_pos + tag_pos + length(tag) - 1;
+    END LOOP;
+    IF cardinality(lt_positions) = 0 THEN
+        RETURN jsonb_build_object('text', raw, 'spans', coalesce(spans, '[]'::jsonb));
+    END IF;
+    out_text := out_text || rest;
+    FOR elem IN SELECT value FROM jsonb_array_elements(coalesce(spans, '[]'::jsonb)) LOOP
+        s := (elem ->> 0)::integer;
+        e := (elem ->> 1)::integer;
+        shift_s := 0;
+        shift_e := 0;
+        FOREACH lt_p IN ARRAY lt_positions LOOP
+            IF lt_p < s THEN
+                shift_s := shift_s + 3;
+            END IF;
+            IF lt_p < e THEN
+                shift_e := shift_e + 3;
+            END IF;
+        END LOOP;
+        shifted := shifted || jsonb_build_array(jsonb_build_array(s + shift_s, e + shift_e, elem ->> 2));
+    END LOOP;
+    RETURN jsonb_build_object('text', out_text, 'spans', shifted);
+END $$;
+REVOKE ALL ON FUNCTION talk.escape_external_with_spans(text, jsonb) FROM PUBLIC;
+
+-- Clip an originating message's redacted spans to a proven slice offset inside it.
+-- Returns '[]' when the slice is located with zero overlap, or NULL if unlocated.
+CREATE FUNCTION talk.clip_spans_to_slice(
+    orig text,
+    spans jsonb,
+    slice text,
+    next_off integer
+) RETURNS jsonb
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    s_len integer := length(coalesce(slice, ''));
+    o_len integer := length(coalesce(orig, ''));
+    pos integer := NULL;
+    first_hit integer;
+    slice_end integer;
+    elem jsonb;
+    s integer;
+    e integer;
+    clipped jsonb := '[]'::jsonb;
+BEGIN
+    IF orig IS NULL OR slice IS NULL OR s_len = 0 THEN
+        RETURN NULL;
+    END IF;
+    IF next_off IS NOT NULL AND next_off >= 8000
+        AND substr(orig, next_off - 8000 + 1, s_len) = slice
+    THEN
+        pos := next_off - 8000 + 1;
+    ELSIF next_off IS NULL AND s_len <= o_len AND right(orig, s_len) = slice THEN
+        pos := o_len - s_len + 1;
+    ELSE
+        first_hit := strpos(orig, slice);
+        IF first_hit > 0 AND strpos(substr(orig, first_hit + 1), slice) = 0 THEN
+            pos := first_hit;
+        END IF;
+    END IF;
+    IF pos IS NULL THEN
+        RETURN NULL;
+    END IF;
+    slice_end := pos + s_len;
+    FOR elem IN SELECT value FROM jsonb_array_elements(coalesce(spans, '[]'::jsonb)) LOOP
+        s := (elem ->> 0)::integer;
+        e := (elem ->> 1)::integer;
+        IF e <= pos OR s >= slice_end THEN
+            CONTINUE;
+        END IF;
+        clipped := clipped || jsonb_build_array(
+            jsonb_build_array(greatest(s, pos) - pos + 1, least(e, slice_end) - pos + 1, elem ->> 2)
+        );
+    END LOOP;
+    RETURN clipped;
+END $$;
+REVOKE ALL ON FUNCTION talk.clip_spans_to_slice(text, jsonb, text, integer) FROM PUBLIC;
+
+-- Compute 1-based spans replacing each forgotten item's quoted lines inside an <external-data> block.
+CREATE FUNCTION talk.external_block_spans(
+    block text,
+    gone_refs text[],
+    gone_pages text[],
+    gone_spans text[]
+) RETURNS jsonb
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
     lines text[];
-    prefix_lines text[];
-    prefix_text text;
-    line_buf text[];
-    in_lines boolean;
-    in_gone_line boolean;
     ln text;
+    off integer := 1;
     hdr text[];
     src text;
     origin text;
     redacting boolean := false;
-    val text;
+    run_start integer := NULL;
+    run_end integer := NULL;
+    out_spans jsonb := '[]'::jsonb;
 BEGIN
-    doc := talk.try_jsonb(raw);
-    IF doc IS NULL THEN
-        RETURN secrets;
+    IF block IS NULL OR block = '' THEN
+        RETURN out_spans;
     END IF;
-    IF jsonb_typeof(doc) <> 'object' THEN
-        RETURN secrets;
+    lines := string_to_array(block, E'\n');
+    FOREACH ln IN ARRAY lines LOOP
+        hdr := regexp_match(ln, '^\[[0-9]+\] source: (.*?) \| date: .*? \| from: (.*)$');
+        IF hdr IS NOT NULL THEN
+            IF run_start IS NOT NULL THEN
+                out_spans := out_spans || jsonb_build_array(
+                    jsonb_build_array(run_start, run_end, '> This item was forgotten.')
+                );
+                run_start := NULL;
+            END IF;
+            src := btrim(hdr[1]);
+            origin := btrim(hdr[2]);
+            redacting := (src = ANY(gone_refs))
+                OR (starts_with(origin, 'line of page:')
+                    AND split_part(substr(origin, 9), ', ', 1) = ANY(gone_pages))
+                OR (strpos(origin, 'passages ') > 0
+                    AND string_to_array(split_part(origin, 'passages ', 2), ' ') && gone_spans);
+        ELSIF redacting AND starts_with(ln, '>') THEN
+            IF run_start IS NULL THEN
+                run_start := off;
+            END IF;
+            run_end := off + length(ln);
+        ELSE
+            IF run_start IS NOT NULL THEN
+                out_spans := out_spans || jsonb_build_array(
+                    jsonb_build_array(run_start, run_end, '> This item was forgotten.')
+                );
+                run_start := NULL;
+            END IF;
+            redacting := false;
+        END IF;
+        off := off + length(ln) + 1;
+    END LOOP;
+    IF run_start IS NOT NULL THEN
+        out_spans := out_spans || jsonb_build_array(
+            jsonb_build_array(run_start, run_end, '> This item was forgotten.')
+        );
     END IF;
-    -- Exclude gone_msgs so kept hits inside a reopened search/open message never become whole secrets.
-    gone_direct_refs := gone_lines || gone_spans || gone_pages || gone_sums;
-    gone_ext_refs := gone_direct_refs || gone_msgs || cleared_pages;
-
-    IF doc ? 'ref' THEN
-        IF (doc ->> 'ref') = ANY(gone_direct_refs) THEN
-            IF jsonb_typeof(doc -> 'text') = 'string'
-                AND doc ->> 'text' <> '' AND doc ->> 'text' <> 'This item was forgotten.'
-            THEN
-                secrets := array_append(secrets, doc ->> 'text');
-            END IF;
-            IF jsonb_typeof(doc -> 'external') = 'string' THEN
-                lines := string_to_array(doc ->> 'external', E'\n');
-                FOREACH ln IN ARRAY lines LOOP
-                    hdr := regexp_match(ln, '^\[[0-9]+\] source: (.*?) \| date: .*? \| from: (.*)$');
-                    IF hdr IS NOT NULL THEN
-                        src := btrim(hdr[1]);
-                        origin := btrim(hdr[2]);
-                        redacting := (src = ANY(gone_ext_refs))
-                            OR (starts_with(origin, 'line of page:')
-                                AND split_part(substr(origin, 9), ', ', 1) = ANY(gone_pages))
-                            OR (strpos(origin, 'passages ') > 0
-                                AND string_to_array(split_part(origin, 'passages ', 2), ' ') && gone_spans);
-                    ELSIF redacting AND starts_with(ln, '>') THEN
-                        val := CASE WHEN starts_with(ln, '> ') THEN substr(ln, 3) ELSE substr(ln, 2) END;
-                        IF val <> '' AND val <> 'This item was forgotten.' THEN
-                            secrets := array_append(secrets, val);
-                        END IF;
-                    ELSE
-                        redacting := false;
-                    END IF;
-                END LOOP;
-            END IF;
-        END IF;
-        IF (doc ->> 'kind') = 'line' AND (doc ->> 'replaced_by') = ANY(gone_lines)
-            AND jsonb_typeof(doc -> 'now') = 'string'
-            AND doc ->> 'now' <> '' AND doc ->> 'now' <> 'This item was forgotten.'
-        THEN
-            secrets := array_append(secrets, doc ->> 'now');
-        END IF;
-        IF (doc ->> 'kind') = 'page' AND jsonb_typeof(doc -> 'text') = 'string' THEN
-            lines := string_to_array(doc ->> 'text', E'\n');
-            prefix_lines := '{}';
-            line_buf := '{}';
-            in_lines := false;
-            in_gone_line := false;
-            FOREACH ln IN ARRAY lines LOOP
-                IF NOT in_lines THEN
-                    IF ln ~ '^\[line:[0-9]+\] ' THEN
-                        in_lines := true;
-                        IF cardinality(prefix_lines) > 0 THEN
-                            prefix_text := array_to_string(prefix_lines, E'\n');
-                            IF btrim(prefix_text) <> ''
-                                AND prefix_text <> 'This item was forgotten.'
-                                AND prefix_text <> E'This item was forgotten.\n'
-                                AND (
-                                    (doc ->> 'ref') = ANY(cleared_pages)
-                                    OR ((doc ->> 'ref') = ANY(coalesce(touched_pages, '{}'))
-                                        AND EXISTS (
-                                            SELECT 1 FROM unnest(coalesce(gone_entries, '{}')) AS g
-                                            WHERE right(g, length(prefix_text)) = prefix_text
-                                        ))
-                                )
-                            THEN
-                                secrets := array_append(secrets, regexp_replace(prefix_text, E'\n+$', ''));
-                            END IF;
-                        END IF;
-                    ELSE
-                        prefix_lines := array_append(prefix_lines, ln);
-                        CONTINUE;
-                    END IF;
-                END IF;
-                IF ln ~ '^\[line:[0-9]+\] ' THEN
-                    IF in_gone_line AND cardinality(line_buf) > 0 THEN
-                        val := array_to_string(line_buf, E'\n');
-                        IF val <> '' AND val <> 'This item was forgotten.' THEN
-                            secrets := array_append(secrets, val);
-                        END IF;
-                    END IF;
-                    IF substring(ln FROM '^\[(line:[0-9]+)\] ') = ANY(gone_lines) THEN
-                        in_gone_line := true;
-                        line_buf := ARRAY[regexp_replace(ln, '^\[line:[0-9]+\] ', '')];
-                    ELSE
-                        in_gone_line := false;
-                        line_buf := '{}';
-                    END IF;
-                ELSIF in_gone_line THEN
-                    line_buf := array_append(line_buf, ln);
-                END IF;
-            END LOOP;
-            IF in_gone_line AND cardinality(line_buf) > 0 THEN
-                val := array_to_string(line_buf, E'\n');
-                IF val <> '' AND val <> 'This item was forgotten.' THEN
-                    secrets := array_append(secrets, val);
-                END IF;
-            ELSIF NOT in_lines AND cardinality(prefix_lines) > 0 THEN
-                prefix_text := array_to_string(prefix_lines, E'\n');
-                IF btrim(prefix_text) <> '' AND prefix_text <> 'This item was forgotten.'
-                    AND (
-                        (doc ->> 'ref') = ANY(cleared_pages)
-                        OR ((doc ->> 'ref') = ANY(coalesce(touched_pages, '{}'))
-                            AND EXISTS (
-                                SELECT 1 FROM unnest(coalesce(gone_entries, '{}')) AS g
-                                WHERE strpos(g, prefix_text) > 0
-                            ))
-                    )
-                THEN
-                    secrets := array_append(secrets, prefix_text);
-                END IF;
-            END IF;
-        END IF;
-    ELSE
-        IF jsonb_typeof(doc -> 'hits') = 'array' THEN
-            FOR elem IN SELECT value FROM jsonb_array_elements(doc -> 'hits') LOOP
-                IF jsonb_typeof(elem) = 'object'
-                    AND jsonb_typeof(elem -> 'excerpt') = 'string'
-                    AND elem ->> 'excerpt' <> '' AND elem ->> 'excerpt' <> 'This item was forgotten.'
-                    AND (
-                        (elem ->> 'ref') = ANY(gone_ext_refs)
-                        OR (elem ->> 'page') = ANY(gone_pages)
-                        OR (jsonb_typeof(elem -> 'spans') = 'array'
-                            AND EXISTS (
-                                SELECT 1 FROM jsonb_array_elements_text(elem -> 'spans') AS sp
-                                WHERE sp = ANY(gone_spans)
-                            ))
-                    )
-                THEN
-                    secrets := array_append(secrets, elem ->> 'excerpt');
-                END IF;
-            END LOOP;
-        END IF;
-        IF jsonb_typeof(doc -> 'external') = 'string' THEN
-            lines := string_to_array(doc ->> 'external', E'\n');
-            FOREACH ln IN ARRAY lines LOOP
-                hdr := regexp_match(ln, '^\[[0-9]+\] source: (.*?) \| date: .*? \| from: (.*)$');
-                IF hdr IS NOT NULL THEN
-                    src := btrim(hdr[1]);
-                    origin := btrim(hdr[2]);
-                    redacting := (src = ANY(gone_ext_refs))
-                        OR (starts_with(origin, 'line of page:')
-                            AND split_part(substr(origin, 9), ', ', 1) = ANY(gone_pages))
-                        OR (strpos(origin, 'passages ') > 0
-                            AND string_to_array(split_part(origin, 'passages ', 2), ' ') && gone_spans);
-                ELSIF redacting AND starts_with(ln, '>') THEN
-                    val := CASE WHEN starts_with(ln, '> ') THEN substr(ln, 3) ELSE substr(ln, 2) END;
-                    IF val <> '' AND val <> 'This item was forgotten.' THEN
-                        secrets := array_append(secrets, val);
-                    END IF;
-                ELSE
-                    redacting := false;
-                END IF;
-            END LOOP;
-        END IF;
-    END IF;
-    RETURN secrets;
+    RETURN out_spans;
 END $$;
-REVOKE ALL ON FUNCTION talk.forgotten_json_secrets(text, text[], text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.external_block_spans(text, text[], text[], text[]) FROM PUBLIC;
 
--- Selectively redact a character slice of a >8000-char tool result so slices holding only
--- kept hits remain untouched while forgotten complete hits, page entries, and split fragments are redacted.
+-- Structural-only fallback for non-canonical or unlocated slices: only redacts items that carry
+-- explicit ref/line/page/source provenance (never text-only suffix or prefix equality).
 CREATE FUNCTION talk.redact_tool_slice(
     slice text,
     gone_lines text[],
@@ -379,7 +533,6 @@ CREATE FUNCTION talk.redact_tool_slice(
     cleared_pages text[],
     gone_sums text[],
     gone_msgs text[],
-    gone_secrets text[],
     touched_pages text[] DEFAULT '{}',
     gone_entries text[] DEFAULT '{}'
 ) RETURNS text
@@ -414,10 +567,6 @@ DECLARE
     src text;
     origin text;
     redacting boolean := false;
-    sec text;
-    sec_json text;
-    frag text;
-    body_tail text;
     changed boolean := false;
 BEGIN
     IF slice IS NULL OR slice = '' THEN
@@ -425,17 +574,6 @@ BEGIN
     END IF;
     gone_refs := gone_lines || gone_spans || gone_pages || gone_sums || gone_msgs;
     gone_ext_refs := gone_refs || cleared_pages;
-
-    -- Whole slice falls inside one forgotten string.
-    IF btrim(slice) <> '' AND slice <> 'This item was forgotten.' THEN
-        FOREACH sec IN ARRAY coalesce(gone_secrets, '{}') LOOP
-            CONTINUE WHEN sec IS NULL OR sec = '';
-            sec_json := substr(to_jsonb(sec)::text, 2, length(to_jsonb(sec)::text) - 2);
-            IF strpos(sec_json, slice) > 0 THEN
-                RETURN 'This item was forgotten.';
-            END IF;
-        END LOOP;
-    END IF;
 
     -- 1. Redact complete flat JSON hit objects inside the slice.
     rest := slice;
@@ -594,7 +732,6 @@ BEGIN
             END IF;
         END IF;
         rebuilt := array_to_string(out_segs, '\n');
-        out_segs := '{}';
     ELSIF strpos(rebuilt, '\n') > 0 OR strpos(rebuilt, '[line:') > 0 THEN
         segs := string_to_array(rebuilt, '\n');
         FOREACH seg IN ARRAY segs LOOP
@@ -646,48 +783,14 @@ BEGIN
         rebuilt := array_to_string(out_segs, '\n');
     END IF;
 
-    -- 3. Redact split leading/trailing fragments belonging to a forgotten value from this message.
-    FOREACH sec IN ARRAY coalesce(gone_secrets, '{}') LOOP
-        CONTINUE WHEN sec IS NULL OR sec = '';
-        sec_json := substr(to_jsonb(sec)::text, 2, length(to_jsonb(sec)::text) - 2);
-
-        frag := substring(rebuilt FROM '(?:"(?:excerpt|text|now)"\s*:\s*"|> )((?:\\.|[^"\\])+)$');
-        IF frag IS NOT NULL AND frag <> 'This item was forgotten.' AND starts_with(sec_json, frag) THEN
-            rebuilt := substr(rebuilt, 1, length(rebuilt) - length(frag)) || 'This item was forgotten.';
-            changed := true;
-        END IF;
-
-        IF NOT starts_with(rebuilt, '{"') AND NOT starts_with(rebuilt, '[{"') THEN
-            -- Strip optional "> " prefix before matching so PostgreSQL's ARE engine preserves lazy +?.
-            obj_pos := CASE WHEN starts_with(rebuilt, '> ') THEN 3 ELSE 1 END;
-            body_tail := substr(rebuilt, obj_pos);
-            frag := substring(body_tail FROM '^((?:\\.|[^"\\])+?)(?="|\\n\[(?:line:[0-9]+\]|[0-9]+\] source:)|$)');
-            IF frag IS NOT NULL AND NOT (right(sec_json, length(frag)) = frag) THEN
-                -- Strip blank literal "\n" separators before a following [line:...] or source header.
-                WHILE right(frag, 2) = '\n' LOOP
-                    frag := substr(frag, 1, length(frag) - 2);
-                END LOOP;
-            END IF;
-            IF frag IS NULL OR frag = '' OR right(sec_json, length(frag)) <> frag THEN
-                frag := substring(body_tail FROM '^((?:\\[^n]|[^"\\])+?)(?="|\\n)');
-            END IF;
-            IF frag IS NOT NULL AND frag <> '' AND frag <> 'This item was forgotten.'
-                AND right(sec_json, length(frag)) = frag
-            THEN
-                rebuilt := substr(rebuilt, 1, obj_pos - 1) || 'This item was forgotten.' || substr(rebuilt, obj_pos + length(frag));
-                changed := true;
-            END IF;
-        END IF;
-    END LOOP;
-
     IF NOT changed THEN
         RETURN slice;
     END IF;
     RETURN rebuilt;
 END $$;
-REVOKE ALL ON FUNCTION talk.redact_tool_slice(text, text[], text[], text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.redact_tool_slice(text, text[], text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
 
--- Dispatch between complete JSON redaction and slice-aware redaction for reopened tool messages.
+-- Dispatch between complete JSON redaction and structural slice redaction for reopened tool messages.
 CREATE FUNCTION talk.redact_tool_payload(
     payload text,
     gone_lines text[],
@@ -697,8 +800,7 @@ CREATE FUNCTION talk.redact_tool_payload(
     touched_pages text[],
     gone_entries text[],
     gone_sums text[],
-    gone_msgs text[],
-    gone_secrets text[]
+    gone_msgs text[]
 ) RETURNS text
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -711,16 +813,16 @@ BEGIN
         THEN
             RETURN talk.redact_tool_json(
                 payload, gone_lines, gone_spans, gone_pages,
-                cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, gone_secrets
+                cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
             );
         END IF;
     END IF;
     RETURN talk.redact_tool_slice(
         payload, gone_lines, gone_spans, gone_pages,
-        cleared_pages, gone_sums, gone_msgs, gone_secrets, touched_pages, gone_entries
+        cleared_pages, gone_sums, gone_msgs, touched_pages, gone_entries
     );
 END $$;
-REVOKE ALL ON FUNCTION talk.redact_tool_payload(text, text[], text[], text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.redact_tool_payload(text, text[], text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
 
 -- Selectively redact JSON tool-message content inside open's <external-data> wrapper
 -- so unrelated hits in the same reopened tool result survive, keeping fence tags escaped.
@@ -733,8 +835,7 @@ CREATE FUNCTION talk.redact_external_tool_msg(
     touched_pages text[],
     gone_entries text[],
     gone_sums text[],
-    gone_msgs text[],
-    gone_secrets text[]
+    gone_msgs text[]
 ) RETURNS text
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -758,7 +859,7 @@ BEGIN
                 quoted_raw := array_to_string(body_lines, E'\n');
                 redacted := talk.redact_tool_payload(
                     quoted_raw, gone_lines, gone_spans, gone_pages,
-                    cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, gone_secrets
+                    cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
                 );
                 IF redacted IS DISTINCT FROM quoted_raw THEN
                     changed := true;
@@ -779,7 +880,7 @@ BEGIN
                 quoted_raw := array_to_string(body_lines, E'\n');
                 redacted := talk.redact_tool_payload(
                     quoted_raw, gone_lines, gone_spans, gone_pages,
-                    cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, gone_secrets
+                    cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
                 );
                 IF redacted IS DISTINCT FROM quoted_raw THEN
                     changed := true;
@@ -796,7 +897,7 @@ BEGIN
         quoted_raw := array_to_string(body_lines, E'\n');
         redacted := talk.redact_tool_payload(
             quoted_raw, gone_lines, gone_spans, gone_pages,
-            cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, gone_secrets
+            cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
         );
         IF redacted IS DISTINCT FROM quoted_raw THEN
             changed := true;
@@ -809,7 +910,7 @@ BEGIN
     END IF;
     RETURN array_to_string(out_lines, E'\n');
 END $$;
-REVOKE ALL ON FUNCTION talk.redact_external_tool_msg(text, text[], text[], text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.redact_external_tool_msg(text, text[], text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
 
 CREATE FUNCTION talk.redact_tool_json(
     raw text,
@@ -820,8 +921,7 @@ CREATE FUNCTION talk.redact_tool_json(
     touched_pages text[],
     gone_entries text[],
     gone_sums text[],
-    gone_msgs text[],
-    gone_secrets text[] DEFAULT '{}'
+    gone_msgs text[]
 ) RETURNS text
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -853,13 +953,12 @@ BEGIN
     IF doc ? 'ref' THEN
         ref := doc ->> 'ref';
         kind := doc ->> 'kind';
-        -- Every recursive unwrap strictly shrinks the outer JSON envelope, so nesting needs no fixed depth cap.
         IF ref = ANY(gone_msgs) THEN
             IF jsonb_typeof(doc -> 'text') = 'string' THEN
                 inner_text := doc ->> 'text';
                 inner_redacted := talk.redact_tool_payload(
                     inner_text, gone_lines, gone_spans, gone_pages,
-                    cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, gone_secrets
+                    cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
                 );
                 IF inner_redacted IS DISTINCT FROM inner_text THEN
                     doc := jsonb_set(doc, '{text}', to_jsonb(inner_redacted), false);
@@ -869,7 +968,7 @@ BEGIN
             IF jsonb_typeof(doc -> 'external') = 'string' THEN
                 new_ext := talk.redact_external_tool_msg(
                     doc ->> 'external', gone_lines, gone_spans, gone_pages,
-                    cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, gone_secrets
+                    cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
                 );
                 IF new_ext IS DISTINCT FROM (doc ->> 'external') THEN
                     doc := jsonb_set(doc, '{external}', to_jsonb(new_ext), false);
@@ -963,7 +1062,407 @@ BEGIN
     END IF;
     RETURN doc::text;
 END $$;
-REVOKE ALL ON FUNCTION talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
+
+-- Compute exact 1-based [start, end, repl] spans inside raw JSON tool content so edits keep
+-- compact formatting/key order intact and reopened open msg: slices clip strictly by provenance.
+CREATE FUNCTION talk.collect_redaction_spans(
+    raw text,
+    gone_lines text[],
+    gone_spans text[],
+    gone_pages text[],
+    cleared_pages text[],
+    touched_pages text[],
+    gone_entries text[],
+    gone_sums text[],
+    gone_msgs text[],
+    orig_map jsonb
+) RETURNS jsonb
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    doc jsonb;
+    gone_direct_refs text[];
+    gone_ext_refs text[];
+    spans jsonb := '[]'::jsonb;
+    ref text;
+    kind text;
+    val_span integer[];
+    plain text;
+    enc_plain text;
+    ext_spans jsonb;
+    mapped jsonb;
+    orig_entry jsonb;
+    orig_esc jsonb;
+    next_off integer;
+    lines text[];
+    ln text;
+    ln_off integer := 1;
+    in_item boolean := false;
+    q_starts integer[] := '{}';
+    q_lens integer[] := '{}';
+    b_starts integer[] := '{}';
+    q_lines text[] := '{}';
+    q_pos integer := 1;
+    quoted_raw text;
+    clipped jsonb;
+    elem jsonb;
+    cs integer;
+    ce integer;
+    bs integer;
+    be integer;
+    k integer;
+    p_len integer;
+    item_ok boolean := true;
+    raw_body text;
+    segs text[];
+    seg text;
+    seg_off integer;
+    in_lines boolean := false;
+    prefix_end integer;
+    prefix_json text;
+    prefix_plain text;
+    entry_start integer;
+    entry_end integer;
+    in_gone boolean := false;
+    rest text;
+    cur_pos integer := 1;
+    obj_text text;
+    obj_pos integer;
+    obj_start integer;
+    obj jsonb;
+BEGIN
+    doc := talk.try_jsonb(raw);
+    IF doc IS NULL OR jsonb_typeof(doc) <> 'object' THEN
+        RETURN NULL;
+    END IF;
+    gone_direct_refs := gone_lines || gone_spans || gone_pages || gone_sums;
+    gone_ext_refs := gone_direct_refs || gone_msgs || cleared_pages;
+
+    IF doc ? 'ref' THEN
+        ref := doc ->> 'ref';
+        kind := doc ->> 'kind';
+        IF ref = ANY(gone_msgs) THEN
+            IF orig_map IS NULL OR NOT (orig_map ? ref) THEN
+                RETURN NULL;
+            END IF;
+            orig_entry := orig_map -> ref;
+            next_off := CASE WHEN jsonb_typeof(doc -> 'next') = 'number' THEN (doc ->> 'next')::integer ELSE NULL END;
+            orig_esc := talk.escape_external_with_spans(orig_entry ->> 'before', orig_entry -> 'spans');
+
+            IF jsonb_typeof(doc -> 'text') = 'string' THEN
+                plain := doc ->> 'text';
+                val_span := talk.json_string_val_span(raw, 1, 'text');
+                IF val_span IS NULL THEN
+                    RETURN NULL;
+                END IF;
+                enc_plain := substr(to_jsonb(plain)::text, 2, length(to_jsonb(plain)::text) - 2);
+                IF substr(raw, val_span[1], val_span[2] - val_span[1]) <> enc_plain THEN
+                    RETURN NULL;
+                END IF;
+                clipped := talk.clip_spans_to_slice(orig_entry ->> 'before', orig_entry -> 'spans', plain, next_off);
+                IF clipped IS NULL THEN
+                    RETURN NULL;
+                END IF;
+                spans := spans || talk.json_encode_span_map(plain, clipped, val_span[1]);
+            END IF;
+
+            IF jsonb_typeof(doc -> 'external') = 'string' THEN
+                plain := doc ->> 'external';
+                val_span := talk.json_string_val_span(raw, 1, 'external');
+                IF val_span IS NULL THEN
+                    RETURN NULL;
+                END IF;
+                enc_plain := substr(to_jsonb(plain)::text, 2, length(to_jsonb(plain)::text) - 2);
+                IF substr(raw, val_span[1], val_span[2] - val_span[1]) <> enc_plain THEN
+                    RETURN NULL;
+                END IF;
+                ext_spans := '[]'::jsonb;
+                lines := string_to_array(plain, E'\n');
+                FOREACH ln IN ARRAY lines LOOP
+                    IF ln ~ '^\[[0-9]+\] source: .* \| date: .* \| from: ' THEN
+                        IF in_item AND cardinality(q_lines) > 0 THEN
+                            quoted_raw := array_to_string(q_lines, E'\n');
+                            clipped := talk.clip_spans_to_slice(orig_esc ->> 'text', orig_esc -> 'spans', quoted_raw, next_off);
+                            IF clipped IS NULL THEN
+                                item_ok := false;
+                            ELSE
+                                FOR elem IN SELECT value FROM jsonb_array_elements(clipped) LOOP
+                                    cs := (elem ->> 0)::integer;
+                                    ce := (elem ->> 1)::integer;
+                                    bs := NULL; be := NULL;
+                                    FOR k IN 1..cardinality(q_starts) LOOP
+                                        IF bs IS NULL AND cs <= q_starts[k] + q_lens[k] THEN
+                                            bs := b_starts[k] + (cs - q_starts[k]);
+                                        END IF;
+                                        IF ce <= q_starts[k] + q_lens[k] THEN
+                                            be := b_starts[k] + (ce - q_starts[k]);
+                                            EXIT;
+                                        END IF;
+                                    END LOOP;
+                                    IF bs IS NULL THEN
+                                        bs := b_starts[cardinality(b_starts)] + q_lens[cardinality(q_lens)];
+                                    END IF;
+                                    IF be IS NULL THEN
+                                        be := b_starts[cardinality(b_starts)] + q_lens[cardinality(q_lens)];
+                                    END IF;
+                                    ext_spans := ext_spans || jsonb_build_array(jsonb_build_array(bs, be, elem ->> 2));
+                                END LOOP;
+                            END IF;
+                        END IF;
+                        in_item := true;
+                        q_starts := '{}'; q_lens := '{}'; b_starts := '{}'; q_lines := '{}'; q_pos := 1;
+                    ELSIF in_item AND starts_with(ln, '>') THEN
+                        p_len := CASE WHEN starts_with(ln, '> ') THEN 2 ELSE 1 END;
+                        q_lines := array_append(q_lines, substr(ln, p_len + 1));
+                        q_starts := array_append(q_starts, q_pos);
+                        q_lens := array_append(q_lens, length(ln) - p_len);
+                        b_starts := array_append(b_starts, ln_off + p_len);
+                        q_pos := q_pos + (length(ln) - p_len) + 1;
+                    ELSE
+                        IF in_item AND cardinality(q_lines) > 0 THEN
+                            quoted_raw := array_to_string(q_lines, E'\n');
+                            clipped := talk.clip_spans_to_slice(orig_esc ->> 'text', orig_esc -> 'spans', quoted_raw, next_off);
+                            IF clipped IS NULL THEN
+                                item_ok := false;
+                            ELSE
+                                FOR elem IN SELECT value FROM jsonb_array_elements(clipped) LOOP
+                                    cs := (elem ->> 0)::integer;
+                                    ce := (elem ->> 1)::integer;
+                                    bs := NULL; be := NULL;
+                                    FOR k IN 1..cardinality(q_starts) LOOP
+                                        IF bs IS NULL AND cs <= q_starts[k] + q_lens[k] THEN
+                                            bs := b_starts[k] + (cs - q_starts[k]);
+                                        END IF;
+                                        IF ce <= q_starts[k] + q_lens[k] THEN
+                                            be := b_starts[k] + (ce - q_starts[k]);
+                                            EXIT;
+                                        END IF;
+                                    END LOOP;
+                                    IF bs IS NULL THEN
+                                        bs := b_starts[cardinality(b_starts)] + q_lens[cardinality(q_lens)];
+                                    END IF;
+                                    IF be IS NULL THEN
+                                        be := b_starts[cardinality(b_starts)] + q_lens[cardinality(q_lens)];
+                                    END IF;
+                                    ext_spans := ext_spans || jsonb_build_array(jsonb_build_array(bs, be, elem ->> 2));
+                                END LOOP;
+                            END IF;
+                        END IF;
+                        in_item := false;
+                        q_starts := '{}'; q_lens := '{}'; b_starts := '{}'; q_lines := '{}'; q_pos := 1;
+                    END IF;
+                    ln_off := ln_off + length(ln) + 1;
+                END LOOP;
+                IF in_item AND cardinality(q_lines) > 0 THEN
+                    quoted_raw := array_to_string(q_lines, E'\n');
+                    clipped := talk.clip_spans_to_slice(orig_esc ->> 'text', orig_esc -> 'spans', quoted_raw, next_off);
+                    IF clipped IS NULL THEN
+                        item_ok := false;
+                    ELSE
+                        FOR elem IN SELECT value FROM jsonb_array_elements(clipped) LOOP
+                            cs := (elem ->> 0)::integer;
+                            ce := (elem ->> 1)::integer;
+                            bs := NULL; be := NULL;
+                            FOR k IN 1..cardinality(q_starts) LOOP
+                                IF bs IS NULL AND cs <= q_starts[k] + q_lens[k] THEN
+                                    bs := b_starts[k] + (cs - q_starts[k]);
+                                END IF;
+                                IF ce <= q_starts[k] + q_lens[k] THEN
+                                    be := b_starts[k] + (ce - q_starts[k]);
+                                    EXIT;
+                                END IF;
+                            END LOOP;
+                            IF bs IS NULL THEN
+                                bs := b_starts[cardinality(b_starts)] + q_lens[cardinality(q_lens)];
+                            END IF;
+                            IF be IS NULL THEN
+                                be := b_starts[cardinality(b_starts)] + q_lens[cardinality(q_lens)];
+                            END IF;
+                            ext_spans := ext_spans || jsonb_build_array(jsonb_build_array(bs, be, elem ->> 2));
+                        END LOOP;
+                    END IF;
+                END IF;
+                IF NOT item_ok THEN
+                    RETURN NULL;
+                END IF;
+                spans := spans || talk.json_encode_span_map(plain, ext_spans, val_span[1]);
+            END IF;
+            RETURN spans;
+        END IF;
+
+        IF ref = ANY(gone_direct_refs) THEN
+            IF jsonb_typeof(doc -> 'text') = 'string' AND doc ->> 'text' <> 'This item was forgotten.' THEN
+                val_span := talk.json_string_val_span(raw, 1, 'text');
+                IF val_span IS NULL THEN
+                    RETURN NULL;
+                END IF;
+                spans := spans || jsonb_build_array(jsonb_build_array(val_span[1], val_span[2], 'This item was forgotten.'));
+            END IF;
+            IF jsonb_typeof(doc -> 'external') = 'string' THEN
+                plain := doc ->> 'external';
+                val_span := talk.json_string_val_span(raw, 1, 'external');
+                IF val_span IS NULL THEN
+                    RETURN NULL;
+                END IF;
+                enc_plain := substr(to_jsonb(plain)::text, 2, length(to_jsonb(plain)::text) - 2);
+                IF substr(raw, val_span[1], val_span[2] - val_span[1]) <> enc_plain THEN
+                    RETURN NULL;
+                END IF;
+                ext_spans := talk.external_block_spans(plain, gone_ext_refs, gone_pages, gone_spans);
+                spans := spans || talk.json_encode_span_map(plain, ext_spans, val_span[1]);
+            END IF;
+            IF kind = 'line' AND (doc ->> 'replaced_by') = ANY(gone_lines)
+                AND jsonb_typeof(doc -> 'now') = 'string'
+                AND doc ->> 'now' <> 'This item was forgotten.'
+            THEN
+                val_span := talk.json_string_val_span(raw, 1, 'now');
+                IF val_span IS NULL THEN
+                    RETURN NULL;
+                END IF;
+                spans := spans || jsonb_build_array(jsonb_build_array(val_span[1], val_span[2], 'This item was forgotten.'));
+            END IF;
+            RETURN spans;
+        END IF;
+
+        IF kind = 'line' AND (doc ->> 'replaced_by') = ANY(gone_lines)
+            AND jsonb_typeof(doc -> 'now') = 'string'
+            AND doc ->> 'now' <> 'This item was forgotten.'
+        THEN
+            val_span := talk.json_string_val_span(raw, 1, 'now');
+            IF val_span IS NULL THEN
+                RETURN NULL;
+            END IF;
+            spans := spans || jsonb_build_array(jsonb_build_array(val_span[1], val_span[2], 'This item was forgotten.'));
+        END IF;
+        IF kind = 'page' AND jsonb_typeof(doc -> 'text') = 'string'
+            AND (ref = ANY(cleared_pages) OR ref = ANY(touched_pages) OR cardinality(gone_lines) > 0)
+        THEN
+            val_span := talk.json_string_val_span(raw, 1, 'text');
+            IF val_span IS NULL THEN
+                RETURN NULL;
+            END IF;
+            raw_body := substr(raw, val_span[1], val_span[2] - val_span[1]);
+            segs := string_to_array(raw_body, '\n');
+            seg_off := val_span[1];
+            FOREACH seg IN ARRAY segs LOOP
+                IF NOT in_lines THEN
+                    IF seg ~ '^\[line:[0-9]+\] ' THEN
+                        in_lines := true;
+                        IF seg_off > val_span[1] THEN
+                            prefix_end := seg_off - 2;
+                            prefix_json := substr(raw, val_span[1], prefix_end - val_span[1]);
+                            prefix_plain := coalesce(talk.try_jsonb('"' || prefix_json || '"') #>> '{}', prefix_json);
+                            IF btrim(prefix_plain) <> '' AND (
+                                ref = ANY(cleared_pages)
+                                OR (ref = ANY(touched_pages) AND EXISTS (
+                                    SELECT 1 FROM unnest(coalesce(gone_entries, '{}')) AS g
+                                    WHERE right(g, length(prefix_plain)) = prefix_plain
+                                ))
+                            ) THEN
+                                -- Keep trailing literal "\n" separators outside the redacted span.
+                                WHILE prefix_end > val_span[1] + 1 AND substr(raw, prefix_end - 2, 2) = '\n' LOOP
+                                    prefix_end := prefix_end - 2;
+                                END LOOP;
+                                spans := spans || jsonb_build_array(
+                                    jsonb_build_array(val_span[1], prefix_end, 'This item was forgotten.')
+                                );
+                            END IF;
+                        END IF;
+                    ELSE
+                        seg_off := seg_off + length(seg) + 2;
+                        CONTINUE;
+                    END IF;
+                END IF;
+                IF seg ~ '^\[line:[0-9]+\] ' THEN
+                    IF in_gone THEN
+                        spans := spans || jsonb_build_array(
+                            jsonb_build_array(entry_start, entry_end, 'This item was forgotten.')
+                        );
+                        in_gone := false;
+                    END IF;
+                    IF substring(seg FROM '^\[(line:[0-9]+)\] ') = ANY(gone_lines) THEN
+                        entry_start := seg_off + length('[' || substring(seg FROM '^\[(line:[0-9]+)\] ') || '] ');
+                        entry_end := seg_off + length(seg);
+                        in_gone := true;
+                    END IF;
+                ELSIF in_gone THEN
+                    entry_end := seg_off + length(seg);
+                END IF;
+                seg_off := seg_off + length(seg) + 2;
+            END LOOP;
+            IF in_gone THEN
+                spans := spans || jsonb_build_array(
+                    jsonb_build_array(entry_start, entry_end, 'This item was forgotten.')
+                );
+            ELSIF NOT in_lines AND raw_body <> '' THEN
+                prefix_plain := coalesce(talk.try_jsonb('"' || raw_body || '"') #>> '{}', raw_body);
+                IF btrim(prefix_plain) <> '' AND prefix_plain <> 'This item was forgotten.' AND (
+                    ref = ANY(cleared_pages)
+                    OR (ref = ANY(touched_pages) AND EXISTS (
+                        SELECT 1 FROM unnest(coalesce(gone_entries, '{}')) AS g
+                        WHERE strpos(g, prefix_plain) > 0
+                    ))
+                ) THEN
+                    spans := spans || jsonb_build_array(
+                        jsonb_build_array(val_span[1], val_span[2], 'This item was forgotten.')
+                    );
+                END IF;
+            END IF;
+        END IF;
+        RETURN spans;
+    END IF;
+
+    IF jsonb_typeof(doc -> 'hits') = 'array' THEN
+        rest := raw;
+        LOOP
+            obj_text := substring(rest FROM '(\{(?:[^{}"]|"(?:\\.|[^"\\])*")*\})');
+            EXIT WHEN obj_text IS NULL;
+            obj_pos := strpos(rest, obj_text);
+            obj_start := cur_pos + obj_pos - 1;
+            rest := substr(rest, obj_pos + length(obj_text));
+            cur_pos := cur_pos + obj_pos + length(obj_text) - 1;
+            obj := talk.try_jsonb(obj_text);
+            IF obj IS NOT NULL AND jsonb_typeof(obj) = 'object'
+                AND obj ? 'ref'
+                AND jsonb_typeof(obj -> 'excerpt') = 'string'
+                AND obj ->> 'excerpt' <> 'This item was forgotten.'
+                AND (
+                    (obj ->> 'ref') = ANY(gone_ext_refs)
+                    OR (obj ->> 'page') = ANY(gone_pages)
+                    OR (jsonb_typeof(obj -> 'spans') = 'array'
+                        AND EXISTS (
+                            SELECT 1 FROM jsonb_array_elements_text(obj -> 'spans') AS sp
+                            WHERE sp = ANY(gone_spans)
+                        ))
+                )
+            THEN
+                val_span := talk.json_string_val_span(raw, obj_start, 'excerpt');
+                IF val_span IS NOT NULL AND val_span[2] <= obj_start + length(obj_text) THEN
+                    spans := spans || jsonb_build_array(
+                        jsonb_build_array(val_span[1], val_span[2], 'This item was forgotten.')
+                    );
+                ELSE
+                    RETURN NULL;
+                END IF;
+            END IF;
+        END LOOP;
+    END IF;
+    IF jsonb_typeof(doc -> 'external') = 'string' THEN
+        plain := doc ->> 'external';
+        val_span := talk.json_string_val_span(raw, 1, 'external');
+        IF val_span IS NULL THEN
+            RETURN NULL;
+        END IF;
+        enc_plain := substr(to_jsonb(plain)::text, 2, length(to_jsonb(plain)::text) - 2);
+        IF substr(raw, val_span[1], val_span[2] - val_span[1]) <> enc_plain THEN
+            RETURN NULL;
+        END IF;
+        ext_spans := talk.external_block_spans(plain, gone_ext_refs, gone_pages, gone_spans);
+        spans := spans || talk.json_encode_span_map(plain, ext_spans, val_span[1]);
+    END IF;
+    RETURN spans;
+END $$;
+REVOKE ALL ON FUNCTION talk.collect_redaction_spans(text, text[], text[], text[], text[], text[], text[], text[], text[], jsonb) FROM PUBLIC;
 
 -- Owned by memory so talk.forget_quoted_results never mutates memory.summaries directly.
 CREATE FUNCTION memory.withdraw_summaries_returning(source_turn uuid) RETURNS bigint[]
@@ -997,14 +1496,15 @@ DECLARE
     gone_entries text[];
     gone_sums text[] := '{}';
     gone_msgs text[] := '{}';
-    gone_secrets text[] := '{}';
+    orig_map jsonb := '{}'::jsonb;
     needles text[];
     cand_ids bigint[];
     cand_id bigint;
     new_sums text[];
     new_msgs text[];
-    new_secrets text[];
-    msg_secrets text[];
+    new_orig jsonb;
+    msg_spans jsonb;
+    sl_spans jsonb;
     withdrawn_sums text[];
     msg_row record;
     sl_row record;
@@ -1027,7 +1527,7 @@ BEGIN
     LOOP
         new_sums := '{}';
         new_msgs := '{}';
-        new_secrets := '{}';
+        new_orig := '{}'::jsonb;
 
         SELECT coalesce(array_agg(m.message_id ORDER BY m.message_id), '{}') INTO cand_ids
         FROM talk.messages AS m
@@ -1056,22 +1556,28 @@ BEGIN
                 CONTINUE;
             END IF;
 
-            msg_secrets := talk.forgotten_json_secrets(
+            msg_spans := talk.collect_redaction_spans(
                 msg_row.content, gone_lines, gone_spans, gone_pages,
-                cleared_pages, gone_sums, gone_msgs, touched_pages, gone_entries
+                cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, orig_map
             );
-            new_content := talk.redact_tool_json(
-                msg_row.content, gone_lines, gone_spans, gone_pages,
-                cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, gone_secrets
-            );
+            IF msg_spans IS NOT NULL THEN
+                new_content := talk.apply_text_spans(msg_row.content, msg_spans);
+            ELSE
+                new_content := talk.redact_tool_json(
+                    msg_row.content, gone_lines, gone_spans, gone_pages,
+                    cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
+                );
+            END IF;
             IF new_content IS NOT DISTINCT FROM msg_row.content THEN
                 CONTINUE;
             END IF;
 
-            IF cardinality(msg_secrets) > 0 THEN
-                new_secrets := new_secrets || ARRAY(
-                    SELECT s FROM unnest(msg_secrets) AS s
-                    WHERE NOT (s = ANY(gone_secrets)) AND NOT (s = ANY(new_secrets))
+            IF msg_spans IS NOT NULL AND jsonb_array_length(msg_spans) > 0 THEN
+                new_orig := jsonb_set(
+                    new_orig,
+                    ARRAY['msg:' || msg_row.uid],
+                    jsonb_build_object('before', msg_row.content, 'spans', msg_spans),
+                    true
                 );
             END IF;
 
@@ -1134,10 +1640,22 @@ BEGIN
                             ) AS p
                             WHERE p ->> 'type' = 'text' AND p ? 'text'
                         ), '');
-                        sl_redacted := talk.redact_tool_json(
-                            sl_text, gone_lines, gone_spans, gone_pages,
-                            cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, gone_secrets
-                        );
+                        IF sl_text = msg_row.content THEN
+                            sl_redacted := new_content;
+                        ELSE
+                            sl_spans := talk.collect_redaction_spans(
+                                sl_text, gone_lines, gone_spans, gone_pages,
+                                cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, orig_map
+                            );
+                            IF sl_spans IS NOT NULL THEN
+                                sl_redacted := talk.apply_text_spans(sl_text, sl_spans);
+                            ELSE
+                                sl_redacted := talk.redact_tool_json(
+                                    sl_text, gone_lines, gone_spans, gone_pages,
+                                    cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
+                                );
+                            END IF;
+                        END IF;
                         IF sl_redacted IS DISTINCT FROM sl_text THEN
                             UPDATE talk.session_lines
                             SET line = (jsonb_set(
@@ -1168,7 +1686,7 @@ BEGIN
         EXIT WHEN cardinality(new_sums) = 0 AND cardinality(new_msgs) = 0;
         gone_sums := gone_sums || new_sums;
         gone_msgs := gone_msgs || new_msgs;
-        gone_secrets := gone_secrets || new_secrets;
+        orig_map := orig_map || new_orig;
         needles := new_sums || new_msgs;
     END LOOP;
 END $$;

@@ -1460,6 +1460,112 @@ async fn forget_line_preserves_kept_only_slice_of_paginated_large_search_result(
 }
 
 #[tokio::test]
+async fn forget_line_preserves_kept_hit_sharing_suffix_in_paginated_search_slice() {
+    const SHARED_END: &str = "The archive inventory stays available for the next review.";
+    const GONE_HEAD: &str = "Vault seal 01 rotated.";
+    let fact_gone = format!("detail {GONE_HEAD} {SHARED_END}");
+    let db = alpha_db("talk_forget_shared_suffix_slice");
+    page(&db, PAGE, "*", "").await;
+
+    let goal_id = uuid::Uuid::new_v4();
+    let goal_conv = uuid::Uuid::new_v4();
+    let setup = owner(&db).await;
+    setup
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'alpha', 'goal', 'sys')",
+            &[&goal_conv],
+        )
+        .await
+        .unwrap();
+    setup
+        .execute(
+            "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, changed_at)
+             VALUES ($1, 'alpha', $2, 'Archive', 'Keep items', now() - interval '45 days')",
+            &[&goal_id, &goal_conv],
+        )
+        .await
+        .unwrap();
+    // Every kept decision shares SHARED_END so whichever kept hit crosses char 8000 starts slice 1
+    // with a suffix matching the forgotten line's ending.
+    for i in 0..28 {
+        let pad = format!("s{i:02} ").repeat(30);
+        let sentence = format!("detail Kept record #{i:02} {pad}{SHARED_END}");
+        setup
+            .execute(
+                "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, at)
+                 VALUES ($1, 'alpha', $2, 'agent', '2026-11-01'::timestamptz - make_interval(mins => $3))",
+                &[&goal_id, &sentence, &i],
+            )
+            .await
+            .unwrap();
+    }
+    let gone_id = line(&db, PAGE, "agent", &fact_gone).await;
+    let gone_ref = format!("line:{gone_id}");
+
+    let (_, core) = run(
+        &db,
+        rs! { rcall!("call_search_sfx", search {"query": "detail", "limit": 50}), says("Found many.") },
+    );
+    say_ok(&core, "Search details.").await;
+    drop(core);
+
+    let search_uid: String = db_one(
+        &db,
+        "SELECT uid FROM talk.messages WHERE tool_call_id = 'call_search_sfx'",
+    )
+    .await;
+    let search_len: i32 = q1(
+        &db,
+        "SELECT length(content) FROM talk.messages WHERE uid = $1",
+        &[&search_uid],
+    )
+    .await;
+    assert!(
+        search_len > 8_000,
+        "expected search result > 8000 chars, got {search_len}"
+    );
+    let open_ref = format!("msg:{search_uid}");
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_sfx_0", open {"ref": &open_ref, "at": 0}),
+            rcall!("call_open_sfx_1", open {"ref": &open_ref, "at": 8000}),
+            says("Opened both slices."),
+            rcall!("call_forget_sfx", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Open both slices of the search result.").await;
+    let before = m.requests();
+    let s0_before = vs(paired_tool_result(&before[2], "call_open_sfx_0"), "content");
+    let s1_before = vs(paired_tool_result(&before[2], "call_open_sfx_1"), "content");
+    has! { s0_before; GONE_HEAD, SHARED_END };
+    lacks! { s1_before; GONE_HEAD };
+    // Ensure slice 1 holds SHARED_END (so text-only suffix matching would wrongly redact it).
+    assert!(
+        s1_before.contains("stays available for the next review.") || s1_before.contains("next review."),
+        "expected slice 1 to hold part of SHARED_END, got {s1_before}"
+    );
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let after_forget = m.requests().last().unwrap().clone();
+    lacks! { &after_forget.body.to_string(); GONE_HEAD };
+    let s0_after = vs(
+        paired_tool_result(&after_forget, "call_open_sfx_0"),
+        "content",
+    );
+    let s1_after = vs(
+        paired_tool_result(&after_forget, "call_open_sfx_1"),
+        "content",
+    );
+    lacks! { s0_after; GONE_HEAD };
+    has! { s0_after; "This item was forgotten.", SHARED_END };
+    assert_eq!(s1_after, s1_before);
+}
+
+#[tokio::test]
 async fn forget_line_redacts_paginated_open_page_msg_copy() {
     const FACT_GONE_FIRST: &str = "Rowan hides opal compasses under the hearth.";
     const FACT_KEPT_MID: &str = "Rowan keeps brass lanterns beside the pantry.";
