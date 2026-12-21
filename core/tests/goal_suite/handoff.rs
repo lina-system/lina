@@ -120,7 +120,7 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     assert_eq!(tool_results(&asked_of(&m, "alpha")[1]), exp_r);
     let d_beta = content(&asked_of(&m, "beta")[0].body["messages"][1]);
     let exp_b = [
-        "Direction: Find five chair vendors.\nStand: running",
+        "Direction: Find five chair vendors.\nHanded by: alpha\nStand: running",
         "Decided:\n- vendors.md lists five vendors",
         "- The result brings as proof: file: the file the result names",
     ];
