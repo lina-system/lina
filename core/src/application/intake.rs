@@ -353,10 +353,60 @@ async fn prepare_inner(
     owner_device: bool,
 ) -> Result<PreparedIntake, IntakeError> {
     validate_request(request)?;
-    let raw_for_route = effective_text(request);
+    let speaker_kind = request.source.speaker_kind();
+    let accept_mode = config.accept_mode_for(request.source);
+    let raw_text = effective_text(request);
+    let text = redact::stored(raw_text.trim());
+    let outside_source_label = request
+        .outside
+        .as_ref()
+        .map(OutsideNotice::source_label)
+        .unwrap_or_else(|| request.source.as_str().to_owned());
+    let outside_date = request
+        .outside
+        .as_ref()
+        .map(|n| n.when.as_str())
+        .unwrap_or("");
     let (agent, routed_note, routed_agent) = if request.agent.trim().is_empty() {
+        // Check idempotency before resolving a fresh recipient so retries keep returning the
+        // original decision even after the area default or active lead is removed.
+        if let Some(mut stored) = store
+            .shared(async |tx| store::find_by_request_key(tx, request.request_key.trim()).await)
+            .await?
+        {
+            let existing_agent = AgentId::new(&stored.decision.agent);
+            if !pass_delivery.matches(&stored, &existing_agent) {
+                return Err(IntakeError::Invalid(
+                    "message belongs to another exchange".into(),
+                ));
+            }
+            stored.decision.deduplicated = true;
+            if stored.pending.is_some() {
+                return Ok(PreparedIntake::PendingCommit(Box::new(PendingCommit {
+                    kind: PendingCommitKind::RetryCrossAgent(Box::new(RetryCrossAgent {
+                        agent: existing_agent,
+                        stored,
+                        speaker_kind,
+                        outside_source_label,
+                        outside_date: outside_date.to_owned(),
+                        sender: effective_sender(request),
+                        text,
+                    })),
+                    standing_change: None,
+                })));
+            }
+            stored.decision.session_payload = session_payload_for(
+                stored.decision.route,
+                speaker_kind,
+                &outside_source_label,
+                outside_date,
+                &effective_sender(request),
+                &text,
+            );
+            return Ok(PreparedIntake::Done(Box::new(stored.decision)));
+        }
         let resolved = store
-            .shared(async |tx| responsibilities::resolve_for_text(tx, &raw_for_route, None).await)
+            .shared(async |tx| responsibilities::resolve_for_text(tx, &raw_text, None).await)
             .await?;
         let Some(chosen) = resolved.agent_id else {
             return Err(IntakeError::Invalid(
@@ -377,8 +427,6 @@ async fn prepare_inner(
     } else {
         (AgentId::new(request.agent.trim()), None, None)
     };
-    let speaker_kind = request.source.speaker_kind();
-    let accept_mode = config.accept_mode_for(request.source);
 
     // 1. Check idempotency and gather DB context in one scoped read.
     let pre = store
@@ -421,6 +469,7 @@ async fn prepare_inner(
                 Vec::new()
             };
             let areas = responsibilities::list_areas(tx).await?;
+            let known_agents = responsibilities::served_agents(tx).await?;
             Ok(PreCheck::Ready(PreContext {
                 thread_key,
                 open_thread_goal,
@@ -430,22 +479,10 @@ async fn prepare_inner(
                 explicit_valid,
                 open_goals,
                 areas,
+                known_agents,
             }))
         })
         .await?;
-
-    let raw_text = effective_text(request);
-    let text = redact::stored(raw_text.trim());
-    let outside_source_label = request
-        .outside
-        .as_ref()
-        .map(OutsideNotice::source_label)
-        .unwrap_or_else(|| request.source.as_str().to_owned());
-    let outside_date = request
-        .outside
-        .as_ref()
-        .map(|n| n.when.as_str())
-        .unwrap_or("");
 
     let ctx = match pre {
         PreCheck::Existing(mut existing) => {
@@ -677,7 +714,12 @@ async fn prepare_inner(
         && pass_delivery == PassDelivery::CallerDelivers
         && route == Route::Pass
     {
-        match responsibilities::classify_standing_request(&text, &ctx.areas) {
+        match responsibilities::classify_standing_request(
+            &text,
+            &ctx.areas,
+            agent.as_str(),
+            &ctx.known_agents,
+        ) {
             OwnerIntent::SetStandingDefault { area, scope } => Some(StandingChange {
                 area,
                 scope,
@@ -1785,4 +1827,5 @@ struct PreContext {
     explicit_valid: Option<ExplicitTarget>,
     open_goals: Vec<model::OpenGoalCandidate>,
     areas: Vec<responsibilities::AreaView>,
+    known_agents: Vec<responsibilities::ServedAgent>,
 }

@@ -674,6 +674,10 @@ async fn responsibilities_routes_gate_writes_update_settings_etag_and_route_unad
     eq! { app.read().await.body["responsibilities"][0]["default_agent"], "muse" };
     talk_send(OWNER_ADDRESS, "Maybe handle future statements?").await;
     eq! { app.read().await.body["responsibilities"][0]["default_agent"], "muse" };
+    talk_send(OWNER_ADDRESS, "From now on, muse handles accounts.").await;
+    eq! { app.read().await.body["responsibilities"][0]["default_agent"], "muse" };
+    talk_send(OWNER_ADDRESS, "Use larger text for future statements.").await;
+    eq! { app.read().await.body["responsibilities"][0]["default_agent"], "muse" };
     talk_send(OTHER_ADDRESS, "Handle future statements from now on.").await;
     eq! { app.read().await.body["responsibilities"][0]["default_agent"], "muse" };
 

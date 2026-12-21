@@ -5,7 +5,7 @@ use lina_core::goals::{self, GoalTitle, NewTodo, OpenedBy, handoff};
 use lina_core::intake::{self, IntakeConfig, IntakeRequest, Source};
 use lina_core::store::{AgentId, Store};
 use lina_core::world::responsibilities::{
-    self, OwnerIntent, ResolvedBy, SetRequest, classify_standing_request,
+    self, OwnerIntent, ResolvedBy, ServedAgent, SetRequest, classify_standing_request,
 };
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -402,21 +402,69 @@ async fn multiple_areas_shared_coverage_no_displacement_and_lead_fallback() {
     assert_eq!(goals_count, 0);
     assert_eq!(turns_count, 1);
 
-    // Owner standing instruction check: one-off and unclear never displace muse.
+    // Owner standing instruction check: one-off, unclear, third-party, and non-assignment statements never displace muse.
     let areas = store
         .shared(async |tx| responsibilities::list_areas(tx).await)
         .await
         .unwrap();
+    let known = store
+        .shared(async |tx| responsibilities::served_agents(tx).await)
+        .await
+        .unwrap();
     assert_eq!(
-        classify_standing_request("Check just this one statement.", &areas),
+        classify_standing_request("Check just this one statement.", &areas, "beta", &known),
         OwnerIntent::OneOff
     );
     assert_eq!(
-        classify_standing_request("Maybe handle future statements?", &areas),
+        classify_standing_request("Maybe handle future statements?", &areas, "beta", &known),
         OwnerIntent::Unclear
     );
     assert_eq!(
-        classify_standing_request("Handle future statements from now on.", &areas),
+        classify_standing_request(
+            "From now on, Muse handles accounts.",
+            &areas,
+            "beta",
+            &known
+        ),
+        OwnerIntent::Unclear
+    );
+    assert_eq!(
+        classify_standing_request(
+            "Use larger text for future statements.",
+            &areas,
+            "beta",
+            &known,
+        ),
+        OwnerIntent::Unclear
+    );
+    assert_eq!(
+        classify_standing_request(
+            "Handle future statements from now on.",
+            &areas,
+            "beta",
+            &known,
+        ),
+        OwnerIntent::SetStandingDefault {
+            area: "accounts".into(),
+            scope: "default".into(),
+        }
+    );
+    assert_eq!(
+        classify_standing_request(
+            "From now on, Beta handles accounts.",
+            &areas,
+            "beta",
+            &[
+                ServedAgent {
+                    id: "muse".into(),
+                    name: "Muse".into(),
+                },
+                ServedAgent {
+                    id: "beta".into(),
+                    name: "Beta".into(),
+                },
+            ],
+        ),
         OwnerIntent::SetStandingDefault {
             area: "accounts".into(),
             scope: "default".into(),
@@ -457,6 +505,15 @@ async fn multiple_areas_shared_coverage_no_displacement_and_lead_fallback() {
         .unwrap();
     assert_eq!(unassigned.agent_id, None);
     assert_eq!(unassigned.by, ResolvedBy::Unassigned);
+
+    // Retrying an already-committed unaddressed intake key still returns its existing decision
+    // even after the default specialist and active lead are gone.
+    let retry = intake::receive(&store, &req, &IntakeConfig::default())
+        .await
+        .unwrap();
+    assert!(retry.deduplicated);
+    assert_eq!(retry.decision_id, dec.decision_id);
+    assert_eq!(retry.agent, "muse");
 }
 
 #[tokio::test]

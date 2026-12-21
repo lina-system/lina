@@ -41,8 +41,17 @@ const ACTIVE_LEAD: &str = "SELECT el.id
     JOIN world.agent_list AS el ON el.id = p.lina_agent AND el.model IS NOT NULL
     LIMIT 1";
 
+const SERVED_AGENTS: &str =
+    "SELECT id, name FROM world.agent_list WHERE model IS NOT NULL ORDER BY id";
+
 const AGENT_ELIGIBLE: &str =
     "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServedAgent {
+    pub id: String,
+    pub name: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Responsibility {
@@ -432,6 +441,18 @@ pub async fn active_lead(tx: &Transaction<'_>) -> Result<Option<String>, StoreEr
     Ok(tx.query_opt(ACTIVE_LEAD, &[]).await?.map(|r| r.get(0)))
 }
 
+pub async fn served_agents(tx: &Transaction<'_>) -> Result<Vec<ServedAgent>, StoreError> {
+    Ok(tx
+        .query(SERVED_AGENTS, &[])
+        .await?
+        .into_iter()
+        .map(|row| ServedAgent {
+            id: row.get(0),
+            name: row.get(1),
+        })
+        .collect())
+}
+
 /// Resolves who should handle an unaddressed statement using ONLY `world.responsibility_areas`,
 /// `world.responsibilities`, `world.agent_list`, and `world.person.lina_agent`.
 ///
@@ -589,18 +610,26 @@ pub fn prompt_matches(stored: &str, note: Option<&str>) -> bool {
     }
 }
 
-/// Classifies whether an owner message is a one-off request, an unclear standing instruction, or
-/// an unambiguous standing reassignment to make this agent the default for one configured area.
-pub fn classify_standing_request(text: &str, areas: &[AreaView]) -> OwnerIntent {
+/// Classifies whether an owner message is a one-off request, an unclear/misdirected standing
+/// instruction, or an unambiguous standing reassignment explicitly targeting `addressed_agent`
+/// for one configured area.
+pub fn classify_standing_request(
+    text: &str,
+    areas: &[AreaView],
+    addressed_agent: &str,
+    known_agents: &[ServedAgent],
+) -> OwnerIntent {
     let lower = text.trim().to_lowercase();
     if lower.is_empty() {
         return OwnerIntent::OneOff;
     }
-    let has_future = has_future_marker(&lower);
-    if !has_future {
+    if !has_future_marker(&lower) {
         return OwnerIntent::OneOff;
     }
-    if is_unclear_or_negated(&lower) {
+    if is_unclear_or_negated(&lower)
+        || !has_assignment_verb(&lower)
+        || !targets_addressed_agent(&lower, addressed_agent, known_agents)
+    {
         return OwnerIntent::Unclear;
     }
     let scoped = pick_scope(&lower, areas);
@@ -621,6 +650,101 @@ pub fn classify_standing_request(text: &str, areas: &[AreaView]) -> OwnerIntent 
         Some((area, scope)) => OwnerIntent::SetStandingDefault { area, scope },
         None => OwnerIntent::Unclear,
     }
+}
+
+fn has_assignment_verb(lower: &str) -> bool {
+    const ASCII_VERBS: &[&str] = &[
+        "handle",
+        "handles",
+        "handling",
+        "take over",
+        "take on",
+        "take future",
+        "takes over",
+        "takes on",
+        "own future",
+        "be responsible for",
+        "is responsible for",
+        "are responsible for",
+        "in charge of",
+        "assigned to",
+        "assign",
+    ];
+    const NON_ASCII_VERBS: &[&str] = &["담당", "맡아", "맡기", "책임져", "책임지"];
+    ASCII_VERBS
+        .iter()
+        .any(|verb| find_term_span(lower, verb).is_some())
+        || NON_ASCII_VERBS.iter().any(|verb| lower.contains(verb))
+}
+
+fn targets_addressed_agent(
+    lower: &str,
+    addressed_agent: &str,
+    known_agents: &[ServedAgent],
+) -> bool {
+    let addressed_id = addressed_agent.trim().to_lowercase();
+    let addressed_name = known_agents
+        .iter()
+        .find(|a| a.id.trim().eq_ignore_ascii_case(addressed_agent.trim()))
+        .map(|a| a.name.trim().to_lowercase())
+        .filter(|n| !n.is_empty());
+
+    // Refuse if any other served agent's id or display name is named in the message.
+    for other in known_agents {
+        let other_id = other.id.trim().to_lowercase();
+        if other_id == addressed_id {
+            continue;
+        }
+        if !other_id.is_empty() && find_term_span(lower, &other_id).is_some() {
+            return false;
+        }
+        let other_name = other.name.trim().to_lowercase();
+        if !other_name.is_empty()
+            && other_name != addressed_id
+            && addressed_name.as_deref() != Some(other_name.as_str())
+            && find_term_span(lower, &other_name).is_some()
+        {
+            return false;
+        }
+    }
+
+    let is_self_subject = |word: &str| {
+        let cleaned = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-');
+        cleaned == addressed_id
+            || addressed_name.as_deref() == Some(cleaned)
+            || matches!(cleaned, "you" | "you're" | "youre" | "please" | "always")
+    };
+
+    // Third-person English subjects ("Alice handles ...", "Alice takes over ...") must match this agent.
+    for verb in ["handles", "takes over", "takes on", "is responsible for"] {
+        if let Some((start, _)) = find_term_span(lower, verb) {
+            let before = lower[..start].trim_end();
+            let Some(subject) = before.split_whitespace().last() else {
+                return false;
+            };
+            if !is_self_subject(subject) {
+                return false;
+            }
+        }
+    }
+
+    // "assign ... to <target>" and "assigned to <target>" must name this agent or "you".
+    if let Some((start, end)) = find_term_span(lower, "assigned to").or_else(|| {
+        find_term_span(lower, "assign").and_then(|(s, _)| {
+            let after = &lower[s..];
+            find_term_span(after, "to").map(|(ts, te)| (s + ts, s + te))
+        })
+    }) && start < end
+    {
+        let Some(target) = lower[end..].split_whitespace().next() else {
+            return false;
+        };
+        if !is_self_subject(target) {
+            return false;
+        }
+    }
+
+    true
 }
 
 fn has_future_marker(lower: &str) -> bool {
@@ -858,31 +982,83 @@ mod tests {
                 &["muse"],
             ),
         ];
+        let agents = vec![
+            ServedAgent {
+                id: "muse".into(),
+                name: "뮤즈".into(),
+            },
+            ServedAgent {
+                id: "beta".into(),
+                name: "Beta".into(),
+            },
+        ];
+        let parse = |text: &str| classify_standing_request(text, &areas, "beta", &agents);
         assert_eq!(
-            classify_standing_request("Check just this one statement for October.", &areas),
+            parse("Check just this one statement for October."),
             OwnerIntent::OneOff
         );
         assert_eq!(
-            classify_standing_request("Handle future statements from now on.", &areas),
+            parse("Handle future statements from now on."),
             OwnerIntent::SetStandingDefault {
                 area: "accounts".into(),
                 scope: "default".into(),
             }
         );
         assert_eq!(
-            classify_standing_request("앞으로 명세서 말고 accounts 담당해줘", &areas),
+            parse("From now on, Beta handles accounts."),
+            OwnerIntent::SetStandingDefault {
+                area: "accounts".into(),
+                scope: "default".into(),
+            }
+        );
+        assert_eq!(
+            parse("From now on, you handle accounts."),
+            OwnerIntent::SetStandingDefault {
+                area: "accounts".into(),
+                scope: "default".into(),
+            }
+        );
+        assert_eq!(
+            parse("앞으로 statements 담당해줘"),
+            OwnerIntent::SetStandingDefault {
+                area: "accounts".into(),
+                scope: "default".into(),
+            }
+        );
+        assert_eq!(
+            parse("From now on, Muse handles accounts."),
             OwnerIntent::Unclear
         );
         assert_eq!(
-            classify_standing_request("Maybe handle future statements?", &areas),
+            parse("From now on, Alice handles accounts."),
             OwnerIntent::Unclear
         );
         assert_eq!(
-            classify_standing_request("From now on, handle accounts and scheduling.", &areas),
+            parse("Use larger text for future statements."),
             OwnerIntent::Unclear
         );
         assert_eq!(
-            classify_standing_request("Handle future stuff from now on.", &areas),
+            parse("앞으로 뮤즈가 statements 담당해줘"),
+            OwnerIntent::Unclear
+        );
+        assert_eq!(
+            parse("앞으로 statements는 큰 글씨로 보여줘"),
+            OwnerIntent::Unclear
+        );
+        assert_eq!(
+            parse("앞으로 명세서 말고 accounts 담당해줘"),
+            OwnerIntent::Unclear
+        );
+        assert_eq!(
+            parse("Maybe handle future statements?"),
+            OwnerIntent::Unclear
+        );
+        assert_eq!(
+            parse("From now on, handle accounts and scheduling."),
+            OwnerIntent::Unclear
+        );
+        assert_eq!(
+            parse("Handle future stuff from now on."),
             OwnerIntent::Unclear
         );
     }
