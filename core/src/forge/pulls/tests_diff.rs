@@ -1150,9 +1150,10 @@ fn mask_comments(source: &str, style: CommentStyle, mask_strings: bool) -> Strin
 }
 
 fn is_rust_cfg_attr(attr: &str) -> bool {
-    let Some(inner) = attr
-        .trim()
-        .strip_prefix("#[")
+    let trimmed = attr.trim();
+    let Some(inner) = trimmed
+        .strip_prefix("#![")
+        .or_else(|| trimmed.strip_prefix("#["))
         .and_then(|s| s.trim_end().strip_suffix(']'))
     else {
         return false;
@@ -1161,20 +1162,37 @@ fn is_rust_cfg_attr(attr: &str) -> bool {
     inner.starts_with("cfg(") || inner.starts_with("cfg_attr(")
 }
 
+fn push_rust_inner_cfg(
+    attr: &str,
+    crate_cfgs: &mut Vec<String>,
+    mods: &mut [(String, usize, Vec<String>)],
+) {
+    if !is_rust_cfg_attr(attr) {
+        return;
+    }
+    let norm = normalize_statement(attr, true);
+    if let Some((_, _, mod_cfgs)) = mods.last_mut() {
+        mod_cfgs.push(norm);
+    } else {
+        crate_cfgs.push(norm);
+    }
+}
+
 fn parse_rust(source: &str) -> Vec<ParsedTest> {
     let source = mask_comments(source, CommentStyle::Rust, false);
     let source = source.as_str();
     let decl_source = mask_comments(source, CommentStyle::Rust, true);
     let mut tests = Vec::new();
     let mut attrs: Vec<String> = Vec::new();
-    let mut active_attr: Option<(String, i32)> = None;
+    let mut active_attr: Option<(String, i32, bool)> = None;
+    let mut crate_cfgs: Vec<String> = Vec::new();
     let mut mods: Vec<(String, usize, Vec<String>)> = Vec::new();
     let mut offset = 0usize;
     for (line_idx, raw) in decl_source.split_inclusive('\n').enumerate() {
         let cur_line = line_idx + 1;
         let line_start = offset;
         offset += raw.len();
-        if let Some((mut acc, mut depth)) = active_attr.take() {
+        if let Some((mut acc, mut depth, is_inner)) = active_attr.take() {
             let piece = source[line_start..offset].trim();
             if !piece.is_empty() {
                 if !acc.is_empty() {
@@ -1184,9 +1202,13 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
             }
             depth += bracket_delta(raw);
             if depth <= 0 {
-                attrs.push(acc);
+                if is_inner {
+                    push_rust_inner_cfg(&acc, &mut crate_cfgs, &mut mods);
+                } else {
+                    attrs.push(acc);
+                }
             } else {
-                active_attr = Some((acc, depth));
+                active_attr = Some((acc, depth, is_inner));
             }
             continue;
         }
@@ -1207,11 +1229,21 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
             attrs.clear();
             continue;
         }
+        if trimmed.starts_with("#![") {
+            let text = source[line_start..offset].trim().to_owned();
+            let depth = bracket_delta(raw);
+            if depth > 0 {
+                active_attr = Some((text, depth, true));
+            } else {
+                push_rust_inner_cfg(&text, &mut crate_cfgs, &mut mods);
+            }
+            continue;
+        }
         if trimmed.starts_with("#[") {
             let text = source[line_start..offset].trim().to_owned();
             let depth = bracket_delta(raw);
             if depth > 0 {
-                active_attr = Some((text, depth));
+                active_attr = Some((text, depth, false));
             } else {
                 attrs.push(text);
             }
@@ -1223,10 +1255,8 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
         if let Some(name) = parse_rust_fn_name(trimmed) {
             if attrs.iter().any(|a| is_rust_test_attr(a)) {
                 let skipped = attrs.iter().any(|a| is_rust_ignore_attr(a));
-                let mut skip_conditions: Vec<String> = mods
-                    .iter()
-                    .flat_map(|(_, _, cfgs)| cfgs.iter().cloned())
-                    .collect();
+                let mut skip_conditions: Vec<String> = crate_cfgs.clone();
+                skip_conditions.extend(mods.iter().flat_map(|(_, _, cfgs)| cfgs.iter().cloned()));
                 skip_conditions.extend(
                     attrs
                         .iter()
@@ -2773,6 +2803,126 @@ fn scan_go_backtick(line: &str, in_backtick: &mut bool) {
     }
 }
 
+fn matching_bracket(src: &str, open: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    if bytes.get(open) != Some(&b'[') {
+        return None;
+    }
+    let mut depth = 0i32;
+    for (i, &b) in bytes[open..].iter().enumerate() {
+        match b {
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn find_go_table_span(
+    decl_body: &str,
+    body: &str,
+    raw: &str,
+    line_start: usize,
+) -> Option<(usize, usize)> {
+    let clean = strip_line_comment(raw).trim();
+    if clean.starts_with("return ") || clean.starts_with("switch ") || clean.starts_with("select ")
+    {
+        return None;
+    }
+    let lead = raw.len() - raw.trim_start().len();
+    let (stmt_rel, rhs_rel) = if clean.starts_with("for ") {
+        let pos = raw.find(" range ")?;
+        let after = pos + " range ".len();
+        let ws = raw[after..].len() - raw[after..].trim_start().len();
+        (after + ws, after + ws)
+    } else {
+        let bytes = raw.as_bytes();
+        let mut eq_end = None;
+        for i in 0..bytes.len() {
+            if bytes[i] == b':' && bytes.get(i + 1) == Some(&b'=') {
+                eq_end = Some(i + 2);
+                break;
+            }
+            if bytes[i] == b'='
+                && bytes.get(i + 1) != Some(&b'=')
+                && (i == 0 || !matches!(bytes[i - 1], b'!' | b'<' | b'>' | b'='))
+            {
+                eq_end = Some(i + 1);
+                break;
+            }
+        }
+        let after = eq_end?;
+        let ws = raw[after..].len() - raw[after..].trim_start().len();
+        (lead, after + ws)
+    };
+    let abs_rhs = line_start + rhs_rel;
+    let end = go_composite_literal_end(decl_body, body, abs_rhs)?;
+    Some((line_start + stmt_rel, end))
+}
+
+fn go_composite_literal_end(decl_body: &str, body: &str, rhs_start: usize) -> Option<usize> {
+    let bytes = decl_body.as_bytes();
+    let mut i = rhs_start;
+    if bytes.get(i) == Some(&b'[') {
+        i = matching_bracket(decl_body, i)?;
+    } else if bytes.get(i..).is_some_and(|s| s.starts_with(b"map[")) {
+        i = matching_bracket(decl_body, i + 3)?;
+    } else {
+        return None;
+    }
+    loop {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes.get(i) == Some(&b'[') {
+            i = matching_bracket(decl_body, i)?;
+        } else if bytes.get(i) == Some(&b'*') {
+            i += 1;
+        } else if bytes.get(i..).is_some_and(|s| s.starts_with(b"map[")) {
+            i = matching_bracket(decl_body, i + 3)?;
+        } else if (bytes.get(i..).is_some_and(|s| s.starts_with(b"struct"))
+            && bytes
+                .get(i + 6)
+                .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_'))
+            || (bytes.get(i..).is_some_and(|s| s.starts_with(b"interface"))
+                && bytes
+                    .get(i + 9)
+                    .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_'))
+        {
+            let kw_len = if bytes[i] == b's' { 6 } else { 9 };
+            i += kw_len;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if bytes.get(i) != Some(&b'{') {
+                return None;
+            }
+            i = matching_brace(body, i, CommentStyle::Go)?;
+            break;
+        } else {
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'.'))
+            {
+                i += 1;
+            }
+            break;
+        }
+    }
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'{') {
+        return None;
+    }
+    matching_brace(body, i, CommentStyle::Go)
+}
+
 fn collect_go_body(body: &str) -> (bool, Vec<String>, Vec<String>) {
     let decl_body = mask_comments(body, CommentStyle::Go, true);
     let mut unconditional_skip = false;
@@ -2782,6 +2932,7 @@ fn collect_go_body(body: &str) -> (bool, Vec<String>, Vec<String>) {
     let mut branch_preds: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     let mut pending_if: Option<(String, bool, bool)> = None;
     let mut active_stmt: Option<(String, bool)> = None;
+    let mut skip_table_until: Option<usize> = None;
     let mut paren_depth = 0i32;
     let mut in_backtick = false;
     let mut offset = 0usize;
@@ -2793,6 +2944,15 @@ fn collect_go_body(body: &str) -> (bool, Vec<String>, Vec<String>) {
         scan_go_backtick(orig_raw, &mut in_backtick);
         while guards.last().is_some_and(|(_, end)| line_start >= *end) {
             guards.pop();
+        }
+        if let Some(end) = skip_table_until {
+            if line_start < end {
+                if offset > end {
+                    skip_table_until = None;
+                }
+                continue;
+            }
+            skip_table_until = None;
         }
         let orig_line = orig_raw.strip_suffix('\n').unwrap_or(orig_raw);
         let orig_clean = strip_line_comment(orig_line).trim();
@@ -2946,6 +3106,13 @@ fn collect_go_body(body: &str) -> (bool, Vec<String>, Vec<String>) {
                 paren_depth = delta;
             } else {
                 push_go_expectation(&mut expectations, &guards, orig_clean);
+            }
+        } else if let Some((tbl_start, tbl_end)) =
+            find_go_table_span(&decl_body, body, raw, line_start)
+        {
+            push_go_expectation(&mut expectations, &guards, &body[tbl_start..tbl_end]);
+            if tbl_end > offset {
+                skip_table_until = Some(tbl_end);
             }
         }
     }
@@ -3675,5 +3842,41 @@ mod tests {
         assert_eq!(js_diff.len(), 1);
         assert_eq!(js_diff[0].change, TestChangeKind::Skipped);
         assert!(diff_file("guarded_skip.spec.ts", js_base, js_base, None).is_empty());
+    }
+
+    #[test]
+    fn rust_inner_cfg_and_go_table_driven_cases_are_tracked() {
+        let rs_base = "#[test]\nfn kept() {\n    assert_eq!(1, 1);\n}\n";
+        let rs_head = "#![cfg(any())]\n#[test]\nfn kept() {\n    assert_eq!(1, 1);\n}\n";
+        let rs_diff = diff_file("inner_cfg.rs", rs_base, rs_head, None);
+        assert_eq!(rs_diff.len(), 1);
+        assert_eq!(rs_diff[0].change, TestChangeKind::Skipped);
+
+        let rs_mod_base = "mod a {\n    #[test]\n    fn one() { assert_eq!(1, 1); }\n}\nmod b {\n    #[test]\n    fn two() { assert_eq!(2, 2); }\n}\n";
+        let rs_mod_head = "mod a {\n    #![cfg(any())]\n    #[test]\n    fn one() { assert_eq!(1, 1); }\n}\nmod b {\n    #[test]\n    fn two() { assert_eq!(2, 2); }\n}\n";
+        let rs_mod_diff = diff_file("mod_inner_cfg.rs", rs_mod_base, rs_mod_head, None);
+        assert_eq!(rs_mod_diff.len(), 1);
+        assert_eq!(rs_mod_diff[0].test, "a::one");
+        assert_eq!(rs_mod_diff[0].change, TestChangeKind::Skipped);
+
+        let go_base = "func TestTable(t *testing.T) {\n\tcases := []struct{want int}{{1}, {2}}\n\tfor _, tc := range cases {\n\t\tif got != tc.want {\n\t\t\tt.Errorf(\"got %d want %d\", got, tc.want)\n\t\t}\n\t}\n}\n";
+        let go_head = "func TestTable(t *testing.T) {\n\tcases := []struct{want int}{{1}}\n\tfor _, tc := range cases {\n\t\tif got != tc.want {\n\t\t\tt.Errorf(\"got %d want %d\", got, tc.want)\n\t\t}\n\t}\n}\n";
+        let go_diff = diff_file("table_test.go", go_base, go_head, None);
+        assert_eq!(go_diff.len(), 1);
+        assert_eq!(go_diff[0].change, TestChangeKind::ExpectationChanged);
+        assert!(diff_file("table_test.go", go_base, go_base, None).is_empty());
+
+        let go_ml_base = "func TestMultiTable(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\twant int\n\t}{\n\t\t{\"a\", 1},\n\t\t{\"b\", 2},\n\t}\n\tfor _, tc := range cases {\n\t\tif got != tc.want {\n\t\t\tt.Fatalf(\"%s\", tc.name)\n\t\t}\n\t}\n}\n";
+        let go_ml_head = "func TestMultiTable(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\twant int\n\t}{\n\t\t{\"a\", 1},\n\t\t{\"b\", 3},\n\t}\n\tfor _, tc := range cases {\n\t\tif got != tc.want {\n\t\t\tt.Fatalf(\"%s\", tc.name)\n\t\t}\n\t}\n}\n";
+        let go_ml_diff = diff_file("multi_table_test.go", go_ml_base, go_ml_head, None);
+        assert_eq!(go_ml_diff.len(), 1);
+        assert_eq!(go_ml_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let go_inline_base = "func TestInline(t *testing.T) {\n\tfor _, tc := range []struct{want int}{{1}, {2}} {\n\t\tif got != tc.want {\n\t\t\tt.Error(\"bad\")\n\t\t}\n\t}\n}\n";
+        let go_inline_head = "func TestInline(t *testing.T) {\n\tfor _, tc := range []struct{want int}{{1}} {\n\t\tif got != tc.want {\n\t\t\tt.Error(\"bad\")\n\t\t}\n\t}\n}\n";
+        let go_inline_diff =
+            diff_file("inline_table_test.go", go_inline_base, go_inline_head, None);
+        assert_eq!(go_inline_diff.len(), 1);
+        assert_eq!(go_inline_diff[0].change, TestChangeKind::ExpectationChanged);
     }
 }
