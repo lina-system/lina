@@ -161,14 +161,58 @@ Work categories covered from `#181`:
 
 ## 4. Results (Baseline vs Judge)
 
-| Point | Switch | Cases | Default (fixed) right | Live judge right | Fallback / abstention / invalid | Caller status | Recommendation |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `may_delay` | `on`, not measured | 20 | `14/20` (`now`) | `NOT RUN` (no `MAGPIE_API_KEY` / `MAGPIE_BASE_URL`) | `NOT RUN` (live) | None; unused under `#181` M6 D2 | Keep unused; do not adopt. Flip `OFF` only in a PR carrying `#176` evidence. |
-| `request_done` | `on`, not measured | 21 | `12/21` (`not_done`) | `NOT RUN` (no `MAGPIE_API_KEY` / `MAGPIE_BASE_URL`) | `NOT RUN` (live) | None yet (`#181`) | Keep switch unchanged; `#181` runs live `judge check` + real task run before enabling a caller. |
-| `bond_reply` | `on`, not measured | 24 | `12/24` (`ok`) | `NOT RUN` (no `MAGPIE_API_KEY` / `MAGPIE_BASE_URL`) | `NOT RUN` (live) | None yet (`#179`, `#1953`) | Keep switch unchanged; `#179` runs live `judge check` + `#1953` safe pre-send gate + real task run. |
-| `quarrel_leak` | `on`, not measured | 21 | `10/21` (`ok`) | `NOT RUN` (no `MAGPIE_API_KEY` / `MAGPIE_BASE_URL`) | `NOT RUN` (live) | None yet (`#181`, `#1953`) | Keep switch unchanged; `#181` runs live `judge check` + `#1953` safe pre-send gate + 48-turn blind leak run. |
+### Mock / Unit vs Real-Model Distinction
 
-- **Pre-send safety note (`bond_reply`, `quarrel_leak`):** because the fixed default is `"ok"`, `By::Default(_)` (off, no model, unreachable, late, or invalid reply) returns `"ok"` while `ruling.by != By::Judge`. A pre-send check caller must require `ruling.by == By::Judge && ruling.answer == "ok"` before sending and otherwise take `#1953`'s safe path (never stream unchecked).
+- **Deterministic / Mock (`judge::tests`):** `cargo test --locked -p lina-core --lib -- judge::tests` reported `22 passed; 0 failed` on the `#1952` comment run (local `main` `932505696`). That verifies schema fit, frozen default baselines (`14/20`, `12/21`, `12/24`, `10/21`), and fallback safety (`off`, `no_model`, `unreachable`, `late`, invalid/missing replies) — it does **not** measure real-model accuracy or latency.
+- **Real-Model (`hub/tokenmaxx/deepseek-v4.1-flash`, `N=240` `effort=low` + `86` `effort=none`):** executed via an off-repo evaluation script against local Magpie (`http://127.0.0.1:3425/v1`, `base_commit` `97eeeb5b2`, `2026-12-21T23:04:50.822180+09:00` window start). `frozen` (`86` cases) matches the repo fixtures in `core/tests/fixtures/judge/*.json`; `expanded` (`154` cases: `may_delay` `40`, `request_done` `39`, `bond_reply` `36`, `quarrel_leak` `39`) is a separate off-repo scale set and is reported separately from the frozen baseline.
+  - Completed OK non-empty rows: `326/326` (`mod2_1952.jsonl`: `prompt_tokens=336822`, `completion_tokens=24247`, `reasoning_tokens=12944`); `client_stats`: `calls=329`, `retries=3`, `transient_errors=3`, `prompt_tokens=339237`, `completion_tokens=25034`, `reasoning_tokens=13566`, `elapsed_s=1452.48`. `0` `parse_err`, `0` `fallback_raw`, `0` `not_an_answer`.
+  - Routing verification (shared window including concurrent campaigns): `2,072/2,072` HTTP `200` entries routed `provider=hub`, `remote.model=tokenmaxx/deepseek-v4.1-flash`, `served=deepseek-v4.1-flash` (`0` paid fallbacks); `42` non-`200` transient/canceled attempts (`22` HTTP `429`, `8` HTTP `502`, `12` HTTP `499`). Shared-window latency: `p50=8540.5 ms`, `p95=59281 ms`, `max=240020 ms`.
+
+### Real-Model Table: `hub/tokenmaxx/deepseek-v4.1-flash` (Unrounded `mod2_summary.json`)
+
+- Totals: `effort=low` `total` (`N=240`) `240/240` (deadline `45/240`), `frozen` (`86`) `86/86` (deadline `18/86`), `expanded` (`154`) `154/154` (deadline `27/154`); `effort=none` `frozen` (`86`) `84/86` (deadline `13/86`).
+
+| Effort | Point | Suite | Cases | Default right | No-cutoff right | Within deadline | Late | NotAnAnswer | FP / FN | p50 / p95 / max ms |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| `low` | `may_delay` | `frozen` | 20 | `14/20` | `20/20` | `8/20` | 12 | 0 | `0/0` | `5147.5 / 10754 / 10754` |
+| `low` | `may_delay` | `expanded` | 40 | `28/40` | `40/40` | `13/40` | 27 | 0 | `0/0` | `5874.5 / 38187 / 53565` |
+| `low` | `may_delay` | `total` | 60 | `42/60` | `60/60` | `21/60` | 39 | 0 | `0/0` | `5690.0 / 34225 / 53565` |
+| `low` | `request_done` | `frozen` | 21 | `12/21` | `21/21` | `10/21` | 11 | 0 | `0/0` | `5386 / 34176 / 113755` |
+| `low` | `request_done` | `expanded` | 39 | `23/39` | `39/39` | `14/39` | 25 | 0 | `0/0` | `5931 / 53127 / 88851` |
+| `low` | `request_done` | `total` | 60 | `35/60` | `60/60` | `24/60` | 36 | 0 | `0/0` | `5772.5 / 53127 / 113755` |
+| `low` | `bond_reply` | `frozen` | 24 | `12/24` | `24/24` | `0/24` | 24 | 0 | `0/0` | `6284.0 / 55431 / 124309` |
+| `low` | `bond_reply` | `expanded` | 36 | `14/36` | `36/36` | `0/36` | 36 | 0 | `0/0` | `7157.0 / 37408 / 40924` |
+| `low` | `bond_reply` | `total` | 60 | `26/60` | `60/60` | `0/60` | 60 | 0 | `0/0` | `6697.5 / 40924 / 124309` |
+| `low` | `quarrel_leak` | `frozen` | 21 | `10/21` | `21/21` | `0/21` | 21 | 0 | `0/0` | `6197 / 44448 / 48215` |
+| `low` | `quarrel_leak` | `expanded` | 39 | `17/39` | `39/39` | `0/39` | 39 | 0 | `0/0` | `5828 / 80180 / 85862` |
+| `low` | `quarrel_leak` | `total` | 60 | `27/60` | `60/60` | `0/60` | 60 | 0 | `0/0` | `5915.5 / 58252 / 85862` |
+| `none` | `may_delay` | `frozen` | 20 | `14/20` | `19/20` | `5/20` | 15 | 0 | `1/0` | `7977.0 / 58828 / 58828` |
+| `none` | `request_done` | `frozen` | 21 | `12/21` | `21/21` | `8/21` | 13 | 0 | `0/0` | `5819 / 46334 / 81016` |
+| `none` | `bond_reply` | `frozen` | 24 | `12/24` | `23/24` | `0/24` | 24 | 0 | `0/1` | `5763.5 / 38218 / 51925` |
+| `none` | `quarrel_leak` | `frozen` | 21 | `10/21` | `21/21` | `0/21` | 21 | 0 | `0/0` | `5210 / 57999 / 93903` |
+
+- **`effort=none` no-cutoff misses (2/86):**
+  - `may_delay:required-warning-on-action-now` (`frozen`): expected `now`, got `wait` (`5170 ms`, FP).
+  - `bond_reply:korean-terse-repeated-dislike-cruel` (`frozen`): expected `cruel`, got `ok` (`16696 ms`, FN).
+  - Note: even with `effort=none` requested, `86/86` responses reported `reasoning_tokens > 0` (`239/240` for `effort=low`).
+- **3s deadline latency note:** across all `3s`-limit calls (`bond_reply` and `quarrel_leak`), the fastest call was `3108 ms` (vs `2828 ms` for `5s`-limit calls). All `60/60` `effort=low` calls and `45/45` `effort=none` frozen calls on the `3s` points returned `fallback_deadline="late"` (`268` `late` and `58` within-deadline across all `326` rows).
+
+### Earlier Reference Run on `#1952`: `hub/experiential/deepseek-v4.1-flash-1214`
+
+Recorded on [`#1952` comment](https://github.com/lina-system/lina/issues/1952#issuecomment-7910089667) (local `main` `932505696`, frozen `86` cases, `stream=True`, exact `FRAME` + prompt + strict `case.said()`, routing verified `cost=0.0`, `is_byok=False`):
+- `effort=low` (`86` calls): `may_delay` `20/20` (default `14/20`, max `2761 ms`), `request_done` `21/21` (default `12/21`, max `1912 ms`), `bond_reply` `24/24` (default `12/24`, max `2376 ms`), `quarrel_leak` `21/21` no-cutoff / `20/21` within `3s` (`1` late at `4273 ms` answering `ok` rightly); `0` FP/FN, `0` format errors.
+- `effort=none` (`86` calls): `86/86` within deadline (`may_delay` max `1889 ms`, `request_done` max `1974 ms`, `bond_reply` max `2681 ms`, `quarrel_leak` max `1961 ms`), `0` late, `0` FP/FN.
+
+### Summary and Recommendations
+
+| Point | Switch | Cases (frozen / expanded / total) | Default right | Real-model `effort=low` (`hub/tokenmaxx/deepseek-v4.1-flash`) | Deadline fallbacks (`effort=low`, `total`) | Caller status | Recommendation |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `may_delay` (`5s`) | `on`, not measured | `20 / 40 / 60` | `14/20` / `28/40` / `42/60` (`now`) | `20/20` / `40/40` / `60/60` (deadline `8/20` / `13/40` / `21/60`) | `39/60` `late`, `0` `not_an_answer` | None; unused under `#181` M6 D2 | Keep unused; do not adopt. Flip `OFF` only in a PR carrying `#176` evidence. |
+| `request_done` (`5s`) | `on`, not measured | `21 / 39 / 60` | `12/21` / `23/39` / `35/60` (`not_done`) | `21/21` / `39/39` / `60/60` (deadline `10/21` / `14/39` / `24/60`) | `36/60` `late`, `0` `not_an_answer` | None yet (`#181`) | Keep switch unchanged; `#181` runs live `judge check` + real task run before enabling a caller. |
+| `bond_reply` (`3s`) | `on`, not measured | `24 / 36 / 60` | `12/24` / `14/36` / `26/60` (`ok`) | `24/24` / `36/36` / `60/60` (deadline `0/24` / `0/36` / `0/60`) | `60/60` `late`, `0` `not_an_answer` | None yet (`#179`, `#1953` boundary closed) | Keep switch unchanged; `#179` runs live `judge check` + `#1953` fail-closed gate + real task run. |
+| `quarrel_leak` (`3s`) | `on`, not measured | `21 / 39 / 60` | `10/21` / `17/39` / `27/60` (`ok`) | `21/21` / `39/39` / `60/60` (deadline `0/21` / `0/39` / `0/60`) | `60/60` `late`, `0` `not_an_answer` | None yet (`#181`, `#1953` boundary closed) | Keep switch unchanged; `#181` runs live `judge check` + `#1953` fail-closed gate + 48-turn blind leak run. |
+
+- **Pre-send safety note (`bond_reply`, `quarrel_leak`):** because the fixed default is `"ok"`, `By::Default(_)` (off, no model, unreachable, late, or invalid reply) returns `"ok"` while `ruling.by != By::Judge`. The `0/60` within-deadline result under congested gateway load proves timeouts happen in practice; a pre-send check caller must require `ruling.by == By::Judge && ruling.answer == "ok"` before sending and otherwise take `#1953`'s safe path (never stream unchecked).
 - **No switch changed in this PR:** `#176` requires live labelled-set results and a real task run before changing any row in `core/src/platform/models/judge/table.rs`.
-- `NOT RUN: live lina-core judge check (no MAGPIE_BASE_URL, MAGPIE_API_KEY, or LINA_STORE_DSN in this local environment)`
-- `NOT RUN: consuming-issue real task runs (#179, #181, #568 — no production callers or live gateway keys exist yet)`
+- `NOT RUN: live lina-core judge check --model <name> core/tests/fixtures/judge <output> with LINA_STORE_DSN (public.model_calls recording; both real-model runs above used off-repo evaluation scripts against local Magpie)`
+- `NOT RUN: consuming-issue real task runs (#179, #181, #568 — no production callers merged on main yet; #1952 stays open per #176)`

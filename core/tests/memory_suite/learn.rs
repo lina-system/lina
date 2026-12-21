@@ -73,9 +73,7 @@ async fn one_session_queues_nothing_two_independent_sessions_settle_once_and_ded
             "kept",
             "pattern_kept",
             "Two independent sessions showed the same check.",
-            Some(
-                json!({"title": "Verify totals", "summary": "Cross-check line totals before reporting."}),
-            ),
+            None,
         ),
         reply(
             "deferred",
@@ -581,9 +579,6 @@ async fn review(name: &str, when: ForgetAt, intake: Intake) {
         TargetRef::Channel(id) => format!("extract:channel:{id}0:other"),
         _ => "second".to_owned(),
     };
-    for key in ["first", second.as_str()] {
-        add_evidence(&s, "a", key, key, &[key], &[key], key).await;
-    }
     let conv: Uuid = q1!(
         o,
         "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'a' AND kind = 'app'"
@@ -598,6 +593,62 @@ async fn review(name: &str, when: ForgetAt, intake: Intake) {
         &format!("Forget {}.", target.display()),
     )
     .await;
+    // Seed two unrelated live sources/spans so the gated review carries a valid finding payload
+    // under the two-span/two-source rule and exercises clearing learning.reviews.finding.
+    let mut live_spans = Vec::new();
+    for (idx, (key, body)) in [
+        ("first", "Live source one."),
+        (second.as_str(), "Live source two."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        use sha2::{Digest as _, Sha256};
+        let uid = format!("a:live-find-{}", idx + 1);
+        let origin = format!("live-find-{}", idx + 1);
+        let sha = base16ct::lower::encode_string(&Sha256::digest(body.as_bytes()));
+        let conv_str = conv.to_string();
+        let msg_id: i64 = q1!(
+            o,
+            "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, role, content, content_sha256, speaker, grade, ts, turn_id)
+             VALUES ($1, 'agent', 'a', $2, 'tool', $3, $4, NULL, 'external', now(), $5) RETURNING message_id",
+            uid,
+            conv_str,
+            body,
+            sha,
+            turn
+        );
+        let src_id: i64 = q1!(
+            o,
+            "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+             VALUES ('a', $1, $2, 'file', $3, $4, $5, $6) RETURNING source_id",
+            turn,
+            msg_id,
+            origin,
+            sha,
+            body.len() as i64,
+            body
+        );
+        let sp_id: i64 = sc! { &s, "a", |tx| {
+            Ok(tx.query_one("SELECT memory.add_span($1, 0, $2)", &[&src_id, &(body.len() as i32)]).await?.get(0))
+        }};
+        live_spans.push(sp_id);
+        let srcs = vec![key.to_owned()];
+        let subjs = vec![key.to_owned()];
+        sc! { &s, "a", |tx| {
+            learn::record_evidence_with_spans(tx, &EvidenceInput {
+                kind: "page_change",
+                event_key: key,
+                session_id: key,
+                sources: &srcs,
+                subjects: &subjs,
+                summary: key,
+                goal_id: None,
+                page_slug: None,
+                line_id: None,
+            }, &[sp_id]).await
+        }};
+    }
     let withdraw = async || {
         forget::run(
             &s,
@@ -623,7 +674,7 @@ async fn review(name: &str, when: ForgetAt, intake: Intake) {
         vec![
             json!({
                 "outcome":"kept", "reason_code":"pattern_kept", "rationale":text,
-                "finding":{"title":"Check", "summary":text}
+                "finding":{"title":"Check", "summary":text, "spans": live_spans}
             })
             .to_string(),
         ],
@@ -651,6 +702,7 @@ async fn review(name: &str, when: ForgetAt, intake: Intake) {
     };
     if when == ForgetAt::Settled {
         assert_eq!(record.status, ReviewStatus::Kept);
+        assert!(record.finding.is_some());
         withdraw().await;
     }
     if intake == Intake::Channel {
@@ -708,7 +760,13 @@ async fn review(name: &str, when: ForgetAt, intake: Intake) {
     );
     match target {
         TargetRef::Message(_) => {
-            assert_eq!(cnt!(o, "memory.sources"), 0);
+            assert_eq!(
+                cnt!(
+                    o,
+                    "memory.sources WHERE origin NOT IN ('live-find-1', 'live-find-2')"
+                ),
+                0
+            );
             assert_eq!(
                 cnt!(
                     o,
@@ -719,8 +777,20 @@ async fn review(name: &str, when: ForgetAt, intake: Intake) {
         }
         TargetRef::Source(id) => assert_eq!(cnt!(o, "memory.spans WHERE source_id = $1", id), 0),
         TargetRef::Span(_) | TargetRef::Line(_) | TargetRef::Page(_) => {
-            assert_eq!(cnt!(o, "memory.sources"), 1);
-            assert_eq!(cnt!(o, "memory.spans"), i64::from(intake != Intake::Span));
+            assert_eq!(
+                cnt!(
+                    o,
+                    "memory.sources WHERE origin NOT IN ('live-find-1', 'live-find-2')"
+                ),
+                1
+            );
+            assert_eq!(
+                cnt!(
+                    o,
+                    "memory.spans sp JOIN memory.sources src USING (source_id) WHERE src.origin NOT IN ('live-find-1', 'live-find-2')"
+                ),
+                i64::from(intake != Intake::Span)
+            );
         }
         TargetRef::Channel(id) => assert_eq!(
             cnt!(o, "memory.channel_messages WHERE message_id = $1", id),

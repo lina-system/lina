@@ -150,6 +150,7 @@ async fn numbered_replies_record_the_displayed_button_value() {
         let mut args = json!({"question": DAY, "choices": ["Monday", "Friday", "Sunday"]});
         if name == "day_judgement" {
             args["judgement"] = json!(true);
+            args["reason"] = json!("The room is nonrefundable; if the date slips, the booking is lost.");
         } else {
             args["recommend"] = json!("Friday");
             args["reason"] = json!("Everyone is free on Friday.");

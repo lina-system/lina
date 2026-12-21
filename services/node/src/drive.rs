@@ -41,11 +41,12 @@ use crate::folder::{Checkout, Folder, LOG, SetUp, note};
 use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot, append_git_safe_directories};
 use crate::measure::Samples;
 use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
-use crate::owner::{LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
+use crate::owner::{Ledger, LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
     CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report,
 };
+use crate::reclaim::{ResourcePhase, capture_process_identity};
 use crate::secrets::{self, Search};
 use crate::slot::{self, ContainerConfig, SlotContainer, SlotMount, SlotSpec};
 use crate::upkeep::AssignedGpu;
@@ -1317,7 +1318,7 @@ async fn start(
         let task_work = dirs.workdir(task_work, &mut mounts, &mut container_env);
         let spec = SlotSpec {
             reservation: given.reservation,
-            name: slot::container_name(given.run),
+            name: slot::container_name_for_gen(given.run, given.claim_generation),
             image: container_cfg.image.clone(),
             memory_mib: container_cfg.memory_mib,
             cpus: container_cfg.cpus,
@@ -1556,6 +1557,35 @@ async fn start(
     if let Some(g) = group {
         let _ = ties.led.set(g);
     }
+    // For a native host child, attach (boot_id, pid, start_ticks, executable) to the ledger while
+    // the parent owns the handle; if recording fails, end the child through the owned handle.
+    if slot.is_none()
+        && mac_slot.is_none()
+        && let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok())
+    {
+        let ledger = Ledger::in_folder(dirs.node_root);
+        let owner = dirs.owner.clone();
+        let proc_id = format!("pid:{pid}");
+        let identity = match capture_process_identity(pid) {
+            Ok(id) => Some(id),
+            // A short-lived child can exit before procfs/sysctl reads it; skip only once reaped.
+            Err(_) if matches!(child.try_wait(), Ok(Some(_))) => None,
+            Err(err) => {
+                kill_group(group, Signal::KILL);
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(io::Error::other(err).into());
+            }
+        };
+        if let Some(identity) = identity
+            && let Err(err) = ledger.record_process(proc_id, &owner, identity)
+        {
+            kill_group(group, Signal::KILL);
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(io::Error::other(err).into());
+        }
+    }
     Ok((
         Running::External(Box::new(Process {
             child,
@@ -1793,16 +1823,17 @@ pub async fn drive(
             return None;
         }
     };
-    // Cover preparation, execution, final push, and post-run checking so the sweeper does not
-    // reclaim an active run's warm volume or temp folder before checks finish.
+    // Cover preparation, start, watch, final push, and post-run checking so the node's own
+    // sweep does not kill a live short-wall run or reclaim its warm volume/temp dir early.
     let owner_ttl = limits
         .wall
-        .saturating_mul(2)
+        .saturating_mul(3)
         .saturating_add(PUSH_LIMIT)
         .saturating_add(Duration::from_secs(check::CHECK_OWNER_MIN_TTL_SECS as u64));
-    let owner = match Owner::for_run(given.run, given.goal, owner_ttl)
-        .map(|o| o.with_node(node_id_for_folder(&node_root)))
-    {
+    let owner = match Owner::for_run(given.run, given.goal, owner_ttl).map(|o| {
+        o.with_node(node_id_for_folder(&node_root))
+            .with_claim_generation(given.claim_generation)
+    }) {
         Ok(owner) => owner,
         Err(error) => {
             let line = error.to_string();
@@ -1880,9 +1911,21 @@ pub async fn drive(
             }
         }
     };
+    let mark_phase = |phase: ResourcePhase| {
+        let ledger = Ledger::in_folder(&node_root);
+        if let Err(err) = ledger.set_phase(owner.run, owner.claim_generation, phase) {
+            note(
+                &folder.log,
+                format_args!("could not update resource phase: {err}"),
+            );
+        }
+    };
     let (workspace, delivery) = tokio::select! {
         biased;
-        _=&mut *stop=>return None,
+        _=&mut *stop=>{
+            mark_phase(ResourcePhase::Reclaiming);
+            return None;
+        }
         result=time::timeout(limits.wall,preparation)=>match result {
             Ok(Ok(prepared))=>prepared,
             failure => {
@@ -1895,6 +1938,7 @@ pub async fn drive(
                     Ok(Err(e)) => note(&folder.log, format_args!("the set-up failed: {e}")),
                     _ => note(&folder.log, "runtime preparation timed out"),
                 }
+                mark_phase(ResourcePhase::Reclaiming);
                 if let Err(e) = core.release(held, reason).await { note(&folder.log, e); }
                 return None;
             }
@@ -1902,6 +1946,7 @@ pub async fn drive(
     };
     // Publish before spawn, so a stop racing process-group registration keeps the slot.
     ties.accepted.get_or_init(|| ());
+    mark_phase(ResourcePhase::Active);
     given = delivery;
     let durable = given.supports_end_report;
     let prepare = async |stop: &mut oneshot::Receiver<()>, checks, report: Report| {
@@ -1917,6 +1962,7 @@ pub async fn drive(
         Err(error) => {
             let line = format!("could not start run ledger server: {error}");
             note(&folder.log, &line);
+            mark_phase(ResourcePhase::Reclaiming);
             return prepare(
                 stop,
                 false,
@@ -1934,6 +1980,7 @@ pub async fn drive(
             Err(error) => {
                 let line = format!("could not start run fetch server: {error}");
                 note(&folder.log, &line);
+                mark_phase(ResourcePhase::Reclaiming);
                 return prepare(
                     stop,
                     false,
@@ -1953,6 +2000,7 @@ pub async fn drive(
         Err(error) => {
             let line = format!("invalid outbound destination list: {error}");
             note(&folder.log, &line);
+            mark_phase(ResourcePhase::Reclaiming);
             return prepare(
                 stop,
                 false,
@@ -1981,6 +2029,7 @@ pub async fn drive(
         Err(error) => {
             let line = format!("could not start run outbound gate: {error}");
             note(&folder.log, &line);
+            mark_phase(ResourcePhase::Reclaiming);
             return prepare(
                 stop,
                 false,
@@ -1996,6 +2045,7 @@ pub async fn drive(
     if let Some(asked) = given.secrets.iter().find(|h| h.file) {
         let line = lina_core::permissions::secrets::in_a_file(&asked.item, &asked.env);
         note(&folder.log, &line);
+        mark_phase(ResourcePhase::Reclaiming);
         return prepare(
             stop,
             false,
@@ -2040,9 +2090,13 @@ pub async fn drive(
     let started = tokio::select! {
         // Check stop first so a run cancelled while waiting on the previous drive starts no tool.
         biased;
-        _ = &mut *stop => return None,
+        _ = &mut *stop => {
+            mark_phase(ResourcePhase::Reclaiming);
+            return None;
+        }
         () = time::sleep_until(wall) => {
             note(&folder.log, "the set-up reached the wall time");
+            mark_phase(ResourcePhase::Reclaiming);
             return prepare(stop, false, failed(Cause::Timeout)).await;
         }
         res = start(
@@ -2072,6 +2126,7 @@ pub async fn drive(
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
+                mark_phase(ResourcePhase::Reclaiming);
                 if let SetUp::Restore(error)=e {return prepare(stop,false,Report{resume_error:Some(error),..failed(Cause::Exit)}).await}
                 return prepare(stop, false, failed(Cause::Exit)).await;
             }
@@ -2100,7 +2155,7 @@ pub async fn drive(
         }
     });
     // The preview is carried only while the tool is watched: it ends with the tool's group.
-    let (mut report, updates) = {
+    let watched = {
         let watching = watch(
             gate,
             &folder,
@@ -2118,7 +2173,9 @@ pub async fn drive(
             },
             None => watching.await,
         }
-    }?;
+    };
+    mark_phase(ResourcePhase::Reclaiming);
+    let (mut report, updates) = watched?;
     let mut files = Vec::new();
     if report.limit_until.is_none()
         && let Some(text) = &report.result
