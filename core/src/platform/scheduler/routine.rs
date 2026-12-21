@@ -126,11 +126,13 @@ const CANCEL: &str = "UPDATE public.fires SET dispatch = 'cancelled'
     WHERE routine_id = $1 AND dispatch = 'checking'";
 const READING_LOOKUP: &str = "SELECT r.routine_id, r.name, r.conversation_id, r.state,
         r.monitor_reason, r.monitor_measure, r.monitor_direction, r.monitor_threshold, r.monitor_unit, r.monitor_deadline,
-        f.slot, f.reading_value, f.outcome
+        f.slot, f.reading_value, f.outcome, r.routine_revision, f.routine_revision
     FROM public.fires f
     JOIN public.routines r USING (routine_id)
     WHERE f.turn_id = $1 AND r.keeper = $2 AND r.conversation_id = $3 AND r.kind = 'monitor'
     FOR UPDATE OF f, r";
+const UNDO_LOOKUP: &str =
+    "SELECT kind, state FROM public.routines WHERE routine_id = $1 AND keeper = $2 FOR UPDATE";
 const END_ONE_MONITOR: &str = "UPDATE public.routines
     SET state = 'ended', state_at = now(), routine_revision = routine_revision + 1
     WHERE routine_id = $1 AND kind = 'monitor' AND state = 'watching'";
@@ -318,6 +320,7 @@ pub enum ReadingOutcome {
     AlreadyRecorded,
     AlreadyFailed,
     Ended,
+    Superseded,
     InvalidValue,
     NotMonitor,
 }
@@ -1113,6 +1116,36 @@ pub async fn routine_move(
     Ok(true)
 }
 
+/// Undoes the creation decision for a routine, monitor, or follow-up:
+/// pauses an active routine, ends a watching monitor, or removes a waiting follow-up.
+pub async fn routine_undo(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+    id: RoutineId,
+) -> Result<Option<&'static str>, StoreError> {
+    lock(tx).await?;
+    let keeper = keeper.as_str();
+    let Some(row) = tx.query_opt(UNDO_LOOKUP, &[&id.0, &keeper]).await? else {
+        return Ok(None);
+    };
+    let (sql, label) = match (row.get::<_, &str>(0), row.get::<_, &str>(1)) {
+        ("routine", "on") => (PAUSE, "paused the routine"),
+        ("monitor", "watching") => (END_ONE_MONITOR, "ended the monitor"),
+        ("follow_up", "waiting") => (REMOVE, "cancelled the follow-up"),
+        _ => return Ok(None),
+    };
+    let moved = match sql {
+        END_ONE_MONITOR => exec_hit(tx, sql, &[&id.0]).await?,
+        _ => exec_hit(tx, sql, &[&id.0, &keeper]).await?,
+    };
+    if !moved {
+        return Ok(None);
+    }
+    exec(tx, CANCEL, &[&id.0]).await?;
+    event(tx, id.0).await?;
+    Ok(Some(label))
+}
+
 pub async fn routine_run(
     tx: &Transaction<'_>,
     keeper: &AgentId,
@@ -1202,6 +1235,8 @@ pub async fn record_reading(
     let slot: SystemTime = row.get(10);
     let existing_reading: Option<f64> = row.get(11);
     let existing_outcome: Option<String> = row.get(12);
+    let routine_revision: i64 = row.get(13);
+    let fire_revision: Option<i64> = row.get(14);
 
     if existing_reading.is_some() {
         return Ok(ReadingOutcome::AlreadyRecorded);
@@ -1237,6 +1272,10 @@ pub async fn record_reading(
         .await?;
         event(tx, routine_id).await?;
         return Ok(ReadingOutcome::AlreadyCrossed);
+    }
+
+    if fire_revision.is_some_and(|rev| rev != routine_revision) {
+        return Ok(ReadingOutcome::Superseded);
     }
 
     if !crossed {

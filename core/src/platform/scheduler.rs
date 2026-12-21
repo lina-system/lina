@@ -24,7 +24,7 @@ pub(crate) use outcome::{Recorded, record};
 pub use routine::{
     Automation, Direction, Due, Fire, Fired, Job, JobDue, Move, ReadingOutcome, RoutineChange,
     RoutineKind, TargetKind, automation, automations, end_expired_monitors, job_fire, jobs_due,
-    record_reading, routine_move, routine_run, routine_set, routines_due,
+    record_reading, routine_move, routine_run, routine_set, routine_undo, routines_due,
 };
 pub use script::{Decision, supervised_check};
 

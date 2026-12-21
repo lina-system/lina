@@ -92,6 +92,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             Ok(json!({"crossed": false, "already_crossed": true}))
                         }
                         ReadingOutcome::Ended => refuse("This monitor has already ended"),
+                        ReadingOutcome::Superseded => {
+                            refuse("This monitor was changed after this check started")
+                        }
                         ReadingOutcome::AlreadyRecorded => {
                             refuse("This run already recorded a reading")
                         }

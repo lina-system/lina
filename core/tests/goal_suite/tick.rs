@@ -2127,3 +2127,129 @@ async fn a_monitor_turn_reports_reading_through_its_tool_and_posts_one_card() {
         cards[0]
     );
 }
+
+#[tokio::test]
+async fn a_superseded_monitor_check_reading_is_refused() {
+    use lina_core::scheduler::{Direction, ReadingOutcome, record_reading};
+    let (_db, s) = store("tick_monitor_superseded").await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let deadline = instant("2030-01-03T00:00:00Z");
+    let id = set(
+        &s,
+        "editable",
+        structured_monitor("0 * * * *", "UTC", deadline),
+        now,
+    )
+    .await;
+
+    let first_at = instant("2030-01-01T01:00:00Z");
+    let turns = tick(&s, first_at).await.turns;
+    assert_eq!(turns.len(), 1);
+
+    // Edit monitor to revision 2 with a different measure, direction, threshold, and unit.
+    let updated = RoutineChange {
+        measure: Some("cpu_temp"),
+        direction: Some(Direction::Above),
+        threshold: Some(80.0),
+        unit: Some("C"),
+        ..Default::default()
+    };
+    set(&s, "editable", updated, first_at).await;
+
+    // The revision-1 turn cannot submit a reading against revision 2.
+    let res = s
+        .scoped(&alpha(), async |tx| {
+            record_reading(
+                tx,
+                &alpha(),
+                turns[0].conversation,
+                turns[0].id,
+                95.0,
+                Some("stale reading"),
+                first_at + TimeDelta::minutes(1),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert_eq!(res, ReadingOutcome::Superseded);
+    assert_eq!(
+        q1::<String>(
+            &s,
+            "SELECT state FROM public.routines WHERE routine_id = $1",
+            &[&id.0]
+        )
+        .await,
+        "watching"
+    );
+    assert_eq!(
+        sq1::<i64>(
+            &s,
+            "alpha",
+            "SELECT count(*) FROM talk.messages WHERE native #>> '{ref,kind}' = 'monitor'",
+            &[],
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn undoing_monitor_and_follow_up_creation_stops_them() {
+    use lina_core::permissions::decision;
+    let (_db, s) = store("tick_undo_new").await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let deadline = instant("2030-01-03T00:00:00Z");
+    let mon = set(
+        &s,
+        "undo-mon",
+        structured_monitor("0 * * * *", "UTC", deadline),
+        now,
+    )
+    .await;
+    let fu = set(
+        &s,
+        "undo-fu",
+        follow_up_change(now + TimeDelta::hours(2), "UTC", "Later.", None),
+        now,
+    )
+    .await;
+
+    let rows = query(
+        &s,
+        "SELECT decision_id, (undo->>'routine')::uuid FROM permissions.decisions WHERE kind = 'routine'",
+        &[],
+    )
+    .await;
+    assert_eq!(rows.len(), 2);
+    let kept = std::env::temp_dir();
+    for row in rows {
+        let dec: i64 = row.get(0);
+        decision::undo(&s, &kept, dec).await.unwrap().unwrap();
+        assert!(decision::undo(&s, &kept, dec).await.unwrap().is_err());
+    }
+    assert_eq!(
+        q1::<String>(
+            &s,
+            "SELECT state FROM public.routines WHERE routine_id = $1",
+            &[&mon.0]
+        )
+        .await,
+        "ended"
+    );
+    assert_eq!(
+        q1::<String>(
+            &s,
+            "SELECT state FROM public.routines WHERE routine_id = $1",
+            &[&fu.0]
+        )
+        .await,
+        "removed"
+    );
+    assert!(
+        tick(&s, deadline - TimeDelta::hours(1))
+            .await
+            .turns
+            .is_empty()
+    );
+}
