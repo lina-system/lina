@@ -4,17 +4,133 @@
 //! what it passed of that answer before [`Event::Stopped`] before the line is kept. [`start_fresh`] keeps derived
 //! message rows only.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 
-use super::lines::{self, Conversation, Fit, Rows};
-use crate::store::{Store, StoreError, report};
+use super::lines::{self, Conversation, Derived, Fit, Rows};
+use crate::store::{Store, StoreError, Transaction, report};
+use crate::talk::split::Cut;
 use crate::wire::frame::Open;
 use crate::wire::pump::{self, Handle, Launch, Report, Stop};
 use crate::wire::session::{End, Event};
+
+pub(crate) struct KeptReport {
+    pub(crate) report: Report,
+    pub(crate) held: bool,
+}
+
+#[derive(Default)]
+struct HeldState {
+    holding: bool,
+    events: Vec<Event>,
+}
+
+/// Buffers session lines and rewrites from the first non-empty assistant message onward until a
+/// pre-send check passes, keeping held reply text out of `talk.session_lines`, `talk.messages`, and
+/// `talk.notices` (lina#1953).
+#[derive(Clone, Default)]
+pub(crate) struct Held(Arc<Mutex<HeldState>>);
+
+impl Held {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn state(&self) -> MutexGuard<'_, HeldState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn is_holding(&self) -> bool {
+        self.state().holding
+    }
+
+    pub(crate) fn discard(&self) {
+        let mut state = self.state();
+        state.holding = false;
+        state.events.clear();
+    }
+
+    pub(crate) fn assistant_texts(&self, cut: Cut) -> Vec<String> {
+        let state = self.state();
+        let mut seen = HashSet::new();
+        let mut texts = Vec::new();
+        let mut push_line = |line: &str| {
+            for row in lines::derive(line, Some(cut)) {
+                if let Derived::Assistant {
+                    id,
+                    bubble,
+                    content,
+                    ..
+                } = row
+                    && !content.is_empty()
+                    && seen.insert((id, bubble))
+                {
+                    texts.push(content);
+                }
+            }
+        };
+        for event in &state.events {
+            match event {
+                Event::Line(line) => push_line(line),
+                Event::Rewrite { lines, .. } => {
+                    for line in lines {
+                        push_line(line);
+                    }
+                }
+                _ => {}
+            }
+        }
+        texts
+    }
+
+    pub(crate) async fn commit_in_tx(
+        &self,
+        tx: &Transaction<'_>,
+        session: &Conversation,
+        rows: Option<Rows>,
+        fresh: bool,
+    ) -> Result<Fit, StoreError> {
+        let events = {
+            let mut state = self.state();
+            state.holding = false;
+            std::mem::take(&mut state.events)
+        };
+        for event in &events {
+            let fit = apply_event(tx, session, rows, fresh, event).await?;
+            if fit != Fit::Applied {
+                return Ok(fit);
+            }
+        }
+        Ok(Fit::Applied)
+    }
+}
+
+fn buffer_if_held(held: Option<&Held>, event: &Event) -> bool {
+    let Some(held) = held else {
+        return false;
+    };
+    if !matches!(event, Event::Line(_) | Event::Rewrite { .. }) {
+        return false;
+    }
+    let mut state = held.state();
+    if !state.holding {
+        let triggers = match event {
+            Event::Line(line) => lines::triggers_hold(line),
+            Event::Rewrite { lines, .. } => lines.iter().any(|line| lines::triggers_hold(line)),
+            _ => false,
+        };
+        if !triggers {
+            return false;
+        }
+        state.holding = true;
+    }
+    state.events.push(event.clone());
+    true
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -31,11 +147,48 @@ pub async fn start(
     open: Open,
     launch: Launch,
 ) -> Result<(Handle, mpsc::UnboundedReceiver<Report>), StartError> {
-    let held = store
+    let history = store
         .scoped(&session.agent, async |tx| lines::read(tx, &session).await)
         .await?;
-    let (handle, inner) = pump::start(open, held, launch)?;
-    Ok(relay(store, session, rows, false, handle, inner))
+    let (handle, inner) = pump::start(open, history, launch)?;
+    Ok(relay(
+        Target {
+            store: store.clone(),
+            session,
+            rows,
+            fresh: false,
+        },
+        None,
+        handle,
+        inner,
+        |report, _| report,
+    ))
+}
+
+pub(crate) async fn start_held(
+    store: &Store,
+    session: Conversation,
+    rows: Option<Rows>,
+    open: Open,
+    launch: Launch,
+    held: Option<Held>,
+) -> Result<(Handle, mpsc::UnboundedReceiver<KeptReport>), StartError> {
+    let history = store
+        .scoped(&session.agent, async |tx| lines::read(tx, &session).await)
+        .await?;
+    let (handle, inner) = pump::start(open, history, launch)?;
+    Ok(relay(
+        Target {
+            store: store.clone(),
+            session,
+            rows,
+            fresh: false,
+        },
+        held,
+        handle,
+        inner,
+        |report, held| KeptReport { report, held },
+    ))
 }
 
 pub fn start_fresh(
@@ -47,19 +200,66 @@ pub fn start_fresh(
     lines: Vec<String>,
 ) -> Result<(Handle, mpsc::UnboundedReceiver<Report>), StartError> {
     let (handle, inner) = pump::start(open, lines, launch)?;
-    Ok(relay(store, session, Some(rows), true, handle, inner))
+    Ok(relay(
+        Target {
+            store: store.clone(),
+            session,
+            rows: Some(rows),
+            fresh: true,
+        },
+        None,
+        handle,
+        inner,
+        |report, _| report,
+    ))
 }
 
-fn relay(
+pub(crate) fn start_fresh_held(
     store: &Store,
+    session: Conversation,
+    rows: Rows,
+    open: Open,
+    launch: Launch,
+    lines: Vec<String>,
+    held: Option<Held>,
+) -> Result<(Handle, mpsc::UnboundedReceiver<KeptReport>), StartError> {
+    let (handle, inner) = pump::start(open, lines, launch)?;
+    Ok(relay(
+        Target {
+            store: store.clone(),
+            session,
+            rows: Some(rows),
+            fresh: true,
+        },
+        held,
+        handle,
+        inner,
+        |report, held| KeptReport { report, held },
+    ))
+}
+
+struct Target {
+    store: Store,
     session: Conversation,
     rows: Option<Rows>,
     fresh: bool,
+}
+
+fn relay<T: Send + 'static>(
+    target: Target,
+    held: Option<Held>,
     handle: Handle,
     mut inner: mpsc::UnboundedReceiver<Report>,
-) -> (Handle, mpsc::UnboundedReceiver<Report>) {
+    wrap: impl Fn(Report, bool) -> T + Send + 'static,
+) -> (Handle, mpsc::UnboundedReceiver<T>) {
+    let Target {
+        store,
+        session,
+        rows,
+        fresh,
+    } = target;
     let (outer, reports) = mpsc::unbounded_channel();
-    let (store, order) = (store.clone(), handle.ender());
+    let order = handle.ender();
     let (mut stopped, mut stop) = (handle.stopped(), handle.stopped());
     tokio::spawn(async move {
         let (mut failed, mut after) = (None, Stop::Running);
@@ -70,15 +270,15 @@ fn relay(
                 biased;
                 Ok(()) = stop.changed(), if after == Stop::Running => {
                     after = *stop.borrow_and_update();
-                    if after == Stop::ToSent && outer.send(Report::Event(Event::Stopped)).is_err() {
+                    if after == Stop::ToSent && outer.send(wrap(Report::Event(Event::Stopped), false)).is_err() {
                         order.end(End::Closed);
                     }
                     continue;
                 }
                 heard = inner.recv() => match heard { Some(heard) => heard, None => break },
             };
-            let heard = match heard {
-                Report::End(end) => Report::End(failed.take().unwrap_or(end)),
+            let (heard, is_held) = match heard {
+                Report::End(end) => (Report::End(failed.take().unwrap_or(end)), false),
                 _ if failed.is_some() => continue,
                 Report::Event(event) => {
                     let event = match (after, event) {
@@ -113,16 +313,21 @@ fn relay(
                         }
                         rows
                     });
-                    let kept = tokio::select! {
-                        kept = keep(&store, &session, rows, fresh, &event) => kept,
-                        // Dropping the write cancels it with its connection; drop trailing events so kept lines stay a prefix.
-                        () = cut(&mut stopped) => {
-                            eprintln!("lina-core: a line the store held past a stop is not kept");
-                            Err(End::Store)
+                    let is_held = buffer_if_held(held.as_ref(), &event);
+                    let kept = if is_held {
+                        Ok(Fit::Applied)
+                    } else {
+                        tokio::select! {
+                            kept = keep(&store, &session, rows, fresh, &event) => kept,
+                            // Dropping the write cancels it with its connection; drop trailing events so kept lines stay a prefix.
+                            () = cut(&mut stopped) => {
+                                eprintln!("lina-core: a line the store held past a stop is not kept");
+                                Err(End::Store)
+                            }
                         }
                     };
                     match kept {
-                        Ok(Fit::Applied) => Report::Event(event),
+                        Ok(Fit::Applied) => (Report::Event(event), is_held),
                         other => {
                             let end = if matches!(other, Ok(Fit::Size)) {
                                 End::Size
@@ -136,7 +341,7 @@ fn relay(
                     }
                 }
             };
-            if outer.send(heard).is_err() {
+            if outer.send(wrap(heard, is_held)).is_err() {
                 order.end(End::Closed);
             }
         }
@@ -158,6 +363,27 @@ async fn cut(stopped: &mut watch::Receiver<Stop>) {
     tokio::time::sleep(STOPPED_KEEP).await;
 }
 
+async fn apply_event(
+    tx: &Transaction<'_>,
+    session: &Conversation,
+    rows: Option<Rows>,
+    fresh: bool,
+    event: &Event,
+) -> Result<Fit, StoreError> {
+    match (fresh, event) {
+        (false, Event::Line(line)) => lines::append(tx, session, rows, line).await?,
+        (false, Event::Rewrite { from, lines, size }) => {
+            return lines::rewrite(tx, session, rows, *from, lines, *size).await;
+        }
+        (true, Event::Line(line)) => {
+            lines::derived(tx, session, rows, std::slice::from_ref(line)).await?
+        }
+        (true, Event::Rewrite { lines, .. }) => lines::derived(tx, session, rows, lines).await?,
+        _ => {}
+    }
+    Ok(Fit::Applied)
+}
+
 async fn keep(
     store: &Store,
     session: &Conversation,
@@ -170,24 +396,82 @@ async fn keep(
     }
     store
         .scoped(&session.agent, async |tx| {
-            match (fresh, event) {
-                (false, Event::Line(line)) => lines::append(tx, session, rows, line).await?,
-                (false, Event::Rewrite { from, lines, size }) => {
-                    return lines::rewrite(tx, session, rows, *from, lines, *size).await;
-                }
-                (true, Event::Line(line)) => {
-                    lines::derived(tx, session, rows, std::slice::from_ref(line)).await?
-                }
-                (true, Event::Rewrite { lines, .. }) => {
-                    lines::derived(tx, session, rows, lines).await?
-                }
-                _ => {}
-            }
-            Ok(Fit::Applied)
+            apply_event(tx, session, rows, fresh, event).await
         })
         .await
         .map_err(|error| {
             report(&error);
             End::Store
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn held_assistant_texts_keeps_earlier_messages_across_suffix_rewrite() {
+        let first = json!({
+            "type": "message",
+            "id": "a1",
+            "message": {
+                "role": "assistant",
+                "timestamp": 100,
+                "content": [{"type": "text", "text": "first held line"}]
+            }
+        })
+        .to_string();
+        let second = json!({
+            "type": "message",
+            "id": "a2",
+            "message": {
+                "role": "assistant",
+                "timestamp": 200,
+                "content": [{"type": "text", "text": "rewritten suffix"}]
+            }
+        })
+        .to_string();
+        let held = Held::new();
+        assert!(buffer_if_held(Some(&held), &Event::Line(first.clone())));
+        assert!(buffer_if_held(
+            Some(&held),
+            &Event::Rewrite {
+                from: 1,
+                lines: vec![first, second],
+                size: 0,
+            }
+        ));
+        assert_eq!(
+            held.assistant_texts(Cut::default()),
+            vec!["first held line".to_owned(), "rewritten suffix".to_owned()]
+        );
+    }
+
+    #[test]
+    fn textless_delivery_tool_calls_trigger_hold() {
+        for tool in ["report", "view", "notice"] {
+            let line = json!({
+                "type": "message",
+                "id": format!("a-{tool}"),
+                "message": {
+                    "role": "assistant",
+                    "timestamp": 300,
+                    "content": [{
+                        "type": "toolCall",
+                        "id": "c1",
+                        "name": tool,
+                        "arguments": {"title": "Private title", "line": "Private line"}
+                    }]
+                }
+            })
+            .to_string();
+            let held = Held::new();
+            assert!(
+                buffer_if_held(Some(&held), &Event::Line(line)),
+                "{tool} toolCall line must be held even with no text part"
+            );
+            assert!(held.is_holding());
+        }
+    }
 }

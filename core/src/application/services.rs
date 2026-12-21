@@ -11,6 +11,7 @@ use crate::model::{Embedding, Magpie};
 use crate::permissions::mcp_oauth::McpOAuthRuntime;
 use crate::permissions::secrets::Vault;
 use crate::store::Store;
+use crate::talk::presend::Boundary as PreSendBoundary;
 use crate::talk::running::Running;
 use crate::talk::shells::Shells;
 use crate::talk::steer::Steers;
@@ -29,6 +30,7 @@ pub struct Services {
     pub home: PathBuf,
     pub mcp_oauth: Option<Arc<McpOAuthRuntime>>,
     pub model: Magpie,
+    pub presend: Arc<dyn PreSendBoundary>,
     pub refine: Notify,
     pub running: Running,
     pub secrets: Option<Arc<Vault>>,

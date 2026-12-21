@@ -348,6 +348,7 @@ mod tests {
             home: PathBuf::new(),
             mcp_oauth: None,
             model: magpie,
+            presend: std::sync::Arc::new(crate::talk::presend::Disabled),
             refine: Notify::new(),
             running: Running::default(),
             secrets: None,
