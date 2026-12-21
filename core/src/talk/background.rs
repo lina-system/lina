@@ -860,6 +860,7 @@ impl DetachedHost {
             embed: self.embed.clone(),
             forge: self.forge.clone(),
             home: self.home.clone(),
+            learned_findings: false,
             mcp_oauth: self.mcp_oauth.clone(),
             model: self.model.clone(),
             presend: Arc::clone(&self.presend),

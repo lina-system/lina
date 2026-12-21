@@ -1562,6 +1562,14 @@ async fn persist_finding_outcome(
                 None,
             ));
         }
+        SaveOutcome::Retired => {
+            return Ok((
+                ReviewStatus::Deferred,
+                "finding_retired".to_owned(),
+                "this finding was retired by the person".to_owned(),
+                None,
+            ));
+        }
         SaveOutcome::Invalid => {
             return Ok((
                 ReviewStatus::Failed,
@@ -1590,10 +1598,9 @@ async fn persist_finding_outcome(
     };
 
     let skill_offer_id = match &parsed.custom_skill {
-        Some(offer) if !offer.name.trim().is_empty() => Some(
-            findings::offer_custom_skill(tx, finding_id, version, prepared.review_id, offer)
-                .await?,
-        ),
+        Some(offer) if !offer.name.trim().is_empty() => {
+            findings::offer_custom_skill(tx, finding_id, version, prepared.review_id, offer).await?
+        }
         _ => None,
     };
 

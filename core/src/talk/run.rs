@@ -316,6 +316,7 @@ struct Setup {
     role: String,
     prompt: String,
     prompt_rules: Vec<crate::memory::briefing::RuleReceipt>,
+    finding_reads: Vec<(Uuid, i32)>,
     timezone: String,
     talk: bool,
     cut: Cut,
@@ -1241,10 +1242,18 @@ async fn record_prompt_reads(
     }
     let line_ids = crate::memory::briefing::prompt_line_ids(&setup.prompt);
     let rules = &setup.prompt_rules;
+    let finding_reads = &setup.finding_reads;
     turn.scoped(&services.store, async |tx| {
         crate::memory::reads::record_briefing(tx, turn.id, &line_ids).await?;
         crate::memory::reads::record_rules(tx, crate::memory::reads::Target::Turn(turn.id), rules)
-            .await
+            .await?;
+        crate::memory::reads::record_findings(
+            tx,
+            crate::memory::reads::Target::Turn(turn.id),
+            "briefing",
+            finding_reads,
+        )
+        .await
     })
     .await
     .map_err(Failure::store)
@@ -1710,8 +1719,15 @@ async fn setup(
         notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
     let final_record = kind == Kind::Goal && session::final_record(tx, turn).await?;
+    let mut finding_reads = Vec::new();
     if !final_record {
         notes.extend(super::figures::carry_unlinked(tx, turn).await?);
+        if services.learned_findings {
+            let query = texts.join(" ");
+            let (block, refs) = crate::memory::learn::findings::carry_for_turn(tx, &query).await?;
+            notes.extend(block);
+            finding_reads = refs;
+        }
     }
     let (prompt, prompt_rules) = if final_record {
         (
@@ -1750,6 +1766,7 @@ async fn setup(
         role,
         prompt,
         prompt_rules,
+        finding_reads,
         timezone,
         talk,
         cut: Cut::new(talk, typed.as_deref().unwrap_or_default()),

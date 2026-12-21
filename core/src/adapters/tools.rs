@@ -229,6 +229,7 @@ pub(crate) struct Ctx {
     pub conv: Uuid,
     pub turn: Uuid,
     pub frames: UnboundedSender<Frame>,
+    pub learned_findings: bool,
 }
 impl Ctx {
     pub(crate) fn new(n: &Needs<'_>) -> Self {
@@ -238,6 +239,7 @@ impl Ctx {
             conv: n.conversation,
             turn: n.turn.id,
             frames: n.frames.clone(),
+            learned_findings: n.services.learned_findings,
         }
     }
     pub(crate) async fn tx(
@@ -276,6 +278,7 @@ pub(crate) async fn worker_read(
                 crate::model::SearchSource::Run(run),
                 args,
                 &crate::memory::recall::Session::default(),
+                services.learned_findings,
             )
             .await
         }
@@ -293,6 +296,7 @@ pub(crate) async fn worker_read(
                 crate::memory::reads::Target::Run(run),
                 None,
                 args,
+                services.learned_findings,
             )
             .await
         }
@@ -557,7 +561,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         let services = Services {
-            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
+            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, learned_findings: false, mcp_oauth: None, model: m(),
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),
             refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
@@ -605,7 +609,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         let services = Services {
-            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
+            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, learned_findings: false, mcp_oauth: None, model: m(),
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),
             refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),

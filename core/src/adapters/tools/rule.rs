@@ -1,6 +1,7 @@
 //! Standing instructions and corrections come only from the person's text on this turn.
 use super::{Ctx, Needs, Step, ToolErr, Tools, arg_str, err, parse_args};
 use crate::memory::corrections;
+use crate::memory::learn::findings;
 use crate::memory::terms::{self, TermEntry, TermInput, TermStatus};
 use crate::store::Transaction;
 use crate::talk::records;
@@ -33,9 +34,15 @@ struct Args {
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
+    let mut description = "When the person says always, never or from now on about how to work, add their exact words now and acknowledge in one line. Use all only when they name everyone. When they correct how you just worked, call correct now, even for a one-off correction. When they correct a word or term for a subject, call correct with term so it stays scoped to this person and subject, never to voice or other subjects. List to find the id to change or end a rule, a term correction, or the card a person declined. Never ask why they declined. If they volunteer why, explain records their reason. Only add a rule if they ask.".to_owned();
+    if needs.services.learned_findings {
+        description.push_str(
+            " When the person asks to stop using a learned finding or way of working, call end with that finding id so it is retired and neither listed nor proposed again.",
+        );
+    }
     tools.add(
         "rule",
-        "When the person says always, never or from now on about how to work, add their exact words now and acknowledge in one line. Use all only when they name everyone. When they correct how you just worked, call correct now, even for a one-off correction. When they correct a word or term for a subject, call correct with term so it stays scoped to this person and subject, never to voice or other subjects. List to find the id to change or end a rule, a term correction, or the card a person declined. Never ask why they declined. If they volunteer why, explain records their reason. Only add a rule if they ask.",
+        description,
         obj!({
             "action":{"type":"string","enum":["add","list","change","end","correct","explain"]},
             "text":{"type":"string","description":"Quote the new rule from this message."},
@@ -112,6 +119,21 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
             })
             .collect();
         out["terms"] = Value::Array(own_terms);
+        if ctx.learned_findings {
+            let active_findings: Vec<Value> = findings::list_active_summaries(tx)
+                .await?
+                .into_iter()
+                .map(|f| {
+                    json!({
+                        "id": f.finding_id,
+                        "version": f.version,
+                        "key": f.finding_key,
+                        "summary": f.summary,
+                    })
+                })
+                .collect();
+            out["findings"] = Value::Array(active_findings);
+        }
         return Ok(out);
     }
     if matches!(args.action, Action::Correct) {
@@ -194,6 +216,9 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
         let Some(prior) = prior else {
             if ending && corrections::end_term(tx, id, &person, &uid).await? {
                 return Ok(json!({"id":id,"status":"ended","scope":"person+subject"}));
+            }
+            if ending && findings::retire(tx, id, &uid).await? {
+                return Ok(json!({"id":id,"status":"retired","scope":"finding"}));
             }
             return Ok(err("No such active rule."));
         };

@@ -470,3 +470,311 @@ async fn finding_tables_isolate_agents_revoke_direct_writes_and_require_two_sour
         "DELETE FROM learning.custom_skill_offers";
     }
 }
+
+#[tokio::test]
+async fn finding_delivery_reads_holder_isolation_forgetting_and_retirement_invariants() {
+    let (db, owner) = open_owner("learning_delivery_156").await;
+    exec(
+        &owner,
+        "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test'), ('beta', 'test')",
+    )
+    .await;
+    let other_pid: i64 = one(
+        &owner,
+        "INSERT INTO memory.people (name, owner) VALUES ('Guest', false) RETURNING person_id",
+        &[],
+    )
+    .await;
+    let other_holder = format!("roster:{other_pid}");
+    let conv: uuid::Uuid = one(
+        &owner,
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+         VALUES (gen_random_uuid(), 'alpha', 'app', 'Prompt') RETURNING conversation_id",
+        &[],
+    )
+    .await;
+    let turn: uuid::Uuid = one(
+        &owner,
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES (gen_random_uuid(), 'alpha', $1, 'complete', 'test', 'medium') RETURNING turn_id",
+        &[&conv],
+    )
+    .await;
+    let m1: i64 = one(
+        &owner,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, grade, content, content_sha256, turn_id)
+         VALUES ('alpha:src-1', 'agent', 'alpha', 'user', 'owner', 'owner', 'invoice totals mismatch draft', 's1', $1)
+         RETURNING message_id",
+        &[&turn],
+    )
+    .await;
+    let m2: i64 = one(
+        &owner,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, grade, content, content_sha256, turn_id)
+         VALUES ('alpha:src-2', 'agent', 'alpha', 'user', 'owner', 'owner', 'shipment totals check report', 's2', $1)
+         RETURNING message_id",
+        &[&turn],
+    )
+    .await;
+    run(
+        &owner,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, grade, content, content_sha256, turn_id)
+         VALUES ('alpha:ext-stop', 'agent', 'alpha', 'user', 'outside', 'external', 'stop it', 'e1', $1),
+                ('alpha:owner-stop', 'agent', 'alpha', 'user', 'owner', 'owner', 'stop using totals check', 'o1', $1)",
+        &[&turn],
+    )
+    .await;
+
+    let alpha = agent(&db, "alpha").await;
+    let beta = agent(&db, "beta").await;
+    let s1: i64 = one(
+        &alpha,
+        "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+         VALUES ('alpha', $1, $2, 'file', 'inv.txt', encode(sha256('invoice totals mismatch draft'::bytea), 'hex'), 29, 'invoice totals mismatch draft')
+         RETURNING source_id",
+        &[&turn, &m1],
+    )
+    .await;
+    let s2: i64 = one(
+        &alpha,
+        "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+         VALUES ('alpha', $1, $2, 'file', 'ship.txt', encode(sha256('shipment totals check report'::bytea), 'hex'), 28, 'shipment totals check report')
+         RETURNING source_id",
+        &[&turn, &m2],
+    )
+    .await;
+    let sp1: i64 = one(&alpha, "SELECT memory.add_span($1, 0, 29)", &[&s1]).await;
+    let sp2: i64 = one(&alpha, "SELECT memory.add_span($1, 0, 28)", &[&s2]).await;
+
+    let passages = serde_json::json!([
+        {"id": "summary", "field": "summary", "text": "Reconcile totals against source lines.", "by": "review", "span_ids": [sp1, sp2]}
+    ]);
+    let saved = alpha
+        .query_one(
+            "SELECT outcome, finding_id, version FROM memory.save_finding('reconcile-totals', NULL, 'Reconcile totals', $1, NULL)",
+            &[&passages],
+        )
+        .await
+        .unwrap();
+    let fid: uuid::Uuid = saved.get(1);
+    assert_eq!(saved.get::<_, String>(0), "saved");
+
+    let rev_id: uuid::Uuid = one(
+        &alpha,
+        "INSERT INTO learning.reviews (status, reason_code, evidence, rationale, reached_model)
+         VALUES ('kept', 'pattern_kept', '[]'::jsonb, 'ok', true) RETURNING review_id",
+        &[],
+    )
+    .await;
+    let todo_id: uuid::Uuid = one(
+        &owner,
+        "INSERT INTO goals.todos (todo_id, keeper, what, opened_by, state, material)
+         VALUES (gen_random_uuid(), 'alpha', 'Post proposal', 'agent', 'open', 'secret draft')
+         RETURNING todo_id",
+        &[],
+    )
+    .await;
+    let prop_id: uuid::Uuid = one(
+        &alpha,
+        "SELECT proposal_id FROM learning.upsert_proposal($1, 'public_issue', 'lina-system/lina', NULL, true, 'Add reconcile check', 'body', $2, $3)",
+        &[&fid, &rev_id, &vec![sp1, sp2]],
+    )
+    .await;
+    let attached: bool = one(
+        &alpha,
+        "SELECT learning.attach_proposal_card($1, $2)",
+        &[&prop_id, &todo_id],
+    )
+    .await;
+    assert!(attached);
+    let offer_id: Option<uuid::Uuid> = one(
+        &alpha,
+        "SELECT learning.offer_custom_skill($1, 1, $2, 'reconcile-totals', 'Personal reconcile')",
+        &[&fid, &rev_id],
+    )
+    .await;
+    assert!(offer_id.is_some());
+
+    // Search, open, and memory.reads work for alpha's owner holder and stay invisible to beta and Guest.
+    check! {
+        count_of(&alpha, "SELECT count(*) FROM memory.search_findings(ARRAY['reconcile'], 5, false)", &[]).await => 1;
+        count_of(&alpha, "SELECT count(*) FROM memory.open_finding($1, NULL)", &[&fid]).await => 1;
+        count_of(&beta, "SELECT count(*) FROM memory.search_findings(ARRAY['reconcile'], 5, true)", &[]).await => 0;
+        count_of(&beta, "SELECT count(*) FROM memory.open_finding($1, NULL)", &[&fid]).await => 0;
+    }
+    exec(&alpha, "BEGIN").await;
+    run(
+        &alpha,
+        "SELECT set_config('lina.holder', $1, true)",
+        &[&other_holder],
+    )
+    .await;
+    assert_eq!(
+        count_of(
+            &alpha,
+            "SELECT count(*) FROM memory.search_findings(ARRAY['reconcile'], 5, true)",
+            &[]
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count_of(
+            &alpha,
+            "SELECT count(*) FROM memory.open_finding($1, NULL)",
+            &[&fid]
+        )
+        .await,
+        0
+    );
+    assert!(
+        !one::<bool>(
+            &alpha,
+            "SELECT memory.retire_finding($1, 'alpha:owner-stop')",
+            &[&fid]
+        )
+        .await
+    );
+    exec(&alpha, "COMMIT").await;
+
+    run(
+        &alpha,
+        "INSERT INTO memory.reads (turn_id, via, finding_id, finding_version) VALUES ($1, 'briefing', $2, 1), ($1, 'search', $2, 1), ($1, 'open', $2, 1)",
+        &[&turn, &fid],
+    )
+    .await;
+    let frozen: Vec<i64> = one(
+        &alpha,
+        "SELECT finding_spans FROM memory.reads WHERE turn_id = $1 AND via = 'briefing' AND finding_id = $2",
+        &[&turn, &fid],
+    )
+    .await;
+    assert_eq!(frozen, vec![sp1, sp2]);
+    assert_eq!(
+        count_of(
+            &alpha,
+            "SELECT count(*) FROM memory.received_spans($1) WHERE via = 'briefing'",
+            &[&turn]
+        )
+        .await,
+        2
+    );
+
+    // Non-owner message cannot retire; live owner message retires and retracts proposal/card/offer.
+    assert!(
+        !one::<bool>(
+            &alpha,
+            "SELECT memory.retire_finding($1, 'alpha:ext-stop')",
+            &[&fid]
+        )
+        .await
+    );
+    assert!(
+        !one::<bool>(
+            &alpha,
+            "SELECT memory.retire_finding($1, 'alpha:does-not-exist')",
+            &[&fid]
+        )
+        .await
+    );
+    assert!(
+        one::<bool>(
+            &alpha,
+            "SELECT memory.retire_finding($1, 'alpha:owner-stop')",
+            &[&fid]
+        )
+        .await
+    );
+    assert!(
+        !one::<bool>(
+            &alpha,
+            "SELECT memory.retire_finding($1, 'alpha:owner-stop')",
+            &[&fid]
+        )
+        .await
+    );
+
+    // Retired finding is gone from search/open/active listing, proposal & card & offer are withdrawn.
+    check! {
+        count_of(&alpha, "SELECT count(*) FROM memory.search_findings(ARRAY['reconcile'], 5, true)", &[]).await => 0;
+        count_of(&alpha, "SELECT count(*) FROM memory.open_finding($1, NULL)", &[&fid]).await => 0;
+        count_of(&alpha, "SELECT count(*) FROM learning.proposals WHERE finding_id = $1 AND state = 'withdrawn' AND title = '' AND body = ''", &[&fid]).await => 1;
+        count_of(&alpha, "SELECT count(*) FROM learning.custom_skill_offers WHERE finding_id = $1 AND state = 'withdrawn' AND name = ''", &[&fid]).await => 1;
+        count_of(&owner, "SELECT count(*) FROM goals.todos WHERE todo_id = $1 AND state = 'done' AND answer = 'withdrawn' AND material = ''", &[&todo_id]).await => 1;
+    }
+
+    // Cannot re-save, refine, edit, revert, restore, re-propose, re-offer, or insert a new read.
+    let res_new: String = one(
+        &alpha,
+        "SELECT outcome FROM memory.save_finding('reconcile-totals', NULL, 'Reconcile totals again', $1, NULL)",
+        &[&passages],
+    )
+    .await;
+    let res_ref: String = one(
+        &alpha,
+        "SELECT outcome FROM memory.save_finding('reconcile-totals', NULL, 'Reconcile totals v2', $1, 1)",
+        &[&passages],
+    )
+    .await;
+    let res_edit: String = one(
+        &alpha,
+        "SELECT outcome FROM memory.edit_finding_passage($1, 1, 'summary', 'summary', 'New owner text')",
+        &[&fid],
+    )
+    .await;
+    let res_revert: String = one(
+        &alpha,
+        "SELECT outcome FROM memory.revert_finding_passage($1, 1, 'summary')",
+        &[&fid],
+    )
+    .await;
+    let res_restore: String = one(
+        &alpha,
+        "SELECT outcome FROM memory.restore_finding_version($1, 1)",
+        &[&fid],
+    )
+    .await;
+    let prop_state: String = one(
+        &alpha,
+        "SELECT state FROM learning.upsert_proposal($1, 'branch_pr', 'org/repo', 'library/skills/r/SKILL.md', false, 'Again', 'body', $2, $3)",
+        &[&fid, &rev_id, &vec![sp1, sp2]],
+    )
+    .await;
+    let reoffer: Option<uuid::Uuid> = one(
+        &alpha,
+        "SELECT learning.offer_custom_skill($1, 1, $2, 'reconcile-totals', 'Again')",
+        &[&fid, &rev_id],
+    )
+    .await;
+    assert_eq!(res_new, "retired");
+    assert_eq!(res_ref, "retired");
+    assert_eq!(res_edit, "retired");
+    assert_eq!(res_revert, "retired");
+    assert_eq!(res_restore, "retired");
+    assert_eq!(prop_state, "retired");
+    assert!(reoffer.is_none());
+
+    errs! {
+        alpha.execute(
+            "INSERT INTO memory.reads (turn_id, via, finding_id, finding_version) VALUES ($1, 'open', $2, 1)",
+            &[&turn, &fid],
+        ).await => SqlState::INSUFFICIENT_PRIVILEGE;
+    }
+
+    // Forgetting a backing source message clears existing memory.reads rows for that finding.
+    run(
+        &owner,
+        "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
+        &[&m1],
+    )
+    .await;
+    assert_eq!(
+        count_of(
+            &owner,
+            "SELECT count(*) FROM memory.reads WHERE finding_id = $1",
+            &[&fid]
+        )
+        .await,
+        0
+    );
+}

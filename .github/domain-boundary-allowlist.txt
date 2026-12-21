@@ -209,7 +209,6 @@ storage/postgres/migrations/0206_domain_schemas.sql:world.taste_check_evidence r
 storage/postgres/migrations/0269_extraction_outbox.sql:memory.expand_turns read talk.messages
 storage/postgres/migrations/0269_extraction_outbox.sql:memory.kept_for_source read talk.messages
 storage/postgres/migrations/0269_extraction_outbox.sql:memory.source_is_live read talk.messages
-storage/postgres/migrations/0276_memory_reads.sql:memory.check_read_sources read talk.messages
 storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.goals
 storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.runs
 storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.tasks

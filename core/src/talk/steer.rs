@@ -364,6 +364,7 @@ mod tests {
             embed: magpie.embedding(),
             forge: None,
             home: PathBuf::new(),
+            learned_findings: false,
             mcp_oauth: None,
             model: magpie,
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),

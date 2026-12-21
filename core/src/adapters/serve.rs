@@ -332,6 +332,7 @@ pub async fn serve_with_routine_clock(
             embed: model.embedding(),
             forge: core.forge.map(Arc::new),
             home: core.home,
+            learned_findings: crate::memory::learn::findings::delivery_enabled(),
             mcp_oauth: Some(mcp_oauth),
             model,
             presend: Arc::new(crate::talk::presend::Disabled),
