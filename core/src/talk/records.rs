@@ -231,6 +231,64 @@ pub(crate) async fn message_live(
     Ok(tx.query_one(MESSAGE_LIVE, &[&agent, &uid]).await?.get(0))
 }
 
+/// Verified owner message context for the current turn, excluding core notes, card answers, and
+/// forwarded or pasted content.
+pub(crate) struct OwnerTurnContext {
+    pub person: String,
+    pub words: String,
+}
+
+const TURN_OWNER_CONTEXT: &str = "SELECT coalesce(nullif(btrim(m.speaker_ref), ''), m.speaker),
+        (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
+         FROM jsonb_array_elements(m.native #> '{input,parts}') WITH ORDINALITY AS p(part, n)
+         WHERE part->>'type' = 'text'),
+        CASE WHEN m.native -> 'input' IS NULL THEN coalesce(m.content, '') END
+    FROM talk.messages AS m
+    WHERE m.turn_id = $1 AND m.agent_id = public.lina_current_agent()
+      AND m.role = 'user' AND m.speaker = 'owner' AND m.grade = 'owner' AND m.forgotten_at IS NULL
+      AND NOT m.native ? 'answers'
+      AND (m.native ?| array['skills','machines','hook','ended','kinds','awaiting','note']) IS NOT TRUE
+    ORDER BY m.message_id DESC
+    LIMIT 1";
+
+const LIVE_OWNER_SPEAKERS: &str = "SELECT m.uid, coalesce(nullif(btrim(m.speaker_ref), ''), m.speaker)
+    FROM talk.messages AS m
+    WHERE m.agent_id = public.lina_current_agent()
+      AND m.uid = ANY($1)
+      AND m.role = 'user' AND m.speaker = 'owner' AND m.grade = 'owner' AND m.forgotten_at IS NULL
+      AND NOT m.native ? 'answers'
+      AND (m.native ?| array['skills','machines','hook','ended','kinds','awaiting','note']) IS NOT TRUE";
+
+pub(crate) async fn turn_owner_context(
+    tx: &Transaction<'_>,
+    turn: uuid::Uuid,
+) -> Result<Option<OwnerTurnContext>, StoreError> {
+    let Some(row) = tx.query_opt(TURN_OWNER_CONTEXT, &[&turn]).await? else {
+        return Ok(None);
+    };
+    let words: Option<String> = row
+        .get::<_, Option<String>>(1)
+        .or_else(|| row.get::<_, Option<String>>(2));
+    let Some(words) = words.filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+    Ok(Some(OwnerTurnContext {
+        person: row.get(0),
+        words,
+    }))
+}
+
+pub(crate) async fn live_owner_speakers(
+    tx: &Transaction<'_>,
+    uids: &[String],
+) -> Result<HashMap<String, String>, StoreError> {
+    if uids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = tx.query(LIVE_OWNER_SPEAKERS, &[&uids]).await?;
+    Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+}
+
 pub(crate) const MESSAGE_TEXT: &str = "SELECT message_id, content FROM talk.messages";
 
 /// Pick the newest revision before filtering forgotten messages so an old revision cannot return.
