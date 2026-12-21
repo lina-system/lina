@@ -218,19 +218,55 @@ pub fn validate_owner_correction(
 }
 
 /// Drops blockquote lines, directive/long quotes (including multiline spans), and relay/summary
-/// lines while unwrapping short single-term mentions.
+/// blocks (including headings followed by lines or a blank line) while unwrapping short term
+/// mentions.
 fn owner_authored_text(words: &str) -> String {
+    #[derive(Clone, Copy)]
+    enum Block {
+        None,
+        ExpectingBody,
+        Body,
+    }
+
     let non_blockquote = words
         .lines()
         .filter(|line| !line.trim_start().starts_with('>'))
         .collect::<Vec<_>>()
         .join("\n");
     let unwrapped = unwrap_term_quotes(&non_blockquote);
-    unwrapped
-        .lines()
-        .filter(|line| !RELAY_OR_SUMMARY.is_match(line.trim_start()))
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut kept = Vec::new();
+    let mut block = Block::None;
+    for line in unwrapped.lines() {
+        let trimmed = line.trim();
+        match block {
+            Block::ExpectingBody => {
+                if !trimmed.is_empty() {
+                    block = Block::Body;
+                }
+            }
+            Block::Body => {
+                if trimmed.is_empty() {
+                    block = Block::None;
+                    kept.push(line);
+                }
+            }
+            Block::None => {
+                if let Some(m) = RELAY_OR_SUMMARY.find(trimmed) {
+                    let heading_only = trimmed.ends_with(':')
+                        || trimmed.ends_with('：')
+                        || (m.start() == 0 && m.end() == trimmed.len());
+                    block = if heading_only {
+                        Block::ExpectingBody
+                    } else {
+                        Block::Body
+                    };
+                } else {
+                    kept.push(line);
+                }
+            }
+        }
+    }
+    kept.join("\n")
 }
 
 fn unwrap_term_quotes(text: &str) -> String {
@@ -668,7 +704,12 @@ mod tests {
             "팀장이 \"결제 일정에서는 슬롯 대신 시간대라고 쓰래\"라고 했어.",
             "민수님이 결제 일정에서는 슬롯 대신 시간대라고 부르래.",
             "자동 요약: 결제 일정에서는 슬롯 대신 시간대를 사용함.",
+            "자동 요약:\n결제 일정에서는 슬롯 대신 시간대라고 불러 줘.",
+            "자동 요약:\n\n결제 일정에서는 슬롯 대신 시간대라고 불러 줘.",
+            "회의 요약\n결제 일정에서는 슬롯 대신 시간대라고 불러 줘.",
+            "회의 요약\n\n결제 일정에서는 슬롯 대신 시간대라고 불러 줘.",
             "회의 요약: 결제 일정에서는 슬롯 대신 시간대를 쓴다.",
+            "전달받은 메시지:\n결제 일정에서는 슬롯 대신 시간대라고 불러 줘.",
             "팀장님이 결제 일정에서는 '슬롯' 대신 '시간대'라고 했는데 그렇게 써 줘.",
             "결제 일정에서는 '슬롯' 말고 그냥 편하게 설명해 줘.",
         ] {
@@ -678,6 +719,13 @@ mod tests {
                 "expected refusal for {bad:?}"
             );
         }
+        assert!(
+            validate_owner_correction(
+                "자동 요약:\n어제 회의가 길었다.\n\n결제 일정에서는 '슬롯' 대신 '시간대'라고 불러 줘.",
+                &input(Some("슬롯"), "시간대", "결제 일정"),
+            )
+            .is_ok()
+        );
     }
 
     #[test]
