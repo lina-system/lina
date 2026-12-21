@@ -747,11 +747,18 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         .filter(|(table, _)| !table.starts_with("ctx.") && !DROPPED.contains(&table.as_str()))
         .map(|(table, rows)| (moved(&table), rows))
         .collect();
-    // A table made by a migration after alpha.1 has nothing to carry: it starts empty.
+    // A table made by a migration after alpha.1 has nothing to carry: it starts empty, except
+    // world.engine_state which seeds its single disabled control row (0345).
     let (after, made): (BTreeMap<String, i64>, BTreeMap<String, i64>) = rest(after)
         .into_iter()
         .partition(|(table, _)| stays.contains_key(table));
-    ok! { made.values().all(|&rows| rows == 0), "{made:?}" };
+    ok! {
+        made.get("world.engine_state") == Some(&1)
+            && made
+                .iter()
+                .all(|(table, &rows)| table == "world.engine_state" || rows == 0),
+        "{made:?}"
+    };
     eq! { after, stays };
     eq! { (after["talk.messages"], after["memory.pages"], after["public.settings"], after["talk.conversations"], after["public.nodes"]), (2, 2, 2, 2, 1) };
     eq! { (after["goals.reports"], after["memory.chunks"], after["memory.people"], after["memory.channel_accounts"], after["world.agents"]), (1, 1, 2, 1, 2) };
