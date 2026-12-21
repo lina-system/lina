@@ -190,13 +190,22 @@ impl Host<'_> {
             return;
         }
         let refused = scratch_refused_call(line);
-        let calls: Vec<String> = lines::derive(line, None)
-            .into_iter()
+        let derived = lines::derive(line, None);
+        let calls: Vec<String> = derived
+            .iter()
             .filter_map(|d| match d {
-                Derived::Tool { call_id, .. } => Some(call_id),
+                Derived::Tool { call_id, .. } => Some(call_id.clone()),
                 Derived::Assistant { .. } => None,
             })
             .collect();
+        let refused_content = refused.as_deref().and_then(|id| {
+            derived.iter().find_map(|d| match d {
+                Derived::Tool {
+                    call_id, content, ..
+                } if call_id == id => Some((id, content.as_str())),
+                _ => None,
+            })
+        });
         let due: Vec<Settling> = {
             let mut settling = self.settling.lock().expect("settling is never poisoned");
             let (due, wait) = std::mem::take(&mut *settling)
@@ -205,10 +214,10 @@ impl Host<'_> {
             *settling = wait;
             due
         };
-        self.settle(due, refused.as_deref()).await;
+        self.settle(due, refused_content).await;
     }
 
-    async fn settle(&self, due: Vec<Settling>, scratch_refused: Option<&str>) {
+    async fn settle(&self, due: Vec<Settling>, scratch_refused: Option<(&str, &str)>) {
         for s in due {
             let (decision, after) = match s.pending {
                 Pending::Granted(record) => {
@@ -217,8 +226,15 @@ impl Host<'_> {
                     continue;
                 }
                 Pending::Held { command, folder } => {
-                    if scratch_refused == Some(s.call.as_str())
+                    if let Some((id, content)) = scratch_refused
+                        && id == s.call.as_str()
                         && !command::scope::read_only(&command)
+                        && policy::outside_permission_denied(
+                            content,
+                            &command,
+                            &self.workdir,
+                            &folder,
+                        )
                     {
                         let folder = folder.display().to_string();
                         if let Err(error) = self

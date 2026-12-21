@@ -256,6 +256,120 @@ fn reaches_kept(text: &str, roots: &Roots) -> bool {
             && (near || paths.iter().any(|p| read::holds_kept(p, roots.home))))
 }
 
+const LANDLOCK_DEVICES: &[&str] = &["/dev/null", "/dev/tty", "/dev/ptmx"];
+const READER_PREFIXES: &[&str] = &[
+    "cat:",
+    "ls:",
+    "head:",
+    "tail:",
+    "grep:",
+    "rg:",
+    "du:",
+    "stat:",
+    "wc:",
+    "file:",
+    "readlink:",
+];
+
+/// Whether a failed bash command's `Permission denied` output names a path outside `scratch`
+/// (following symlinks and folding `..`) reported by a non-reader, distinguishing confinement
+/// refusals from scratch-local permission errors and pure read failures (lina#566).
+pub(crate) fn outside_permission_denied(
+    content: &str,
+    command: &str,
+    workdir: &Path,
+    scratch: &Path,
+) -> bool {
+    let scratch_led = read::led(scratch);
+    let has_cd = command.split([';', '&', '|', '\n']).any(|seg| {
+        seg.trim_start()
+            .trim_start_matches('(')
+            .split_whitespace()
+            .next()
+            == Some("cd")
+    }) || (command.contains("cd ")
+        && (command.contains("sh -c") || command.contains("bash -c")));
+    let allowed = |p: &Path| {
+        p.starts_with(&scratch_led)
+            || p.to_str().is_some_and(|s| LANDLOCK_DEVICES.contains(&s))
+            || p.starts_with("/dev/pts")
+    };
+    let outside = |raw: &str, from_quotes: bool, allow_bare: bool| {
+        let raw = raw.trim();
+        let (raw, quoted) = match raw
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+            .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+        {
+            Some(inner) => (inner, true),
+            None => (raw, from_quotes),
+        };
+        if raw.is_empty() || raw.contains('\0') {
+            return false;
+        }
+        let path = Path::new(raw);
+        let full = if path.is_absolute() {
+            path.to_owned()
+        } else if has_cd
+            || raw.starts_with("line ")
+            || (!quoted && !allow_bare && !raw.contains('/'))
+        {
+            return false;
+        } else {
+            workdir.join(path)
+        };
+        !allowed(&read::led(&full))
+    };
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let Some((before, after)) = trimmed.split_once("Permission denied") else {
+            continue;
+        };
+        if READER_PREFIXES.iter().any(|p| trimmed.starts_with(p)) {
+            continue;
+        }
+        if let Some(rest) = after.strip_prefix(':') {
+            let target = rest.trim().trim_end_matches([')', ']']);
+            if outside(target, false, false) {
+                return true;
+            }
+        }
+        if let Some(before) = before.trim_end().strip_suffix(':')
+            && let Some((target, quoted, allow_bare)) = denied_path_before(before)
+            && outside(target, quoted, allow_bare)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn denied_path_before(before: &str) -> Option<(&str, bool, bool)> {
+    let before = before.trim_end();
+    if before.contains(": cd: ") || before.starts_with("cd: ") {
+        return None;
+    }
+    for quote in ['\'', '"'] {
+        if let Some(quoted) = before
+            .strip_suffix(quote)
+            .and_then(|s| s.rsplit_once(quote).map(|(_, p)| p))
+        {
+            return Some((quoted, true, false));
+        }
+    }
+    let tail = before.rsplit_once(": ").map_or(before, |(_, t)| t);
+    if let Some(created) = tail
+        .strip_prefix("cannot create ")
+        .or_else(|| tail.strip_prefix("cannot open "))
+    {
+        return Some((created, false, true));
+    }
+    if tail.starts_with('/') || (!tail.contains(char::is_whitespace) && tail.contains('/')) {
+        return Some((tail, false, false));
+    }
+    None
+}
+
 /// The paths a command names, as written and as each leads: `~`, `$HOME` and `$TMPDIR` put in, and a relative path
 /// under the folder it runs in.
 fn named_paths(text: &str, roots: &Roots) -> Vec<PathBuf> {
@@ -866,6 +980,112 @@ mod tests {
             out.extend([format!("bash -c '{text}'"), format!("env A=1 zsh -c '{text}'"), format!("sh -c \"bash -c '{quoted}'\"")]);
         }
         out
+    }
+
+    #[test]
+    fn outside_permission_denied_distinguishes_confinement_from_scratch_local_errors() {
+        use std::os::unix::fs::symlink;
+
+        let p = Place::new("outside_denied");
+        let scratch = p.root.join("scratch");
+        let outside = p.root.join("outside");
+        fs::create_dir_all(&scratch).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(scratch.join("ro.txt"), "x").unwrap();
+        symlink(&outside, scratch.join("link")).unwrap();
+        let scratch_canon = fs::canonicalize(&scratch).unwrap();
+        let outside_file = outside.join("note.txt");
+        let scratch_file = scratch_canon.join("ro.txt");
+        let link_escape = scratch_canon.join("link/note.txt");
+        let dotdot_escape = scratch_canon.join("../outside/note.txt");
+
+        for (content, command) in [
+            (
+                format!("bash: line 1: {}: Permission denied", outside_file.display()),
+                "echo x > outside/note.txt",
+            ),
+            (
+                format!("sh: 1: cannot create {}: Permission denied", outside_file.display()),
+                "sh -c 'echo x > outside/note.txt'",
+            ),
+            (
+                format!("touch: cannot touch '{}': Permission denied", outside_file.display()),
+                "touch outside/note.txt",
+            ),
+            (
+                format!("PermissionError: [Errno 13] Permission denied: '{}'", outside_file.display()),
+                "python3 -c 'open(...)'",
+            ),
+            (
+                format!("bash: line 1: {}: Permission denied", link_escape.display()),
+                "echo x > \"$TMPDIR/link/note.txt\"",
+            ),
+            (
+                format!("bash: line 1: {}: Permission denied", dotdot_escape.display()),
+                "echo x > \"$TMPDIR/../outside/note.txt\"",
+            ),
+            (
+                "touch: cannot touch 'rel.txt': Permission denied".to_owned(),
+                "touch rel.txt",
+            ),
+        ] {
+            assert!(
+                outside_permission_denied(&content, command, &p.workdir, &scratch),
+                "expected outside refusal: {content} ({command})"
+            );
+        }
+
+        for (content, command) in [
+            (
+                format!("bash: line 1: {}: Permission denied", scratch_file.display()),
+                "echo x > \"$TMPDIR/ro.txt\"",
+            ),
+            (
+                format!("touch: cannot touch '{}': Permission denied", scratch_file.display()),
+                "touch \"$TMPDIR/ro.txt\"",
+            ),
+            (
+                format!("PermissionError: [Errno 13] Permission denied: '{}'", scratch_file.display()),
+                "python3 -c 'open(...)'",
+            ),
+            (
+                "cat: /etc/shadow: Permission denied".to_owned(),
+                "touch \"$TMPDIR/ok\"; cat /etc/shadow",
+            ),
+            (
+                "bash: line 1: cd: /root: Permission denied".to_owned(),
+                "cd /root; touch \"$TMPDIR/ok\"",
+            ),
+            (
+                "bash: line 1: /dev/null: Permission denied".to_owned(),
+                "echo x > /dev/null",
+            ),
+            (
+                "Permission denied".to_owned(),
+                "echo 'Permission denied'; exit 1",
+            ),
+            (
+                "error: Permission denied".to_owned(),
+                "echo 'error: Permission denied'; exit 1",
+            ),
+            (
+                "touch: cannot touch 'note': Permission denied".to_owned(),
+                "cd \"$TMPDIR\" && touch note",
+            ),
+            (
+                "touch: cannot touch 'note': Permission denied".to_owned(),
+                "(cd \"$TMPDIR\" && touch note)",
+            ),
+            (
+                "touch: cannot touch 'note': Permission denied".to_owned(),
+                "sh -c 'cd \"$TMPDIR\" && touch note'",
+            ),
+        ] {
+            assert!(
+                !outside_permission_denied(&content, command, &p.workdir, &scratch),
+                "expected non-confinement error: {content} ({command})"
+            );
+        }
     }
 
     #[test]
