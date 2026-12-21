@@ -510,6 +510,7 @@ pub(crate) async fn save(
                         reset_for: None,
                         content: String::new(),
                         routine: false,
+                        mode: super::Mode::App,
                     };
                     add_user_msg(
                         tx,

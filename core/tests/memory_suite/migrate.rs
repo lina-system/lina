@@ -1445,10 +1445,17 @@ async fn the_wider_vectors_migration_keeps_every_stored_vector_and_goes_on_servi
         INSERT INTO memory.embeddings (kind, item_id, agent_id, model, dim, embedding)
             SELECT 'msg', message_id, 'a', 'm', 1024, {VECTOR} FROM talk.messages;
         INSERT INTO memory.embedding_model (model) VALUES ('m')") };
-    let rows = "SELECT (SELECT md5(string_agg(m::text, '')) FROM talk.messages AS m) || (SELECT md5(string_agg(e::text, '')) FROM memory.embeddings AS e)";
-    let before: String = q1! { c, rows };
+    let rows = "SELECT (SELECT jsonb_agg(to_jsonb(m) - 'holder' ORDER BY m.message_id) FROM talk.messages AS m),
+        (SELECT jsonb_agg(to_jsonb(e) - 'holder' ORDER BY e.kind, e.item_id, e.model) FROM memory.embeddings AS e)";
+    let before: (Value, Value) = {
+        let row = c.query_one(rows, &[]).await.unwrap();
+        (row.get(0), row.get(1))
+    };
     store.migrate("lina");
-    let after: String = q1! { c, rows };
+    let after: (Value, Value) = {
+        let row = c.query_one(rows, &[]).await.unwrap();
+        (row.get(0), row.get(1))
+    };
     eq! { after, before };
     let serving: (String, Option<String>) = {
         let row = c
@@ -1482,9 +1489,9 @@ async fn the_inactive_line_vectors_migration_keeps_existing_rows_and_drops_on_st
             FROM memory.lines;" };
     let old: i64 = q1! { c, "SELECT line_id FROM memory.lines WHERE text = 'old fact'" };
     let live: i64 = q1! { c, "SELECT line_id FROM memory.lines WHERE text = 'live fact'" };
-    let snapshot = "SELECT (SELECT md5(string_agg(l::text, '' ORDER BY l.line_id)) FROM memory.lines AS l)
-        || (SELECT md5(string_agg(e::text, '' ORDER BY e.item_id)) FROM memory.embeddings AS e)
-        || (SELECT md5(string_agg(e::text, '' ORDER BY e.item_id)) FROM memory.embeddings_2048 AS e)";
+    let snapshot = "SELECT (SELECT md5(string_agg((to_jsonb(l) - 'holder')::text, '' ORDER BY l.line_id)) FROM memory.lines AS l)
+        || (SELECT md5(string_agg((to_jsonb(e) - 'holder')::text, '' ORDER BY e.item_id)) FROM memory.embeddings AS e)
+        || (SELECT md5(string_agg((to_jsonb(e) - 'holder')::text, '' ORDER BY e.item_id)) FROM memory.embeddings_2048 AS e)";
     let before: String = q1! { c, snapshot };
     store.migrate("lina");
     let after: String = q1! { c, snapshot };
@@ -1603,4 +1610,58 @@ async fn the_world_tastes_migration_keeps_existing_legacy_taste_rows_and_extends
         (row.get(0), row.get(1))
     };
     eq! { modes, ("legacy".to_owned(), true) };
+}
+
+#[tokio::test]
+async fn the_memory_holder_isolation_migration_preserves_existing_rows_and_isolates_holders() {
+    let (store, c) = store_below(&number_of("_memory_holder_isolation.sql")).await;
+    batch! { c, &format!("
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES ('00000000-0000-0000-0000-000000000144', 'alpha', 'app', 'prompt');
+        INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, grade, content, content_sha256)
+            VALUES ('alpha:keep', 'agent', 'alpha', 'agent', 'user', 'owner', 'owner', 'kept message', 'x');
+        INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+            VALUES ('kept-page', '*', 'concept', 'Kept Page', 'Kept truth');
+        INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+            VALUES ('*', 'kept-page', current_date, 'owner', 'kept line');
+        INSERT INTO memory.line_sources (line_id, message_id, agent_id)
+            SELECT l.line_id, m.message_id, '*' FROM memory.lines AS l, talk.messages AS m;
+        INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+            VALUES ('alpha', '00000000-0000-0000-0000-000000000144', 0, 1, 1, 'kept summary');
+        INSERT INTO memory.summary_inputs (summary_id, ordinal, agent_id, holder, source_kind, source_id, revision)
+            SELECT s.summary_id, 0, 'alpha', 'owner', 'message', m.message_id::text, m.message_id::text || ':1'
+            FROM memory.summaries AS s, talk.messages AS m;
+        INSERT INTO memory.embeddings (kind, item_id, agent_id, model, dim, embedding)
+            SELECT 'msg', message_id, 'alpha', 'm', 1024, {VECTOR} FROM talk.messages;
+        INSERT INTO memory.standing_rules (rule_id, version, kind, scope, agent_id, statement, source_uid, said_at, recorded_by, status)
+            VALUES (gen_random_uuid(), 1, 'conduct', 'all', '*', 'Keep data safe.', 'alpha:keep', now(), 'agent:alpha', 'active');
+    ") };
+    let pages_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(p)) FROM memory.pages AS p" };
+    let lines_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(l)) FROM memory.lines AS l" };
+    let msgs_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM talk.messages AS m" };
+    let sums_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(s)) FROM memory.summaries AS s" };
+
+    store.migrate("lina");
+
+    let pages_after: Vec<Value> = rows! { c, "SELECT to_jsonb(p) FROM memory.pages AS p" };
+    let lines_after: Vec<Value> = rows! { c, "SELECT to_jsonb(l) FROM memory.lines AS l" };
+    let msgs_after: Vec<Value> = rows! { c, "SELECT to_jsonb(m) FROM talk.messages AS m" };
+    let sums_after: Vec<Value> = rows! { c, "SELECT to_jsonb(s) FROM memory.summaries AS s" };
+    eq! { Value::Array(kept_columns(pages_before.as_array().unwrap(), pages_after)), pages_before };
+    eq! { Value::Array(kept_columns(lines_before.as_array().unwrap(), lines_after)), lines_before };
+    eq! { Value::Array(kept_columns(msgs_before.as_array().unwrap(), msgs_after)), msgs_before };
+    eq! { Value::Array(kept_columns(sums_before.as_array().unwrap(), sums_after)), sums_before };
+
+    let holders: Vec<String> = rows! { c, "
+        SELECT holder FROM memory.pages
+        UNION ALL SELECT holder FROM memory.lines
+        UNION ALL SELECT holder FROM memory.line_sources
+        UNION ALL SELECT holder FROM memory.summaries
+        UNION ALL SELECT holder FROM memory.summary_inputs
+        UNION ALL SELECT holder FROM memory.embeddings
+        UNION ALL SELECT holder FROM memory.standing_rules
+        UNION ALL SELECT holder FROM talk.conversations
+        UNION ALL SELECT holder FROM talk.messages" };
+    assert!(holders.iter().all(|h| h == "owner"), "{holders:?}");
 }

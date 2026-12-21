@@ -20,7 +20,7 @@ use uuid::Uuid;
 use super::point::{self, Pointer, PointerKind};
 use super::presend::{CheckOutcome, DraftReply, HeldOutputs, SafePath, TakenOutputs, TurnContext};
 use super::repeats::{self, Repeats};
-use super::{Kind, Turn, cold, compact, end_frames, send, steer, subagent};
+use super::{Kind, Mode, Turn, cold, compact, end_frames, send, steer, subagent};
 use crate::events;
 use crate::goals::session;
 use crate::host::Host;
@@ -1139,6 +1139,18 @@ async fn start(
                 .map_or_else(|| turn.content.clone(), |r| r.get(0));
             let mut fresh_turn = turn.clone();
             fresh_turn.content = content;
+            if matches!(fresh_turn.mode, Mode::Goal { .. })
+                && let Some(row) = tx
+                    .query_opt(
+                        "SELECT message_id, content, native->'parts' FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND native ? 'digest' ORDER BY message_id LIMIT 1",
+                        &[&turn.id],
+                    )
+                    .await?
+            {
+                fresh_turn.mode = Mode::Goal {
+                    digest: words(&row).text,
+                };
+            }
             // No client owns the quiet reply's stream. Publish its running state with the opener.
             if fresh_turn.reset_for.is_some() {
                 events::append(tx, &fresh_turn.agent).await?;
@@ -1580,17 +1592,30 @@ async fn setup(
     services: &Services,
     turn: &Turn,
 ) -> Result<Setup, StoreError> {
-    let kind = super::kind(tx, turn).await?;
+    let (kind, handed_digest) = match &turn.mode {
+        Mode::Goal { digest } => (Kind::Goal, Some(digest.as_str())),
+        Mode::App => (super::kind(tx, turn).await?, None),
+    };
     match kind {
         Kind::App => super::keep_prompt(tx, turn).await?,
         Kind::Goal => session::keep_rules(tx, turn).await?,
     }
     let opening = tx.query(OPENING, &[&turn.id]).await?;
-    let (texts, images): (Vec<String>, Vec<Vec<String>>) = opening
+    let (mut texts, images): (Vec<String>, Vec<Vec<String>>) = opening
         .iter()
         .map(words)
         .map(|w| (w.text, w.images))
         .unzip();
+    if let Some(digest) = handed_digest {
+        if opening
+            .first()
+            .is_some_and(|message| message.get::<_, Option<Value>>(3).is_some())
+        {
+            texts[0] = digest.to_owned();
+        } else {
+            texts.insert(0, digest.to_owned());
+        }
+    }
     let opened: i64 = opening.last().map_or(0, |r| r.get(0));
     let row = tx.query_one(SETUP, &[&turn.id, &turn.message]).await?;
     let (model, effort, role, timezone): (String, String, String, String) =
@@ -3217,7 +3242,9 @@ async fn carry(services: &Services, turn: &Turn, said: Option<(usize, Vec<Words>
     let session = turn.session();
     let kept = turn
         .scoped(&services.store, async |tx| {
-            if super::kind(tx, turn).await? == Kind::Goal { return Ok(()); }
+            if matches!(turn.mode, Mode::Goal { .. }) || super::kind(tx, turn).await? == Kind::Goal {
+                return Ok(());
+            }
             let mut stored = lines::read(tx, &session).await?;
             let seeded = stored.is_empty();
             if seeded {
@@ -3380,6 +3407,7 @@ mod tests {
             reset_for: None,
             content: String::new(),
             routine: false,
+            mode: super::Mode::App,
         };
         let mut stream = Stream::new(&tx, &running, &turn);
         stream.started.insert("msg-1".to_owned());

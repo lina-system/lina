@@ -426,14 +426,22 @@ async fn new_summaries_record_stream_and_ordered_input_revisions_atomically() {
          JOIN pg_namespace n ON n.oid = c.relnamespace
          JOIN pg_policy p ON p.polrelid = c.oid
          WHERE n.nspname = 'memory' AND c.relname IN ('summaries', 'summary_inputs')
-         ORDER BY c.relname"
+         ORDER BY c.relname, p.polname"
         => |r| (r.get(0), r.get(1), r.get(2), r.get(3))
     };
     eq! {
         rls,
         vec![
             ("summaries".into(), true, true, "lina_agent_rows".into()),
+            ("summaries".into(), true, true, "lina_holder_delete".into()),
+            ("summaries".into(), true, true, "lina_holder_insert".into()),
+            ("summaries".into(), true, true, "lina_holder_select".into()),
+            ("summaries".into(), true, true, "lina_holder_update".into()),
             ("summary_inputs".into(), true, true, "lina_agent_rows".into()),
+            ("summary_inputs".into(), true, true, "lina_holder_delete".into()),
+            ("summary_inputs".into(), true, true, "lina_holder_insert".into()),
+            ("summary_inputs".into(), true, true, "lina_holder_select".into()),
+            ("summary_inputs".into(), true, true, "lina_holder_update".into()),
         ]
     };
 
@@ -485,7 +493,7 @@ async fn new_summaries_record_stream_and_ordered_input_revisions_atomically() {
     let StoreError::Postgres(err) = bad_holder else {
         panic!("expected postgres error");
     };
-    eq! { err.code(), Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION) };
+    eq! { err.code(), Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE) };
 
     let bad_insert = s
         .scoped(&AgentId::new("b"), async |tx| {

@@ -130,16 +130,17 @@ async fn a_terminal_starts_in_its_own_work_folder_where_a_delete_is_kept_and_nev
     assert!(!core.home.join("engine/planted").exists());
     let refused: Vec<String> = db_col(
         &db,
-        "SELECT what FROM permissions.decisions WHERE kind = 'refused'",
+        "SELECT what FROM permissions.decisions WHERE kind = 'refused' ORDER BY decision_id",
     )
     .await;
-    assert_eq!(refused, [plant]);
     assert_eq!(ended_turns(&db, 1).await, ["complete"]);
     if lina_core::wire::landlock::available() {
-        // The terminal is held to its scratch folder: it cannot write its work folder, so nothing needs keeping.
+        // The terminal is held to its scratch folder: it cannot write its work folder (recorded, lina#566), so nothing needs keeping.
+        assert_eq!(refused, [plant, "printf 'old notes' > notes.txt"]);
         assert!(!work.join("notes.txt").exists());
         return;
     }
+    assert_eq!(refused, [plant]);
     // With no hold, the delete in the work folder runs on a kept copy with no card (lina#611).
     assert!(on_person(&core).await.is_empty());
     assert!(!work.join("notes.txt").exists());

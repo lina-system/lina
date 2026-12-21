@@ -454,6 +454,7 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                         reset_for: None,
                         content: String::new(),
                         routine: false,
+                        mode: talk::Mode::App,
                     };
                     let _ = dummy
                         .scoped(&app.services.store, async |tx| {
@@ -485,6 +486,7 @@ async fn work(app: Arc<App>, conversation: Uuid) {
         let retry_msg = next_turn.message.clone();
         let retry_routine = next_turn.routine;
         let retry_reset_for = next_turn.reset_for.clone();
+        let retry_mode = next_turn.mode.clone();
         let retry_frames = next_frames.clone();
         let ran = turn(&app, (next_turn, next_frames, next_stops)).await;
         // Every non-hold exit from turn() transitions state out of 'queued', so Held or Ready here
@@ -506,6 +508,7 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                     reset_for: retry_reset_for,
                     content,
                     routine: retry_routine,
+                    mode: retry_mode,
                 };
                 let retry_stops = Stops {
                     agent: app.stops.subscribe(),

@@ -564,3 +564,66 @@ async fn on_linux_a_command_reads_anywhere_but_writes_only_in_its_scratch_folder
     }
     assert!(fs::read_to_string(wd.join("by-tool.txt")).unwrap() == "written by the tool\n");
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn on_linux_a_refused_outside_write_records_one_decision_and_repeats_follow_it() {
+    if !lina_core::wire::landlock::available() {
+        eprintln!("skipped: this kernel has no Landlock");
+        return;
+    }
+    let outside = scratch("engine_scratch_decision_outside");
+    let target = outside.join("note");
+    let cmd = format!("echo refused > '{}'", target.display());
+    let r = rs! {
+        bash("call_first", &cmd),
+        says("Refused once."),
+        bash("call_second", &cmd),
+        says("Still refused.")
+    };
+    let (db, _wd, m, c, f) = ask_wd("engine_scratch_decision", &[], r, "Try writing.").await;
+    done(&f);
+    assert!(!target.exists());
+    has! { &result(&m, "call_first"); "Permission denied", "hand it to a goal" };
+    assert!(on_person(&c).await.is_empty());
+
+    let conversation: String =
+        db_one(&db, "SELECT conversation_id::text FROM talk.conversations").await;
+    let scratch_dir = fs::canonicalize(c.home.join("scratch").join(&conversation)).unwrap();
+    let decisions = refused_decisions(&db).await;
+    assert_eq!(decisions.len(), 1, "{decisions:?}");
+    let (decision_id, what, choice, evidence) = &decisions[0];
+    assert_eq!(what, &cmd);
+    assert_eq!(choice, lina_core::permissions::decision::SCRATCH_ONLY_REASON);
+    assert_eq!(
+        evidence,
+        &json!({
+            "rule": lina_core::permissions::decision::SCRATCH_ONLY,
+            "folder": scratch_dir.display().to_string(),
+        })
+    );
+    assert_eq!(db_one::<i64>(&db, "SELECT count(*) FROM goals.todos").await, 0);
+
+    // Repeating the same command in the same conversation follows the first decision without asking or adding a row.
+    say_ok(&c, "Try again.").await;
+    assert!(!target.exists());
+    has! { &result(&m, "call_second"); &format!("following decision {decision_id}"), "writes only in its scratch folder" };
+    assert!(on_person(&c).await.is_empty());
+    assert_eq!(refused_decisions(&db).await.len(), 1);
+    assert_eq!(db_one::<i64>(&db, "SELECT count(*) FROM goals.todos").await, 0);
+}
+
+#[cfg(target_os = "linux")]
+async fn refused_decisions(db: &Database) -> Vec<(i64, String, String, Value)> {
+    db_rows(
+        db,
+        "SELECT decision_id, what, choice, evidence
+         FROM permissions.decisions
+         WHERE kind = 'refused'
+         ORDER BY decision_id",
+    )
+    .await
+    .into_iter()
+    .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+    .collect()
+}
