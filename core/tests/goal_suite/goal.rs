@@ -165,12 +165,17 @@ async fn a_goal_sessions_prompt_is_a_conversations_then_goal_md() {
     ]
     .map(str::trim)
     .join("\n\n");
+    let goal_base = base
+        .lines()
+        .filter(|line| !line.starts_with("- report-16:") && !line.starts_with("- know-6:"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let reqs = asked(&m, "goal");
     opening::digest(&reqs[0].body["messages"][1]);
     let sys = reqs[0].body["messages"][0]["content"].as_str().unwrap();
     let head: String = sys.chars().take(300).collect();
     let rest = sys
-        .strip_prefix(&base)
+        .strip_prefix(&goal_base)
         .unwrap_or_else(|| panic!("{head:?}"));
     let goal_md = include_str!("../../src/goals/session.md").trim();
     assert_eq!(
