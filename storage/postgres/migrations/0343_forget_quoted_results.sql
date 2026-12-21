@@ -1,0 +1,862 @@
+-- Redact forgotten lines, spans, sources, and pages from earlier search/open tool results
+-- across all agents' conversations (lina#1773). Keeps call/result pairing and other hits intact,
+-- withdraws summaries covering rewritten turns, marks conversations stale, and clears or scrubs
+-- runtime session copies atomically inside each forget function.
+-- Rollback: restore memory.forget_line, memory.forget_source, memory.forget_span, and
+--     memory.forget_page from 0321_forget_source.sql, then DROP FUNCTION
+--     talk.forget_quoted_results(bigint[], bigint[], text[], text[]),
+--     memory.withdraw_summaries_returning(uuid),
+--     talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], integer),
+--     talk.redact_page_text(text, text[], boolean),
+--     talk.redact_external_block(text, text[], text[], text[]).
+
+CREATE FUNCTION talk.redact_external_block(
+    block text,
+    gone_refs text[],
+    gone_pages text[],
+    gone_spans text[]
+) RETURNS text
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    lines text[];
+    out_lines text[] := '{}';
+    ln text;
+    hdr text[];
+    src text;
+    origin text;
+    redacting boolean := false;
+    changed boolean := false;
+BEGIN
+    IF block IS NULL OR block = '' THEN
+        RETURN block;
+    END IF;
+    lines := string_to_array(block, E'\n');
+    FOREACH ln IN ARRAY lines LOOP
+        hdr := regexp_match(ln, '^\[[0-9]+\] source: (.*?) \| date: .*? \| from: (.*)$');
+        IF hdr IS NOT NULL THEN
+            src := btrim(hdr[1]);
+            origin := btrim(hdr[2]);
+            redacting := (src = ANY(gone_refs))
+                OR (starts_with(origin, 'line of page:')
+                    AND split_part(substr(origin, 9), ', ', 1) = ANY(gone_pages))
+                OR (strpos(origin, 'passages ') > 0
+                    AND string_to_array(split_part(origin, 'passages ', 2), ' ') && gone_spans);
+            out_lines := array_append(out_lines, ln);
+            IF redacting THEN
+                out_lines := array_append(out_lines, '> This item was forgotten.');
+            END IF;
+        ELSIF redacting AND starts_with(ln, '>') THEN
+            IF ln <> '> This item was forgotten.' THEN
+                changed := true;
+            END IF;
+        ELSE
+            redacting := false;
+            out_lines := array_append(out_lines, ln);
+        END IF;
+    END LOOP;
+    IF NOT changed THEN
+        RETURN block;
+    END IF;
+    RETURN array_to_string(out_lines, E'\n');
+END $$;
+REVOKE ALL ON FUNCTION talk.redact_external_block(text, text[], text[], text[]) FROM PUBLIC;
+
+CREATE FUNCTION talk.redact_page_text(
+    body text,
+    gone_lines text[],
+    compiled_cleared boolean
+) RETURNS text
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    lines text[];
+    prefix text[] := '{}';
+    out_lines text[] := '{}';
+    ln text;
+    ref text;
+    in_lines boolean := false;
+    skip_line boolean := false;
+    changed boolean := false;
+BEGIN
+    IF body IS NULL OR body = '' THEN
+        RETURN body;
+    END IF;
+    lines := string_to_array(body, E'\n');
+    FOREACH ln IN ARRAY lines LOOP
+        IF NOT in_lines THEN
+            IF ln ~ '^\[line:[0-9]+\] ' THEN
+                in_lines := true;
+                IF cardinality(prefix) > 0 THEN
+                    IF compiled_cleared AND EXISTS (SELECT 1 FROM unnest(prefix) AS p WHERE btrim(p) <> '') THEN
+                        IF array_to_string(prefix, E'\n') <> 'This item was forgotten.'
+                            AND array_to_string(prefix, E'\n') <> E'This item was forgotten.\n'
+                        THEN
+                            changed := true;
+                        END IF;
+                        out_lines := array_append(out_lines, 'This item was forgotten.');
+                        IF prefix[cardinality(prefix)] = '' THEN
+                            out_lines := array_append(out_lines, '');
+                        END IF;
+                    ELSE
+                        out_lines := out_lines || prefix;
+                    END IF;
+                END IF;
+            ELSE
+                prefix := array_append(prefix, ln);
+                CONTINUE;
+            END IF;
+        END IF;
+
+        IF ln ~ '^\[line:[0-9]+\] ' THEN
+            ref := substring(ln FROM '^\[(line:[0-9]+)\] ');
+            IF ref = ANY(gone_lines) THEN
+                IF ln <> '[' || ref || '] This item was forgotten.' THEN
+                    changed := true;
+                END IF;
+                out_lines := array_append(out_lines, '[' || ref || '] This item was forgotten.');
+                skip_line := true;
+            ELSE
+                out_lines := array_append(out_lines, ln);
+                skip_line := false;
+            END IF;
+        ELSIF skip_line THEN
+            changed := true;
+        ELSE
+            out_lines := array_append(out_lines, ln);
+        END IF;
+    END LOOP;
+
+    IF NOT in_lines THEN
+        IF compiled_cleared AND btrim(body) <> '' AND body <> 'This item was forgotten.' THEN
+            RETURN 'This item was forgotten.';
+        END IF;
+        RETURN body;
+    END IF;
+    IF NOT changed THEN
+        RETURN body;
+    END IF;
+    RETURN array_to_string(out_lines, E'\n');
+END $$;
+REVOKE ALL ON FUNCTION talk.redact_page_text(text, text[], boolean) FROM PUBLIC;
+
+CREATE FUNCTION talk.redact_tool_json(
+    raw text,
+    gone_lines text[],
+    gone_spans text[],
+    gone_pages text[],
+    cleared_pages text[],
+    gone_sums text[],
+    gone_msgs text[],
+    depth integer DEFAULT 0
+) RETURNS text
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    doc jsonb;
+    gone_refs text[];
+    gone_ext_refs text[];
+    new_hits jsonb;
+    hit_changed boolean := false;
+    elem jsonb;
+    new_ext text;
+    new_body text;
+    ref text;
+    kind text;
+    inner_text text;
+    inner_redacted text;
+    inner_doc jsonb;
+    changed boolean := false;
+BEGIN
+    IF raw IS NULL OR NOT pg_input_is_valid(raw, 'jsonb') THEN
+        RETURN raw;
+    END IF;
+    doc := raw::jsonb;
+    IF jsonb_typeof(doc) <> 'object' THEN
+        RETURN raw;
+    END IF;
+
+    gone_refs := gone_lines || gone_spans || gone_pages || gone_sums || gone_msgs;
+    gone_ext_refs := gone_refs || cleared_pages;
+
+    IF doc ? 'ref' THEN
+        ref := doc ->> 'ref';
+        kind := doc ->> 'kind';
+        IF ref = ANY(gone_msgs) AND depth < 2 AND jsonb_typeof(doc -> 'text') = 'string' THEN
+            inner_text := doc ->> 'text';
+            IF pg_input_is_valid(inner_text, 'jsonb') THEN
+                inner_doc := inner_text::jsonb;
+                IF jsonb_typeof(inner_doc) = 'object'
+                    AND (inner_doc ? 'hits' OR inner_doc ? 'external' OR inner_doc ? 'ref')
+                THEN
+                    inner_redacted := talk.redact_tool_json(
+                        inner_text, gone_lines, gone_spans, gone_pages,
+                        cleared_pages, gone_sums, gone_msgs, depth + 1
+                    );
+                ELSE
+                    inner_redacted := 'This item was forgotten.';
+                END IF;
+            ELSE
+                inner_redacted := 'This item was forgotten.';
+            END IF;
+            IF inner_redacted IS DISTINCT FROM inner_text THEN
+                doc := jsonb_set(doc, '{text}', to_jsonb(inner_redacted), false);
+                changed := true;
+            END IF;
+        ELSIF ref = ANY(gone_refs) THEN
+            IF jsonb_typeof(doc -> 'text') = 'string' AND doc ->> 'text' <> 'This item was forgotten.' THEN
+                doc := jsonb_set(doc, '{text}', to_jsonb('This item was forgotten.'::text), false);
+                changed := true;
+            END IF;
+            IF jsonb_typeof(doc -> 'external') = 'string' THEN
+                new_ext := talk.redact_external_block(
+                    doc ->> 'external', gone_ext_refs, gone_pages, gone_spans
+                );
+                IF new_ext IS DISTINCT FROM (doc ->> 'external') THEN
+                    doc := jsonb_set(doc, '{external}', to_jsonb(new_ext), false);
+                    changed := true;
+                END IF;
+            END IF;
+            IF kind = 'line' AND (doc ->> 'replaced_by') = ANY(gone_lines)
+                AND jsonb_typeof(doc -> 'now') = 'string'
+                AND doc ->> 'now' <> 'This item was forgotten.'
+            THEN
+                doc := jsonb_set(doc, '{now}', to_jsonb('This item was forgotten.'::text), false);
+                changed := true;
+            END IF;
+        ELSE
+            IF kind = 'line' AND (doc ->> 'replaced_by') = ANY(gone_lines)
+                AND jsonb_typeof(doc -> 'now') = 'string'
+                AND doc ->> 'now' <> 'This item was forgotten.'
+            THEN
+                doc := jsonb_set(doc, '{now}', to_jsonb('This item was forgotten.'::text), false);
+                changed := true;
+            END IF;
+            IF kind = 'page' AND jsonb_typeof(doc -> 'text') = 'string'
+                AND (ref = ANY(cleared_pages) OR cardinality(gone_lines) > 0)
+            THEN
+                new_body := talk.redact_page_text(
+                    doc ->> 'text', gone_lines, ref = ANY(cleared_pages)
+                );
+                IF new_body IS DISTINCT FROM (doc ->> 'text') THEN
+                    doc := jsonb_set(doc, '{text}', to_jsonb(new_body), false);
+                    changed := true;
+                END IF;
+            END IF;
+        END IF;
+    ELSE
+        IF jsonb_typeof(doc -> 'hits') = 'array' THEN
+            new_hits := '[]'::jsonb;
+            FOR elem IN SELECT value FROM jsonb_array_elements(doc -> 'hits') LOOP
+                IF jsonb_typeof(elem) = 'object'
+                    AND jsonb_typeof(elem -> 'excerpt') = 'string'
+                    AND elem ->> 'excerpt' <> 'This item was forgotten.'
+                    AND (
+                        (elem ->> 'ref') = ANY(gone_ext_refs)
+                        OR (elem ->> 'page') = ANY(gone_pages)
+                        OR (jsonb_typeof(elem -> 'spans') = 'array'
+                            AND EXISTS (
+                                SELECT 1 FROM jsonb_array_elements_text(elem -> 'spans') AS sp
+                                WHERE sp = ANY(gone_spans)
+                            ))
+                    )
+                THEN
+                    elem := jsonb_set(elem, '{excerpt}', to_jsonb('This item was forgotten.'::text), false);
+                    hit_changed := true;
+                END IF;
+                new_hits := new_hits || jsonb_build_array(elem);
+            END LOOP;
+            IF hit_changed THEN
+                doc := jsonb_set(doc, '{hits}', new_hits, false);
+                changed := true;
+            END IF;
+        END IF;
+        IF jsonb_typeof(doc -> 'external') = 'string' THEN
+            new_ext := talk.redact_external_block(
+                doc ->> 'external', gone_ext_refs, gone_pages, gone_spans
+            );
+            IF new_ext IS DISTINCT FROM (doc ->> 'external') THEN
+                doc := jsonb_set(doc, '{external}', to_jsonb(new_ext), false);
+                changed := true;
+            END IF;
+        END IF;
+    END IF;
+
+    IF NOT changed THEN
+        RETURN raw;
+    END IF;
+    RETURN doc::text;
+END $$;
+REVOKE ALL ON FUNCTION talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], integer) FROM PUBLIC;
+
+-- Owned by memory so talk.forget_quoted_results never mutates memory.summaries directly.
+CREATE FUNCTION memory.withdraw_summaries_returning(source_turn uuid) RETURNS bigint[]
+    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    WITH gone AS (
+        DELETE FROM memory.summaries AS s
+        WHERE s.turn_ids @> ARRAY[source_turn]
+        RETURNING s.summary_id
+    )
+    SELECT coalesce(array_agg(summary_id), '{}'::bigint[]) FROM gone;
+$$;
+REVOKE ALL ON FUNCTION memory.withdraw_summaries_returning(uuid) FROM PUBLIC;
+
+-- Runs across all agents as SECURITY DEFINER so a forget in one agent also scrubs
+-- another agent's earlier search/open results quoting the same shared target.
+CREATE FUNCTION talk.forget_quoted_results(
+    p_line_ids bigint[],
+    p_span_ids bigint[],
+    p_page_slugs text[],
+    p_cleared_pages text[]
+) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    gone_lines text[];
+    gone_spans text[];
+    gone_pages text[];
+    cleared_pages text[];
+    gone_sums text[] := '{}';
+    gone_msgs text[] := '{}';
+    needles text[];
+    new_sums text[];
+    new_msgs text[];
+    withdrawn_sums text[];
+    msg_row record;
+    sl_row record;
+    new_content text;
+    sl_doc jsonb;
+    sl_text text;
+    sl_redacted text;
+    round_no integer := 0;
+BEGIN
+    gone_lines := coalesce((SELECT array_agg(DISTINCT 'line:' || id) FROM unnest(coalesce(p_line_ids, '{}')) AS id), '{}');
+    gone_spans := coalesce((SELECT array_agg(DISTINCT 'span:' || id) FROM unnest(coalesce(p_span_ids, '{}')) AS id), '{}');
+    gone_pages := coalesce((SELECT array_agg(DISTINCT 'page:' || slug) FROM unnest(coalesce(p_page_slugs, '{}')) AS slug), '{}');
+    cleared_pages := coalesce((SELECT array_agg(DISTINCT 'page:' || slug) FROM unnest(coalesce(p_cleared_pages, '{}')) AS slug), '{}');
+    needles := gone_lines || gone_spans || gone_pages || cleared_pages;
+    IF cardinality(needles) = 0 THEN
+        RETURN;
+    END IF;
+
+    LOOP
+        round_no := round_no + 1;
+        new_sums := '{}';
+        new_msgs := '{}';
+
+        FOR msg_row IN
+            SELECT m.message_id, m.uid, m.content, m.tool_call_id, m.tool_name,
+                   t.turn_id, t.conversation_id, t.seq
+            FROM talk.messages AS m
+            LEFT JOIN talk.turns AS t ON t.turn_id = m.turn_id
+            WHERE m.role = 'tool'
+                AND m.tool_name IN ('search', 'open')
+                AND m.forgotten_at IS NULL
+                AND EXISTS (
+                    SELECT 1 FROM unnest(needles) AS needle
+                    WHERE strpos(m.content, needle) > 0
+                )
+            ORDER BY m.message_id
+        LOOP
+            new_content := talk.redact_tool_json(
+                msg_row.content, gone_lines, gone_spans, gone_pages,
+                cleared_pages, gone_sums, gone_msgs, 0
+            );
+            IF new_content IS NOT DISTINCT FROM msg_row.content THEN
+                CONTINUE;
+            END IF;
+
+            UPDATE talk.messages
+            SET content = new_content,
+                content_sha256 = encode(sha256(convert_to(new_content, 'UTF8')), 'hex')
+            WHERE message_id = msg_row.message_id;
+
+            IF NOT (('msg:' || msg_row.uid) = ANY(gone_msgs))
+                AND NOT (('msg:' || msg_row.uid) = ANY(new_msgs))
+            THEN
+                new_msgs := array_append(new_msgs, 'msg:' || msg_row.uid);
+            END IF;
+
+            IF msg_row.turn_id IS NULL THEN
+                CONTINUE;
+            END IF;
+
+            UPDATE talk.conversations AS c
+            SET summary = CASE WHEN c.after_turn IS NOT NULL AND msg_row.seq <= c.after_turn THEN NULL ELSE c.summary END,
+                stale = true
+            WHERE c.conversation_id = msg_row.conversation_id;
+
+            SELECT coalesce(array_agg('sum:' || id), '{}') INTO withdrawn_sums
+            FROM unnest(memory.withdraw_summaries_returning(msg_row.turn_id)) AS id;
+
+            IF cardinality(withdrawn_sums) > 0 THEN
+                new_sums := new_sums || ARRAY(
+                    SELECT s FROM unnest(withdrawn_sums) AS s
+                    WHERE NOT (s = ANY(gone_sums)) AND NOT (s = ANY(new_sums))
+                );
+            END IF;
+
+            IF EXISTS (
+                SELECT 1 FROM talk.turns AS rt
+                WHERE rt.conversation_id = msg_row.conversation_id AND rt.state = 'running'
+            ) THEN
+                DELETE FROM talk.session_lines AS sl
+                WHERE sl.conversation_id = msg_row.conversation_id
+                    AND sl.line LIKE '%compaction%'
+                    AND pg_input_is_valid(sl.line, 'jsonb')
+                    AND sl.line::jsonb ->> 'type' = 'compaction';
+
+                IF msg_row.tool_call_id IS NOT NULL AND msg_row.tool_name IS NOT NULL THEN
+                    FOR sl_row IN
+                        SELECT sl.seq, sl.line
+                        FROM talk.session_lines AS sl
+                        WHERE sl.conversation_id = msg_row.conversation_id
+                            AND sl.line LIKE '%toolResult%'
+                            AND pg_input_is_valid(sl.line, 'jsonb')
+                            AND sl.line::jsonb ->> 'type' = 'message'
+                            AND sl.line::jsonb #>> '{message,role}' = 'toolResult'
+                            AND sl.line::jsonb #>> '{message,toolCallId}' = msg_row.tool_call_id
+                            AND sl.line::jsonb #>> '{message,toolName}' = msg_row.tool_name
+                    LOOP
+                        sl_doc := sl_row.line::jsonb;
+                        sl_text := coalesce((
+                            SELECT string_agg(p ->> 'text', E'\n')
+                            FROM jsonb_array_elements(
+                                CASE WHEN jsonb_typeof(sl_doc #> '{message,content}') = 'array'
+                                     THEN sl_doc #> '{message,content}' ELSE '[]'::jsonb END
+                            ) AS p
+                            WHERE p ->> 'type' = 'text' AND p ? 'text'
+                        ), '');
+                        sl_redacted := talk.redact_tool_json(
+                            sl_text, gone_lines, gone_spans, gone_pages,
+                            cleared_pages, gone_sums, gone_msgs, 0
+                        );
+                        IF sl_redacted IS DISTINCT FROM sl_text THEN
+                            UPDATE talk.session_lines
+                            SET line = (jsonb_set(
+                                sl_doc,
+                                '{message,content}',
+                                jsonb_build_array(jsonb_build_object('type', 'text', 'text', sl_redacted)),
+                                true
+                            ) #- '{message,details}')::text
+                            WHERE conversation_id = msg_row.conversation_id AND seq = sl_row.seq;
+                        ELSIF NOT pg_input_is_valid(sl_text, 'jsonb') AND sl_text <> new_content THEN
+                            UPDATE talk.session_lines
+                            SET line = (jsonb_set(
+                                sl_doc,
+                                '{message,content}',
+                                jsonb_build_array(jsonb_build_object('type', 'text', 'text', new_content)),
+                                true
+                            ) #- '{message,details}')::text
+                            WHERE conversation_id = msg_row.conversation_id AND seq = sl_row.seq;
+                        END IF;
+                    END LOOP;
+                END IF;
+            ELSE
+                DELETE FROM talk.session_lines AS sl
+                WHERE sl.conversation_id = msg_row.conversation_id;
+            END IF;
+        END LOOP;
+
+        EXIT WHEN (cardinality(new_sums) = 0 AND cardinality(new_msgs) = 0) OR round_no >= 5;
+        gone_sums := gone_sums || new_sums;
+        gone_msgs := gone_msgs || new_msgs;
+        needles := new_sums || new_msgs;
+    END LOOP;
+END $$;
+REVOKE ALL ON FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[]) FROM PUBLIC;
+
+-- Forget a single memory line and scrub earlier search/open results quoting it.
+CREATE OR REPLACE FUNCTION memory.forget_line(target_line bigint, order_message bigint, actor_person text, expected_text text)
+    RETURNS TABLE (outcome text, page_slug text, page_path text, in_file boolean, page_id bigint, line_text text)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+    row_line record;
+    found_page_id bigint;
+    found_page_path text;
+    cleared_pages text[] := '{}';
+    text_hash text;
+    src_id bigint;
+    had_source boolean := false;
+BEGIN
+    IF NOT memory.forget_check_order(order_message, actor_person) THEN
+        RETURN QUERY SELECT 'unauthorized'::text, NULL::text, NULL::text, false, NULL::bigint, NULL::text;
+        RETURN;
+    END IF;
+
+    SELECT l.* INTO row_line
+    FROM memory.lines AS l
+    WHERE l.line_id = target_line AND l.agent_id IN ('*', public.lina_current_agent())
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        IF EXISTS (SELECT 1 FROM memory.forgotten WHERE kind = 'line' AND target_key = 'line:' || target_line) THEN
+            RETURN QUERY SELECT 'already_forgotten'::text, NULL::text, NULL::text, false, NULL::bigint, NULL::text;
+        ELSE
+            RETURN QUERY SELECT 'missing'::text, NULL::text, NULL::text, false, NULL::bigint, NULL::text;
+        END IF;
+        RETURN;
+    END IF;
+
+    -- Recheck person authority: reading a line on a shared agent does not grant delete permission over another person's line.
+    IF EXISTS (
+        SELECT 1 FROM memory.line_sources AS s
+        JOIN talk.messages AS m USING (message_id)
+        WHERE s.line_id = row_line.line_id
+            AND m.speaker = 'owner'
+            AND coalesce(nullif(btrim(m.speaker_ref), ''), m.speaker) <> actor_person
+    ) THEN
+        RETURN QUERY SELECT 'unauthorized'::text, NULL::text, NULL::text, false, NULL::bigint, NULL::text;
+        RETURN;
+    END IF;
+    IF (expected_text IS NOT NULL AND (row_line.text IS DISTINCT FROM expected_text
+            OR row_line.state NOT IN ('current', 'contested')))
+        OR (actor_person NOT IN ('owner', 'person:owner') AND (row_line.in_file OR NOT EXISTS (
+            SELECT 1 FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id)
+            WHERE s.line_id = row_line.line_id AND m.speaker = 'owner'
+                AND m.speaker_ref = actor_person
+        ))) THEN
+        RETURN QUERY SELECT 'unauthorized'::text, NULL::text, NULL::text, false, NULL::bigint, NULL::text;
+        RETURN;
+    END IF;
+
+    text_hash := encode(sha256(convert_to(memory.fold(row_line.text), 'UTF8')), 'hex');
+
+    FOR src_id IN SELECT DISTINCT s.message_id FROM memory.line_sources AS s WHERE s.line_id = row_line.line_id LOOP
+        had_source := true;
+        INSERT INTO memory.forgotten (kind, target_key, source_message_id, page_slug, content_sha256, agent_id, person_ref, order_message_id)
+        VALUES ('line', 'line:' || row_line.line_id, src_id, row_line.page_slug, text_hash, row_line.agent_id, actor_person, order_message)
+        ON CONFLICT DO NOTHING;
+    END LOOP;
+    IF NOT had_source THEN
+        INSERT INTO memory.forgotten (kind, target_key, source_message_id, page_slug, content_sha256, agent_id, person_ref, order_message_id)
+        VALUES ('line', 'line:' || row_line.line_id, NULL, row_line.page_slug, text_hash, row_line.agent_id, actor_person, order_message)
+        ON CONFLICT DO NOTHING;
+    END IF;
+
+    IF row_line.page_slug IS NOT NULL THEN
+        SELECT p.page_id, p.path INTO found_page_id, found_page_path FROM memory.pages AS p WHERE p.slug = row_line.page_slug;
+    END IF;
+
+    IF row_line.page_slug IS NOT NULL AND row_line.state IN ('current', 'contested') THEN
+        IF EXISTS (
+            SELECT 1 FROM memory.pages AS p
+            WHERE p.slug = row_line.page_slug AND p.path IS NULL AND p.compiled_truth <> ''
+        ) THEN
+            cleared_pages := ARRAY[row_line.page_slug];
+        END IF;
+        PERFORM memory.clear_compiled_history(row_line.page_slug,
+            (SELECT min(event_id) FROM memory.line_events WHERE line_id = row_line.line_id));
+    END IF;
+    DELETE FROM memory.lines WHERE line_id = row_line.line_id;
+
+    IF row_line.page_slug IS NOT NULL THEN
+        IF found_page_id IS NOT NULL THEN
+            UPDATE memory.refinement_heads SET generation = generation + 1 WHERE memory.refinement_heads.page_id = found_page_id;
+        END IF;
+    END IF;
+
+    PERFORM talk.forget_quoted_results(ARRAY[row_line.line_id], '{}'::bigint[], '{}'::text[], cleared_pages);
+
+    RETURN QUERY SELECT 'forgotten'::text, row_line.page_slug, found_page_path, row_line.in_file, found_page_id,
+        CASE WHEN row_line.in_file THEN row_line.text ELSE NULL END;
+END $$;
+
+-- Forget a kept source and scrub earlier search/open results quoting its spans or citing lines.
+CREATE OR REPLACE FUNCTION memory.forget_source(target_source bigint, order_message bigint, actor_person text)
+    RETURNS TABLE (outcome text, affected_pages bigint[])
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+    row_src record;
+    owner_person text;
+    pages bigint[];
+    affected_spans bigint[];
+    affected_lines bigint[];
+    cleared_pages text[] := '{}';
+    affected_slug text;
+    first_event bigint;
+BEGIN
+    IF NOT memory.forget_check_order(order_message, actor_person) THEN
+        RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
+        RETURN;
+    END IF;
+
+    SELECT s.* INTO row_src
+    FROM memory.sources AS s
+    WHERE s.source_id = target_source AND s.agent_id = public.lina_current_agent()
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        IF EXISTS (SELECT 1 FROM memory.forgotten WHERE kind = 'source' AND target_key = 'source:' || target_source) THEN
+            RETURN QUERY SELECT 'already_forgotten'::text, '{}'::bigint[];
+        ELSE
+            RETURN QUERY SELECT 'missing'::text, '{}'::bigint[];
+        END IF;
+        RETURN;
+    END IF;
+
+    SELECT coalesce(nullif(btrim(m.speaker_ref), ''), m.speaker) INTO owner_person
+    FROM talk.messages AS m WHERE m.message_id = row_src.message_id AND m.speaker = 'owner';
+    IF (owner_person IS NOT NULL AND owner_person <> actor_person)
+       OR (owner_person IS NULL AND actor_person NOT IN ('owner', 'person:owner')) THEN
+        RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
+        RETURN;
+    END IF;
+
+    SELECT coalesce(array_agg(DISTINCT sp.span_id), '{}') INTO affected_spans
+    FROM memory.spans AS sp
+    WHERE sp.source_id = row_src.source_id;
+
+    SELECT coalesce(array_agg(DISTINCT ls.line_id), '{}') INTO affected_lines
+    FROM memory.line_sources AS ls
+    WHERE ls.span_id = ANY(affected_spans);
+
+    SELECT coalesce(array_agg(DISTINCT p.page_id), '{}') INTO pages
+    FROM memory.spans AS sp
+    JOIN memory.line_sources AS ls ON ls.span_id = sp.span_id
+    JOIN memory.lines AS l ON l.line_id = ls.line_id
+    JOIN memory.pages AS p ON p.slug = l.page_slug
+    WHERE sp.source_id = row_src.source_id;
+
+    FOR affected_slug, first_event IN
+        SELECT l.page_slug, min(e.event_id)
+        FROM memory.spans AS sp
+        JOIN memory.line_sources AS ls ON ls.span_id = sp.span_id
+        JOIN memory.lines AS l ON l.line_id = ls.line_id
+        LEFT JOIN memory.line_events e ON e.line_id = l.line_id
+        WHERE sp.source_id = row_src.source_id
+            AND l.page_slug IS NOT NULL
+            AND l.state IN ('current', 'contested')
+        GROUP BY l.page_slug
+    LOOP
+        IF EXISTS (
+            SELECT 1 FROM memory.pages AS p
+            WHERE p.slug = affected_slug AND p.path IS NULL AND p.compiled_truth <> ''
+        ) THEN
+            cleared_pages := array_append(cleared_pages, affected_slug);
+        END IF;
+        PERFORM memory.clear_compiled_history(affected_slug, first_event);
+    END LOOP;
+
+    INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
+    VALUES ('source', 'source:' || row_src.source_id, row_src.message_id, row_src.sha256, row_src.agent_id, actor_person, order_message)
+    ON CONFLICT DO NOTHING;
+
+    UPDATE memory.extraction_jobs AS ej
+    SET outcome = 'withdrawn', claim = NULL
+    WHERE ej.kind = 'source' AND ej.item = row_src.source_id AND ej.outcome IS NULL;
+
+    DELETE FROM memory.sources WHERE source_id = row_src.source_id;
+
+    UPDATE memory.refinement_heads SET generation = generation + 1 WHERE page_id = ANY(pages);
+
+    PERFORM talk.forget_quoted_results(affected_lines, affected_spans, '{}'::text[], cleared_pages);
+
+    RETURN QUERY SELECT 'forgotten'::text, pages;
+END $$;
+
+-- Forget a kept span and scrub earlier search/open results quoting overlapping spans or citing lines.
+CREATE OR REPLACE FUNCTION memory.forget_span(target_span bigint, order_message bigint, actor_person text)
+    RETURNS TABLE (outcome text, affected_pages bigint[])
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+    row_span record;
+    owner_person text;
+    pages bigint[];
+    affected_lines bigint[];
+    cleared_pages text[] := '{}';
+    affected_slug text;
+    first_event bigint;
+    overlapping_ids bigint[];
+BEGIN
+    IF NOT memory.forget_check_order(order_message, actor_person) THEN
+        RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
+        RETURN;
+    END IF;
+
+    SELECT sp.*, s.message_id INTO row_span
+    FROM memory.spans AS sp
+    JOIN memory.sources AS s USING (source_id)
+    WHERE sp.span_id = target_span AND sp.agent_id = public.lina_current_agent()
+    FOR NO KEY UPDATE OF s FOR UPDATE OF sp;
+    IF NOT FOUND THEN
+        IF EXISTS (SELECT 1 FROM memory.forgotten WHERE kind = 'span' AND target_key = 'span:' || target_span) THEN
+            RETURN QUERY SELECT 'already_forgotten'::text, '{}'::bigint[];
+        ELSE
+            RETURN QUERY SELECT 'missing'::text, '{}'::bigint[];
+        END IF;
+        RETURN;
+    END IF;
+
+    SELECT coalesce(nullif(btrim(m.speaker_ref), ''), m.speaker) INTO owner_person
+    FROM talk.messages AS m WHERE m.message_id = row_span.message_id AND m.speaker = 'owner';
+    IF (owner_person IS NOT NULL AND owner_person <> actor_person)
+       OR (owner_person IS NULL AND actor_person NOT IN ('owner', 'person:owner')) THEN
+        RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
+        RETURN;
+    END IF;
+
+    SELECT array_agg(sp.span_id) INTO overlapping_ids FROM memory.spans sp
+    WHERE sp.source_id = row_span.source_id AND sp.start_char < row_span.end_char AND row_span.start_char < sp.end_char;
+    SELECT coalesce(array_agg(DISTINCT ls.line_id), '{}') INTO affected_lines
+    FROM memory.line_sources AS ls
+    WHERE ls.span_id = ANY(overlapping_ids);
+    SELECT coalesce(array_agg(DISTINCT p.page_id), '{}') INTO pages
+    FROM memory.line_sources AS ls
+    JOIN memory.lines AS l ON l.line_id = ls.line_id
+    JOIN memory.pages AS p ON p.slug = l.page_slug
+    WHERE ls.span_id = ANY(overlapping_ids);
+
+    FOR affected_slug, first_event IN
+        SELECT l.page_slug, min(e.event_id)
+        FROM memory.line_sources AS ls
+        JOIN memory.lines AS l ON l.line_id = ls.line_id
+        LEFT JOIN memory.line_events e ON e.line_id = l.line_id
+        WHERE ls.span_id = ANY(overlapping_ids)
+            AND l.page_slug IS NOT NULL
+            AND l.state IN ('current', 'contested')
+        GROUP BY l.page_slug
+    LOOP
+        IF EXISTS (
+            SELECT 1 FROM memory.pages AS p
+            WHERE p.slug = affected_slug AND p.path IS NULL AND p.compiled_truth <> ''
+        ) THEN
+            cleared_pages := array_append(cleared_pages, affected_slug);
+        END IF;
+        PERFORM memory.clear_compiled_history(affected_slug, first_event);
+    END LOOP;
+
+    INSERT INTO memory.forgotten (kind, target_key, source_message_id, span_source_id, span_start, span_end, content_sha256, agent_id, person_ref, order_message_id)
+    VALUES ('span', 'span:' || row_span.span_id, row_span.message_id, row_span.source_id, row_span.start_char, row_span.end_char, row_span.sha256, row_span.agent_id, actor_person, order_message)
+    ON CONFLICT DO NOTHING;
+
+    DELETE FROM memory.spans WHERE span_id = ANY(overlapping_ids);
+
+    UPDATE memory.refinement_heads SET generation = generation + 1 WHERE page_id = ANY(pages);
+
+    PERFORM talk.forget_quoted_results(affected_lines, overlapping_ids, '{}'::text[], cleared_pages);
+
+    RETURN QUERY SELECT 'forgotten'::text, pages;
+END $$;
+
+-- Forget a Brain page and scrub earlier search/open results quoting it or its lines.
+CREATE OR REPLACE FUNCTION memory.forget_page(target_slug text, include_history boolean, order_message bigint, actor_person text)
+    RETURNS TABLE (outcome text, page_id bigint, page_path text)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+    row_page record;
+    prev_tomb record;
+    affected_lines bigint[];
+    ledger_kind text;
+    key_name text;
+    upgrade_slug text;
+BEGIN
+    IF NOT memory.forget_check_order(order_message, actor_person) THEN
+        RETURN QUERY SELECT 'unauthorized'::text, NULL::bigint, NULL::text;
+        RETURN;
+    END IF;
+
+    -- Serialize with page_for even when the pending writer would find no page after the delete.
+    PERFORM pg_advisory_xact_lock(hashtextextended('memory.page_for:' || p.type || ':*', 0))
+    FROM memory.pages p WHERE p.slug = target_slug AND p.agent_id = '*';
+    SELECT p.* INTO row_page
+    FROM memory.pages AS p
+    WHERE p.slug = target_slug AND p.agent_id IN ('*', public.lina_current_agent())
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        IF EXISTS (
+            SELECT 1 FROM memory.forgotten
+            WHERE kind = 'page_history' AND (target_key = target_slug OR page_slug = target_slug)
+        ) THEN
+            RETURN QUERY SELECT 'already_forgotten'::text, NULL::bigint, NULL::text;
+            RETURN;
+        END IF;
+
+        SELECT f.* INTO prev_tomb
+        FROM memory.forgotten AS f
+        WHERE f.kind = 'page' AND (f.target_key = target_slug OR f.page_slug = target_slug)
+        ORDER BY f.forget_id DESC
+        LIMIT 1;
+        IF NOT FOUND THEN
+            RETURN QUERY SELECT 'missing'::text, NULL::bigint, NULL::text;
+            RETURN;
+        END IF;
+
+        IF NOT include_history THEN
+            RETURN QUERY SELECT 'already_forgotten'::text, NULL::bigint, NULL::text;
+            RETURN;
+        END IF;
+
+        IF (prev_tomb.agent_id = '*' OR prev_tomb.page_path IS NOT NULL)
+            AND actor_person NOT IN ('owner', 'person:owner')
+        THEN
+            RETURN QUERY SELECT 'unauthorized'::text, NULL::bigint, NULL::text;
+            RETURN;
+        END IF;
+
+        upgrade_slug := coalesce(prev_tomb.page_slug, target_slug);
+        key_name := coalesce(prev_tomb.page_path, upgrade_slug);
+
+        INSERT INTO memory.forgotten (kind, target_key, source_message_id, page_id, page_slug, page_path, content_sha256, agent_id, person_ref, order_message_id)
+        VALUES ('page_history', key_name, NULL, prev_tomb.page_id, upgrade_slug, prev_tomb.page_path, NULL, prev_tomb.agent_id, actor_person, order_message)
+        ON CONFLICT DO NOTHING;
+
+        IF prev_tomb.page_path IS NOT NULL AND prev_tomb.page_path <> upgrade_slug THEN
+            INSERT INTO memory.forgotten (kind, target_key, source_message_id, page_id, page_slug, page_path, content_sha256, agent_id, person_ref, order_message_id)
+            VALUES ('page_history', upgrade_slug, NULL, prev_tomb.page_id, upgrade_slug, prev_tomb.page_path, NULL, prev_tomb.agent_id, actor_person, order_message)
+            ON CONFLICT DO NOTHING;
+        END IF;
+
+        PERFORM talk.forget_quoted_results('{}'::bigint[], '{}'::bigint[], ARRAY[upgrade_slug], '{}'::text[]);
+
+        RETURN QUERY SELECT 'forgotten'::text, prev_tomb.page_id, prev_tomb.page_path;
+        RETURN;
+    END IF;
+
+    IF (row_page.agent_id = '*' OR row_page.path IS NOT NULL) AND actor_person NOT IN ('owner', 'person:owner') THEN
+        RETURN QUERY SELECT 'unauthorized'::text, NULL::bigint, NULL::text;
+        RETURN;
+    END IF;
+
+    SELECT coalesce(array_agg(DISTINCT l.line_id), '{}') INTO affected_lines
+    FROM memory.lines AS l
+    WHERE l.page_slug = row_page.slug;
+
+    ledger_kind := CASE WHEN include_history THEN 'page_history' ELSE 'page' END;
+    key_name := coalesce(row_page.path, row_page.slug);
+
+    -- A retry or a backlog can start extracting an old statement long after this delete.
+    INSERT INTO memory.forgotten (kind, target_key, page_id, page_slug, page_path, content_sha256, agent_id,
+        person_ref, order_message_id, page_names, page_source_through, page_message_through, page_channel_through)
+    VALUES (ledger_kind, key_name, row_page.page_id, row_page.slug, row_page.path,
+        CASE WHEN include_history THEN NULL ELSE row_page.content_sha256 END,
+        row_page.agent_id, actor_person, order_message,
+        ARRAY(SELECT sha256(convert_to(row_page.type || ':' || memory.name_key(n), 'UTF8'))
+              FROM (SELECT row_page.title AS n UNION SELECT alias FROM memory.aliases WHERE slug = row_page.slug) names),
+        (SELECT max(source_id) FROM memory.sources), (SELECT max(message_id) FROM talk.messages),
+        (SELECT max(message_id) FROM memory.channel_messages))
+    ON CONFLICT DO NOTHING;
+
+    IF row_page.path IS NOT NULL AND row_page.path <> row_page.slug THEN
+        INSERT INTO memory.forgotten (kind, target_key, source_message_id, page_id, page_slug, page_path, content_sha256, agent_id, person_ref, order_message_id)
+        VALUES (ledger_kind, row_page.slug, NULL, row_page.page_id, row_page.slug, row_page.path,
+            CASE WHEN include_history THEN NULL ELSE row_page.content_sha256 END,
+            row_page.agent_id, actor_person, order_message)
+        ON CONFLICT DO NOTHING;
+    END IF;
+
+    WITH removed AS (
+        DELETE FROM memory.refinement_versions v WHERE v.page_id = row_page.page_id RETURNING v.digest
+    )
+    INSERT INTO memory.forgotten (kind, target_key, page_id, content_sha256, agent_id, person_ref, order_message_id)
+    SELECT 'refinement', row_page.page_id::text, row_page.page_id, digest, row_page.agent_id, actor_person, order_message
+    FROM removed;
+    IF FOUND THEN
+        -- The same Git head can now contain an owner edit previously reserved for this page.
+        DELETE FROM memory.refine_marks WHERE refiner = 'index' AND subject = '*';
+    END IF;
+    DELETE FROM memory.refine_marks WHERE refiner = 'consolidate' AND subject = row_page.slug;
+    DELETE FROM memory.pages WHERE memory.pages.page_id = row_page.page_id;
+
+    PERFORM talk.forget_quoted_results(affected_lines, '{}'::bigint[], ARRAY[row_page.slug], '{}'::text[]);
+
+    RETURN QUERY SELECT 'forgotten'::text, row_page.page_id, row_page.path;
+END $$;

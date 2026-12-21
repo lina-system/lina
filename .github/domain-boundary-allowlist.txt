@@ -388,12 +388,8 @@ storage/postgres/migrations/0317_agent_pages.sql:memory.write_line read talk.mes
 storage/postgres/migrations/0320_receipt_tokens_at_least.sql:goals.goal_receipts read talk.turns
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_check_order read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_check_order read talk.turns
-storage/postgres/migrations/0321_forget_source.sql:memory.forget_line read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_order_context read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_order_context read talk.turns
-storage/postgres/migrations/0321_forget_source.sql:memory.forget_page read talk.messages
-storage/postgres/migrations/0321_forget_source.sql:memory.forget_source read talk.messages
-storage/postgres/migrations/0321_forget_source.sql:memory.forget_span read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.index read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.line_sources_prevent_forgotten read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.lock_extraction_message read talk.messages
@@ -408,6 +404,10 @@ storage/postgres/migrations/0323_rule_feedback.sql:memory.check_decline read per
 storage/postgres/migrations/0336_summary_tree.sql:memory.messages_forgotten_cascade read permissions.decisions
 storage/postgres/migrations/0336_summary_tree.sql:memory.messages_forgotten_cascade write permissions.decisions
 storage/postgres/migrations/0336_summary_tree.sql:memory.put_vector read talk.messages
+storage/postgres/migrations/0343_forget_quoted_results.sql:memory.forget_line read talk.messages
+storage/postgres/migrations/0343_forget_quoted_results.sql:memory.forget_page read talk.messages
+storage/postgres/migrations/0343_forget_quoted_results.sql:memory.forget_source read talk.messages
+storage/postgres/migrations/0343_forget_quoted_results.sql:memory.forget_span read talk.messages
 
 # Permanent allowances. Keep each scoped to the listed operation and count.
 # In 0281, permissions.withdraw_grounds enforces the same source integrity through the transition table gone.

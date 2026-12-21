@@ -300,3 +300,442 @@ async fn forget_pre_dispatch_briefing_recheck_within_idle_hour() {
     lacks! { &fourth; COMPILED, WITHDRAWN_FACT };
     has! { &fourth; KEPT_FACT };
 }
+
+fn paired_tool_result<'a>(req: &'a Request, call_id: &str) -> &'a Value {
+    let msgs = req.body["messages"].as_array().unwrap();
+    let call_pos = msgs
+        .iter()
+        .position(|m| {
+            m["role"] == "assistant"
+                && m["tool_calls"]
+                    .as_array()
+                    .is_some_and(|cs| cs.iter().any(|c| c["id"] == call_id))
+        })
+        .unwrap_or_else(|| panic!("missing tool call {call_id} in {msgs:?}"));
+    msgs.iter()
+        .skip(call_pos + 1)
+        .take_while(|m| m["role"] == "tool")
+        .find(|m| m["tool_call_id"] == call_id)
+        .unwrap_or_else(|| panic!("tool result for {call_id} not paired after call in {msgs:?}"))
+}
+
+async fn insert_source_span(
+    db: &Database,
+    agent: &str,
+    turn: uuid::Uuid,
+    msg: i64,
+    origin: &str,
+    body: &str,
+    (start, end): (i32, i32),
+) -> (i64, i64) {
+    let source: i64 = q1(
+        db,
+        "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+         VALUES ($1, $2, $3, 'web_page', $4, encode(sha256(convert_to($5, 'UTF8')), 'hex'), octet_length($5), $5)
+         RETURNING source_id",
+        &[&agent, &turn, &msg, &origin, &body],
+    )
+    .await;
+    let span: i64 = q1(
+        db,
+        "INSERT INTO memory.spans (source_id, agent_id, start_char, end_char, sha256)
+         SELECT source_id, agent_id, $2, $3,
+             encode(sha256(convert_to(substr(body, $2 + 1, $3 - $2), 'UTF8')), 'hex')
+         FROM memory.sources WHERE source_id = $1 RETURNING span_id",
+        &[&source, &start, &end],
+    )
+    .await;
+    (source, span)
+}
+
+#[tokio::test]
+async fn forget_line_redacts_earlier_search_result_and_survives_restart() {
+    const FACT_GONE: &str = "Rowan keeps cerulean glass buoys in the boathouse.";
+    const FACT_KEPT: &str = "Rowan keeps brass lanterns in the boathouse.";
+    let (db, _, _) = start_agents("talk_forget_search_line", &["alpha", "beta", "gamma"], vec![]);
+    page(&db, PAGE, "*", "").await;
+    let (_f, core) = run(&db, rs! { says("Noted.") });
+    // Keep the person's original message in gamma so alpha's and beta's whole request bodies only see FACT_GONE via search.
+    done(&post(&core, "gamma", &format!("Remember: {FACT_GONE}")).await);
+    drop(core);
+
+    let owner_row = qrow(
+        &db,
+        "SELECT message_id, content FROM talk.messages WHERE agent_id = 'gamma' AND speaker = 'owner' ORDER BY message_id LIMIT 1",
+        &[],
+    )
+    .await;
+    let owner_msg: i64 = owner_row.get(0);
+    let gone_id = line(&db, PAGE, "agent", FACT_GONE).await;
+    let kept_id = line(&db, PAGE, "agent", FACT_KEPT).await;
+    db_exec(
+        &db,
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, '*')",
+        &[&gone_id, &owner_msg],
+    )
+    .await;
+    let gone_ref = format!("line:{gone_id}");
+    let kept_ref = format!("line:{kept_id}");
+
+    // 1. Both alpha and beta find the shared line via search (alpha sees two hits in one result).
+    let r = rs! {
+        rcall!("call_search_alpha", search {"query": "boathouse"}), says("Found both."),
+        rcall!("call_search_beta", search {"query": "boathouse"}), says("Found both."),
+        rcall!("call_forget_alpha", forget {"refs": [&gone_ref]}), says("Forgotten."),
+    };
+    let (m, core) = run(&db, r);
+    say_ok(&core, "Search for boathouse.").await;
+    let b_frames = post(&core, "beta", "Search for boathouse.").await;
+    done(&b_frames);
+
+    let sent_before = m.requests();
+    let found_alpha = result_of(&sent_before[1].body, "call_search_alpha");
+    has! { &found_alpha.to_string(); FACT_GONE, FACT_KEPT };
+    let found_beta = result_of(&sent_before[3].body, "call_search_beta");
+    has! { &found_beta.to_string(); FACT_GONE, FACT_KEPT };
+
+    // Snapshot alpha's and beta's pre-forget journals to simulate stale journal copies on restart.
+    let c = owner(&db).await;
+    c.batch_execute("CREATE TEMP TABLE old_journal AS SELECT * FROM talk.session_lines")
+        .await
+        .unwrap();
+
+    // 2. Alpha forgets line:<gone_id>; the very next request lacks FACT_GONE, keeps pairing and FACT_KEPT.
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let sent_after = m.requests();
+    let forget_res = result_of(&sent_after[5].body, "call_forget_alpha");
+    assert_eq!(forget_res["forgotten"], json!([gone_ref]));
+    let next_body = sent_after[5].body.to_string();
+    lacks! { &next_body; FACT_GONE };
+    has! { &next_body; FACT_KEPT };
+    let paired = paired_tool_result(&sent_after[5], "call_search_alpha");
+    let parsed: Value = serde_json::from_str(vs(paired, "content")).unwrap();
+    let hits = parsed["hits"].as_array().unwrap();
+    let gone_hit = hits.iter().find(|h| h["ref"] == gone_ref).unwrap();
+    let kept_hit = hits.iter().find(|h| h["ref"] == kept_ref).unwrap();
+    assert_eq!(gone_hit["excerpt"], "This item was forgotten.");
+    assert_eq!(kept_hit["excerpt"], FACT_KEPT);
+    drop(core);
+
+    // 3. Restart both alpha and beta with the pre-forget journal restored.
+    c.batch_execute(
+        "DELETE FROM talk.session_lines; INSERT INTO talk.session_lines SELECT * FROM old_journal;",
+    )
+    .await
+    .unwrap();
+    let (after, core) = run(&db, rs! { says("Alpha resumed."), says("Beta resumed.") });
+    say_ok(&core, "Resume alpha.").await;
+    done(&post(&core, "beta", "Resume beta.").await);
+
+    let alpha_restart = after.requests()[0].body.to_string();
+    lacks! { &alpha_restart; FACT_GONE };
+    has! { &alpha_restart; FACT_KEPT };
+    let _ = paired_tool_result(&after.requests()[0], "call_search_alpha");
+
+    let after_reqs = after.requests();
+    let beta_restart = after_reqs[1].body.to_string();
+    lacks! { &beta_restart; FACT_GONE };
+    has! { &beta_restart; FACT_KEPT };
+    let beta_paired = paired_tool_result(&after_reqs[1], "call_search_beta");
+    let beta_parsed: Value = serde_json::from_str(vs(beta_paired, "content")).unwrap();
+    let beta_hits = beta_parsed["hits"].as_array().unwrap();
+    assert_eq!(
+        beta_hits.iter().find(|h| h["ref"] == gone_ref).unwrap()["excerpt"],
+        "This item was forgotten."
+    );
+    assert_eq!(
+        beta_hits.iter().find(|h| h["ref"] == kept_ref).unwrap()["excerpt"],
+        FACT_KEPT
+    );
+
+    // 4. The person's own message that first said FACT_GONE is unchanged.
+    let owner_after = qrow(
+        &db,
+        "SELECT content, forgotten_at IS NULL FROM talk.messages WHERE message_id = $1",
+        &[&owner_msg],
+    )
+    .await;
+    assert!(owner_after.get::<_, bool>(1));
+    assert!(owner_after.get::<_, String>(0).contains(FACT_GONE));
+}
+
+#[tokio::test]
+async fn forget_source_span_and_page_redact_search_and_open_results() {
+    // 1. Source: forgets its span and citing external line while keeping another hit and pairing intact.
+    {
+        const SRC_BODY: &str = "Harbor ledger: velvet kelp drying crates sit on pier nine.";
+        const OTHER_FACT: &str = "Harbor ledger: cedar rope coils sit on pier two.";
+        let (db, _, _) = start_agents("talk_forget_search_source", &["alpha"], vec![]);
+        page(&db, PAGE, "*", "").await;
+        let (_f, core) = run(&db, rs! { says("Kept.") });
+        say_ok(&core, "Save the harbor ledger.").await;
+        drop(core);
+
+        let row = qrow(
+            &db,
+            "SELECT turn_id, message_id FROM talk.messages WHERE speaker = 'owner' ORDER BY message_id LIMIT 1",
+            &[],
+        )
+        .await;
+        let (turn, msg): (uuid::Uuid, i64) = (row.get(0), row.get(1));
+        let (src_id, span_id) = insert_source_span(
+            &db,
+            "alpha",
+            turn,
+            msg,
+            "https://example.org/ledger",
+            SRC_BODY,
+            (15, SRC_BODY.len() as i32),
+        )
+        .await;
+        let ext_line = line(&db, PAGE, "external", "velvet kelp drying crates sit on pier nine.").await;
+        db_exec(
+            &db,
+            "INSERT INTO memory.line_sources (line_id, message_id, span_id, agent_id) VALUES ($1, $2, $3, '*')",
+            &[&ext_line, &msg, &span_id],
+        )
+        .await;
+        let _other_line = line(&db, PAGE, "agent", OTHER_FACT).await;
+        let src_ref = format!("source:{src_id}");
+        let span_ref = format!("span:{span_id}");
+
+        let (m, core) = run(
+            &db,
+            rs! {
+                rcall!("call_search_src", search {"query": "harbor kelp pier"}),
+                rcall!("call_open_span", open {"ref": &span_ref}),
+                says("Found."),
+                rcall!("call_forget_src", forget {"refs": [&src_ref]}),
+                says("Forgotten."),
+            },
+        );
+        say_ok(&core, "Look up harbor kelp.").await;
+        say_ok(&core, &format!("Forget {src_ref}.")).await;
+        let next = m.requests().last().unwrap().clone();
+        lacks! { &next.body.to_string(); "velvet kelp drying crates" };
+        has! { &next.body.to_string(); OTHER_FACT, "This item was forgotten." };
+        let src_search = paired_tool_result(&next, "call_search_src");
+        has! { vs(src_search, "content"); "This item was forgotten.", OTHER_FACT };
+        let src_open = paired_tool_result(&next, "call_open_span");
+        has! { vs(src_open, "content"); "This item was forgotten." };
+        drop(core);
+
+        let (after, core) = run(&db, rs! { says("Ready.") });
+        say_ok(&core, "Resume.").await;
+        lacks! { &after.requests()[0].body.to_string(); "velvet kelp drying crates" };
+        has! { &after.requests()[0].body.to_string(); OTHER_FACT };
+    }
+
+    // 2. Span: forgets only the targeted span and its citing external line; sibling span stays in same <external-data>.
+    {
+        const SRC_BODY: &str = "amber moss grows on ridge one; silver fern grows on ridge two";
+        let (db, _, _) = start_agents("talk_forget_search_span", &["alpha"], vec![]);
+        page(&db, PAGE, "*", "").await;
+        let (_f, core) = run(&db, rs! { says("Kept.") });
+        say_ok(&core, "Save the ridge survey.").await;
+        drop(core);
+
+        let row = qrow(
+            &db,
+            "SELECT turn_id, message_id FROM talk.messages WHERE speaker = 'owner' ORDER BY message_id LIMIT 1",
+            &[],
+        )
+        .await;
+        let (turn, msg): (uuid::Uuid, i64) = (row.get(0), row.get(1));
+        let (_src, span_gone) = insert_source_span(
+            &db,
+            "alpha",
+            turn,
+            msg,
+            "https://example.org/ridge",
+            SRC_BODY,
+            (0, 29),
+        )
+        .await;
+        let span_kept: i64 = q1(
+            &db,
+            "INSERT INTO memory.spans (source_id, agent_id, start_char, end_char, sha256)
+             SELECT sp.source_id, sp.agent_id, 31, 61,
+                 encode(sha256(convert_to(substr(s.body, 32, 30), 'UTF8')), 'hex')
+             FROM memory.spans AS sp JOIN memory.sources AS s USING (source_id)
+             WHERE sp.span_id = $1 RETURNING span_id",
+            &[&span_gone],
+        )
+        .await;
+        let gone_line = line(&db, PAGE, "external", "amber moss grows on ridge one").await;
+        let kept_line = line(&db, PAGE, "external", "silver fern grows on ridge two").await;
+        db_exec(
+            &db,
+            "INSERT INTO memory.line_sources (line_id, message_id, span_id, agent_id) VALUES ($1, $2, $3, '*')",
+            &[&gone_line, &msg, &span_gone],
+        )
+        .await;
+        db_exec(
+            &db,
+            "INSERT INTO memory.line_sources (line_id, message_id, span_id, agent_id) VALUES ($1, $2, $3, '*')",
+            &[&kept_line, &msg, &span_kept],
+        )
+        .await;
+        let span_ref = format!("span:{span_gone}");
+
+        let (m, core) = run(
+            &db,
+            rs! {
+                rcall!("call_search_span", search {"query": "ridge"}),
+                says("Found."),
+                rcall!("call_forget_span", forget {"refs": [&span_ref]}),
+                says("Forgotten."),
+            },
+        );
+        say_ok(&core, "Search ridges.").await;
+        say_ok(&core, &format!("Forget {span_ref}.")).await;
+        let next = m.requests().last().unwrap().clone();
+        lacks! { &next.body.to_string(); "amber moss grows on ridge one" };
+        has! { &next.body.to_string(); "silver fern grows on ridge two" };
+        let span_search = paired_tool_result(&next, "call_search_span");
+        has! { vs(span_search, "content"); "This item was forgotten.", "silver fern grows on ridge two" };
+        drop(core);
+
+        let (after, core) = run(&db, rs! { says("Ready.") });
+        say_ok(&core, "Resume.").await;
+        lacks! { &after.requests()[0].body.to_string(); "amber moss grows on ridge one" };
+        has! { &after.requests()[0].body.to_string(); "silver fern grows on ridge two" };
+    }
+
+    // 3. Page: forgets the page and its lines while keeping another page hit intact.
+    {
+        const GONE_TEXT: &str = "cobalt lighthouse beam flashes three times.";
+        const KEPT_TEXT: &str = "vermilion beacon flashes twice.";
+        let (db, _, _) = start_agents("talk_forget_search_page", &["alpha"], vec![]);
+        db_exec(
+            &db,
+            "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+             VALUES ('topic-gone', '*', 'concept', 'Coast Gone', $1),
+                    ('topic-kept', '*', 'concept', 'Coast Kept', $2)",
+            &[&GONE_TEXT, &KEPT_TEXT],
+        )
+        .await;
+        let _gone_line = line(&db, "topic-gone", "agent", GONE_TEXT).await;
+        let _kept_line = line(&db, "topic-kept", "agent", KEPT_TEXT).await;
+
+        let (m, core) = run(
+            &db,
+            rs! {
+                rcall!("call_search_page", search {"query": "flashes"}),
+                rcall!("call_open_page", open {"ref": "page:topic-gone"}),
+                says("Found."),
+                rcall!("call_forget_page", forget {"refs": ["page:topic-gone"]}),
+                says("Forgotten."),
+            },
+        );
+        say_ok(&core, "Search flashes.").await;
+        say_ok(&core, "Forget page:topic-gone.").await;
+        let next = m.requests().last().unwrap().clone();
+        lacks! { &next.body.to_string(); GONE_TEXT };
+        has! { &next.body.to_string(); KEPT_TEXT };
+        let page_search = paired_tool_result(&next, "call_search_page");
+        has! { vs(page_search, "content"); "This item was forgotten.", KEPT_TEXT };
+        let page_open = paired_tool_result(&next, "call_open_page");
+        has! { vs(page_open, "content"); "This item was forgotten." };
+        drop(core);
+
+        let (after, core) = run(&db, rs! { says("Ready.") });
+        say_ok(&core, "Resume.").await;
+        lacks! { &after.requests()[0].body.to_string(); GONE_TEXT };
+        has! { &after.requests()[0].body.to_string(); KEPT_TEXT };
+    }
+}
+
+#[tokio::test]
+async fn forget_line_withdraws_compaction_summary_carrying_search_result() {
+    const FACT_GONE: &str = "Rowan hides saffron jars behind the pantry clock.";
+    const FACT_KEPT: &str = "Rowan keeps ginger jars on the top shelf.";
+    let db = alpha_db("talk_forget_search_summary");
+    db_exec(
+        &db,
+        "UPDATE world.agents SET context_window = 4000 WHERE agent_id = 'alpha'",
+        &[],
+    )
+    .await;
+    page(&db, PAGE, "*", "").await;
+    let gone_id = line(&db, PAGE, "agent", FACT_GONE).await;
+    let _kept_id = line(&db, PAGE, "agent", FACT_KEPT).await;
+    let gone_ref = format!("line:{gone_id}");
+
+    let padding = "filler words for compaction. ".repeat(220);
+    let r = rs! {
+        rcall!("call_search_sum", search {"query": "jars"}),
+        Reply::Stream(vec![format!("Found jars. {padding}")], Some(json!({"prompt_tokens": 500}))),
+        Reply::Stream(vec!["Second reply.".into()], Some(json!({"prompt_tokens": 3500}))),
+        says(&format!("Earlier search quoted: {FACT_GONE} and {FACT_KEPT}")),
+        Reply::Stream(vec!["Third reply.".into()], Some(json!({"prompt_tokens": 500}))),
+        rcall!("call_forget_sum", forget {"refs": [&gone_ref]}),
+        says("Forgotten."),
+    };
+    let (m, core) = run(&db, r);
+    say_ok(&core, "Find jars.").await;
+    say_ok(&core, "Second turn.").await;
+    say_ok(&core, "Third turn.").await;
+    assert!(db_cnt(&db, "memory.summaries").await >= 1);
+
+    let c = owner(&db).await;
+    c.batch_execute("CREATE TEMP TABLE old_journal AS SELECT * FROM talk.session_lines")
+        .await
+        .unwrap();
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    assert_eq!(db_cnt(&db, "memory.summaries").await, 0);
+    let next = m.requests().last().unwrap().clone();
+    lacks! { &next.body.to_string(); FACT_GONE };
+    has! { &next.body.to_string(); FACT_KEPT };
+    drop(core);
+
+    c.batch_execute(
+        "DELETE FROM talk.session_lines;
+        INSERT INTO talk.session_lines SELECT * FROM old_journal;
+        UPDATE world.agents SET context_window = 100000 WHERE agent_id = 'alpha'",
+    )
+    .await
+    .unwrap();
+    let (after, core) = run(&db, rs! { says("Ready.") });
+    say_ok(&core, "Resume.").await;
+    let body = after.requests()[0].body.to_string();
+    lacks! { &body; FACT_GONE };
+    has! { &body; FACT_KEPT };
+}
+
+#[tokio::test]
+async fn forget_line_in_same_turn_as_search_and_open_page_keeps_other_entries() {
+    const GONE: &str = "Rowan keeps turquoise compasses in the attic.";
+    const KEPT: &str = "Rowan keeps pewter astrolabes in the attic.";
+    let db = alpha_db("talk_forget_same_turn");
+    page(&db, PAGE, "*", "").await;
+    let gone_id = line(&db, PAGE, "agent", GONE).await;
+    let kept_id = line(&db, PAGE, "agent", KEPT).await;
+    let gone_ref = format!("line:{gone_id}");
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search_same", search {"query": "attic"}),
+            rcall!("call_open_same_page", open {"ref": "page:person:owner"}),
+            rcall!("call_forget_same", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let sent = m.requests();
+    let after_forget = sent.last().unwrap();
+    let body = after_forget.body.to_string();
+    lacks! { &body; GONE };
+    has! { &body; KEPT };
+    let search_res = paired_tool_result(after_forget, "call_search_same");
+    has! { vs(search_res, "content"); "This item was forgotten.", KEPT };
+    let page_res = paired_tool_result(after_forget, "call_open_same_page");
+    has! {
+        vs(page_res, "content");
+        &format!("[{gone_ref}] This item was forgotten."),
+        &format!("[line:{kept_id}]"),
+        KEPT
+    };
+}
