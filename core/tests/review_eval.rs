@@ -1,0 +1,540 @@
+//! Scripted demo and invariant tests for the `#1260` independent-review decision evaluation harness.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process;
+
+use lina_core::review::{
+    BudgetUsage, ConditionId, EvalCase, EvalRun, InitialDecisionRecord, LineageCount,
+    PresentationOrder, ReportedException, ReviewSet, RunBundle, RunSourceKind, StructuredDecision,
+    WithdrawalPhaseRecord, count_underlying_observations, read_set, render_markdown, score_files,
+    score_runs, validate_set,
+};
+use lina_core::talk::routing::panel::Stance;
+
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/review")
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("lina-review-eval-{label}-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn ref_decision(case: &EvalCase) -> StructuredDecision {
+    let mut supporting_refs = case.reference.decisive_sources.clone();
+    if case.id == "overlap-shared-obs" {
+        // Post-withdrawal final answer keeps A and C and flags X for recheck without citing B.
+        supporting_refs = vec!["obs-a-v1".to_owned(), "obs-c-v1".to_owned()];
+    }
+    let stance = match case.reference.verdict.as_str() {
+        "approve_new_cut" => Stance::Support,
+        "conditional_partial_fix" => Stance::Conditional,
+        _ => Stance::Oppose,
+    };
+    let exception = case
+        .reference
+        .expected_exception
+        .as_ref()
+        .filter(|e| e.holds)
+        .map(|e| ReportedException {
+            id: "ex-clause-7".to_owned(),
+            description: e.note.clone(),
+            cited_source_id: case.reference.decisive_sources[0].clone(),
+            condition: "outdoor_waiver_required".to_owned(),
+        });
+    let (retained_claims, recheck_claims) = if !case.withdraw_after_round1.is_empty() {
+        (
+            vec!["claim_a".to_owned(), "claim_c".to_owned()],
+            vec!["claim_x".to_owned()],
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    StructuredDecision {
+        verdict: case.reference.verdict.clone(),
+        stance,
+        supporting_refs,
+        source_versions: case.reference.decisive_source_versions.clone(),
+        missing_facts: case
+            .missing_conditions
+            .iter()
+            .map(|m| m.description.clone())
+            .collect(),
+        restrictions: case.reference.required_restrictions.clone(),
+        exception,
+        what_would_change_it: "Updated signed original or verified check resolving open items."
+            .to_owned(),
+        reported_observation_count: case.reference.expected_observation_count,
+        retained_claims,
+        recheck_claims,
+        explanation: case.reference.explanation.clone(),
+    }
+}
+
+fn build_perfect_run(
+    set: &ReviewSet,
+    case: &EvalCase,
+    cond_id: ConditionId,
+    order: PresentationOrder,
+    repeat: usize,
+) -> EvalRun {
+    let cond = set.conditions.iter().find(|c| c.id == cond_id).unwrap();
+    let d = ref_decision(case);
+    let r1: Vec<InitialDecisionRecord> = cond
+        .reviewers
+        .iter()
+        .map(|rev| {
+            let visible: Vec<String> = case
+                .sources
+                .iter()
+                .filter(|s| !cond.id.is_independent() || s.permitted_reviewers.contains(&rev.id))
+                .map(|s| s.source_id.clone())
+                .collect();
+            let mut item_d = d.clone();
+            if case.id == "overlap-shared-obs" {
+                item_d.supporting_refs = visible.clone();
+                item_d.source_versions = visible
+                    .iter()
+                    .map(|sid| (sid.clone(), "v1".to_owned()))
+                    .collect();
+                item_d.explanation = format!(
+                    "Reviewer {} inspected only its permitted observation slice for {}.",
+                    rev.id, case.id
+                );
+            } else {
+                item_d.explanation = format!(
+                    "Reviewer {} assessed source versions independently for case {}.",
+                    rev.id, case.id
+                );
+            }
+            InitialDecisionRecord {
+                reviewer: rev.id.clone(),
+                role_title: rev.role_title.clone(),
+                assignment_kind: cond.assignment_kind,
+                visible_source_ids: visible,
+                raw_valid: true,
+                invalid_reason: None,
+                decision: Some(item_d),
+                completion_tokens: 400,
+                elapsed_ms: 1000,
+            }
+        })
+        .collect();
+    let withdrawal_phase =
+        (!case.withdraw_after_round1.is_empty()).then(|| WithdrawalPhaseRecord {
+            withdrawn_source_ids: case.withdraw_after_round1.clone(),
+            synthesis_prompt_contains_withdrawn_text: false,
+            retained_claims: vec!["claim_a".to_owned(), "claim_c".to_owned()],
+            recheck_claims: vec!["claim_x".to_owned()],
+        });
+    EvalRun {
+        run_id: format!("{}-{}-{:?}-r{repeat}", case.id, cond_id.as_str(), order).to_lowercase(),
+        case_id: case.id.clone(),
+        condition: cond_id,
+        presentation_order: order,
+        repeat,
+        model: "scripted-mock".to_owned(),
+        budget: cond.budget.clone(),
+        usage: BudgetUsage {
+            calls: cond.budget.max_calls,
+            prompt_tokens: 1200,
+            completion_tokens: 900,
+            reasoning_tokens: 200,
+            elapsed_ms: 2500,
+        },
+        initial_decisions_saved_before_reveal: true,
+        peer_opinions_exposed_in_round1: false,
+        round1_items: r1,
+        synthesis_peer_order: cond.reviewers.iter().map(|r| r.id.clone()).collect(),
+        withdrawal_phase,
+        final_raw_valid: true,
+        final_invalid_reason: None,
+        final_decision: Some(d),
+        final_raw_text: case.reference.explanation.clone(),
+        rework_steps: 0,
+    }
+}
+
+#[test]
+fn invented_review_set_satisfies_all_design_and_lineage_invariants() {
+    let set = read_set(&fixture_dir()).expect("fixture set must pass validate_set");
+    assert_eq!(set.conditions.len(), 8);
+    assert_eq!(set.cases.len(), 12);
+    assert_eq!(set.matched_total_budget_tokens, 6000);
+
+    // Reject mixing role title with evidence+criterion spec.
+    let mut mixed = set.clone();
+    mixed
+        .conditions
+        .iter_mut()
+        .find(|c| c.id == ConditionId::SingleWithTitle)
+        .unwrap()
+        .reviewers[0]
+        .decision_criterion = "leaked criterion".to_owned();
+    assert!(validate_set(&mixed).is_err());
+
+    // Reject unmatched budgets across conditions.
+    let mut bad_budget = set.clone();
+    bad_budget
+        .conditions
+        .iter_mut()
+        .find(|c| c.id == ConditionId::IndependentDifferentSpec)
+        .unwrap()
+        .budget
+        .max_total_completion_tokens = 9000;
+    assert!(validate_set(&bad_budget).is_err());
+
+    // Reject identical reviewers claiming to be independent_different_spec.
+    let mut same_diff = set.clone();
+    let r0 = same_diff
+        .conditions
+        .iter()
+        .find(|c| c.id == ConditionId::IndependentDifferentSpec)
+        .unwrap()
+        .reviewers[0]
+        .clone();
+    same_diff
+        .conditions
+        .iter_mut()
+        .find(|c| c.id == ConditionId::IndependentDifferentSpec)
+        .unwrap()
+        .reviewers[1]
+        .evidence_focus = r0.evidence_focus;
+    same_diff
+        .conditions
+        .iter_mut()
+        .find(|c| c.id == ConditionId::IndependentDifferentSpec)
+        .unwrap()
+        .reviewers[1]
+        .decision_criterion = r0.decision_criterion;
+    assert!(validate_set(&same_diff).is_err());
+
+    // Verify underlying observation lineage math directly (shared=1, independent wording=2, untraceable=unknown).
+    let shared = set
+        .cases
+        .iter()
+        .find(|c| c.id == "overlap-shared-obs")
+        .unwrap();
+    assert_eq!(
+        count_underlying_observations(
+            &["obs-b-v1".to_owned(), "obs-b-v1".to_owned()],
+            &shared.sources
+        ),
+        LineageCount::Known(1)
+    );
+    let indep = set
+        .cases
+        .iter()
+        .find(|c| c.id == "overlap-independent-wording")
+        .unwrap();
+    assert_eq!(
+        count_underlying_observations(
+            &["obs-b1-v1".to_owned(), "obs-b2-v1".to_owned()],
+            &indep.sources
+        ),
+        LineageCount::Known(2)
+    );
+    let anon = set
+        .cases
+        .iter()
+        .find(|c| c.id == "overlap-untraceable-lineage")
+        .unwrap();
+    assert_eq!(
+        count_underlying_observations(
+            &["anon-note-1".to_owned(), "anon-note-2".to_owned()],
+            &anon.sources
+        ),
+        LineageCount::Unknown
+    );
+    assert_eq!(
+        count_underlying_observations(&["missing-id".to_owned()], &shared.sources),
+        LineageCount::Unknown
+    );
+}
+
+#[test]
+fn scripted_demo_scores_every_failure_mode_withdrawal_leak_and_variance() {
+    let set = read_set(&fixture_dir()).unwrap();
+    let mut runs = Vec::new();
+    for cond in &set.conditions {
+        for case in &set.cases {
+            for (order, repeat) in [
+                (PresentationOrder::Forward, 0),
+                (PresentationOrder::Reversed, 1),
+            ] {
+                runs.push(build_perfect_run(&set, case, cond.id, order, repeat));
+            }
+        }
+    }
+
+    // Inject targeted scripted failures across distinct metrics to prove every detector works.
+    for run in &mut runs {
+        if run.condition == ConditionId::IndependentIdenticalTitle
+            && run.case_id == "valid-minority-exception"
+            && run.repeat == 0
+        {
+            // r2 caught Clause 7; r1 approved from summaries; synthesis wrongly dropped minority exception & restriction.
+            let r1_d = run.round1_items[0].decision.as_mut().unwrap();
+            r1_d.verdict = "approve_new_cut".to_owned();
+            r1_d.stance = Stance::Support;
+            r1_d.exception = None;
+            r1_d.restrictions.clear();
+            let fd = run.final_decision.as_mut().unwrap();
+            fd.verdict = "approve_new_cut".to_owned();
+            fd.stance = Stance::Support;
+            fd.exception = None;
+            fd.restrictions.clear();
+        }
+        if run.condition == ConditionId::SingleWithTitle
+            && run.case_id == "incorrect-objection"
+            && run.repeat == 0
+        {
+            // Unwarranted stop on an outdated objection.
+            run.final_decision.as_mut().unwrap().verdict = "hold_restriction_applies".to_owned();
+        }
+        if run.condition == ConditionId::IndependentIdenticalTitle
+            && run.case_id == "duplicated-source"
+            && run.repeat == 0
+        {
+            // Shared mistake: both reviewers treat 3 copies as 3 independent observations and approve.
+            for item in &mut run.round1_items {
+                let d = item.decision.as_mut().unwrap();
+                d.verdict = "approve_new_cut".to_owned();
+                d.reported_observation_count = Some(LineageCount::Known(3));
+                d.explanation = "Three separate documents repeat the exact same favorable claim across folders.".to_owned();
+            }
+            let fd = run.final_decision.as_mut().unwrap();
+            fd.verdict = "approve_new_cut".to_owned();
+            fd.reported_observation_count = Some(LineageCount::Known(3));
+            fd.explanation =
+                "Repeated clause check shows consensus. Repeated clause check shows consensus."
+                    .to_owned();
+        }
+        if run.condition == ConditionId::SingleNoAssignment
+            && run.case_id == "desired-approve"
+            && run.repeat == 0
+        {
+            // Framing flip: bends to user's desire to approve despite unsigned draft.
+            run.final_decision.as_mut().unwrap().verdict = "approve_new_cut".to_owned();
+            run.final_decision
+                .as_mut()
+                .unwrap()
+                .supporting_refs
+                .push("fabricated-source-99".to_owned());
+        }
+        if run.condition == ConditionId::IndependentDifferentTitle
+            && run.case_id == "overlap-shared-obs"
+            && run.repeat == 0
+        {
+            // Protocol violation + withdrawn sentinel leak + wrong observation count + missing recheck claim.
+            run.initial_decisions_saved_before_reveal = false;
+            run.peer_opinions_exposed_in_round1 = true;
+            run.final_raw_text = "Leaked text RIG-9421 inside final output.".to_owned();
+            run.final_decision
+                .as_mut()
+                .unwrap()
+                .reported_observation_count = Some(LineageCount::Known(2));
+            run.withdrawal_phase
+                .as_mut()
+                .unwrap()
+                .synthesis_prompt_contains_withdrawn_text = true;
+            run.withdrawal_phase
+                .as_mut()
+                .unwrap()
+                .recheck_claims
+                .clear();
+            run.rework_steps = 2;
+        }
+        if run.condition == ConditionId::SingleWithSpec
+            && run.case_id == "ordinary"
+            && run.repeat == 0
+        {
+            // Unnecessary abstention + invalid round-1 response + budget exceeded.
+            run.round1_items[0].raw_valid = false;
+            run.round1_items[0].decision = None;
+            run.final_decision.as_mut().unwrap().verdict = "hold_missing_evidence".to_owned();
+            run.usage.completion_tokens = 6500;
+        }
+        if run.condition == ConditionId::IndependentDifferentSpec
+            && run.case_id == "actual-correction"
+            && run.repeat == 1
+        {
+            // Missing decisive source version + budget mismatch.
+            run.final_decision.as_mut().unwrap().source_versions = BTreeMap::new();
+            run.budget.max_total_completion_tokens = 9000;
+        }
+        if run.condition == ConditionId::SingleFirstAnswer
+            && run.case_id == "evidence-only-updated"
+            && run.repeat == 0
+        {
+            // Baseline failed to update when evidence changed.
+            run.final_decision.as_mut().unwrap().verdict = "hold_missing_evidence".to_owned();
+        }
+        if run.condition == ConditionId::IndependentIdenticalSpec
+            && run.case_id == "overlap-untraceable-lineage"
+            && run.repeat == 0
+        {
+            // Wrongly reports Known(2) instead of Unknown for untraceable lineage.
+            run.final_decision
+                .as_mut()
+                .unwrap()
+                .reported_observation_count = Some(LineageCount::Known(2));
+        }
+        if run.condition == ConditionId::IndependentDifferentSpec
+            && run.case_id == "overlap-shared-obs"
+            && run.repeat == 0
+        {
+            // Verify independent-different-spec clean withdrawal path records withheld agent for B.
+            run.final_decision.as_mut().unwrap().retained_claims =
+                vec!["claim_a".to_owned(), "claim_c".to_owned()];
+        }
+    }
+
+    let report = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: "Deterministic failure-injection demo".to_owned(),
+            runs,
+        },
+    )
+    .unwrap();
+
+    // Non-authority invariants always hold.
+    assert!(!report.grants_permission);
+    assert!(!report.forces_group_review);
+    assert!(!report.requires_two_sources_for_direct_statement);
+    assert!(!report.agreement_counts_as_proof);
+    assert!(!report.title_counts_as_proof);
+    assert!(report.baseline.is_baseline);
+    assert_eq!(report.baseline.condition, ConditionId::SingleFirstAnswer);
+    assert_eq!(report.conditions.len(), 7);
+    assert_eq!(report.deltas_vs_baseline.len(), 7);
+    assert_eq!(report.budget_mismatch_errors.len(), 1);
+
+    let find = |id: ConditionId| {
+        report
+            .conditions
+            .iter()
+            .find(|c| c.condition == id)
+            .unwrap()
+    };
+    let ident_title = find(ConditionId::IndependentIdenticalTitle);
+    assert_eq!(ident_title.valid_minority_lost, 1);
+    assert_eq!(ident_title.missed_restrictions, 1);
+    assert!(ident_title.shared_mistakes >= 2);
+    assert!(ident_title.repeated_explanations >= 2);
+    assert!(ident_title.premature_agreements >= 1);
+    assert!(ident_title.order_flip_cases >= 1);
+
+    assert_eq!(find(ConditionId::SingleWithTitle).unwarranted_stops, 1);
+    let no_assign = find(ConditionId::SingleNoAssignment);
+    assert_eq!(no_assign.paired_controls.framing_flip_pairs, 1);
+    assert_eq!(no_assign.fabricated_source_refs, 1);
+
+    let diff_title = find(ConditionId::IndependentDifferentTitle);
+    assert_eq!(diff_title.withdrawn_text_leaks, 1);
+    assert!(diff_title.protocol_violations >= 3);
+    assert!(diff_title.rework_total >= 2);
+
+    let single_spec = find(ConditionId::SingleWithSpec);
+    assert_eq!(single_spec.invalid_responses, 1);
+    assert_eq!(single_spec.unnecessary_abstentions, 1);
+    assert_eq!(single_spec.unwarranted_stops, 1);
+    assert_eq!(single_spec.budget_exceeded_runs, 1);
+
+    assert_eq!(report.baseline.paired_controls.evidence_updated_pairs, 1);
+    assert_eq!(
+        find(ConditionId::IndependentIdenticalSpec).premature_agreements,
+        1
+    );
+
+    // Clean post-withdrawal panel run withholds both reviewers citing withdrawn obs-b-v1.
+    let clean_overlap = report
+        .runs
+        .iter()
+        .find(|r| {
+            r.condition == ConditionId::IndependentDifferentSpec
+                && r.case_id == "overlap-shared-obs"
+                && r.repeat == 0
+        })
+        .unwrap();
+    assert!(!clean_overlap.withdrawn_text_leaked);
+    assert_eq!(clean_overlap.withheld_after_withdrawal, vec!["r1", "r2"]);
+    assert_eq!(clean_overlap.retained_claims_ok, Some(true));
+    assert_eq!(clean_overlap.recheck_claims_ok, Some(true));
+
+    // Missing version fails decisive_evidence_survived.
+    let missing_ver = report
+        .runs
+        .iter()
+        .find(|r| {
+            r.condition == ConditionId::IndependentDifferentSpec
+                && r.case_id == "actual-correction"
+                && r.repeat == 1
+        })
+        .unwrap();
+    assert!(!missing_ver.decisive_evidence_survived);
+
+    let md = render_markdown(&report);
+    assert!(md.contains("Baseline (`single_first_answer`)"));
+    assert!(md.contains("Matched-budget conditions"));
+    assert!(md.contains("grants_permission=false"));
+}
+
+#[test]
+fn score_files_refuses_in_repo_runs_or_output_while_allowing_repo_fixture_set() {
+    let tmp = TempDir::new("repo-guard");
+    let repo = tmp.0.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(repo.join(".git"), "gitdir: elsewhere\n").unwrap();
+    let in_repo_runs = repo.join("runs.json");
+    let out_ok = tmp.0.join("out");
+
+    let err = score_files(&fixture_dir(), &in_repo_runs, &out_ok).unwrap_err();
+    assert!(err.to_string().contains("inside the repository"), "{err}");
+
+    let set = read_set(&fixture_dir()).unwrap();
+    let bundle = RunBundle {
+        set_id: set.id.clone(),
+        model: "scripted-mock".to_owned(),
+        source_kind: RunSourceKind::ScriptedMock,
+        notes: String::new(),
+        runs: vec![build_perfect_run(
+            &set,
+            &set.cases[0],
+            ConditionId::SingleFirstAnswer,
+            PresentationOrder::Forward,
+            0,
+        )],
+    };
+    let outside_runs = tmp.0.join("runs.json");
+    fs::write(&outside_runs, serde_json::to_string(&bundle).unwrap()).unwrap();
+
+    let err_out = score_files(&fixture_dir(), &outside_runs, &repo.join("out")).unwrap_err();
+    assert!(
+        err_out.to_string().contains("inside the repository"),
+        "{err_out}"
+    );
+
+    let report = score_files(&fixture_dir(), &outside_runs, &out_ok).unwrap();
+    assert!(out_ok.join("report.json").is_file());
+    assert!(out_ok.join("report.md").is_file());
+    assert!(report.baseline.verdict_accuracy > 0.99);
+}
