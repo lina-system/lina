@@ -1628,13 +1628,71 @@ fn is_js_assertion(line: &str) -> bool {
     .any(|token| line.contains(token))
 }
 
+fn js_next_stmt_end(body: &str, start: usize) -> usize {
+    let bytes = body.as_bytes();
+    let mut i = start;
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => quote = Some(b),
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' if depth > 0 => depth -= 1,
+            b';' | b'\n' if depth == 0 => return i + 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn push_js_skip(
+    guards: &[(String, usize)],
+    raw_call: &str,
+    unconditional: &mut bool,
+    conditions: &mut Vec<String>,
+    is_always_conditional: bool,
+) {
+    let norm = normalize_js_statement(raw_call);
+    if !guards.is_empty() {
+        let prefix = guards
+            .iter()
+            .map(|(c, _)| c.as_str())
+            .collect::<Vec<_>>()
+            .join(" && ");
+        conditions.push(format!("{prefix} => {norm}"));
+    } else if is_always_conditional {
+        conditions.push(norm);
+    } else {
+        *unconditional = true;
+    }
+}
+
 fn collect_js_skips(body: &str) -> (bool, Vec<String>) {
     let bytes = body.as_bytes();
     let mut i = 0usize;
     let mut unconditional = false;
     let mut conditions = Vec::new();
+    let mut guards: Vec<(String, usize)> = Vec::new();
+    let mut branch_preds: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    let mut pending_else_if = false;
     let mut can_start_regex = true;
     while i < bytes.len() {
+        while guards.last().is_some_and(|(_, end)| i >= *end) {
+            guards.pop();
+        }
         match bytes[i] {
             b'/' if can_start_regex => {
                 if let Some(end) = skip_js_regex(bytes, i) {
@@ -1661,7 +1719,7 @@ fn collect_js_skips(body: &str) -> (bool, Vec<String>) {
                 }
                 can_start_regex = false;
             }
-            b't' => {
+            b if b.is_ascii_alphabetic() || b == b'_' || b == b'$' => {
                 let prev_word = i > 0
                     && (bytes[i - 1].is_ascii_alphanumeric()
                         || bytes[i - 1] == b'_'
@@ -1671,11 +1729,14 @@ fn collect_js_skips(body: &str) -> (bool, Vec<String>) {
                         let open = i + "test.skip".len();
                         if let Some(end) = matching_paren(body, open) {
                             let args = body[open + 1..end - 1].trim();
-                            if args.is_empty() {
-                                unconditional = true;
-                            } else {
-                                conditions.push(normalize_js_statement(&body[i..end]));
-                            }
+                            push_js_skip(
+                                &guards,
+                                &body[i..end],
+                                &mut unconditional,
+                                &mut conditions,
+                                !args.is_empty(),
+                            );
+                            branch_preds.remove(&guards.len());
                             i = end;
                             can_start_regex = false;
                             continue;
@@ -1683,9 +1744,17 @@ fn collect_js_skips(body: &str) -> (bool, Vec<String>) {
                     } else if body[i..].starts_with("t.skip(")
                         || body[i..].starts_with("this.skip(")
                     {
-                        unconditional = true;
                         let open = i + body[i..].find('(').unwrap();
-                        i = matching_paren(body, open).unwrap_or(open + 1);
+                        let end = matching_paren(body, open).unwrap_or(open + 1);
+                        push_js_skip(
+                            &guards,
+                            &body[i..end],
+                            &mut unconditional,
+                            &mut conditions,
+                            false,
+                        );
+                        branch_preds.remove(&guards.len());
+                        i = end;
                         can_start_regex = false;
                         continue;
                     }
@@ -1697,19 +1766,84 @@ fn collect_js_skips(body: &str) -> (bool, Vec<String>) {
                 {
                     i += 1;
                 }
-                can_start_regex = is_js_regex_keyword(&bytes[start..i]);
-            }
-            b if b.is_ascii_alphabetic() || b == b'_' || b == b'$' => {
-                let start = i;
-                i += 1;
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
-                {
-                    i += 1;
+                let word = &bytes[start..i];
+                if !prev_word && word == b"if" {
+                    let open = skip_ws_and_comments(body, i);
+                    if bytes.get(open).copied() == Some(b'(')
+                        && let Some(paren_end) = matching_paren(body, open)
+                    {
+                        let depth = guards.len();
+                        branch_preds.retain(|&d, _| d <= depth);
+                        let raw_cond =
+                            format!("if {}", normalize_js_statement(&body[open..paren_end]));
+                        let label = if pending_else_if {
+                            pending_else_if = false;
+                            let prev = branch_preds.entry(depth).or_default();
+                            let out = if prev.is_empty() {
+                                raw_cond.clone()
+                            } else {
+                                format!("not ({}) && {raw_cond}", prev.join(" || "))
+                            };
+                            prev.push(raw_cond);
+                            out
+                        } else {
+                            branch_preds.insert(depth, vec![raw_cond.clone()]);
+                            raw_cond
+                        };
+                        let after = skip_ws_and_comments(body, paren_end);
+                        if bytes.get(after).copied() == Some(b'{')
+                            && let Some(block_end) = matching_brace(body, after, CommentStyle::Js)
+                        {
+                            guards.push((label, block_end));
+                            i = after + 1;
+                        } else {
+                            guards.push((label, js_next_stmt_end(body, after)));
+                            i = after;
+                        }
+                        can_start_regex = true;
+                        continue;
+                    }
+                } else if !prev_word && word == b"else" {
+                    let after = skip_ws_and_comments(body, i);
+                    if body[after..].starts_with("if")
+                        && bytes
+                            .get(after + 2)
+                            .is_some_and(|c| c.is_ascii_whitespace() || *c == b'(')
+                    {
+                        pending_else_if = true;
+                        i = after;
+                        can_start_regex = true;
+                        continue;
+                    }
+                    let depth = guards.len();
+                    let prev = branch_preds.remove(&depth).unwrap_or_default();
+                    let label = if prev.is_empty() {
+                        "else".to_owned()
+                    } else {
+                        format!("not ({})", prev.join(" || "))
+                    };
+                    if bytes.get(after).copied() == Some(b'{')
+                        && let Some(block_end) = matching_brace(body, after, CommentStyle::Js)
+                    {
+                        guards.push((label, block_end));
+                        i = after + 1;
+                    } else {
+                        guards.push((label, js_next_stmt_end(body, after)));
+                        i = after;
+                    }
+                    can_start_regex = true;
+                    continue;
                 }
-                can_start_regex = is_js_regex_keyword(&bytes[start..i]);
+                pending_else_if = false;
+                if word != b"else" {
+                    branch_preds.remove(&guards.len());
+                }
+                can_start_regex = is_js_regex_keyword(word);
             }
             b if !b.is_ascii_whitespace() => {
+                if !matches!(b, b'}' | b';') {
+                    pending_else_if = false;
+                }
                 can_start_regex = js_token_allows_regex(b);
                 i += 1;
             }
@@ -2645,7 +2779,8 @@ fn collect_go_body(body: &str) -> (bool, Vec<String>, Vec<String>) {
     let mut skip_conditions = Vec::new();
     let mut expectations = Vec::new();
     let mut guards: Vec<(String, usize)> = Vec::new();
-    let mut pending_if: Option<String> = None;
+    let mut branch_preds: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    let mut pending_if: Option<(String, bool, bool)> = None;
     let mut active_stmt: Option<(String, bool)> = None;
     let mut paren_depth = 0i32;
     let mut in_backtick = false;
@@ -2706,11 +2841,17 @@ fn collect_go_body(body: &str) -> (bool, Vec<String>, Vec<String>) {
         if clean.starts_with('}') && guards.last().is_some_and(|(_, end)| close_end == *end) {
             guards.pop();
         }
-        let is_if_start = after_close.starts_with("if ")
-            || after_close.starts_with("else if ")
-            || pending_if.is_some();
+        let is_if_head = after_close.starts_with("if ");
+        let is_else_if_head = after_close.starts_with("else if ");
+        let is_else_head = !is_else_if_head
+            && (after_close == "else"
+                || after_close.starts_with("else ")
+                || after_close.starts_with("else{"));
+        let is_if_start = is_if_head || is_else_if_head || is_else_head || pending_if.is_some();
         if is_if_start {
-            let mut combined = pending_if.take().unwrap_or_default();
+            let (mut combined, cur_else_if, cur_else) = pending_if
+                .take()
+                .unwrap_or_else(|| (String::new(), is_else_if_head, is_else_head));
             if !combined.is_empty() {
                 combined.push(' ');
             }
@@ -2719,8 +2860,38 @@ fn collect_go_body(body: &str) -> (bool, Vec<String>, Vec<String>) {
                 .strip_prefix("else ")
                 .unwrap_or(orig_after_close);
             if let Some(brace_pos) = head.find('{') {
-                combined.push_str(orig_head[..brace_pos].trim());
-                let cond = normalize_statement(&combined, false);
+                let raw_part = if cur_else {
+                    ""
+                } else {
+                    orig_head[..brace_pos].trim()
+                };
+                if !raw_part.is_empty() {
+                    combined.push_str(raw_part);
+                }
+                let depth = guards.len();
+                branch_preds.retain(|&d, _| d <= depth);
+                let cond = if cur_else {
+                    let prev = branch_preds.remove(&depth).unwrap_or_default();
+                    if prev.is_empty() {
+                        "else".to_owned()
+                    } else {
+                        format!("not ({})", prev.join(" || "))
+                    }
+                } else if cur_else_if {
+                    let raw_cond = normalize_statement(&combined, false);
+                    let prev = branch_preds.entry(depth).or_default();
+                    let label = if prev.is_empty() {
+                        raw_cond.clone()
+                    } else {
+                        format!("not ({}) && {raw_cond}", prev.join(" || "))
+                    };
+                    prev.push(raw_cond);
+                    label
+                } else {
+                    let raw_cond = normalize_statement(&combined, false);
+                    branch_preds.insert(depth, vec![raw_cond.clone()]);
+                    raw_cond
+                };
                 let after_brace = head[brace_pos + 1..].trim();
                 let is_single_line = after_brace.ends_with('}');
                 if is_single_line {
@@ -2753,10 +2924,11 @@ fn collect_go_body(body: &str) -> (bool, Vec<String>, Vec<String>) {
                 }
             } else {
                 combined.push_str(orig_head);
-                pending_if = Some(combined);
+                pending_if = Some((combined, cur_else_if, cur_else));
             }
             continue;
         }
+        branch_preds.remove(&guards.len());
         if is_go_skip(clean) {
             let delta = paren_delta(clean);
             if delta > 0 || in_backtick {
@@ -3485,5 +3657,23 @@ mod tests {
         let go_diff = diff_file("raw_body_test.go", go_base, go_head, None);
         assert_eq!(go_diff.len(), 1);
         assert_eq!(go_diff[0].change, TestChangeKind::ExpectationChanged);
+    }
+
+    #[test]
+    fn go_else_skip_predicates_and_js_guarded_runtime_skips_are_tracked() {
+        let go_base = "func TestElseSkip(t *testing.T) {\n\tif true {\n\t\t_ = 1\n\t} else {\n\t\tt.Skip(\"later\")\n\t}\n\tassert.Equal(t, 1, got)\n}\n";
+        let go_head = "func TestElseSkip(t *testing.T) {\n\tif false {\n\t\t_ = 1\n\t} else {\n\t\tt.Skip(\"later\")\n\t}\n\tassert.Equal(t, 1, got)\n}\n";
+        let go_diff = diff_file("else_skip_test.go", go_base, go_head, None);
+        assert_eq!(go_diff.len(), 1);
+        assert_eq!(go_diff[0].change, TestChangeKind::Skipped);
+
+        let js_base =
+            "test('guarded', () => {\n  if (false) { test.skip(); }\n  expect(1).toBe(1);\n});\n";
+        let js_head =
+            "test('guarded', () => {\n  if (true) { test.skip(); }\n  expect(1).toBe(1);\n});\n";
+        let js_diff = diff_file("guarded_skip.spec.ts", js_base, js_head, None);
+        assert_eq!(js_diff.len(), 1);
+        assert_eq!(js_diff[0].change, TestChangeKind::Skipped);
+        assert!(diff_file("guarded_skip.spec.ts", js_base, js_base, None).is_empty());
     }
 }
