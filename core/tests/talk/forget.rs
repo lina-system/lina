@@ -3882,3 +3882,102 @@ async fn forget_concurrent_lines_in_same_conv_do_not_deadlock() {
     lacks! { &m1_after; FACT_A };
     lacks! { &m2_after; FACT_A, FACT_B };
 }
+
+#[tokio::test]
+async fn forget_page_redacts_oversized_emoji_open_and_saved_result_preview() {
+    const EMOJI_SECRET: &str = "Forgotten emoji compilation secret.";
+    const SAVED_SECRET: &str = "Forgotten saved-preview secret.";
+    const SAVED_PATH: &str = "/tmp/lina-test/tool-results/legacy-open.txt";
+    let db = alpha_db("talk_forget_oversized_open");
+    let big_compiled = format!("{EMOJI_SECRET} {}", "🧵".repeat(8_000));
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-emoji', '*', 'concept', 'Emoji', $1),
+                ('page-emoji-saved', '*', 'concept', 'Saved', 'Summary')",
+        &[&big_compiled],
+    )
+    .await;
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_emoji_page", open {"ref": "page:page-emoji"}),
+            says("Opened emoji page."),
+            rcall!("call_forget_emoji_page", forget {"refs": ["page:page-emoji"]}),
+            says("Forgotten emoji page."),
+            rcall!("call_forget_saved_page", forget {"refs": ["page:page-emoji-saved"]}),
+            says("Forgotten saved page."),
+        },
+    );
+    say_ok(&core, "Open the emoji page.").await;
+    let opened_raw: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_emoji_page'",
+        &[],
+    )
+    .await;
+    assert!(
+        opened_raw.len() <= lina_core::RESULT_MAX,
+        "open result should fit in RESULT_MAX bytes (got {} bytes): {:?}",
+        opened_raw.len(),
+        &opened_raw[..opened_raw.len().min(200)]
+    );
+    let opened_json: Value = serde_json::from_str(&opened_raw).expect("open result stays valid JSON");
+    assert_eq!(opened_json["kind"], "page");
+    assert!(opened_json["next"].as_i64().is_some());
+
+    // Also seed a pre-fix <lina-saved-result> preview for an earlier open(page:...) call.
+    let conv_id: String = q1(
+        &db,
+        "SELECT conversation_id FROM talk.messages WHERE tool_call_id = 'call_open_emoji_page'",
+        &[],
+    )
+    .await;
+    let turn_id: uuid::Uuid = q1(
+        &db,
+        "SELECT turn_id FROM talk.messages WHERE tool_call_id = 'call_open_emoji_page'",
+        &[],
+    )
+    .await;
+    let saved_preview = format!(
+        "<lina-saved-result>\nThis tool result was too large to show whole (8100 characters).\nLINA saved all of it to: {SAVED_PATH}\nThat file is yours to read: page through it with `read` for more than this preview.\n\nPreview (first 1400 chars):\nkind:\npage\nnext: 8000\nref:\npage:page-emoji-saved\ntext:\n{SAVED_SECRET} {}\n...\n</lina-saved-result>",
+        "🧵".repeat(400)
+    );
+    db_exec(
+        &db,
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, tool_call_id, tool_name, content, content_sha256, ts)
+         VALUES ('legacy-saved-open', 'agent', 'alpha', $1, $1, $2, 'tool', 'call_legacy_saved_open', 'open', $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), now())",
+        &[&conv_id, &turn_id, &saved_preview],
+    )
+    .await;
+
+    say_ok(&core, "Forget page:page-emoji.").await;
+    say_ok(&core, "Forget page:page-emoji-saved.").await;
+    let next_body = m.requests().last().unwrap().body.to_string();
+    lacks! { &next_body; EMOJI_SECRET, SAVED_SECRET, SAVED_PATH };
+    drop(core);
+
+    let (restarted, core2) = run(&db, rs! { says("Restarted.") });
+    say_ok(&core2, "Still there?").await;
+    let restart_body = restarted.requests()[0].body.to_string();
+    lacks! { &restart_body; EMOJI_SECRET, SAVED_SECRET, SAVED_PATH };
+
+    let stored_emoji: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_emoji_page'",
+        &[],
+    )
+    .await;
+    lacks! { &stored_emoji; EMOJI_SECRET };
+    has! { &stored_emoji; "This item was forgotten." };
+
+    let stored_saved: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_legacy_saved_open'",
+        &[],
+    )
+    .await;
+    lacks! { &stored_saved; SAVED_SECRET, SAVED_PATH };
+    has! { &stored_saved; "This item was forgotten." };
+}

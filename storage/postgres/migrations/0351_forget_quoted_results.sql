@@ -8,6 +8,7 @@
 --     memory.withdraw_summaries_returning(uuid),
 --     talk.collect_redaction_spans(text, text[], text[], text[], text[], text[], text[], text[], text[], jsonb, integer, integer[]),
 --     talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], text[], integer, integer[]),
+--     talk.redact_saved_result(text, text[], text[], text[], text[], text[], text[], text[], text[], integer, integer[]),
 --     talk.redact_external_tool_msg(text, text[], text[], text[], text[], text[], text[], text[], text[]),
 --     talk.redact_tool_payload(text, text[], text[], text[], text[], text[], text[], text[], text[]),
 --     talk.redact_tool_slice(text, text[], text[], text[], text[], text[], text[], text[], text[]),
@@ -1409,6 +1410,112 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION talk.redact_tool_payload(text, text[], text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
 
+-- Scrub <lina-saved-result> previews created when an oversized open/search result was budgeted
+-- before trimming, stripping both the preview text and the saved-file path hint.
+CREATE FUNCTION talk.redact_saved_result(
+    raw text,
+    gone_lines text[],
+    gone_spans text[],
+    gone_pages text[],
+    cleared_pages text[],
+    touched_pages text[],
+    gone_entries text[],
+    gone_sums text[],
+    gone_msgs text[],
+    p_compiled_chars integer DEFAULT NULL,
+    p_entry_starts integer[] DEFAULT NULL
+) RETURNS text
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    p_idx integer;
+    h_end integer;
+    header_part text;
+    suffix text;
+    body_part text;
+    ref_val text;
+    kind_val text;
+    gone_direct_refs text[];
+    t_idx integer;
+    text_prefix text;
+    text_body text;
+    new_body text;
+    saved_note text := 'LINA removed the saved copy because it contained forgotten content.';
+    new_header text;
+BEGIN
+    IF raw IS NULL OR NOT starts_with(raw, E'<lina-saved-result>\n') THEN
+        RETURN raw;
+    END IF;
+    p_idx := strpos(raw, E'\n\nPreview (first ');
+    IF p_idx = 0 THEN
+        RETURN raw;
+    END IF;
+    h_end := strpos(substr(raw, p_idx), E' chars):\n');
+    IF h_end = 0 THEN
+        RETURN raw;
+    END IF;
+    h_end := p_idx + h_end + length(E' chars):\n') - 1;
+    header_part := substr(raw, 1, h_end - 1);
+    IF right(raw, length(E'\n...\n</lina-saved-result>')) = E'\n...\n</lina-saved-result>' THEN
+        suffix := E'\n...\n</lina-saved-result>';
+    ELSIF right(raw, length(E'\n</lina-saved-result>')) = E'\n</lina-saved-result>' THEN
+        suffix := E'\n</lina-saved-result>';
+    ELSE
+        RETURN raw;
+    END IF;
+    body_part := substr(raw, h_end, length(raw) - h_end - length(suffix) + 1);
+    ref_val := substring(body_part FROM E'(?:^|\n)ref:\n([^\n]+)(?:\n|$)');
+    kind_val := substring(body_part FROM E'(?:^|\n)kind:\n([^\n]+)(?:\n|$)');
+    gone_direct_refs := gone_lines || gone_spans || gone_pages || gone_sums || gone_msgs;
+    new_header := regexp_replace(header_part, E'LINA saved all of it to: [^\n]+(?:\n[^\n]+)?', saved_note);
+
+    IF ref_val IS NOT NULL AND ref_val = ANY(gone_direct_refs) THEN
+        IF body_part = 'This item was forgotten.' AND new_header = header_part THEN
+            RETURN raw;
+        END IF;
+        RETURN new_header || 'This item was forgotten.' || E'\n</lina-saved-result>';
+    END IF;
+    IF kind_val = 'page' AND ref_val IS NOT NULL AND (
+        ref_val = ANY(cleared_pages)
+        OR ref_val = ANY(touched_pages)
+        OR cardinality(gone_lines) > 0
+    ) THEN
+        IF starts_with(body_part, E'text:\n') THEN
+            text_prefix := E'text:\n';
+            text_body := substr(body_part, 7);
+        ELSE
+            t_idx := strpos(body_part, E'\ntext:\n');
+            IF t_idx = 0 THEN
+                RETURN raw;
+            END IF;
+            text_prefix := substr(body_part, 1, t_idx + 6);
+            text_body := substr(body_part, t_idx + 7);
+        END IF;
+        new_body := talk.redact_page_text(
+            text_body,
+            gone_lines,
+            ref_val = ANY(cleared_pages),
+            CASE WHEN ref_val = ANY(touched_pages) THEN gone_entries ELSE '{}'::text[] END,
+            p_compiled_chars,
+            p_entry_starts
+        );
+        IF new_body IS DISTINCT FROM text_body THEN
+            RETURN new_header || text_prefix || new_body || suffix;
+        END IF;
+        RETURN raw;
+    END IF;
+    IF ref_val IS NULL AND EXISTS (
+        SELECT 1 FROM unnest(gone_direct_refs || cleared_pages) AS needle
+        WHERE strpos(body_part, needle) > 0
+    ) THEN
+        IF body_part = 'This item was forgotten.' AND new_header = header_part THEN
+            RETURN raw;
+        END IF;
+        RETURN new_header || 'This item was forgotten.' || E'\n</lina-saved-result>';
+    END IF;
+    RETURN raw;
+END $$;
+REVOKE ALL ON FUNCTION talk.redact_saved_result(text, text[], text[], text[], text[], text[], text[], text[], text[], integer, integer[]) FROM PUBLIC;
+
 -- Selectively redact JSON tool-message content inside open's <external-data> wrapper
 -- so unrelated hits in the same reopened tool result survive, keeping fence tags escaped.
 CREATE FUNCTION talk.redact_external_tool_msg(
@@ -1528,7 +1635,11 @@ DECLARE
 BEGIN
     doc := talk.try_jsonb(raw);
     IF doc IS NULL THEN
-        RETURN raw;
+        RETURN talk.redact_saved_result(
+            raw, gone_lines, gone_spans, gone_pages,
+            cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs,
+            p_compiled_chars, p_entry_starts
+        );
     END IF;
     IF jsonb_typeof(doc) <> 'object' THEN
         RETURN raw;
