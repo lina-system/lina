@@ -29,11 +29,11 @@ The table maps each record under [#2184](../development/modules.md#record-owners
 | Record | Target owner (#2184) | Current location | Writer | Permitted readers |
 | --- | --- | --- | --- | --- |
 | Agent identity, initial persona, owner profile, settings | `core` | `core/src/world/agent.rs`, `core/src/world/others.rs`, `core/src/world/folders.rs`; `world.agents`, `world.agent_list`, `world.person` | Core only. Available when simulation is off. A simulated event never creates, removes, or renames an agent. | Core domains through `world::agent` and `world::others`. Callers pass agent facts into `memory`, which has no arrow to `world`. |
-| Shared fictional event (id, time, participants, cause, revision, `made_from`, server-set fiction origin) | `world-engine` (Cradle) | Planned (#2194). No `world-engine/` package yet. | World commits each event once. | World derives participant observations. Core coordinates access and withdrawal. Never exposed directly to another agent outside its own observations. |
-| Per-agent observation (witnessed or heard, source, validity) | `world-engine` (Cradle) | Planned (#2194). | World derives a separate observation for each permitted participant, holding nothing beyond what that participant was allowed to see. | That participant's eligible social requests, same-agent goals as labelled clues, and Cognition through core mediation. |
-| Private encounter outcome (#1635) | `world-engine` (Cradle) | Planned (#2194). | World records only the meeting and permitted outcome as event state. It creates no conversation session, room, or transcript. | Permitted participants' own observations only. |
-| Timeline post (separate record pointing to its event, publish time distinct from event time) | `world-engine` (Cradle) | Planned (#338, #2194). | World publishes separately from the event log. | Owner on the World Timeline. Other agents read only the published part through the Timeline's own published-post read interface. |
-| Personal interpretation and reflection | `cognition-engine` (Moirai) via `memory` | `cognition-engine/` holds `ontology`, `trust`, and `recall`. World interpretation is planned. | Cognition proposes. Core checks source, subject, validity, and access, then records through the private memory interface in `memory`. World never writes `memory`. | The interpreting agent only, through the private memory interface (never `person:owner` or shared agent cards). Never travels to another agent. |
+| Shared fictional event (id, time, participants, cause, revision, `made_from`, server-set fiction origin) | `world-engine` (Cradle) | `core/src/world/events.rs`; `world.shared_events` (migration `0340`). No `world-engine/` package yet. | World commits each event once via `world.commit_event`. | World derives participant observations. Core coordinates access and withdrawal. Never exposed directly to another agent outside its own observations. |
+| Per-agent observation (witnessed or heard, source, validity) | `world-engine` (Cradle) | `core/src/world/events.rs`; `world.observations` (migration `0340`). | World derives a separate observation for each permitted participant, holding nothing beyond what that participant was allowed to see. | That participant's eligible social requests, same-agent goals as labelled clues, and Cognition through core mediation. |
+| Private encounter outcome (#1635) | `world-engine` (Cradle) | `core/src/world/events.rs`; `world.shared_events` with `kind = 'private_exchange'` and constrained `outcome` (migration `0340`). | World records only the meeting and permitted outcome as event state. It creates no conversation session, room, or transcript. | Permitted participants' own observations only. |
+| Timeline post (separate record pointing to its event, publish time distinct from event time) | `world-engine` (Cradle) | `core/src/world/events.rs`; `world.posts` (migration `0340`). | World publishes separately from the event log via `world.publish_post`. | Owner on the World Timeline. Other agents read only the published part through `world.read_published_post` and `world.list_published_posts`. |
+| Personal interpretation and reflection | `cognition-engine` (Moirai) via `memory` | `core/src/memory/interpretations.rs`; `memory.world_interpretations` (migration `0340`). `cognition-engine/` holds `ontology`, `trust`, and `recall`. | Cognition proposes. Core checks source, subject, validity, and access, then records through `memory.record_world_interpretation`. World never writes `memory` tables directly. | The interpreting agent only, through `memory.world_interpretations` RLS (never `person:owner` or shared agent cards). Never travels to another agent. |
 | Private feeling state (mood, held lines, inner layer raw text) | `cognition-engine` (Moirai) via `memory` (delivery slot owned by #1954) | Planned (#1954). | Derived per agent from permitted observations; never persisted in conversation rows, stored system prompts, or summary inputs. | Eligible social requests of that agent with the person only, assembled per request (#1954). |
 | Summary tree (`talk` and included `room` streams) | `memory` | `memory.summaries` with `talk.summary_inputs` (#1917); outside `room` streams planned (#1923, #1927, #1932). | `memory` summary refiner. | `talk` and `goals` context views. No third stream is added for World. |
 
@@ -82,6 +82,25 @@ When an original changes or is withdrawn, the core coordinates each owning domai
 ### Delivery boundary
 
 World makes no delivery of its own. A spoken chance goes to the shared platform dispatcher (`core/src/platform/outgoing.rs`, `public.outgoing`), which enforces the single do-not-disturb setting and pacing policy ([outgoing notifications](goals.md#outgoing-notifications-and-pacing)). Delivery to an outside messenger goes through `channels` ([#1914](https://github.com/lina-system/lina/issues/1914)), which receives released rows from the dispatcher and records each sent message once in `channels`.
+
+### Model routing and usage logging
+
+Per the owner decision of 2026-12-18 ([#1951](https://github.com/lina-system/lina/issues/1951)), no pre-call money allowance or cap blocks World calls; conversation turns, goals, and workers stay isolated from World's usage.
+
+`core/src/world/models.rs` holds the single `TABLE` mapping every `WorldStep` to its model tier and reasoning effort:
+
+| Step | Selection tag | Tier | Owner reads text | Default effort |
+| --- | --- | --- | --- | --- |
+| `inner_judgment` | `world:inner_judgment` | `cheap` | No | `low` |
+| `day_generation` | `world:day_generation` | `cheap` | No | `low` |
+| `speak_check` | `world:speak_check` | `cheap` | No | `low` |
+| `pair_exchange` | `world:pair_exchange` | `cheap` | No | `low` |
+| `picture_review` | `world:picture_review` | `cheap` | No | `low` |
+| `owner_text` | `world:owner_text` | `strong` | Yes | `medium` |
+
+`WorldClient::send` (`core/src/platform/models/model/world.rs`) resolves the model and effort exclusively from `TABLE` and accepts no per-call override. Each physical request (including retries, cancelled calls, silent checks, and failed reviews) writes one `public.model_calls` row with `agent_id`, `run_id` set to the World `activity` UUID, `request_id` matching the `x-lina-request-id` header sent to the gateway, `model`, `reasoning_effort`, and `selection = 'world:<step>'`. Until a dedicated `world` purpose exists, `purpose` stores `'judge'` for `inner_judgment`, `speak_check`, and `picture_review`, and `'sentence'` for `day_generation`, `pair_exchange`, and `owner_text`.
+
+`GET /api/lina/usage/world` (optional `?date=YYYY-MM-DD`, respecting the owner's time zone and `day_start_hour`) aggregates World rows by `(day, step, model, agent)` in each agent's own RLS scope. Missing or invalid reported costs count in `missingCost` and yield `measuredMicroUsd: null` rather than zero; a reported `0` counts as measured zero. `GET /api/lina/usage/agents` excludes rows where `selection LIKE 'world:%'` so existing purpose totals stay untouched.
 
 ## Agents and settings
 

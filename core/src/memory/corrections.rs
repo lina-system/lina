@@ -29,6 +29,11 @@ const RESORT: &str = "UPDATE memory.corrections SET detail = jsonb_set(detail, '
 const SORTING: &str = "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail)
     VALUES (gen_random_uuid(), public.lina_current_agent(), $1, $2, $3, 'sorting', $4)";
 
+const AREA: &str = "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail)
+    VALUES (gen_random_uuid(), public.lina_current_agent(), $1, $2, $3, 'work', $4)
+    ON CONFLICT (agent_id, message_uid) WHERE about = 'work'
+    DO UPDATE SET detail = memory.corrections.detail || excluded.detail";
+
 const RECENT: &str = "SELECT correction_id::text, said, detail FROM memory.corrections
     WHERE about = 'sorting' ORDER BY at DESC, correction_id DESC LIMIT 5";
 
@@ -56,6 +61,20 @@ pub(crate) async fn add_sorting(
     detail: &Value,
 ) -> Result<(), StoreError> {
     tx.execute(SORTING, &[&conversation, &message, &said, &Json(detail)])
+        .await?;
+    Ok(())
+}
+
+/// Records an intent correction written to an area's Brain page under `about = 'work'`, merging
+/// area metadata into any existing row for the same owner message.
+pub(crate) async fn add_area(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    message: &str,
+    said: &str,
+    detail: &Value,
+) -> Result<(), StoreError> {
+    tx.execute(AREA, &[&conversation, &message, &said, &Json(detail)])
         .await?;
     Ok(())
 }

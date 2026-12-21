@@ -11,6 +11,7 @@ const OFFERED: &[&str] = &[
     "todo",
     "web_search",
     "write",
+    "area_page",
     "clarify",
     "goal_open",
     "kind",

@@ -673,6 +673,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         home: run.home,
         mcp_oauth: None,
         model,
+        presend: Arc::new(crate::talk::presend::Disabled),
         // Silence background refiners so model calls happen strictly in turn/comparison order.
         refine: Notify::new(),
         running: Running::default(),

@@ -2,6 +2,7 @@ pub mod cache;
 mod magpie;
 mod parts;
 mod stream;
+pub mod world;
 
 use std::time::Duration;
 
@@ -174,6 +175,14 @@ pub enum Purpose<'a> {
         request: Uuid,
         call: WorkerCall,
     },
+    /// One physical request of a World step (lina#1951), grouped by its `activity` in `run_id`
+    /// with step tag `selection = world:<step>` and its own `request_id`.
+    World {
+        agent: &'a AgentId,
+        step: crate::world::models::WorldStep,
+        activity: Uuid,
+        request: Uuid,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -241,6 +250,7 @@ impl<'a> Purpose<'a> {
                 WorkerCall::Subagent => "subagent",
                 WorkerCall::Summary => "summary",
             },
+            Self::World { step, .. } => step.ledger_purpose(),
         }
     }
 
@@ -259,7 +269,8 @@ impl<'a> Purpose<'a> {
             | Self::Intake { agent }
             | Self::Index { agent }
             | Self::Search { agent, .. }
-            | Self::Worker { agent, .. } => Some(agent),
+            | Self::Worker { agent, .. }
+            | Self::World { agent, .. } => Some(agent),
             Self::Judge { agent, .. } => agent,
             Self::Comparison | Self::Probe => None,
         }
@@ -286,10 +297,30 @@ impl<'a> Purpose<'a> {
                 run,
                 request: Some(request),
             }),
+            Self::World {
+                activity, request, ..
+            } => Some(RunKey {
+                run: activity,
+                request: Some(request),
+            }),
             Self::Search {
                 source: SearchSource::Run(run),
                 ..
             } => Some(RunKey { run, request: None }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn selection(&self) -> Option<&'static str> {
+        match *self {
+            Self::World { step, .. } => Some(step.selection()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn request_id(&self) -> Option<Uuid> {
+        match *self {
+            Self::World { request, .. } => Some(request),
             _ => None,
         }
     }

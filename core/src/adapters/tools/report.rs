@@ -8,6 +8,7 @@ use super::{Ctx, Needs, Step, Tools, arg_str, err, one_line, store_err};
 use crate::goals::{self, NewReport, ReportImage, session};
 use crate::talk;
 use crate::talk::point::{self, Pointer, PointerKind};
+use crate::talk::presend::PendingReport;
 
 const TITLE_MAX: usize = 200;
 const SUMMARY_MAX: usize = 280;
@@ -26,8 +27,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Step::Report,
         Some(BUDGET),
         |args| one_line(arg_str(args, "title")),
-        (Ctx::new(needs), needs.services.home.clone()),
-        |(ctx, home), args, call| async move {
+        (
+            Ctx::new(needs),
+            needs.services.home.clone(),
+            needs.held_outputs.clone(),
+        ),
+        |(ctx, home, held_outputs), args, call| async move {
             let (title, summary) = (one_line(arg_str(&args, "title")), one_line(arg_str(&args, "summary")));
             let (body, line) = (arg_str(&args, "body").trim(), arg_str(&args, "line").trim());
             ensure!(!title.is_empty(), "a report needs a title");
@@ -45,6 +50,23 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             } else {
                 (body.to_owned(), Vec::new())
             };
+            if let Some(held_outputs) = &held_outputs
+                && held_outputs.is_active()
+            {
+                let id = goals::new_report_id();
+                if held_outputs.push_report_if_active(PendingReport {
+                    id: id.clone(),
+                    call_id: call.clone(),
+                    title: title.clone(),
+                    summary: summary.clone(),
+                    body: body.clone(),
+                    images,
+                    line: line.to_owned(),
+                }) {
+                    return Ok(json!({"report_id": id}));
+                }
+                return Err(err("the report buffer became inactive before saving"));
+            }
             let report_images: Vec<ReportImage<'_>> = images
                 .iter()
                 .map(|image| ReportImage {

@@ -178,11 +178,27 @@ pub struct NewReport<'a> {
     pub item: Option<Uuid>,
 }
 
+pub fn new_report_id() -> String {
+    format!("rep_{}", &Uuid::new_v4().simple().to_string()[..12])
+}
+
 /// Saves a report, its first version, attached images, event, and outgoing entry.
 pub async fn report_save(
     tx: &Transaction<'_>,
     agent: &AgentId,
     session: Uuid,
+    report: &NewReport<'_>,
+) -> Result<String, StoreError> {
+    let id = new_report_id();
+    report_save_with_id(tx, agent, session, &id, report).await
+}
+
+/// Saves a report under a caller-reserved ID (used when delivery is held behind a pre-send check).
+pub async fn report_save_with_id(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    session: Uuid,
+    id: &str,
     report: &NewReport<'_>,
 ) -> Result<String, StoreError> {
     const REPORT: &str = "INSERT INTO goals.reports (report_id, agent_id, title, summary, goal) VALUES ($1, $2, $3, $4, $5)";
@@ -191,7 +207,7 @@ pub async fn report_save(
         "INSERT INTO public.events (source, kind, id) VALUES ('reports', 'created', $1)";
 
     lock(tx).await?;
-    let id = format!("rep_{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let id = id.to_owned();
     let (a, conv, item) = (
         agent.as_str(),
         session.to_string(),

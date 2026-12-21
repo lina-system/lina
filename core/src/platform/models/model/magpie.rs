@@ -194,6 +194,7 @@ struct Unended {
     turn: Option<Uuid>,
     key: Option<RunKey>,
     model: String,
+    choice: Option<(String, String)>,
     started: SystemTime,
     began: Instant,
 }
@@ -203,6 +204,7 @@ impl Unended {
         let store = self.store.take()?;
         let (agent, model) = (self.agent.take(), std::mem::take(&mut self.model));
         let (purpose, turn, key) = (self.purpose, self.turn, self.key);
+        let choice = self.choice.take();
         Some(tokio::spawn(async move {
             let row = Row {
                 agent: agent.as_ref(),
@@ -210,7 +212,9 @@ impl Unended {
                 turn,
                 key,
                 model: &model,
-                choice: None,
+                choice: choice
+                    .as_ref()
+                    .map(|(effort, selection)| (effort.as_str(), selection.as_str())),
                 digest: None,
                 cache: None,
                 attempt: Attempt::default(),
@@ -546,21 +550,22 @@ impl Magpie {
             sent.store(true, Ordering::SeqCst);
             Ok::<_, std::convert::Infallible>(body)
         });
-        let mut response = self
+        let mut req = self
             .http
             .post(self.endpoint.clone())
             .header(AUTHORIZATION, self.authorization.clone())
             .header("session-id", session)
             .header(CONTENT_TYPE, "application/json")
             .header(CONTENT_LENGTH, length)
-            .body(Body::wrap_stream(read))
-            .send()
-            .await
-            .map_err(|error| ModelError::Retry {
-                after: None,
-                cause: Cause::Unreachable,
-                message: transport(&error, &self.key),
-            })?;
+            .body(Body::wrap_stream(read));
+        if let Some(request_id) = request.purpose.request_id() {
+            req = req.header("x-lina-request-id", request_id.to_string());
+        }
+        let mut response = req.send().await.map_err(|error| ModelError::Retry {
+            after: None,
+            cause: Cause::Unreachable,
+            message: transport(&error, &self.key),
+        })?;
         if response.status().is_success() {
             return Ok(response);
         }
@@ -625,6 +630,10 @@ impl Magpie {
             turn: request.purpose.turn(),
             key: request.purpose.key(),
             model: request.model.to_owned(),
+            choice: request
+                .purpose
+                .selection()
+                .map(|selection| (request.effort.to_owned(), selection.to_owned())),
             started,
             began,
         };

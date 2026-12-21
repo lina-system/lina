@@ -49,6 +49,7 @@ impl ToolPackage {
     pub fn load_mode(self, name: &str) -> ToolLoadMode {
         let essential: &[&str] = match self {
             Self::Conversation => &[
+                "area_page",
                 "clarify",
                 "goal_open",
                 "kind",
@@ -58,7 +59,15 @@ impl ToolPackage {
                 "search",
                 "todo_open",
             ],
-            Self::Goal => &["goal_set", "open", "plan", "search", "todo_open", "verify"],
+            Self::Goal => &[
+                "area_page",
+                "goal_set",
+                "open",
+                "plan",
+                "search",
+                "todo_open",
+                "verify",
+            ],
             Self::Worker => &["lina_recall", "lina_open", "lina_act"],
         };
         if essential.contains(&name) {

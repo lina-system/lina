@@ -173,6 +173,14 @@ paths:
         - {$ref: '#/components/parameters/IfNoneMatch'}
         - {name: date, in: query, description: 'The local day, YYYY-MM-DD, in the person''s time zone. Defaults to today.', schema: {type: string, format: date}}
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/CacheBreaksView'}}}}, '304': {}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /usage/world:
+    get:
+      operationId: getWorldUsage
+      description: World model requests and measured cost grouped by local day, World step, model, and agent, separate from /usage/agents purpose totals. Missing costs are never reported as zero.
+      parameters:
+        - {$ref: '#/components/parameters/IfNoneMatch'}
+        - {name: date, in: query, description: 'Optional local day filter, YYYY-MM-DD, in the person''s time zone.', schema: {type: string, format: date}}
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/WorldUsageView'}}}}, '304': {}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
   /settings:
     get:
       operationId: getWorkSettings
@@ -583,6 +591,39 @@ components:
       required: [today, week, month, unmeasured, failed]
       properties: {today: {type: integer, minimum: 0}, week: {type: integer, minimum: 0}, month: {type: integer, minimum: 0}, unmeasured: {$ref: '#/components/schemas/UsageCounts'}, failed: {$ref: '#/components/schemas/UsageCounts'}}
     UsageCounts: {type: object, required: [today, week, month], properties: {today: {type: integer, minimum: 0}, week: {type: integer, minimum: 0}, month: {type: integer, minimum: 0}}}
+    WorldUsageView:
+      type: object
+      additionalProperties: false
+      required: [version, at, zone, date, rows, total]
+      properties:
+        version: {type: integer}
+        at: {type: number}
+        zone: {type: string}
+        date: {type: string, format: date, nullable: true}
+        rows: {type: array, items: {$ref: '#/components/schemas/WorldUsageRow'}}
+        total: {$ref: '#/components/schemas/WorldUsageTotals'}
+    WorldUsageRow:
+      type: object
+      additionalProperties: false
+      required: [day, step, model, agent, requests, failed, measuredMicroUsd, missingCost]
+      properties:
+        day: {type: string, format: date}
+        step: {type: string, enum: [inner_judgment, day_generation, speak_check, pair_exchange, picture_review, owner_text]}
+        model: {type: string}
+        agent: {type: string}
+        requests: {type: integer, minimum: 0}
+        failed: {type: integer, minimum: 0}
+        measuredMicroUsd: {type: number, nullable: true, description: Sum of reported costs in millionths of a US dollar; null when no request in this bucket reported a cost.}
+        missingCost: {type: integer, minimum: 0}
+    WorldUsageTotals:
+      type: object
+      additionalProperties: false
+      required: [requests, failed, measuredMicroUsd, missingCost]
+      properties:
+        requests: {type: integer, minimum: 0}
+        failed: {type: integer, minimum: 0}
+        measuredMicroUsd: {type: number, nullable: true, description: Sum of reported costs in millionths of a US dollar; null when no request reported a cost.}
+        missingCost: {type: integer, minimum: 0}
     ValidationError: {type: object, additionalProperties: false, required: [detail, errors], properties: {detail: {type: string}, errors: {type: array, items: {$ref: '#/components/schemas/PathError'}}}}
     PathError: {type: object, additionalProperties: false, required: [path, message], properties: {path: {type: string}, message: {type: string}}}
     SettingsSourceError: {type: object, additionalProperties: false, required: [source, message], properties: {source: {type: string}, message: {type: string}}}

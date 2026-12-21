@@ -392,6 +392,7 @@ async fn the_engine_opens_at_the_turns_effort() {
 fn arguments(tool: &str) -> Value {
     match tool {
         "cache_breaks" => json!({}),
+        "area_page" => json!({}),
         "calculate" => super::calculation_args(),
         "clarify" => {
             json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "The room is free on Monday."})
