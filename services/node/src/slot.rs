@@ -1154,8 +1154,21 @@ where
         let id = dir.to_string_lossy().into_owned();
         touched_ids.insert((run, claim_gen, ObjectKind::TempDir, id.clone()));
         outcomes.entry(key).or_default();
+        let safe_dir = match crate::owner::owned_run_temp_dir(node_folder, &dir) {
+            Ok(Some(safe)) => safe,
+            Ok(None) => {
+                reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
+                continue;
+            }
+            Err(err) => {
+                // Never delete or measure paths outside <node_folder>/runs; drop the invalid entry.
+                reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
+                report.errors.push(err);
+                continue;
+            }
+        };
         // Protect a reassigned live generation that now owns this per-run path.
-        if let Ok(disk_owner) = RunTemp::read_owner(&dir)
+        if let Ok(disk_owner) = RunTemp::read_owner(&safe_dir)
             && !should_reclaim_assignment(
                 disk_owner.run,
                 disk_owner.claim_generation,
@@ -1167,7 +1180,7 @@ where
             reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
             continue;
         }
-        if dir.ends_with(format!("warm-{run}")) && dir.exists() {
+        if safe_dir.ends_with(format!("warm-{run}")) && safe_dir.exists() {
             let Some(rt) = runtime else {
                 record_remaining(
                     &mut outcomes,
@@ -1193,7 +1206,7 @@ where
                 );
                 continue;
             }
-            if let Err(err) = clean_layer(rt, &ledger, &dir, run) {
+            if let Err(err) = clean_layer(rt, &ledger, &safe_dir, run) {
                 record_remaining(
                     &mut outcomes,
                     &mut report.remaining_ids,
@@ -1205,13 +1218,13 @@ where
                 continue;
             }
         }
-        let freed = dir_size(&dir);
-        match fs::remove_dir_all(&dir) {
+        let freed = dir_size(&safe_dir);
+        match fs::remove_dir_all(&safe_dir) {
             Ok(()) => {
                 reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
                 outcomes.entry(key).or_default().reclaimed_bytes += freed;
                 report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(freed);
-                report.removed_temp_dirs.push(dir);
+                report.removed_temp_dirs.push(safe_dir);
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
@@ -1223,7 +1236,7 @@ where
                     &mut report.errors,
                     key,
                     id,
-                    Some(format!("remove temp dir {}: {err}", dir.display())),
+                    Some(format!("remove temp dir {}: {err}", safe_dir.display())),
                 );
             }
         }
@@ -1404,51 +1417,67 @@ fn query_labelled_networks(runtime: &Runtime, node_id: &str) -> Vec<(String, Uui
 }
 
 fn query_labelled_images(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64, i64)> {
-    let format = format!(
-        "{{{{.Repository}}}}:{{{{.Tag}}}}\t{{{{.ID}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}\t{{{{.Label \"{CLAIM_GEN_LABEL}\"}}}}"
-    );
+    // Docker's `image ls --format` does not expose `.Label`, so list matching image IDs first
+    // and read labels via `image inspect --format` (supported by both Docker and Podman).
     let run_filter = format!("label={RUN_LABEL}");
     let node_filter = format!("label={NODE_LABEL}={node_id}");
-    let Ok(output) = Command::new(&runtime.binary)
+    let Ok(list_output) = Command::new(&runtime.binary)
         .args([
             "image",
             "ls",
+            "-q",
+            "--no-trunc",
             "--filter",
             &run_filter,
             "--filter",
             &node_filter,
-            "--format",
-            &format,
         ])
         .stdin(Stdio::null())
         .output()
     else {
         return Vec::new();
     };
-    if !output.status.success() {
+    if !list_output.status.success() {
         return Vec::new();
     }
-    parse_labelled_image_rows(&String::from_utf8_lossy(&output.stdout), node_id)
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    for line in String::from_utf8_lossy(&list_output.stdout).lines() {
+        let id = line.trim();
+        if !id.is_empty() && seen.insert(id.to_owned()) {
+            ids.push(id.to_owned());
+        }
+    }
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let format = format!(
+        "{{{{.Id}}}}\t{{{{index .Config.Labels \"{RUN_LABEL}\"}}}}\t{{{{index .Config.Labels \"{EXPIRES_LABEL}\"}}}}\t{{{{index .Config.Labels \"{NODE_LABEL}\"}}}}\t{{{{index .Config.Labels \"{CLAIM_GEN_LABEL}\"}}}}\t{{{{range .RepoTags}}}}{{{{.}}}},{{{{end}}}}"
+    );
+    let mut args = vec!["image", "inspect", "--format", &format];
+    for id in &ids {
+        args.push(id);
+    }
+    let Ok(inspect_output) = Command::new(&runtime.binary)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !inspect_output.status.success() {
+        return Vec::new();
+    }
+    parse_inspected_image_rows(&String::from_utf8_lossy(&inspect_output.stdout), node_id)
 }
 
-fn parse_labelled_image_rows(stdout: &str, expected_node: &str) -> Vec<(String, Uuid, i64, i64)> {
+fn parse_inspected_image_rows(stdout: &str, expected_node: &str) -> Vec<(String, Uuid, i64, i64)> {
     let mut rows = Vec::new();
     for line in stdout.lines() {
         let mut parts = line.split('\t');
-        let Some(repo_tag) = parts.next().map(str::trim) else {
+        let Some(image_id) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
             continue;
         };
-        let Some(image_id) = parts.next().map(str::trim) else {
-            continue;
-        };
-        let name = if repo_tag.is_empty() || repo_tag.contains("<none>") {
-            image_id
-        } else {
-            repo_tag
-        };
-        if name.is_empty() {
-            continue;
-        }
         let Some(run) = parts
             .next()
             .map(str::trim)
@@ -1470,7 +1499,20 @@ fn parse_labelled_image_rows(stdout: &str, expected_node: &str) -> Vec<(String, 
             .map(str::trim)
             .and_then(|s| s.parse::<i64>().ok())
             .unwrap_or(0);
-        rows.push((name.to_owned(), run, expires, claim_gen));
+        let tags: Vec<&str> = parts
+            .next()
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.contains("<none>"))
+            .collect();
+        if tags.is_empty() {
+            rows.push((image_id.to_owned(), run, expires, claim_gen));
+        } else {
+            for tag in tags {
+                rows.push((tag.to_owned(), run, expires, claim_gen));
+            }
+        }
     }
     rows
 }

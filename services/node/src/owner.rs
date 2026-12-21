@@ -988,6 +988,88 @@ impl Drop for LedgerServer {
     }
 }
 
+/// Validates that `dir` is a direct child directory of `<node_folder>/runs` or
+/// `<node_folder>/warm/runs` (never a symlink escaping those directories, never the parent
+/// itself, and never an arbitrary host path).
+/// Returns `Ok(Some(canon_dir))` when it exists and is safe to delete, `Ok(None)` when absent
+/// under an allowed parent, or `Err(...)` when the path is outside node-owned runs/ or is a symlink.
+pub(crate) fn owned_run_temp_dir(
+    node_folder: &Path,
+    dir: &Path,
+) -> Result<Option<PathBuf>, String> {
+    use std::path::Component;
+    let is_normal_leaf = dir
+        .components()
+        .next_back()
+        .is_some_and(|c| matches!(c, Component::Normal(_)));
+    if !is_normal_leaf {
+        return Err(format!(
+            "refusing temp dir outside node runs/: {}",
+            dir.display()
+        ));
+    }
+    let canon_node = fs::canonicalize(node_folder).unwrap_or_else(|_| node_folder.to_path_buf());
+    let raw_parents = [
+        node_folder.join(RUNS_DIR),
+        node_folder.join("warm").join(RUNS_DIR),
+    ];
+    let fallback_parents = [
+        canon_node.join(RUNS_DIR),
+        canon_node.join("warm").join(RUNS_DIR),
+    ];
+    let mut canon_parents = Vec::new();
+    for parent in &raw_parents {
+        match fs::canonicalize(parent) {
+            Ok(p) => canon_parents.push(p),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("canonicalize {}: {err}", parent.display())),
+        }
+    }
+    let parent_matches = |parent: &Path| -> bool {
+        if raw_parents.iter().any(|p| p.as_path() == parent)
+            || fallback_parents.iter().any(|p| p.as_path() == parent)
+            || canon_parents.iter().any(|p| p.as_path() == parent)
+        {
+            return true;
+        }
+        fs::canonicalize(parent)
+            .ok()
+            .is_some_and(|canon| canon_parents.contains(&canon))
+    };
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return if dir.parent().is_some_and(parent_matches) {
+                Ok(None)
+            } else {
+                Err(format!(
+                    "refusing temp dir outside node runs/: {}",
+                    dir.display()
+                ))
+            };
+        }
+        Err(err) => return Err(format!("stat {}: {err}", dir.display())),
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!(
+            "refusing non-directory or symlink temp dir: {}",
+            dir.display()
+        ));
+    }
+    let canon_dir =
+        fs::canonicalize(dir).map_err(|e| format!("canonicalize {}: {e}", dir.display()))?;
+    if !canon_dir
+        .parent()
+        .is_some_and(|p| canon_parents.iter().any(|c| c.as_path() == p))
+    {
+        return Err(format!(
+            "refusing temp dir outside node runs/: {}",
+            dir.display()
+        ));
+    }
+    Ok(Some(canon_dir))
+}
+
 async fn handle_ledger_conn(
     stream: tokio::net::TcpStream,
     node_folder: PathBuf,
@@ -1014,6 +1096,21 @@ async fn handle_ledger_conn(
                         ok: true,
                         unlabelled: false,
                         error: None,
+                    }
+                } else if !matches!(
+                    req.kind,
+                    ObjectKind::Container
+                        | ObjectKind::Volume
+                        | ObjectKind::Network
+                        | ObjectKind::Image
+                ) {
+                    LedgerResponse {
+                        ok: false,
+                        unlabelled: false,
+                        error: Some(format!(
+                            "ledger IPC accepts only OCI object kinds, got {}",
+                            req.kind
+                        )),
                     }
                 } else {
                     let missing_vol = {

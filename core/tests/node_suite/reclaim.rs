@@ -46,6 +46,22 @@ if [ -f "$STATE/down" ]; then
   exit 1
 fi
 if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  shift 2
+  if [ "${{1:-}}" = "--format" ]; then
+    fmt="$2"
+    case "$fmt" in
+      *.Config.Labels*)
+        shift 2
+        for target in "$@"; do
+          for f in "$STATE"/*.image; do
+            [ -f "$f" ] || continue
+            awk -F '\t' -v t="$target" '$1==t || $2==t {{ tags = ($1 == "<none>:<none>" ? "" : $1 ","); printf "%s\t%s\t%s\t%s\t%s\t%s\n", $2, $3, $4, $5, $6, tags }}' "$f"
+          done
+        done
+        exit 0
+        ;;
+    esac
+  fi
   printf 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n'
   exit 0
 fi
@@ -230,7 +246,39 @@ case "$cmd" in
   image)
     sub="${{1:-}}"; shift || true
     case "$sub" in
-      ls) filter_rows image "$@" ;;
+      ls)
+        quiet=0
+        want_node=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --format)
+              case "$2" in
+                *.Label*) echo "template parsing error: .Label unsupported on image ls" >&2; exit 1 ;;
+              esac
+              shift 2 ;;
+            -q|--quiet) quiet=1; shift ;;
+            --no-trunc) shift ;;
+            --filter)
+              case "$2" in
+                label={node_lbl}=*) want_node="${{2#label={node_lbl}=}}" ;;
+              esac
+              shift 2 ;;
+            *) shift ;;
+          esac
+        done
+        for f in "$STATE"/*.image; do
+          [ -f "$f" ] || continue
+          if [ -n "$want_node" ]; then
+            col=$(awk -F '\t' '{{print $5}}' "$f")
+            [ "$col" = "$want_node" ] || continue
+          fi
+          if [ "$quiet" = "1" ]; then
+            awk -F '\t' '{{print $2}}' "$f"
+          else
+            cat "$f"
+          fi
+        done
+        ;;
       rm)
         name="$1"
         safe=$(printf '%s' "$name" | tr '/:' '__')
@@ -238,11 +286,20 @@ case "$cmd" in
           echo "Error: image $name is in use" >&2
           exit 1
         fi
-        if [ ! -f "$STATE/$safe.image" ]; then
-          echo "Error: No such image: $name" >&2
-          exit 1
+        if [ -f "$STATE/$safe.image" ]; then
+          rm -f "$STATE/$safe.image"
+          exit 0
         fi
-        rm -f "$STATE/$safe.image"
+        for f in "$STATE"/*.image; do
+          [ -f "$f" ] || continue
+          id=$(awk -F '\t' '{{print $2}}' "$f")
+          if [ "$id" = "$name" ]; then
+            rm -f "$f"
+            exit 0
+          fi
+        done
+        echo "Error: No such image: $name" >&2
+        exit 1
         ;;
     esac
     ;;
@@ -441,6 +498,18 @@ fn host_snapshot_differs_only_in_declared_caches_and_preserves_live_run() {
         // Declared cache write must survive every sweep.
         fs::write(declared_cache.join(format!("crate-{idx}.cache")), "cached").unwrap();
 
+        if idx == 0 {
+            // Unrecorded dangling run-labelled image must be discovered via image ls -q + inspect.
+            fs::write(
+                rt_state.join("dangling.image"),
+                format!(
+                    "<none>:<none>\tsha256:dangling0001\t{run}\t{}\t{node_id}\t1\n",
+                    now + 3600
+                ),
+            )
+            .unwrap();
+        }
+
         if fail_first {
             // Simulate container runtime restart outage on the first sweep.
             fs::write(rt_state.join("down"), "").unwrap();
@@ -474,7 +543,7 @@ fn host_snapshot_differs_only_in_declared_caches_and_preserves_live_run() {
     assert_eq!(report.removed_containers.len(), 5);
     assert_eq!(report.removed_volumes.len(), 5);
     assert_eq!(report.removed_networks.len(), 5);
-    assert_eq!(report.removed_images.len(), 5);
+    assert_eq!(report.removed_images.len(), 6);
     assert!(
         total_reclaimed >= 5 * 256,
         "expected >= {} reclaimed bytes across outage+recovery sweeps, got {total_reclaimed}",
@@ -1224,4 +1293,98 @@ async fn cleanup_report_over_authenticated_poll_cannot_submit_run_result() {
         .await
         .unwrap();
     assert_eq!(negative_gen.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn ledger_ipc_rejects_non_oci_kinds_and_sweep_refuses_temp_dir_outside_runs() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let scratch = Scratch::new("reclaim_ipc_boundary");
+    let node_dir = scratch.0.join("node");
+    let outside_dir = scratch.0.join("outside-server-data");
+    let runs_dir = node_dir.join("runs");
+    fs::create_dir_all(&runs_dir).unwrap();
+    fs::create_dir_all(&outside_dir).unwrap();
+    fs::write(outside_dir.join("keep.txt"), "important").unwrap();
+
+    let run = Uuid::new_v4();
+    let owner = Owner::new(run, Some(Uuid::new_v4()), unix_now() + 3600)
+        .unwrap()
+        .with_node(node_id_for_folder(&node_dir))
+        .with_claim_generation(1);
+    let server = super::owner::LedgerServer::start(node_dir.clone(), owner.clone())
+        .await
+        .unwrap();
+
+    for kind in ["temp_dir", "account", "process"] {
+        let mut stream = tokio::net::TcpStream::connect(server.endpoint())
+            .await
+            .unwrap();
+        let req = json!({
+            "token": server.token(),
+            "kind": kind,
+            "id": outside_dir.to_string_lossy(),
+        });
+        stream
+            .write_all(format!("{req}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).await.unwrap();
+        let resp: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(resp["ok"], false, "IPC must reject {kind}: {resp}");
+    }
+    drop(server);
+
+    let ledger = Ledger::in_folder(&node_dir);
+    assert!(
+        ledger.read_all().unwrap().is_empty(),
+        "rejected IPC kinds must never write to ledger.jsonl"
+    );
+
+    // Even if ledger.jsonl already contains an outside path or a symlink escaping runs/,
+    // sweep must refuse to delete or measure the target.
+    let link_path = runs_dir.join(Uuid::new_v4().to_string());
+    std::os::unix::fs::symlink(&outside_dir, &link_path).unwrap();
+    ledger
+        .record(
+            ObjectKind::TempDir,
+            outside_dir.to_string_lossy().into_owned(),
+            &owner,
+        )
+        .unwrap();
+    ledger
+        .record(
+            ObjectKind::TempDir,
+            link_path.to_string_lossy().into_owned(),
+            &owner,
+        )
+        .unwrap();
+
+    let report = sweep_once_with_assignments(
+        &node_dir,
+        None,
+        false,
+        &|_, _| false,
+        &OsProcessTable,
+        unix_now(),
+    );
+    assert!(outside_dir.join("keep.txt").is_file());
+    assert_eq!(report.reclaimed_bytes, 0);
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("refusing temp dir outside node runs/")),
+        "expected outside-path refusal error, got {:?}",
+        report.errors
+    );
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("refusing non-directory or symlink temp dir")),
+        "expected symlink refusal error, got {:?}",
+        report.errors
+    );
 }

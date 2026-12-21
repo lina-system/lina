@@ -1047,6 +1047,8 @@ where
                     now,
                 ) {
                     accounts.insert(rec.account, candidate);
+                } else {
+                    accounts.remove(&rec.account);
                 }
             }
             let meta = match RunTemp::read_owner(&path) {
@@ -1083,6 +1085,7 @@ where
                     granted_read_dirs = known.granted_read_dirs.clone();
                 }
                 if run.is_nil() && is_active_account(&account) {
+                    accounts.remove(&account);
                     continue;
                 }
                 if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
@@ -1097,6 +1100,8 @@ where
                             granted_read_dirs,
                         },
                     );
+                } else {
+                    accounts.remove(&account);
                 }
             }
         }
@@ -1110,6 +1115,17 @@ where
     let mut touched_ids: HashSet<(Uuid, i64, ObjectKind, String)> = HashSet::new();
 
     for (account, candidate) in accounts {
+        if let Some(known) = known_accounts.get(&account)
+            && !should_reclaim_assignment(
+                known.run,
+                known.claim_generation,
+                known.expires,
+                is_active_assignment,
+                now,
+            )
+        {
+            continue;
+        }
         if (candidate.run.is_nil() && is_active_account(&account))
             || !should_reclaim_assignment(
                 candidate.run,
@@ -1165,7 +1181,19 @@ where
         let id = dir.to_string_lossy().into_owned();
         touched_ids.insert((run, claim_gen, ObjectKind::TempDir, id.clone()));
         outcomes.entry(key).or_default();
-        if let Ok(disk_owner) = RunTemp::read_owner(&dir)
+        let safe_dir = match crate::owner::owned_run_temp_dir(node_folder, &dir) {
+            Ok(Some(safe)) => safe,
+            Ok(None) => {
+                reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
+                continue;
+            }
+            Err(err) => {
+                reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
+                report.errors.push(err);
+                continue;
+            }
+        };
+        if let Ok(disk_owner) = RunTemp::read_owner(&safe_dir)
             && !should_reclaim_assignment(
                 disk_owner.run,
                 disk_owner.claim_generation,
@@ -1177,19 +1205,19 @@ where
             reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
             continue;
         }
-        let freed = dir_size(&dir);
-        match fs::remove_dir_all(&dir) {
+        let freed = dir_size(&safe_dir);
+        match fs::remove_dir_all(&safe_dir) {
             Ok(()) => {
                 reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
                 outcomes.entry(key).or_default().reclaimed_bytes += freed;
                 report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(freed);
-                report.removed_temp_dirs.push(dir);
+                report.removed_temp_dirs.push(safe_dir);
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
             }
             Err(err) => {
-                let msg = format!("remove temp dir {}: {err}", dir.display());
+                let msg = format!("remove temp dir {}: {err}", safe_dir.display());
                 let entry = outcomes.entry(key).or_default();
                 entry.remaining_ids.push(id.clone());
                 entry.errors.push(msg.clone());
@@ -2686,6 +2714,59 @@ git -c user.name=Slot -c user.email=slot@example.com commit -qm "slot commit"
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        slot.remove().unwrap();
+    }
+
+    #[test]
+    fn sweep_preserves_active_gen2_when_ledger_has_stale_gen1_account() {
+        let dir = TestDir::new("mac_slot_gen2_active");
+        let node = dir.path().join("node");
+        let state = dir.path().join("state");
+        let homes = dir.path().join("homes");
+        let log = dir.path().join("helper.log");
+        fs::create_dir_all(&node).unwrap();
+        fs::create_dir_all(&homes).unwrap();
+        let helper = fake_mac_helper(dir.path(), &state, &log);
+        let config = MacAccountConfig {
+            helper: Some(helper),
+            home_root: Some(homes),
+        };
+        let node_id = node_id_for_folder(&node);
+        let run = Uuid::new_v4();
+        let goal = Uuid::new_v4();
+        let now = unix_now();
+        let gen1 = Owner::new(run, Some(goal), now + 3600)
+            .unwrap()
+            .with_node(node_id.clone())
+            .with_claim_generation(1);
+        let gen2 = Owner::new(run, Some(goal), now + 3600)
+            .unwrap()
+            .with_node(node_id)
+            .with_claim_generation(2);
+        let acct = account_name(&gen1.node.clone().unwrap(), run);
+        // Record stale gen1 account in ledger, then create active gen2 account.
+        Ledger::in_folder(&node)
+            .record(ObjectKind::Account, &acct, &gen1)
+            .unwrap();
+        prepare_run_temp(&node, &gen2).unwrap();
+        let slot = MacAccountSlot::create(&node, &config, &gen2).unwrap();
+        assert_eq!(slot.account(), acct);
+
+        let report = sweep_once_with_assignments(
+            &node,
+            &config,
+            &|r, g| r == run && g == 2,
+            &|a| a == acct,
+            now,
+        );
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        assert!(
+            report.removed_accounts.is_empty(),
+            "stale gen1 ledger entry must not kill active gen2 account: {:?}",
+            report.removed_accounts
+        );
+        assert!(slot.home().exists());
+        assert!(state.join(format!("{acct}.acct")).exists());
         slot.remove().unwrap();
     }
 }
