@@ -13,7 +13,6 @@ use crate::memory::trust;
 use crate::model::{self, Embed as _, EmbedFor, Embedding, SearchSource};
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
-use crate::talk::Kind;
 
 const DEFAULT_LIMIT: i32 = 10;
 const MAX_LIMIT: i32 = 50;
@@ -123,14 +122,7 @@ impl Line {
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
-    let session = match needs.kind {
-        Kind::Goal => Session::default(),
-        Kind::App => needs
-            .services
-            .running
-            .recall
-            .conversation(needs.conversation),
-    };
+    let session = tools.recall();
     let ctx = (
         needs.turn.agent.clone(),
         needs.turn.id,

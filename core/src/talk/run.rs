@@ -1965,15 +1965,8 @@ impl<'a> Conversing<'a, '_> {
                             Gate::Open(note) => {
                                 let revalidate = matches!(call.tool.as_str(), "search" | "open");
                                 let pending = PendingSearch(
-                                    (call.tool == "search").then(|| {
-                                        (
-                                            self.services
-                                                .running
-                                                .recall
-                                                .conversation(self.turn.conversation),
-                                            call.call.clone(),
-                                        )
-                                    }),
+                                    (call.tool == "search")
+                                        .then(|| (host.tools.recall(), call.call.clone())),
                                 );
                                 let (services, turn) = (self.services, self.turn);
                                 self.push_answer(&mut answers, &mut length, async move {

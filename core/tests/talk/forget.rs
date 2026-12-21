@@ -2612,3 +2612,183 @@ async fn forget_line_with_embedded_newline_line_header_is_fully_redacted() {
     lacks! { &fallback_cont; GONE_LEAD, GONE_FAKE_TAIL };
     has! { &fallback_cont; &format!("[line:{gone_id}] This item was forgotten."), FACT_KEPT };
 }
+
+#[tokio::test]
+async fn forget_in_alpha_revalidates_inflight_beta_goal_search_before_delivery() {
+    const FACT_GONE: &str = "Rowan keeps amber compasses in the loft.";
+    const FACT_KEPT: &str = "Rowan keeps amber maps on the shelf.";
+    let (db, _, _) = start_agents("talk_forget_inflight_goal_search", &["alpha", "beta"], vec![]);
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-gone', '*', 'concept', 'Loft', ''),
+                ('page-kept', '*', 'concept', 'Shelf', '')",
+        &[],
+    )
+    .await;
+    let gone_id = line(&db, "page-gone", "agent", FACT_GONE).await;
+    let _kept_id = line(&db, "page-kept", "agent", FACT_KEPT).await;
+    let gone_ref = format!("line:{gone_id}");
+
+    let session = |r: &Request| {
+        if r.body["tools"]
+            .as_array()
+            .is_some_and(|t| t.iter().any(|x| x["function"]["name"] == "plan"))
+        {
+            "goal"
+        } else {
+            "app"
+        }
+    };
+    let open_goal = call1(
+        "call_open_goal_beta_inflight",
+        "goal_open",
+        json!({"title": "Check loft", "purpose": "Verify notes", "direction": "Search amber", "how": "proceed"}),
+    );
+    let r = rs! {
+        ("app", open_goal),
+        ("app", says("Opened goal.")),
+        ("goal", rcall!("call_search_inflight_goal", search {"query": "amber"})),
+        ("goal", says("Checked amber notes.")),
+    };
+    let m = Magpie::keyed(session, r);
+    let core = Core::start(&db, &m);
+
+    done(&post(&core, "beta", "Open the goal.").await);
+    let goal_id: String = q1(
+        &db,
+        "SELECT goal_id::text FROM goals.goals WHERE agent = 'beta'",
+        &[],
+    )
+    .await;
+
+    let setup = owner(&db).await;
+    setup
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'alpha', 'app', 'sys')
+             ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING",
+            &[&uuid::Uuid::new_v4()],
+        )
+        .await
+        .unwrap();
+    let alpha_conv: uuid::Uuid = setup
+        .query_one(
+            "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let alpha_turn = uuid::Uuid::new_v4();
+    setup
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, 'alpha', $2, 'running', 'test-model', 'medium')",
+            &[&alpha_turn, &alpha_conv],
+        )
+        .await
+        .unwrap();
+    let order_text = format!("Forget {gone_ref}.");
+    let alpha_order: i64 = setup
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+             VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'owner', 'owner', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now())
+             RETURNING message_id",
+            &[&format!("owner:alpha:{gone_id}"), &alpha_conv.to_string(), &alpha_turn, &order_text],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    // Pause beta's goal inside Host::tool_call's DONE write after search already fetched both lines.
+    setup
+        .batch_execute(
+            "CREATE FUNCTION talk.hold_inflight_goal_done() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.call_id = 'call_search_inflight_goal' AND NEW.state = 'done' THEN
+                     PERFORM pg_advisory_xact_lock(177302);
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER hold_inflight_goal_done BEFORE UPDATE ON talk.tool_calls
+                 FOR EACH ROW EXECUTE FUNCTION talk.hold_inflight_goal_done();",
+        )
+        .await
+        .unwrap();
+
+    let blocker = owner(&db).await;
+    blocker
+        .batch_execute("SELECT pg_advisory_lock(177302);")
+        .await
+        .unwrap();
+    let watcher = owner(&db).await;
+    let alpha_conn = owner(&db).await;
+
+    let goal_turn = async {
+        client()
+            .post(format!("{}/goals/items/{goal_id}/talk", api(&core)))
+            .header("x-lina-token", TOKEN)
+            .json(&typed("Search amber."))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    };
+    let alpha_forget = async {
+        until("beta goal blocked inside DONE write after search", || async {
+            let waiting: i64 = watcher
+                .query_one(
+                    "SELECT count(*) FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+                     WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            (waiting >= 1).then_some(())
+        })
+        .await;
+        alpha_conn
+            .batch_execute(
+                "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+            )
+            .await
+            .unwrap();
+        let outcome: String = alpha_conn
+            .query_one(
+                "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+                &[&gone_id, &alpha_order],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        alpha_conn.batch_execute("COMMIT").await.unwrap();
+        assert_eq!(outcome, "forgotten");
+        blocker
+            .batch_execute("SELECT pg_advisory_unlock(177302);")
+            .await
+            .unwrap();
+    };
+    let (goal_sse, ()) = tokio::join!(goal_turn, alpha_forget);
+    has! { &goal_sse; "event: run.completed" };
+
+    let final_goal_req = m
+        .requests()
+        .into_iter()
+        .rfind(|req| session(req) == "goal")
+        .unwrap();
+    let next_body = final_goal_req.body.to_string();
+    lacks! { &next_body; FACT_GONE };
+    has! { &next_body; FACT_KEPT };
+    let stored: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_search_inflight_goal'",
+        &[],
+    )
+    .await;
+    lacks! { &stored; FACT_GONE };
+    has! { &stored; FACT_KEPT };
+}
