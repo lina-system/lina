@@ -67,15 +67,13 @@ async fn run(
     let parts: Value = ctx
         .store
         .scoped(&ctx.agent, async |tx| {
-            let row = tx
-                .query_opt(
-                    "SELECT native->'input'->'parts' FROM talk.messages
-                    WHERE uid=$1 AND turn_id=$2 AND conversation_id=$3 AND speaker='owner'
-                    AND native->'owner_device'='true'::jsonb",
-                    &[&message, &ctx.turn, &ctx.conv.to_string()],
-                )
-                .await?;
-            Ok(row.map_or(Value::Null, |r| r.get(0)))
+            crate::talk::queries::owner_device_input_parts(
+                tx,
+                &message,
+                ctx.turn,
+                &ctx.conv.to_string(),
+            )
+            .await
         })
         .await
         .map_err(store_err)?;

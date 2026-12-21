@@ -18,20 +18,18 @@ macro_rules! obj {
     ({ $($p:tt)* }, $($r:literal),+) => { serde_json::json!({"type": "object", "properties": { $($p)* }, "required": [$($r),+]}) };
 }
 
+pub(crate) use {ensure, obj};
+
 mod area_page;
 mod budget;
 mod cache_breaks;
-mod calculate;
-mod clarify;
 mod day_start;
 mod forget;
 mod goal_open;
 mod goal_set;
 mod goal_tell;
-mod kind;
 mod mcp;
 mod notebook;
-mod notice;
 mod open;
 mod plan;
 mod remember;
@@ -51,6 +49,8 @@ mod verify;
 mod view;
 mod work_list;
 
+use crate::talk::tools::{calculate, clarify, kind, notice};
+
 use std::{collections::BTreeMap, future::Future, path::PathBuf, time::Duration};
 
 use futures_util::future::BoxFuture;
@@ -65,9 +65,10 @@ use crate::goals::{self, Content, Decision, GoalId, Origin, TaskId};
 use crate::permissions::ask::Question;
 use crate::services::{AppTools, Services};
 use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::talk::frames::{Frame, Step};
+use crate::talk::frames::Frame;
+pub(crate) use crate::talk::frames::Step;
 use crate::talk::{Kind, Turn};
-use crate::text::one_line;
+pub(crate) use crate::text::one_line;
 pub use budget::RESULT_MAX;
 
 pub type Body = Box<dyn Fn(Value, String) -> BoxFuture<'static, Value> + Send + Sync>;
@@ -107,7 +108,7 @@ impl Entry {
     }
 }
 
-pub(super) enum ToolErr {
+pub(crate) enum ToolErr {
     Refusal(Value),
     Store(StoreError),
 }
@@ -127,7 +128,7 @@ impl From<Value> for ToolErr {
     }
 }
 
-pub(super) fn err(msg: impl Serialize) -> Value {
+pub(crate) fn err(msg: impl Serialize) -> Value {
     json!({"error": msg})
 }
 pub(super) fn refuse<T>(msg: impl Serialize) -> Result<T, ToolErr> {
@@ -217,12 +218,12 @@ pub(crate) fn decision<'a>(
     }
 }
 
-pub(super) fn arg_str<'a>(args: &'a Value, key: &str) -> &'a str {
+pub(crate) fn arg_str<'a>(args: &'a Value, key: &str) -> &'a str {
     args[key].as_str().unwrap_or_default()
 }
 
 #[derive(Clone)]
-pub(super) struct Ctx {
+pub(crate) struct Ctx {
     pub store: Store,
     pub agent: AgentId,
     pub conv: Uuid,
@@ -230,7 +231,7 @@ pub(super) struct Ctx {
     pub frames: UnboundedSender<Frame>,
 }
 impl Ctx {
-    pub(super) fn new(n: &Needs<'_>) -> Self {
+    pub(crate) fn new(n: &Needs<'_>) -> Self {
         Self {
             store: n.services.store.clone(),
             agent: n.agent.clone(),
@@ -239,7 +240,7 @@ impl Ctx {
             frames: n.frames.clone(),
         }
     }
-    pub(super) async fn tx(
+    pub(crate) async fn tx(
         &self,
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<Value, ToolErr>,
     ) -> Value {
@@ -394,7 +395,7 @@ impl Tools {
         clippy::too_many_arguments,
         reason = "forwards tool metadata, preview, context, and async handler into Entry::plain"
     )]
-    pub(super) fn add<C, F, Fut>(
+    pub(crate) fn add<C, F, Fut>(
         &mut self,
         name: &str,
         desc: impl Into<String>,
