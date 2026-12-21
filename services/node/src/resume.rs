@@ -4,7 +4,7 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-use lina_core::goals::resume::{
+use lina_core::goals::contract::resume::{
     Assignment, Failure, MAX_UNENCODED_BYTES, Pair, Restored, Save, SavedFile, allowed, hash,
     local_name,
 };
@@ -312,7 +312,7 @@ fn materialize(
     folder: &Folder,
     pair: &Pair,
     existing: &BTreeSet<String>,
-    after: &[lina_core::goals::run_after::AfterFile],
+    after: &[lina_core::goals::contract::run_after::AfterFile],
 ) -> Result<(), Failure> {
     let mut read_only = BTreeSet::new();
     for input in after {

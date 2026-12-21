@@ -7,10 +7,10 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use lina_core::goals::handoff;
-use lina_core::goals::progress;
-use lina_core::goals::recovery::{Cause as Kind, classify};
-use lina_core::goals::run_result::RunResult;
+use lina_core::goals::contract::handoff;
+use lina_core::goals::contract::progress;
+use lina_core::goals::contract::recovery::{Cause as Kind, classify};
+use lina_core::goals::contract::run_result::RunResult;
 use lina_core::wire::frame::{Call, CommandEnv, Open, Outcome, Verdict, When};
 use lina_core::wire::pump::{Report as Frame, WORKER_PATH, runtime_env};
 use lina_core::wire::session::{End, Event};
@@ -196,7 +196,7 @@ impl Session {
             session: held.run.to_string(),
             mcp_servers: Vec::new(),
             tool_limit: config.tool_limit,
-            round_limit: Some(lina_core::goals::ROUND_LIMIT),
+            round_limit: Some(lina_core::goals::contract::ROUND_LIMIT),
             result_max: lina_core::RESULT_MAX,
             env,
             write: given.write.clone(),
@@ -653,7 +653,7 @@ impl Session {
                 // Stop at the unanswered ask. A refusal would let the engine ask the model again.
                 self.stop().await;
                 return Ok(Report {
-                    line: Some(lina_core::goals::recovery::REPEATED_READ.into()),
+                    line: Some(lina_core::goals::contract::recovery::REPEATED_READ.into()),
                     ..failed(Cause::Stopped)
                 });
             }

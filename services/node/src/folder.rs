@@ -11,8 +11,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use lina_core::artifacts;
-use lina_core::goals::node_tools::{SHELL, Tool};
-use lina_core::goals::run_after::{self, AfterFile};
+use lina_core::goals::contract::node_tools::{SHELL, Tool};
+use lina_core::goals::contract::run_after::{self, AfterFile};
 use rustix::fs::{self as at, AtFlags, CWD, Mode, OFlags};
 use rustix::io::Errno;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
@@ -167,7 +167,7 @@ impl Dir {
 #[derive(Debug, thiserror::Error)]
 pub enum SetUp {
     #[error("worker restoration failed")]
-    Restore(lina_core::goals::resume::Failure),
+    Restore(lina_core::goals::contract::resume::Failure),
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("git {0} failed")]

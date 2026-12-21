@@ -22,6 +22,7 @@ pub(crate) mod attempts;
 pub(crate) mod branch;
 pub(crate) mod cards;
 pub mod check;
+pub mod contract;
 pub mod delivery;
 pub mod drift;
 pub(crate) mod drive;

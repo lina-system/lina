@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use lina_core::goals::check::{
+use lina_core::goals::contract::check::{
     Condition, Observation, Reading, Request, Submission, fingerprint, parse_condition, summarize,
 };
 use lina_core::wire::pump::WORKER_PATH;
