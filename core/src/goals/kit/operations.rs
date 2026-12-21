@@ -15,7 +15,7 @@ use super::{Kit, assemble, manifest};
 use crate::goals::run_skills::{Folder, GatherError};
 use crate::kits::{self, Name};
 
-const SAMPLE: &str = include_str!("../../../../library/kits/operations/config.sample.yaml");
+const SAMPLE: &str = include_str!("../../../../toolbox/kits/operations/config.sample.yaml");
 
 /// How long the core waits for one rerun of the check.
 pub const RERUN_LIMIT: Duration = Duration::from_secs(60);
@@ -66,7 +66,7 @@ pub fn operations(folder: &Folder, named: &[String], config: &Config) -> Result<
     })
 }
 
-/// The owner's config, in the shape of `library/kits/operations/config.sample.yaml`. It chooses only within the
+/// The owner's config, in the shape of `toolbox/kits/operations/config.sample.yaml`. It chooses only within the
 /// manifest: every key is known, so a config that adds a host, paid tool, secret name or permission does not parse.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "Declared")]
@@ -138,7 +138,7 @@ impl Config {
     pub fn sample() -> &'static Config {
         static SAMPLE_CONFIG: LazyLock<Config> = LazyLock::new(|| {
             Config::parse(SAMPLE)
-                .expect("library/kits/operations/config.sample.yaml is compiled in and checked by the kit tests")
+                .expect("toolbox/kits/operations/config.sample.yaml is compiled in and checked by the kit tests")
         });
         &SAMPLE_CONFIG
     }

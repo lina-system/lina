@@ -2,7 +2,7 @@
 
 > Architecture: [Library](../../docs/ARCHITECTURE.md#library)
 
-A work kit is what a LINA Worker run is given for its task's kind of work. Each kit is one folder, `library/kits/<kind>/`, with four parts.
+A work kit is what a LINA Worker run is given for its task's kind of work. Each kit is one folder, `toolbox/kits/<kind>/`, with four parts.
 
 | Part | Where | What it holds |
 | --- | --- | --- |
@@ -102,7 +102,7 @@ The kit tests check relative Markdown links starting with `./` or `../` in skill
 A skill such as `principle-prove-it-works` is shared, so a change made for one kit changes the others. From the checkout, list what a change reaches:
 
 ```sh
-cargo run -p lina-core --bin lina-core -- library impact library/skills/principle-prove-it-works/SKILL.md
+cargo run -p lina-core --bin lina-core -- library impact toolbox/skills/principle-prove-it-works/SKILL.md
 ```
 
 The answer comes from the manifests and the pages, so there is no list to keep. `skills` holds the changed skills and every skill that leads to one of them, `kits` the kinds of work whose runs are given a changed skill (`other` is a run no kit claims), `pages` the pages outside `skills/` that changed or name one, and `checks` the scripts to run again. A page that builds a path from a placeholder such as `../<name>/SKILL.md` counts as leading to every skill. When the readers of a changed file cannot be told, `everything` says why and the answer holds every skill and kit.

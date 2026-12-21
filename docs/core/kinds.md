@@ -11,15 +11,15 @@ Any method combines with any target without a pairing table or pair-specific fil
 
 ## The table and part files
 
-[`library/workflows/index.yaml`](../../library/workflows/index.yaml) is the single table of methods, targets, label pieces, and disambiguation rules:
+[`toolbox/workflows/index.yaml`](../../toolbox/workflows/index.yaml) is the single table of methods, targets, label pieces, and disambiguation rules:
 
 - `how` (10 keys): `write`, `work-on`, `proceed`, `investigate`, `find-cause`, `organize`, `review`, `verify`, `sharpen`, `watch`. Each entry holds `key`, `when`, and `label` by language with two strings: `with` (containing `{what}`) and `alone`.
 - `what` (8 keys): `code`, `draft`, `document`, `operations`, `record`, `media`, `plan`, `topic`. Each entry holds `key`, `when`, and `label` by language (the piece substituted into `{what}`).
 - `rules` (7 entries): rules for telling methods, targets, and plain talk apart.
 
-Each key has one Markdown part file beside the table: [`library/workflows/how/`](../../library/workflows/how/) (`how/<key>.md`) and [`library/workflows/what/`](../../library/workflows/what/) (`what/<key>.md`). Every part file starts with YAML front matter between `---` lines holding `sources:`, which lists the `library/skills/` folders it was translated from (or `[]` when written fresh), and `goal:`, the numbers of the body's list items that a goal plans and checks by, counted from 1. Leave out of `goal:` the steps only a conversation turn takes, such as when to open a goal. Source attribution and licences live in [`library/NOTICES.md`](../../library/NOTICES.md) and [`docs/licenses.md`](../licenses.md).
+Each key has one Markdown part file beside the table: [`toolbox/workflows/how/`](../../toolbox/workflows/how/) (`how/<key>.md`) and [`toolbox/workflows/what/`](../../toolbox/workflows/what/) (`what/<key>.md`). Every part file starts with YAML front matter between `---` lines holding `sources:`, which lists the `toolbox/skills/` folders it was translated from (or `[]` when written fresh), and `goal:`, the numbers of the body's list items that a goal plans and checks by, counted from 1. Leave out of `goal:` the steps only a conversation turn takes, such as when to open a goal. Source attribution and licences live in [`toolbox/NOTICES.md`](../../toolbox/NOTICES.md) and [`docs/licenses.md`](../licenses.md).
 
-`core/src/playbook.rs` embeds `library/workflows/index.yaml` at compile time, and `core/build.rs` compiles every `how/*.md` and `what/*.md` file into the binary. Nothing under `LINA_HOME` is read for methods, targets, or playbooks, so a file written at runtime cannot add or alter one. Unit tests enforce that `how` and `what` keys are unique and disjoint, every key has a matching file and every file has a key, every entry carries `en` and `ko` labels, every part body after front matter is non-empty and at most 1,500 characters, and every part gives a goal at least one criterion.
+`core/src/playbook.rs` embeds `toolbox/workflows/index.yaml` at compile time, and `core/build.rs` compiles every `how/*.md` and `what/*.md` file into the binary. Nothing under `LINA_HOME` is read for methods, targets, or playbooks, so a file written at runtime cannot add or alter one. Unit tests enforce that `how` and `what` keys are unique and disjoint, every key has a matching file and every file has a key, every entry carries `en` and `ko` labels, every part body after front matter is non-empty and at most 1,500 characters, and every part gives a goal at least one criterion.
 
 ## Naming a pair and the turn playbook
 
@@ -33,7 +33,7 @@ The agent's own model sorts the request inside its turn with the `kind` tool (`c
 
 ## Labels
 
-`Pair::label` composes the short display phrase (`kind_label`) from `library/workflows/index.yaml`. There is no per-pair phrase table. When `what` is present, `{what}` in the method's `with` template is replaced by the target's piece. When `what` is omitted, the method's `alone` phrase is used.
+`Pair::label` composes the short display phrase (`kind_label`) from `toolbox/workflows/index.yaml`. There is no per-pair phrase table. When `what` is present, `{what}` in the method's `with` template is replaced by the target's piece. When `what` is omitted, the method's `alone` phrase is used.
 
 The core picks the language with `crate::voice::checks::language` from the person's message (a goal card or approval-floor card reads the person's newest message of the turn; a reply reads the turn's message). The table holds `en` and `ko` pieces, and any language missing from the table reads as English (`en`).
 
@@ -61,9 +61,9 @@ Sorting and permissions are separate ([permissions.md](permissions.md)).
 
 ## Goals
 
-`goal_open` (`core/src/tools/goal_open.rs`) requires `how` and accepts optional `what`, validated against `library/workflows/index.yaml`. A call without a valid `how` opens no goal and no card.
+`goal_open` (`core/src/tools/goal_open.rs`) requires `how` and accepts optional `what`, validated against `toolbox/workflows/index.yaml`. A call without a valid `how` opens no goal and no card.
 
-Each method file under `library/workflows/how/` defines when to hand work to a goal (such as work that needs a node or kit, or spans more than the conversation turn) and instructs the agent to pass what to reach, what done looks like, the proof to bring, and the allowed outward steps in the existing `direction` field of `goal_open`. `goal_open` uses `how` and `what` to compose and store the card's label, and stores the pair on the goal. The goal session reads the pair's `goal:` items in its digest, the target's before the method's, and corrects the pair with `plan` ([goals.md](goals.md#task-handoff-and-proof)).
+Each method file under `toolbox/workflows/how/` defines when to hand work to a goal (such as work that needs a node or kit, or spans more than the conversation turn) and instructs the agent to pass what to reach, what done looks like, the proof to bring, and the allowed outward steps in the existing `direction` field of `goal_open`. `goal_open` uses `how` and `what` to compose and store the card's label, and stores the pair on the goal. The goal session reads the pair's `goal:` items in its digest, the target's before the method's, and corrects the pair with `plan` ([goals.md](goals.md#task-handoff-and-proof)).
 
 ## Corrections
 
@@ -79,10 +79,10 @@ When the person corrects how a request was sorted ("no, I meant ..."), the agent
 
 Every change to the table or part files is a normal pull request; nothing changes at runtime.
 
-- **Method (`how`).** Add one entry (`key`, `when`, and `label` with `with` and `alone` for every supported language) to `how` in `library/workflows/index.yaml`, and add `library/workflows/how/<key>.md` with `sources:` and `goal:` front matter and a body of at most 1,500 characters. No pairing table or per-pair file is needed.
-- **Target (`what`).** Add one entry (`key`, `when`, and `label` for every supported language) to `what` in `library/workflows/index.yaml`, and add `library/workflows/what/<key>.md` with `sources:` and `goal:` front matter and a body of at most 1,500 characters. Every existing method pairs with it automatically.
-- **Language.** Add the language code to every `how` (`with`, `alone`) and `what` entry in `library/workflows/index.yaml`, and ensure `crate::voice::checks::language` and `Pair::label` map that language.
-- If a new part translates material from `library/skills/` or another source, list its folders in `sources:` and keep `library/NOTICES.md` and `docs/licenses.md` in sync.
+- **Method (`how`).** Add one entry (`key`, `when`, and `label` with `with` and `alone` for every supported language) to `how` in `toolbox/workflows/index.yaml`, and add `toolbox/workflows/how/<key>.md` with `sources:` and `goal:` front matter and a body of at most 1,500 characters. No pairing table or per-pair file is needed.
+- **Target (`what`).** Add one entry (`key`, `when`, and `label` for every supported language) to `what` in `toolbox/workflows/index.yaml`, and add `toolbox/workflows/what/<key>.md` with `sources:` and `goal:` front matter and a body of at most 1,500 characters. Every existing method pairs with it automatically.
+- **Language.** Add the language code to every `how` (`with`, `alone`) and `what` entry in `toolbox/workflows/index.yaml`, and ensure `crate::voice::checks::language` and `Pair::label` map that language.
+- If a new part translates material from `toolbox/skills/` or another source, list its folders in `sources:` and keep `toolbox/NOTICES.md` and `docs/licenses.md` in sync.
 
 ## Sizes
 

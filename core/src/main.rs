@@ -557,7 +557,7 @@ async fn serve_until_stop(
     }
 }
 
-/// Checks of the checkout's `library/`. The kits are the ones this build holds, so run it from the checkout it was
+/// Checks of the checkout's `toolbox/`. The kits are the ones this build holds, so run it from the checkout it was
 /// built in. It prints what it found and changes nothing.
 fn library(args: &[&str]) -> Result<(), Error> {
     fn print(found: &impl serde::Serialize) {
@@ -567,7 +567,7 @@ fn library(args: &[&str]) -> Result<(), Error> {
     fn read<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, Error> {
         Ok(serde_json::from_slice(&std::fs::read(path)?).map_err(std::io::Error::from)?)
     }
-    let (library, kits) = (Library::read(Path::new("library"))?, kits::bundled());
+    let (library, kits) = (Library::read(Path::new("toolbox"))?, kits::bundled());
     match args {
         ["impact", changed @ ..] if !changed.is_empty() => print(&library.impact(changed, kits)),
         ["offer", kind, opened @ ..] => {

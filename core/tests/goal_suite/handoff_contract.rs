@@ -327,7 +327,7 @@ async fn handoff_selects_the_kit_by_kind_and_refuses_a_procedure_or_impossible_t
     let (db, s) = store("contract_kind").await;
     open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
     let home = temp_dir("contract_kind");
-    let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills");
+    let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
     std::os::unix::fs::symlink(library, home.join("skills")).unwrap();
     let m = keyed(replies);
     let _core = driver_home(&db, &m, &home);

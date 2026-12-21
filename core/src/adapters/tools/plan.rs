@@ -879,12 +879,12 @@ mod tests {
             .to_owned()
     }
 
-    /// A LINA home whose skills folder is `library/skills`, or the given skills when there are any.
+    /// A LINA home whose skills folder is `toolbox/skills`, or the given skills when there are any.
     fn home_with(own: &[(&str, &str)]) -> std::path::PathBuf {
         let home = std::env::temp_dir().join(format!("lina-plan-{}", Uuid::new_v4().simple()));
         if own.is_empty() {
             std::fs::create_dir_all(&home).unwrap();
-            let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills");
+            let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
             std::os::unix::fs::symlink(library, home.join("skills")).unwrap();
         }
         for (name, text) in own {

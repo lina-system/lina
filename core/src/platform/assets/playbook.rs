@@ -1,4 +1,4 @@
-//! The methods and targets a request is sorted by (lina#522, lina#537): the table in `library/workflows/index.yaml` and
+//! The methods and targets a request is sorted by (lina#522, lina#537): the table in `toolbox/workflows/index.yaml` and
 //! the part files beside it, compiled in. A conversation turn reads a pair's whole parts, a goal only their criteria.
 
 use std::collections::BTreeMap;
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::voice::checks::Language;
 
 /// Embedded, never read from the home: a file written at runtime cannot change a part.
-const SOURCE: &str = include_str!("../../../../library/workflows/index.yaml");
+const SOURCE: &str = include_str!("../../../../toolbox/workflows/index.yaml");
 
 /// `(key, file text)` of each part file, by key.
 const HOW: &[(&str, &str)] = &include!(concat!(env!("OUT_DIR"), "/how_parts.rs"));
@@ -84,17 +84,17 @@ fn part(folder: &str, parts: &'static [(&str, &'static str)], key: &str) -> Part
     let (_, file) = parts
         .iter()
         .find(|(name, _)| *name == key)
-        .unwrap_or_else(|| panic!("library/workflows/{folder}/{key}.md is missing"));
+        .unwrap_or_else(|| panic!("toolbox/workflows/{folder}/{key}.md is missing"));
     let (front, text) = file
         .strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n"))
         .unwrap_or_else(|| {
             panic!(
-                "library/workflows/{folder}/{key}.md starts with no front matter between --- lines"
+                "toolbox/workflows/{folder}/{key}.md starts with no front matter between --- lines"
             )
         });
     let front: Front = serde_norway::from_str(front)
-        .unwrap_or_else(|error| panic!("library/workflows/{folder}/{key}.md: {error}"));
+        .unwrap_or_else(|error| panic!("toolbox/workflows/{folder}/{key}.md: {error}"));
     let items: Vec<&str> = text.lines().filter_map(list_item).collect();
     Part {
         text: text.trim(),
@@ -105,7 +105,7 @@ fn part(folder: &str, parts: &'static [(&str, &'static str)], key: &str) -> Part
 pub fn table() -> &'static Table {
     static TABLE: LazyLock<Table> = LazyLock::new(|| {
         let mut table: Table = serde_norway::from_str(SOURCE)
-            .expect("library/workflows/index.yaml holds the table of methods and targets");
+            .expect("toolbox/workflows/index.yaml holds the table of methods and targets");
         for how in &mut table.how {
             assert!(
                 how.label.contains_key("en"),
@@ -198,7 +198,7 @@ mod tests {
 
     fn files(folder: &str) -> BTreeSet<String> {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../library/workflows")
+            .join("../toolbox/workflows")
             .join(folder);
         fs::read_dir(directory)
             .unwrap()
