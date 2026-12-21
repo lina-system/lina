@@ -3297,9 +3297,11 @@ async fn archived_in_lina(s: &Store, conv: Uuid) {
     scoped(s, async |tx| {
         let t: Uuid = tx.query_one(turn, &[&conv]).await?.get(0);
         tx.execute(call, &[&conv, &t]).await?;
+        let agent = lina_core::talk::tool_calls::agent_of(tx, conv, "archive-mail").await?;
         let by = permissions::SecretBy::Call {
             conversation: conv,
             call: "archive-mail",
+            agent: agent.as_deref(),
         };
         let used = permissions::SecretUse {
             action: permissions::SecretAction::Archive,

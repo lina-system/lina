@@ -592,6 +592,34 @@ impl SlotContainer {
         spec: &SlotSpec,
         cache: Option<&str>,
     ) -> Result<Self, SlotError> {
+        Self::create_inner(node_folder, config, owner, spec, cache, &[])
+    }
+
+    pub fn create_check(
+        node_folder: &Path,
+        config: &ContainerConfig,
+        owner: &Owner,
+        spec: &SlotSpec,
+        cache: Option<&str>,
+    ) -> Result<Self, SlotError> {
+        Self::create_inner(
+            node_folder,
+            config,
+            owner,
+            spec,
+            cache,
+            &["--cap-drop", "ALL", "--security-opt", "no-new-privileges"],
+        )
+    }
+
+    fn create_inner(
+        node_folder: &Path,
+        config: &ContainerConfig,
+        owner: &Owner,
+        spec: &SlotSpec,
+        cache: Option<&str>,
+        extra_args: &[&str],
+    ) -> Result<Self, SlotError> {
         let runtime = config.resolve_runtime()?;
         let ledger = Ledger::in_folder(node_folder);
         let owned = if owner.node.is_some() {
@@ -600,8 +628,13 @@ impl SlotContainer {
             owner.clone().with_node(node_id_for_folder(node_folder))
         };
         let mut object = spec.to_object_spec();
-        if let (Some(volume), ObjectSpec::Container { args, .. }) = (cache, &mut object) {
-            args.splice(0..0, ["--mount".into(), cache_mount(volume)]);
+        if let ObjectSpec::Container { args, .. } = &mut object {
+            if let Some(volume) = cache {
+                args.splice(0..0, ["--mount".into(), cache_mount(volume)]);
+            }
+            if !extra_args.is_empty() {
+                args.splice(0..0, extra_args.iter().map(|s| (*s).to_owned()));
+            }
         }
         runtime.create_object_with_env(&ledger, &owned, &object, &spec.secret_env)?;
         Ok(Self {

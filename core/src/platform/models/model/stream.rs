@@ -25,6 +25,7 @@ const THINK_TAGS: [(&str, &str); 9] = [
 
 #[derive(Deserialize)]
 struct Chunk {
+    model: Option<String>,
     #[serde(default)]
     choices: Vec<Choice>,
     usage: Option<Value>,
@@ -71,7 +72,11 @@ pub(super) async fn read(
         eprintln!("lina-core: stream {label}: {order}");
     }
     match result {
-        Ok(usage) if !sent.is_empty() => Ok(Completion { text: sent, usage }),
+        Ok((usage, model)) if !sent.is_empty() => Ok(Completion {
+            text: sent,
+            usage,
+            model,
+        }),
         Ok(_) => Err(ModelError::Retry {
             after: None,
             cause: Cause::EndedEarly,
@@ -94,10 +99,15 @@ async fn events(
     key: &str,
     order: &mut Order,
     sent: &mut String,
-) -> Result<Option<Value>, Failure> {
+) -> Result<(Option<Value>, Option<String>), Failure> {
     let mut events = response.bytes_stream().eventsource();
-    let (mut redactor, mut scrubber, mut usage, mut finished) =
-        (Redactor::default(), VisibleText::default(), None, false);
+    let (mut redactor, mut scrubber, mut usage, mut model, mut finished) = (
+        Redactor::default(),
+        VisibleText::default(),
+        None,
+        None,
+        false,
+    );
     while let Some(event) = events.next().await {
         let event = event.map_err(|error| {
             ended_early(match error {
@@ -113,6 +123,11 @@ async fn events(
             serde_json::from_str(&event.data).map_err(|_| ended_early("invalid model response"))?;
         if chunk.error.is_some() {
             return Err(stream_error(&event.data));
+        }
+        if model.is_none()
+            && let Some(reported) = chunk.model.filter(|m| !m.trim().is_empty())
+        {
+            model = Some(reported);
         }
         if chunk.usage.is_some() {
             usage = chunk.usage;
@@ -135,7 +150,7 @@ async fn events(
     }
     sent.push_str(&scrubber.push(&redactor.pending));
     sent.push_str(&scrubber.finish());
-    Ok(usage)
+    Ok((usage, model))
 }
 
 fn ended_early(text: impl Into<String>) -> Failure {

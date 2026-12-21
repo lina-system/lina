@@ -20,7 +20,7 @@ use uuid::Uuid;
 use super::point::{self, Pointer, PointerKind};
 use super::presend::{CheckOutcome, DraftReply, HeldOutputs, SafePath, TakenOutputs, TurnContext};
 use super::repeats::{self, Repeats};
-use super::{Kind, Turn, cold, compact, end_frames, send, steer, subagent};
+use super::{Kind, Mode, Turn, cold, compact, end_frames, send, steer, subagent};
 use crate::events;
 use crate::goals::session;
 use crate::host::Host;
@@ -1632,17 +1632,30 @@ async fn setup(
     services: &Services,
     turn: &Turn,
 ) -> Result<Setup, StoreError> {
-    let kind = super::kind(tx, turn).await?;
+    let (kind, handed_digest) = match &turn.mode {
+        Mode::Goal { digest } => (Kind::Goal, Some(digest.as_str())),
+        Mode::App => (super::kind(tx, turn).await?, None),
+    };
     match kind {
         Kind::App => super::keep_prompt(tx, turn).await?,
         Kind::Goal => session::keep_rules(tx, turn).await?,
     }
     let opening = tx.query(OPENING, &[&turn.id]).await?;
-    let (texts, images): (Vec<String>, Vec<Vec<String>>) = opening
+    let (mut texts, images): (Vec<String>, Vec<Vec<String>>) = opening
         .iter()
         .map(words)
         .map(|w| (w.text, w.images))
         .unzip();
+    if let Some(digest) = handed_digest {
+        if opening
+            .first()
+            .is_some_and(|message| message.get::<_, Option<Value>>(3).is_some())
+        {
+            texts[0] = digest.to_owned();
+        } else {
+            texts.insert(0, digest.to_owned());
+        }
+    }
     let opened: i64 = opening.last().map_or(0, |r| r.get(0));
     let row = tx.query_one(SETUP, &[&turn.id, &turn.message]).await?;
     let (model, effort, role, timezone): (String, String, String, String) =
@@ -1677,7 +1690,7 @@ async fn setup(
             .map(|r| r.get::<_, String>(0)),
     );
     if kind == Kind::App {
-        notes.extend(crate::permissions::ask::todo::withdrawn(tx, turn.id).await?);
+        notes.extend(crate::talk::tool_calls::withdrawn(tx, turn.id).await?);
         notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
     let final_record = kind == Kind::Goal && session::final_record(tx, turn).await?;
@@ -3290,7 +3303,9 @@ async fn carry(services: &Services, turn: &Turn, said: Option<(usize, Vec<Words>
     let session = turn.session();
     let kept = turn
         .scoped(&services.store, async |tx| {
-            if super::kind(tx, turn).await? == Kind::Goal { return Ok(()); }
+            if matches!(turn.mode, Mode::Goal { .. }) || super::kind(tx, turn).await? == Kind::Goal {
+                return Ok(());
+            }
             let mut stored = lines::read(tx, &session).await?;
             let seeded = stored.is_empty();
             if seeded {
@@ -3374,7 +3389,7 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
     let res = turn
         .scoped(&services.store, async |tx| {
             // Withdraw opened cards before updating turn state (goals mutations take events lock first).
-            crate::permissions::ask::todo::withdraw(tx, turn.id).await?;
+            crate::talk::tool_calls::withdraw(tx, turn.id).await?;
             super::approval::interrupted(tx, turn.id).await?;
             super::awaiting::stopped(tx, turn).await?;
             if super::interrupted(tx, turn).await? {
@@ -3453,6 +3468,7 @@ mod tests {
             reset_for: None,
             content: String::new(),
             routine: false,
+            mode: super::Mode::App,
         };
         let mut stream = Stream::new(&tx, &running, &turn);
         stream.started.insert("msg-1".to_owned());

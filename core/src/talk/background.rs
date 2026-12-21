@@ -984,6 +984,7 @@ async fn run_detached(
         reset_for: None,
         content: String::new(),
         routine: false,
+        mode: crate::talk::Mode::App,
     };
     let (frames, _frames_rx) = tokio::sync::mpsc::unbounded_channel::<Frame>();
     let tools = Tools::host(&Needs {

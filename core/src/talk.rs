@@ -15,21 +15,25 @@ pub(crate) mod desk_notice;
 pub mod failure;
 pub mod figures;
 pub(crate) mod frames;
+pub(crate) mod goals;
 pub(crate) mod history;
 pub(crate) mod input;
 pub mod kept;
 pub(crate) mod kinds;
 pub mod lines;
 pub(crate) mod lists;
-mod notice;
+pub(crate) mod notice;
 pub(crate) mod numbered;
 pub(crate) mod period;
 pub(crate) mod picture;
 pub mod point;
 pub mod presend;
+pub mod queries;
 pub(crate) mod records;
 pub(crate) mod references;
 pub(crate) mod repeats;
+pub(crate) mod routes;
+pub mod routing;
 pub(crate) mod run;
 pub(crate) mod running;
 pub(crate) mod shells;
@@ -38,7 +42,9 @@ pub(crate) mod speech;
 pub(crate) mod split;
 pub(crate) mod steer;
 pub mod subagent;
+pub mod tool_calls;
 pub(crate) mod tool_notice;
+pub(crate) mod tools;
 pub(crate) mod transfer_show;
 
 pub(crate) use notice::notice_reference;
@@ -73,9 +79,9 @@ const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_
      FROM world.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
 const CREATE_CONVERSATION: &str =
     "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
-     VALUES ($1, $2, 'app', $3, $4) ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING";
-const CONVERSATION: &str =
-    "SELECT conversation_id FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'";
+     VALUES ($1, $2, 'app', $3, $4) ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING";
+const CONVERSATION: &str = "SELECT conversation_id FROM talk.conversations
+     WHERE agent_id = $1 AND kind = 'app' AND holder = public.lina_current_person()";
 /// Serializes turn `seq` order with commit order within a conversation.
 const LOCK_CONVERSATION: &str =
     "SELECT conversation_id FROM talk.conversations WHERE conversation_id = $1 FOR UPDATE";
@@ -164,6 +170,17 @@ pub(crate) enum Kind {
     Goal,
 }
 
+/// How `talk::run` launches a turn. Goal turns start from the digest `goals` hands them,
+/// replay no stored session lines, and never run conversation compaction.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Mode {
+    #[default]
+    App,
+    Goal {
+        digest: String,
+    },
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Target {
     pub(crate) conversation: Option<Uuid>,
@@ -187,6 +204,7 @@ pub struct Turn {
     pub(crate) reset_for: Option<String>,
     pub content: String,
     pub(crate) routine: bool,
+    pub(crate) mode: Mode,
 }
 
 impl Turn {
@@ -222,12 +240,19 @@ impl Turn {
             reset_for: None,
             content,
             routine,
+            mode: Mode::App,
         }
     }
 
     #[cfg(feature = "test-tools")]
     pub fn test_with_reset_for(mut self, message: String) -> Self {
         self.reset_for = Some(message);
+        self
+    }
+
+    #[cfg(feature = "test-tools")]
+    pub fn test_with_goal_digest(mut self, digest: String) -> Self {
+        self.mode = Mode::Goal { digest };
         self
     }
 
@@ -241,6 +266,7 @@ impl Turn {
             reset_for: self.reset_for.clone(),
             content: self.content.clone(),
             routine: self.routine,
+            mode: self.mode.clone(),
         }
     }
 }
@@ -303,17 +329,6 @@ pub(crate) async fn last_past_limits(
         at_known_limit!("t")
     );
     Ok(tx.query_one(PAST, &[&conversation]).await?.get(0))
-}
-
-/// The turn of message `{message}` in `{conversation}` has completed. `{message}` is a SQL expression for the
-/// message id, and `{conversation}` is a bound parameter or expression for the conversation.
-pub(crate) fn turn_of_message_complete(message: &str, conversation: &str) -> String {
-    format!(
-        "EXISTS (SELECT FROM talk.messages m
-            JOIN talk.turns c ON c.turn_id = m.turn_id
-            WHERE m.message_id = {message}
-              AND c.conversation_id = {conversation} AND c.state = 'complete')"
-    )
 }
 
 pub(crate) fn uid(agent: &AgentId) -> String {
@@ -579,6 +594,7 @@ pub(crate) async fn queue_turn_with_model(
         reset_for: None,
         content: String::new(),
         routine: false,
+        mode: Mode::App,
     })
 }
 
@@ -862,31 +878,37 @@ pub(crate) async fn admit(
                 }
                 None => None,
             };
-            if let Some(destination) = target.direct_goal && !goal::lock_destination(tx, destination, conversation).await? {
-                return Ok(Admission::UnavailableGoal);
-            }
-            let mut native = pointing(target.item);
-            if let Some(source) = &input.source {
-                // Take the goal writers' lock before checking the destination. A source instruction never answers a card.
-                tx.execute(crate::events::LOCK, &[]).await?;
-                let Some(destination) = goal::of_conversation(tx, conversation).await? else {
-                    return Ok(Admission::UnavailableGoal);
-                };
-                if destination.state != "open" || destination.agent != *agent || Some(destination.id.0) != target.item {
-                    return Ok(Admission::UnavailableGoal);
-                }
-                native.get_or_insert_with(|| json!({}))["desk_source"] = json!(source);
-                let turn = goal::admit_words(tx, &destination, &row, id, input, native).await?;
-                insert_note(tx, &turn, "The person attached a saved Desk source. Workers on tasks added this turn receive it separately if allowed. Do not assume they used it.", json!({"note": {"source_attached": true}})).await?;
-                return Ok(Admission::Admitted(turn));
-            }
+            let native = match goal::receive_owner_input(
+                tx,
+                agent,
+                &row,
+                conversation,
+                target.item,
+                target.direct_goal,
+                id,
+                input,
+                pointing(target.item),
+            )
+            .await?
+            {
+                goal::Received::Admitted(turn) => return Ok(Admission::Admitted(turn)),
+                goal::Received::Unavailable => return Ok(Admission::UnavailableGoal),
+                goal::Received::Continue(native) => native,
+            };
+            let mut native = native;
             if let Some(earlier) = retried {
                 native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
             }
-            if target.clarification && let Some(item) = target.item {
+            if target.clarification
+                && let Some(item) = target.item
+            {
                 let open = crate::goals::todo_lock_reply(
-                    tx, crate::goals::TodoId(item), agent, &todo::prefix(conversation),
-                ).await?;
+                    tx,
+                    crate::goals::TodoId(item),
+                    agent,
+                    &todo::prefix(conversation),
+                )
+                .await?;
                 match seen_in(tx, agent, id).await? {
                     Seen::Owner => return Ok(Admission::Duplicate),
                     Seen::Other => return Ok(Admission::IdInUse),
@@ -928,13 +950,27 @@ pub(crate) async fn admit_owner_turn(
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let reply = item.and_then(|_| input.view_reply());
-    let went = todo::heard(
+    let (went, answered) = todo::heard(
         tx,
         conversation,
         item,
         reply.as_deref().unwrap_or_else(|| input.words()),
     )
     .await?;
+    for (keeper, key, answer) in answered {
+        let act = match &key {
+            Some(crate::permissions::ask::todo::Key::Question {
+                kind: crate::permissions::ask::todo::Kind::Clarify,
+                conversation,
+                content_version,
+                secret: None,
+            }) => tool_calls::act_json(tx, *conversation, content_version)
+                .await?
+                .and_then(|v| serde_json::from_value(v).ok()),
+            _ => None,
+        };
+        crate::permissions::ask::grant::grant_act(tx, &keeper, key.as_ref(), &answer, act).await?;
+    }
     let applied = match &input.numbered {
         Some(reply) => lists::heard(tx, agent, conversation, reply).await?,
         None => None,
@@ -982,6 +1018,7 @@ pub(crate) async fn pending_routines(
             reset_for: None,
             content: row.get(3),
             routine: true,
+            mode: Mode::App,
         })
         .collect())
 }
@@ -1211,6 +1248,7 @@ pub async fn test_assemble_open_prompt_with_slot(
         reset_for: None,
         content: String::new(),
         routine,
+        mode: Mode::App,
     };
     let kind = if is_goal { Kind::Goal } else { Kind::App };
     run::assemble_open_prompt(
@@ -1257,6 +1295,7 @@ pub async fn test_world_slot_changed(
         reset_for: None,
         content: String::new(),
         routine,
+        mode: Mode::App,
     };
     let kind = if is_goal { Kind::Goal } else { Kind::App };
     run::world_slot_changed(
@@ -1290,6 +1329,7 @@ pub async fn test_compact_place(
         reset_for: None,
         content: String::new(),
         routine: false,
+        mode: Mode::App,
     };
     Ok(compact::place(tx, &turn, false)
         .await?
