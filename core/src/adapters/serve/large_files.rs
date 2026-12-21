@@ -32,9 +32,9 @@ const DRAINED: usize = 64 * 1024 * 1024;
 const CHUNK: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]
-pub(super) struct Ask {
-    pub(super) sha256: Sha256,
-    pub(super) size: u64,
+pub(crate) struct Ask {
+    pub(crate) sha256: Sha256,
+    pub(crate) size: u64,
 }
 
 pub(super) fn routes() -> Router<Arc<App>> {
@@ -103,14 +103,14 @@ impl FromRequest<Arc<App>> for FileBody {
     }
 }
 
-pub(super) fn size_mismatch() -> Refusal {
+pub(crate) fn size_mismatch() -> Refusal {
     Refusal::unprocessable(
         "size_mismatch",
         "an object already exists at that sha256 with a different size",
     )
 }
 
-pub(super) fn unreachable() -> Refusal {
+pub(crate) fn unreachable() -> Refusal {
     Refusal::new(
         StatusCode::BAD_GATEWAY,
         "large_files_error",
@@ -118,7 +118,7 @@ pub(super) fn unreachable() -> Refusal {
     )
 }
 
-pub(super) fn store_for(app: &App, size: u64) -> Result<&LargeFiles, Refusal> {
+pub(crate) fn store_for(app: &App, size: u64) -> Result<&LargeFiles, Refusal> {
     if size <= POINTER_LIMIT {
         return Err(Refusal::unprocessable(
             "small_file",
@@ -135,7 +135,7 @@ pub(super) fn store_for(app: &App, size: u64) -> Result<&LargeFiles, Refusal> {
 }
 
 /// Checks whether the store already holds `ask`, or answers `202` with a signed upload.
-pub(super) async fn check_or_upload(
+pub(crate) async fn check_or_upload(
     large_files: &LargeFiles,
     bucket: Bucket,
     ask: &Ask,

@@ -20,16 +20,18 @@ pub mod kept;
 pub(crate) mod kinds;
 pub mod lines;
 pub(crate) mod lists;
-mod notice;
+pub(crate) mod notice;
 pub(crate) mod numbered;
 pub(crate) mod period;
 pub(crate) mod picture;
 pub mod point;
 pub mod presend;
+pub mod queries;
 pub(crate) mod records;
 pub(crate) mod references;
 pub(crate) mod repeats;
 pub mod request_parts;
+pub(crate) mod routes;
 pub(crate) mod run;
 pub(crate) mod running;
 pub(crate) mod shells;
@@ -38,7 +40,9 @@ pub(crate) mod speech;
 pub(crate) mod split;
 pub(crate) mod steer;
 pub mod subagent;
+pub mod tool_calls;
 pub(crate) mod tool_notice;
+pub(crate) mod tools;
 pub(crate) mod transfer_show;
 
 pub(crate) use notice::notice_reference;
@@ -928,13 +932,27 @@ pub(crate) async fn admit_owner_turn(
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let reply = item.and_then(|_| input.view_reply());
-    let went = todo::heard(
+    let (went, answered) = todo::heard(
         tx,
         conversation,
         item,
         reply.as_deref().unwrap_or_else(|| input.words()),
     )
     .await?;
+    for (keeper, key, answer) in answered {
+        let act = match &key {
+            Some(crate::permissions::ask::todo::Key::Question {
+                kind: crate::permissions::ask::todo::Kind::Clarify,
+                conversation,
+                content_version,
+                secret: None,
+            }) => tool_calls::act_json(tx, *conversation, content_version)
+                .await?
+                .and_then(|v| serde_json::from_value(v).ok()),
+            _ => None,
+        };
+        crate::permissions::ask::grant::grant_act(tx, &keeper, key.as_ref(), &answer, act).await?;
+    }
     let applied = match &input.numbered {
         Some(reply) => lists::heard(tx, agent, conversation, reply).await?,
         None => None,
