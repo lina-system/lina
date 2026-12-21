@@ -551,23 +551,125 @@ fn strip_line_comment(line: &str) -> &str {
     line
 }
 
+fn scan_stmt_line(
+    line: &str,
+    quote: &mut Option<u8>,
+    raw_hashes: &mut Option<usize>,
+    allow_single_quote: bool,
+) -> i32 {
+    let bytes = line.as_bytes();
+    let mut delta = 0i32;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if let Some(hashes) = *raw_hashes {
+            if bytes[i] == b'"'
+                && i + hashes < bytes.len()
+                && bytes[i + 1..i + 1 + hashes].iter().all(|&b| b == b'#')
+            {
+                *raw_hashes = None;
+                i += 1 + hashes;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(q) = *quote {
+            if bytes[i] == b'\\' {
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            if bytes[i] == q {
+                *quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match bytes[i] {
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => break,
+            b'r' if !allow_single_quote => {
+                let mut hashes = 0usize;
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j] == b'#' {
+                    hashes += 1;
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'"' {
+                    *raw_hashes = Some(hashes);
+                    i = j + 1;
+                } else {
+                    i += 1;
+                }
+            }
+            b'"' | b'`' => {
+                *quote = Some(bytes[i]);
+                i += 1;
+            }
+            b'\'' => {
+                if !allow_single_quote
+                    && (i + 2 >= bytes.len() || (bytes[i + 1] != b'\\' && bytes[i + 2] != b'\''))
+                {
+                    i += 1;
+                    continue;
+                }
+                *quote = Some(b'\'');
+                i += 1;
+            }
+            b'(' | b'[' | b'{' => {
+                delta += 1;
+                i += 1;
+            }
+            b')' | b']' | b'}' => {
+                delta -= 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    delta
+}
+
 fn collect_statements(
     body: &str,
     rust_lifetimes: bool,
     is_assertion: impl Fn(&str) -> bool,
 ) -> Vec<String> {
-    let lines: Vec<&str> = body
-        .lines()
-        .map(|raw| strip_line_comment(raw).trim())
-        .filter(|clean| !clean.is_empty())
-        .collect();
+    let raw_lines: Vec<&str> = body.lines().collect();
     let mut statements = Vec::new();
     let mut current = String::new();
     let mut paren_depth = 0i32;
     let mut active = false;
-    for (idx, clean) in lines.iter().enumerate() {
+    let mut in_quote: Option<u8> = None;
+    let mut in_raw: Option<usize> = None;
+    for (idx, raw) in raw_lines.iter().enumerate() {
+        let prev_in_literal = in_quote.is_some() || in_raw.is_some();
+        if prev_in_literal {
+            if active {
+                current.push('\n');
+                current.push_str(raw);
+            }
+            paren_depth += scan_stmt_line(raw, &mut in_quote, &mut in_raw, !rust_lifetimes);
+            if active && in_quote.is_none() && in_raw.is_none() {
+                let next_chains = raw_lines[idx + 1..]
+                    .iter()
+                    .map(|l| strip_line_comment(l).trim())
+                    .find(|l| !l.is_empty())
+                    .is_some_and(|next| next.starts_with('.'));
+                if paren_depth <= 0 && !next_chains {
+                    statements.push(normalize_statement(&current, rust_lifetimes));
+                    active = false;
+                    current.clear();
+                    paren_depth = 0;
+                }
+            }
+            continue;
+        }
+        let clean = strip_line_comment(raw).trim();
+        if clean.is_empty() {
+            continue;
+        }
         if !active {
             if !is_assertion(clean) {
+                scan_stmt_line(raw, &mut in_quote, &mut in_raw, !rust_lifetimes);
                 continue;
             }
             active = true;
@@ -578,10 +680,14 @@ fn collect_statements(
             current.push(' ');
         }
         current.push_str(clean);
-        paren_depth += paren_delta(clean);
-        let next_chains = lines.get(idx + 1).is_some_and(|next| next.starts_with('.'));
+        paren_depth += scan_stmt_line(clean, &mut in_quote, &mut in_raw, !rust_lifetimes);
+        let next_chains = raw_lines[idx + 1..]
+            .iter()
+            .map(|l| strip_line_comment(l).trim())
+            .find(|l| !l.is_empty())
+            .is_some_and(|next| next.starts_with('.'));
         let continues_dot = clean.ends_with('.') || next_chains;
-        if paren_depth <= 0 && !continues_dot {
+        if in_quote.is_none() && in_raw.is_none() && paren_depth <= 0 && !continues_dot {
             statements.push(normalize_statement(&current, rust_lifetimes));
             active = false;
             current.clear();
@@ -1350,6 +1456,97 @@ fn is_js_assertion(line: &str) -> bool {
     .any(|token| line.contains(token))
 }
 
+fn collect_js_skips(body: &str) -> (bool, Vec<String>) {
+    let bytes = body.as_bytes();
+    let mut i = 0usize;
+    let mut unconditional = false;
+    let mut conditions = Vec::new();
+    let mut can_start_regex = true;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'/' if can_start_regex => {
+                if let Some(end) = skip_js_regex(bytes, i) {
+                    i = end;
+                    can_start_regex = false;
+                } else {
+                    i += 1;
+                    can_start_regex = true;
+                }
+            }
+            b'"' | b'\'' | b'`' => {
+                let q = bytes[i];
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if bytes[i] == q {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                can_start_regex = false;
+            }
+            b't' => {
+                let prev_word = i > 0
+                    && (bytes[i - 1].is_ascii_alphanumeric()
+                        || bytes[i - 1] == b'_'
+                        || bytes[i - 1] == b'$');
+                if !prev_word {
+                    if body[i..].starts_with("test.skip(") {
+                        let open = i + "test.skip".len();
+                        if let Some(end) = matching_paren(body, open) {
+                            let args = body[open + 1..end - 1].trim();
+                            if args.is_empty() {
+                                unconditional = true;
+                            } else {
+                                conditions.push(normalize_statement(&body[i..end], false));
+                            }
+                            i = end;
+                            can_start_regex = false;
+                            continue;
+                        }
+                    } else if body[i..].starts_with("t.skip(")
+                        || body[i..].starts_with("this.skip(")
+                    {
+                        unconditional = true;
+                        let open = i + body[i..].find('(').unwrap();
+                        i = matching_paren(body, open).unwrap_or(open + 1);
+                        can_start_regex = false;
+                        continue;
+                    }
+                }
+                let start = i;
+                i += 1;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+                {
+                    i += 1;
+                }
+                can_start_regex = is_js_regex_keyword(&bytes[start..i]);
+            }
+            b if b.is_ascii_alphabetic() || b == b'_' || b == b'$' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+                {
+                    i += 1;
+                }
+                can_start_regex = is_js_regex_keyword(&bytes[start..i]);
+            }
+            b if !b.is_ascii_whitespace() => {
+                can_start_regex = js_token_allows_regex(b);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    (unconditional, conditions)
+}
+
 fn parse_js(source: &str) -> Vec<ParsedTest> {
     let source = mask_comments(source, CommentStyle::Js, false);
     let source = source.as_str();
@@ -1390,17 +1587,18 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
             expectations.push(table);
         }
         let mut body_skip = false;
+        let mut body_skip_conditions = Vec::new();
         match call.body {
             Some(JsBody::Block(brace_pos)) => {
                 if let Some(end) = matching_brace(source, brace_pos, CommentStyle::Js) {
                     let body = &source[brace_pos + 1..end - 1];
-                    body_skip = body.contains("t.skip(") || body.contains("this.skip(");
+                    (body_skip, body_skip_conditions) = collect_js_skips(body);
                     expectations.extend(collect_statements(body, false, is_js_assertion));
                 }
             }
             Some(JsBody::Expr(expr_start, expr_end)) => {
                 let body = &source[expr_start..expr_end];
-                body_skip = body.contains("t.skip(") || body.contains("this.skip(");
+                (body_skip, body_skip_conditions) = collect_js_skips(body);
                 expectations.extend(collect_statements(body, false, is_js_assertion));
             }
             None => {}
@@ -1421,7 +1619,7 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
                 name: call.name,
                 line: line_number(source, line_start),
                 skipped: parent_skipped || call.skipped || body_skip,
-                skip_conditions: Vec::new(),
+                skip_conditions: body_skip_conditions,
                 expectations,
             },
             parent_only || call.only,
@@ -1553,32 +1751,112 @@ fn paren_delta(line: &str) -> i32 {
     delta
 }
 
-fn collect_python_expectations(body_lines: &[&str]) -> Vec<String> {
+fn strip_python_strings(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'#' {
+            break;
+        }
+        if matches!(bytes[i], b'"' | b'\'') {
+            let q = bytes[i];
+            if i + 2 < bytes.len() && bytes[i + 1] == q && bytes[i + 2] == q {
+                i += 3;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if bytes[i] == q
+                        && i + 2 < bytes.len()
+                        && bytes[i + 1] == q
+                        && bytes[i + 2] == q
+                    {
+                        i += 3;
+                        break;
+                    }
+                    i += 1;
+                }
+            } else {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if bytes[i] == q {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            out.push(b' ');
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn collect_python_body(body_lines: &[&str]) -> (bool, Vec<String>) {
+    let mut body_skip = false;
     let mut statements = Vec::new();
     let mut current = String::new();
     let mut depth = 0i32;
     let mut active = false;
+    let mut in_triple: Option<u8> = None;
     for raw in body_lines {
+        let prev_triple = in_triple;
+        scan_triple_quote_delta(raw, &mut in_triple);
+        if prev_triple.is_some() {
+            if active {
+                current.push('\n');
+                current.push_str(raw);
+                if in_triple.is_none() && depth <= 0 {
+                    statements.push(normalize_statement(&current, false));
+                    active = false;
+                    current.clear();
+                    depth = 0;
+                }
+            }
+            continue;
+        }
         let clean = strip_hash_comment(raw).trim();
         if clean.is_empty() {
             continue;
         }
         if !active {
-            if !is_python_assertion(clean) {
+            let code_only = strip_python_strings(clean);
+            if code_only.contains("pytest.skip(")
+                || code_only.contains("self.skipTest(")
+                || code_only.contains("unittest.SkipTest")
+            {
+                body_skip = true;
+            }
+            if !is_python_assertion(&code_only) {
                 continue;
             }
             active = true;
             current.clear();
             depth = 0;
         }
-        let continued = clean.ends_with('\\');
-        let piece = clean.strip_suffix('\\').unwrap_or(clean).trim();
+        let continued = in_triple.is_none() && clean.ends_with('\\');
+        let piece = if in_triple.is_none() {
+            clean.strip_suffix('\\').unwrap_or(clean).trim()
+        } else {
+            clean
+        };
         if !current.is_empty() && !piece.is_empty() {
             current.push(' ');
         }
         current.push_str(piece);
-        depth += paren_delta(piece);
-        if depth <= 0 && !continued {
+        if in_triple.is_none() {
+            depth += paren_delta(piece);
+        }
+        if in_triple.is_none() && depth <= 0 && !continued {
             statements.push(normalize_statement(&current, false));
             active = false;
             current.clear();
@@ -1588,7 +1866,7 @@ fn collect_python_expectations(body_lines: &[&str]) -> Vec<String> {
     if active && !current.is_empty() {
         statements.push(normalize_statement(&current, false));
     }
-    statements
+    (body_skip, statements)
 }
 
 fn scan_triple_quote_delta(line: &str, state: &mut Option<u8>) {
@@ -1758,7 +2036,14 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
                     .map(|d| normalize_statement(d, false)),
             );
             let mut body_lines = Vec::new();
+            let mut body_triple: Option<u8> = None;
             for next in &lines[idx + 1..] {
+                let prev_body_triple = body_triple;
+                scan_triple_quote_delta(next, &mut body_triple);
+                if prev_body_triple.is_some() {
+                    body_lines.push(*next);
+                    continue;
+                }
                 let nt = next.trim();
                 if nt.is_empty() || nt.starts_with('#') {
                     continue;
@@ -1766,14 +2051,10 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
                 if indent_of(next) <= indent {
                     break;
                 }
-                body_lines.push(nt);
+                body_lines.push(*next);
             }
-            let body_skip = body_lines.iter().any(|l| {
-                l.contains("pytest.skip(")
-                    || l.contains("self.skipTest(")
-                    || l.contains("unittest.SkipTest")
-            });
-            expectations.extend(collect_python_expectations(&body_lines));
+            let (body_skip, body_expectations) = collect_python_body(&body_lines);
+            expectations.extend(body_expectations);
             let key = if classes.is_empty() {
                 name.to_owned()
             } else {
@@ -2459,5 +2740,41 @@ mod tests {
         assert_eq!(go_diff.len(), 1);
         assert_eq!(go_diff[0].change, TestChangeKind::Skipped);
         assert_eq!(go_diff[0].test, "TestCondSkip");
+    }
+
+    #[test]
+    fn multiline_literals_python_body_docstrings_and_js_skip_predicates_are_tracked() {
+        let js_ml_base = "test('tpl', () => {\n  expect(actual).toBe(`hello\nworld`);\n});\n";
+        let js_ml_space = "test('tpl', () => {\n  expect(actual).toBe(`hello world`);\n});\n";
+        let js_ml_diff = diff_file("tpl.test.ts", js_ml_base, js_ml_space, None);
+        assert_eq!(js_ml_diff.len(), 1);
+        assert_eq!(js_ml_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let js_ind_head = "test('tpl', () => {\n  expect(actual).toBe(`hello\n  world`);\n});\n";
+        let js_ind_diff = diff_file("tpl.test.ts", js_ml_base, js_ind_head, None);
+        assert_eq!(js_ind_diff.len(), 1);
+        assert_eq!(js_ind_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let py_base = "def test_body():\n    assert actual == 1\n";
+        let py_doc = "def test_body():\n    \"\"\"\n    assert actual == 1\n    \"\"\"\n";
+        let py_diff = diff_file("test_body.py", py_base, py_doc, None);
+        assert_eq!(py_diff.len(), 1);
+        assert_eq!(py_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let py_ml_base =
+            "def test_ml():\n    assert actual == \"\"\"\n    hello\n    world\n    \"\"\"\n";
+        let py_ml_head =
+            "def test_ml():\n    assert actual == \"\"\"\n    hello world\n    \"\"\"\n";
+        let py_ml_diff = diff_file("test_ml.py", py_ml_base, py_ml_head, None);
+        assert_eq!(py_ml_diff.len(), 1);
+        assert_eq!(py_ml_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let pw_base = "test('frame', async () => {\n  test.skip(false, 'later');\n  expect(1).toBe(1);\n});\n";
+        let pw_head =
+            "test('frame', async () => {\n  test.skip(true, 'later');\n  expect(1).toBe(1);\n});\n";
+        let pw_diff = diff_file("phone-frame.spec.ts", pw_base, pw_head, None);
+        assert_eq!(pw_diff.len(), 1);
+        assert_eq!(pw_diff[0].change, TestChangeKind::Skipped);
+        assert!(diff_file("phone-frame.spec.ts", pw_base, pw_base, None).is_empty());
     }
 }
