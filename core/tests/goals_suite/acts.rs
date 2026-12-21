@@ -988,3 +988,104 @@ async fn late_receipt_finalizes_stopped_checkout_reservation() {
     };
     eq! { balance().await, (35_000_000, 0) };
 }
+
+/// Pre-0349 acts whose content included top-level `node` or `run_id` keep their original unstripped key in
+/// `goals.acts`. Replaying identical content must return the recorded `done`/`outcome_unknown` outcome (and target
+/// that legacy row on retry checks) instead of starting a duplicate act under a new canonical key.
+#[tokio::test]
+async fn legacy_act_keys_with_node_or_run_fields_are_preserved_on_replay() {
+    use sha2::{Digest, Sha256};
+
+    let l = Ledger::new("acts_legacy_key_replay").await;
+    let (_, task) = l.task("pre-0349 act").await;
+    let first = l.run(task).await;
+    let done_content = json!({
+        "account": "acct-a",
+        "destination": "https://pay.example.com/charge",
+        "node": "mac-1",
+        "run_id": "run-old-1",
+        "amount_micros": 10_000_000,
+    });
+    let unknown_content = json!({
+        "account": "acct-a",
+        "destination": "https://mail.example.com/send",
+        "node_id": "node-1",
+        "run": "run-old-2",
+        "text": "hello",
+    });
+    let raw_key = |kind: &str, content: &Value| -> String {
+        let mut keys: Vec<_> = content.as_object().unwrap().keys().collect();
+        keys.sort();
+        let mut map = serde_json::Map::new();
+        for k in keys {
+            map.insert(k.clone(), content[k].clone());
+        }
+        let doc = json!({"content": Value::Object(map), "kind": kind}).to_string();
+        base16ct::lower::encode_string(&Sha256::digest(doc))
+    };
+    let done_legacy = raw_key("payment", &done_content);
+    let unknown_legacy = raw_key("mail_send", &unknown_content);
+    assert_ne!(done_legacy, goals::act_key("payment", &done_content));
+    assert_ne!(
+        unknown_legacy,
+        goals::act_key("mail_send", &unknown_content)
+    );
+
+    ex! {
+        &l.s,
+        "INSERT INTO goals.acts (act_id, task_id, run_id, key, kind, summary, floor, state, result, attempt)
+         VALUES (gen_random_uuid(), $1, $2, $3, 'payment', 'Old paid act', true, 'done', 'paid-old', 1),
+                (gen_random_uuid(), $1, $2, $4, 'mail_send', 'Old unknown act', true, 'outcome_unknown', NULL, 1)",
+        task.0,
+        first.run.0,
+        done_legacy,
+        unknown_legacy
+    };
+    ex! {
+        &l.s,
+        "INSERT INTO goals.act_attempts (act_id, attempt, run_id, claim_generation, state, result)
+         SELECT act_id, attempt, run_id, 0, state, result FROM goals.acts WHERE task_id = $1",
+        task.0
+    };
+
+    let (unknown_id,): (Uuid,) = sh! {
+        &l.s,
+        |tx| {
+            let r = tx
+                .query_one("SELECT act_id FROM goals.acts WHERE key = $1", &[&unknown_legacy])
+                .await?;
+            Ok((r.get(0),))
+        }
+    };
+    l.lose(&first).await;
+    let second = l.run(task).await;
+    let (k1, b1) = l
+        .begin(&second, "payment", &done_content, APPROVED)
+        .await
+        .unwrap();
+    eq! {
+        (k1, b1),
+        (done_legacy, Begun::Done { result: Some("paid-old".to_owned()) })
+    };
+    let (k2, b2) = l
+        .begin(&second, "mail_send", &unknown_content, APPROVED)
+        .await
+        .unwrap();
+    eq! { (k2, b2), (unknown_legacy.clone(), Begun::OutcomeUnknown) };
+    eq! { l.asked.load(Ordering::SeqCst), 0 };
+    eq! { l.count("SELECT count(*) FROM goals.acts").await, 2 };
+
+    // Settling the legacy unknown act and requesting a retry targets the legacy key in `act_retry_target`.
+    l.settle_unread().await;
+    let todo = l.act_todos(unknown_id).await[0].0;
+    l.answer(todo, AGAIN).await;
+    let new = NewAct {
+        kind: "mail_send",
+        summary: SUMMARY,
+        content: &unknown_content,
+    };
+    let target =
+        sh! { &l.s, |tx| goals::act_retry_target(tx, second.run, second.claim, new).await }
+            .unwrap();
+    eq! { target.key, unknown_legacy };
+}

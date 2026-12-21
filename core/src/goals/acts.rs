@@ -464,8 +464,60 @@ fn request_ref(content: &Value, key: &str) -> String {
 /// `node`/`node_id`/`run`/`run_id`), so the same act of a later run has the same key. A receiver that takes an
 /// idempotency key is given this one.
 pub fn act_key(kind: &str, content: &Value) -> String {
-    let fixed = sorted(&json!({"kind": kind, "content": canonical_content(content)})).to_string();
+    key_of(kind, &canonical_content(content))
+}
+
+fn key_of(kind: &str, content: &Value) -> String {
+    let fixed = sorted(&json!({"kind": kind, "content": content})).to_string();
     base16ct::lower::encode_string(&Sha256::digest(fixed))
+}
+
+/// Returns the pre-0349 key when `content` carries top-level `node`/`node_id`/`run`/`run_id`, so an act recorded
+/// before those fields were stripped is still matched when identical content is replayed.
+fn legacy_act_key(kind: &str, content: &Value) -> Option<String> {
+    let canonical = canonical_content(content);
+    if canonical == *content {
+        return None;
+    }
+    let legacy = key_of(kind, content);
+    (legacy != key_of(kind, &canonical)).then_some(legacy)
+}
+
+async fn find_act(
+    tx: &Transaction<'_>,
+    task: Uuid,
+    new: NewAct<'_>,
+) -> Result<(String, Option<tokio_postgres::Row>), StoreError> {
+    let canonical = act_key(new.kind, new.content);
+    let canon_row = tx
+        .query_opt(ROW, &[&task, &canonical, &BY_PERSON_AGAIN])
+        .await?;
+    let Some(legacy) = legacy_act_key(new.kind, new.content) else {
+        return Ok((canonical, canon_row));
+    };
+    if canon_row
+        .as_ref()
+        .is_some_and(|row| row.get::<_, &str>(2) != "failed")
+    {
+        return Ok((canonical, canon_row));
+    }
+    let legacy_row = tx
+        .query_opt(ROW, &[&task, &legacy, &BY_PERSON_AGAIN])
+        .await?;
+    // Never start a new act under the canonical key while a pre-upgrade row for the same content is active, done, or unknown.
+    if legacy_row
+        .as_ref()
+        .is_some_and(|row| row.get::<_, &str>(2) != "failed")
+    {
+        return Ok((legacy, legacy_row));
+    }
+    if canon_row.is_some() {
+        return Ok((canonical, canon_row));
+    }
+    if legacy_row.is_some() {
+        return Ok((legacy, legacy_row));
+    }
+    Ok((canonical, None))
 }
 
 async fn holder(
@@ -515,8 +567,7 @@ pub async fn act_begin(
     let Some((task, claim_generation)) = holder(tx, run, claim).await? else {
         return Ok(None);
     };
-    let key = act_key(new.kind, new.content);
-    let existing = tx.query_opt(ROW, &[&task, &key, &BY_PERSON_AGAIN]).await?;
+    let (key, existing) = find_act(tx, task, new).await?;
     let answer = match &existing {
         Some(row) if row.get::<_, &str>(2) == "done" => Begun::Done { result: row.get(3) },
         Some(row) if row.get::<_, &str>(2) != "failed" => Begun::OutcomeUnknown,
@@ -595,8 +646,7 @@ pub async fn act_retry_target(
     let Some((task, _)) = holder(tx, run, claim).await? else {
         return Ok(None);
     };
-    let key = act_key(new.kind, new.content);
-    let Some(row) = tx.query_opt(ROW, &[&task, &key, &BY_PERSON_AGAIN]).await? else {
+    let (key, Some(row)) = find_act(tx, task, new).await? else {
         return Ok(None);
     };
     if !row.get::<_, bool>(13) {
