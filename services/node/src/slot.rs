@@ -960,6 +960,19 @@ where
             Ok(ProcessSweep::Gone | ProcessSweep::Mismatched) => {
                 reclaimed_keys.insert((ObjectKind::Process, id, run, claim_gen));
             }
+            Ok(ProcessSweep::ExecutableChanged) => {
+                record_remaining(
+                    &mut outcomes,
+                    &mut report.remaining_ids,
+                    &mut report.errors,
+                    key,
+                    id,
+                    Some(format!(
+                        "process {} executable changed while pid and start time match; retaining entry",
+                        identity.pid
+                    )),
+                );
+            }
             Ok(ProcessSweep::LeaderGone) => {
                 match process_table.group_members_present(identity.pid) {
                     Ok(Some(false)) => {

@@ -793,17 +793,41 @@ fn unresolved_process_retains_retryable_entry_while_unrelated_leftovers_are_recl
             },
         )
         .unwrap();
+    // Simulate a worker that exec'd `/bin/sh` -> `/bin/sleep` (same boot/pid/start_ticks).
+    ledger
+        .record_process(
+            "pid:3004",
+            &owner,
+            ProcessIdentity {
+                boot_id: "boot-1".into(),
+                pid: 3004,
+                start_ticks: 444,
+                executable: "/bin/sh".into(),
+            },
+        )
+        .unwrap();
 
     let table = FakeTable {
         boot_id: "boot-1".into(),
         entries: Mutex::new(
-            [(
-                3003,
-                Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "unreadable",
-                )),
-            )]
+            [
+                (
+                    3003,
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "unreadable",
+                    )),
+                ),
+                (
+                    3004,
+                    Ok(Some(ProcessIdentity {
+                        boot_id: "boot-1".into(),
+                        pid: 3004,
+                        start_ticks: 444,
+                        executable: "/bin/sleep".into(),
+                    })),
+                ),
+            ]
             .into_iter()
             .collect(),
         ),
@@ -816,17 +840,26 @@ fn unresolved_process_retains_retryable_entry_while_unrelated_leftovers_are_recl
     assert!(table.signals.lock().unwrap().is_empty());
     assert_eq!(report.removed_containers.len(), 1);
     assert!(!temp.root.exists());
-    assert_eq!(report.remaining_ids, vec!["pid:3003".to_owned()]);
+    assert_eq!(
+        report.remaining_ids,
+        vec!["pid:3003".to_owned(), "pid:3004".to_owned()]
+    );
     assert!(report.reports.iter().any(|r| {
         r.phase == ResourcePhase::Reclaiming
             && r.cleanup_error
                 .as_deref()
-                .is_some_and(|e| e.contains("unreadable"))
+                .is_some_and(|e| e.contains("unreadable") && e.contains("executable changed"))
     }));
     let kept = ledger.read_all().unwrap();
-    assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].id, "pid:3003");
-    assert_eq!(kept[0].phase, ResourcePhase::Reclaiming);
+    assert_eq!(kept.len(), 2);
+    assert!(
+        kept.iter()
+            .any(|e| e.id == "pid:3003" && e.phase == ResourcePhase::Reclaiming)
+    );
+    assert!(
+        kept.iter()
+            .any(|e| e.id == "pid:3004" && e.phase == ResourcePhase::Reclaiming)
+    );
 }
 
 #[tokio::test]

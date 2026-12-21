@@ -60,8 +60,10 @@ pub enum ProcessSweep {
     Gone,
     /// Same boot: leader is gone or returned ESRCH; callers must verify process-group descendants exited.
     LeaderGone,
-    /// Current process at `pid` has a different identity; ruled out with zero signals.
+    /// Current process at `pid` has a different boot, pid, or start time; ruled out with zero signals.
     Mismatched,
+    /// Same `(boot_id, pid, start_ticks)` with a different executable (e.g. `exec`); zero signals, exit unproven.
+    ExecutableChanged,
     /// Identity matched and signal was delivered through the stable handle.
     Signaled,
 }
@@ -109,6 +111,13 @@ pub fn signal_if_matches(
     let Some(actual) = handle.identity()? else {
         return Ok(ProcessSweep::LeaderGone);
     };
+    if actual.boot_id == expected.boot_id
+        && actual.pid == expected.pid
+        && actual.start_ticks == expected.start_ticks
+        && actual.executable != expected.executable
+    {
+        return Ok(ProcessSweep::ExecutableChanged);
+    }
     if actual != *expected {
         return Ok(ProcessSweep::Mismatched);
     }
@@ -607,7 +616,7 @@ mod tests {
         );
         assert!(signals.lock().unwrap().is_empty());
 
-        // Different executable: mismatched, zero signals.
+        // Different executable with same (boot_id, pid, start_ticks): exec, zero signals, exit unproven.
         let diff_exe = ProcessIdentity {
             executable: "/usr/bin/unrelated".to_owned(),
             ..expected.clone()
@@ -620,7 +629,7 @@ mod tests {
         };
         assert_eq!(
             signal_if_matches(&expected, &table_exe, ProcSignal::Kill).unwrap(),
-            ProcessSweep::Mismatched
+            ProcessSweep::ExecutableChanged
         );
         assert!(signals.lock().unwrap().is_empty());
     }
