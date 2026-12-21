@@ -849,3 +849,57 @@ async fn roster_briefing_and_consolidation_use_active_person_and_skip_group_page
     .await;
     assert_eq!(group_compiled, "group stale compiled");
 }
+
+#[tokio::test]
+async fn two_people_and_a_group_open_same_notebook_idea_independently() {
+    let (db, o) = open_owner("holder_notebook_idea").await;
+    let s = seed_world(&o).await;
+    let app = agent(&db, "alpha").await;
+
+    let open = async |holder: &str| {
+        exec(&app, "BEGIN").await;
+        as_holder(&app, Some(holder), None).await;
+        let id: Uuid = one(
+            &app,
+            "INSERT INTO memory.notebook (agent_id, idea, expected)
+             VALUES (public.lina_current_agent(), 'Same Idea', 'expected')
+             ON CONFLICT DO NOTHING RETURNING id",
+            &[],
+        )
+        .await;
+        exec(&app, "COMMIT").await;
+        id
+    };
+    let group_id: Uuid = one(
+        &o,
+        "INSERT INTO memory.notebook (agent_id, holder, idea, expected)
+         VALUES ('alpha', $1, 'Same Idea', 'group expected') RETURNING id",
+        &[&s.shared_group],
+    )
+    .await;
+    let owner_id = open("owner").await;
+    let other_id = open(&s.other_holder).await;
+    assert_ne!(owner_id, other_id);
+    assert_ne!(other_id, group_id);
+
+    exec(&app, "BEGIN").await;
+    as_holder(&app, Some(&s.other_holder), None).await;
+    let dup = app
+        .query_opt(
+            "INSERT INTO memory.notebook (agent_id, idea, expected)
+             VALUES (public.lina_current_agent(), 'same idea', 'other')
+             ON CONFLICT DO NOTHING RETURNING id",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(dup.is_none());
+    let existing: Uuid = one(
+        &app,
+        "SELECT id FROM memory.notebook WHERE memory.fold(idea) = memory.fold('same idea') AND holder = public.lina_current_person()",
+        &[],
+    )
+    .await;
+    assert_eq!(existing, other_id);
+    exec(&app, "COMMIT").await;
+}

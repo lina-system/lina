@@ -210,6 +210,10 @@ ALTER TABLE memory.pages
     DROP CONSTRAINT pages_agent_id_person_key,
     ADD CONSTRAINT pages_agent_id_person_holder_key UNIQUE (agent_id, person, holder);
 
+-- Allow different holders to open notebook entries about the same idea independently.
+DROP INDEX memory.notebook_idea;
+CREATE UNIQUE INDEX notebook_idea ON memory.notebook (agent_id, holder, memory.fold(idea));
+
 -- Goals, to-dos, and decisions are visible only in owner conversations (lina#144).
 DO $$
 DECLARE
