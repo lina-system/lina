@@ -1566,6 +1566,65 @@ async fn forget_line_preserves_kept_hit_sharing_suffix_in_paginated_search_slice
 }
 
 #[tokio::test]
+async fn forget_line_redacts_unicode_linebreak_excerpt_in_open_msg_copy() {
+    const PART_A: &str = "Rowan hides turquoise beads";
+    const PART_B: &str = "beneath the cedar sill";
+    const PART_C: &str = "beside the brass bell.";
+    const FACT_KEPT: &str = "Rowan keeps wool scarves in the closet.";
+    let fact_gone = format!("{PART_A}\u{2028}{PART_B}\u{2029}{PART_C}");
+    let db = alpha_db("talk_forget_unicode_breaks_open_msg");
+    page(&db, PAGE, "*", "").await;
+    let gone_id = line(&db, PAGE, "agent", &fact_gone).await;
+    let kept_id = line(&db, PAGE, "agent", FACT_KEPT).await;
+    let gone_ref = format!("line:{gone_id}");
+    let kept_ref = format!("line:{kept_id}");
+
+    let (_, core) = run(
+        &db,
+        rs! { rcall!("call_search_ubr", search {"query": "Rowan"}), says("Found both.") },
+    );
+    say_ok(&core, "Search Rowan.").await;
+    drop(core);
+
+    let search_uid: String = db_one(
+        &db,
+        "SELECT uid FROM talk.messages WHERE tool_call_id = 'call_search_ubr'",
+    )
+    .await;
+    let open_ref = format!("msg:{search_uid}");
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_ubr", open {"ref": &open_ref}),
+            says("Opened search result."),
+            rcall!("call_forget_ubr", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Open the search result.").await;
+    let before = m.requests();
+    let opened_before = vs(paired_tool_result(&before[1], "call_open_ubr"), "content");
+    has! { opened_before; PART_A, PART_B, PART_C, FACT_KEPT };
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let after_forget = m.requests().last().unwrap().clone();
+    lacks! { &after_forget.body.to_string(); PART_A, PART_B, PART_C };
+    let opened_after = vs(
+        paired_tool_result(&after_forget, "call_open_ubr"),
+        "content",
+    );
+    has! { opened_after; "This item was forgotten.", FACT_KEPT, &kept_ref };
+    drop(core);
+
+    let (restarted, core) = run(&db, rs! { says("Ready.") });
+    say_ok(&core, "Resume.").await;
+    let body = restarted.requests()[0].body.to_string();
+    lacks! { &body; PART_A, PART_B, PART_C };
+    has! { &body; "This item was forgotten.", FACT_KEPT };
+}
+
+#[tokio::test]
 async fn forget_line_redacts_paginated_open_page_msg_copy() {
     const FACT_GONE_FIRST: &str = "Rowan hides opal compasses under the hearth.";
     const FACT_KEPT_MID: &str = "Rowan keeps brass lanterns beside the pantry.";

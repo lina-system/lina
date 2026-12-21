@@ -352,7 +352,8 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION talk.json_encode_span_map(text, jsonb, integer) FROM PUBLIC;
 
--- Mirror open.rs's <external-data> fence escaping while shifting 1-based span offsets accordingly.
+-- Mirror quoted::block's <external-data> fence escaping and Unicode line-break normalization
+-- (core/src/platform/quoted.rs) while shifting 1-based span offsets accordingly.
 CREATE FUNCTION talk.escape_external_with_spans(
     raw text,
     spans jsonb
@@ -361,10 +362,13 @@ CREATE FUNCTION talk.escape_external_with_spans(
 DECLARE
     rest text := raw;
     out_text text := '';
+    norm_text text := '';
     tag text;
     tag_pos integer;
     orig_pos integer := 1;
     lt_positions integer[] := '{}';
+    rn_positions integer[] := '{}';
+    rn_pos integer;
     shifted jsonb := '[]'::jsonb;
     elem jsonb;
     s integer;
@@ -372,6 +376,8 @@ DECLARE
     shift_s integer;
     shift_e integer;
     lt_p integer;
+    rn_p integer;
+    max_end integer;
 BEGIN
     LOOP
         tag := substring(rest FROM '(?i)<\s*/?\s*external-data');
@@ -382,26 +388,92 @@ BEGIN
         rest := substr(rest, tag_pos + length(tag));
         orig_pos := orig_pos + tag_pos + length(tag) - 1;
     END LOOP;
-    IF cardinality(lt_positions) = 0 THEN
-        RETURN jsonb_build_object('text', raw, 'spans', coalesce(spans, '[]'::jsonb));
-    END IF;
     out_text := out_text || rest;
-    FOR elem IN SELECT value FROM jsonb_array_elements(coalesce(spans, '[]'::jsonb)) LOOP
-        s := (elem ->> 0)::integer;
-        e := (elem ->> 1)::integer;
-        shift_s := 0;
-        shift_e := 0;
-        FOREACH lt_p IN ARRAY lt_positions LOOP
-            IF lt_p < s THEN
-                shift_s := shift_s + 3;
-            END IF;
-            IF lt_p < e THEN
-                shift_e := shift_e + 3;
-            END IF;
+
+    -- Shift spans for < -> &lt; before measuring CRLF offsets in out_text coordinates.
+    IF cardinality(lt_positions) > 0 THEN
+        FOR elem IN SELECT value FROM jsonb_array_elements(coalesce(spans, '[]'::jsonb)) LOOP
+            s := (elem ->> 0)::integer;
+            e := (elem ->> 1)::integer;
+            shift_s := 0;
+            shift_e := 0;
+            FOREACH lt_p IN ARRAY lt_positions LOOP
+                IF lt_p < s THEN
+                    shift_s := shift_s + 3;
+                END IF;
+                IF lt_p < e THEN
+                    shift_e := shift_e + 3;
+                END IF;
+            END LOOP;
+            shifted := shifted || jsonb_build_array(jsonb_build_array(s + shift_s, e + shift_e, elem ->> 2));
         END LOOP;
-        shifted := shifted || jsonb_build_array(jsonb_build_array(s + shift_s, e + shift_e, elem ->> 2));
-    END LOOP;
-    RETURN jsonb_build_object('text', out_text, 'spans', shifted);
+    ELSE
+        shifted := coalesce(spans, '[]'::jsonb);
+    END IF;
+
+    -- Collapse CRLF -> LF (length 2 -> 1), recording each CRLF start in out_text coordinates.
+    IF strpos(out_text, E'\r\n') > 0 THEN
+        rest := out_text;
+        orig_pos := 1;
+        LOOP
+            rn_pos := strpos(rest, E'\r\n');
+            EXIT WHEN rn_pos = 0;
+            rn_positions := array_append(rn_positions, orig_pos + rn_pos - 1);
+            norm_text := norm_text || substr(rest, 1, rn_pos - 1) || E'\n';
+            rest := substr(rest, rn_pos + 2);
+            orig_pos := orig_pos + rn_pos + 1;
+        END LOOP;
+        norm_text := norm_text || rest;
+        out_text := norm_text;
+    END IF;
+
+    -- Normalize remaining single-char Unicode line breaks from quoted::BREAKS (1 -> 1 char).
+    out_text := translate(
+        out_text,
+        E'\r\x0b\x0c\x1c\x1d\x1e' || chr(133) || chr(8232) || chr(8233),
+        repeat(E'\n', 9)
+    );
+    -- quoted::split drops a single trailing break.
+    IF right(out_text, 1) = E'\n' THEN
+        out_text := substr(out_text, 1, length(out_text) - 1);
+    END IF;
+
+    IF cardinality(rn_positions) = 0 THEN
+        max_end := length(out_text) + 1;
+        IF EXISTS (
+            SELECT 1 FROM jsonb_array_elements(shifted) AS t(value)
+            WHERE (value ->> 0)::integer > max_end OR (value ->> 1)::integer > max_end
+        ) THEN
+            shifted := coalesce((
+                SELECT jsonb_agg(jsonb_build_array(
+                    least((value ->> 0)::integer, max_end),
+                    least((value ->> 1)::integer, max_end),
+                    value ->> 2
+                ))
+                FROM jsonb_array_elements(shifted) AS t(value)
+            ), '[]'::jsonb);
+        END IF;
+        RETURN jsonb_build_object('text', out_text, 'spans', shifted);
+    END IF;
+
+    max_end := length(out_text) + 1;
+    RETURN jsonb_build_object(
+        'text', out_text,
+        'spans', coalesce((
+            SELECT jsonb_agg(jsonb_build_array(
+                least(
+                    (value ->> 0)::integer - (SELECT count(*)::integer FROM unnest(rn_positions) AS p WHERE p < (value ->> 0)::integer),
+                    max_end
+                ),
+                least(
+                    (value ->> 1)::integer - (SELECT count(*)::integer FROM unnest(rn_positions) AS p WHERE p < (value ->> 1)::integer),
+                    max_end
+                ),
+                value ->> 2
+            ))
+            FROM jsonb_array_elements(shifted) AS t(value)
+        ), '[]'::jsonb)
+    );
 END $$;
 REVOKE ALL ON FUNCTION talk.escape_external_with_spans(text, jsonb) FROM PUBLIC;
 
