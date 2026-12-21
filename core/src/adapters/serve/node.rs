@@ -109,6 +109,8 @@ struct Poll {
     free_gpus: Vec<u32>,
     tools: Vec<String>,
     claims: Vec<Held>,
+    #[serde(default)]
+    reclaims: Vec<live::CleanupReport>,
     exited: Option<Vec<Exited>>,
     facts: nodes::Facts,
     #[serde(default)]
@@ -179,6 +181,8 @@ struct Given {
     kit_settings_rev: Option<i32>,
     run: Uuid,
     claim: Uuid,
+    #[serde(default)]
+    claim_generation: i64,
     supports_command_until: bool,
     supports_end_report: bool,
     activity_after: i64,
@@ -623,6 +627,7 @@ async fn give(
         checkpoint: None,
         run: claimed.run.0,
         claim: claimed.claim.0,
+        claim_generation: claimed.claim_generation,
         supports_command_until: true,
         supports_end_report: true,
         activity_after,
@@ -697,13 +702,17 @@ async fn handed(
                 }
             };
             let vault = vault.expect("only a vault reads a value");
+            let agent: String = tx.query_one(AGENT, &[&run.0]).await?.get(0);
             for (entry, used) in entries.iter().zip(&used) {
                 let row = SecretUse {
                     action: SecretAction::Use(&entry.field),
                     title: &entry.item,
                     item: &used.item,
                     vault: vault.name(),
-                    by: SecretBy::Run(run),
+                    by: SecretBy::Run {
+                        run: run.0,
+                        agent: &agent,
+                    },
                 };
                 permissions::secret_use(tx, row).await?;
             }
@@ -1208,6 +1217,12 @@ async fn poll(
 ) -> JsonRes<Answer> {
     let token = bearer(&headers)?;
     if let RequestPoll::Regular(poll) = &request {
+        if poll.reclaims.iter().any(|r| r.claim_generation < 0) {
+            return Err(Refusal::unprocessable(
+                "invalid_reclaim",
+                "claim_generation must be non-negative",
+            ));
+        }
         match &poll.live {
             Some(live) => live.validate()?,
             None if poll.room.is_none() => {
@@ -1502,7 +1517,8 @@ async fn poll(
         })
         .await?
         .ok_or_else(unauthorized)?;
-    if let RequestPoll::Regular(_) = request {
+    if let RequestPoll::Regular(poll) = &request {
+        reports.record_reclaims(machine, &poll.reclaims);
         reports.record(machine, received, offer);
     }
     let queue_epoch = idle.map(|idle| idle.register(&mut reports));

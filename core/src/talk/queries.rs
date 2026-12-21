@@ -156,9 +156,13 @@ const REMEMBER_SOURCE: &str = "SELECT m.message_id,
 // A steer shares the original turn. As in talk::kinds, cite the person's newest message.
 const RULE_SOURCE: &str = "SELECT uid, (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
     FROM jsonb_array_elements(native #> '{input,parts}') WITH ORDINALITY AS p(part,n)
-    WHERE part->>'type'='text') FROM talk.messages
+    WHERE part->>'type'='text'),
+    coalesce(nullif(btrim(speaker_ref), ''), speaker)
+    FROM talk.messages
     WHERE turn_id=$1 AND role='user' AND speaker='owner' AND grade='owner' AND forgotten_at IS NULL
-      AND NOT native ? 'answers' ORDER BY message_id DESC LIMIT 1 FOR UPDATE";
+      AND NOT native ? 'answers'
+      AND (native ?| array['skills','machines','hook','ended','kinds','awaiting','note']) IS NOT TRUE
+    ORDER BY message_id DESC LIMIT 1 FOR UPDATE";
 
 const MESSAGE_ORIGINS: &str =
     "SELECT 'msg:' || m.uid, concat(coalesce(m.author, m.speaker_ref, m.speaker),
@@ -485,11 +489,11 @@ pub(crate) async fn remember_source_message(
 pub(crate) async fn rule_source_message(
     tx: &Transaction<'_>,
     turn: Uuid,
-) -> Result<Option<(String, Option<String>)>, StoreError> {
+) -> Result<Option<(String, Option<String>, String)>, StoreError> {
     Ok(tx
         .query_opt(RULE_SOURCE, &[&turn])
         .await?
-        .map(|r| (r.get(0), r.get(1))))
+        .map(|r| (r.get(0), r.get(1), r.get(2))))
 }
 
 pub(crate) async fn message_origins(
