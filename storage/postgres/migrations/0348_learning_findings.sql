@@ -773,10 +773,12 @@ DECLARE
     v_fid uuid;
     v_live_sources integer;
 BEGIN
-    SELECT coalesce(array_agg(DISTINCT finding_id), '{}'),
-           coalesce(array_agg(DISTINCT span_id), '{}')
+    -- Ignore cleanup deletes of provenance links whose backing memory.spans row still exists.
+    SELECT coalesce(array_agg(DISTINCT r.finding_id), '{}'),
+           coalesce(array_agg(DISTINCT r.span_id), '{}')
     INTO v_affected_findings, v_deleted_spans
-    FROM removed;
+    FROM removed AS r
+    WHERE NOT EXISTS (SELECT 1 FROM memory.spans AS sp WHERE sp.span_id = r.span_id);
 
     IF cardinality(v_affected_findings) = 0 THEN
         RETURN NULL;
@@ -789,6 +791,7 @@ BEGIN
         FROM removed AS r
         JOIN memory.finding_versions AS fv
           ON fv.finding_id = r.finding_id AND fv.version = r.version
+        WHERE NOT EXISTS (SELECT 1 FROM memory.spans AS sp WHERE sp.span_id = r.span_id)
         GROUP BY fv.finding_id, fv.version, fv.title, fv.passages
         ORDER BY fv.finding_id, fv.version
     LOOP
@@ -821,6 +824,17 @@ BEGIN
             withdrawn_at = coalesce(withdrawn_at, now())
         WHERE finding_id = v_rec.finding_id AND version = v_rec.version;
 
+        -- Drop provenance rows belonging to scrubbed passages so surviving links to other
+        -- sources cannot keep an emptied finding active or its proposal open.
+        DELETE FROM memory.finding_version_spans AS fvs
+        WHERE fvs.finding_id = v_rec.finding_id
+          AND fvs.version = v_rec.version
+          AND NOT EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements(v_surviving) AS kept
+              WHERE coalesce(kept->>'id', '') = fvs.passage_key
+          );
+
         UPDATE memory.finding_versions
         SET previous_summary = v_fields.summary
         WHERE finding_id = v_rec.finding_id AND base_version = v_rec.version;
@@ -843,10 +857,7 @@ BEGIN
             SET state = 'withdrawn',
                 title = '',
                 body = '',
-                evidence_span_ids = ARRAY(
-                    SELECT sid FROM unnest(evidence_span_ids) AS sid
-                    WHERE NOT (sid = ANY(v_deleted_spans))
-                ),
+                evidence_span_ids = '{}',
                 updated_at = now()
             WHERE finding_id = v_fid;
 
@@ -854,13 +865,16 @@ BEGIN
             SET state = 'withdrawn', summary = ''
             WHERE finding_id = v_fid;
         ELSE
-            UPDATE learning.proposals
-            SET evidence_span_ids = ARRAY(
-                    SELECT sid FROM unnest(evidence_span_ids) AS sid
-                    WHERE NOT (sid = ANY(v_deleted_spans))
-                ),
+            UPDATE learning.proposals AS lp
+            SET evidence_span_ids = coalesce((
+                    SELECT array_agg(DISTINCT fvs.span_id ORDER BY fvs.span_id)
+                    FROM memory.findings AS f
+                    JOIN memory.finding_version_spans AS fvs
+                      ON fvs.finding_id = f.finding_id AND fvs.version = f.current_version
+                    WHERE f.finding_id = v_fid
+                ), '{}'),
                 updated_at = now()
-            WHERE finding_id = v_fid AND evidence_span_ids && v_deleted_spans;
+            WHERE lp.finding_id = v_fid AND lp.evidence_span_ids && v_deleted_spans;
         END IF;
     END LOOP;
 

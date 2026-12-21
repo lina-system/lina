@@ -1637,3 +1637,135 @@ async fn knowledge_replacement_invalidates_compiled_and_reconciles_contested_par
     );
     assert!(published.contains("ResolvedSideC value is 30."));
 }
+
+#[tokio::test]
+async fn three_source_finding_withdraws_when_all_passages_are_scrubbed_and_keeps_unrelated_siblings()
+ {
+    let db = db_init("learn_three_source_wd", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+    let conv3 = open_conv(&o, "alpha", "goal").await;
+
+    let (_, src1, sp1, _) =
+        seed_source_span(&o, &s, "alpha", conv1, "ts-1", "Source one secret", 0, 17).await;
+    let (_, _, sp2, _) =
+        seed_source_span(&o, &s, "alpha", conv2, "ts-2", "Source two clean", 0, 16).await;
+    let (_, _, sp3, _) =
+        seed_source_span(&o, &s, "alpha", conv3, "ts-3", "Source three clean", 0, 18).await;
+
+    // Finding A: default-style passages all cite [sp1, sp2, sp3].
+    // Finding B: step:1 cites [sp1, sp2] while summary and step:2 cite [sp2, sp3] only.
+    let all_three = json!([
+        {"id":"summary","field":"summary","text":"All three summary","by":"review","span_ids":[sp1, sp2, sp3]},
+        {"id":"step:1","field":"step","text":"All three step","by":"review","span_ids":[sp1, sp2, sp3]},
+    ]);
+    let partial = json!([
+        {"id":"summary","field":"summary","text":"Partial surviving summary","by":"review","span_ids":[sp2, sp3]},
+        {"id":"step:1","field":"step","text":"Dropped step using source one","by":"review","span_ids":[sp1, sp2]},
+        {"id":"step:2","field":"step","text":"Surviving step using two and three","by":"review","span_ids":[sp2, sp3]},
+    ]);
+    let (fid_all, fid_partial): (Uuid, Uuid) = sc! { &s, "alpha", |tx| {
+        let rev_id: Uuid = tx.query_one(
+            "INSERT INTO learning.reviews (status, reason_code, evidence, rationale, reached_model)
+             VALUES ('kept', 'pattern_kept', '[]'::jsonb, 'ok', true) RETURNING review_id",
+            &[],
+        ).await?.get(0);
+        let fid_all: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('three-all', $2, 'Three all', $1, NULL)",
+            &[&all_three, &rev_id],
+        ).await?.get(0);
+        tx.execute(
+            "SELECT * FROM learning.upsert_proposal($1, 'branch_pr', 'org/repo', 'library/skills/all/SKILL.md', false, 'All proposal', 'Body', $2, $3)",
+            &[&fid_all, &rev_id, &vec![sp1, sp2, sp3]],
+        ).await?;
+        let fid_partial: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('three-partial', $2, 'Three partial', $1, NULL)",
+            &[&partial, &rev_id],
+        ).await?.get(0);
+        tx.execute(
+            "SELECT * FROM learning.upsert_proposal($1, 'branch_pr', 'org/repo', 'library/skills/part/SKILL.md', false, 'Partial proposal', 'Body', $2, $3)",
+            &[&fid_partial, &rev_id, &vec![sp1, sp2, sp3]],
+        ).await?;
+        Ok((fid_all, fid_partial))
+    }};
+
+    crate::forget::insert_turn_msg(
+        &o,
+        conv1,
+        "alpha",
+        "running",
+        "alpha:ts-order",
+        Some("person:owner"),
+        &format!("Forget source:{src1}."),
+    )
+    .await;
+    let order_turn: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:ts-order'"
+    );
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("alpha"),
+        order_turn,
+        &[TargetRef::Source(src1)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    // Finding A lost every passage, so stale provenance links are removed and both finding & proposal withdraw.
+    let all_status: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid_all
+    );
+    eq!(all_status, "withdrawn");
+    eq!(
+        cnt!(
+            o,
+            "memory.finding_version_spans WHERE finding_id = $1",
+            fid_all
+        ),
+        0
+    );
+    let (pa_state, pa_title, pa_body, pa_spans): (String, String, String, Vec<i64>) = {
+        let r = o
+            .query_one(
+                "SELECT state, title, body, evidence_span_ids FROM learning.proposals WHERE finding_id = $1",
+                &[&fid_all],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1), r.get(2), r.get(3))
+    };
+    eq!(pa_state, "withdrawn");
+    eq!(pa_title, "");
+    eq!(pa_body, "");
+    assert!(pa_spans.is_empty());
+
+    // Finding B drops only step:1; summary and step:2 (sharing sp2 with step:1) stay intact and active.
+    let part_status: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid_partial
+    );
+    eq!(part_status, "active");
+    let pv = sc! { &s, "alpha", |tx| findings::read_version(tx, fid_partial, 1).await }.unwrap();
+    eq!(pv.summary, "Partial surviving summary");
+    eq!(pv.steps, vec!["Surviving step using two and three"]);
+    let (pp_state, pp_spans): (String, Vec<i64>) = {
+        let r = o
+            .query_one(
+                "SELECT state, evidence_span_ids FROM learning.proposals WHERE finding_id = $1",
+                &[&fid_partial],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1))
+    };
+    eq!(pp_state, "open");
+    eq!(pp_spans, vec![sp2, sp3]);
+}
