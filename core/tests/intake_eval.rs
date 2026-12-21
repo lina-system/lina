@@ -334,3 +334,81 @@ async fn eval_runs_rules_and_mock_model_and_records_usage_ledger() {
         assert!(!row.get::<_, bool>(4));
     }
 }
+
+#[tokio::test]
+async fn omitted_context_matches_empty_context_and_outside_what_overrides_text() {
+    let omitted = parse_sample(
+        r#"{"id":"omitted","source":"agent","text":"Need a decision on rollout.","expected":{"route":"pass"}}"#,
+    )
+    .expect("omitted context parses");
+    let empty = parse_sample(
+        r#"{"id":"empty","source":"agent","text":"Need a decision on rollout.","context":{},"expected":{"route":"pass"}}"#,
+    )
+    .expect("empty context parses");
+    assert_eq!(omitted[0].context, empty[0].context);
+    assert!(omitted[0].context.sender_on_roster);
+
+    let override_item = parse_sample(
+        &json!({
+            "id": "override",
+            "source": "outside",
+            "text": "stale wrapper text",
+            "context": {
+                "outside": {
+                    "who": "vendor@example.com",
+                    "when": "2026-12-14T10:00:00Z",
+                    "what": "Contract renewal migration checklist in Rust repo",
+                    "source_id": "mail-override",
+                    "channel": "mail"
+                }
+            },
+            "expected": {"route": "owner_todo", "agent": "contracts"}
+        })
+        .to_string(),
+    )
+    .expect("outside override parses");
+
+    let mut config = IntakeConfig::default();
+    config.outside_rules.push(lina_core::intake::OutsideRule {
+        name: "vendor-contract".into(),
+        version: "v1".into(),
+        channel: Some("mail".into()),
+        sender: Some("vendor@example.com".into()),
+        contains: Some("contract renewal".into()),
+        route: Route::OwnerTodo,
+        strength: lina_core::intake::GroundStrength::Explicit,
+        kind: None,
+        size: None,
+        enabled: true,
+    });
+
+    let mock = MockMagpie::answering(|_| {
+        Reply::Stream(
+            vec![json!({"route": "aside", "reason": "ok"}).to_string()],
+            None,
+        )
+    });
+    let gateway = Magpie::new(&mock.base_url(), "synthetic-key").expect("gateway");
+    let eval_agent = AgentId::new("intake-eval");
+    let opts = EvaluateOptions {
+        sample_path: None,
+        config: &config,
+        reasoning_effort: "low",
+        eval_agent: &eval_agent,
+    };
+    let output = eval::evaluate(&override_item, Some(&gateway), &["mock".into()], &opts).await;
+
+    let sent_body = mock.requests()[0].body.to_string();
+    assert!(sent_body.contains("Contract renewal migration checklist in Rust repo"));
+    assert!(!sent_body.contains("stale wrapper text"));
+
+    let rule_case = output
+        .cases
+        .iter()
+        .find(|c| c.decider == "rules" && c.id == "override")
+        .expect("rule case");
+    assert_eq!(rule_case.prediction.route, Route::OwnerTodo);
+    assert_eq!(rule_case.prediction.agent.as_deref(), Some("contracts"));
+    assert_eq!(rule_case.prediction.kit, "code");
+    assert_eq!(rule_case.prediction.size, lina_core::intake::WorkSize::L);
+}

@@ -42,7 +42,7 @@ pub struct SampleItem {
 }
 
 /// Synthetic routing context supplied alongside a sample item.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SampleContext {
     #[serde(default)]
@@ -65,6 +65,23 @@ pub struct SampleContext {
     pub open_todos: Vec<OpenTodo>,
     #[serde(default)]
     pub outside: Option<OutsideContext>,
+}
+
+impl Default for SampleContext {
+    fn default() -> Self {
+        Self {
+            sender: None,
+            sender_on_roster: true,
+            is_bot: false,
+            reply_to_kind: None,
+            reply_to_id: None,
+            thread_key: None,
+            thread_goal_id: None,
+            open_goals: Vec::new(),
+            open_todos: Vec::new(),
+            outside: None,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -260,6 +277,15 @@ fn outside_notice(item: &SampleItem) -> Option<OutsideNotice> {
     })
 }
 
+fn effective_text<'a>(item: &'a SampleItem, outside: Option<&'a OutsideNotice>) -> &'a str {
+    if item.source == Source::Outside
+        && let Some(notice) = outside
+    {
+        return notice.what.as_str();
+    }
+    item.text.as_str()
+}
+
 fn effective_sender(item: &SampleItem, outside: Option<&OutsideNotice>) -> String {
     if item.source == Source::Outside
         && let Some(notice) = outside
@@ -299,12 +325,13 @@ fn explicit_target_exists(item: &SampleItem, text: &str) -> bool {
 
 fn rule_outcome_for(
     item: &SampleItem,
+    text: &str,
     outside: Option<&OutsideNotice>,
     config: &IntakeConfig,
 ) -> RuleOutcome {
     let mut outcome = rules::evaluate_rules(
         item.source,
-        &item.text,
+        text,
         outside,
         reply_target(item),
         item.context.thread_goal_id,
@@ -316,7 +343,7 @@ fn rule_outcome_for(
         ..
     } = outcome
         && (decided_by == "rule:explicit_goal_id" || decided_by == "rule:explicit_todo_id")
-        && !explicit_target_exists(item, &item.text)
+        && !explicit_target_exists(item, text)
     {
         outcome = RuleOutcome::NeedsModel;
     }
@@ -777,7 +804,8 @@ fn evaluate_rule_rows(
         .iter()
         .map(|item| {
             let outside = outside_notice(item);
-            let outcome = rule_outcome_for(item, outside.as_ref(), config);
+            let text = effective_text(item, outside.as_ref());
+            let outcome = rule_outcome_for(item, text, outside.as_ref(), config);
             let choice = match &outcome {
                 RuleOutcome::Decided {
                     route,
@@ -805,7 +833,7 @@ fn evaluate_rule_rows(
                     fallback: None,
                 },
             };
-            let prediction = build_prediction(&item.text, choice, config);
+            let prediction = build_prediction(text, choice, config);
             (
                 outcome,
                 ScoredRow {
@@ -878,6 +906,7 @@ pub async fn evaluate(
 
         for (item, (rule_outcome, rule_row)) in items.iter().zip(rule_results.iter()) {
             let outside = outside_notice(item);
+            let text = effective_text(item, outside.as_ref());
             let sender = effective_sender(item, outside.as_ref());
             let open_goals: Vec<OpenGoalCandidate> = item
                 .context
@@ -898,13 +927,13 @@ pub async fn evaluate(
                     request_key: &request_key,
                     source: item.source,
                     sender: &sender,
-                    text: &item.text,
+                    text,
                     open_goals: &open_goals,
                 },
             )
             .await;
 
-            let direct_pred = prediction_from_model(&item.text, &call, opts.config);
+            let direct_pred = prediction_from_model(text, &call, opts.config);
             direct_rows.push(ScoredRow {
                 item: item.clone(),
                 prediction: direct_pred.clone(),
@@ -948,7 +977,7 @@ pub async fn evaluate(
                         ScoredRow {
                             item: item.clone(),
                             prediction: build_prediction(
-                                &item.text,
+                                text,
                                 DecisionChoice {
                                     route: Route::Pass,
                                     decided_by: by.to_owned(),
