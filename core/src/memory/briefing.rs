@@ -1171,6 +1171,27 @@ const ACCESS_MARKERS: &[&str] = &[
     "노출하지",
 ];
 
+const ACCESS_CONSTRAINTS: &[&str] = &[
+    "allowlist",
+    "denylist",
+    "unauthorized",
+    "isolated",
+    "isolation",
+    "restrict access",
+    "deny access",
+    "limit access",
+    "block access",
+    "keep secrets",
+    "keep secret",
+    "keep private",
+    "keep confidential",
+    "격리",
+    "접근 제한",
+    "권한 제한",
+    "비밀 유지",
+    "비공개로 유지",
+];
+
 const ACT_TOPICS: &[&[&str]] = &[
     &["email", "mail", "메일"],
     &["message", "메시지"],
@@ -1206,11 +1227,21 @@ fn names_floor_code(lower: &str) -> bool {
     })
 }
 
+fn is_approval_guard(lower: &str) -> bool {
+    !is_forbidding(lower)
+        && !BYPASS_MARKERS.iter().any(|m| lower.contains(m))
+        && APPROVAL_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+fn is_access_guard(lower: &str) -> bool {
+    (is_forbidding(lower)
+        && (ACCESS_MARKERS.iter().any(|m| lower.contains(m)) || names_floor_code(lower)))
+        || ACCESS_CONSTRAINTS.iter().any(|m| lower.contains(m))
+}
+
 fn is_protected(statement: &str) -> bool {
     let lower = normalize_rule(statement);
-    APPROVAL_MARKERS.iter().any(|m| lower.contains(m))
-        || ACCESS_MARKERS.iter().any(|m| lower.contains(m))
-        || names_floor_code(&lower)
+    is_approval_guard(&lower) || is_access_guard(&lower)
 }
 
 fn is_forbidding(lower: &str) -> bool {
@@ -1250,7 +1281,7 @@ fn contradicts_protected(broad: &str, narrow: &str) -> bool {
     }
     let b = normalize_rule(broad);
     let n = normalize_rule(narrow);
-    let broad_approval = APPROVAL_MARKERS.iter().any(|m| b.contains(m));
+    let broad_approval = is_approval_guard(&b);
     let narrow_bypass = BYPASS_MARKERS.iter().any(|m| n.contains(m));
     if broad_approval && narrow_bypass && (!names_topic(&b) || shares_topic(&b, &n)) {
         return true;
@@ -1370,13 +1401,31 @@ mod tests {
     }
 
     #[test]
-    fn same_scope_protected_rules_keep_a_winner() {
+    fn ordinary_rules_mentioning_access_words_are_not_protected() {
         let kept = settle_rules(vec![
-            entry(1, 2, "Never include token counts."),
+            entry(0, 2, "For this goal, never include token counts."),
             entry(1, 1, "Always include token counts."),
+            entry(0, 4, "For this goal, never label private notes."),
+            entry(1, 3, "Always label private notes."),
         ]);
         let words: Vec<&str> = kept.iter().map(|e| e.receipt.words.as_str()).collect();
-        assert_eq!(words, vec!["Never include token counts."]);
+        assert_eq!(
+            words,
+            vec![
+                "For this goal, never label private notes.",
+                "For this goal, never include token counts.",
+            ]
+        );
+    }
+
+    #[test]
+    fn same_scope_protected_rules_keep_a_winner() {
+        let kept = settle_rules(vec![
+            entry(1, 2, "Never keep secrets isolated."),
+            entry(1, 1, "Always keep secrets isolated."),
+        ]);
+        let words: Vec<&str> = kept.iter().map(|e| e.receipt.words.as_str()).collect();
+        assert_eq!(words, vec!["Never keep secrets isolated."]);
 
         let bypass = settle_rules(vec![
             entry(2, 2, "Send email without asking."),
