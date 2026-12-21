@@ -424,3 +424,74 @@ async fn goal_rules_are_isolated_to_their_goal_end_with_it_and_move_on_handoff()
         ["ended:true"]
     );
 }
+
+#[tokio::test]
+async fn goal_rule_creation_lock_serializes_with_goal_closure() {
+    let (db, owner) = open_owner("goal_rule_lock").await;
+    exec(&owner, SESSION).await;
+    let g1: Uuid = owner
+        .query_one(
+            "INSERT INTO goals.goals(goal_id, agent, conversation_id, title, direction)
+             SELECT gen_random_uuid(), 'a', conversation_id, 'Drafts', 'Write'
+             FROM talk.conversations WHERE conversation_id='00000000-0000-0000-0000-0000000000c2'
+             RETURNING goal_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let place = format!("goal:{g1}");
+    let rule_id = Uuid::new_v4();
+    let store = lina_core::store::Store::connect(&db.app_dsn(), 2)
+        .await
+        .unwrap();
+    let closer = connect(&db.owner_dsn()).await;
+    let agent_a = lina_core::store::AgentId::new("a");
+    let goal_id = lina_core::goals::GoalId(g1);
+
+    // Hold FOR SHARE via the production goal lookup; concurrent closure must wait until commit.
+    store
+        .scoped(&agent_a, async move |tx| {
+            let goal = lina_core::goals::of_goal_for_share(tx, goal_id)
+                .await?
+                .expect("goal exists");
+            assert_eq!(goal.state, "open");
+            let err = closer
+                .batch_execute(&format!(
+                    "BEGIN; SET LOCAL lock_timeout = '150ms'; \
+                     UPDATE goals.goals SET state = 'done' WHERE goal_id = '{g1}'; COMMIT;"
+                ))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code(), Some(&SqlState::LOCK_NOT_AVAILABLE), "{err}");
+            closer.batch_execute("ROLLBACK").await.unwrap();
+            tx.query_one(
+                "SELECT memory.record_standing_rule($1,'sample','conduct','place','*',$2,'Keep drafts brief.')",
+                &[&rule_id, &place],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    // Once the rule transaction commits, closure succeeds and ends the newly inserted rule.
+    owner
+        .execute(
+            "UPDATE goals.goals SET state = 'done' WHERE goal_id = $1",
+            &[&g1],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        query_strs(
+            &owner,
+            &format!(
+                "SELECT status || ':' || ended_with_goal::text FROM memory.standing_rules
+                 WHERE rule_id = '{rule_id}' AND version = 1"
+            ),
+        )
+        .await,
+        ["ended:true"]
+    );
+}

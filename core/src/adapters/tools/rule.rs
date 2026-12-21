@@ -103,7 +103,8 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
                 return Err(ToolErr::Refusal(err("Give the goal id for a goal rule.")));
             }
         };
-        let goal = session::of_goal(tx, GoalId(gid))
+        // Hold FOR SHARE on the goal row through validation and rule insertion so closure waits.
+        let goal = session::of_goal_for_share(tx, GoalId(gid))
             .await?
             .filter(|g| g.agent == ctx.agent)
             .ok_or_else(|| ToolErr::Refusal(err("No such goal.")))?;
@@ -270,6 +271,12 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
                 prior_scope
             });
             place_ref = prior_place;
+            if !ending
+                && let Some(existing) = place_ref.as_deref().and_then(|p| p.strip_prefix("goal:"))
+                && let Ok(parsed) = existing.parse::<Uuid>()
+            {
+                resolve_goal(Some(parsed)).await?;
+            }
         } else if scope.as_deref() == Some("goal") {
             let gid = if args.goal.is_none()
                 && let Some(existing) = prior_place.as_deref().and_then(|p| p.strip_prefix("goal:"))

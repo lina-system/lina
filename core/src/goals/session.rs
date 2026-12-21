@@ -27,6 +27,7 @@ use crate::world::others::{Other, others};
 const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE conversation_id = $1";
 const OF_GOAL: &str =
     "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE goal_id = $1";
+const OF_GOAL_FOR_SHARE: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE goal_id = $1 FOR SHARE";
 const ITEM_PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id, w.once_key,
            CASE WHEN g.goal_id = i.item_id THEN g.state END
     FROM goals.items i LEFT JOIN goals.goals g ON g.conversation_id = i.conversation_id
@@ -517,6 +518,18 @@ pub async fn of_conversation(tx: &Transaction<'_>, conv: Uuid) -> Result<Option<
 pub async fn of_goal(tx: &Transaction<'_>, goal: GoalId) -> Result<Option<Goal>, StoreError> {
     Ok(tx
         .query_opt(OF_GOAL, &[&goal.0])
+        .await?
+        .as_ref()
+        .map(from_row))
+}
+
+/// Reads a goal while holding `FOR SHARE` so state transitions wait until the caller commits.
+pub async fn of_goal_for_share(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<Option<Goal>, StoreError> {
+    Ok(tx
+        .query_opt(OF_GOAL_FOR_SHARE, &[&goal.0])
         .await?
         .as_ref()
         .map(from_row))
