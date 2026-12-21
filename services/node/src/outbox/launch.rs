@@ -75,6 +75,19 @@ impl Exits {
             }
             removed = report.removed_accounts;
             self.slot = Slot::Account { node: node.clone() };
+        } else {
+            let host_rt = slot::default_runtime();
+            let report = slot::sweep_once_with_assignments(
+                root,
+                host_rt.as_ref(),
+                host_rt.is_some(),
+                &|_, _| false,
+                &crate::reclaim::OsProcessTable,
+                now,
+            );
+            for error in report.errors {
+                eprintln!("lina-node: host sweep: {error}");
+            }
         }
 
         for launch in &self.launches {
