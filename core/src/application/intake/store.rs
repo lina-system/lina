@@ -188,12 +188,32 @@ pub(crate) async fn lock_cross_agent(
     Ok(())
 }
 
+pub(super) async fn lock_decision(
+    tx: &Transaction<'_>,
+    decision_id: Uuid,
+) -> Result<(), StoreError> {
+    tx.query_opt(
+        "SELECT 1 FROM public.intake_decisions WHERE decision_id = $1 FOR UPDATE",
+        &[&decision_id],
+    )
+    .await?;
+    Ok(())
+}
+
 pub(super) async fn find_answer(
     tx: &Transaction<'_>,
     question: Uuid,
 ) -> Result<Option<StoredDecision>, StoreError> {
     let sql = format!(
-        "SELECT {DECISION_COLS} FROM public.intake_decisions WHERE answer_to = $1 AND route = 'pass'"
+        "SELECT {DECISION_COLS} FROM public.intake_decisions
+         WHERE (answer_to = $1 AND route = 'pass')
+            OR decision_id = (
+                SELECT q.answered_by_decision_id
+                FROM public.agent_deliveries q
+                WHERE q.decision_id = $1 AND q.answered_by_decision_id IS NOT NULL
+            )
+         ORDER BY created_at ASC
+         LIMIT 1"
     );
     Ok(tx
         .query_opt(&sql, &[&question])

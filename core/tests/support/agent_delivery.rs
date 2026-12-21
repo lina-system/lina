@@ -1055,3 +1055,97 @@ async fn owner_goal_delivery_works_for_owned_goal_and_never_routes_answer_to_tar
         .get(0);
     assert_eq!(outgoing_after, outgoing_before);
 }
+
+#[tokio::test]
+async fn http_reply_sender_owner_resets_loop_and_first_http_answer_wins() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha", "beta"]).await;
+    let owner = owner_client(&db).await;
+    let config = IntakeConfig::default();
+
+    let alpha_app = seed_app_conv(&store, "alpha").await;
+    let beta_app = seed_app_conv(&store, "beta").await;
+
+    // 1. Sender-side owner reset on HTTP (PassDelivery::Deliver) reply chain with no thread_key.
+    let m1 = intake::receive(
+        &store,
+        &agent_req("http-loop-1", "beta", "alpha", "Round 1"),
+        &config,
+    )
+    .await
+    .unwrap();
+    let mut r2 = agent_req("http-loop-2", "alpha", "beta", "Round 2");
+    r2.reply_to = Some(m1.decision_id);
+    let m2 = intake::receive(&store, &r2, &config).await.unwrap();
+    let mut r3 = agent_req("http-loop-3", "beta", "alpha", "Round 3");
+    r3.reply_to = Some(m2.decision_id);
+    let m3 = intake::receive(&store, &r3, &config).await.unwrap();
+    assert_eq!(
+        delivery_for(&store, m3.decision_id).await.round_trip_count,
+        3
+    );
+
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    // Owner speaks only in sender beta's main conversation (no thread_key).
+    intake::receive(
+        &store,
+        &owner_req("http-loop-owner-beta", "beta", "Go ahead and reply"),
+        &config,
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let mut r4 = agent_req("http-loop-4", "alpha", "beta", "Fresh round after owner");
+    r4.reply_to = Some(m3.decision_id);
+    let m4 = intake::receive(&store, &r4, &config).await.unwrap();
+    let d4 = delivery_for(&store, m4.decision_id).await;
+    assert_eq!(d4.round_trip_count, 1);
+    assert_ne!(d4.state, DeliveryState::Held);
+
+    // 2. First HTTP answer wins across competing HTTP and send_from replies.
+    let q = intake::send_from(
+        &store,
+        &agent_req("http-dedup-q", "beta", "alpha", "Pick a day?"),
+        &config,
+        alpha_app,
+    )
+    .await
+    .unwrap();
+    let alpha_turns_before = turn_count(&store, "alpha", alpha_app).await;
+
+    let mut a1 = agent_req("http-dedup-a1", "alpha", "beta", "Tuesday");
+    a1.reply_to = Some(q.decision_id);
+    let mut a2 = agent_req("http-dedup-a2", "alpha", "beta", "Wednesday");
+    a2.reply_to = Some(q.decision_id);
+    let (res1, res2) = tokio::join!(
+        intake::receive(&store, &a1, &config),
+        intake::receive(&store, &a2, &config),
+    );
+    let (d1, d2) = (res1.unwrap(), res2.unwrap());
+    assert_eq!(d1.decision_id, d2.decision_id);
+    assert_ne!(d1.deduplicated, d2.deduplicated);
+
+    let mut a3 = agent_req("http-dedup-a3", "alpha", "beta", "Thursday");
+    a3.reply_to = Some(q.decision_id);
+    let d3 = intake::send_from(&store, &a3, &config, beta_app)
+        .await
+        .unwrap();
+    assert!(d3.deduplicated);
+    assert_eq!(d3.decision_id, d1.decision_id);
+    assert!(d3.session_payload.is_none());
+
+    let answer_deliveries: i64 = owner
+        .query_one(
+            "SELECT count(*) FROM public.agent_deliveries WHERE reply_to_decision_id = $1",
+            &[&q.decision_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(answer_deliveries, 1);
+    assert_eq!(
+        turn_count(&store, "alpha", alpha_app).await,
+        alpha_turns_before + 1
+    );
+}

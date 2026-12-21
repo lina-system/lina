@@ -326,11 +326,18 @@ async fn prepare_inner(
     let speaker_kind = request.source.speaker_kind();
     let accept_mode = config.accept_mode_for(request.source);
 
-    let sender_owner_since_epoch = if let Some(exchange) = pass_delivery.exchange() {
+    let sender_owner_since_epoch = if request.source == Source::Agent {
         let sender_id = AgentId::new(request.sender.trim());
         store
             .scoped(&sender_id, async |tx| {
-                delivery::latest_owner_ts_in_conversations(tx, &[exchange.from]).await
+                delivery::sender_owner_since(
+                    tx,
+                    sender_id.as_str(),
+                    agent.as_str(),
+                    pass_delivery.exchange().map(|e| e.from),
+                    request.reply_to,
+                )
+                .await
             })
             .await?
     } else {
@@ -804,11 +811,12 @@ pub(crate) async fn commit_prepared_with_steers(
             } else if source == Source::Agent
                 && let Some(origin_opt) = reply_agent_origin
             {
-                if let Some(question) = reply_to
-                    && let Some(mut answer) = store::find_answer(tx, question).await?
-                {
-                    answer.decision.deduplicated = true;
-                    return Ok(Ok((answer, None, None)));
+                if let Some(question) = reply_to {
+                    store::lock_decision(tx, question).await?;
+                    if let Some(mut answer) = store::find_answer(tx, question).await? {
+                        answer.decision.deduplicated = true;
+                        return Ok(Ok((answer, None, None)));
+                    }
                 }
                 reply_dest_conv = origin_opt;
             }

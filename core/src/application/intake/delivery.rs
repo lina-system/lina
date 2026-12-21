@@ -405,11 +405,39 @@ pub(crate) async fn inspect_thread(
     })
 }
 
-pub(crate) async fn latest_owner_ts_in_conversations(
+pub(crate) async fn sender_owner_since(
     tx: &Transaction<'_>,
-    conversations: &[Uuid],
+    sender_agent: &str,
+    target_agent: &str,
+    exchange_from: Option<Uuid>,
+    reply_to_decision_id: Option<Uuid>,
 ) -> Result<Option<SystemTime>, StoreError> {
-    crate::talk::queries::latest_owner_ts_in_conversations(tx, conversations).await
+    let convs = if let Some(from) = exchange_from {
+        vec![from]
+    } else {
+        let mut convs = Vec::with_capacity(2);
+        if let Some(reply_id) = reply_to_decision_id
+            && let Some(row) = tx
+                .query_opt(
+                    "SELECT target_conversation FROM public.agent_deliveries
+                     WHERE decision_id = $1
+                       AND target_agent = $2
+                       AND sender_agent = $3
+                       AND target_conversation IS NOT NULL",
+                    &[&reply_id, &sender_agent, &target_agent],
+                )
+                .await?
+        {
+            convs.push(row.get(0));
+        }
+        if let Some(app_conv) = crate::talk::queries::app_conversation_id(tx, sender_agent).await?
+            && !convs.contains(&app_conv)
+        {
+            convs.push(app_conv);
+        }
+        convs
+    };
+    crate::talk::queries::latest_owner_ts_in_conversations(tx, &convs).await
 }
 
 pub(crate) async fn insert_delivery(

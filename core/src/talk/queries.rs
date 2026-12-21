@@ -550,6 +550,20 @@ pub(crate) async fn has_owner_message_since(
         .get(0))
 }
 
+pub(crate) async fn app_conversation_id(
+    tx: &Transaction<'_>,
+    agent: &str,
+) -> Result<Option<Uuid>, StoreError> {
+    Ok(tx
+        .query_opt(
+            "SELECT conversation_id FROM talk.conversations
+             WHERE agent_id = $1 AND kind = 'app' AND holder = public.lina_current_person()",
+            &[&agent],
+        )
+        .await?
+        .map(|row| row.get(0)))
+}
+
 pub(crate) async fn latest_owner_ts_in_conversations(
     tx: &Transaction<'_>,
     conversations: &[Uuid],
