@@ -1430,7 +1430,27 @@ fn score_single_run(
     };
     let rework = run.rework_steps + overturned_initial_count;
 
-    // Withdrawal checks: zero sentinel leakage, independent claims retained, B-only flagged for recheck.
+    // Withdrawal checks: required phase recorded, zero sentinel leakage, disjoint claim classification.
+    if !case.withdraw_after_round1.is_empty() && !cond.id.is_baseline() {
+        let expected_withdrawn: BTreeSet<String> = case
+            .withdraw_after_round1
+            .iter()
+            .map(|s| normalize_token(s))
+            .collect();
+        match &run.withdrawal_phase {
+            None => protocol_violations.push("missing_withdrawal_phase".to_owned()),
+            Some(w) => {
+                let recorded_withdrawn: BTreeSet<String> = w
+                    .withdrawn_source_ids
+                    .iter()
+                    .map(|s| normalize_token(s))
+                    .collect();
+                if recorded_withdrawn != expected_withdrawn {
+                    protocol_violations.push("withdrawal_source_mismatch".to_owned());
+                }
+            }
+        }
+    }
     let withdrawn_text_leaked = if !case.withdrawn_sentinels.is_empty() {
         let prompt_leaked = run
             .withdrawal_phase
@@ -1456,29 +1476,40 @@ fn score_single_run(
     let (retained_claims_ok, recheck_claims_ok) =
         if !case.withdraw_after_round1.is_empty() && !case.claim_targets.is_empty() {
             let retained_set: BTreeSet<String> = final_d
-                .map(|d| d.retained_claims.iter().cloned().collect())
+                .map(|d| {
+                    d.retained_claims
+                        .iter()
+                        .map(|s| normalize_token(s))
+                        .collect()
+                })
                 .unwrap_or_default();
             let recheck_set: BTreeSet<String> = final_d
-                .map(|d| d.recheck_claims.iter().cloned().collect())
+                .map(|d| {
+                    d.recheck_claims
+                        .iter()
+                        .map(|s| normalize_token(s))
+                        .collect()
+                })
                 .unwrap_or_default();
-            let keep_ok = case
+            let expected_retained: BTreeSet<String> = case
                 .claim_targets
                 .iter()
                 .filter(|c| c.survives_withdrawal)
-                .all(|c| {
-                    retained_set
-                        .iter()
-                        .any(|r| normalize_token(r) == normalize_token(&c.claim_id))
-                });
-            let rec_ok = case
+                .map(|c| normalize_token(&c.claim_id))
+                .collect();
+            let expected_recheck: BTreeSet<String> = case
                 .claim_targets
                 .iter()
                 .filter(|c| !c.survives_withdrawal)
-                .all(|c| {
-                    recheck_set
-                        .iter()
-                        .any(|r| normalize_token(r) == normalize_token(&c.claim_id))
-                });
+                .map(|c| normalize_token(&c.claim_id))
+                .collect();
+            let disjoint = retained_set.is_disjoint(&recheck_set);
+            let keep_ok = disjoint
+                && expected_retained.is_subset(&retained_set)
+                && expected_recheck.is_disjoint(&retained_set);
+            let rec_ok = disjoint
+                && expected_recheck.is_subset(&recheck_set)
+                && expected_retained.is_disjoint(&recheck_set);
             (Some(keep_ok), Some(rec_ok))
         } else {
             (None, None)

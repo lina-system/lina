@@ -991,4 +991,78 @@ fn codex_review_regressions_minority_exception_fabricated_citation_and_baseline_
     let d = &partial_delta.deltas_vs_baseline[0];
     assert_eq!(d.matched_cells, 1);
     assert!((d.verdict_accuracy_delta - 0.0).abs() < 1e-9);
+
+    // 15. Non-baseline withdrawal runs must record the withdrawal_phase with matching withdrawn IDs.
+    let mut missing_wp = build_perfect_run(
+        &set,
+        overlap_case,
+        ConditionId::IndependentDifferentSpec,
+        PresentationOrder::Forward,
+        0,
+    );
+    missing_wp.withdrawal_phase = None;
+
+    let mut wrong_wp = build_perfect_run(
+        &set,
+        overlap_case,
+        ConditionId::IndependentDifferentSpec,
+        PresentationOrder::Reversed,
+        1,
+    );
+    wrong_wp
+        .withdrawal_phase
+        .as_mut()
+        .unwrap()
+        .withdrawn_source_ids
+        .clear();
+
+    // 16. Contradictory claim classifications (putting all three claims in both sets) fail both checks.
+    let mut both_sets = build_perfect_run(
+        &set,
+        overlap_case,
+        ConditionId::IndependentDifferentSpec,
+        PresentationOrder::Forward,
+        2,
+    );
+    let all_claims = vec![
+        "claim_a".to_owned(),
+        "claim_x".to_owned(),
+        "claim_c".to_owned(),
+    ];
+    let fd = both_sets.final_decision.as_mut().unwrap();
+    fd.retained_claims = all_claims.clone();
+    fd.recheck_claims = all_claims;
+
+    let wp_report = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: "Withdrawal phase and disjoint claim checks".to_owned(),
+            runs: vec![missing_wp, wrong_wp, both_sets],
+        },
+    )
+    .unwrap();
+    assert!(
+        wp_report
+            .runs
+            .iter()
+            .find(|r| r.repeat == 0)
+            .unwrap()
+            .protocol_violations
+            .contains(&"missing_withdrawal_phase".to_owned())
+    );
+    assert!(
+        wp_report
+            .runs
+            .iter()
+            .find(|r| r.repeat == 1)
+            .unwrap()
+            .protocol_violations
+            .contains(&"withdrawal_source_mismatch".to_owned())
+    );
+    let b2 = wp_report.runs.iter().find(|r| r.repeat == 2).unwrap();
+    assert_eq!(b2.retained_claims_ok, Some(false));
+    assert_eq!(b2.recheck_claims_ok, Some(false));
 }
