@@ -7,6 +7,7 @@ pub(crate) mod folders;
 pub mod friendships;
 pub mod models;
 pub(crate) mod others;
+pub mod runner;
 pub mod tastes;
 
 macro_rules! current_agent_watches {

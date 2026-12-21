@@ -95,7 +95,7 @@ case "$cmd" in
               ;;
           esac
           shift 2 ;;
-        --memory|--cpus|--user|--group-add|--gpus|--device|--pull|--network) shift 2 ;;
+        --memory|--cpus|--user|--group-add|--gpus|--device|--pull|--network|--cap-drop|--security-opt) shift 2 ;;
         --pull=*|--init|--interactive|-i) shift ;;
         --) shift; break ;;
         -*) shift ;;

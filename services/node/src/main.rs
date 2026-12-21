@@ -1493,7 +1493,12 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         notes,
     };
     secrets::clear(folder).map_err(Error::Secrets)?;
-    outbox::restore(folder, &runner.core)?;
+    let check_target = if runner.container.is_some() {
+        check::Target::ContainerUnavailable
+    } else {
+        check::Target::Host
+    };
+    outbox::restore(folder, &runner.core, check_target)?;
     let snapshots = tokio::spawn(snapshots(
         Arc::clone(&runner.core),
         folder.to_owned(),

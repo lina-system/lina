@@ -203,12 +203,7 @@ fn read(folder: &Path, prefix: &str, files: &mut Vec<SkillFile>) -> io::Result<(
 
 fn calls(name: &str, files: &[SkillFile]) -> Result<Vec<String>, GatherError> {
     let front = front(name, files).map_err(GatherError::Frontmatter)?;
-    Ok(front["metadata"]["hermes"]["related_skills"]
-        .as_sequence()
-        .into_iter()
-        .flatten()
-        .filter_map(|c| c.as_str().map(str::to_owned))
-        .collect())
+    Ok(crate::skills::related_skills_in(&front))
 }
 
 fn front(name: &str, files: &[SkillFile]) -> Result<Value, String> {
