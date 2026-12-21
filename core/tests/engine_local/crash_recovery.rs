@@ -521,6 +521,116 @@ async fn local_edit_interrupt_records_outcome_unknown_without_goal_and_preserves
 }
 
 #[tokio::test]
+async fn recovered_reused_approval_call_matches_original_wire_id() {
+    let db = support::database("crash_reused_approval");
+    alpha(&db);
+    let owner = owner_client(&db).await;
+    let conv = Uuid::new_v4();
+    let turn = Uuid::new_v4();
+    seed_turn(&owner, "alpha", conv, turn, "app", "running").await;
+    let wire_id = "call_approve";
+    let record_id = format!("{wire_id}:{turn}");
+    let prior_assistant = json!({
+        "type": "message",
+        "id": "a_app_1",
+        "message": {
+            "role": "assistant",
+            "content": [{"type": "toolCall", "id": wire_id, "name": "bash", "arguments": {}}],
+            "stopReason": "toolUse",
+            "timestamp": 1400
+        }
+    })
+    .to_string();
+    let prior_result = json!({
+        "type": "message",
+        "id": "r_app_1",
+        "parentId": "a_app_1",
+        "message": {
+            "role": "toolResult",
+            "toolCallId": wire_id,
+            "toolName": "bash",
+            "content": [{"type": "text", "text": "needs approval"}],
+            "isError": true,
+            "timestamp": 1410
+        }
+    })
+    .to_string();
+    let assistant_line = json!({
+        "type": "message",
+        "id": "a_app_2",
+        "parentId": "r_app_1",
+        "message": {
+            "role": "assistant",
+            "content": [{"type": "toolCall", "id": wire_id, "name": "bash", "arguments": {}}],
+            "stopReason": "toolUse",
+            "timestamp": 1500
+        }
+    })
+    .to_string();
+    for (seq, line) in [
+        (0_i64, prior_assistant),
+        (1, prior_result),
+        (2, assistant_line),
+    ] {
+        owner
+            .execute(
+                "INSERT INTO talk.session_lines (agent_id, conversation_id, seq, line) VALUES ('alpha', $1, $2, $3)",
+                &[&conv, &seq, &line],
+            )
+            .await
+            .unwrap();
+    }
+    owner
+        .execute(
+            "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes, dispatch, request_ref)
+             VALUES ($1, $2, 'alpha', $3, 'staged', 'bash', true, 'sent', $4)",
+            &[&conv, &record_id, &turn, &wire_id],
+        )
+        .await
+        .unwrap();
+
+    drop(CoreLock::take(&db.app_dsn()).await.unwrap());
+    drop(CoreLock::take(&db.app_dsn()).await.unwrap());
+
+    assert_eq!(
+        scalar::<String>(
+            &owner,
+            "SELECT state FROM talk.tool_calls WHERE call_id = $1",
+            &[&record_id]
+        )
+        .await,
+        "unknown"
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 AND native->>'outcome_unknown' = 'true' AND native->>'request_ref' = $2",
+            &[&turn, &wire_id]
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2",
+            &[&turn, &record_id]
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM talk.session_lines WHERE conversation_id = $1 AND line::jsonb->'message'->>'role' = 'toolResult' AND line::jsonb->'message'->>'toolCallId' = $2 AND line::jsonb->'message'->'details'->>'source' = 'core_outcome_unknown'",
+            &[&conv, &wire_id]
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn goal_turn_crash_and_mid_call_core_kill_leave_one_outcome_unknown() {
     let db = support::database("crash_goal_and_kill");
     alpha(&db);

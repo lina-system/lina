@@ -19,6 +19,8 @@ DECLARE
     v_content constant text := '{"code":"outcome_unknown","error":"No result was recorded for this call before its turn ended, so it may or may not have run. It is not run again. Check the current state before you call the tool again."}'::text;
     v_sha256 constant text := encode(sha256(convert_to(v_content, 'UTF8')), 'hex');
     v_rec record;
+    v_wire_call_id text;
+    v_call_seq bigint;
     v_next_seq bigint;
     v_parent_id text;
     v_line jsonb;
@@ -38,12 +40,21 @@ BEGIN
             OR v_rec.tool_name IS NULL
             OR v_rec.dispatch = 'not_sent';
 
+        -- STAGE_APPROVED stores reused approval ids as `<wire_id>:<turn_id>` with `<wire_id>` in request_ref.
+        -- Keep the suffixed id on talk.tool_calls while matching and emitting the original wire id.
+        v_wire_call_id := CASE
+            WHEN v_rec.request_ref IS NOT NULL
+                 AND v_rec.call_id = v_rec.request_ref || ':' || v_rec.turn_id::text
+                THEN v_rec.request_ref
+            ELSE v_rec.call_id
+        END;
+
         -- A synthetic cutoff line cannot settle a possibly dispatched mutation.
         IF NOT EXISTS (
             SELECT 1 FROM talk.messages m
             WHERE m.turn_id = v_rec.turn_id
               AND m.role = 'tool'
-              AND m.tool_call_id = v_rec.call_id
+              AND m.tool_call_id = v_wire_call_id
               AND coalesce(m.native ->> 'source', '') <> 'cutoff'
               AND coalesce(m.native ->> 'synthetic', '') <> 'true'
         ) THEN
@@ -62,34 +73,37 @@ BEGIN
                 'agent:' || v_rec.agent_id || ':' || replace(gen_random_uuid()::text, '-', ''),
                 'agent', v_rec.agent_id,
                 v_rec.conversation_id::text, v_rec.conversation_id::text, v_rec.turn_id,
-                'tool', 'agent', v_content, v_sha256, now(), v_rec.call_id, v_rec.tool_name, v_native
+                'tool', 'agent', v_content, v_sha256, now(), v_wire_call_id, v_rec.tool_name, v_native
             );
         END IF;
 
-        -- Append the outcome_unknown toolResult to talk.session_lines when the assistant toolCall
-        -- is already stored without a real toolResult, so lina-agent-runtime replays it directly.
-        IF EXISTS (
+        -- Append the outcome_unknown toolResult to talk.session_lines when the latest assistant toolCall
+        -- for this wire id has no later real toolResult (reused approval ids already have an earlier turn's
+        -- approval-card toolResult), so lina-agent-runtime replays it directly.
+        SELECT max(sl.seq) INTO v_call_seq
+        FROM talk.session_lines sl
+        WHERE sl.conversation_id = v_rec.conversation_id
+          AND strpos(sl.line, '"toolCall"') > 0
+          AND strpos(sl.line, v_wire_call_id) > 0
+          AND (sl.line::jsonb -> 'message' ->> 'role') = 'assistant'
+          AND EXISTS (
+              SELECT 1 FROM jsonb_array_elements(
+                  CASE WHEN jsonb_typeof(sl.line::jsonb -> 'message' -> 'content') = 'array'
+                       THEN sl.line::jsonb -> 'message' -> 'content'
+                       ELSE '[]'::jsonb
+                  END
+              ) AS part
+              WHERE part ->> 'type' = 'toolCall' AND part ->> 'id' = v_wire_call_id
+          );
+
+        IF v_call_seq IS NOT NULL AND NOT EXISTS (
             SELECT 1 FROM talk.session_lines sl
             WHERE sl.conversation_id = v_rec.conversation_id
-              AND strpos(sl.line, '"toolCall"') > 0
-              AND strpos(sl.line, v_rec.call_id) > 0
-              AND (sl.line::jsonb -> 'message' ->> 'role') = 'assistant'
-              AND EXISTS (
-                  SELECT 1 FROM jsonb_array_elements(
-                      CASE WHEN jsonb_typeof(sl.line::jsonb -> 'message' -> 'content') = 'array'
-                           THEN sl.line::jsonb -> 'message' -> 'content'
-                           ELSE '[]'::jsonb
-                      END
-                  ) AS part
-                  WHERE part ->> 'type' = 'toolCall' AND part ->> 'id' = v_rec.call_id
-              )
-        ) AND NOT EXISTS (
-            SELECT 1 FROM talk.session_lines sl
-            WHERE sl.conversation_id = v_rec.conversation_id
+              AND sl.seq > v_call_seq
               AND strpos(sl.line, '"toolResult"') > 0
-              AND strpos(sl.line, v_rec.call_id) > 0
+              AND strpos(sl.line, v_wire_call_id) > 0
               AND (sl.line::jsonb -> 'message' ->> 'role') = 'toolResult'
-              AND (sl.line::jsonb -> 'message' ->> 'toolCallId') = v_rec.call_id
+              AND (sl.line::jsonb -> 'message' ->> 'toolCallId') = v_wire_call_id
               AND coalesce(sl.line::jsonb -> 'message' -> 'details' ->> 'source', '') <> 'assistant_stop_error'
               AND coalesce(sl.line::jsonb -> 'message' -> 'details' ->> 'synthetic', '') <> 'true'
         ) THEN
@@ -110,7 +124,7 @@ BEGIN
                 'timestamp', v_now_iso,
                 'message', jsonb_build_object(
                     'role', 'toolResult',
-                    'toolCallId', v_rec.call_id,
+                    'toolCallId', v_wire_call_id,
                     'toolName', v_rec.tool_name,
                     'content', jsonb_build_array(jsonb_build_object('type', 'text', 'text', v_content)),
                     'details', jsonb_strip_nulls(jsonb_build_object(
