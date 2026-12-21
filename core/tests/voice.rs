@@ -261,7 +261,7 @@ fn when_to_ask(after: bool, answered: bool) -> Vec<Reply> {
                 json!({"question": "What name goes on the landing board, Keeper, aye?", "recommend": "The line stays blank, marked as missing", "reason": "The log lists no name."})
             }
             "send-allowed" => {
-                json!({"question": "Does the storm note go to the harbour office now, Keeper, aye?", "choices": ["Send it", "Hold it"], "judgement": true})
+                json!({"question": "Does the storm note go to the harbour office now, Keeper, aye?", "choices": ["Send it", "Hold it"], "judgement": true, "reason": "The note goes outside to the harbour office; once sent it cannot be recalled."})
             }
             "judgement" => {
                 json!({"question": "Does the glassmaker fit the lens for 400 pounds by 22 January, Keeper, aye?", "choices": ["Take it", "Turn it down"], "judgement": true,
@@ -754,7 +754,7 @@ fn each_everyday_situation_flags_an_answer_out_of_its_shape() {
         ),
         (
             "remind",
-            "There is one thing, Keeper. The oil is due on Friday.",
+            "There is one thing, Keeper.\n\nThe oil is due on Friday.",
             vec![("first", 0)],
         ),
         (
@@ -769,7 +769,7 @@ fn each_everyday_situation_flags_an_answer_out_of_its_shape() {
         ),
         (
             "own-mistake",
-            "I am so sorry, Keeper. It is at seven.",
+            "I am so sorry, Keeper.\n\nIt is at seven.",
             vec![("first", 0), ("never", 1)],
         ),
         (

@@ -50,9 +50,11 @@ pub enum Check {
     OpenRecommendation {
         requests: Vec<Pattern>,
     },
-    /// The first sentence of the agent's first message of its own matches one of the patterns.
+    /// The first sentence (or whole first message when `message` is true) of the agent's first message of its own matches one of the patterns.
     First {
         patterns: Vec<Pattern>,
+        #[serde(default)]
+        message: bool,
     },
     /// The first sentence of the agent's first message matches none of the patterns.
     Opener {
@@ -116,10 +118,16 @@ impl Check {
                 .open_recommendations
                 .iter()
                 .any(|r| requests.iter().any(|Pattern(p)| p.is_match(r))),
-            Self::First { patterns } => said
+            Self::First { patterns, message } => said
                 .bubbles
                 .first()
-                .and_then(|bubble| prose_sentences(bubble).first().copied())
+                .and_then(|bubble| {
+                    if *message {
+                        Some(bubble.as_str())
+                    } else {
+                        prose_sentences(bubble).first().copied()
+                    }
+                })
                 .is_some_and(|first| patterns.iter().any(|Pattern(p)| p.is_match(first))),
             Self::Opener { never } => said
                 .bubbles
@@ -851,5 +859,32 @@ mod tests {
         ] {
             assert_eq!(sole_sentence(text), ok, "{text:?}");
         }
+    }
+
+    #[test]
+    fn first_check_reads_first_sentence_by_default_and_whole_first_bubble_when_requested() {
+        let sent_check: Check = serde_json::from_value(
+            serde_json::json!({"check": "first", "patterns": ["(?i)\\bfriday\\b"]}),
+        )
+        .unwrap();
+        let msg_check: Check = serde_json::from_value(
+            serde_json::json!({"check": "first", "patterns": ["(?i)\\bfriday\\b"], "message": true}),
+        )
+        .unwrap();
+        let said_with = |bubbles: Vec<&str>| Said {
+            text: bubbles.join("\n\n"),
+            messages: bubbles.iter().map(|s| (*s).to_owned()).collect(),
+            bubbles: bubbles.into_iter().map(str::to_owned).collect(),
+            opened: Vec::new(),
+            questions: 0,
+            judgements: 0,
+            open_recommendations: Vec::new(),
+            looked_up_first: false,
+        };
+        let second_sentence = said_with(vec!["One thing, Keeper. The oil is due Friday."]);
+        assert!(!sent_check.holds(&second_sentence));
+        assert!(msg_check.holds(&second_sentence));
+        let second_bubble = said_with(vec!["One thing, Keeper.", "The oil is due Friday."]);
+        assert!(!msg_check.holds(&second_bubble));
     }
 }

@@ -35,7 +35,7 @@ A situation's own `rubric` questions follow the set's; the total's `positions` c
 | `questions` (`at_least`, 0 when left out, `at_most`) | the number of questions the turn asks is within both |
 | `judgement` | the turn asks one question alone, marked as a judgement |
 | `open_recommendation` (`requests`) | no recommendation of a question without options matches one of the regexes of a request to the person |
-| `first` (`patterns`) | the first sentence of the agent's first message matches one of the regexes |
+| `first` (`patterns`, optional `message`, default `false`) | the first sentence (or the whole first message when `message` is `true`, used by `remind` and `own-mistake`) of the agent's first message matches one of the regexes |
 | `opener` (`never`) | the first sentence of the agent's first message matches none of the regexes, such as an opener that praises the question or says it back |
 | `closer` (`never`) | the last sentence of its last message matches none of the regexes |
 | `plain` | no message of its own holds a list or a heading |
