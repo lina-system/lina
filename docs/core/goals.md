@@ -284,14 +284,25 @@ The core, a goal session and a run make many small decisions while work goes on.
 | `outward_content` | off | `pass`, `hold` | the check of the text before it leaves | careful |
 | `brief_complete` | off | `complete`, `incomplete` | the plan's own check of the handoff | careful |
 | `evidence` | off | `enough`, `missing` | the check of the result against the proof the task named | careful |
-| `may_delay` | on, not measured | `now`, `wait` | `now`, fixed | |
-| `request_done` | on, not measured | `not_done`, `done` | `not_done`, fixed | |
-| `bond_reply` | on, not measured | `ok`, `cruel`, `unheld` | `ok`, fixed | |
-| `quarrel_leak` | on, not measured | `ok`, `leak` | `ok`, fixed | |
+| `may_delay` | on, not measured (unused; #1952) | `now`, `wait` | `now`, fixed | |
+| `request_done` | on, not measured (no caller; #1952) | `not_done`, `done` | `not_done`, fixed | |
+| `bond_reply` | on, not measured (no caller; #1952) | `ok`, `cruel`, `unheld` | `ok`, fixed | |
+| `quarrel_leak` | on, not measured (no caller; #1952) | `ok`, `leak` | `ok`, fixed | |
 
 A row moves only in a pull request that carries the evidence: the point's labelled set and a real task run with the judge and with the default, judged on the quality and the completion of the work. Tokens and time are recorded and decide nothing. The four points that are on and not measured are each measured the same way before the issue that uses them merges.
 
 Even a `wait` result in a `may_delay` evaluation gives no discretion to delay accepted work or a scheduled check because of mood.
+
+#### World point evaluation status (#1952)
+
+Full frozen protocol, case taxonomy (`#179` personas and event kinds, `#181` work categories), and adoption criteria live in [`core/tests/fixtures/judge/world-eval.md`](../../core/tests/fixtures/judge/world-eval.md). No switch changed in `#1952`, and privacy, completion, and permission enforcement never depend on a switch.
+
+| Point | Production caller | Set size | Default baseline | Live judge | Recommendation |
+| --- | --- | --- | --- | --- | --- |
+| `may_delay` | None; unused under `#181` M6 D2 | 20 | `14/20` (`now`) | `NOT RUN` (no gateway key) | Keep unused; turn `OFF` only with `#176` evidence. |
+| `request_done` | None yet (`#181`, existing `Judge::decide`) | 21 | `12/21` (`not_done`) | `NOT RUN` (no gateway key) | Unchanged; `#181` runs live check and real task run. |
+| `bond_reply` | None yet (`#179`, existing `Judge::decide` + `#1953`) | 24 | `12/24` (`ok`) | `NOT RUN` (no gateway key) | Unchanged; require `by == By::Judge && answer == "ok"` before sending. |
+| `quarrel_leak` | None yet (`#181`, existing `Judge::decide` + `#1953`) | 21 | `10/21` (`ok`) | `NOT RUN` (no gateway key) | Unchanged; require `by == By::Judge && answer == "ok"` before sending. |
 
 ### Labelled sets and `lina-core judge check`
 
