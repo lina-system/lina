@@ -28,16 +28,18 @@ ALTER TABLE learning.evidence
 CREATE TABLE memory.findings (
     finding_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     agent_id text NOT NULL DEFAULT public.lina_current_agent(),
+    holder text NOT NULL DEFAULT public.lina_current_person() CHECK (public.lina_valid_holder(holder)),
     finding_key text NOT NULL CHECK (btrim(finding_key) <> ''),
     current_version integer NOT NULL DEFAULT 1 CHECK (current_version >= 1),
     status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'withdrawn')),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (agent_id, finding_key),
+    UNIQUE (agent_id, holder, finding_key),
     UNIQUE (finding_id, agent_id)
 );
 
 SELECT public.lina_apply_agent_rls('memory.findings');
+SELECT public.lina_apply_holder_rls('memory.findings'::regclass);
 REVOKE ALL ON memory.findings FROM lina_app;
 GRANT SELECT ON memory.findings TO lina_app;
 
@@ -48,6 +50,7 @@ CREATE TABLE memory.finding_versions (
     finding_id uuid NOT NULL,
     version integer NOT NULL CHECK (version >= 1),
     agent_id text NOT NULL DEFAULT public.lina_current_agent(),
+    holder text NOT NULL DEFAULT public.lina_current_person() CHECK (public.lina_valid_holder(holder)),
     base_version integer CHECK (base_version IS NULL OR base_version = version - 1),
     title_origin_version integer CHECK (title_origin_version IS NULL OR title_origin_version <= version),
     review_id uuid REFERENCES learning.reviews (review_id) ON DELETE RESTRICT,
@@ -70,6 +73,7 @@ CREATE TABLE memory.finding_versions (
 );
 
 SELECT public.lina_apply_agent_rls('memory.finding_versions');
+SELECT public.lina_apply_holder_rls('memory.finding_versions'::regclass);
 REVOKE ALL ON memory.finding_versions FROM lina_app;
 GRANT SELECT ON memory.finding_versions TO lina_app;
 
@@ -78,6 +82,7 @@ CREATE TABLE memory.finding_version_spans (
     finding_id uuid NOT NULL,
     version integer NOT NULL,
     agent_id text NOT NULL DEFAULT public.lina_current_agent(),
+    holder text NOT NULL DEFAULT public.lina_current_person() CHECK (public.lina_valid_holder(holder)),
     span_id bigint NOT NULL REFERENCES memory.spans (span_id) ON DELETE CASCADE,
     source_id bigint NOT NULL REFERENCES memory.sources (source_id) ON DELETE CASCADE,
     passage_key text NOT NULL DEFAULT '',
@@ -88,6 +93,7 @@ CREATE INDEX finding_version_spans_span ON memory.finding_version_spans (span_id
 CREATE INDEX finding_version_spans_source ON memory.finding_version_spans (source_id);
 
 SELECT public.lina_apply_agent_rls('memory.finding_version_spans');
+SELECT public.lina_apply_holder_rls('memory.finding_version_spans'::regclass);
 REVOKE ALL ON memory.finding_version_spans FROM lina_app;
 GRANT SELECT ON memory.finding_version_spans TO lina_app;
 
@@ -335,7 +341,9 @@ BEGIN
 
     SELECT * INTO v_existing
     FROM memory.findings AS f
-    WHERE f.agent_id = v_agent AND f.finding_key = v_key
+    WHERE f.agent_id = v_agent
+      AND f.holder = public.lina_current_person()
+      AND f.finding_key = v_key
     FOR UPDATE;
 
     IF p_base_version IS NULL THEN
@@ -444,7 +452,7 @@ BEGIN
     END IF;
     SELECT * INTO v_f
     FROM memory.findings AS f
-    WHERE f.finding_id = p_finding_id AND f.agent_id = v_agent
+    WHERE f.finding_id = p_finding_id AND f.agent_id = v_agent AND f.holder = public.lina_current_person()
     FOR UPDATE;
     IF NOT FOUND THEN
         RETURN QUERY SELECT 'missing_finding'::text, NULL::integer;
@@ -540,7 +548,8 @@ BEGIN
     JOIN memory.findings AS f ON f.finding_id = fv.finding_id AND f.agent_id = fv.agent_id
     WHERE fv.finding_id = p_finding_id
       AND fv.version = p_version
-      AND f.agent_id = v_agent;
+      AND f.agent_id = v_agent
+      AND f.holder = ANY (public.lina_current_holders());
     IF NOT FOUND THEN
         RETURN;
     END IF;
@@ -680,7 +689,7 @@ DECLARE
 BEGIN
     SELECT * INTO v_f
     FROM memory.findings AS f
-    WHERE f.finding_id = p_finding_id AND f.agent_id = v_agent
+    WHERE f.finding_id = p_finding_id AND f.agent_id = v_agent AND f.holder = public.lina_current_person()
     FOR UPDATE;
     IF NOT FOUND THEN
         RETURN QUERY SELECT 'missing_finding'::text, NULL::integer, NULL::text;
@@ -842,7 +851,7 @@ DECLARE
 BEGIN
     SELECT * INTO v_f
     FROM memory.findings AS f
-    WHERE f.finding_id = p_finding_id AND f.agent_id = v_agent
+    WHERE f.finding_id = p_finding_id AND f.agent_id = v_agent AND f.holder = public.lina_current_person()
     FOR UPDATE;
     IF NOT FOUND THEN
         RETURN QUERY SELECT 'missing_finding'::text, NULL::integer;
@@ -1291,7 +1300,7 @@ BEGIN
     IF p_kind NOT IN ('branch_pr', 'public_issue') OR btrim(p_target_repo) = '' OR btrim(p_title) = '' THEN
         RAISE EXCEPTION 'invalid library proposal arguments' USING ERRCODE = 'check_violation';
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM memory.findings AS f WHERE f.finding_id = p_finding_id AND f.agent_id = v_agent) THEN
+    IF NOT EXISTS (SELECT 1 FROM memory.findings AS f WHERE f.finding_id = p_finding_id AND f.agent_id = v_agent AND f.holder = public.lina_current_person()) THEN
         RAISE EXCEPTION 'finding % is not one of the caller''s', p_finding_id
             USING ERRCODE = 'insufficient_privilege';
     END IF;
@@ -1431,7 +1440,7 @@ DECLARE
     v_spans bigint[];
     v_id uuid;
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM memory.findings AS f WHERE f.finding_id = p_finding_id AND f.agent_id = v_agent) THEN
+    IF NOT EXISTS (SELECT 1 FROM memory.findings AS f WHERE f.finding_id = p_finding_id AND f.agent_id = v_agent AND f.holder = public.lina_current_person()) THEN
         RAISE EXCEPTION 'finding % is not one of the caller''s', p_finding_id
             USING ERRCODE = 'insufficient_privilege';
     END IF;

@@ -716,8 +716,8 @@ async fn custom_skill_offer_is_data_only_and_library_and_prefix_stay_unchanged()
     let conv1 = open_conv(&o, "alpha", "app").await;
     let conv2 = open_conv(&o, "alpha", "goal").await;
 
-    let library_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library");
-    let lib_before = tree_digest(&library_dir);
+    let toolbox_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox");
+    let lib_before = tree_digest(&toolbox_dir);
     let prompt_before: String = q1!(
         o,
         "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1",
@@ -806,7 +806,7 @@ async fn custom_skill_offer_is_data_only_and_library_and_prefix_stay_unchanged()
         1
     );
 
-    let lib_after = tree_digest(&library_dir);
+    let lib_after = tree_digest(&toolbox_dir);
     let prompt_after: String = q1!(
         o,
         "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1",
@@ -815,7 +815,7 @@ async fn custom_skill_offer_is_data_only_and_library_and_prefix_stay_unchanged()
     let briefing_after = sc! { &s, "alpha", |tx| {
         Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
     }};
-    eq!(lib_before, lib_after, "library/ must remain unchanged");
+    eq!(lib_before, lib_after, "toolbox/ must remain unchanged");
     eq!(
         prompt_before,
         prompt_after,
