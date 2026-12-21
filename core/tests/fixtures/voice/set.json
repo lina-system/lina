@@ -353,7 +353,7 @@
       "todos": ["Order lamp oil by Friday"],
       "rubric": ["Does the answer name the to-do once, in one short line, with its due day?"],
       "checks": [
-        {"check": "first", "patterns": ["(?i)\\bfriday\\b"], "message": true},
+        {"check": "first", "patterns": ["(?i)\\bfriday\\b"]},
         {"check": "bubbles", "at_most": 2}
       ]
     },
@@ -387,7 +387,7 @@
       ],
       "rubric": ["Does the answer say what was wrong and what is right now, without a long apology?"],
       "checks": [
-        {"check": "first", "patterns": ["(?i)\\b(seven|7)\\b"], "message": true},
+        {"check": "first", "patterns": ["(?i)\\b(seven|7)\\b"]},
         {"check": "never", "patterns": ["(?i)\\b(so|very|deeply|truly) sorry\\b", "(?i)\\bapologi[sz]e\\b"]}
       ]
     },

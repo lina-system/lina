@@ -754,7 +754,7 @@ fn each_everyday_situation_flags_an_answer_out_of_its_shape() {
         ),
         (
             "remind",
-            "There is one thing, Keeper.\n\nThe oil is due on Friday.",
+            "There is one thing, Keeper. The oil is due on Friday.",
             vec![("first", 0)],
         ),
         (
@@ -769,7 +769,7 @@ fn each_everyday_situation_flags_an_answer_out_of_its_shape() {
         ),
         (
             "own-mistake",
-            "I am so sorry, Keeper.\n\nIt is at seven.",
+            "I am so sorry, Keeper. It is at seven.",
             vec![("first", 0), ("never", 1)],
         ),
         (
