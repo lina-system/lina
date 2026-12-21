@@ -1020,3 +1020,123 @@ async fn a_row_the_previous_index_passed_over_as_too_long_is_embedded_after_the_
     assert_eq!(counts().await, (1, 2));
     assert_eq!(indexes(&owner).await.0, fruit(&[1, 2, 3, 4]));
 }
+
+async fn seed_line_states(owner: &Client) -> [i64; 5] {
+    owner
+        .batch_execute(
+            "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
+                VALUES ('person:owner', '*', 'person', 'owner', '', 'owner')
+                ON CONFLICT (slug) DO NOTHING",
+        )
+        .await
+        .unwrap();
+    let insert = "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+        VALUES ('*', 'person:owner', current_date, 'agent', $1) RETURNING line_id";
+    let mut ids = [0i64; 5];
+    for (slot, text) in ids.iter_mut().zip([
+        "LIVE_CURRENT_LINE",
+        "LIVE_CONTESTED_ONE",
+        "LIVE_CONTESTED_TWO",
+        "SKIP_REPLACED_LINE",
+        "SKIP_ENDED_LINE",
+    ]) {
+        *slot = owner.query_one(insert, &[&text]).await.unwrap().get(0);
+    }
+    let [current, east, west, replaced, ended] = ids;
+    owner
+        .batch_execute(&format!(
+            "UPDATE memory.lines SET state = 'contested', contested_with = {west} WHERE line_id = {east};
+             UPDATE memory.lines SET state = 'contested', contested_with = {east} WHERE line_id = {west};
+             UPDATE memory.lines SET state = 'replaced', replaced_by = {current} WHERE line_id = {replaced};
+             UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'obsolete' WHERE line_id = {ended};"
+        ))
+        .await
+        .unwrap();
+    ids
+}
+
+async fn line_vector_ids(owner: &Client, table: &str) -> Vec<i64> {
+    owner
+        .query(
+            &format!("SELECT item_id FROM {table} WHERE kind = 'line' ORDER BY item_id"),
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+#[tokio::test]
+async fn embed_refiner_sends_only_current_and_contested_lines() {
+    let db = support::database("embed_searchable_lines");
+    let owner = orchard(&db).await;
+    let [current, east, west, _, _] = seed_line_states(&owner).await;
+    let gateway = Magpie::start(vec![]);
+    gateway.embeddings(|_| Some(vec![1.0; 2048]));
+    let engine = StandIn::new("embed_searchable_lines", "refiner");
+    let _core = launch(&db, &gateway, &engine, "next");
+    let mut expected = vec![current, east, west];
+    expected.sort_unstable();
+    wait_until("searchable lines embedded", async || {
+        let got = line_vector_ids(&owner, CURRENT).await;
+        expected.iter().all(|id| got.contains(id)).then_some(())
+    })
+    .await;
+    let sent: Vec<String> = gateway
+        .embedding_requests()
+        .into_iter()
+        .map(|r| r.body["input"].to_string())
+        .collect();
+    assert!(
+        sent.iter()
+            .all(|s| !s.contains("SKIP_REPLACED_LINE") && !s.contains("SKIP_ENDED_LINE")),
+        "inactive line sent to embedding model: {sent:?}"
+    );
+    assert_eq!(line_vector_ids(&owner, CURRENT).await, expected);
+}
+
+#[tokio::test]
+async fn reembed_coverage_ignores_ended_and_replaced_lines_and_switches_index() {
+    let db = support::database("reembed_inactive_lines");
+    let owner = orchard(&db).await;
+    let [current, east, west, _, _] = seed_line_states(&owner).await;
+    owner
+        .batch_execute(&format!(
+            "{}
+            INSERT INTO memory.embeddings (kind, item_id, agent_id, model, dim, embedding)
+                SELECT 'line', line_id, agent_id, 'previous', 1024,
+                    (SELECT array_agg((n = 1)::int::real ORDER BY n)::vector FROM generate_series(1, 1024) AS n)
+                FROM memory.lines;",
+            index(PREVIOUS, "previous", 1, "true")
+        ))
+        .await
+        .unwrap();
+    let gateway = Magpie::start(vec![]);
+    gateway.embeddings(|_| Some(vec![1.0; 2048]));
+    let output = reembed(&db, &gateway);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let sent: Vec<String> = gateway
+        .embedding_requests()
+        .into_iter()
+        .map(|r| r.body["input"].to_string())
+        .collect();
+    assert!(
+        sent.iter()
+            .all(|s| !s.contains("SKIP_REPLACED_LINE") && !s.contains("SKIP_ENDED_LINE")),
+        "inactive line sent during reembed: {sent:?}"
+    );
+    let mut expected = vec![current, east, west];
+    expected.sort_unstable();
+    assert_eq!(line_vector_ids(&owner, CURRENT).await, expected);
+    let (_, current_msgs, model, width) = indexes(&owner).await;
+    assert_eq!(
+        (current_msgs, model.as_str(), width),
+        (fruit(&[1, 2, 3, 4]), "next", 2048)
+    );
+}
