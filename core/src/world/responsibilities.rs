@@ -178,29 +178,57 @@ pub fn normalize_keywords(raw: &[String]) -> Vec<String> {
     out
 }
 
-/// Assigns an agent to cover `(area, scope)` using owner credentials.
-///
-/// Setting `make_default = true` atomically demotes any previous default for that `(area, scope)`
-/// inside the same transaction. Setting `make_default = false` adds coverage without displacing
-/// the existing default. Never touches `persona`, `specialty`, `mcp_servers`, memory, or goals.
-pub async fn assign(client: &mut Client, req: &SetRequest<'_>) -> Result<AreaView, SetError> {
+struct PreparedSet {
+    area: String,
+    scope: String,
+    label: String,
+    label_given: bool,
+    keywords: Option<Vec<String>>,
+    agent: String,
+    make_default: Option<bool>,
+}
+
+fn prepare_set(req: &SetRequest<'_>) -> Result<PreparedSet, Fault> {
     let area = normalize_area(req.area)?;
     let scope = normalize_scope(req.scope)?;
     let agent = req.agent_id.trim();
     if agent.is_empty() {
-        return Err(Fault::EmptyAgent.into());
+        return Err(Fault::EmptyAgent);
     }
     let label = normalize_label(req.label, &area);
     let keywords = req.keywords.map(normalize_keywords);
+    Ok(PreparedSet {
+        area,
+        scope,
+        label,
+        label_given: req.label.is_some(),
+        keywords,
+        agent: agent.to_owned(),
+        make_default: req.make_default,
+    })
+}
 
-    let tx = client.transaction().await?;
-    tx.execute(events::LOCK, &[]).await?;
+/// Applies the row updates for [`assign`] inside an owner transaction whose caller already holds
+/// `events::LOCK`, so intake admission can keep the reassignment gated by `lock_request_key`.
+pub(crate) async fn assign_rows(
+    tx: &tokio_postgres::Transaction<'_>,
+    req: &SetRequest<'_>,
+) -> Result<(String, String, String), SetError> {
+    let prepared = prepare_set(req)?;
+    apply_set_rows(tx, &prepared).await?;
+    Ok((prepared.area, prepared.scope, prepared.agent))
+}
+
+async fn apply_set_rows(
+    tx: &tokio_postgres::Transaction<'_>,
+    prepared: &PreparedSet,
+) -> Result<(), SetError> {
     if !tx
-        .query_one(AGENT_ELIGIBLE, &[&agent])
+        .query_one(AGENT_ELIGIBLE, &[&prepared.agent])
         .await?
         .get::<_, bool>(0)
     {
-        return Err(Fault::UnknownAgent(agent.to_owned()).into());
+        return Err(Fault::UnknownAgent(prepared.agent.clone()).into());
     }
     tx.execute(
         "INSERT INTO world.responsibility_areas (area, scope, label, keywords, updated_at)
@@ -209,11 +237,17 @@ pub async fn assign(client: &mut Client, req: &SetRequest<'_>) -> Result<AreaVie
            SET label = CASE WHEN $5 THEN EXCLUDED.label ELSE world.responsibility_areas.label END,
                keywords = CASE WHEN $4 IS NOT NULL THEN EXCLUDED.keywords ELSE world.responsibility_areas.keywords END,
                updated_at = now()",
-        &[&area, &scope, &label, &keywords, &req.label.is_some()],
+        &[
+            &prepared.area,
+            &prepared.scope,
+            &prepared.label,
+            &prepared.keywords,
+            &prepared.label_given,
+        ],
     )
     .await?;
 
-    let make_default = match req.make_default {
+    let make_default = match prepared.make_default {
         Some(flag) => flag,
         None => !tx
             .query_one(
@@ -221,7 +255,7 @@ pub async fn assign(client: &mut Client, req: &SetRequest<'_>) -> Result<AreaVie
                      SELECT FROM world.responsibilities
                      WHERE area = $1 AND scope = $2 AND is_default
                  )",
-                &[&area, &scope],
+                &[&prepared.area, &prepared.scope],
             )
             .await?
             .get::<_, bool>(0),
@@ -231,7 +265,7 @@ pub async fn assign(client: &mut Client, req: &SetRequest<'_>) -> Result<AreaVie
             "UPDATE world.responsibilities
              SET is_default = false, updated_at = now()
              WHERE area = $1 AND scope = $2 AND is_default AND agent_id <> $3",
-            &[&area, &scope, &agent],
+            &[&prepared.area, &prepared.scope, &prepared.agent],
         )
         .await?;
         tx.execute(
@@ -239,7 +273,7 @@ pub async fn assign(client: &mut Client, req: &SetRequest<'_>) -> Result<AreaVie
              VALUES ($1, $2, $3, true, now(), now())
              ON CONFLICT (area, scope, agent_id) DO UPDATE
                SET is_default = true, updated_at = now()",
-            &[&area, &scope, &agent],
+            &[&prepared.area, &prepared.scope, &prepared.agent],
         )
         .await?;
     } else {
@@ -247,17 +281,29 @@ pub async fn assign(client: &mut Client, req: &SetRequest<'_>) -> Result<AreaVie
             "INSERT INTO world.responsibilities (area, scope, agent_id, is_default, assigned_at, updated_at)
              VALUES ($1, $2, $3, false, now(), now())
              ON CONFLICT (area, scope, agent_id) DO NOTHING",
-            &[&area, &scope, &agent],
+            &[&prepared.area, &prepared.scope, &prepared.agent],
         )
         .await?;
     }
+    Ok(())
+}
 
+/// Assigns an agent to cover `(area, scope)` using owner credentials.
+///
+/// Setting `make_default = true` atomically demotes any previous default for that `(area, scope)`
+/// inside the same transaction. Setting `make_default = false` adds coverage without displacing
+/// the existing default. Never touches `persona`, `specialty`, `mcp_servers`, memory, or goals.
+pub async fn assign(client: &mut Client, req: &SetRequest<'_>) -> Result<AreaView, SetError> {
+    let prepared = prepare_set(req)?;
+    let tx = client.transaction().await?;
+    tx.execute(events::LOCK, &[]).await?;
+    apply_set_rows(&tx, &prepared).await?;
     tx.execute(
         "INSERT INTO public.events (source, kind, id) VALUES ('agents', 'agents', $1)",
-        &[&agent],
+        &[&prepared.agent],
     )
     .await?;
-    let view = read_area(&tx, &area, &scope).await?;
+    let view = read_area(&tx, &prepared.area, &prepared.scope).await?;
     tx.commit().await?;
     Ok(view)
 }

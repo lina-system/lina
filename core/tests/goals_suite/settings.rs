@@ -718,6 +718,75 @@ async fn responsibilities_routes_gate_writes_update_settings_etag_and_route_unad
     eq! { reset.status(), 200 };
     eq! { app.read().await.body["responsibilities"][0]["default_agent"], "muse" };
 
+    // Overlapping retry whose preparation finished before the winner committed must not
+    // overwrite a newer default once commit_prepared acquires lock_request_key and sees it.
+    let dup_id = uuid::Uuid::new_v4();
+    let dup_key = format!("talk:beta:{dup_id}");
+    let (mut blocker, blocker_conn) =
+        tokio_postgres::connect(&app.db.owner_dsn(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+    tokio::spawn(async move {
+        let _ = blocker_conn.await;
+    });
+    let (probe, probe_conn) = tokio_postgres::connect(&app.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        let _ = probe_conn.await;
+    });
+    let blocker_tx = blocker.transaction().await.unwrap();
+    blocker_tx
+        .execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            &[&dup_key],
+        )
+        .await
+        .unwrap();
+    let dup_req = api_req(
+        Method::POST,
+        &app.core,
+        "/agents/beta/talk",
+        Some(TOKEN),
+        Some(OWNER_ADDRESS),
+    )
+    .json(&json!({"id": dup_id, "parts": [{"type": "text", "text": reassign}]}));
+    let dup_task = tokio::spawn(async move {
+        let r = dup_req.send().await.unwrap();
+        eq! { r.status(), 200 };
+        let _ = r.bytes().await.unwrap();
+    });
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let waiting: bool = probe
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if waiting {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "overlapping retry never reached lock_request_key"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    blocker_tx
+        .execute(
+            "INSERT INTO public.intake_decisions (request_key, agent, source, speaker_kind, route, decided_by, timeline_line)
+             VALUES ($1, 'beta', 'owner', 'owner', 'pass', 'rule:pass', 'winner')",
+            &[&dup_key],
+        )
+        .await
+        .unwrap();
+    blocker_tx.commit().await.unwrap();
+    dup_task.await.unwrap();
+    eq! { app.read().await.body["responsibilities"][0]["default_agent"], "muse" };
+
     // Promoting beta makes beta default and updates GET /settings.
     let put3 = api_req(
         Method::PUT,

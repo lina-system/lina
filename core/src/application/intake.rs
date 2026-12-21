@@ -31,7 +31,7 @@ use crate::permissions::ask::todo::{APPROVE, REJECT};
 use crate::permissions::redact;
 use crate::scheduler::{self, RoutineChange};
 use crate::settings;
-use crate::store::{AgentId, Store, StoreError, Transaction};
+use crate::store::{AgentId, OwnerStore, Store, StoreError, Transaction};
 use crate::talk;
 use crate::world::responsibilities::{self, OwnerIntent, ResolvedBy};
 
@@ -221,12 +221,6 @@ pub(crate) struct StandingChange {
     pub agent: String,
 }
 
-impl PendingCommit {
-    pub(crate) fn take_standing_change(&mut self) -> Option<StandingChange> {
-        self.standing_change.take()
-    }
-}
-
 enum PendingCommitKind {
     RetryCrossAgent(Box<RetryCrossAgent>),
     Write(Box<PreparedWrite>),
@@ -293,7 +287,7 @@ pub async fn receive_with_model(
     .await?
     {
         PreparedIntake::Done(decision) => Ok(*decision),
-        PreparedIntake::PendingCommit(pending) => commit_prepared(store, *pending)
+        PreparedIntake::PendingCommit(pending) => commit_prepared(store, None, *pending)
             .await
             .map(|received| received.decision),
     }
@@ -789,8 +783,10 @@ async fn prepare_inner(
 /// newly admitted turn for the caller to schedule.
 pub(crate) async fn commit_prepared(
     store: &Store,
+    owner_store: Option<&OwnerStore>,
     pending: PendingCommit,
 ) -> Result<Received, IntakeError> {
+    let standing_change = pending.standing_change;
     let write = match pending.kind {
         PendingCommitKind::Write(write) => *write,
         PendingCommitKind::RetryCrossAgent(retry) => {
@@ -821,6 +817,15 @@ pub(crate) async fn commit_prepared(
                 queued_turn,
             });
         }
+    };
+    let mut owner_client = match (standing_change.as_ref(), owner_store) {
+        (Some(_), Some(owner)) => Some(owner.client().await?),
+        (Some(_), None) => {
+            return Err(IntakeError::Invalid(
+                "standing reassignment requires owner store".into(),
+            ));
+        }
+        (None, _) => None,
     };
     let PreparedWrite {
         request_key,
@@ -883,6 +888,7 @@ pub(crate) async fn commit_prepared(
                 };
             let mut pending_cross_agent: Option<store::PendingCrossAgent> = None;
             let mut queued_turn: Option<talk::Turn> = None;
+            let mut pending_owner_tx = None;
 
             match route {
                 Route::NewGoal => {
@@ -1232,6 +1238,34 @@ pub(crate) async fn commit_prepared(
                     let Some(row) = talk::agent(tx, &agent).await? else {
                         return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
                     };
+                    if let (Some(change), Some(client)) =
+                        (standing_change.as_ref(), owner_client.as_mut())
+                    {
+                        let owner_tx = client.transaction().await.map_err(StoreError::from)?;
+                        let req = responsibilities::SetRequest {
+                            area: &change.area,
+                            scope: Some(&change.scope),
+                            label: None,
+                            keywords: None,
+                            agent_id: &change.agent,
+                            make_default: Some(true),
+                        };
+                        match responsibilities::assign_rows(&owner_tx, &req).await {
+                            Ok(_) => pending_owner_tx = Some((owner_tx, change.agent.as_str())),
+                            Err(responsibilities::SetError::Fault(
+                                responsibilities::Fault::UnknownAgent(id),
+                            )) => return Ok(Err(IntakeError::UnknownAgent(id))),
+                            Err(responsibilities::SetError::Fault(fault)) => {
+                                return Ok(Err(IntakeError::Invalid(format!(
+                                    "{}: {fault}",
+                                    fault.field()
+                                ))));
+                            }
+                            Err(responsibilities::SetError::Postgres(error)) => {
+                                return Err(error.into());
+                            }
+                        }
+                    }
                     let conv = if let Some(question) = pass_delivery.exchange().and_then(|e| e.answer_to) {
                         match exchange::destination(tx, question, &agent, &sender).await? {
                             exchange::Destination::Original(conv) => conv,
@@ -1301,7 +1335,17 @@ pub(crate) async fn commit_prepared(
                 timeline_line: &timeline_line,
                 pending_cross_agent: pending_cross_agent.as_ref(),
             };
-            let (stored, _) = store::insert_decision(tx, &new).await?;
+            let (stored, deduplicated) = store::insert_decision(tx, &new).await?;
+            if !deduplicated
+                && let Some((owner_tx, changed_agent)) = pending_owner_tx
+            {
+                tx.execute(
+                    "INSERT INTO public.events (source, kind, id) VALUES ('agents', 'agents', $1)",
+                    &[&changed_agent],
+                )
+                .await?;
+                owner_tx.commit().await.map_err(StoreError::from)?;
+            }
             Ok(Ok((stored, queued_turn)))
         })
         .await??;

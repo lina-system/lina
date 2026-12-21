@@ -61,37 +61,12 @@ async fn receive_and_schedule(
         .map_err(refusal)?;
         match prepared {
             intake::PreparedIntake::Done(decision) => Ok(*decision),
-            intake::PreparedIntake::PendingCommit(mut pending) => {
-                if let Some(change) = pending.take_standing_change() {
-                    let mut client = app.owner_store.client().await.map_err(Refusal::store)?;
-                    let req = crate::world::responsibilities::SetRequest {
-                        area: &change.area,
-                        scope: Some(&change.scope),
-                        label: None,
-                        keywords: None,
-                        agent_id: &change.agent,
-                        make_default: Some(true),
-                    };
-                    match crate::world::responsibilities::assign(&mut client, &req).await {
-                        Ok(_) => app.services.store.notify(),
-                        Err(crate::world::responsibilities::SetError::Fault(
-                            crate::world::responsibilities::Fault::UnknownAgent(id),
-                        )) => return Err(Refusal::unknown_agent(&AgentId::new(id))),
-                        Err(crate::world::responsibilities::SetError::Fault(fault)) => {
-                            return Err(Refusal::bad_request(
-                                "invalid_responsibility",
-                                format!("{}: {fault}", fault.field()),
-                            ));
-                        }
-                        Err(crate::world::responsibilities::SetError::Postgres(error)) => {
-                            return Err(Refusal::store(error.into()));
-                        }
-                    }
-                }
+            intake::PreparedIntake::PendingCommit(pending) => {
                 let mut waiting = app.waiting.lock().await;
-                let received = intake::commit_prepared(&app.services.store, *pending)
-                    .await
-                    .map_err(refusal)?;
+                let received =
+                    intake::commit_prepared(&app.services.store, Some(&app.owner_store), *pending)
+                        .await
+                        .map_err(refusal)?;
                 if let Some(turn) = received.queued_turn {
                     super::talk::push_quiet(&app, &mut waiting, turn);
                 }
