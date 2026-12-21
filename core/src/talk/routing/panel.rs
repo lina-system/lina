@@ -107,6 +107,8 @@ pub enum Stance {
 /// Specific exception raised by a participant against a claim or plan, citing an original source.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MaterialException {
+    /// Stable identifier within the raising participant's reply so verifications match one exception.
+    pub id: String,
     pub description: String,
     pub cited_source_id: String,
     pub condition: String,
@@ -193,9 +195,11 @@ pub struct DeduplicatedSource {
     pub citing_agents: BTreeSet<String>,
 }
 
-/// Result of checking a raised material exception against the original source.
+/// Result of checking one specific raised material exception against its current original source.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OriginalSourceVerification {
+    pub exception_from: String,
+    pub exception_id: String,
     pub canonical_id: String,
     pub checked_version: String,
     /// `Some(true)` = exception holds; `Some(false)` = refuted against original; `None` = unresolved.
@@ -207,6 +211,7 @@ pub struct OriginalSourceVerification {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExceptionCheck {
     pub exception_from: String,
+    pub exception_id: String,
     pub description: String,
     pub cited_source_id: String,
     pub canonical_id: Option<String>,
@@ -226,8 +231,9 @@ pub struct FinalSynthesis {
     pub missing_replies: BTreeMap<String, String>,
     pub exceptions: Vec<ExceptionCheck>,
     pub unresolved_conditions: Vec<String>,
-    /// True only when at least one independent source exists, no replies or conditions remain
-    /// unresolved, and every raised exception was checked against the current original and refuted.
+    /// True only when at least one backed original citation exists, no replies or conditions remain
+    /// unresolved, and at least one raised exception was specifically checked against its current
+    /// original and refuted. Exception-free agreement or unrelated verifications never set this.
     pub proof_established: bool,
     /// Always `false`: majority or unanimous agreement never proves a claim.
     pub agreement_counts_as_proof: bool,
@@ -356,13 +362,14 @@ impl BlindRound {
             });
         }
         if let Some(ex) = &reply.exception
-            && (ex.description.trim().is_empty()
+            && (ex.id.trim().is_empty()
+                || ex.description.trim().is_empty()
                 || ex.cited_source_id.trim().is_empty()
                 || ex.condition.trim().is_empty())
         {
             return Err(PanelError::IncompleteReply {
                 agent: reply.agent,
-                reason: "material exception must name description, cited source, and condition",
+                reason: "material exception must name id, description, cited source, and condition",
             });
         }
         let key = reply.agent.clone();
@@ -540,7 +547,9 @@ pub fn synthesize(
                         .and_then(|cid| canonical_version.get(cid).copied());
                     let matched_check = canonical.as_deref().and_then(|cid| {
                         verifications.iter().find(|v| {
-                            v.canonical_id == cid
+                            v.exception_from == *agent
+                                && v.exception_id == ex.id
+                                && v.canonical_id == cid
                                 && expected_version.is_some_and(|ver| v.checked_version == ver)
                         })
                     });
@@ -560,12 +569,13 @@ pub fn synthesize(
                     };
                     if !checked || holds != Some(false) {
                         unresolved_conditions.push(format!(
-                            "exception ({agent}) on {}: {}",
-                            ex.cited_source_id, ex.condition
+                            "exception ({agent}:{}) on {}: {}",
+                            ex.id, ex.cited_source_id, ex.condition
                         ));
                     }
                     exceptions.push(ExceptionCheck {
                         exception_from: agent.clone(),
+                        exception_id: ex.id.clone(),
                         description: ex.description.clone(),
                         cited_source_id: ex.cited_source_id.clone(),
                         canonical_id: canonical,
@@ -585,8 +595,8 @@ pub fn synthesize(
         .all(|cid| canonical_version.contains_key(cid.as_str()));
     let proof_established = independent_source_count > 0
         && all_citations_backed
-        && !verifications.is_empty()
         && unresolved_conditions.is_empty()
+        && !exceptions.is_empty()
         && exceptions
             .iter()
             .all(|e| e.checked_against_original && e.holds == Some(false));

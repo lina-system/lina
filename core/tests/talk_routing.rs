@@ -480,6 +480,7 @@ fn reply_alpha() -> ParticipantReply {
         missing_facts: vec!["signed amendment covering the outdoor sculpture".to_owned()],
         what_would_change_it: "A signed amendment explicitly covering the new shot.".to_owned(),
         exception: Some(MaterialException {
+            id: "ex-clause-4".to_owned(),
             description: "Clause 4 excludes outdoor sculpture unless amended.".to_owned(),
             cited_source_id: "grant-v2".to_owned(),
             condition: "Confirm whether the signed amendment covers the outdoor shot.".to_owned(),
@@ -676,6 +677,8 @@ fn duplicated_source_collapses_and_minority_exception_beats_majority_or_title() 
         &recorded,
         &sample_sources(),
         &[OriginalSourceVerification {
+            exception_from: "alpha".to_owned(),
+            exception_id: "ex-clause-4".to_owned(),
             canonical_id: "grant-v2".to_owned(),
             checked_version: "v1".to_owned(),
             exception_applies: Some(false),
@@ -694,6 +697,8 @@ fn duplicated_source_collapses_and_minority_exception_beats_majority_or_title() 
         &recorded,
         &copy_only,
         &[OriginalSourceVerification {
+            exception_from: "alpha".to_owned(),
+            exception_id: "ex-clause-4".to_owned(),
             canonical_id: "grant-v2".to_owned(),
             checked_version: "v2".to_owned(),
             exception_applies: Some(false),
@@ -708,6 +713,8 @@ fn duplicated_source_collapses_and_minority_exception_beats_majority_or_title() 
         &recorded,
         &sample_sources(),
         &[OriginalSourceVerification {
+            exception_from: "alpha".to_owned(),
+            exception_id: "ex-clause-4".to_owned(),
             canonical_id: "grant-v2".to_owned(),
             checked_version: "v2".to_owned(),
             exception_applies: Some(true),
@@ -750,6 +757,8 @@ fn refuted_exception_against_current_original_clears_unresolved_but_never_grants
         &recorded,
         &sample_sources(),
         &[OriginalSourceVerification {
+            exception_from: "alpha".to_owned(),
+            exception_id: "ex-clause-4".to_owned(),
             canonical_id: "grant-v2".to_owned(),
             checked_version: "v2".to_owned(),
             exception_applies: Some(false),
@@ -764,4 +773,95 @@ fn refuted_exception_against_current_original_clears_unresolved_but_never_grants
     assert!(!refuted.agreement_counts_as_proof);
     assert!(!refuted.title_counts_as_proof);
     assert!(!refuted.approval_granted);
+}
+
+#[test]
+fn verification_matches_specific_exception_and_unrelated_records_never_establish_proof() {
+    // 1. Two distinct exceptions on the same source version: refuting alpha's must not clear gamma's.
+    let mut q = sample_question(vec!["alpha".to_owned(), "gamma".to_owned()]);
+    q.missing_conditions.clear();
+    let mut round = prepare_blind_round(&q).unwrap();
+    let mut alpha = reply_alpha();
+    alpha.missing_facts.clear();
+    round.record_reply(alpha).unwrap();
+    round
+        .record_reply(ParticipantReply {
+            agent: "gamma".to_owned(),
+            title: "Operations Lead".to_owned(),
+            judgment: "Wait on fee cap before releasing.".to_owned(),
+            stance: Stance::Conditional,
+            supporting_sources: vec!["grant-v2".to_owned()],
+            missing_facts: Vec::new(),
+            what_would_change_it: "Confirmation that clause 9 waives the fee cap.".to_owned(),
+            exception: Some(MaterialException {
+                id: "ex-clause-9".to_owned(),
+                description: "Clause 9 caps exhibition fees.".to_owned(),
+                cited_source_id: "grant-v2".to_owned(),
+                condition: "Verify clause 9 fee cap waiver.".to_owned(),
+            }),
+            required_source_ids: BTreeSet::new(),
+            restricted_to: None,
+        })
+        .unwrap();
+    let recorded = round.finalize();
+
+    let partial = synthesize(
+        &recorded,
+        &sample_sources(),
+        &[OriginalSourceVerification {
+            exception_from: "alpha".to_owned(),
+            exception_id: "ex-clause-4".to_owned(),
+            canonical_id: "grant-v2".to_owned(),
+            checked_version: "v2".to_owned(),
+            exception_applies: Some(false),
+            note: "Clause 4 cleared.".to_owned(),
+        }],
+    );
+    let alpha_ex = partial
+        .exceptions
+        .iter()
+        .find(|e| e.exception_from == "alpha")
+        .unwrap();
+    let gamma_ex = partial
+        .exceptions
+        .iter()
+        .find(|e| e.exception_from == "gamma")
+        .unwrap();
+    assert!(alpha_ex.checked_against_original);
+    assert!(!gamma_ex.checked_against_original);
+    assert!(!partial.proof_established);
+    assert!(
+        partial
+            .unresolved_conditions
+            .iter()
+            .any(|c| c.contains("ex-clause-9"))
+    );
+
+    // 2. Exception-free round with an unrelated/stale/None verification must NOT establish proof.
+    let mut q_none = sample_question(vec!["alpha".to_owned(), "beta".to_owned()]);
+    q_none.missing_conditions.clear();
+    let mut round_none = prepare_blind_round(&q_none).unwrap();
+    let mut alpha_clean = reply_alpha();
+    alpha_clean.missing_facts.clear();
+    alpha_clean.exception = None;
+    round_none.record_reply(alpha_clean).unwrap();
+    round_none.record_reply(reply_beta()).unwrap();
+    let recorded_none = round_none.finalize();
+
+    let unrelated = synthesize(
+        &recorded_none,
+        &sample_sources(),
+        &[OriginalSourceVerification {
+            exception_from: "ghost".to_owned(),
+            exception_id: "ex-unrelated".to_owned(),
+            canonical_id: "other-doc".to_owned(),
+            checked_version: "v0".to_owned(),
+            exception_applies: None,
+            note: "Unrelated record.".to_owned(),
+        }],
+    );
+    assert!(!unrelated.proof_established);
+    assert!(!unrelated.agreement_counts_as_proof);
+    assert!(!unrelated.title_counts_as_proof);
+    assert!(!unrelated.approval_granted);
 }
