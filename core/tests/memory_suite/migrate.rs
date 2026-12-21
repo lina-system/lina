@@ -748,15 +748,16 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         .map(|(table, rows)| (moved(&table), rows))
         .collect();
     // A table made by a migration after alpha.1 has nothing to carry: it starts empty, except
-    // world.engine_state which seeds its single disabled control row (0345).
+    // world.engine_state (0345 control row) and world.bond_kinds (0358 closed-list reference rows).
     let (after, made): (BTreeMap<String, i64>, BTreeMap<String, i64>) = rest(after)
         .into_iter()
         .partition(|(table, _)| stays.contains_key(table));
     ok! {
         made.get("world.engine_state") == Some(&1)
-            && made
-                .iter()
-                .all(|(table, &rows)| table == "world.engine_state" || rows == 0),
+            && made.get("world.bond_kinds") == Some(&16)
+            && made.iter().all(|(table, &rows)| {
+                matches!(table.as_str(), "world.engine_state" | "world.bond_kinds") || rows == 0
+            }),
         "{made:?}"
     };
     eq! { after, stays };
@@ -1510,8 +1511,7 @@ async fn the_world_events_migration_keeps_existing_world_rows_and_protects_new_t
 
     store.migrate("lina");
 
-    let agents_after: Value =
-        q1! { c, "SELECT jsonb_agg(to_jsonb(a) ORDER BY agent_id) FROM world.agents AS a" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source') ORDER BY agent_id) FROM world.agents AS a" };
     let person_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(p)) FROM world.person AS p" };
     eq! { agents_after, agents_before };
     eq! { person_after, person_before };
@@ -1543,8 +1543,7 @@ async fn the_world_friendships_migration_keeps_existing_world_rows_and_protects_
 
     store.migrate("lina");
 
-    let agents_after: Value =
-        q1! { c, "SELECT jsonb_agg(to_jsonb(a) ORDER BY agent_id) FROM world.agents AS a" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source') ORDER BY agent_id) FROM world.agents AS a" };
     let events_after: Value =
         q1! { c, "SELECT jsonb_agg(to_jsonb(e) ORDER BY event_id) FROM world.shared_events AS e" };
     eq! { agents_after, agents_before };
@@ -1603,4 +1602,33 @@ async fn the_world_tastes_migration_keeps_existing_legacy_taste_rows_and_extends
         (row.get(0), row.get(1))
     };
     eq! { modes, ("legacy".to_owned(), true) };
+}
+
+#[tokio::test]
+async fn the_world_bonds_migration_keeps_existing_world_rows_and_protects_new_tables() {
+    let (store, c) = store_below(&number_of("_world_bonds.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha'), ('beta', 'test-model', 'Beta');" };
+    let agents_before: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(a) ORDER BY agent_id) FROM world.agents AS a" };
+
+    store.migrate("lina");
+
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source') ORDER BY agent_id) FROM world.agents AS a" };
+    eq! { agents_after, agents_before };
+
+    let kinds_count: i64 = q1! { c, "SELECT count(*) FROM world.bond_kinds" };
+    eq! { kinds_count, 16 };
+
+    let rls_tables: Vec<(String, bool)> = rows! { c, "SELECT n.nspname || '.' || c.relname, c.relrowsecurity
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname || '.' || c.relname IN (
+            'world.bond_events', 'world.bond_kinds', 'world.bonds'
+        )
+        ORDER BY 1" => |r| (r.get(0), r.get(1)) };
+    eq! { rls_tables, [
+        ("world.bond_events".to_owned(), true),
+        ("world.bond_kinds".to_owned(), true),
+        ("world.bonds".to_owned(), true),
+    ] };
 }
