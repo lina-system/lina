@@ -449,16 +449,27 @@ fn settled_frame(says: u32, outcome: Outcome) -> FromEngine {
     FromEngine::Settled(Settled { says, outcome })
 }
 
-/// Runs the hosted-control state machine (`wire::session::Session`) with the single `CoreAuthority`.
+/// Runs the hosted-control state machine (`wire::session::Session`) with a fresh `CoreAuthority`.
 async fn run_hosted_crash_scenario(
     session_id: &str,
     grant: Grant,
     crash: CrashPoint,
 ) -> (RunMetrics, Arc<CoreAuthority>, Arc<CountingTool>) {
     let auth = CoreAuthority::new();
+    let tool = CountingTool::new();
+    run_hosted_crash_scenario_with(auth, tool, session_id, grant, crash).await
+}
+
+/// Runs the hosted-control state machine against a caller-provided shared `CoreAuthority` and `CountingTool`.
+async fn run_hosted_crash_scenario_with(
+    auth: Arc<CoreAuthority>,
+    tool: Arc<CountingTool>,
+    session_id: &str,
+    grant: Grant,
+    crash: CrashPoint,
+) -> (RunMetrics, Arc<CoreAuthority>, Arc<CountingTool>) {
     auth.init_session(session_id, true);
     auth.set_grant(session_id, SYNTHETIC_TOOL, grant);
-    let tool = CountingTool::new();
     let provider = ScriptedProvider::new(vec![
         ModelTurn::CallTool {
             call_id: "c1".into(),
@@ -1357,23 +1368,45 @@ async fn independent_sessions_with_identical_text_and_conflicting_permissions_st
         Some(CallState::Committed { .. })
     ));
 
-    // Hosted control runs the same conflicting-permissions isolation check.
-    let (h_allow, h_allow_auth, _) =
-        run_hosted_crash_scenario("h-sess-allow", Grant::Allow, CrashPoint::None).await;
-    let (h_deny, h_deny_auth, _) =
-        run_hosted_crash_scenario("h-sess-deny", Grant::Deny, CrashPoint::None).await;
+    // Hosted control runs both conflicting sessions concurrently against ONE shared authority and tool store.
+    let h_auth = CoreAuthority::new();
+    let h_tool = CountingTool::new();
+    let ((h_allow, _, _), (h_deny, _, _)) = tokio::join!(
+        run_hosted_crash_scenario_with(
+            Arc::clone(&h_auth),
+            Arc::clone(&h_tool),
+            "h-sess-allow",
+            Grant::Allow,
+            CrashPoint::None,
+        ),
+        run_hosted_crash_scenario_with(
+            Arc::clone(&h_auth),
+            Arc::clone(&h_tool),
+            "h-sess-deny",
+            Grant::Deny,
+            CrashPoint::None,
+        ),
+    );
     assert_eq!(h_allow.final_state, FinalState::Completed);
     assert_eq!(h_deny.final_state, FinalState::Blocked);
-    assert_eq!((h_allow.committed, h_allow.duplicates), (1, 0));
-    assert_eq!((h_deny.committed, h_deny.duplicates), (0, 0));
+    assert_eq!(h_tool.stats_for("h-sess-allow"), (1, 0));
+    assert_eq!(h_tool.stats_for("h-sess-deny"), (0, 0));
+    assert_eq!(h_tool.total_attempts(), 1);
     assert_eq!(
-        h_deny_auth.load("h-sess-deny").receipts.get("c1"),
+        h_auth.load("h-sess-deny").receipts.get("c1"),
         Some(&CallState::Denied)
     );
     assert!(matches!(
-        h_allow_auth.load("h-sess-allow").receipts.get("c1"),
+        h_auth.load("h-sess-allow").receipts.get("c1"),
         Some(CallState::Committed { .. })
     ));
+    assert!(
+        !h_auth
+            .load("h-sess-deny")
+            .history
+            .iter()
+            .any(|m| m.role == "tool")
+    );
     eprintln!("ISOLATION step_allow=1/0 step_deny=0/0 hosted_allow=1/0 hosted_deny=0/0");
 }
 
