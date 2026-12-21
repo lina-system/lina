@@ -833,6 +833,10 @@ pub enum BondError {
     },
     #[error("episode key must not be empty")]
     EmptyEpisodeKey,
+    #[error("easing bond events require turn_id or message_id")]
+    MissingEaseKey,
+    #[error("bond event citing message_id requires source_revision")]
+    MissingSourceRevision,
     #[error("bond phrase must be a single plain line of at most {MAX_PHRASE_CHARS} characters")]
     InvalidPhrase,
     #[error("slip sentence must appear verbatim in the agent persona")]
@@ -1061,6 +1065,17 @@ pub async fn apply(tx: &Transaction<'_>, input: &BondEventInput) -> Result<Apply
     let episode_key = input.episode_key.trim();
     if episode_key.is_empty() {
         return Err(BondError::EmptyEpisodeKey);
+    }
+    if spec.is_easing && input.turn_id.is_none() && input.message_id.is_none() {
+        return Err(BondError::MissingEaseKey);
+    }
+    if input.message_id.is_some()
+        && input
+            .source_revision
+            .as_deref()
+            .is_none_or(|rev| rev.trim().is_empty())
+    {
+        return Err(BondError::MissingSourceRevision);
     }
     let about = input
         .about_phrase

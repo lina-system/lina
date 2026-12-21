@@ -684,7 +684,7 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
                 at,
             );
             ev.message_id = Some(msg2);
-            ev.source_revision = Some(rev2);
+            ev.source_revision = Some(rev2.clone());
             ev.about_phrase = Some("asked again".to_owned());
             bonds::apply(tx, &ev).await.unwrap();
             Ok(())
@@ -705,6 +705,133 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
         .await
         .unwrap();
     assert!(after_correct.mood.is_none());
+
+    // Late/stale derivation citing the old revision or the forgotten message is rejected.
+    let stale_err = store
+        .scoped(&alpha, async |tx| {
+            let mut ev = BondEventInput::deriver_reading(
+                EventKind::RoughWords,
+                "stale-rev-ep",
+                day(2026, 12, 20),
+                at,
+            );
+            ev.message_id = Some(msg2);
+            ev.source_revision = Some("0:0".to_owned());
+            Ok(bonds::apply(tx, &ev).await)
+        })
+        .await
+        .unwrap();
+    assert_eq!(pg_err(stale_err).code(), Some(&SqlState::CHECK_VIOLATION));
+    let forgotten_err = store
+        .scoped(&alpha, async |tx| {
+            let mut ev = BondEventInput::deriver_reading(
+                EventKind::RoughWords,
+                "forgotten-ep",
+                day(2026, 12, 20),
+                at,
+            );
+            ev.message_id = Some(msg_id);
+            ev.source_revision = Some(msg_rev.clone());
+            Ok(bonds::apply(tx, &ev).await)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        pg_err(forgotten_err).code(),
+        Some(&SqlState::CHECK_VIOLATION)
+    );
+
+    // Cross-agent message source and missing source_revision are rejected.
+    let cross_agent_err = store
+        .scoped(&beta, async |tx| {
+            let mut ev = BondEventInput::deriver_reading(
+                EventKind::Thanks,
+                "cross-agent-ep",
+                day(2026, 12, 20),
+                at,
+            );
+            ev.message_id = Some(msg2);
+            ev.source_revision = Some(rev2.clone());
+            Ok(bonds::apply(tx, &ev).await)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        pg_err(cross_agent_err).code(),
+        Some(&SqlState::CHECK_VIOLATION)
+    );
+    let missing_rev_err = store
+        .scoped(&alpha, async |tx| {
+            let mut ev = BondEventInput::deriver_reading(
+                EventKind::Thanks,
+                "missing-rev-ep",
+                day(2026, 12, 20),
+                at,
+            );
+            ev.message_id = Some(msg2);
+            Ok(bonds::apply(tx, &ev).await)
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        missing_rev_err,
+        Err(BondError::MissingSourceRevision)
+    ));
+
+    // Easing with neither turn_id nor message_id is rejected; three easing events on the same
+    // message_id with turn_id = None lower strength by at most one word.
+    let (ease_msg_id, ease_msg_rev) = insert_msg(
+        &owner,
+        "alpha",
+        conv,
+        turn,
+        "u-bond-ease-msg",
+        "sorry about the snap",
+    )
+    .await;
+    let ease_missing_err = store
+        .scoped(&alpha, async |tx| {
+            let ev = BondEventInput::deriver_reading(
+                EventKind::Acknowledgement,
+                "ease-no-key",
+                day(2026, 12, 20),
+                at,
+            );
+            Ok(bonds::apply(tx, &ev).await)
+        })
+        .await
+        .unwrap();
+    assert!(matches!(ease_missing_err, Err(BondError::MissingEaseKey)));
+    store
+        .scoped(&alpha, async |tx| {
+            let mut rough = BondEventInput::deriver_reading(
+                EventKind::RoughWords,
+                "ease-setup",
+                day(2026, 12, 20),
+                at,
+            );
+            rough.about_phrase = Some("snap during review".to_owned());
+            bonds::apply(tx, &rough).await.unwrap();
+            for (k, idx) in [
+                (EventKind::Acknowledgement, 1),
+                (EventKind::MakingUp, 2),
+                (EventKind::FairPoint, 3),
+            ] {
+                let mut ev = BondEventInput::deriver_reading(
+                    k,
+                    format!("ease-msg-{idx}"),
+                    day(2026, 12, 20),
+                    at + TimeDelta::minutes(idx),
+                );
+                ev.message_id = Some(ease_msg_id);
+                ev.source_revision = Some(ease_msg_rev.clone());
+                let res = bonds::apply(tx, &ev).await.unwrap();
+                assert_eq!(res.mood_strength, Some(MoodStrength::Moderate));
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
 
     // 3. Heavy-news and reluctant-reply facts stay out of goals, workers, and protected turns.
     let snap = Snapshot {
@@ -809,7 +936,7 @@ async fn habituation_and_recovery_apply_across_every_kind_without_shifting_affec
                     source_revision: None,
                     goal_id: None,
                     taste_id: None,
-                    turn_id: None,
+                    turn_id: spec.is_easing.then(Uuid::new_v4),
                     about_phrase: spec.initial_mood.map(|_| "first".to_owned()),
                     expected_phrase: None,
                     agent_caused: false,
@@ -859,7 +986,7 @@ async fn habituation_and_recovery_apply_across_every_kind_without_shifting_affec
                     source_revision: None,
                     goal_id: None,
                     taste_id: None,
-                    turn_id: None,
+                    turn_id: spec.is_easing.then(Uuid::new_v4),
                     about_phrase: spec.initial_mood.map(|_| "first".to_owned()),
                     expected_phrase: None,
                     agent_caused: false,

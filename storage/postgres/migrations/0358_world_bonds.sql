@@ -6,6 +6,7 @@
 --     DROP TRIGGER bonds_withdraw_on_message_forget ON talk.messages;
 --     DROP FUNCTION talk.bonds_on_message_correction(),
 --         talk.bonds_on_message_forget(),
+--         talk.lock_bond_message_source(text, bigint, text, boolean),
 --         world.bond_withdraw_stale_message_revision(bigint, text, timestamptz),
 --         world.bond_withdraw_message_sources(bigint[], timestamptz),
 --         world.bond_set_display_rule(text, text, text[], text, text),
@@ -159,7 +160,7 @@ CREATE TABLE world.bonds (
     mood_acknowledged boolean NOT NULL DEFAULT false,
     mood_since timestamptz,
     mood_decayed_at timestamptz,
-    mood_last_eased_turn_id uuid,
+    mood_last_eased_key text,
     mood_entry_id uuid,
     mood_message_id bigint,
     mood_source_revision text,
@@ -294,7 +295,8 @@ DECLARE
     v_ack boolean := false;
     v_since timestamptz := NULL;
     v_decayed_at timestamptz := NULL;
-    v_last_eased_turn uuid := NULL;
+    v_last_eased_key text := NULL;
+    v_ease_key text;
     v_mood_entry uuid := NULL;
     v_mood_msg bigint := NULL;
     v_mood_rev text := NULL;
@@ -353,7 +355,7 @@ BEGIN
                     v_ack := false;
                     v_since := NULL;
                     v_decayed_at := NULL;
-                    v_last_eased_turn := NULL;
+                    v_last_eased_key := NULL;
                     v_mood_entry := NULL;
                     v_mood_msg := NULL;
                     v_mood_rev := NULL;
@@ -367,22 +369,23 @@ BEGIN
             END IF;
         END IF;
 
-        -- 2. Easing (at most one word per turn; strong mood never ended by one message).
+        -- 2. Easing (at most one word per turn or message; strong mood never ended by one message).
         IF v_ev.is_easing THEN
             IF v_mood IS NOT NULL AND v_strength > 0 THEN
                 IF v_ev.sets_acknowledged THEN
                     v_ack := true;
                 END IF;
-                IF v_ev.turn_id IS NULL OR v_last_eased_turn IS DISTINCT FROM v_ev.turn_id THEN
+                v_ease_key := coalesce('turn:' || v_ev.turn_id::text, 'msg:' || v_ev.message_id::text);
+                IF v_ease_key IS NOT NULL AND v_last_eased_key IS DISTINCT FROM v_ease_key THEN
                     v_strength := v_strength - 1;
-                    v_last_eased_turn := v_ev.turn_id;
+                    v_last_eased_key := v_ease_key;
                     IF v_strength <= 0 THEN
                         v_mood := NULL;
                         v_strength := 0;
                         v_ack := false;
                         v_since := NULL;
                         v_decayed_at := NULL;
-                        v_last_eased_turn := NULL;
+                        v_last_eased_key := NULL;
                         v_mood_entry := NULL;
                         v_mood_msg := NULL;
                         v_mood_rev := NULL;
@@ -418,7 +421,7 @@ BEGIN
                 END IF;
                 v_ack := false;
                 v_decayed_at := v_ev.occurred_at;
-                v_last_eased_turn := NULL;
+                v_last_eased_key := NULL;
                 v_mood_entry := v_ev.entry_id;
                 v_mood_msg := v_ev.message_id;
                 v_mood_rev := v_ev.source_revision;
@@ -428,7 +431,7 @@ BEGIN
                 v_ack := false;
                 v_since := v_ev.occurred_at;
                 v_decayed_at := v_ev.occurred_at;
-                v_last_eased_turn := NULL;
+                v_last_eased_key := NULL;
                 v_mood_entry := v_ev.entry_id;
                 v_mood_msg := v_ev.message_id;
                 v_mood_rev := v_ev.source_revision;
@@ -490,7 +493,7 @@ BEGIN
                 v_ack := false;
                 v_since := NULL;
                 v_decayed_at := NULL;
-                v_last_eased_turn := NULL;
+                v_last_eased_key := NULL;
                 v_mood_entry := NULL;
                 v_mood_msg := NULL;
                 v_mood_rev := NULL;
@@ -521,7 +524,7 @@ BEGIN
             mood_acknowledged = v_ack,
             mood_since = v_since,
             mood_decayed_at = v_decayed_at,
-            mood_last_eased_turn_id = v_last_eased_turn,
+            mood_last_eased_key = v_last_eased_key,
             mood_entry_id = v_mood_entry,
             mood_message_id = v_mood_msg,
             mood_source_revision = v_mood_rev,
@@ -533,17 +536,52 @@ BEGIN
         INSERT INTO world.bonds (
             agent_id, person_id, affection_step, last_affection_shift_at,
             mood_name, mood_strength, mood_about, mood_expected, mood_acknowledged,
-            mood_since, mood_decayed_at, mood_last_eased_turn_id, mood_entry_id,
+            mood_since, mood_decayed_at, mood_last_eased_key, mood_entry_id,
             mood_message_id, mood_source_revision, last_spoke_at, revision, updated_at
         ) VALUES (
             p_agent_id, p_person_id, v_affection, v_last_aff_shift,
             v_mood, world.bond_strength_word(v_strength), v_about, v_expected, v_ack,
-            v_since, v_decayed_at, v_last_eased_turn, v_mood_entry,
+            v_since, v_decayed_at, v_last_eased_key, v_mood_entry,
             v_mood_msg, v_mood_rev, v_last_spoke, 1, v_now
         );
     END IF;
 END $$;
 REVOKE ALL ON FUNCTION world.bond_recompute(text, text, timestamptz, uuid, text, text) FROM PUBLIC, lina_app;
+
+-- Locks and verifies a cited talk.messages row matches the calling agent, is live (not forgotten),
+-- and still carries the expected message_id:xmin revision before a bond event is admitted.
+-- Same pattern as talk.lock_taste_message_source (0346_world_tastes.sql).
+CREATE FUNCTION talk.lock_bond_message_source(
+    p_agent_id text,
+    p_message_id bigint,
+    p_expected_revision text,
+    p_require_owner boolean
+) RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_ok boolean := false;
+BEGIN
+    IF p_message_id IS NULL THEN
+        RETURN true;
+    END IF;
+    PERFORM 1
+    FROM talk.messages AS m
+    WHERE m.message_id = p_message_id
+      AND m.agent_id = p_agent_id
+    FOR SHARE;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+    SELECT m.forgotten_at IS NULL
+           AND (m.message_id::text || ':' || m.xmin::text) = btrim(coalesce(p_expected_revision, ''))
+           AND (NOT p_require_owner OR m.speaker = 'owner')
+      INTO v_ok
+    FROM talk.messages AS m
+    WHERE m.message_id = p_message_id
+      AND m.agent_id = p_agent_id;
+    RETURN coalesce(v_ok, false);
+END $$;
+REVOKE ALL ON FUNCTION talk.lock_bond_message_source(text, bigint, text, boolean) FROM PUBLIC, lina_app;
 
 -- Sole write entry point for world.bonds and world.bond_events. Enforces closed vocabulary,
 -- record-fact-vs-deriver-reading separation, no agent-caused or indirect events, and episode
@@ -626,6 +664,28 @@ BEGIN
         RAISE EXCEPTION 'bond event kind % requires source_origin %, got %',
             p_kind, v_kind.source_origin, p_source_origin
             USING ERRCODE = 'check_violation';
+    END IF;
+    IF v_kind.is_easing AND p_turn_id IS NULL AND p_message_id IS NULL THEN
+        RAISE EXCEPTION 'easing bond events require turn_id or message_id'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    -- Lock any cited talk.messages row BEFORE taking the bond advisory lock so concurrent
+    -- message forget/correction triggers acquire locks in the exact same order (zero deadlock).
+    IF p_message_id IS NOT NULL THEN
+        IF btrim(coalesce(p_source_revision, '')) = '' THEN
+            RAISE EXCEPTION 'bond event citing message_id requires source_revision'
+                USING ERRCODE = 'check_violation';
+        END IF;
+        IF NOT talk.lock_bond_message_source(
+            v_agent,
+            p_message_id,
+            p_source_revision,
+            v_kind.source_origin = 'deriver_reading'
+        ) THEN
+            RAISE EXCEPTION 'stale, forgotten, or unauthorized source message %', p_message_id
+                USING ERRCODE = 'check_violation';
+        END IF;
     END IF;
 
     -- Serialize mutations for this (agent, person) pair so episode dedupe and replay stay exact.
