@@ -34,7 +34,7 @@ async fn setup_turn(
             "WITH c AS (
                 INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
                 VALUES (gen_random_uuid(), 'alpha', 'app', 'BASE')
-                ON CONFLICT (agent_id) WHERE kind = 'app'
+                ON CONFLICT (agent_id, holder) WHERE kind = 'app'
                 DO UPDATE SET system_prompt = EXCLUDED.system_prompt
                 RETURNING conversation_id
              ), t AS (

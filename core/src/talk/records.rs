@@ -172,7 +172,8 @@ pub(crate) const PUT_KEPT: &str = "INSERT INTO talk.messages
 
 pub(crate) const KEPT: &str =
     "SELECT message_id, uid, content, ts, observed_at, author, conversation_id
-    FROM talk.messages WHERE source = 'messages' AND forgotten_at IS NULL";
+    FROM talk.messages WHERE source = 'messages' AND forgotten_at IS NULL
+        AND holder = public.lina_current_person()";
 
 pub(crate) struct OwnerMessage {
     pub uid: String,
@@ -295,12 +296,14 @@ pub(crate) const OWNER_MESSAGES: &str = "SELECT DISTINCT ON (split_part(uid, '#'
         message_id, uid, ts, observed_at, content, forgotten_at
     FROM talk.messages
     WHERE agent_id = public.lina_current_agent() AND speaker = 'owner' AND grade = 'owner'
+        AND holder = public.lina_current_person()
     ORDER BY split_part(uid, '#', 1), message_id DESC";
 
 pub(crate) const OWNER_TURNS: &str = "SELECT t.conversation_id, t.seq, m.message_id, m.content,
         coalesce(m.ts, m.observed_at) AS at, char_length(coalesce(m.content, '')) AS chars
     FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
     WHERE m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
+        AND m.holder = public.lina_current_person()
         AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\" && @.type != \"pasted\")'))
         AND t.state IN ('complete', 'failed', 'interrupted')
         AND NOT EXISTS (SELECT FROM talk.turns AS running
@@ -316,9 +319,12 @@ pub(crate) const REPLIES: &str = "SELECT t.conversation_id, t.seq, m.message_id,
 
 pub(crate) const EMBEDDABLE: &str =
     "SELECT 'msg' AS kind, message_id AS item_id, content AS body, coalesce(ts, observed_at) AS at
-     FROM talk.messages WHERE role IN ('user', 'assistant') AND content <> '' AND forgotten_at IS NULL";
+     FROM talk.messages WHERE role IN ('user', 'assistant') AND content <> '' AND forgotten_at IS NULL
+         AND holder = public.lina_current_person()";
 
-pub(crate) const TURNS: &str = "SELECT turn_id, conversation_id, seq, state FROM talk.turns";
+pub(crate) const TURNS: &str = "SELECT t.turn_id, t.conversation_id, t.seq, t.state
+    FROM talk.turns AS t JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
+    WHERE c.holder = public.lina_current_person()";
 pub(crate) const LIVE_TURNS: &str = "SELECT t.conversation_id, t.seq
     FROM talk.turns AS t
     WHERE EXISTS (SELECT FROM talk.messages AS m
@@ -330,7 +336,7 @@ pub(crate) const LAST_PROMPT_TOKENS: &str = "SELECT c.conversation_id,
              AND jsonb_typeof(last.usage -> 'prompt_tokens') = 'number'
          ORDER BY last.seq DESC LIMIT 1)
     FROM talk.conversations AS c
-    WHERE c.kind = 'app'";
+    WHERE c.kind = 'app' AND c.holder = public.lina_current_person()";
 pub(crate) const TURN_SIZE: &str = "SELECT coalesce(sum(coalesce(length(m.content), 0) + coalesce(length(m.tool_calls::text), 0)), 0)::bigint
          FROM talk.messages AS m WHERE m.turn_id = p.turn_id";
 pub(crate) const GAP: &str = "SELECT FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
