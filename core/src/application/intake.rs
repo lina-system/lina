@@ -470,7 +470,7 @@ async fn prepare_inner(
             };
             let areas = responsibilities::list_areas(tx).await?;
             let known_agents = responsibilities::served_agents(tx).await?;
-            Ok(PreCheck::Ready(PreContext {
+            Ok(PreCheck::Ready(Box::new(PreContext {
                 thread_key,
                 open_thread_goal,
                 reply_target,
@@ -480,7 +480,7 @@ async fn prepare_inner(
                 open_goals,
                 areas,
                 known_agents,
-            }))
+            })))
         })
         .await?;
 
@@ -516,7 +516,7 @@ async fn prepare_inner(
             ));
         }
         PreCheck::UnknownAgent => return Err(IntakeError::UnknownAgent(agent.as_str().to_owned())),
-        PreCheck::Ready(ctx) => ctx,
+        PreCheck::Ready(ctx) => *ctx,
     };
 
     let is_bot = request.is_bot || request.outside.as_ref().is_some_and(|n| n.is_bot);
@@ -1815,7 +1815,7 @@ enum PreCheck {
     Existing(Box<IntakeDecision>),
     Pending(Box<store::StoredDecision>),
     UnknownAgent,
-    Ready(PreContext),
+    Ready(Box<PreContext>),
 }
 
 struct PreContext {
