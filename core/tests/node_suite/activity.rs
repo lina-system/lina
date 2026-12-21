@@ -723,3 +723,68 @@ async fn a_late_end_stays_in_its_own_run() {
     assert_eq!(h.run_state(first).await, "proven");
     assert_eq!(h.run_state(second).await, "running");
 }
+
+#[tokio::test]
+async fn a_run_note_receipt_alone_does_not_advance_activity_at() {
+    let h = Harness::new("activity_note_receipt").await;
+    let (_, _, run) = h.queue_one("Check", Default::default()).await;
+    let node = h.scripted(&h.join("reader").await.1);
+    let given = node.poll(1, &[]).await;
+    let claim = given["run"]["claim"].as_str().unwrap();
+    let step = json!([{"seq":1,"at":1800000000,"kind":"command","data":{"command":"ls","exit_code":0,"tail":[]}}]);
+    assert_eq!(
+        append(&node, run.0, claim, &step).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let before: std::time::SystemTime = h
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT activity_at FROM goals.runs WHERE run_id = $1",
+                    &[&run.0],
+                )
+                .await?
+                .get(0))
+        })
+        .await;
+    assert_eq!(
+        h.shared(async |tx| super::goals::run_note(tx, run, "Report progress.").await)
+            .await,
+        super::goals::Noted::Left
+    );
+    let notes = h
+        .shared(async |tx| super::goals::run_notes_hand(tx, &[run.0]).await)
+        .await;
+    let note_id = notes[0].note_id.expect("handed note id");
+    let receipt = json!([{
+        "seq": 2,
+        "at": 1800000010,
+        "kind": "text",
+        "data": {"message": format!("run_note:{note_id}"), "text": "taken"}
+    }]);
+    assert_eq!(
+        append(&node, run.0, claim, &receipt).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let (after, outcome): (std::time::SystemTime, String) = h
+        .shared(async |tx| {
+            let after = tx
+                .query_one(
+                    "SELECT activity_at FROM goals.runs WHERE run_id = $1",
+                    &[&run.0],
+                )
+                .await?
+                .get(0);
+            let outcome = tx
+                .query_one(
+                    "SELECT outcome FROM goals.run_notes WHERE note_id = $1",
+                    &[&note_id],
+                )
+                .await?
+                .get(0);
+            Ok((after, outcome))
+        })
+        .await;
+    assert_eq!(after, before);
+    assert_eq!(outcome, "taken");
+}
