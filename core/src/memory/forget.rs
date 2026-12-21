@@ -20,10 +20,6 @@ const CANDIDATE_LINES: &str = "SELECT l.line_id, l.text
     FROM memory.lines AS l
     WHERE l.agent_id IN ('*', public.lina_current_agent()) AND l.state IN ('current', 'contested')";
 
-const CANDIDATE_STYLES: &str = "SELECT style_id, coalesce(statement, behavior_code, ''), context_goal, context_time, context_state
-    FROM memory.style_lines
-    WHERE agent_id = public.lina_current_agent() AND status IN ('candidate', 'adopted')";
-
 const FORGET_LINE: &str = "SELECT outcome, page_slug, page_path, in_file, page_id, line_text FROM memory.forget_line($1, $2, $3, $4)";
 const FORGET_SOURCE: &str = "SELECT outcome, affected_pages FROM memory.forget_source($1, $2, $3)";
 const FORGET_SPAN: &str = "SELECT outcome, affected_pages FROM memory.forget_span($1, $2, $3)";
@@ -661,23 +657,16 @@ async fn authorize_target(
         && !asks_source(&lower)
         && !asks_page(&lower)
     {
-        let styles = tx.query(CANDIDATE_STYLES, &[]).await?;
-        let mut matches = styles.iter().filter(|row| {
-            let text = format!(
-                "{} {} {} {}",
-                row.get::<_, &str>(1),
-                row.get::<_, &str>(2),
-                row.get::<_, &str>(3),
-                row.get::<_, &str>(4)
-            )
-            .to_ascii_lowercase();
+        let styles = crate::memory::style::list_for_agent(tx, "owner").await?;
+        let mut matches = styles.iter().filter(|line| {
+            let text = style_match_text(line);
             terms.iter().all(|term| {
                 text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
                     .any(|word| word == term)
             })
         });
-        if let Some(row) = matches.next()
-            && row.get::<_, Uuid>(0) == *id
+        if let Some(line) = matches.next()
+            && line.style_id == *id
             && matches.next().is_none()
         {
             return Ok(None);
@@ -795,17 +784,20 @@ fn asks_history(text: &str) -> bool {
 }
 
 fn asks_source(lower: &str) -> bool {
-    [
-        "message",
-        "source",
-        "turn",
-        "conversation",
-        "what i said",
-        "what i just said",
-        "attachment",
-    ]
-    .iter()
-    .any(|p| lower.contains(p))
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    // Match whole words so "conversational" does not trigger the "conversation" source guard.
+    ["message", "source", "turn", "conversation", "attachment"]
+        .iter()
+        .any(|p| {
+            words
+                .iter()
+                .any(|w| *w == *p || w.strip_suffix('s') == Some(*p))
+        })
+        || lower.contains("what i said")
+        || lower.contains("what i just said")
 }
 
 fn asks_page(lower: &str) -> bool {
@@ -839,6 +831,23 @@ fn is_deictic(lower: &str) -> bool {
                 | "that message"
         )
     })
+}
+
+fn style_match_text(line: &crate::memory::style::StyleLine) -> String {
+    let body = line
+        .statement
+        .as_deref()
+        .or_else(|| line.behavior_code.map(|c| c.fixed_sentence()))
+        .unwrap_or("");
+    let code = line.behavior_code.map_or("", |c| c.as_str());
+    format!(
+        "{body} {code} {} {} {} {}",
+        line.context.fixed_phrase(),
+        line.context.goal.as_str(),
+        line.context.time.as_str(),
+        line.context.state.as_str()
+    )
+    .to_ascii_lowercase()
 }
 
 fn significant_terms(lower: &str) -> Vec<String> {

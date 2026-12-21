@@ -496,6 +496,69 @@ async fn style_gate_adopts_across_idle_episodes_in_one_app_chat_and_spares_taste
     )
     .await;
     assert_eq!(reproposed, "forgotten");
+    // Natural-phrase forget ("Forget fuller conversational replies") resolves a behavioral style's
+    // fixed human-readable sentence without requiring internal behavior_code tokens.
+    let bh_conv = Uuid::new_v4();
+    let bh_turn = Uuid::new_v4();
+    owner
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'a', 'goal', 'sys')",
+            &[&bh_conv],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort)
+             VALUES ($1, $2, 'a', 'running', 'm', 'low')",
+            &[&bh_turn, &bh_conv],
+        )
+        .await
+        .unwrap();
+    let bh_text = "Forget fuller conversational replies";
+    owner
+        .execute(
+            "INSERT INTO talk.messages (uid, source, conversation_id, turn_id, agent_id, role, speaker, grade, scope, content, content_sha256, native, ts)
+             VALUES ('a:m6', 'agent', $1, $2, 'a', 'user', 'owner', 'owner', 'agent', $3, 'sha', $4, '2026-12-05T09:00:00Z'::timestamptz)",
+            &[
+                &bh_conv.to_string(),
+                &bh_turn,
+                &bh_text,
+                &serde_json::json!({"input": {"parts": [{"type": "text", "text": bh_text}]}}),
+            ],
+        )
+        .await
+        .unwrap();
+    let bh_id = store
+        .scoped(&alpha, async |tx| {
+            let rec = lina_core::memory::style::record_behavior_evidence(
+                tx,
+                "owner",
+                bh_conv,
+                "a:m6",
+                lina_core::memory::style::BehaviorCode::DetailedReplies,
+                ctx,
+                1,
+                Some("2026-12-05"),
+                Some("2026-12-05T09:00:00Z"),
+            )
+            .await?;
+            Ok(rec.style_id)
+        })
+        .await
+        .unwrap();
+    let bh_out = lina_core::memory::forget::run(
+        &store,
+        None,
+        &alpha,
+        bh_turn,
+        &[lina_core::memory::forget::TargetRef::Style(bh_id)],
+        lina_core::memory::forget::Scope::Item,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bh_out.forgotten, vec![format!("style:{bh_id}")]);
     assert_eq!(
         count_of(
             &owner,
