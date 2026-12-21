@@ -9,6 +9,7 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::{Row, types::Json};
 use url::Url;
+use uuid::Uuid;
 
 use super::activity::Number;
 use super::check::record::{self, Evidence};
@@ -16,7 +17,8 @@ use super::check::{Condition, Observation, Outcome, evaluate, parse_condition};
 pub use super::session::{Taker, taker};
 use super::{GoalId, GoalTitle, RunId, TaskId, TaskKind, lock, session};
 use crate::goals::run_result::RunResult;
-use crate::store::{StoreError, Transaction};
+use crate::store::{AgentId, StoreError, Transaction};
+use crate::text::one_line;
 
 const TASK: &str = "SELECT kind, repo, base, purpose, done_when, proof, outward, skills,
         ARRAY(SELECT jsonb_array_elements_text(coalesce(needs->'paths', '[]')))
@@ -30,6 +32,121 @@ const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 const PART: &str = "SELECT FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $1 AND t.doer = $2 AND t.state = 'planned' AND g.state = 'open'
       AND NOT EXISTS (SELECT FROM goals.goals l WHERE l.task_id = t.task_id)";
+const ENDED_PARTS: &str =
+    "SELECT t.task_id, t.n, t.title, i.state, t.done_when, t.brief, t.doer, t.line,
+        p.conversation_id, l.state, l.state_why
+    FROM goals.tasks t
+    JOIN goals.items i ON i.item_id = t.task_id
+    JOIN goals.goals p ON p.goal_id = t.goal_id
+    JOIN goals.goals l ON l.task_id = t.task_id
+    WHERE p.agent = $1
+      AND t.doer IS NOT NULL
+      AND ((t.state = 'done' AND l.state = 'done')
+           OR (t.state = 'planned' AND l.state = 'stopped'))
+    ORDER BY l.state_at, t.task_id";
+
+/// A handed part whose linked goal finished or stopped, in the handing agent's view.
+pub struct EndedPart {
+    pub task_id: Uuid,
+    pub n: i32,
+    pub title: String,
+    pub task_state: String,
+    pub done_when: String,
+    pub brief: String,
+    pub doer: String,
+    pub task_line: String,
+    pub parent_conversation: Uuid,
+    pub linked_state: String,
+    pub why_line: String,
+}
+
+impl EndedPart {
+    pub fn end_line(&self) -> String {
+        let stopped_why = (self.linked_state == "stopped").then_some(self.why_line.as_str());
+        part_line(
+            self.n,
+            &self.title,
+            &self.task_state,
+            &self.done_when,
+            &self.doer,
+            stopped_why,
+            &self.task_line,
+        )
+    }
+
+    /// Returns the full matched task line when `content` holds this part's rendered end line
+    /// with a real field boundary (avoiding prefix collisions like `stopped: foo` matching `foobar`).
+    pub fn matches_row(&self, content: &str) -> Option<String> {
+        let prefix = self.end_line();
+        let mut from = 0;
+        while let Some(rel) = content[from..].find(&prefix) {
+            let start = from + rel;
+            let at_line_start = start == 0 || content.as_bytes()[start - 1] == b'\n';
+            let after = start + prefix.len();
+            let rest = &content[after..];
+            let at_boundary = rest.is_empty()
+                || rest.starts_with('\n')
+                || rest.starts_with("; after ")
+                || rest.starts_with("; replaces task ")
+                || rest.starts_with("; purpose: ")
+                || rest.starts_with(
+                    "; planned before the target or method was corrected, so its proof does not count",
+                );
+            if at_line_start && at_boundary {
+                let end = rest.find('\n').map_or(content.len(), |off| after + off);
+                return Some(content[start..end].to_owned());
+            }
+            from = after;
+        }
+        None
+    }
+}
+
+/// Shared prefix of a handed task line as rendered in the handing agent's goal digest.
+pub(crate) fn part_line(
+    n: i32,
+    title: &str,
+    state: &str,
+    done_when: &str,
+    doer: &str,
+    stopped_why: Option<&str>,
+    ended: &str,
+) -> String {
+    let mut line = format!("{n}. {title} [{state}] done when: {done_when}; handed to {doer}");
+    if let Some(why) = stopped_why {
+        let _ = write!(line, ", whose goal stopped: {}", one_line(why));
+    }
+    if !ended.is_empty() {
+        let _ = write!(line, ": {ended}");
+    }
+    line
+}
+
+pub(crate) async fn ended_parts(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Vec<EndedPart>, StoreError> {
+    let rows = tx.query(ENDED_PARTS, &[&agent.as_str()]).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let linked_why: String = row.get(10);
+            EndedPart {
+                task_id: row.get(0),
+                n: row.get(1),
+                title: row.get(2),
+                task_state: row.get(3),
+                done_when: row.get(4),
+                brief: row.get(5),
+                doer: row.get(6),
+                task_line: row.get(7),
+                parent_conversation: row.get(8),
+                linked_state: row.get(9),
+                why_line: one_line(&linked_why),
+            }
+        })
+        .collect())
+}
 
 /// One item of work handed to an agent that is no part of another goal.
 #[derive(Clone, Copy, Debug)]

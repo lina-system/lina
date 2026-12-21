@@ -23,7 +23,6 @@ use crate::quoted;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::input::Input;
 use crate::talk::{self, Kind, Opener, Said, Turn};
-use crate::text::one_line;
 use crate::world::others::{Other, others};
 
 const CONVERSATION: &str = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules) VALUES ($1, $2, 'goal', $3, $4)";
@@ -1026,17 +1025,11 @@ fn task_item(rows: &[Row]) -> fit::Item {
     let n: i32 = row.get(0);
     let (title, state, done_when, after): (&str, &str, &str, Vec<i32>) =
         (row.get(1), row.get(2), row.get(3), row.get(4));
-    let mut line = format!("{n}. {title} [{state}] done when: {done_when}");
-    if let Some(doer) = row.get::<_, Option<&str>>(10) {
-        let _ = write!(line, "; handed to {doer}");
-        if let Some(why) = row.get::<_, Option<&str>>(12) {
-            let _ = write!(line, ", whose goal stopped: {}", one_line(why));
-        }
-        let ended: &str = row.get(11);
-        if !ended.is_empty() {
-            let _ = write!(line, ": {ended}");
-        }
-    }
+    let mut line = if let Some(doer) = row.get::<_, Option<&str>>(10) {
+        super::handoff::part_line(n, title, state, done_when, doer, row.get(12), row.get(11))
+    } else {
+        format!("{n}. {title} [{state}] done when: {done_when}")
+    };
     for (i, a) in after.iter().enumerate() {
         let _ = write!(line, "{}{a}", if i == 0 { "; after " } else { ", " });
     }
