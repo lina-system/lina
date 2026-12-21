@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    Ctx, Needs, Step, ToolErr, Tools, conv_goal, decision, err, goal_chat, goal_task, parse_args,
-    refuse, refuse_unserved,
+    Ctx, Needs, Step, ToolErr, Tools, conv_goal, decision, ensure_no_internal_refs, err, goal_chat,
+    goal_task, parse_args, refuse, refuse_unserved,
 };
 use crate::events;
 use crate::forge::Git;
@@ -503,6 +503,23 @@ async fn change(
     }
     let add = fresh.as_slice();
     let takers = takers(tx, goal.id, &goal.agent, add).await?;
+    let mut ref_fields: Vec<(&str, &str)> = Vec::new();
+    for task in add {
+        if matches!(task.kind, TaskKind::Other { doer: Some(_) }) {
+            ref_fields.push(("title", task.title.as_str()));
+        }
+    }
+    for (d, msg) in args.decided.iter().zip(&cited) {
+        if msg.is_none() && d.tier == 3 {
+            ref_fields.push(("what", d.said.as_str()));
+            if let Some(why) = d.why.as_deref() {
+                ref_fields.push(("why", why));
+            }
+        }
+    }
+    if !ref_fields.is_empty() {
+        ensure_no_internal_refs(tx, &goal.agent, ctx.conv, Some(goal.id), &ref_fields).await?;
+    }
     // Before the new tasks are saved: they are planned by the corrected criteria.
     let mut recheck = match &playbook {
         Some((pair, keep)) => goals::goal_playbook(tx, goal.id, pair, keep).await?,

@@ -176,6 +176,12 @@ const LATEST_OWNER_MESSAGE: &str = "SELECT message_id, content FROM talk.message
     WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
     ORDER BY message_id DESC LIMIT 1";
 
+const OWNER_TEXTS_FOR_REF_CHECK: &str = "SELECT content FROM talk.messages
+    WHERE agent_id = $1 AND role = 'user' AND speaker = 'owner' AND forgotten_at IS NULL
+      AND (conversation_id = $2
+           OR ($3::text IS NOT NULL AND (native #>> '{ref,id}' = $3 OR native -> 'opened' ? $3)))
+    ORDER BY message_id";
+
 pub(crate) async fn first_queued(
     tx: &Transaction<'_>,
     conversation: Uuid,
@@ -528,4 +534,20 @@ pub(crate) async fn latest_owner_message(
         .query_opt(LATEST_OWNER_MESSAGE, &[&turn])
         .await?
         .map(|r| (r.get(0), r.get(1))))
+}
+
+pub(crate) async fn owner_texts_for_ref_check(
+    tx: &Transaction<'_>,
+    agent: &str,
+    conversation: Uuid,
+    goal: Option<Uuid>,
+) -> Result<Vec<String>, StoreError> {
+    let conv_s = conversation.to_string();
+    let goal_s = goal.map(|g| g.to_string());
+    Ok(tx
+        .query(OWNER_TEXTS_FOR_REF_CHECK, &[&agent, &conv_s, &goal_s])
+        .await?
+        .into_iter()
+        .map(|r| r.get(0))
+        .collect())
 }

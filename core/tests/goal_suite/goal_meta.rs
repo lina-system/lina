@@ -352,3 +352,328 @@ async fn a_goal_the_person_marks_done_is_not_told() {
     passes().await;
     assert!(app_turns(&s).await.is_empty() && asked(&m, "app").is_empty());
 }
+
+#[tokio::test]
+async fn goal_open_and_goal_set_refuse_unspoken_internal_refs_until_rewritten() {
+    let bad_open = json!({
+        "title": "Fix run 2 in /Users/jun/work/repo/draft.md on feat/1768-refs",
+        "purpose": PURPOSE,
+        "direction": DIRECTION,
+        "how": "work-on",
+    });
+    let good_open = json!({
+        "title": EARLIER,
+        "purpose": PURPOSE,
+        "direction": DIRECTION,
+        "how": "work-on",
+    });
+    let bad_rename = json!({
+        "title": "Check task 3 for 550e8400-e29b-41d4-a716-446655440000",
+        "state": "stopped",
+        "why": "waiting",
+    });
+    let good_rename = json!({"title": LATER});
+    let replies = vec![
+        ("app", call_id("open_bad", "goal_open", bad_open)),
+        ("app", call_id("open_good", "goal_open", good_open)),
+        ("app", text("Opened after rewrite.")),
+        ("goal", call_id("rename_bad", "goal_set", bad_rename)),
+        ("goal", call_id("rename_good", "goal_set", good_rename)),
+        ("goal", text("Renamed after rewrite.")),
+    ];
+    let (_db, s, m, core) = boot_talk(
+        "goal_internal_refs_rewrite",
+        replies,
+        "Find me office chair vendors.",
+        "goal",
+        3,
+    )
+    .await;
+
+    wait_asked(&m, "app", 3).await;
+    let app = asked(&m, "app");
+    let open_err = tool_result(&app[1], "open_bad");
+    assert_contains_all(
+        open_err["error"].as_str().unwrap(),
+        &["run 2", "/Users/jun/work/repo/draft.md", "feat/1768-refs"],
+    );
+    let open_ok = tool_result(&app[2], "open_good");
+    assert!(open_ok["error"].is_null(), "{open_ok}");
+    let goal_id: Uuid = q1(
+        &s,
+        "SELECT goal_id FROM goals.goals WHERE agent = 'alpha'",
+        &[],
+    )
+    .await;
+    let goals_count: i64 = q1(&s, "SELECT count(*) FROM goals.goals", &[]).await;
+    assert_eq!(goals_count, 1);
+
+    let goal_reqs = asked(&m, "goal");
+    let rename_err = tool_result(&goal_reqs[1], "rename_bad");
+    assert_contains_all(
+        rename_err["error"].as_str().unwrap(),
+        &["task 3", "550e8400-e29b-41d4-a716-446655440000"],
+    );
+    let rename_ok = tool_result(&goal_reqs[2], "rename_good");
+    assert!(rename_ok["error"].is_null(), "{rename_ok}");
+    let (state, title): (String, String) = row2(
+        &s,
+        "SELECT state, title FROM goals.goals WHERE goal_id = $1",
+        &[&goal_id],
+    )
+    .await;
+    assert_eq!((state.as_str(), title.as_str()), ("open", LATER));
+    assert_eq!(
+        col1::<String>(
+            &s,
+            "SELECT title FROM goals.goal_titles WHERE goal_id = $1 ORDER BY n",
+            &[&goal_id]
+        )
+        .await,
+        vec![EARLIER.to_owned()]
+    );
+    drop(core);
+}
+
+#[tokio::test]
+async fn todo_open_refuses_unspoken_internal_refs_in_what_or_why_until_rewritten() {
+    let bad = json!({
+        "what": "Review task 3 output",
+        "why": "Run 2 wrote /tmp/work/out.txt for 550e8400-e29b-41d4-a716-446655440000",
+    });
+    let good = json!({
+        "what": "Review the vendor quote draft",
+        "why": "The order waits on your approval.",
+    });
+    let replies = vec![
+        ("app", call_id("todo_bad", "todo_open", bad)),
+        ("app", call_id("todo_good", "todo_open", good)),
+        ("app", text("Added after rewrite.")),
+    ];
+    let (_db, s, m, core) = boot_talk(
+        "todo_internal_refs_rewrite",
+        replies,
+        "Check the vendor quote draft.",
+        "app",
+        3,
+    )
+    .await;
+
+    let app = asked(&m, "app");
+    let refused = tool_result(&app[1], "todo_bad");
+    assert_contains_all(
+        refused["error"].as_str().unwrap(),
+        &[
+            "what",
+            "task 3",
+            "why",
+            "Run 2",
+            "/tmp/work/out.txt",
+            "550e8400-e29b-41d4-a716-446655440000",
+        ],
+    );
+    assert!(tool_result(&app[2], "todo_good")["error"].is_null());
+    let rows: Vec<(String, String)> = rows2(&s, "SELECT what, why FROM goals.todos", &[]).await;
+    assert_eq!(
+        rows,
+        vec![(
+            "Review the vendor quote draft".to_owned(),
+            "The order waits on your approval.".to_owned(),
+        )]
+    );
+    drop(core);
+}
+
+#[tokio::test]
+async fn person_words_edits_and_business_identifiers_pass_internal_ref_check() {
+    let person_path = "/srv/app/config.toml";
+    let person_id = "550e8400-e29b-41d4-a716-446655440000";
+    let person_msg = format!(
+        "Fix {person_path} for task 4 and {person_id}, issue #1768, SKU-2026-0412, ISRC US-RC1-76-07839, UPC 036000291452, shipped to 123 Main St, Austin, TX 78701, see https://github.com/lina-system/lina/issues/1768"
+    );
+    let echo_goal = json!({
+        "title": format!("Fix {person_path} for task 4 (#1768)"),
+        "purpose": PURPOSE,
+        "direction": DIRECTION,
+        "how": "work-on",
+    });
+    let codes_todo = json!({
+        "what": "Verify SKU-2026-0412, ISRC US-RC1-76-07839, UPC 036000291452",
+        "why": "Issue #1768 at https://github.com/lina-system/lina/issues/1768 ships to 123 Main St, Austin, TX 78701 (billing@example.com)",
+    });
+    let own_todo = json!({
+        "what": "Check run 99 in /Users/jun/private/notes.md",
+        "own": true,
+    });
+    let replies = vec![
+        ("app", call_id("echo_goal", "goal_open", echo_goal)),
+        ("app", call_id("codes_todo", "todo_open", codes_todo)),
+        ("app", call_id("own_todo", "todo_open", own_todo)),
+        ("app", text("All saved.")),
+        ("goal", text("Waiting.")),
+    ];
+    let (db, s) = store("internal_refs_person_and_codes").await;
+    let m = keyed(replies);
+    let core = owner_core(&db, &m, "internal-refs-owner", true);
+    talk(&core, &person_msg).await;
+    wait_asked(&m, "app", 4).await;
+    let app = asked(&m, "app");
+    for (req_idx, call) in [(1, "echo_goal"), (2, "codes_todo"), (3, "own_todo")] {
+        let res = tool_result(&app[req_idx], call);
+        assert!(res["error"].is_null(), "{call}: {res}");
+    }
+    let goal_id: Uuid = q1(
+        &s,
+        "SELECT goal_id FROM goals.goals WHERE agent = 'alpha'",
+        &[],
+    )
+    .await;
+
+    let person_title = "Rename with run 77, task 8, /Users/jun/work/repo, feat/99-test";
+    let (status, renamed) = post_json(
+        &core,
+        &format!("/goals/items/{goal_id}/title"),
+        Some(&json!({"title": person_title})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{renamed}");
+    assert_eq!(renamed["title"], person_title);
+
+    let (status, added) = post_json(
+        &core,
+        "/goals/items",
+        Some(&json!({"text": "Check 550e8400-e29b-41d4-a716-446655440000 in /tmp/work/raw.txt"})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 201, "{added}");
+    assert_eq!(
+        added["title"],
+        "Check 550e8400-e29b-41d4-a716-446655440000 in /tmp/work/raw.txt"
+    );
+}
+
+#[tokio::test]
+async fn approval_target_is_shown_unchanged_by_internal_ref_check() {
+    let (db, s) = store("internal_refs_approval_target").await;
+    let (goal, conv, task) = one_task(&s).await;
+    let (_node, _token) = invite_join(&s, "build-box").await;
+    let target = "/var/tmp/work/output.txt";
+    let ask = json!({
+        "task": 1,
+        "what": format!("Write {target} for task 1"),
+        "why": format!("Task 1 needs to write {target} after run 2"),
+        "write": {"node": "build-box", "target": target},
+    });
+    let m = keyed(vec![
+        ("goal", call_id("ask_write", "todo_open", ask)),
+        ("goal", text("Waiting for approval.")),
+    ]);
+    let _core = owner_core(&db, &m, "internal-refs-approval", true);
+    exec(
+        &s,
+        "UPDATE goals.runs SET state = 'unverified' WHERE task_id = $1",
+        &[&task.0],
+    )
+    .await;
+    wait_asked(&m, "goal", 2).await;
+    wait_settled(&s, conv).await;
+
+    let goal_reqs = asked(&m, "goal");
+    let res = tool_result(&goal_reqs[1], "ask_write");
+    assert!(res["error"].is_null(), "{res}");
+    let expected = format!("Write {target} on build-box in the next run of task 1");
+    let (what, approval): (String, Value) = row2(
+        &s,
+        "SELECT what, approval FROM goals.todos WHERE goal_id = $1",
+        &[&goal.0],
+    )
+    .await;
+    assert_eq!(what, expected);
+    assert_eq!(approval["target"], expected);
+    assert_eq!(
+        approval["data"]["write"],
+        json!({"node": "build-box", "target": target, "task": 1})
+    );
+}
+
+#[tokio::test]
+async fn plan_refuses_unspoken_internal_refs_in_tier_3_todo_and_stores_nothing() {
+    let (db, s) = store("plan_internal_refs_tier3").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", EARLIER, "Buy chairs.", &[]).await;
+    let bad = json!({
+        "decided": [{
+            "said": "Approve task 3 before shipping",
+            "tier": 3,
+            "why": "Depends on run 2 in /Users/jun/work/acme",
+        }],
+        "add": [{
+            "title": "Order chairs",
+            "purpose": "Order chairs",
+            "done_when": "Order confirmed",
+            "proof": [{"kind": "file", "what": "receipt.md"}],
+            "kind": "other",
+            "brief": "Order chairs.",
+        }],
+    });
+    let good = json!({
+        "decided": [{
+            "said": "Approve the chair order before shipping",
+            "tier": 3,
+            "why": "Spending money waits on your word.",
+        }],
+        "add": [{
+            "title": "Order chairs",
+            "purpose": "Order chairs",
+            "done_when": "Order confirmed",
+            "proof": [{"kind": "file", "what": "receipt.md"}],
+            "kind": "other",
+            "brief": "Order chairs.",
+        }],
+    });
+    let m = keyed(vec![
+        ("goal", call_id("plan_bad", "plan", bad)),
+        ("goal", call_id("plan_good", "plan", good)),
+        ("goal", text("Planned after rewrite.")),
+    ]);
+    let _core = driver(&db, &m);
+    wait_asked(&m, "goal", 3).await;
+    wait_settled(&s, conv).await;
+
+    let reqs = asked(&m, "goal");
+    let refused = tool_result(&reqs[1], "plan_bad");
+    assert_contains_all(
+        refused["error"].as_str().unwrap(),
+        &["what", "task 3", "why", "run 2", "/Users/jun/work/acme"],
+    );
+    let ok = tool_result(&reqs[2], "plan_good");
+    assert!(ok["error"].is_null(), "{ok}");
+    assert_eq!(
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM goals.tasks WHERE goal_id = $1",
+            &[&goal.0]
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM goals.decisions WHERE goal_id = $1",
+            &[&goal.0]
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM goals.todos WHERE goal_id = $1",
+            &[&goal.0]
+        )
+        .await,
+        1
+    );
+}

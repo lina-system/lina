@@ -1,0 +1,752 @@
+//! Detects internal core references in agent-written goal titles, to-dos, and reasons (lina#1768).
+//!
+//! Cards should read on their own in the person's terms. References the person already used in their
+//! own messages are excused, and person-authored writes and approval targets bypass this check.
+
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefKind {
+    CoreId,
+    RunOrTaskNumber,
+    WorkPath,
+    Branch,
+}
+
+impl RefKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::CoreId => "an internal id",
+            Self::RunOrTaskNumber => "a run or task number",
+            Self::WorkPath => "a work folder path",
+            Self::Branch => "a branch name",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundRef {
+    pub kind: RefKind,
+    pub text: String,
+}
+
+static ADDRESS_SPAN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)\b(?:https?|mailto):[^\s<>"'\)\]}]+|\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b"#,
+    )
+    .unwrap()
+});
+
+static CORE_ID: LazyLock<Regex> = LazyLock::new(|| {
+    let patterns = [
+        r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+        r"\brep_[0-9a-f]{12}\b",
+        r#"\bfile:[0-9a-f-]{8,}(?:/[^\s,;:!?\)\]"'`]+)?"#,
+        r"\bagent:[a-z0-9_-]+:[0-9a-f]{16,}\b",
+        r"\bdecision:\d+\b",
+        r"\b(?:goal|task|run|todo|turn|claim|conversation)_id\s*[:=#]?\s*[a-z0-9][a-z0-9-]*\b",
+        r"/forge/pulls/[0-9a-f-]{8,}",
+    ];
+    Regex::new(&format!("(?i){}", patterns.join("|"))).unwrap()
+});
+
+static EN_BOOKKEEPING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?P<kind>task|run|attempt|retry)\s*(?P<hash>#)?\s*(?P<num>\d+)\b").unwrap()
+});
+
+static KO_BOOKKEEPING: LazyLock<Regex> = LazyLock::new(|| {
+    const N: &str = r"(?:\d+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)";
+    const TRIED: &str = "(?:실행|시도|재시도)";
+    let patterns = [
+        r"\d+\s*번\s*(?:작업|실행|태스크)".to_owned(),
+        r"(?:작업|실행|태스크)\s*#?\s*\d+(?:\s*번)?".to_owned(),
+        format!(r"{TRIED}\s*{N}\s*(?:회|번|차례)"),
+        format!(r"{N}\s*(?:번째|회차|번|회|차례)\s*{TRIED}"),
+        format!(r"{N}\s*(?:번|회|차례)\s*(?:다시\s*)?돌[려리린렸]"),
+    ];
+    Regex::new(&patterns.join("|")).unwrap()
+});
+
+static WORK_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    let patterns = [
+        r#"\bfile://[^\s<>"'\)\]}]+"#,
+        r#"/(?:Users|home|tmp|var|private|opt|srv|etc|mnt|media|workspace|workspaces|work|repo|repos|root|Volumes|runs|worktrees)/[^\s,;:!?\)\]"'`]+"#,
+        r#"(?:~|\.{1,2})/[^\s,;:!?\)\]"'`]+"#,
+        r#"[A-Za-z]:\\[^\s,;:!?\)\]"'`]+"#,
+        r#"(?:\.worktrees|\.lina|\.git|worktrees|worktree|sandbox|scratch|core|crates|agent-runtime|services|storage|apps|target|node_modules)/[^\s,;:!?\)\]"'`]+"#,
+    ];
+    Regex::new(&format!("(?i){}", patterns.join("|"))).unwrap()
+});
+
+static BRANCH: LazyLock<Regex> = LazyLock::new(|| {
+    let patterns = [
+        r"\brefs/heads/[A-Za-z0-9._/-]+",
+        r"\borigin/[A-Za-z0-9._/-]+",
+        r"\b(?:feat|fix|chore|refactor|hotfix|bugfix|swarm)/[a-z0-9._-]*[-_0-9][a-z0-9._/-]*",
+    ];
+    Regex::new(&patterns.join("|")).unwrap()
+});
+
+/// Nouns/units after `run <n>` (without `#`) that indicate a verb + count rather than a run number.
+const RUN_COUNT_FOLLOWERS: &[&str] = &[
+    "ad",
+    "ads",
+    "audit",
+    "audits",
+    "backup",
+    "backups",
+    "batch",
+    "batches",
+    "branch",
+    "branches",
+    "build",
+    "builds",
+    "call",
+    "calls",
+    "campaign",
+    "campaigns",
+    "check",
+    "checks",
+    "class",
+    "classes",
+    "day",
+    "days",
+    "deliveries",
+    "delivery",
+    "demo",
+    "demos",
+    "deploy",
+    "deploys",
+    "email",
+    "emails",
+    "errand",
+    "errands",
+    "event",
+    "events",
+    "export",
+    "exports",
+    "feet",
+    "ft",
+    "hour",
+    "hours",
+    "hr",
+    "hrs",
+    "import",
+    "imports",
+    "instance",
+    "instances",
+    "interview",
+    "interviews",
+    "job",
+    "jobs",
+    "km",
+    "lap",
+    "laps",
+    "marathon",
+    "marathons",
+    "meeting",
+    "meetings",
+    "meter",
+    "meters",
+    "mile",
+    "miles",
+    "min",
+    "mins",
+    "minute",
+    "minutes",
+    "month",
+    "months",
+    "node",
+    "nodes",
+    "payroll",
+    "payrolls",
+    "percent",
+    "pilot",
+    "pilots",
+    "poll",
+    "polls",
+    "queries",
+    "query",
+    "race",
+    "races",
+    "report",
+    "reports",
+    "route",
+    "routes",
+    "sample",
+    "samples",
+    "scan",
+    "scans",
+    "sec",
+    "secs",
+    "second",
+    "seconds",
+    "seminar",
+    "seminars",
+    "server",
+    "servers",
+    "session",
+    "sessions",
+    "shop",
+    "shops",
+    "sprint",
+    "sprints",
+    "store",
+    "stores",
+    "survey",
+    "surveys",
+    "test",
+    "tests",
+    "time",
+    "times",
+    "trial",
+    "trials",
+    "webinar",
+    "webinars",
+    "week",
+    "weeks",
+    "workshop",
+    "workshops",
+    "yard",
+    "yards",
+    "year",
+    "years",
+];
+
+const KO_QUANTITY_SUFFIXES: &[&str] = &[
+    "개월", "시간", "건", "개", "명", "곳", "종", "분", "일", "주", "달", "년",
+];
+
+/// Replaces web/email address spans with spaces of equal byte length so offsets stay aligned.
+fn mask_addresses(text: &str) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    for m in ADDRESS_SPAN.find_iter(text) {
+        bytes[m.start()..m.end()].fill(b' ');
+    }
+    String::from_utf8(bytes).expect("masking ASCII-bounded spans preserves UTF-8")
+}
+
+fn leading_clear(text: &str, start: usize, disallow_dash: bool) -> bool {
+    match text[..start].chars().next_back() {
+        None => true,
+        Some(ch) => {
+            !ch.is_alphanumeric() && ch != '_' && ch != '/' && (!disallow_dash || ch != '-')
+        }
+    }
+}
+
+fn trailing_word(text: &str, end: usize) -> Option<&str> {
+    let rest = text[end..].strip_prefix(|c: char| c.is_ascii_whitespace())?;
+    let rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let len = rest
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(rest.len());
+    (len > 0).then_some(&rest[..len])
+}
+
+fn is_overlapped(taken: &[(usize, usize)], start: usize, end: usize) -> bool {
+    taken.iter().any(|&(a, b)| start < b && end > a)
+}
+
+fn trim_end_dot(text: &str, start: usize, mut end: usize) -> usize {
+    while end > start && text.as_bytes()[end - 1] == b'.' {
+        end -= 1;
+    }
+    end
+}
+
+fn push_unique(
+    found: &mut Vec<FoundRef>,
+    taken: &mut Vec<(usize, usize)>,
+    seen: &mut HashSet<String>,
+    kind: RefKind,
+    text: &str,
+    start: usize,
+    end: usize,
+) {
+    if start >= end || is_overlapped(taken, start, end) {
+        return;
+    }
+    taken.push((start, end));
+    let slice = &text[start..end];
+    if seen.insert(slice.to_lowercase()) {
+        found.push(FoundRef {
+            kind,
+            text: slice.to_owned(),
+        });
+    }
+}
+
+/// Returns internal core references found in `text` (core ids, run/task numbers, work folder paths, branch names).
+pub fn find_internal_refs(text: &str) -> Vec<FoundRef> {
+    let masked = mask_addresses(text);
+    let mut found = Vec::new();
+    let mut taken = Vec::new();
+    let mut seen = HashSet::new();
+
+    for m in CORE_ID.find_iter(&masked) {
+        let end = trim_end_dot(&masked, m.start(), m.end());
+        push_unique(
+            &mut found,
+            &mut taken,
+            &mut seen,
+            RefKind::CoreId,
+            &masked,
+            m.start(),
+            end,
+        );
+    }
+
+    for m in WORK_PATH.find_iter(&masked) {
+        let raw = m.as_str();
+        let file_uri = raw
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("file://"));
+        let windows = raw.as_bytes().get(1) == Some(&b':');
+        let disallow_dash = !file_uri && !windows && !raw.starts_with(['/', '~', '.']);
+        if !file_uri && !leading_clear(&masked, m.start(), disallow_dash) {
+            continue;
+        }
+        let end = trim_end_dot(&masked, m.start(), m.end());
+        push_unique(
+            &mut found,
+            &mut taken,
+            &mut seen,
+            RefKind::WorkPath,
+            &masked,
+            m.start(),
+            end,
+        );
+    }
+
+    for m in BRANCH.find_iter(&masked) {
+        if !leading_clear(&masked, m.start(), true) {
+            continue;
+        }
+        let end = trim_end_dot(&masked, m.start(), m.end());
+        push_unique(
+            &mut found,
+            &mut taken,
+            &mut seen,
+            RefKind::Branch,
+            &masked,
+            m.start(),
+            end,
+        );
+    }
+
+    for cap in EN_BOOKKEEPING.captures_iter(&masked) {
+        let m = cap.get(0).unwrap();
+        let is_run = cap["kind"].eq_ignore_ascii_case("run");
+        if is_run
+            && cap.name("hash").is_none()
+            && let Some(next) = trailing_word(&masked, m.end())
+            && RUN_COUNT_FOLLOWERS.contains(&next.to_ascii_lowercase().as_str())
+        {
+            continue;
+        }
+        push_unique(
+            &mut found,
+            &mut taken,
+            &mut seen,
+            RefKind::RunOrTaskNumber,
+            &masked,
+            m.start(),
+            m.end(),
+        );
+    }
+
+    for m in KO_BOOKKEEPING.find_iter(&masked) {
+        let after = &masked[m.end()..];
+        let is_quantity = !m.as_str().ends_with('번')
+            && KO_QUANTITY_SUFFIXES
+                .iter()
+                .any(|suffix| after.starts_with(suffix));
+        if is_quantity {
+            continue;
+        }
+        push_unique(
+            &mut found,
+            &mut taken,
+            &mut seen,
+            RefKind::RunOrTaskNumber,
+            &masked,
+            m.start(),
+            m.end(),
+        );
+    }
+
+    found
+}
+
+/// Checks whether `owner_text` contains `needle` with safe boundaries (allowing Korean particles to follow).
+fn owner_used_ref(owner_text: &str, needle: &str) -> bool {
+    let hay = owner_text.to_lowercase();
+    let pat = needle.to_lowercase();
+    let mut from = 0;
+    while let Some(offset) = hay[from..].find(&pat) {
+        let start = from + offset;
+        let end = start + pat.len();
+        let before_ok = hay[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        let after_ok = hay[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '/');
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + hay[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+/// Returns internal references in `text` that do not appear in any of `owner_texts`.
+pub fn unspoken_internal_refs(text: &str, owner_texts: &[&str]) -> Vec<FoundRef> {
+    let found = find_internal_refs(text);
+    if found.is_empty() {
+        return found;
+    }
+    found
+        .into_iter()
+        .filter(|r| {
+            !owner_texts
+                .iter()
+                .any(|words| owner_used_ref(words, &r.text))
+        })
+        .collect()
+}
+
+/// Formats one tool refusal telling the agent what internal references to rewrite.
+pub fn format_refusal(issues: &[(&str, Vec<FoundRef>)]) -> String {
+    let parts: Vec<String> = issues
+        .iter()
+        .filter(|(_, refs)| !refs.is_empty())
+        .map(|(field, refs)| {
+            if refs.len() == 1 {
+                let r = &refs[0];
+                format!(
+                    "{field} contains {} '{}' that the person did not use",
+                    r.kind.label(),
+                    r.text
+                )
+            } else {
+                let list: Vec<String> = refs
+                    .iter()
+                    .map(|r| format!("{} '{}'", r.kind.label(), r.text))
+                    .collect();
+                format!(
+                    "{field} contains internal references that the person did not use ({})",
+                    list.join(", ")
+                )
+            }
+        })
+        .collect();
+    format!(
+        "{}: rewrite in plain words the person knows (remove each reference above) and call again",
+        parts.join("; ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_core_ids_run_and_task_numbers_work_paths_and_branches() {
+        let cases = [
+            (
+                "Check 550e8400-e29b-41d4-a716-446655440000 status",
+                RefKind::CoreId,
+                "550e8400-e29b-41d4-a716-446655440000",
+            ),
+            (
+                "Send report rep_0123456789ab",
+                RefKind::CoreId,
+                "rep_0123456789ab",
+            ),
+            (
+                "Review file:550e8400-e29b-41d4-a716-446655440000/notes.md",
+                RefKind::CoreId,
+                "file:550e8400-e29b-41d4-a716-446655440000/notes.md",
+            ),
+            (
+                "From agent:alpha:0123456789abcdef0123456789abcdef",
+                RefKind::CoreId,
+                "agent:alpha:0123456789abcdef0123456789abcdef",
+            ),
+            ("Matches decision:14", RefKind::CoreId, "decision:14"),
+            ("Waiting on run_id=abc123", RefKind::CoreId, "run_id=abc123"),
+            ("Blocked on task 3", RefKind::RunOrTaskNumber, "task 3"),
+            (
+                "Retry after run #2 failed",
+                RefKind::RunOrTaskNumber,
+                "run #2",
+            ),
+            ("Fix run 2 failure", RefKind::RunOrTaskNumber, "run 2"),
+            ("Confirm attempt 2", RefKind::RunOrTaskNumber, "attempt 2"),
+            ("3번 작업 결과 확인", RefKind::RunOrTaskNumber, "3번 작업"),
+            ("실행 2번 오류", RefKind::RunOrTaskNumber, "실행 2번"),
+            (
+                "두 번째 시도 확인",
+                RefKind::RunOrTaskNumber,
+                "두 번째 시도",
+            ),
+            (
+                "Read /Users/jun/work/acme/draft.md.",
+                RefKind::WorkPath,
+                "/Users/jun/work/acme/draft.md",
+            ),
+            (
+                "Open /tmp/lina-run-99/out.txt",
+                RefKind::WorkPath,
+                "/tmp/lina-run-99/out.txt",
+            ),
+            (
+                "Inspect file:///Users/jun/work/notes.md",
+                RefKind::WorkPath,
+                "file:///Users/jun/work/notes.md",
+            ),
+            (
+                "Update ~/work/site/index.html",
+                RefKind::WorkPath,
+                "~/work/site/index.html",
+            ),
+            (
+                "Check ./target/debug/lina-core",
+                RefKind::WorkPath,
+                "./target/debug/lina-core",
+            ),
+            (
+                "Fix ../other-repo/README.md",
+                RefKind::WorkPath,
+                "../other-repo/README.md",
+            ),
+            (
+                r"Edit C:\Users\jun\work\report.docx",
+                RefKind::WorkPath,
+                r"C:\Users\jun\work\report.docx",
+            ),
+            (
+                "Fix core/src/goals/goal.rs",
+                RefKind::WorkPath,
+                "core/src/goals/goal.rs",
+            ),
+            (
+                "Review feat/1768-no-internal-refs",
+                RefKind::Branch,
+                "feat/1768-no-internal-refs",
+            ),
+            (
+                "Compare against origin/main",
+                RefKind::Branch,
+                "origin/main",
+            ),
+            (
+                "Push refs/heads/release-1",
+                RefKind::Branch,
+                "refs/heads/release-1",
+            ),
+        ];
+        for (input, kind, text) in cases {
+            let found = find_internal_refs(input);
+            assert!(
+                found.iter().any(|r| r.kind == kind && r.text == text),
+                "{input:?} -> {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_product_codes_isrc_upc_issue_numbers_and_addresses() {
+        let allowed = [
+            "Order SKU-2026-0412 for warehouse",
+            "Register ISRC USRC17607839 for the single",
+            "Verify ISRC US-RC1-76-07839 and KR-A12-26-00001",
+            "Check UPC 036000291452 and 0-36000-29145-2",
+            "Look up EAN 8809123456789 and ISBN 978-0-306-40615-7",
+            "Follow up on issue #1768",
+            "Merge PR 812 after review",
+            "이슈 812 답장 정리",
+            "Ship to 123 Main St, Apt 4B, Austin, TX 78701",
+            "Deliver to 서울시 강남구 테헤란로 123, 5층",
+            "Email billing@acme-corp.co.uk with the invoice",
+            "Review https://github.com/lina-system/lina/issues/1768",
+            "Check https://example.com/feat/123-demo?ref=main",
+            "Verify endpoint http://localhost:3000/api/v1/items",
+            "Connect to 192.168.1.10:8080",
+            "Run 10 miles every Saturday",
+            "Run 3 workshops in May",
+            "작업 3건 정리하기",
+            "T4 카드 견적 확인",
+        ];
+        for text in allowed {
+            assert_eq!(find_internal_refs(text), vec![], "{text:?}");
+        }
+    }
+
+    #[test]
+    fn excuses_only_exact_references_the_person_used() {
+        let owner = ["Please fix /srv/app/config.toml and check task 2"];
+        assert!(unspoken_internal_refs("Update /srv/app/config.toml", &owner).is_empty());
+        assert!(unspoken_internal_refs("Confirm task 2 details", &owner).is_empty());
+        assert_eq!(
+            unspoken_internal_refs("Confirm task 20 details", &owner).len(),
+            1
+        );
+        assert_eq!(
+            unspoken_internal_refs("Update /srv/app/config.toml/extra", &owner).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn invented_titles_record_false_positive_rate() {
+        let good_titles = [
+            // Product, commerce, finance, operations
+            "Order winter coats for the pop-up shop",
+            "Compare three office chair vendors",
+            "Renew the primary domain before expiry",
+            "Reconcile March credit card statements",
+            "Order SKU-2026-0412 replacement filters",
+            "Audit UPC 036000291452 packaging artwork",
+            "Check EAN 8809123456789 supplier pricing",
+            "Prepare Q2 sales forecast deck",
+            "Draft quarterly board summary",
+            "Negotiate freight rates with Busan port",
+            "Update annual budget spreadsheet",
+            "Confirm deposit payment to the caterer",
+            "Review commercial lease renewal terms",
+            "Book booth space for the autumn trade show",
+            "Approve payroll run for April",
+            "Verify VAT filing for Germany",
+            "Track shipment from Rotterdam warehouse",
+            "Restock packaging tape and bubble mailers",
+            "Schedule forklift safety inspection",
+            "Archive signed vendor NDAs",
+            // Music, media, publishing
+            "Register ISRC US-S1Z-26-00042 with distributor",
+            "Clear mechanical license for track four",
+            "Upload album masters for Friday release",
+            "Proofread liner notes for vinyl pressing",
+            "Book mastering engineer for June session",
+            "Pitch lead single to indie radio stations",
+            "Design tour poster for Seoul and Tokyo",
+            "Send ISBN 978-0-306-40615-7 galley to editor",
+            "Schedule podcast recording with Maya",
+            "Edit launch trailer captions",
+            "Translate press kit into Japanese",
+            "Confirm sync fee with film producer",
+            "Check royalty split sheet for the EP",
+            "Prepare YouTube premiere description",
+            "Archive raw concert footage",
+            // Engineering & product (without internal refs)
+            "Fix login redirect loop on Safari",
+            "Improve checkout page load speed",
+            "Add dark mode toggle to settings",
+            "Write onboarding guide for new engineers",
+            "Benchmark PostgreSQL upgrade latency",
+            "Follow up on issue #1768 with design",
+            "Prepare release notes for version 2.4",
+            "Review PR 812 security notes",
+            "Migrate DNS records to the new provider",
+            "Rotate staging webhook signing secret",
+            "Run 3 load tests before launch",
+            "Run 2 workshops for customer support",
+            "Investigate webhook timeout spikes",
+            "Plan mobile push notification rollout",
+            "Draft API deprecation notice for v1",
+            "Redesign billing plan comparison table",
+            "Check https://status.example.com uptime log",
+            "Email security@example.com about audit dates",
+            "Verify http://192.168.1.50:8080 printer health",
+            "Update CI/CD deployment checklist",
+            // Personal, travel, health, errands
+            "Book flights to Lisbon for October",
+            "Renew passport before summer trip",
+            "Schedule annual dental checkup",
+            "Find a piano teacher near Mapo",
+            "Plan birthday dinner for twelve guests",
+            "Run 10 miles every Saturday morning",
+            "Run 5K charity race in Hangang Park",
+            "Buy new running shoes before marathon",
+            "Fix leaking kitchen sink faucet",
+            "Deliver parcel to 123 Main St, Austin, TX 78701",
+            "Send wedding gift to 221B Baker Street, London",
+            "Pick up prescription at central pharmacy",
+            "Cancel unused streaming subscription",
+            "Organize garage shelves this weekend",
+            "Compare pet insurance policies",
+            "Volunteer at neighborhood library drive",
+            "Prepare tax receipts for accountant",
+            "Update emergency contact list",
+            "Water balcony herbs twice a week",
+            "Replace air filter in the hallway",
+            // Korean titles
+            "의자 공급업체 다섯 곳 비교",
+            "12월 발매 일정표 정리",
+            "계약금 320만원 송금 확인",
+            "강남구 테헤란로 123 미팅 장소 예약",
+            "이슈 812 답변 초안 작성",
+            "작업 3건 우선순위 정리",
+            "신규 고객 온보딩 자료 번역",
+            "분기 매출 보고서 검토",
+            "세금계산서 발행 내역 대조",
+            "부산 워크숍 숙소 예약",
+            "유튜브 영상 자막 검수",
+            "화요일 저녁 가족 식사 예약",
+            "T4 카드 견적서 확인",
+            "웹사이트 요금제 페이지 문구 수정",
+            "재고 1,250개 실사 계획",
+            "신입 개발자 면접 일정 조율",
+            "서버 보안 점검 결과 공유",
+            "디자인 시안 두 가지 비교",
+            "출판사 계약서 검토 요청",
+            "봄맞이 베란다 정리",
+            // Edge cases with slashes, numbers, abbreviations
+            "Draft Q1/Q2 hiring plan",
+            "Compare A/B headline variants",
+            "Order 24/7 monitoring coverage",
+            "Prepare R&D grant application",
+            "Update FAQ/help center articles",
+            "Review iOS/Android notification copy",
+            "Check model M1A-2B3C warranty terms",
+            "Confirm invoice 20261212001 payment",
+            "Verify shipping label 1Z999AA10123456784",
+            "Schedule check-in with team on 2026-12-18",
+            "First run of the weekly newsletter",
+            "Retry 2 failed bank transfers",
+            "Track product recall batch 4401",
+            "Review SLA response under 15 minutes",
+            "Prepare 2027 marketing calendar",
+            "Call vendor about lead times",
+            "Find catering for thirty people",
+            "Inspect warehouse roof after storm",
+            "Draft remote work policy update",
+            "Plan summer internship projects",
+        ];
+        let total = good_titles.len();
+        let flagged: Vec<(&str, Vec<FoundRef>)> = good_titles
+            .iter()
+            .filter_map(|t| {
+                let refs = find_internal_refs(t);
+                (!refs.is_empty()).then_some((*t, refs))
+            })
+            .collect();
+        let fp = flagged.len();
+        let rate = (fp as f64 / total as f64) * 100.0;
+        eprintln!("invented-titles false-positive check: {fp}/{total} ({rate:.2}%) flagged");
+        for (title, refs) in &flagged {
+            eprintln!("  FP: {title:?} -> {refs:?}");
+        }
+        assert!(
+            rate <= 2.0,
+            "false-positive rate too high: {fp}/{total} ({rate:.2}%): {flagged:?}"
+        );
+    }
+}
