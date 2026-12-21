@@ -32,7 +32,7 @@ const LATEST: &str =
 const ACTS: &str = concat!(
     "SELECT a.kind, a.summary, a.state, a.result, ",
     retried!("$2"),
-    " FROM goals.acts a WHERE a.task_id = $1 ORDER BY a.created_at, a.act_id"
+    ", a.outcome_source, a.evidence_ref FROM goals.acts a WHERE a.task_id = $1 ORDER BY a.created_at, a.act_id"
 );
 /// A stored result is shown up to this many characters: the run reads it to go on, not to audit it.
 const RESULT_CHARS: usize = 300;
@@ -62,14 +62,30 @@ pub(crate) async fn resume_note(
         let result: Option<String> = row.get(3);
         let kind: String = row.get(0);
         let summary: String = row.get(1);
-        let state = described(row.get(2), row.get(4));
-        match result.filter(|r| !r.trim().is_empty()) {
+        let retried: bool = row.get(4);
+        let state = described(row.get(2), retried);
+        let source: Option<String> = row.get(5);
+        let evidence: Option<String> = row.get(6);
+        let mut line = match result.filter(|r| !r.trim().is_empty()) {
             Some(r) => format!(
                 "- {state}: {kind}, {summary}. Result: {}",
                 r.chars().take(RESULT_CHARS).collect::<String>()
             ),
             None => format!("- {state}: {kind}, {summary}."),
+        };
+        if !retried {
+            match source.as_deref() {
+                Some("owner_confirmation") => {
+                    line.push_str(" Source: owner confirmation (not receiver proof).");
+                }
+                Some("receiver_proof") => line.push_str(" Source: receiver proof."),
+                _ => {}
+            }
         }
+        if let Some(ev) = evidence.filter(|e| !e.trim().is_empty()) {
+            line.push_str(&format!(" Evidence: {ev}."));
+        }
+        line
     })
     .await?;
     if acts.is_empty() && !exists(tx, EARLIER, &[&task.0, &run.0]).await? {
