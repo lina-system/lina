@@ -239,20 +239,318 @@ async fn waiting_on_the_person_or_a_usage_limit_is_not_quiet() {
 }
 
 #[tokio::test]
-async fn a_tool_that_writes_no_activity_is_never_read_as_quiet() {
+async fn a_run_that_never_reported_activity_is_marked_nudged_quoted_and_stopped_for_every_tool() {
     let (_db, s) = store("stall_silent_tool").await;
-    let (machine, _) = join_machine(&s, "m1", &["claude"], &[]).await;
-    let (_, _, tasks) = open_goal(&s, "alpha", "Fix", "Fix it.", &[new_task("Fix", other())]).await;
-    let claimed = claim(&s, machine, tasks[0]).await;
-    let later = SystemTime::now() + MIN * 300;
-    shared(&s, async |tx| goals::runs_stall(tx, later, STALL).await).await;
-    let state: String = q1(
+    let tools = ["claude", "codex", "lina-engine"];
+    let (machine, _) = join_machine(&s, "m1", &tools, &[]).await;
+    let mut runs = Vec::new();
+    for tool in tools {
+        let (goal, _, tasks) = open_goal(
+            &s,
+            "alpha",
+            &format!("Fix with {tool}"),
+            "Fix it.",
+            &[new_task("Fix", other())],
+        )
+        .await;
+        let claimed = shared(&s, async |tx| {
+            let new = NewRun {
+                brief: "Fix it.",
+                started_by: StartedBy::Plan,
+                tool: Some(tool),
+            };
+            goals::run_queue(tx, tasks[0], new).await?;
+            claim_started(tx, machine, &[tool.into()], LEASE).await
+        })
+        .await
+        .expect("the queued run is claimed");
+        let claimed_at: SystemTime = q1(
+            &s,
+            "SELECT state_at FROM goals.runs WHERE run_id = $1",
+            &[&claimed.run.0],
+        )
+        .await;
+        runs.push((tool, goal, tasks[0], claimed.run, claimed_at));
+    }
+
+    let marks = async |goal: GoalId| -> i64 {
+        q1(
+            &s,
+            "SELECT count(*) FROM goals.decisions WHERE goal_id = $1 AND origin = 'default'
+                AND data->>'kind' = 'progress_stalled'",
+            &[&goal.0],
+        )
+        .await
+    };
+    let notes = async |run: RunId| -> i64 {
+        q1(
+            &s,
+            "SELECT count(*) FROM goals.run_notes WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await
+    };
+
+    // All three runs share one store, so sweep every phase at the same wall clock.
+    let earliest = runs.iter().map(|(_, _, _, _, at)| *at).min().unwrap();
+    let latest = runs.iter().map(|(_, _, _, _, at)| *at).max().unwrap();
+
+    shared(&s, async |tx| {
+        goals::runs_stall(tx, earliest + MIN * 19, STALL).await
+    })
+    .await;
+    for (tool, goal, _, run, _) in &runs {
+        assert_eq!((marks(*goal).await, notes(*run).await), (0, 0), "{tool}");
+    }
+
+    shared(&s, async |tx| {
+        goals::runs_stall(tx, latest + MIN * 21, STALL).await
+    })
+    .await;
+    shared(&s, async |tx| {
+        goals::runs_stall(tx, latest + MIN * 25, STALL).await
+    })
+    .await;
+    for (tool, goal, task, run, _) in &runs {
+        let expected_notes = i64::from(*tool != "codex");
+        assert_eq!(
+            (marks(*goal).await, notes(*run).await),
+            (1, expected_notes),
+            "{tool}: one mark and at most one nudge"
+        );
+        let read = shared(&s, async |tx| goals::item(tx, task.0, Duration::ZERO).await).await;
+        let run_view = serde_json::to_value(read).unwrap()["task"]["runs"][0].clone();
+        assert_eq!(run_view["mid_state"], "progress_stalled", "{tool}");
+        assert!(
+            run_view["line"]
+                .as_str()
+                .is_some_and(|l| l.starts_with("Stalled")),
+            "{tool}: {run_view}"
+        );
+    }
+
+    shared(&s, async |tx| {
+        goals::runs_stall(tx, latest + MIN * 41, STALL).await
+    })
+    .await;
+    for (tool, _, _, run, _) in &runs {
+        let state: String = q1(
+            &s,
+            "SELECT state || ' ' || failure_kind FROM goals.runs WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await;
+        assert_eq!(state, "rejected stalled", "{tool}");
+    }
+    let outgoing: i64 = q1(&s, "SELECT count(*) FROM public.outgoing", &[]).await;
+    assert_eq!(
+        outgoing, 0,
+        "stall handling writes no outgoing progress message"
+    );
+}
+
+#[tokio::test]
+async fn a_nudge_receipt_keeps_the_quiet_clock_and_the_last_report_is_quoted_once() {
+    let (db, s) = store("stall_nudge_receipt").await;
+    let (machine, token) = join_machine(&s, "m1", &["lina-engine"], &[]).await;
+    let (goal, conv, tasks) = open_goal(
         &s,
-        "SELECT state FROM goals.runs WHERE run_id = $1",
+        "alpha",
+        "Write summary",
+        "Summarize.",
+        &[new_task("Summarize", other())],
+    )
+    .await;
+    let claimed = shared(&s, async |tx| {
+        let new = NewRun {
+            brief: "Summarize.",
+            started_by: StartedBy::Plan,
+            tool: Some("lina-engine"),
+        };
+        goals::run_queue(tx, tasks[0], new).await?;
+        claim_started(tx, machine, &["lina-engine".into()], LEASE).await
+    })
+    .await
+    .expect("the queued run is claimed");
+    let m = keyed(
+        (0..20)
+            .map(|_| ("goal", text("I keep watching the report.")))
+            .collect(),
+    );
+    let core = Core::start(&db, &m);
+    let at = unix(SystemTime::now());
+    let mut rows = vec![json!({
+        "seq": 1,
+        "at": at,
+        "kind": "text",
+        "data": {"message": "PROGRESS.md", "text": "Step 2 done: parsed all invoices."}
+    })];
+    for n in 2..=6 {
+        rows.push(json!({
+            "seq": n,
+            "at": at,
+            "kind": "command",
+            "data": {"command": format!("check-{n}"), "exit_code": 0, "tail": []}
+        }));
+    }
+    let posted = http()
+        .post(format!(
+            "{}/api/lina/node/runs/{}/activity",
+            crate::lina_node::base(&core),
+            claimed.run.0
+        ))
+        .bearer_auth(&token)
+        .json(&json!({"claim": claimed.claim.0, "lines": rows}))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(posted, StatusCode::NO_CONTENT);
+    let last_activity: SystemTime = q1(
+        &s,
+        "SELECT activity_at FROM goals.runs WHERE run_id = $1",
         &[&claimed.run.0],
     )
     .await;
-    assert_eq!(state, "running");
+
+    shared(&s, async |tx| {
+        goals::runs_stall(tx, last_activity + MIN * 21, STALL).await
+    })
+    .await;
+    let note_id: uuid::Uuid = q1(
+        &s,
+        "SELECT note_id FROM goals.run_notes WHERE run_id = $1",
+        &[&claimed.run.0],
+    )
+    .await;
+    shared(&s, async |tx| {
+        goals::run_notes_hand(tx, &[claimed.run.0]).await
+    })
+    .await;
+    let receipt = json!([{
+        "seq": 7,
+        "at": at + 1260,
+        "kind": "text",
+        "data": {"message": format!("run_note:{note_id}"), "text": "taken"}
+    }]);
+    let status = http()
+        .post(format!(
+            "{}/api/lina/node/runs/{}/activity",
+            crate::lina_node::base(&core),
+            claimed.run.0
+        ))
+        .bearer_auth(&token)
+        .json(&json!({"claim": claimed.claim.0, "lines": receipt}))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let after_receipt: SystemTime = q1(
+        &s,
+        "SELECT activity_at FROM goals.runs WHERE run_id = $1",
+        &[&claimed.run.0],
+    )
+    .await;
+    assert_eq!(
+        after_receipt, last_activity,
+        "a receipt is not worker progress"
+    );
+    let outcome: String = q1(
+        &s,
+        "SELECT outcome FROM goals.run_notes WHERE note_id = $1",
+        &[&note_id],
+    )
+    .await;
+    assert_eq!(outcome, "taken");
+    assert_eq!(
+        item(&core, tasks[0].0).await["task"]["runs"][0]["mid_state"],
+        "progress_stalled"
+    );
+    drop(core);
+
+    shared(&s, async |tx| {
+        goals::runs_stall(tx, last_activity + MIN * 25, STALL).await
+    })
+    .await;
+    let note_count: i64 = q1(
+        &s,
+        "SELECT count(*) FROM goals.run_notes WHERE run_id = $1",
+        &[&claimed.run.0],
+    )
+    .await;
+    assert_eq!(note_count, 1, "one nudge per quiet spell");
+
+    let _drv = driver(&db, &m);
+    let needle = claimed.run.0.to_string();
+    let woken = || {
+        asked(&m, "goal")
+            .iter()
+            .filter(|r| opened_with(r).contains("Step 2 done: parsed all invoices."))
+            .count()
+    };
+    until(
+        "the stalled run's last report did not wake the session",
+        async || woken() == 1,
+    )
+    .await;
+    wait_settled(&s, conv).await;
+    let wake = asked(&m, "goal")
+        .into_iter()
+        .find(|r| opened_with(r).contains(&needle))
+        .unwrap();
+    let body = opened_with(&wake);
+    assert_contains_all(
+        &body,
+        &[
+            "The core nudged it once.",
+            "last report",
+            "Step 2 done: parsed all invoices.",
+            "last activity",
+            "check-6",
+        ],
+    );
+    assert_eq!(body.matches("Step 2 done: parsed all invoices.").count(), 1);
+    assert_eq!(
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM goals.decisions WHERE goal_id = $1 AND data->>'kind' = 'progress_stalled'",
+            &[&goal.0],
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_paused_goal_skips_stall_nudge_quote_and_stop() {
+    let q = Quiet::new("stall_paused_goal").await;
+    exec(
+        &q.s,
+        "UPDATE goals.goals SET state = 'stopped' WHERE goal_id = $1",
+        &[&q.goal.0],
+    )
+    .await;
+    q.sweep(21).await;
+    q.sweep(60).await;
+    let notes: i64 = q1(
+        &q.s,
+        "SELECT count(*) FROM goals.run_notes WHERE run_id = $1",
+        &[&q.run.0],
+    )
+    .await;
+    assert_eq!(
+        (q.marks().await, notes, q.state().await),
+        (0, 0, "running".into())
+    );
+    let read = shared(&q.s, async |tx| {
+        goals::item(tx, q.task.0, Duration::ZERO).await
+    })
+    .await;
+    assert_eq!(
+        serde_json::to_value(read).unwrap()["task"]["runs"][0]["mid_state"],
+        Value::Null
+    );
 }
 
 #[tokio::test]

@@ -336,6 +336,7 @@ pub(crate) async fn append(
     if starts_command && exists(tx, RESTART, &[&run.0, &rows]).await? {
         return Ok(Append::Invalid);
     }
+    let has_activity = receipts.len() < fresh.len();
     for (id, outcome) in receipts {
         exec(
             tx,
@@ -345,14 +346,17 @@ pub(crate) async fn append(
         .await?;
     }
     exec(tx, INSERT, &[&run.0, &rows]).await?;
-    let progress = fresh.iter().rev().find_map(|line| line.activity.progress());
-    exec(
-        tx,
-        "UPDATE goals.runs SET activity_at = clock_timestamp(),
-        line = coalesce($2, nullif(line, $3), $4) WHERE run_id = $1",
-        &[&run.0, &progress, &run_line!(quiet), &run_line!(working)],
-    )
-    .await?;
+    // A note delivery receipt confirms the node handed the note, not worker progress.
+    if has_activity {
+        let progress = fresh.iter().rev().find_map(|line| line.activity.progress());
+        exec(
+            tx,
+            "UPDATE goals.runs SET activity_at = clock_timestamp(),
+            line = coalesce($2, nullif(line, $3), $4) WHERE run_id = $1",
+            &[&run.0, &progress, &run_line!(quiet), &run_line!(working)],
+        )
+        .await?;
+    }
     Ok(Append::Accepted)
 }
 
@@ -395,7 +399,8 @@ pub(super) const RUN_LINE: &str = concat!("CASE
     WHEN r.state <> 'running' THEN r.line
     WHEN EXISTS (SELECT FROM goals.todos w WHERE w.task_id = r.task_id AND w.state = 'open'
         AND NOT goals.went_ahead(w.todo_id)) THEN '", run_line!(answer), "'
-    WHEN r.activity_at IS NULL AND r.tool IS DISTINCT FROM 'lina-engine' THEN r.line
+    WHEN r.activity_at IS NULL AND r.tool IS DISTINCT FROM 'lina-engine'
+        AND NOT EXISTS (SELECT FROM goals.decisions d WHERE ", super::stall::stalled!(), ") THEN r.line
     ELSE (SELECT CASE WHEN minutes >= 5 THEN rtrim(summary, '.') || replace('", run_line!(last_activity), "', '{}', minutes::text)
             ELSE summary END
         FROM (SELECT floor(extract(epoch FROM now() - greatest(r.activity_at, r.state_at)) / 60)::bigint AS minutes,
