@@ -47,6 +47,8 @@ mod support;
 mod vectors;
 #[path = "store_rules/withdrawn.rs"]
 mod withdrawn;
+#[path = "store_rules/world_events.rs"]
+mod world_events;
 
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{FromSqlOwned, ToSql};
