@@ -983,6 +983,89 @@ async fn forget_line_redacts_earlier_compiled_results_after_stale_compiled() {
 }
 
 #[tokio::test]
+async fn forget_line_redacts_earlier_compiled_results_after_replacement() {
+    const FACT_GONE: &str = "Rowan stores indigo inkhorns in the study.";
+    const FACT_NEW: &str = "Rowan stores copper nibs in the study.";
+    const FACT_KEPT: &str = "Rowan stores birch blotters on the shelf.";
+    let db = alpha_db("talk_forget_replaced_line_compiled");
+    page(&db, PAGE, "*", FACT_GONE).await;
+    let gone_id = line(&db, PAGE, "agent", FACT_GONE).await;
+    let kept_id = line(&db, PAGE, "agent", FACT_KEPT).await;
+    let gone_ref = format!("line:{gone_id}");
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search_repl", search {"query": "indigo inkhorns"}),
+            rcall!("call_open_repl", open {"ref": "page:person:owner"}),
+            says("Found compiled page."),
+            rcall!("call_forget_repl", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Find the inkhorns.").await;
+    // Replace the line through memory.write_line (state='replaced', calls stale_compiled).
+    let src_msg_id: i64 = db_one(
+        &db,
+        "SELECT message_id FROM talk.messages WHERE role = 'user' AND content LIKE '%Find the inkhorns%'",
+    )
+    .await;
+    let c = owner(&db).await;
+    c.batch_execute("BEGIN; SELECT set_config('lina.agent_id', 'alpha', true);")
+    .await
+    .unwrap();
+    let (write_outcome, _new_id): (String, i64) = {
+        let row = c
+            .query_one(
+                "SELECT outcome, line_id FROM memory.write_line($1, NULL, '2026-11-21', $2, ARRAY[$3::bigint], NULL, '{}', 'used', $4, NULL)",
+                &[&PAGE, &FACT_NEW, &src_msg_id, &gone_id],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+    c.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(write_outcome, "added");
+    let state: String = q1(
+        &db,
+        "SELECT state FROM memory.lines WHERE line_id = $1",
+        &[&gone_id],
+    )
+    .await;
+    assert_eq!(state, "replaced");
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let after_forget = m.requests().last().unwrap().clone();
+    lacks! { &after_forget.body.to_string(); FACT_GONE };
+    has! { &after_forget.body.to_string(); FACT_KEPT };
+    let search_after = vs(
+        paired_tool_result(&after_forget, "call_search_repl"),
+        "content",
+    );
+    let search_json: Value = serde_json::from_str(search_after).unwrap();
+    let page_hit = search_json["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["ref"] == "page:person:owner")
+        .unwrap();
+    assert_eq!(page_hit["excerpt"], "This item was forgotten.");
+    let open_after = vs(
+        paired_tool_result(&after_forget, "call_open_repl"),
+        "content",
+    );
+    lacks! { open_after; FACT_GONE };
+    has! { open_after; "This item was forgotten.", &format!("[line:{kept_id}]"), FACT_KEPT };
+    drop(core);
+
+    let (restarted, core) = run(&db, rs! { says("Ready.") });
+    say_ok(&core, "Resume.").await;
+    let body = restarted.requests()[0].body.to_string();
+    lacks! { &body; FACT_GONE };
+    has! { &body; FACT_KEPT };
+}
+
+#[tokio::test]
 async fn forget_line_selectively_redacts_externally_wrapped_open_tool_message() {
     const PLAIN_GONE: &str = "Rowan keeps coral marbles in the tin.";
     const PLAIN_KEPT: &str = "Rowan keeps jade buttons in the tin.";

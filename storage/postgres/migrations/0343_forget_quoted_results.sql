@@ -1248,7 +1248,7 @@ BEGIN
         SELECT p.page_id, p.path INTO found_page_id, found_page_path FROM memory.pages AS p WHERE p.slug = row_line.page_slug;
     END IF;
 
-    IF row_line.page_slug IS NOT NULL AND row_line.state IN ('current', 'contested') THEN
+    IF row_line.page_slug IS NOT NULL THEN
         touched_pages := ARRAY[row_line.page_slug];
         IF row_line.grade <> 'external' THEN
             gone_entries := ARRAY[
@@ -1263,9 +1263,10 @@ BEGIN
             SELECT 1 FROM memory.pages AS p
             WHERE p.slug = row_line.page_slug AND p.path IS NULL
                 AND (p.compiled_truth <> ''
+                     OR row_line.state IN ('replaced', 'ended')
                      OR EXISTS (
                          SELECT 1 FROM memory.line_events AS e
-                         WHERE e.page_slug = p.slug AND e.kind IN ('replaced', 'forgotten')
+                         WHERE e.page_slug = p.slug AND e.kind IN ('replaced', 'ended', 'forgotten')
                      ))
         ) THEN
             cleared_pages := ARRAY[row_line.page_slug];
@@ -1303,6 +1304,7 @@ DECLARE
     gone_entries text[] := '{}';
     affected_slug text;
     first_event bigint;
+    had_inactive boolean;
 BEGIN
     IF NOT memory.forget_check_order(order_message, actor_person) THEN
         RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
@@ -1353,18 +1355,16 @@ BEGIN
     FROM memory.lines AS l
     WHERE l.line_id = ANY(affected_lines)
         AND l.page_slug IS NOT NULL
-        AND l.state IN ('current', 'contested')
         AND l.grade <> 'external';
 
-    FOR affected_slug, first_event IN
-        SELECT l.page_slug, min(e.event_id)
+    FOR affected_slug, first_event, had_inactive IN
+        SELECT l.page_slug, min(e.event_id), bool_or(l.state IN ('replaced', 'ended'))
         FROM memory.spans AS sp
         JOIN memory.line_sources AS ls ON ls.span_id = sp.span_id
         JOIN memory.lines AS l ON l.line_id = ls.line_id
         LEFT JOIN memory.line_events e ON e.line_id = l.line_id
         WHERE sp.source_id = row_src.source_id
             AND l.page_slug IS NOT NULL
-            AND l.state IN ('current', 'contested')
         GROUP BY l.page_slug
     LOOP
         touched_pages := array_append(touched_pages, affected_slug);
@@ -1372,9 +1372,10 @@ BEGIN
             SELECT 1 FROM memory.pages AS p
             WHERE p.slug = affected_slug AND p.path IS NULL
                 AND (p.compiled_truth <> ''
+                     OR had_inactive
                      OR EXISTS (
                          SELECT 1 FROM memory.line_events AS e
-                         WHERE e.page_slug = p.slug AND e.kind IN ('replaced', 'forgotten')
+                         WHERE e.page_slug = p.slug AND e.kind IN ('replaced', 'ended', 'forgotten')
                      ))
         ) THEN
             cleared_pages := array_append(cleared_pages, affected_slug);
@@ -1414,6 +1415,7 @@ DECLARE
     gone_entries text[] := '{}';
     affected_slug text;
     first_event bigint;
+    had_inactive boolean;
     overlapping_ids bigint[];
 BEGIN
     IF NOT memory.forget_check_order(order_message, actor_person) THEN
@@ -1462,17 +1464,15 @@ BEGIN
     FROM memory.lines AS l
     WHERE l.line_id = ANY(affected_lines)
         AND l.page_slug IS NOT NULL
-        AND l.state IN ('current', 'contested')
         AND l.grade <> 'external';
 
-    FOR affected_slug, first_event IN
-        SELECT l.page_slug, min(e.event_id)
+    FOR affected_slug, first_event, had_inactive IN
+        SELECT l.page_slug, min(e.event_id), bool_or(l.state IN ('replaced', 'ended'))
         FROM memory.line_sources AS ls
         JOIN memory.lines AS l ON l.line_id = ls.line_id
         LEFT JOIN memory.line_events e ON e.line_id = l.line_id
         WHERE ls.span_id = ANY(overlapping_ids)
             AND l.page_slug IS NOT NULL
-            AND l.state IN ('current', 'contested')
         GROUP BY l.page_slug
     LOOP
         touched_pages := array_append(touched_pages, affected_slug);
@@ -1480,9 +1480,10 @@ BEGIN
             SELECT 1 FROM memory.pages AS p
             WHERE p.slug = affected_slug AND p.path IS NULL
                 AND (p.compiled_truth <> ''
+                     OR had_inactive
                      OR EXISTS (
                          SELECT 1 FROM memory.line_events AS e
-                         WHERE e.page_slug = p.slug AND e.kind IN ('replaced', 'forgotten')
+                         WHERE e.page_slug = p.slug AND e.kind IN ('replaced', 'ended', 'forgotten')
                      ))
         ) THEN
             cleared_pages := array_append(cleared_pages, affected_slug);
