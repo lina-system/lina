@@ -55,6 +55,7 @@ impl ToolPackage {
                 "kind",
                 "open",
                 "remember",
+                "request_parts",
                 "rule",
                 "search",
                 "todo_open",
@@ -904,9 +905,9 @@ mod tests {
         assert_eq!(serde_json::to_value(&server).unwrap(), serde_json::json!({"name":"notes","command":"prog","load_mode":"discoverable","tool_modes":{"find":"essential"}}));
 
         let essential = |package: ToolPackage, names: &[&str]| names.iter().filter(|n| package.load_mode(n) == ToolLoadMode::Essential).count();
-        assert_eq!(essential(ToolPackage::Conversation, &["clarify", "goal_open", "kind", "open", "remember", "search", "todo_open", "plan", "lina_open", "bash"]), 7);
-        assert_eq!(essential(ToolPackage::Goal, &["goal_set", "open", "plan", "search", "todo_open", "verify", "clarify", "remember", "lina_recall"]), 6);
-        assert_eq!(essential(ToolPackage::Worker, &["lina_recall", "lina_open", "lina_act", "open", "search", "bash"]), 3);
+        assert_eq!(essential(ToolPackage::Conversation, &["clarify", "goal_open", "kind", "open", "remember", "request_parts", "search", "todo_open", "plan", "lina_open", "bash"]), 8);
+        assert_eq!(essential(ToolPackage::Goal, &["goal_set", "open", "plan", "search", "todo_open", "verify", "clarify", "remember", "request_parts", "lina_recall"]), 6);
+        assert_eq!(essential(ToolPackage::Worker, &["lina_recall", "lina_open", "lina_act", "open", "request_parts", "search", "bash"]), 3);
     }
 
     #[test]

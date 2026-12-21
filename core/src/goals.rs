@@ -113,8 +113,9 @@ pub use pull_request::{
     pull_request_record,
 };
 pub use read::{
-    Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
-    stand, todo_keeper, todo_told, todo_went, todos_raised,
+    Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, decision_belongs,
+    goal_belongs, item, items, person, question_todo_in, stand, todo_belongs, todo_keeper,
+    todo_told, todo_went, todos_raised,
 };
 pub(crate) use read::{item_for_board, items_with_contacts};
 pub(crate) use run::{

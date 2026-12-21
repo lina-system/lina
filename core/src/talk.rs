@@ -29,6 +29,7 @@ pub mod presend;
 pub(crate) mod records;
 pub(crate) mod references;
 pub(crate) mod repeats;
+pub mod request_parts;
 pub(crate) mod run;
 pub(crate) mod running;
 pub(crate) mod shells;
