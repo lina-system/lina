@@ -222,3 +222,95 @@ async fn a_page_file_marked_for_a_person_is_found_by_that_person_and_a_cleared_o
     r.commit(&[]);
     eq! { r.marks().await, [row("note.md", ""), row("owner.md", "")] };
 }
+
+#[tokio::test]
+async fn append_area_line_creates_indexes_deduplicates_and_refuses_mismatched_owner_files() {
+    use lina_core::forge::Forge as _;
+    use sha2::{Digest as _, Sha256};
+
+    let db = db_init("area_page_store", &["a"]);
+    insert_peach(&owner(&db).await, "The only output format is PDF.").await;
+    let root = tmp_dir("area-page-store");
+    let forge = Git::new(&format!("file://{}/{{repo}}.git", root.display()), &root);
+    let s = store(&db, 1).await;
+    let expected_path = format!(
+        "areas/area-{}.md",
+        base16ct::lower::encode_string(&Sha256::digest(b"Print"))
+    );
+
+    let first = pages::append_area_line(
+        &s,
+        &forge,
+        "Print",
+        "2026-12-21",
+        "a:peach",
+        "The only output format is PDF.",
+    )
+    .await
+    .unwrap();
+    assert!(!first.already_recorded);
+    eq! { first.path, expected_path };
+
+    let indexed: Vec<(String, String, String, String, String, String)> = sc! { &s, "a", |tx| {
+        Ok(trows! { tx, "SELECT p.path, p.type, p.title, l.grade, l.text, m.uid
+            FROM memory.pages p
+            JOIN memory.lines l ON l.page_slug = p.slug AND l.in_file
+            JOIN memory.line_sources ls ON ls.line_id = l.line_id
+            JOIN talk.messages m ON m.message_id = ls.message_id"
+            => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5)) })
+    } };
+    eq! {
+        indexed,
+        [(
+            expected_path.clone(),
+            "concept".into(),
+            "Print".into(),
+            "owner".into(),
+            "The only output format is PDF.".into(),
+            "a:peach".into(),
+        )]
+    };
+
+    let head_before = forge.head("brain").await.unwrap();
+    let again = pages::append_area_line(
+        &s,
+        &forge,
+        "Print",
+        "2026-12-21",
+        "a:peach",
+        "The only output format is PDF.",
+    )
+    .await
+    .unwrap();
+    assert!(again.already_recorded);
+    eq! { forge.head("brain").await.unwrap(), head_before };
+
+    let other_path = format!(
+        "areas/area-{}.md",
+        base16ct::lower::encode_string(&Sha256::digest(b"Other"))
+    );
+    let owned = b"---\ntype: project\ntitle: Other\n---\nOwner text.\n".to_vec();
+    forge
+        .commit(
+            "brain",
+            lina_core::forge::Change::Write(&[(other_path.clone(), owned.clone())]),
+            &lina_core::forge::Author {
+                name: "Owner".into(),
+                email: "owner@example.invalid".into(),
+            },
+            "Owner page",
+        )
+        .await
+        .unwrap();
+    let err = pages::append_area_line(
+        &s,
+        &forge,
+        "Other",
+        "2026-12-21",
+        "a:peach",
+        "The only output format is PDF.",
+    )
+    .await;
+    assert!(matches!(err, Err(pages::AreaPageError::Mismatch(_))));
+    eq! { forge.read("brain", None, &other_path).await.unwrap(), owned };
+}
