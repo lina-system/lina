@@ -793,6 +793,14 @@ fn char_pos_of(haystack: &str, needle: &str) -> usize {
     )
 }
 
+fn prefix_contains(haystack: &str, char_limit: usize, needle: &str) -> bool {
+    let byte_end = haystack
+        .char_indices()
+        .nth(char_limit)
+        .map_or(haystack.len(), |(i, _)| i);
+    haystack[..byte_end].contains(needle)
+}
+
 fn scan_subtree(
     conv: &Conversation,
     nodes: &[SummaryNode],
@@ -813,13 +821,16 @@ fn scan_subtree(
         return false;
     }
 
-    let (_, marker_ends) = open_internal_text(nodes, id);
+    let (body, marker_ends) = open_internal_text(nodes, id);
     let mut pages_read = 0usize;
     for (cid, marker_end) in marker_ends {
         let needed_pages = marker_end.div_ceil(PAGE_CHARS).max(1);
-        if needed_pages > pages_read {
-            *calls += needed_pages - pages_read;
-            pages_read = needed_pages;
+        while pages_read < needed_pages {
+            pages_read += 1;
+            *calls += 1;
+            if prefix_contains(&body, pages_read * PAGE_CHARS, target_value) {
+                return true;
+            }
         }
         if scan_subtree(conv, nodes, cid, target_leaf, target_value, calls) {
             return true;
@@ -829,11 +840,11 @@ fn scan_subtree(
 }
 
 /// Counts actual `open` pages (`PAGE_CHARS = 8_000`) to reach and read a target value
-/// using `memory::summaries::open()` pagination from `at = 0`:
-/// - `no_index`: demand-driven DFS that reads internal pages only as each child ref is needed
-///   and stops as soon as the target value is reached.
-/// - `targeted`: follows the known child branch from root to `target_leaf`, charging the pages
-///   needed to expose each child ref and to read up to the target value inside the leaf.
+/// using `memory::summaries::open()` pagination from `at = 0`, stopping immediately if an
+/// internal summary page already contains `target_value`:
+/// - `no_index`: demand-driven DFS that reads internal pages only as each child ref is needed.
+/// - `targeted`: follows the known child branch from root toward `target_leaf`, charging the
+///   pages needed to expose each child ref and stopping early if an internal page matches.
 fn open_cost_for_fact(
     conv: &Conversation,
     nodes: &[SummaryNode],
@@ -854,8 +865,9 @@ fn open_cost_for_fact(
 
     let mut targeted = 0usize;
     let mut current = root_id;
+    let mut found_in_internal = false;
     while nodes[current].depth > 0 {
-        let (_, marker_ends) = open_internal_text(nodes, current);
+        let (body, marker_ends) = open_internal_text(nodes, current);
         let next_cid = nodes[current]
             .children
             .iter()
@@ -867,12 +879,24 @@ fn open_cost_for_fact(
             .find(|&&(cid, _)| cid == next_cid)
             .map(|&(_, end)| end)
             .expect("marker exists for child");
-        targeted += marker_end.div_ceil(PAGE_CHARS).max(1);
+        let needed_pages = marker_end.div_ceil(PAGE_CHARS).max(1);
+        for page in 1..=needed_pages {
+            targeted += 1;
+            if prefix_contains(&body, page * PAGE_CHARS, target_value) {
+                found_in_internal = true;
+                break;
+            }
+        }
+        if found_in_internal {
+            break;
+        }
         current = next_cid;
     }
-    let body = open_leaf_text(conv, target_leaf);
-    let pos = char_pos_of(&body, target_value);
-    targeted += (pos / PAGE_CHARS) + 1;
+    if !found_in_internal {
+        let body = open_leaf_text(conv, target_leaf);
+        let pos = char_pos_of(&body, target_value);
+        targeted += (pos / PAGE_CHARS) + 1;
+    }
 
     (no_index, targeted)
 }
@@ -1082,10 +1106,19 @@ fn edge_fallback_matches_summary_rs_constants_and_drops_middle() {
     }
     assert!(!open_leaf_text(&forgotten, 0).contains("P8841209"));
 
-    // Verify demand-driven paged traversal on the 16-leaf `edge-fallback` tree:
-    // - leaf 0 page 0 takes exactly 3 calls (root p0 -> child 0 p0 -> leaf 0 p0);
-    // - root response exceeds PAGE_CHARS (8,000) so child 3 requires a second page.
-    let conv16 = build_conversation(FAN * FAN, 2);
+    // Verify demand-driven paged traversal stops as soon as an internal page holds the target:
+    // - 4-leaf `edge-fallback`: `ACCT-7731-K` is missing from root text but appears on root page 0 -> (1, 1).
+    let (nodes4, root4) = build_tree(&conv, Regime::EdgeFallback, Variant::BaselineTree, 0, None);
+    assert_eq!(
+        open_cost_for_fact(&conv, &nodes4, root4, 0, "ACCT-7731-K"),
+        (1, 1)
+    );
+
+    // - 16-leaf `edge-fallback`:
+    //   - `ACCT-7731-K` is recovered on page 0 of child 0 -> (2, 2);
+    //   - a leaf-0 page-0 target absent from internal summaries takes (3, 3) (root p0 -> child 0 p0 -> leaf 0 p0);
+    //   - root response exceeds PAGE_CHARS (8,000) so child 3 requires a second page.
+    let mut conv16 = build_conversation(FAN * FAN, 2);
     let (nodes16, root16) = build_tree(
         &conv16,
         Regime::EdgeFallback,
@@ -1105,7 +1138,16 @@ fn edge_fallback_matches_summary_rs_constants_and_drops_middle() {
         root_markers[3].1
     );
     assert_eq!(
-        open_cost_for_fact(&conv16, &nodes16, root16, 0, "$14,250.00"),
+        open_cost_for_fact(&conv16, &nodes16, root16, 0, "ACCT-7731-K"),
+        (2, 2)
+    );
+    // Insert a synthetic token at offset ~2,000 of leaf 0 (past EDGE=1,500, inside page 0 < 8,000).
+    let leaf0_msg = conv16.leaf_messages[0][0];
+    conv16.messages[leaf0_msg]
+        .content
+        .insert_str(2_000, "LEAF0-PAGE0-ONLY");
+    assert_eq!(
+        open_cost_for_fact(&conv16, &nodes16, root16, 0, "LEAF0-PAGE0-ONLY"),
         (3, 3)
     );
     let (_, tgt_leaf15) = open_cost_for_fact(&conv16, &nodes16, root16, 15, "2026-04-17");

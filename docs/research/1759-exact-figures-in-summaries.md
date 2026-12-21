@@ -54,9 +54,9 @@ Model / simulator regimes (none is a live LLM):
 
 How `open` calls are counted:
 
-- For **`baseline-tree`**, `Right / Outdated / Missing` are measured from the top summary alone. Both `open` columns charge actual `PAGE_CHARS = 8,000` pages from `at = 0` matching `memory::summaries::open()` (`string_agg('[sum:' || d.summary_id || ']\n' || d.text, '\n\n')` on internal nodes, `[msg:<uid>]` messages on leaves):
-  - `open scan` performs a demand-driven DFS, reading internal node pages only as each `[sum:<cid>]` ref is needed and stopping as soon as the target value appears.
-  - `open targeted` follows the known child branch from root to the target leaf, charging the pages needed to expose each child ref (for example, `2` pages on the 16-leaf root to reach child 3, whose ref lies past char `8,000`) plus pages up to the target value inside the leaf.
+- For **`baseline-tree`**, `Right / Outdated / Missing` are measured from the top summary alone. Both `open` columns charge actual `PAGE_CHARS = 8,000` pages from `at = 0` matching `memory::summaries::open()` (`string_agg('[sum:' || d.summary_id || ']\n' || d.text, '\n\n')` on internal nodes, `[msg:<uid>]` messages on leaves), checking each fetched internal page and stopping immediately if the target value already appears (for example, `ACCT-7731-K` stops at `(1, 1)` on page 0 of the 4-leaf `edge-fallback` root and `(2, 2)` on page 0 of child 0 in the 16-leaf tree):
+  - `open scan` performs a demand-driven DFS, reading internal node pages only as each `[sum:<cid>]` ref is needed.
+  - `open targeted` follows the known child branch from root toward the target leaf, charging the pages needed to expose each child ref (for example, `2` pages on the 16-leaf root to reach child 3, whose ref lies past char `8,000`) and stopping early if an internal page matches.
 - For **`carried-keyed-list`**, `open scan = 0` and `open targeted = 12` counts 1 optional direct `open msg:<uid>` verification per live fact (0 if the model answers directly from the list).
 
 ## 3. Results (2 Summary Levels and 3 Summary Levels)
@@ -67,15 +67,15 @@ Captured verbatim from `cargo test --locked -p lina-core --test figures_in_summa
 
 | Regime | Variant | Right/12 | Outdated/12 | Missing/12 | Stale in prose | Forgotten leaked | Summary chars | Carried chars | Total chars (~tok) | open scan | open targeted |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `edge-fallback` | `baseline-tree` | 3.0 | 0.0 | 9.0 | 0.0 | 0/1 | 3,077 | 0 | 3,077 (1,026) | 97 | 54 |
+| `edge-fallback` | `baseline-tree` | 3.0 | 0.0 | 9.0 | 0.0 | 0/1 | 3,077 | 0 | 3,077 (1,026) | 81 | 38 |
 | `edge-fallback` | `carried-keyed-list` | 12.0 | 0.0 | 0.0 | 0.0 | 0/1 | 3,077 | 513 | 3,590 (1,197) | 0 | 12 |
 | `edge-fallback` | `carried-unkeyed-naive` | 10.0 | 2.0 | 0.0 | 0.0 | 0/1 | 3,077 | 5,110 | 8,187 (2,729) | 54 | 11 |
 | `edge-fallback` | `carried-no-provenance-forget` | 10.0 | 2.0 | 0.0 | 0.0 | **1/1** | 3,077 | 235 | 3,312 (1,104) | 54 | 11 |
-| `synthetic-retain-35` | `baseline-tree` | 1.3 | 0.3 | 10.4 | 0.0 | 0/1 | 3,473 | 0 | 3,473 (1,158) | 96 | 55 |
+| `synthetic-retain-35` | `baseline-tree` | 1.3 | 0.3 | 10.4 | 0.0 | 0/1 | 3,473 | 0 | 3,473 (1,158) | 79 | 43 |
 | `synthetic-retain-35` | `carried-keyed-list` | 12.0 | 0.0 | 0.0 | 0.3 | 0/1 | 3,473 | 513 | 3,986 (1,329) | 0 | 12 |
-| `synthetic-retain-55` | `baseline-tree` | 2.8 | 0.4 | 8.8 | 0.0 | 0/1 | 3,499 | 0 | 3,499 (1,167) | 83 | 47 |
+| `synthetic-retain-55` | `baseline-tree` | 2.8 | 0.4 | 8.8 | 0.0 | 0/1 | 3,499 | 0 | 3,499 (1,167) | 63 | 31 |
 | `synthetic-retain-55` | `carried-keyed-list` | 12.0 | 0.0 | 0.0 | 0.4 | 0/1 | 3,499 | 513 | 4,012 (1,338) | 0 | 12 |
-| `synthetic-retain-80` | `baseline-tree` | 6.3 | 1.3 | 4.4 | 0.0 | 0/1 | 3,452 | 0 | 3,452 (1,151) | 63 | 29 |
+| `synthetic-retain-80` | `baseline-tree` | 6.3 | 1.3 | 4.4 | 0.0 | 0/1 | 3,452 | 0 | 3,452 (1,151) | 39 | 14 |
 | `synthetic-retain-80` | `carried-keyed-list` | 12.0 | 0.0 | 0.0 | 1.3 | 0/1 | 3,452 | 513 | 3,965 (1,322) | 0 | 12 |
 | `lossless-oracle` | `baseline-tree` | 12.0 | 0.0 | 0.0 | 0.0 | 0/1 | 3,437 | 0 | 3,437 (1,146) | 0 | 0 |
 | `lossless-oracle` | `carried-keyed-list` | 12.0 | 0.0 | 0.0 | 0.0 | 0/1 | 3,437 | 513 | 3,950 (1,317) | 0 | 12 |
@@ -84,26 +84,26 @@ Captured verbatim from `cargo test --locked -p lina-core --test figures_in_summa
 
 | Regime | Variant | Right/12 | Outdated/12 | Missing/12 | Stale in prose | Forgotten leaked | Summary chars | Carried chars | Total chars (~tok) | open scan | open targeted |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `edge-fallback` | `baseline-tree` | 3.0 | 0.0 | 9.0 | 0.0 | 0/1 | 3,077 | 0 | 3,077 (1,026) | 279 | 64 |
+| `edge-fallback` | `baseline-tree` | 3.0 | 0.0 | 9.0 | 0.0 | 0/1 | 3,077 | 0 | 3,077 (1,026) | 263 | 48 |
 | `edge-fallback` | `carried-keyed-list` | 12.0 | 0.0 | 0.0 | 0.0 | 0/1 | 3,077 | 514 | 3,591 (1,197) | 0 | 12 |
 | `edge-fallback` | `carried-unkeyed-naive` | 10.0 | 2.0 | 0.0 | 0.0 | 0/1 | 3,077 | **19,697** | **22,774 (7,592)** | 229 | 14 |
 | `edge-fallback` | `carried-no-provenance-forget` | 10.0 | 2.0 | 0.0 | 0.0 | **1/1** | 3,077 | 235 | 3,312 (1,104) | 229 | 14 |
-| `synthetic-retain-35` | `baseline-tree` | 0.5 | 0.3 | 11.2 | 0.0 | 0/1 | 3,473 | 0 | 3,473 (1,158) | 279 | 71 |
+| `synthetic-retain-35` | `baseline-tree` | 0.5 | 0.3 | 11.2 | 0.0 | 0/1 | 3,473 | 0 | 3,473 (1,158) | 233 | 53 |
 | `synthetic-retain-35` | `carried-keyed-list` | 12.0 | 0.0 | 0.0 | 0.3 | 0/1 | 3,473 | 514 | 3,987 (1,329) | 0 | 12 |
-| `synthetic-retain-55` | `baseline-tree` | 1.5 | 0.3 | 10.2 | 0.0 | 0/1 | 3,486 | 0 | 3,486 (1,162) | 237 | 66 |
+| `synthetic-retain-55` | `baseline-tree` | 1.5 | 0.3 | 10.2 | 0.0 | 0/1 | 3,486 | 0 | 3,486 (1,162) | 195 | 42 |
 | `synthetic-retain-55` | `carried-keyed-list` | 12.0 | 0.0 | 0.0 | 0.3 | 0/1 | 3,486 | 514 | 4,000 (1,334) | 0 | 12 |
-| `synthetic-retain-80` | `baseline-tree` | 5.4 | 1.1 | 5.5 | 0.0 | 0/1 | 3,486 | 0 | 3,486 (1,162) | 177 | 41 |
+| `synthetic-retain-80` | `baseline-tree` | 5.4 | 1.1 | 5.5 | 0.0 | 0/1 | 3,486 | 0 | 3,486 (1,162) | 111 | 19 |
 | `synthetic-retain-80` | `carried-keyed-list` | 12.0 | 0.0 | 0.0 | 1.1 | 0/1 | 3,486 | 514 | 4,000 (1,334) | 0 | 12 |
 | `lossless-oracle` | `baseline-tree` | 12.0 | 0.0 | 0.0 | 0.0 | 0/1 | 3,437 | 0 | 3,437 (1,146) | 0 | 0 |
 | `lossless-oracle` | `carried-keyed-list` | 12.0 | 0.0 | 0.0 | 0.0 | 0/1 | 3,437 | 514 | 3,951 (1,317) | 0 | 12 |
 
-(For brevity, `carried-unkeyed-naive` and `carried-no-provenance-forget` rows are omitted from the synthetic-retain and oracle bands; their `Carried chars`, `Outdated/12`, `Forgotten leaked`, and `open` counts are identical across regimes because they ignore prose retention.)
+(For brevity, `carried-unkeyed-naive` and `carried-no-provenance-forget` rows are omitted from the synthetic-retain and oracle bands because their `Carried chars`, `Outdated/12`, and `Forgotten leaked` are invariant; their `open` counts drop when internal summary pages already contain a corrected value: at 2 levels `44/8`, `41/7`, `34/4`, and `29/3`; at 3 levels `189/9`, `173/8`, `130/4`, and `116/3`.)
 
 ## 4. Findings
 
 1. **Real fallback loss is immediate and severe (`edge-fallback`).** On today's `summary.rs`, whenever a model call fails or overflows, `slice_edges` keeps only the first and last `1,500` chars per node (`3,077` chars total). Only the 3 facts inside the head of leaf 0 survive; all 9 middle/tail facts and both corrections vanish at depth 1 and stay absent at depth 2.
 2. **Compound loss across 3 levels matches the risk reported in #1759.** Under `synthetic-retain-55`, `baseline-tree` retains `2.8/12` at 2 levels and `1.5/12` (`12.5%`) at 3 levels; even at `80%` per-level retention, `baseline-tree` answers only `5.4/12` right at 3 levels with `1.1/12` outdated and `5.5/12` missing.
-3. **Unindexed `open` recovery scales poorly with tree size.** Recovering 9–10 missing facts from a 16-leaf (`1.03M`-char) tree requires `177–279` `open` calls under demand-driven paged DFS (`PAGE_CHARS = 8,000`), and `41–71` calls even with oracle branch routing (paging internal nodes to expose `[sum:<cid>]` refs past char `8,000`, then paging the target leaf from `at = 0`). Direct `msg:<uid>` links reduce verification to `1` call per fact.
+3. **Unindexed `open` recovery still scales poorly with tree size, though lower summaries shorten targeted descent.** Recovering missing/outdated facts from a 16-leaf (`1.03M`-char) tree requires `111–263` `open` calls under demand-driven paged DFS (`PAGE_CHARS = 8,000`), and `19–53` calls with oracle branch routing (stopping immediately whenever an internal summary page already holds the value, which keeps `synthetic-retain-80` close to `12` direct `open msg:<uid>` calls at `14` on 2 levels and `19` on 3 levels). Direct `msg:<uid>` links remain `1` call per fact regardless of tree depth.
 4. **A bounded, keyed carried list is cheap — but only if values are keyed.** `carried-keyed-list` adds `513–514` chars (`~171` tokens, `+14.7%` to `+16.7%` over the summary) and stays constant from 2 to 3 levels (`+1` char from a 3-digit turn number). By contrast, naive unkeyed extraction (`carried-unkeyed-naive`) balloons to `19,697` chars (`~6,566` tokens, **`> 3.2× AIM = 6,000`**) at 3 levels and marks both corrected facts ambiguous/outdated.
 5. **Two hard prerequisites before carrying values in production:**
    - **Per-entry provenance and withdrawal.** Without tying each carried entry to its source `turn_id` / `message_id` (mirroring `memory.summary_inputs` and `memory.withdraw_summaries`), `carried-no-provenance-forget` leaks the forgotten `passport_ref` (`1/1`) after erasure.
