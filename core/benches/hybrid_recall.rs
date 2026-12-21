@@ -1412,7 +1412,7 @@ async fn run_mode(ctx: &ModeCtx<'_>, spec: ModeSpec<'_>) -> Value {
     let mut tie_refs = Vec::new();
     let mut ko_refs = Vec::new();
     let mut ko_short_refs = Vec::new();
-    let mut empty_len = 0usize;
+    let mut empty_len: Option<usize> = None;
     let mut src_receipts = 0i64;
     let mut src_meta_ok = false;
     let receipts_before: i64 = owner
@@ -1472,76 +1472,92 @@ async fn run_mode(ctx: &ModeCtx<'_>, spec: ModeSpec<'_>) -> Value {
         Err(e) => errors.push(e),
     }
 
-    if let Ok(rec) = core
+    match core
         .search_turn(&format!("{dataset}-{mode}-ko-p"), "복숭아를", 10)
         .await
     {
-        let parsed: Value = serde_json::from_str(&rec.tool_result_text).unwrap_or_default();
-        ko_refs = hit_refs(&parsed);
-        ko_refs.sort();
-        if ko_refs
-            != [
-                "msg:alpha:ko-compound",
-                "msg:alpha:ko-nfd",
-                "msg:alpha:ko-particle",
-            ]
-        {
-            errors.push(format!(
-                "{dataset}/{mode}: Korean variant mismatch {ko_refs:?}"
-            ));
+        Ok(rec) => {
+            let parsed: Value = serde_json::from_str(&rec.tool_result_text).unwrap_or_default();
+            ko_refs = hit_refs(&parsed);
+            ko_refs.sort();
+            if ko_refs
+                != [
+                    "msg:alpha:ko-compound",
+                    "msg:alpha:ko-nfd",
+                    "msg:alpha:ko-particle",
+                ]
+            {
+                errors.push(format!(
+                    "{dataset}/{mode}: Korean variant mismatch {ko_refs:?}"
+                ));
+            }
         }
+        Err(e) => errors.push(format!("{dataset}/{mode} ko-p: {e}")),
     }
-    if let Ok(rec) = core
+    match core
         .search_turn(&format!("{dataset}-{mode}-ko-plain"), "복숭아", 10)
         .await
     {
-        let parsed: Value = serde_json::from_str(&rec.tool_result_text).unwrap_or_default();
-        if hit_refs(&parsed).contains(&"msg:alpha:ko-spaced".to_owned()) {
-            errors.push(format!(
-                "{dataset}/{mode}: spaced Korean control matched contiguous query"
-            ));
+        Ok(rec) => {
+            let parsed: Value = serde_json::from_str(&rec.tool_result_text).unwrap_or_default();
+            if hit_refs(&parsed).contains(&"msg:alpha:ko-spaced".to_owned()) {
+                errors.push(format!(
+                    "{dataset}/{mode}: spaced Korean control matched contiguous query"
+                ));
+            }
         }
+        Err(e) => errors.push(format!("{dataset}/{mode} ko-plain: {e}")),
     }
-    if let Ok(rec) = core
+    match core
         .search_turn(&format!("{dataset}-{mode}-ko-s"), "귤", 10)
         .await
     {
-        let parsed: Value = serde_json::from_str(&rec.tool_result_text).unwrap_or_default();
-        ko_short_refs = hit_refs(&parsed);
-        if ko_short_refs != ["msg:alpha:ko-short"] {
-            errors.push(format!(
-                "{dataset}/{mode}: short Korean mismatch {ko_short_refs:?}"
-            ));
+        Ok(rec) => {
+            let parsed: Value = serde_json::from_str(&rec.tool_result_text).unwrap_or_default();
+            ko_short_refs = hit_refs(&parsed);
+            if ko_short_refs != ["msg:alpha:ko-short"] {
+                errors.push(format!(
+                    "{dataset}/{mode}: short Korean mismatch {ko_short_refs:?}"
+                ));
+            }
         }
+        Err(e) => errors.push(format!("{dataset}/{mode} ko-s: {e}")),
     }
-    if let Ok(rec) = core
+    match core
         .search_turn(&format!("{dataset}-{mode}-tie"), "결속순서", 10)
         .await
     {
-        let parsed: Value = serde_json::from_str(&rec.tool_result_text).unwrap_or_default();
-        tie_refs = hit_refs(&parsed);
-        let expected_tie = if expected_width.is_some() {
-            ["msg:alpha:tie-b", "msg:alpha:tiea"]
-        } else {
-            ["msg:alpha:tiea", "msg:alpha:tie-b"]
-        };
-        if tie_refs != expected_tie {
-            errors.push(format!(
-                "{dataset}/{mode}: tie order mismatch {tie_refs:?} (expected {expected_tie:?})"
-            ));
+        Ok(rec) => {
+            let parsed: Value = serde_json::from_str(&rec.tool_result_text).unwrap_or_default();
+            tie_refs = hit_refs(&parsed);
+            let expected_tie = if expected_width.is_some() {
+                ["msg:alpha:tie-b", "msg:alpha:tiea"]
+            } else {
+                ["msg:alpha:tiea", "msg:alpha:tie-b"]
+            };
+            if tie_refs != expected_tie {
+                errors.push(format!(
+                    "{dataset}/{mode}: tie order mismatch {tie_refs:?} (expected {expected_tie:?})"
+                ));
+            }
         }
+        Err(e) => errors.push(format!("{dataset}/{mode} tie: {e}")),
     }
-    if let Ok(rec) = core
+    match core
         .search_turn(&format!("{dataset}-{mode}-empty"), "없는항목xyz", 10)
         .await
     {
-        let parsed: Value = serde_json::from_str(&rec.tool_result_text).unwrap_or_default();
-        empty_len = hit_refs(&parsed).len();
-        if empty_len != 0 {
-            errors.push(format!(
-                "{dataset}/{mode}: empty search returned {empty_len} hits"
-            ));
+        Ok(rec) => {
+            let parsed: Value = serde_json::from_str(&rec.tool_result_text).unwrap_or_default();
+            let count = hit_refs(&parsed).len();
+            empty_len = Some(count);
+            if count != 0 {
+                errors.push(format!(
+                    "{dataset}/{mode}: empty search returned {count} hits"
+                ));
+            }
         }
+        Err(e) => errors.push(format!("{dataset}/{mode} empty: {e}")),
     }
 
     // Timed rounds with fresh query per round (zero seen-set interference).
@@ -1550,11 +1566,21 @@ async fn run_mode(ctx: &ModeCtx<'_>, spec: ModeSpec<'_>) -> Value {
     let mut next_ms = Vec::new();
     let mut pack_ms = Vec::new();
     let mut store_ms = Vec::new();
+    let mut gw_wait_ms = Vec::new();
+    let mut gw_wait_local_ms = Vec::new();
     let total_rounds = options.warmup + options.rounds;
     let mut sample_plan = Value::Null;
     for (r, &round_line_id) in seeded.round_lines.iter().enumerate().take(total_rounds) {
         let word = format!("rnd{r:03}");
         let timed = r >= options.warmup;
+        let round_call_mark: i64 = owner
+            .query_one(
+                "SELECT coalesce(max(call_id), 0) FROM public.model_calls",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
         match core
             .search_turn(&format!("{dataset}-{mode}-r{r:03}"), &word, 10)
             .await
@@ -1580,6 +1606,32 @@ async fn run_mode(ctx: &ModeCtx<'_>, spec: ModeSpec<'_>) -> Value {
                     local_overhead_ms
                         .push((rec.whole_search_ms - synthetic_delay_ms as f64).max(0.0));
                     next_ms.push(rec.next_request_ms);
+                    if expected_width.is_some() {
+                        // Client-observed gateway wait recorded by Embedding::sent (HTTP round-trip,
+                        // queueing, response serialization, JSON parse, and normalization).
+                        let durations: Vec<i32> = owner
+                            .query(
+                                "SELECT duration_ms FROM public.model_calls
+                                 WHERE call_id > $1 AND purpose = 'search' AND NOT failed
+                                 ORDER BY call_id",
+                                &[&round_call_mark],
+                            )
+                            .await
+                            .unwrap()
+                            .into_iter()
+                            .map(|row| row.get(0))
+                            .collect();
+                        if durations.is_empty() {
+                            errors.push(format!(
+                                "{dataset}/{mode} round {r}: missing purpose='search' model_calls row"
+                            ));
+                        }
+                        for d in durations {
+                            let ms = f64::from(d);
+                            gw_wait_ms.push(ms);
+                            gw_wait_local_ms.push((ms - synthetic_delay_ms as f64).max(0.0));
+                        }
+                    }
                 }
             }
             Err(e) => errors.push(e),
@@ -1603,8 +1655,8 @@ async fn run_mode(ctx: &ModeCtx<'_>, spec: ModeSpec<'_>) -> Value {
         }
     }
 
-    let gw_samples = gw_times.lock().unwrap().clone();
-    let gw_local_samples: Vec<f64> = gw_samples
+    let mock_handler_samples = gw_times.lock().unwrap().clone();
+    let mock_handler_local_samples: Vec<f64> = mock_handler_samples
         .iter()
         .map(|v| (*v - synthetic_delay_ms as f64).max(0.0))
         .collect();
@@ -1658,8 +1710,10 @@ async fn run_mode(ctx: &ModeCtx<'_>, spec: ModeSpec<'_>) -> Value {
         "source_receipts": src_receipts,
         "recall_at_6": recall_at_6(&apple_refs, &expected_apple),
         "timings": {
-            "gateway_wait": stats_json(&gw_samples),
-            "gateway_local_overhead": stats_json(&gw_local_samples),
+            "gateway_wait": stats_json(&gw_wait_ms),
+            "gateway_local_overhead": stats_json(&gw_wait_local_ms),
+            "mock_embed_handler": stats_json(&mock_handler_samples),
+            "mock_embed_handler_local_overhead": stats_json(&mock_handler_local_samples),
             "store_wait": stats_json(&store_ms),
             "result_packing": stats_json(&pack_ms),
             "whole_search": stats_json(&whole_ms),

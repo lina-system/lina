@@ -815,6 +815,8 @@ async fn held_embedding_across_active_index_switch_retries_without_mixing_models
         "{}",
         String::from_utf8_lossy(&reembed_out.stderr)
     );
+    // Ensure the held request spans >= 50ms so public.model_calls.duration_ms verifies real gateway wait.
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
     release_tx.send(()).unwrap();
     talk_task.await.unwrap();
 
@@ -844,20 +846,30 @@ async fn held_embedding_across_active_index_switch_retries_without_mixing_models
         &[],
     )
     .await;
-    let calls: Vec<(String, i32, bool)> = owner
+    let calls: Vec<(String, i32, bool, i32)> = owner
         .query(
-            "SELECT model, texts, failed FROM public.model_calls
+            "SELECT model, texts, failed, duration_ms FROM public.model_calls
              WHERE turn_id = $1 AND purpose = 'search' ORDER BY call_id",
             &[&turn_id],
         )
         .await
         .unwrap()
         .into_iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
         .collect();
+    assert_eq!(calls.len(), 2, "{calls:?}");
     assert_eq!(
-        calls,
-        [("previous".into(), 1, false), ("next".into(), 1, false)]
+        (&calls[0].0[..], calls[0].1, calls[0].2),
+        ("previous", 1, false)
+    );
+    assert_eq!(
+        (&calls[1].0[..], calls[1].1, calls[1].2),
+        ("next", 1, false)
+    );
+    assert!(
+        calls[0].3 >= 50,
+        "expected held request duration_ms >= 50, got {:?}",
+        calls[0]
     );
 }
 
