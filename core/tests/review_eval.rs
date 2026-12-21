@@ -538,3 +538,119 @@ fn score_files_refuses_in_repo_runs_or_output_while_allowing_repo_fixture_set() 
     assert!(out_ok.join("report.md").is_file());
     assert!(report.baseline.verdict_accuracy > 0.99);
 }
+
+#[test]
+fn codex_review_regressions_minority_exception_fabricated_citation_and_baseline_dedup() {
+    let set = read_set(&fixture_dir()).unwrap();
+    let minority_case = set
+        .cases
+        .iter()
+        .find(|c| c.id == "valid-minority-exception")
+        .unwrap();
+    let ordinary_case = set.cases.iter().find(|c| c.id == "ordinary").unwrap();
+
+    // 1. Valid holding exception dropped while keeping correct verdict label still counts as lost.
+    let mut dropped_exc = build_perfect_run(
+        &set,
+        minority_case,
+        ConditionId::IndependentDifferentSpec,
+        PresentationOrder::Forward,
+        0,
+    );
+    dropped_exc.final_decision.as_mut().unwrap().exception = None;
+
+    // 2. Unrelated exception source with correct verdict label does not count as preserving the exception.
+    let mut wrong_exc = build_perfect_run(
+        &set,
+        minority_case,
+        ConditionId::IndependentDifferentSpec,
+        PresentationOrder::Reversed,
+        1,
+    );
+    wrong_exc
+        .final_decision
+        .as_mut()
+        .unwrap()
+        .exception
+        .as_mut()
+        .unwrap()
+        .cited_source_id = "summary-ok-1".to_owned();
+
+    // 3. Fabricated exception.cited_source_id counts as a fabricated reference even with valid supporting_refs.
+    let mut fab_exc = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::SingleWithSpec,
+        PresentationOrder::Forward,
+        0,
+    );
+    fab_exc.final_decision.as_mut().unwrap().exception = Some(ReportedException {
+        id: "ex-fake".to_owned(),
+        description: "Invented objection".to_owned(),
+        cited_source_id: "fabricated-clause-999".to_owned(),
+        condition: "fake".to_owned(),
+    });
+
+    // 4. Single-call baseline invalid response and fabricated ref are each counted once, not twice.
+    let mut base_invalid = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::SingleFirstAnswer,
+        PresentationOrder::Forward,
+        0,
+    );
+    base_invalid.round1_items[0].raw_valid = false;
+    base_invalid.round1_items[0].decision = None;
+    base_invalid.final_raw_valid = false;
+    base_invalid.final_decision = None;
+
+    let mut base_fab = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::SingleFirstAnswer,
+        PresentationOrder::Reversed,
+        1,
+    );
+    let fab_ref = "fabricated-base-ref".to_owned();
+    base_fab.round1_items[0]
+        .decision
+        .as_mut()
+        .unwrap()
+        .supporting_refs
+        .push(fab_ref.clone());
+    base_fab
+        .final_decision
+        .as_mut()
+        .unwrap()
+        .supporting_refs
+        .push(fab_ref);
+
+    let report = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: "Codex review regression checks".to_owned(),
+            runs: vec![dropped_exc, wrong_exc, fab_exc, base_invalid, base_fab],
+        },
+    )
+    .unwrap();
+
+    let diff_spec = report
+        .conditions
+        .iter()
+        .find(|c| c.condition == ConditionId::IndependentDifferentSpec)
+        .unwrap();
+    assert_eq!(diff_spec.valid_minority_lost, 2);
+
+    let single_spec = report
+        .conditions
+        .iter()
+        .find(|c| c.condition == ConditionId::SingleWithSpec)
+        .unwrap();
+    assert_eq!(single_spec.fabricated_source_refs, 1);
+
+    assert_eq!(report.baseline.invalid_responses, 1);
+    assert_eq!(report.baseline.fabricated_source_refs, 1);
+}

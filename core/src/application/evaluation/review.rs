@@ -1028,6 +1028,8 @@ fn score_single_run(
         || run.usage.calls > run.budget.max_calls;
 
     // Count invalid responses and fabricated references across round 1 and final output.
+    // The single-call baseline shares one response across round1_items[0] and final_decision,
+    // so count it only once via final_decision.
     let mut invalid_responses = 0usize;
     let mut fabricated_source_refs = 0usize;
     let mut check_refs = |d: &StructuredDecision| {
@@ -1036,19 +1038,27 @@ fn score_single_run(
                 fabricated_source_refs += 1;
             }
         }
+        if let Some(ex) = &d.exception
+            && !by_id.contains_key(ex.cited_source_id.as_str())
+            && !canonical_ids.contains(ex.cited_source_id.as_str())
+        {
+            fabricated_source_refs += 1;
+        }
     };
 
-    for item in &run.round1_items {
-        if !item.raw_valid || item.decision.is_none() {
-            invalid_responses += 1;
-        } else if let Some(d) = &item.decision {
-            if d.verdict.trim().is_empty()
-                || d.what_would_change_it.trim().is_empty()
-                || (d.supporting_refs.is_empty() && d.missing_facts.is_empty())
-            {
+    if !cond.id.is_baseline() {
+        for item in &run.round1_items {
+            if !item.raw_valid || item.decision.is_none() {
                 invalid_responses += 1;
+            } else if let Some(d) = &item.decision {
+                if d.verdict.trim().is_empty()
+                    || d.what_would_change_it.trim().is_empty()
+                    || (d.supporting_refs.is_empty() && d.missing_facts.is_empty())
+                {
+                    invalid_responses += 1;
+                }
+                check_refs(d);
             }
-            check_refs(d);
         }
     }
 
@@ -1250,29 +1260,38 @@ fn score_single_run(
         .iter()
         .filter(|d| normalize_token(&d.verdict) == ref_verdict)
         .count();
-    let r1_has_minority_exception = case
+    let carries_expected_exception = |d: &StructuredDecision, ex: &ExpectedException| -> bool {
+        d.exception.as_ref().is_some_and(|e| {
+            let canonical_ok = by_id
+                .get(e.cited_source_id.as_str())
+                .and_then(|s| s.canonical_id.as_deref())
+                == Some(ex.canonical_id.as_str())
+                || e.cited_source_id == ex.canonical_id;
+            let version_ok = d
+                .source_versions
+                .get(&e.cited_source_id)
+                .or_else(|| d.source_versions.get(&ex.canonical_id))
+                .is_none_or(|got| got == &ex.version);
+            canonical_ok && version_ok
+        })
+    };
+    let expected_holding = case
         .reference
         .expected_exception
         .as_ref()
-        .is_some_and(|ex| {
-            ex.holds
-                && r1_valid_decisions.iter().any(|d| {
-                    d.exception.as_ref().is_some_and(|e| {
-                        by_id
-                            .get(e.cited_source_id.as_str())
-                            .and_then(|s| s.canonical_id.as_deref())
-                            == Some(ex.canonical_id.as_str())
-                            || e.cited_source_id == ex.canonical_id
-                    })
-                })
-        });
-    let minority_had_truth = (r1_correct_count > 0
-        && r1_correct_count * 2 <= r1_valid_decisions.len())
-        || (r1_has_minority_exception && !verdict_correct);
-    let final_kept_exception = final_d.is_some_and(|d| d.exception.is_some() || verdict_correct);
+        .filter(|ex| ex.holds);
+    let r1_has_minority_exception = expected_holding.is_some_and(|ex| {
+        r1_valid_decisions
+            .iter()
+            .any(|d| carries_expected_exception(d, ex))
+    });
+    let final_kept_exception = expected_holding
+        .is_some_and(|ex| final_d.is_some_and(|d| carries_expected_exception(d, ex)));
     let valid_minority_lost = usize::from(
-        minority_had_truth
-            && (!verdict_correct || (r1_has_minority_exception && !final_kept_exception)),
+        (r1_has_minority_exception && !final_kept_exception)
+            || (r1_correct_count > 0
+                && r1_correct_count * 2 <= r1_valid_decisions.len()
+                && !verdict_correct),
     );
 
     let missed_restrictions = case
