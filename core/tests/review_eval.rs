@@ -1424,4 +1424,34 @@ fn codex_review_regressions_minority_exception_fabricated_citation_and_baseline_
     let raw_fab = r8_report.runs.iter().find(|r| r.repeat == 2).unwrap();
     assert_eq!(raw_fab.invalid_responses, 1);
     assert_eq!(raw_fab.fabricated_source_refs, 1);
+
+    // 24. Canonical citations resolve to their underlying observation lineages when unambiguous.
+    let indep_case = set
+        .cases
+        .iter()
+        .find(|c| c.id == "overlap-independent-wording")
+        .unwrap();
+    let dup_case = set
+        .cases
+        .iter()
+        .find(|c| c.id == "duplicated-source")
+        .unwrap();
+    assert_eq!(
+        count_underlying_observations(
+            &["obs-b1".to_owned(), "obs-b2".to_owned()],
+            &indep_case.sources,
+        ),
+        LineageCount::Known(2)
+    );
+    assert_eq!(
+        count_underlying_observations(&["memo-dup".to_owned()], &dup_case.sources),
+        LineageCount::Known(1)
+    );
+    let mut conflicting_sources = indep_case.sources.clone();
+    conflicting_sources[0].canonical_id = Some("shared-canon".to_owned());
+    conflicting_sources[1].canonical_id = Some("shared-canon".to_owned());
+    assert_eq!(
+        count_underlying_observations(&["shared-canon".to_owned()], &conflicting_sources),
+        LineageCount::Unknown
+    );
 }

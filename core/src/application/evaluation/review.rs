@@ -597,25 +597,49 @@ pub fn read_set(folder: &Path) -> Result<ReviewSet, ReviewError> {
 }
 
 /// Counts unique underlying observations behind `cited_ids`.
-/// Neither reviewer count nor text equality decides the count; missing or untraceable lineage
-/// returns [`LineageCount::Unknown`].
+/// Neither reviewer count nor text equality decides the count; missing, ambiguous, or
+/// untraceable lineage returns [`LineageCount::Unknown`].
 pub fn count_underlying_observations(cited_ids: &[String], sources: &[EvalSource]) -> LineageCount {
     if cited_ids.is_empty() {
         return LineageCount::Unknown;
     }
     let by_id: BTreeMap<&str, &EvalSource> =
         sources.iter().map(|s| (s.source_id.as_str(), s)).collect();
+    let mut by_canonical: BTreeMap<&str, Vec<&EvalSource>> = BTreeMap::new();
+    for s in sources {
+        if let Some(cid) = s.canonical_id.as_deref() {
+            by_canonical.entry(cid).or_default().push(s);
+        }
+    }
     let mut lineages = BTreeSet::new();
     for sid in cited_ids {
-        let Some(src) = by_id.get(sid.as_str()) else {
+        let lineage = if let Some(src) = by_id.get(sid.as_str()) {
+            let Some(lin) = src.lineage_id.as_deref().map(str::trim) else {
+                return LineageCount::Unknown;
+            };
+            if lin.is_empty() {
+                return LineageCount::Unknown;
+            }
+            lin
+        } else if let Some(matches) = by_canonical.get(sid.as_str()) {
+            let mut matched_lineages = BTreeSet::new();
+            for src in matches {
+                let Some(lin) = src.lineage_id.as_deref().map(str::trim) else {
+                    return LineageCount::Unknown;
+                };
+                if lin.is_empty() {
+                    return LineageCount::Unknown;
+                }
+                matched_lineages.insert(lin);
+            }
+            let mut iter = matched_lineages.into_iter();
+            match (iter.next(), iter.next()) {
+                (Some(lin), None) => lin,
+                _ => return LineageCount::Unknown,
+            }
+        } else {
             return LineageCount::Unknown;
         };
-        let Some(lineage) = src.lineage_id.as_deref().map(str::trim) else {
-            return LineageCount::Unknown;
-        };
-        if lineage.is_empty() {
-            return LineageCount::Unknown;
-        }
         lineages.insert(lineage);
     }
     LineageCount::Known(lineages.len())
