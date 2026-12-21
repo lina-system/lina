@@ -1881,6 +1881,7 @@ fn collect_python_body(body_lines: &[&str]) -> (bool, Vec<String>, Vec<String>) 
     let mut body_skip = false;
     let mut skip_conditions = Vec::new();
     let mut guards: Vec<(usize, String)> = Vec::new();
+    let mut branch_preds: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     let mut statements = Vec::new();
     let mut current = String::new();
     let mut depth = 0i32;
@@ -1911,15 +1912,37 @@ fn collect_python_body(body_lines: &[&str]) -> (bool, Vec<String>, Vec<String>) 
             while guards.last().is_some_and(|(gi, _)| line_indent <= *gi) {
                 guards.pop();
             }
+            branch_preds.retain(|&gi, _| gi <= line_indent);
             let code_only = strip_python_strings(clean);
-            let is_branch = code_only.starts_with("if ")
-                || code_only.starts_with("elif ")
-                || code_only.starts_with("else:")
-                || code_only.starts_with("else ");
-            if is_branch && let Some(code_colon) = find_python_colon(&code_only) {
+            let is_if = code_only.starts_with("if ");
+            let is_elif = code_only.starts_with("elif ");
+            let is_else = code_only.starts_with("else:") || code_only.starts_with("else ");
+            if (is_if || is_elif || is_else)
+                && let Some(code_colon) = find_python_colon(&code_only)
+            {
                 let raw_colon = find_python_colon(clean);
                 let head_raw = raw_colon.map_or(clean, |pos| clean[..pos].trim());
-                let cond = normalize_statement(head_raw, false);
+                let raw_cond = normalize_statement(head_raw, false);
+                let cond = if is_if {
+                    branch_preds.insert(line_indent, vec![raw_cond.clone()]);
+                    raw_cond
+                } else if is_elif {
+                    let prev = branch_preds.entry(line_indent).or_default();
+                    let label = if prev.is_empty() {
+                        raw_cond.clone()
+                    } else {
+                        format!("not ({}) && {raw_cond}", prev.join(" || "))
+                    };
+                    prev.push(raw_cond);
+                    label
+                } else {
+                    let prev = branch_preds.remove(&line_indent).unwrap_or_default();
+                    if prev.is_empty() {
+                        "else".to_owned()
+                    } else {
+                        format!("not ({})", prev.join(" || "))
+                    }
+                };
                 let tail_code = code_only[code_colon + 1..].trim();
                 if tail_code.is_empty() {
                     guards.push((line_indent, cond));
@@ -1938,17 +1961,20 @@ fn collect_python_body(body_lines: &[&str]) -> (bool, Vec<String>, Vec<String>) 
                 if !is_python_assertion(tail_code) {
                     continue;
                 }
-            } else if is_python_skip_call(&code_only) {
-                if guards.is_empty() {
-                    body_skip = true;
-                } else {
-                    let prefix = guards
-                        .iter()
-                        .map(|(_, c)| c.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" && ");
-                    skip_conditions
-                        .push(format!("{prefix} => {}", normalize_statement(clean, false)));
+            } else {
+                branch_preds.remove(&line_indent);
+                if is_python_skip_call(&code_only) {
+                    if guards.is_empty() {
+                        body_skip = true;
+                    } else {
+                        let prefix = guards
+                            .iter()
+                            .map(|(_, c)| c.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" && ");
+                        skip_conditions
+                            .push(format!("{prefix} => {}", normalize_statement(clean, false)));
+                    }
                 }
             }
             if !is_python_assertion(&code_only) {
@@ -2036,16 +2062,104 @@ struct PyClass {
     expectations: Vec<String>,
 }
 
+fn apply_pytestmark(
+    mark: &str,
+    module_skipped: &mut bool,
+    module_skip_conditions: &mut Vec<String>,
+) {
+    let norm = normalize_statement(mark, false);
+    if norm.contains("pytest.mark.skip(")
+        || norm.contains("pytest.mark.skip,")
+        || norm.contains("pytest.mark.skip]")
+        || norm.ends_with("pytest.mark.skip")
+    {
+        *module_skipped = true;
+    }
+    if norm.contains("pytest.mark.skipif") {
+        module_skip_conditions.push(norm);
+    }
+}
+
+fn split_python_semicolons(suite: &str) -> Vec<&str> {
+    let bytes = suite.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b';' => {
+                let piece = suite[start..i].trim();
+                if !piece.is_empty() {
+                    out.push(piece);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let tail = suite[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
 fn parse_python(source: &str) -> Vec<ParsedTest> {
     let lines: Vec<&str> = source.lines().collect();
     let mut tests = Vec::new();
     let mut decorators: Vec<String> = Vec::new();
     let mut active_decorator: Option<(String, i32)> = None;
+    let mut active_pytestmark: Option<(String, i32)> = None;
+    let mut module_skipped = false;
+    let mut module_skip_conditions: Vec<String> = Vec::new();
     let mut classes: Vec<PyClass> = Vec::new();
     let mut in_triple: Option<u8> = None;
     for (idx, raw) in lines.iter().enumerate() {
         let prev_triple = in_triple;
         scan_triple_quote_delta(raw, &mut in_triple);
+        if let Some((mut mark, mut depth)) = active_pytestmark.take() {
+            let piece = if prev_triple.is_some() {
+                raw.trim()
+            } else {
+                strip_hash_comment(raw).trim()
+            };
+            let continued = in_triple.is_none() && piece.ends_with('\\');
+            let piece = if in_triple.is_none() {
+                piece.strip_suffix('\\').unwrap_or(piece).trim()
+            } else {
+                piece
+            };
+            if !piece.is_empty() {
+                if !mark.is_empty() {
+                    mark.push(' ');
+                }
+                mark.push_str(piece);
+                if prev_triple.is_none() && in_triple.is_none() {
+                    depth += paren_delta(piece);
+                }
+            }
+            if depth <= 0 && !continued && in_triple.is_none() {
+                apply_pytestmark(&mark, &mut module_skipped, &mut module_skip_conditions);
+            } else {
+                active_pytestmark = Some((mark, depth));
+            }
+            continue;
+        }
         if let Some((mut dec, mut depth)) = active_decorator.take() {
             let piece = if prev_triple.is_some() {
                 raw.trim()
@@ -2084,6 +2198,31 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
         let indent = indent_of(raw);
         while classes.last().is_some_and(|c| indent <= c.indent) {
             classes.pop();
+        }
+        if indent == 0
+            && classes.is_empty()
+            && let Some(after) = trimmed.strip_prefix("pytestmark")
+            && after.trim_start().starts_with('=')
+        {
+            let piece = strip_hash_comment(trimmed).trim();
+            let continued = in_triple.is_none() && piece.ends_with('\\');
+            let piece = if in_triple.is_none() {
+                piece.strip_suffix('\\').unwrap_or(piece).trim()
+            } else {
+                piece
+            };
+            let depth = if in_triple.is_none() {
+                paren_delta(piece)
+            } else {
+                0
+            };
+            if depth > 0 || continued || in_triple.is_some() {
+                active_pytestmark = Some((piece.to_owned(), depth));
+            } else {
+                apply_pytestmark(piece, &mut module_skipped, &mut module_skip_conditions);
+            }
+            decorators.clear();
+            continue;
         }
         if trimmed.starts_with('@') {
             let piece = strip_hash_comment(trimmed).trim();
@@ -2151,22 +2290,29 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
                     .map(|d| normalize_statement(d, false)),
             );
             let mut body_lines = Vec::new();
-            let mut body_triple: Option<u8> = None;
-            for next in &lines[idx + 1..] {
-                let prev_body_triple = body_triple;
-                scan_triple_quote_delta(next, &mut body_triple);
-                if prev_body_triple.is_some() {
+            let inline_suite = find_python_colon(trimmed)
+                .map(|pos| strip_hash_comment(&trimmed[pos + 1..]).trim())
+                .unwrap_or("");
+            if !inline_suite.is_empty() {
+                body_lines.extend(split_python_semicolons(inline_suite));
+            } else {
+                let mut body_triple: Option<u8> = None;
+                for next in &lines[idx + 1..] {
+                    let prev_body_triple = body_triple;
+                    scan_triple_quote_delta(next, &mut body_triple);
+                    if prev_body_triple.is_some() {
+                        body_lines.push(*next);
+                        continue;
+                    }
+                    let nt = next.trim();
+                    if nt.is_empty() || nt.starts_with('#') {
+                        continue;
+                    }
+                    if indent_of(next) <= indent {
+                        break;
+                    }
                     body_lines.push(*next);
-                    continue;
                 }
-                let nt = next.trim();
-                if nt.is_empty() || nt.starts_with('#') {
-                    continue;
-                }
-                if indent_of(next) <= indent {
-                    break;
-                }
-                body_lines.push(*next);
             }
             let (body_skip, body_skip_conditions, body_expectations) =
                 collect_python_body(&body_lines);
@@ -2192,6 +2338,18 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
             });
         }
         decorators.clear();
+    }
+    if module_skipped || !module_skip_conditions.is_empty() {
+        for test in &mut tests {
+            if module_skipped {
+                test.skipped = true;
+            }
+            if !module_skip_conditions.is_empty() {
+                let mut merged = module_skip_conditions.clone();
+                merged.append(&mut test.skip_conditions);
+                test.skip_conditions = merged;
+            }
+        }
     }
     tests
 }
@@ -2928,5 +3086,35 @@ mod tests {
         let rs_diff = diff_file("raw_ws.rs", rs_base, rs_head, None);
         assert_eq!(rs_diff.len(), 1);
         assert_eq!(rs_diff[0].change, TestChangeKind::ExpectationChanged);
+    }
+
+    #[test]
+    fn pytestmark_python_else_skip_predicates_and_inline_python_bodies_are_tracked() {
+        let pm_base = "def test_one():\n    assert 1 == 1\n";
+        let pm_head =
+            "pytestmark = pytest.mark.skip(reason='later')\ndef test_one():\n    assert 1 == 1\n";
+        let pm_diff = diff_file("test_mark.py", pm_base, pm_head, None);
+        assert_eq!(pm_diff.len(), 1);
+        assert_eq!(pm_diff[0].change, TestChangeKind::Skipped);
+
+        let else_base = "def test_else():\n    if True:\n        pass\n    else:\n        pytest.skip('later')\n    assert 1 == 1\n";
+        let else_head = "def test_else():\n    if False:\n        pass\n    else:\n        pytest.skip('later')\n    assert 1 == 1\n";
+        let else_diff = diff_file("test_else.py", else_base, else_head, None);
+        assert_eq!(else_diff.len(), 1);
+        assert_eq!(else_diff[0].change, TestChangeKind::Skipped);
+
+        let inline_base = "def test_one(): assert actual == 1\n";
+        let inline_head = "def test_one(): assert actual == 2\n";
+        let inline_diff = diff_file("test_inline.py", inline_base, inline_head, None);
+        assert_eq!(inline_diff.len(), 1);
+        assert_eq!(inline_diff[0].change, TestChangeKind::ExpectationChanged);
+        let inline_pass = diff_file(
+            "test_inline.py",
+            inline_base,
+            "def test_one(): pass\n",
+            None,
+        );
+        assert_eq!(inline_pass.len(), 1);
+        assert_eq!(inline_pass[0].change, TestChangeKind::ExpectationChanged);
     }
 }
