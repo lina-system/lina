@@ -452,7 +452,7 @@ pub(crate) async fn system(
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
     let rendered = briefing::render(tx, agent).await?;
     let others = others(tx, agent).await?;
-    let text = prompt::system(
+    let mut text = prompt::system(
         agent.as_str(),
         row.get("display_name"),
         row.get("specialty"),
@@ -460,6 +460,10 @@ pub(crate) async fn system(
         &rendered,
         &others,
     );
+    if let Some(tastes) = crate::world::tastes::frozen_block(tx).await? {
+        text.push_str("\n\n");
+        text.push_str(&tastes);
+    }
     Ok((text, rendered.rule_receipts().to_vec()))
 }
 
@@ -1274,6 +1278,15 @@ pub async fn test_compact_place(
 }
 
 /// Test seam rendering a goal session prompt through `goals::session` for `agent`.
+#[cfg(feature = "test-tools")]
+pub async fn test_app_system_prompt(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<String, StoreError> {
+    let row = required_agent(tx, agent).await?;
+    Ok(system(tx, agent, &row).await?.0)
+}
+
 #[cfg(feature = "test-tools")]
 pub async fn test_goal_system_prompt(
     tx: &Transaction<'_>,
