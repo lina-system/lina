@@ -109,6 +109,8 @@ struct Poll {
     free_gpus: Vec<u32>,
     tools: Vec<String>,
     claims: Vec<Held>,
+    #[serde(default)]
+    reclaims: Vec<live::CleanupReport>,
     exited: Option<Vec<Exited>>,
     facts: nodes::Facts,
     #[serde(default)]
@@ -179,6 +181,8 @@ struct Given {
     kit_settings_rev: Option<i32>,
     run: Uuid,
     claim: Uuid,
+    #[serde(default)]
+    claim_generation: i64,
     supports_command_until: bool,
     supports_end_report: bool,
     activity_after: i64,
@@ -624,6 +628,7 @@ async fn give(
         checkpoint: None,
         run: claimed.run.0,
         claim: claimed.claim.0,
+        claim_generation: claimed.claim_generation,
         supports_command_until: true,
         supports_end_report: true,
         activity_after,
@@ -698,13 +703,17 @@ async fn handed(
                 }
             };
             let vault = vault.expect("only a vault reads a value");
+            let agent: String = tx.query_one(AGENT, &[&run.0]).await?.get(0);
             for (entry, used) in entries.iter().zip(&used) {
                 let row = SecretUse {
                     action: SecretAction::Use(&entry.field),
                     title: &entry.item,
                     item: &used.item,
                     vault: vault.name(),
-                    by: SecretBy::Run(run),
+                    by: SecretBy::Run {
+                        run: run.0,
+                        agent: &agent,
+                    },
                 };
                 permissions::secret_use(tx, row).await?;
             }
@@ -818,8 +827,16 @@ async fn fill(app: &App, mut given: Given) -> Result<Option<Given>, Refusal> {
         tokio::time::timeout(AFTER_READ_LIMIT, read_after(app, rows, given.review.take())).await;
     let (run, claim) = (RunId(given.run), Claim(given.claim));
     let cause = match read {
-        Ok(Ok(files)) => {
+        Ok(Ok((files, changed_tests))) => {
             given.after = files;
+            if !changed_tests.is_empty() {
+                given.brief.push_str(
+                    "\n\nChanged tests on the branch (information only; a changed expectation is not assumed weaker):\n",
+                );
+                given
+                    .brief
+                    .push_str(&goals::format_changed_tests(&changed_tests).join("\n"));
+            }
             let holds = app
                 .shared(async |tx| goals::run_renew(tx, run, claim, app.lease).await)
                 .await?;
@@ -841,9 +858,10 @@ async fn read_after(
     app: &App,
     rows: Vec<AfterRow>,
     review: Option<run_after::Diff>,
-) -> Result<Vec<AfterFile>, Result<StoreError, String>> {
+) -> Result<(Vec<AfterFile>, Vec<goals::ChangedTest>), Result<StoreError, String>> {
     let s = &app.services;
     let mut files = Vec::with_capacity(rows.len());
+    let mut changed_tests = Vec::new();
     if let Some(diff) = review {
         if rows
             .iter()
@@ -858,19 +876,20 @@ async fn read_after(
             .forge
             .as_deref()
             .ok_or_else(|| Err("review_of needs the goal's Forge".to_owned()))?;
-        let content = crate::forge::pulls::review_diff(forge, &diff).await.map_err(|_| {
+        let reviewed = crate::forge::pulls::review_diff(forge, &diff).await.map_err(|_| {
             Err(format!("review_of: cannot read task {} from {} to {}. Check both commits are still available on the Forge.", diff.task, diff.base, diff.head))
         })?;
-        if content.len() as u64 > crate::large_files::POINTER_LIMIT {
+        if reviewed.diff.len() as u64 > crate::large_files::POINTER_LIMIT {
             return Err(Err(format!(
                 "review_of: the diff of task {} is too large to hand over. Split the change.",
                 diff.task
             )));
         }
+        changed_tests = reviewed.changed_tests;
         files.push(AfterFile {
             task: diff.task,
             name: "review.diff".into(),
-            content,
+            content: reviewed.diff,
         });
     }
     for row in rows {
@@ -904,7 +923,7 @@ async fn read_after(
             content,
         });
     }
-    Ok(files)
+    Ok((files, changed_tests))
 }
 
 fn recorded_cause(kind: &str, engine: bool, report: &Report) -> String {
@@ -1199,6 +1218,12 @@ async fn poll(
 ) -> JsonRes<Answer> {
     let token = bearer(&headers)?;
     if let RequestPoll::Regular(poll) = &request {
+        if poll.reclaims.iter().any(|r| r.claim_generation < 0) {
+            return Err(Refusal::unprocessable(
+                "invalid_reclaim",
+                "claim_generation must be non-negative",
+            ));
+        }
         match &poll.live {
             Some(live) => live.validate()?,
             None if poll.room.is_none() => {
@@ -1493,7 +1518,8 @@ async fn poll(
         })
         .await?
         .ok_or_else(unauthorized)?;
-    if let RequestPoll::Regular(_) = request {
+    if let RequestPoll::Regular(poll) = &request {
+        reports.record_reclaims(machine, &poll.reclaims);
         reports.record(machine, received, offer);
     }
     let queue_epoch = idle.map(|idle| idle.register(&mut reports));

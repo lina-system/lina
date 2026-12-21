@@ -46,8 +46,17 @@ Every review leaves an append-only row in `learning.reviews` (even when nothing 
 - `rationale`: plain-text explanation of the outcome.
 - `reached_model`: whether the review reached the model gateway.
 - `rules_digest`: SHA-256 digest of the fixed rules used to build the prompt (if the person's fixed rules change while the model call is in flight, the review settles as `deferred` with `rules_changed`).
-- `finding`: optional JSON object carrying a candidate pattern for downstream persistence and library proposals.
+- `finding`: optional JSON summary of the persisted versioned finding, proposal, custom-skill offer, or knowledge refinement outcome.
 - `started_at` / `finished_at`: timestamps for the review.
+
+### Findings, proposals, offers, and Brain knowledge
+
+- **Prompt rules:** deferring is the default, the person's fixed rules come first, and every cited id (`evidence`, `span`, `source`, `notebook`, or `finding`) must appear in the input. Outputs citing an unshown id are refused with `uncited_id`.
+- **Versioned findings (`memory.findings`, `memory.finding_versions`, `memory.finding_version_spans`):** a kept finding cites at least two live spans from at least two distinct sources. Refinements require `base_version = current_version` (refused with `stale_version` otherwise) and keep the earlier version's summary in `previous_summary`.
+- **Owner edits, selective revert, and withdrawal:** `memory.edit_finding_passage` writes a new owner-authored version. `memory.revert_finding_passage` reverts one passage against `current_version`, returning `conflict` if it overlaps a later edit and preserving unrelated owner edits otherwise. Deleting a source or span triggers `memory.withdraw_finding_spans`, scrubbing withdrawn passages from version rows, `previous_summary`, diffs (`memory.diff_finding_versions`), and restores (`memory.restore_finding_version`).
+- **Library proposals (`learning.proposals`):** at most one proposal per finding; a second review appends its evidence to the existing row. `branch_pr` proposals need no approval card; only a `public_issue` on a public repository asks under the `post_publish` approval floor (`goals::open_proposal_cards`).
+- **Owner custom-skill offers (`learning.custom_skill_offers`):** data-only offers for the person to register; reviews never create or edit skills, `library/`, or the frozen prompt prefix.
+- **Brain knowledge (`memory.apply_learned_knowledge`):** applies corroborated non-instruction facts directly to shared database-only Brain pages (`Refinements/<page_id>.md`, revertible in Forge history) with no draft or accept step, refusing owner files, marked person files, agent pages, and `owner`-grade lines.
 
 ## The lab notebook
 

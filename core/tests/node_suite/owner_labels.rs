@@ -21,7 +21,7 @@ use super::owner::{
     ContainerOp, EXPIRES_LABEL, GOAL_LABEL, Ledger, ObjectKind, ObjectSpec, Owner, OwnerError,
     RUN_LABEL, RunTemp, Runtime,
 };
-use super::{Harness, LEASE, TaskOpts, write_executable};
+use super::{Harness, LEASE, TaskOpts, eventually, write_executable};
 
 /// Stand-in container runtime that supports `--label` and records every create invocation.
 fn fake_runtime(dir: &Path, log_file: &Path, created_dir: &Path) -> Runtime {
@@ -38,7 +38,15 @@ for arg in "$@"; do
   fi
 done
 if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  if [ "${{3:-}}" = "--format" ]; then
+    case "${{4:-}}" in
+      *.Config.Labels*) exit 1 ;;
+    esac
+  fi
   printf 'sha256:test-image\n'
+  exit 0
+fi
+if [ "${{1:-}}" = "ps" ] || ([ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "network" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "ls" ]); then
   exit 0
 fi
 printf '%s\n' "$*" >> "{log}"
@@ -195,10 +203,12 @@ async fn live_node_run_creates_per_run_temp_dir_with_owner_file_and_ledger() {
         r#"printf '%s\n' "$TMPDIR" > "{seen}"
 test -f "$TMPDIR/../owner.json"
 printf 'ok\n' > "$TMPDIR/scratch.txt"
+until [ -e "{release}" ]; do sleep 0.05; done
 printf 'checked\n' > notes.md
 printf 'result: done\nstands: checked temp folder.\nnext: none.\nartifacts: notes.md\n\nChecked.\n' > RESULT.md
 "#,
         seen = seen_tmp.display(),
+        release = scratch.0.join("release-temp-dir").display(),
     );
     let (goal, _, run) = h
         .queue_one(
@@ -212,8 +222,10 @@ printf 'result: done\nstands: checked temp folder.\nnext: none.\nartifacts: note
         )
         .await;
 
-    let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
-    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    eventually("per-run temp dir created while running", async || {
+        seen_tmp.is_file().then_some(())
+    })
+    .await;
 
     let run_root = fs::canonicalize(&node_folder)
         .unwrap()
@@ -238,6 +250,14 @@ printf 'result: done\nstands: checked temp folder.\nnext: none.\nartifacts: note
         .expect("temp dir ledger entry missing");
     assert_eq!(entry.owner, recorded_owner);
     assert_eq!(PathBuf::from(&entry.id), run_root);
+
+    fs::write(scratch.0.join("release-temp-dir"), "").unwrap();
+    let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    eventually("per-run temp dir reclaimed after run ends", async || {
+        (!run_root.exists()).then_some(())
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -594,7 +614,15 @@ for arg in "$@"; do
   fi
 done
 if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  if [ "${{3:-}}" = "--format" ]; then
+    case "${{4:-}}" in
+      *.Config.Labels*) exit 1 ;;
+    esac
+  fi
   printf 'sha256:test-image\n'
+  exit 0
+fi
+if [ "${{1:-}}" = "ps" ] || ([ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "network" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "ls" ]); then
   exit 0
 fi
 if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "inspect" ]; then
@@ -621,6 +649,9 @@ if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "create" ]; then
   mkdir -p "$TMPDIR/fake-vol-labels"
   printf '%s\n' "$run_label" > "$TMPDIR/fake-vol-labels/$last"
 fi
+if [ "${{1:-}}" = "rm" ] || ([ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "rm" ]) || ([ "${{1:-}}" = "network" ] && [ "${{2:-}}" = "rm" ]) || ([ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "rm" ]); then
+  exit 0
+fi
 printf '%s\n' "$*" >> "{log}"
 count=$(wc -l < "{log}" | tr -d ' ')
 touch "{created}/obj-$count"
@@ -631,27 +662,37 @@ touch "{created}/obj-$count"
     write_executable(&bin.join("docker"), &docker_script);
 
     let _runner = Runner::start(&node_folder, &h.core, &token, 1, &bin, &[]);
-    let brief = r#"docker create --name live-c alpine:3.20 true
+    let release_oci = scratch.0.join("release-live-oci");
+    let ready_oci = scratch.0.join("ready-live-oci");
+    let brief = format!(
+        r#"docker create --name live-c alpine:3.20 true
 docker volume create live-v
 docker network create live-n
 docker build -t live-img:1 .
+touch "{ready}"
+until [ -e "{release}" ]; do sleep 0.05; done
 printf 'checked\n' > notes.md
 printf 'result: done\nstands: created labelled OCI objects.\nnext: none.\nartifacts: notes.md\n\nDone.\n' > RESULT.md
-"#;
+"#,
+        ready = ready_oci.display(),
+        release = release_oci.display(),
+    );
     let (goal, _, run) = h
         .queue_one(
             "Live OCI owner labels",
             TaskOpts {
                 kind: TaskKind::Other { doer: None },
                 done_when: r#"{"nonempty_files": ["notes.md"]}"#,
-                brief,
+                brief: &brief,
                 ..Default::default()
             },
         )
         .await;
 
-    let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
-    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    eventually("OCI commands finished while run is active", async || {
+        ready_oci.is_file().then_some(())
+    })
+    .await;
 
     let run_root = node_folder.join("runs").join(run.0.to_string());
     let owner = RunTemp::read_owner(&run_root).unwrap();
@@ -690,6 +731,9 @@ printf 'result: done\nstands: created labelled OCI objects.\nnext: none.\nartifa
             "missing ledger entry for {kind} {id} in {entries:?}"
         );
     }
+    fs::write(&release_oci, "").unwrap();
+    let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
 }
 
 #[tokio::test]
@@ -710,6 +754,9 @@ for arg in "$@"; do
     exit 0
   fi
 done
+if [ "${{1:-}}" = "ps" ] || ([ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "network" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "ls" ]); then
+  exit 0
+fi
 printf '%s\n' "$*" >> "{log}"
 "#,
         log = log_file.display(),
@@ -779,15 +826,18 @@ async fn relative_node_folder_resolves_absolute_temp_dir_for_child() {
         .unwrap();
 
     let seen_tmp = scratch.0.join("rel-seen-tmp.txt");
+    let release_rel = scratch.0.join("release-rel");
     let brief = format!(
         r#"case "$TMPDIR" in /*) ;; *) echo "relative TMPDIR: $TMPDIR" >&2; exit 1 ;; esac
 printf '%s\n' "$TMPDIR" > "{seen}"
 test -f "$TMPDIR/../owner.json"
 printf 'ok\n' > "$TMPDIR/rel-check.txt"
+until [ -e "{release}" ]; do sleep 0.05; done
 printf 'checked\n' > notes.md
 printf 'result: done\nstands: relative node folder resolved.\nnext: none.\nartifacts: notes.md\n\nDone.\n' > RESULT.md
 "#,
         seen = seen_tmp.display(),
+        release = release_rel.display(),
     );
     let (goal, _, run) = h
         .queue_one(
@@ -801,10 +851,10 @@ printf 'result: done\nstands: relative node folder resolved.\nnext: none.\nartif
         )
         .await;
 
-    let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
-    let _ = child.kill();
-    let _ = child.wait();
-    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    eventually("relative temp dir created while running", async || {
+        seen_tmp.is_file().then_some(())
+    })
+    .await;
 
     let canonical_node = fs::canonicalize(&rel_dir).unwrap();
     let expected_root = canonical_node.join("runs").join(run.0.to_string());
@@ -822,6 +872,16 @@ printf 'result: done\nstands: relative node folder resolved.\nnext: none.\nartif
         .find(|e| e.kind == ObjectKind::TempDir && e.owner.run == run.0)
         .expect("missing temp dir ledger entry");
     assert_eq!(PathBuf::from(&entry.id), expected_root);
+
+    fs::write(&release_rel, "").unwrap();
+    let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    eventually("relative temp dir reclaimed after run ends", async || {
+        (!expected_root.exists()).then_some(())
+    })
+    .await;
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[tokio::test]
@@ -853,7 +913,15 @@ for arg in "$@"; do
   fi
 done
 if [ "${1:-}" = "image" ] && [ "${2:-}" = "inspect" ]; then
+  if [ "${3:-}" = "--format" ]; then
+    case "${4:-}" in
+      *.Config.Labels*) exit 1 ;;
+    esac
+  fi
   printf 'sha256:test-image\n'
+  exit 0
+fi
+if [ "${1:-}" = "ps" ] || ([ "${1:-}" = "volume" ] && [ "${2:-}" = "ls" ]) || ([ "${1:-}" = "network" ] && [ "${2:-}" = "ls" ]) || ([ "${1:-}" = "image" ] && [ "${2:-}" = "ls" ]); then
   exit 0
 fi
 if [ "${1:-}" = "volume" ] && [ "${2:-}" = "inspect" ]; then
@@ -880,6 +948,9 @@ if [ "${1:-}" = "volume" ] && [ "${2:-}" = "create" ]; then
   mkdir -p "$TMPDIR/fake-vol-labels"
   printf '%s\n' "$run_label" > "$TMPDIR/fake-vol-labels/$last"
 fi
+if [ "${1:-}" = "rm" ] || ([ "${1:-}" = "volume" ] && [ "${2:-}" = "rm" ]) || ([ "${1:-}" = "network" ] && [ "${2:-}" = "rm" ]) || ([ "${1:-}" = "image" ] && [ "${2:-}" = "rm" ]); then
+  exit 0
+fi
 printf '%s\n' "$*" >> "$TMPDIR/held-docker.log"
 "#;
     write_executable(&bin.join("docker"), docker_script);
@@ -895,12 +966,14 @@ printf '%s\n' "$*" >> "$TMPDIR/held-docker.log"
 fi
 docker create --name held-c alpine:3.20 true
 docker volume create --driver local
+printf 'ready\n' > ready.flag
+until [ -e release.flag ]; do sleep 0.05; done
 printf 'checked\n' > notes.md
 printf 'result: done\nstands: recorded OCI objects through node IPC.\nnext: none.\nartifacts: notes.md\n\nDone.\n' > RESULT.md
 "#,
         ledger = ledger_path.display(),
     );
-    let (goal, _, run) = h
+    let (goal, task, run) = h
         .queue_one(
             "Unconfined OCI ledger IPC",
             TaskOpts {
@@ -913,8 +986,11 @@ printf 'result: done\nstands: recorded OCI objects through node IPC.\nnext: none
         )
         .await;
 
-    let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
-    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    let work_dir = node_folder.join(format!("tasks/{}/work", task.0));
+    eventually("unconfined OCI calls recorded while running", async || {
+        work_dir.join("ready.flag").is_file().then_some(())
+    })
+    .await;
 
     let run_root = fs::canonicalize(&node_folder)
         .unwrap()
@@ -966,6 +1042,9 @@ printf 'result: done\nstands: recorded OCI objects through node IPC.\nnext: none
             "missing ledger entry for {kind} {id} in {entries:?}"
         );
     }
+    fs::write(work_dir.join("release.flag"), "").unwrap();
+    let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
 }
 
 #[tokio::test]
@@ -987,7 +1066,15 @@ for arg in "$@"; do
   fi
 done
 if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  if [ "${{3:-}}" = "--format" ]; then
+    case "${{4:-}}" in
+      *.Config.Labels*) exit 1 ;;
+    esac
+  fi
   printf 'sha256:test-image\n'
+  exit 0
+fi
+if [ "${{1:-}}" = "ps" ] || ([ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "network" ] && [ "${{2:-}}" = "ls" ]) || ([ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "ls" ]); then
   exit 0
 fi
 if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "inspect" ]; then
@@ -1014,6 +1101,9 @@ if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "create" ]; then
   mkdir -p "$TMPDIR/fake-vol-labels"
   printf '%s\n' "$run_label" > "$TMPDIR/fake-vol-labels/$last"
 fi
+if [ "${{1:-}}" = "rm" ] || ([ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "rm" ]) || ([ "${{1:-}}" = "network" ] && [ "${{2:-}}" = "rm" ]) || ([ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "rm" ]); then
+  exit 0
+fi
 printf '%s\n' "$*" >> "{log}"
 "#,
         log = log_file.display(),
@@ -1021,29 +1111,39 @@ printf '%s\n' "$*" >> "{log}"
     write_executable(&bin.join("docker"), &docker_script);
 
     let _runner = Runner::start(&node_folder, &h.core, &token, 1, &bin, &[]);
-    let brief = r#"if docker run --name refused-vol-c -v scratch:/data alpine:3.20 true; then
+    let ready_vol = scratch.0.join("ready-named-vol");
+    let release_vol = scratch.0.join("release-named-vol");
+    let brief = format!(
+        r#"if docker run --name refused-vol-c -v scratch:/data alpine:3.20 true; then
   echo 'unowned-named-volume-allowed' >&2
   exit 1
 fi
 docker volume create scratch
 docker run --name allowed-vol-c -v scratch:/data alpine:3.20 true
+touch "{ready}"
+until [ -e "{release}" ]; do sleep 0.05; done
 printf 'checked\n' > notes.md
 printf 'result: done\nstands: enforced named volume ownership.\nnext: none.\nartifacts: notes.md\n\nDone.\n' > RESULT.md
-"#;
+"#,
+        ready = ready_vol.display(),
+        release = release_vol.display(),
+    );
     let (goal, _, run) = h
         .queue_one(
             "Named volume ownership enforcement",
             TaskOpts {
                 kind: TaskKind::Other { doer: None },
                 done_when: r#"{"nonempty_files": ["notes.md"]}"#,
-                brief,
+                brief: &brief,
                 ..Default::default()
             },
         )
         .await;
 
-    let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
-    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    eventually("named volume checks finished while running", async || {
+        ready_vol.is_file().then_some(())
+    })
+    .await;
 
     let run_root = fs::canonicalize(&node_folder)
         .unwrap()
@@ -1085,4 +1185,7 @@ printf 'result: done\nstands: enforced named volume ownership.\nnext: none.\nart
             "missing ledger entry for {kind} {id} in {entries:?}"
         );
     }
+    fs::write(&release_vol, "").unwrap();
+    let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
 }

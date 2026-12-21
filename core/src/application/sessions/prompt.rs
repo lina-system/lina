@@ -4,7 +4,7 @@ use std::path::Path;
 
 use chrono::{Days, NaiveDate};
 
-use crate::memory::briefing::Briefing;
+use crate::memory::briefing::{self, Briefing};
 use crate::world::others::Other;
 
 const BASE: [&str; 3] = [
@@ -29,6 +29,26 @@ pub fn system(
     briefing: &Briefing,
     others: &[Other],
 ) -> String {
+    system_with_briefing(
+        agent,
+        display_name,
+        specialty,
+        persona,
+        briefing,
+        others,
+        briefing::Place::default(),
+    )
+}
+
+pub fn system_with_briefing(
+    agent: &str,
+    display_name: &str,
+    specialty: &str,
+    persona: &str,
+    briefing: &Briefing,
+    others: &[Other],
+    place: briefing::Place,
+) -> String {
     let name = if display_name.is_empty() {
         agent
     } else {
@@ -41,13 +61,28 @@ pub fn system(
     };
     let identity = format!("You are {name}, a LINA agent.{domain}");
     let others = listed(others);
-    BASE.iter()
-        .map(|p| p.trim())
-        .chain(briefing.sections())
-        .chain([identity.as_str(), others.as_str(), persona.trim()])
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    let agent_parts = [identity.as_str(), others.as_str(), persona.trim()];
+    let base = BASE.iter().map(|p| p.trim());
+    let sections = briefing.sections();
+    match place {
+        briefing::Place::Before => base
+            .chain(sections)
+            .chain(agent_parts)
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        briefing::Place::After => base
+            .chain(agent_parts)
+            .chain(sections)
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        briefing::Place::None => base
+            .chain(agent_parts)
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    }
 }
 
 pub fn goal_system(
