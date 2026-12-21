@@ -330,6 +330,8 @@ struct Setup {
     world_slot_sent: Option<String>,
     /// Content hashes (keyed by message uid) of search/open tool messages delivered to the engine.
     tool_digests: Option<HashMap<String, String>>,
+    /// Redacted scoped Korean term slot currently loaded into the running engine, if any.
+    term_slot_sent: Option<String>,
     presend_attempt: u32,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
@@ -1217,7 +1219,9 @@ async fn refresh_setup_prompt(
     let kind = setup.kind;
     let refreshed = turn
         .scoped(&services.store, async |tx| match kind {
-            Kind::App => super::refresh_prompt_if_stale(tx, turn, &stored).await,
+            Kind::App => {
+                super::refresh_prompt_if_stale_with(tx, turn, &stored, services.briefing).await
+            }
             Kind::Goal => session::refresh_prompt_if_stale(tx, turn, &stored).await,
         })
         .await
@@ -1265,6 +1269,36 @@ pub(super) async fn assemble_open_prompt(
     reset_reply: bool,
     final_record: bool,
 ) -> Result<(String, Option<String>), Failure> {
+    let (prompt, redacted_slot, _) = assemble_open_prompt_with_slots(
+        store,
+        world_state,
+        turn,
+        stored_prompt,
+        kind,
+        talk,
+        awaiting,
+        reset_reply,
+        final_record,
+    )
+    .await?;
+    Ok((prompt, redacted_slot))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "turn prompt assembly takes the frozen prompt and independent eligibility flags"
+)]
+async fn assemble_open_prompt_with_slots(
+    store: &crate::store::Store,
+    world_state: &dyn crate::world::context::Provider,
+    turn: &Turn,
+    stored_prompt: &str,
+    kind: Kind,
+    talk: bool,
+    awaiting: bool,
+    reset_reply: bool,
+    final_record: bool,
+) -> Result<(String, Option<String>, Option<String>), Failure> {
     let base = crate::permissions::redact::stored(stored_prompt);
     let slot = world_slot(
         store,
@@ -1279,7 +1313,67 @@ pub(super) async fn assemble_open_prompt(
     .await?;
     let redacted_slot = slot.as_deref().map(crate::permissions::redact::stored);
     let prompt = crate::world::context::append_slot(&base, redacted_slot.as_deref());
-    Ok((prompt, redacted_slot))
+    let redacted_terms = term_slot(store, turn, kind, final_record)
+        .await?
+        .as_deref()
+        .map(crate::permissions::redact::stored);
+    let prompt = crate::world::context::append_slot(&prompt, redacted_terms.as_deref());
+    Ok((prompt, redacted_slot, redacted_terms))
+}
+
+fn changed_scoped_term(tool: &str, is_error: bool, text: &str) -> bool {
+    if tool != "rule" || is_error {
+        return false;
+    }
+    serde_json::from_str::<Value>(text).is_ok_and(|v| {
+        v.get("scope").and_then(Value::as_str) == Some("person+subject")
+            && (v.get("status").and_then(Value::as_str) == Some("ended")
+                || v.get("corrected").and_then(Value::as_bool) == Some(true))
+    })
+}
+
+async fn term_slot_changed(
+    store: &crate::store::Store,
+    turn: &Turn,
+    sent: Option<&str>,
+    kind: Kind,
+    final_record: bool,
+) -> Result<bool, Failure> {
+    let current = term_slot(store, turn, kind, final_record)
+        .await?
+        .as_deref()
+        .map(crate::permissions::redact::stored);
+    Ok(current.as_deref() != sent)
+}
+
+async fn term_slot(
+    store: &crate::store::Store,
+    turn: &Turn,
+    kind: Kind,
+    final_record: bool,
+) -> Result<Option<String>, Failure> {
+    if kind != Kind::App || turn.routine || final_record {
+        return Ok(None);
+    }
+    turn.scoped(store, async |tx| {
+        let Some(owner) = super::records::turn_owner_context(tx, turn.id).await? else {
+            return Ok(None);
+        };
+        let rows = crate::memory::corrections::list_term_rows(tx).await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let uids: Vec<String> = rows.iter().map(|e| e.source_uid.clone()).collect();
+        let live = super::records::live_owner_speakers(tx, &uids).await?;
+        let verified: Vec<crate::memory::terms::TermEntry> = rows
+            .into_iter()
+            .filter(|e| live.get(&e.source_uid).is_some_and(|s| s == &e.person))
+            .collect();
+        let matched = crate::memory::terms::select_for_turn(&verified, &owner.person, &owner.words);
+        Ok(crate::memory::terms::render_slot(&matched))
+    })
+    .await
+    .map_err(Failure::store)
 }
 
 #[expect(
@@ -1483,7 +1577,7 @@ async fn launch(
     }
     refresh_setup_prompt(services, turn, setup).await?;
     record_prompt_reads(services, turn, setup).await?;
-    let (prompt, slot_sent) = assemble_open_prompt(
+    let (prompt, slot_sent, term_sent) = assemble_open_prompt_with_slots(
         &services.store,
         &*services.world_state,
         turn,
@@ -1499,6 +1593,7 @@ async fn launch(
     if setup.tool_digests.is_none() {
         setup.tool_digests = Some(load_tool_digests(&services.store, turn).await?);
     }
+    setup.term_slot_sent = term_sent;
     open.system_prompt = prompt;
     let started = match setup.kind {
         Kind::App => {
@@ -1565,7 +1660,7 @@ async fn setup(
         Mode::App => (super::kind(tx, turn).await?, None),
     };
     match kind {
-        Kind::App => super::keep_prompt(tx, turn).await?,
+        Kind::App => super::keep_prompt_with(tx, turn, services.briefing).await?,
         Kind::Goal => session::keep_rules(tx, turn).await?,
     }
     let opening = tx.query(OPENING, &[&turn.id]).await?;
@@ -1671,6 +1766,7 @@ async fn setup(
         notes: notes.join("\n\n"),
         world_slot_sent: None,
         tool_digests: None,
+        term_slot_sent: None,
         presend_attempt: 0,
         mcp: row.get(10),
         servers: Vec::new(),
@@ -2052,6 +2148,7 @@ impl<'a> Conversing<'a, '_> {
                             }
                             Gate::Open(note) => {
                                 let revalidate = matches!(call.tool.as_str(), "search" | "open");
+                                let hold_for_term = self.setup.term_slot_sent.is_some();
                                 let pending = PendingSearch(
                                     (call.tool == "search")
                                         .then(|| (host.tools.recall(), call.call.clone())),
@@ -2060,8 +2157,16 @@ impl<'a> Conversing<'a, '_> {
                                 self.push_answer(&mut answers, &mut length, async move {
                                     if !revalidate {
                                         let (text, is_error) = host.tool_call(&call).await;
+                                        // Hold after rule(end) or rule(correct) commits a scoped term
+                                        // change so the continuation drops or replaces it without
+                                        // querying the pool inside recheck_world_for_answer.
+                                        let hold = call.tool == "forget"
+                                            || (hold_for_term
+                                                && changed_scoped_term(
+                                                    &call.tool, is_error, &text,
+                                                ));
                                         return Answer::Result {
-                                            hold: call.tool == "forget",
+                                            hold,
                                             id: call.id,
                                             text,
                                             is_error,
@@ -2736,6 +2841,14 @@ impl<'a> Conversing<'a, '_> {
                 self.setup.final_record,
             )
             .await?
+            || term_slot_changed(
+                &self.services.store,
+                self.turn,
+                self.setup.term_slot_sent.as_deref(),
+                self.setup.kind,
+                self.setup.final_record,
+            )
+            .await?
         {
             if stale_tools {
                 self.shorten().await?;
@@ -2943,8 +3056,9 @@ impl<'a> Conversing<'a, '_> {
                 reopened: false,
             });
         }
-        // A steer can turn a social turn into protected work (`ref`/`answers`/`kind`) or arrive
-        // after World is disabled or a source changes, so reopen without the stale slot before delivery.
+        // A steer can turn a social turn into protected work (`ref`/`answers`/`kind`), change the
+        // subject into or out of a scoped term correction, or arrive after World is disabled or a
+        // source changes, so reopen without the stale slot before delivery.
         if world_slot_changed(
             &self.services.store,
             &*self.services.world_state,
@@ -2957,6 +3071,14 @@ impl<'a> Conversing<'a, '_> {
             self.setup.final_record,
         )
         .await?
+            || term_slot_changed(
+                &self.services.store,
+                self.turn,
+                self.setup.term_slot_sent.as_deref(),
+                self.setup.kind,
+                self.setup.final_record,
+            )
+            .await?
         {
             self.steered.extend(stored);
             // Never replace the runtime while tool/approval futures still hold its `c`/`a` IDs.
@@ -3641,8 +3763,8 @@ fn clear_held_state(
 #[cfg(test)]
 mod tests {
     use super::{
-        Label, Stream, clear_held_state, opener_missing, rewrite_goal_tool_lines,
-        should_defer_world_reopen, tool_digests_stale, tool_result_digest,
+        Label, Stream, changed_scoped_term, clear_held_state, opener_missing,
+        rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale, tool_result_digest,
     };
     use crate::store::AgentId;
     use crate::talk::Turn;
@@ -3947,5 +4069,28 @@ mod tests {
             "This item was forgotten."
         );
         assert!(g6_after["message"].get("details").is_none());
+    }
+
+    #[test]
+    fn changed_scoped_term_matches_only_successful_term_changes() {
+        let ended = r#"{"id":"22222222-2222-4222-8222-222222222222","status":"ended","scope":"person+subject"}"#;
+        let corrected = r#"{"corrected":true,"term_id":"22222222-2222-4222-8222-222222222222","subject":"결제 일정","avoid":"시간대","use":"구간","scope":"person+subject"}"#;
+        assert!(changed_scoped_term("rule", false, ended));
+        assert!(changed_scoped_term("rule", false, corrected));
+        assert!(!changed_scoped_term("rule", true, ended));
+        assert!(!changed_scoped_term("rule", true, corrected));
+        assert!(!changed_scoped_term("forget", false, ended));
+        assert!(!changed_scoped_term(
+            "rule",
+            false,
+            r#"{"id":"22222222-2222-4222-8222-222222222222","status":"ended","scope":"agent"}"#
+        ));
+        assert!(!changed_scoped_term("rule", false, r#"{"corrected":true}"#));
+        assert!(!changed_scoped_term(
+            "rule",
+            false,
+            r#"{"id":"22222222-2222-4222-8222-222222222222","status":"active","scope":"person+subject"}"#
+        ));
+        assert!(!changed_scoped_term("rule", false, "not json"));
     }
 }

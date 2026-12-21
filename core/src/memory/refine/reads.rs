@@ -115,7 +115,8 @@ pub(super) async fn store(
             )
             SELECT page.slug, memory.add_line(slug, NULL, $3::text::date, $4, '{}', ARRAY[span.span_id],
                 CASE WHEN EXISTS (SELECT FROM memory.spans WHERE source_id = $5 AND span_id = ANY($8)
-                    AND start_char < $7 AND end_char > $6) THEN 'used' ELSE 'read' END, $9)
+                    AND start_char < $7 AND end_char > $6) THEN 'used' ELSE 'read' END, $9),
+                span.span_id
             FROM span, page WHERE page.slug IS NOT NULL",
                 &[
                     &line.kind,
@@ -132,8 +133,10 @@ pub(super) async fn store(
             .await?;
         if let Some(row) = row {
             let slug: String = row.get(0);
+            let span_id: i64 = row.get(2);
             let summary = format!("{} ({}): {}", line.name, line.date, line.text);
-            learn::record_source_page_change(tx, source, row.get(1), &slug, &summary).await?;
+            learn::record_source_page_change(tx, source, row.get(1), &slug, &summary, &[span_id])
+                .await?;
         }
     }
     Ok(())

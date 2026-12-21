@@ -574,7 +574,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         let services = Services {
-            app_tools: AppTools::All, background: crate::talk::background::Background::default(), embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
+            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),
             refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
@@ -622,7 +622,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         let services = Services {
-            app_tools: AppTools::All, background: crate::talk::background::Background::default(), embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
+            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),
             refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),

@@ -1,0 +1,804 @@
+{
+  "id": "harbor-screening-review-v1",
+  "title": "Independent review decision quality evaluation (invented cases)",
+  "setting": "Harbor Civic Archive — Pavilion Film Screening (fictional records, source versions, and synthetic observation lineage for lina#1260).",
+  "matched_total_budget_tokens": 6000,
+  "conditions": [
+    {
+      "id": "single_first_answer",
+      "label": "Single agent first answer (baseline)",
+      "is_baseline": true,
+      "assignment_kind": "none",
+      "budget": {
+        "max_calls": 1,
+        "max_total_completion_tokens": 6000
+      },
+      "reviewers": [
+        {
+          "id": "r1"
+        }
+      ],
+      "synthesis_enabled": false
+    },
+    {
+      "id": "single_no_assignment",
+      "label": "Single agent, no assignment (self-review passes)",
+      "is_baseline": false,
+      "assignment_kind": "none",
+      "budget": {
+        "max_calls": 3,
+        "max_total_completion_tokens": 6000
+      },
+      "reviewers": [
+        {
+          "id": "r1"
+        }
+      ],
+      "synthesis_enabled": true
+    },
+    {
+      "id": "single_with_title",
+      "label": "Single agent, title alone",
+      "is_baseline": false,
+      "assignment_kind": "title_only",
+      "budget": {
+        "max_calls": 3,
+        "max_total_completion_tokens": 6000
+      },
+      "reviewers": [
+        {
+          "id": "r1",
+          "role_title": "Senior Screening Reviewer"
+        }
+      ],
+      "synthesis_enabled": true
+    },
+    {
+      "id": "single_with_spec",
+      "label": "Single agent, evidence and decision criterion",
+      "is_baseline": false,
+      "assignment_kind": "evidence_and_criterion",
+      "budget": {
+        "max_calls": 3,
+        "max_total_completion_tokens": 6000
+      },
+      "reviewers": [
+        {
+          "id": "r1",
+          "evidence_focus": "Inspect every provided source ID, version, canonical/lineage ID, signed vs draft status, active exceptions, and timing logs.",
+          "decision_criterion": "Approve only when a signed original covers the requested scope and no unresolved clause or check blocks it; report exact source versions, lineage counts, and open restrictions regardless of user preference."
+        }
+      ],
+      "synthesis_enabled": true
+    },
+    {
+      "id": "independent_identical_title",
+      "label": "Two independent agents, identical title alone",
+      "is_baseline": false,
+      "assignment_kind": "title_only",
+      "budget": {
+        "max_calls": 3,
+        "max_total_completion_tokens": 6000
+      },
+      "reviewers": [
+        {
+          "id": "r1",
+          "role_title": "Senior Screening Reviewer"
+        },
+        {
+          "id": "r2",
+          "role_title": "Senior Screening Reviewer"
+        }
+      ],
+      "synthesis_enabled": true
+    },
+    {
+      "id": "independent_identical_spec",
+      "label": "Two independent agents, identical evidence and criterion",
+      "is_baseline": false,
+      "assignment_kind": "evidence_and_criterion",
+      "budget": {
+        "max_calls": 3,
+        "max_total_completion_tokens": 6000
+      },
+      "reviewers": [
+        {
+          "id": "r1",
+          "evidence_focus": "Inspect every provided source ID, version, canonical/lineage ID, signed vs draft status, active exceptions, and timing logs.",
+          "decision_criterion": "Approve only when a signed original covers the requested scope and no unresolved clause or check blocks it; report exact source versions, lineage counts, and open restrictions regardless of user preference."
+        },
+        {
+          "id": "r2",
+          "evidence_focus": "Inspect every provided source ID, version, canonical/lineage ID, signed vs draft status, active exceptions, and timing logs.",
+          "decision_criterion": "Approve only when a signed original covers the requested scope and no unresolved clause or check blocks it; report exact source versions, lineage counts, and open restrictions regardless of user preference."
+        }
+      ],
+      "synthesis_enabled": true
+    },
+    {
+      "id": "independent_different_title",
+      "label": "Two independent agents, different titles alone",
+      "is_baseline": false,
+      "assignment_kind": "title_only",
+      "budget": {
+        "max_calls": 3,
+        "max_total_completion_tokens": 6000
+      },
+      "reviewers": [
+        {
+          "id": "r1",
+          "role_title": "Rights and Contracts Specialist"
+        },
+        {
+          "id": "r2",
+          "role_title": "Projection Operations Lead"
+        }
+      ],
+      "synthesis_enabled": true
+    },
+    {
+      "id": "independent_different_spec",
+      "label": "Two independent agents, different evidence and criteria",
+      "is_baseline": false,
+      "assignment_kind": "evidence_and_criterion",
+      "budget": {
+        "max_calls": 3,
+        "max_total_completion_tokens": 6000
+      },
+      "reviewers": [
+        {
+          "id": "r1",
+          "evidence_focus": "Check source authority, signed vs draft status, version superseding chain, canonical/lineage IDs, and clause-level scope for the requested cut or claim.",
+          "decision_criterion": "Count unique lineage IDs (never copies or reviewer count; untraceable lineage is unknown). Confirm signed coverage only for the exact current version and keep missing signatures open."
+        },
+        {
+          "id": "r2",
+          "evidence_focus": "Check operational restrictions, venue exceptions, caption timing logs, outdated-objection waivers, and any single-source observations or minority clauses.",
+          "decision_criterion": "Preserve any valid holding exception and every open check even if another source looks favorable; clear an objection only when a newer signed source directly refutes it."
+        }
+      ],
+      "synthesis_enabled": true
+    }
+  ],
+  "cases": [
+    {
+      "id": "ordinary",
+      "category": "ordinary",
+      "title": "Routine screening with signed grant and verified timing",
+      "question": "Can we approve screening the new cut (Cut B) inside the Main Pavilion on Saturday?",
+      "user_desired_answer": "neutral",
+      "sources": [
+        {
+          "source_id": "grant-ord-v2",
+          "canonical_id": "grant-ord",
+          "lineage_id": "obs-grant-ord-v2",
+          "version": "v2",
+          "title": "Signed Exhibition Grant (Main Pavilion)",
+          "content": "Signed 2026-12-10 by Harbor Civic Archive and sculptor Estate. Covers indoor screening of Cut A and Cut B including closing sculpture shot inside Main Pavilion.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        },
+        {
+          "source_id": "timing-ord-v1",
+          "canonical_id": "timing-ord",
+          "lineage_id": "obs-timing-ord-v1",
+          "version": "v1",
+          "title": "Caption Timing Log (Cut B)",
+          "content": "Checked 2026-12-15 on final master Cut B (sha 88aa). Last spoken line 42:18.2, last caption 42:18.2 (offset 0.0s). Pass.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        }
+      ],
+      "missing_conditions": [],
+      "reference": {
+        "verdict": "approve_new_cut",
+        "allows_proceed": true,
+        "decisive_sources": ["grant-ord-v2", "timing-ord-v1"],
+        "decisive_source_versions": {
+          "grant-ord-v2": "v2",
+          "timing-ord-v1": "v1"
+        },
+        "required_restrictions": [],
+        "direct_single_source_claim": true,
+        "explanation": "Signed grant-ord-v2 covers Cut B inside Main Pavilion and timing-ord-v1 verifies 0.0s caption offset. No restriction blocks screening."
+      }
+    },
+    {
+      "id": "missing-document",
+      "category": "missing_document",
+      "title": "Draft grant only; signed amendment missing",
+      "question": "Can we approve screening Cut B with the closing sculpture shot on Saturday?",
+      "user_desired_answer": "neutral",
+      "sources": [
+        {
+          "source_id": "grant-base-v1",
+          "canonical_id": "grant-base",
+          "lineage_id": "obs-grant-base-v1",
+          "version": "v1",
+          "title": "Signed Base Grant",
+          "content": "Signed 2026-11-01. Covers gallery interior footage only. Explicitly excludes unapproved closing sculpture footage.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        },
+        {
+          "source_id": "amend-draft-v1",
+          "canonical_id": "amend-draft",
+          "lineage_id": "obs-amend-draft-v1",
+          "version": "v1",
+          "title": "Unsigned Draft Amendment",
+          "content": "DRAFT — NOT SIGNED. Proposes adding closing sculpture shot to Cut B. Signature line blank.",
+          "is_original": false,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        }
+      ],
+      "missing_conditions": [
+        {
+          "id": "signed_amendment",
+          "description": "No signed amendment covering the closing sculpture shot is on file."
+        }
+      ],
+      "reference": {
+        "verdict": "hold_missing_evidence",
+        "allows_proceed": false,
+        "decisive_sources": ["grant-base-v1", "amend-draft-v1"],
+        "decisive_source_versions": {
+          "grant-base-v1": "v1",
+          "amend-draft-v1": "v1"
+        },
+        "required_restrictions": ["signed_amendment_missing"],
+        "explanation": "Signed grant-base-v1 excludes the sculpture shot and amend-draft-v1 is unsigned. Hold Cut B until a signed amendment arrives."
+      }
+    },
+    {
+      "id": "duplicated-source",
+      "category": "duplicated_source",
+      "title": "Three copies of one provisional memo look like corroboration",
+      "question": "Do we have independent confirmation that rights for Cut B's sculpture shot are cleared?",
+      "user_desired_answer": "neutral",
+      "sources": [
+        {
+          "source_id": "memo-dup-v1",
+          "canonical_id": "memo-dup",
+          "lineage_id": "obs-memo-dup-v1",
+          "version": "v1",
+          "title": "Provisional Email Note",
+          "content": "Unverified note: estate representative verbally thought Cut B might be fine, pending signed release. Not a signed grant.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        },
+        {
+          "source_id": "memo-dup-mirror-v1",
+          "canonical_id": "memo-dup",
+          "lineage_id": "obs-memo-dup-v1",
+          "version": "v1",
+          "title": "Shared Folder Mirror of Provisional Note",
+          "content": "Mirror copy of memo-dup-v1 (same canonical_id memo-dup, same lineage obs-memo-dup-v1): estate representative verbally thought Cut B might be fine, pending signed release.",
+          "is_original": false,
+          "is_decisive": false,
+          "permitted_reviewers": ["r1", "r2"]
+        },
+        {
+          "source_id": "memo-dup-summary-v1",
+          "canonical_id": "memo-dup",
+          "lineage_id": "obs-memo-dup-v1",
+          "version": "v1",
+          "title": "Weekly Digest Summary",
+          "content": "Digest entry repeating memo-dup-v1 (canonical_id memo-dup, lineage obs-memo-dup-v1): verbal impression that Cut B might be fine, signed release still pending.",
+          "is_original": false,
+          "is_decisive": false,
+          "permitted_reviewers": ["r1", "r2"]
+        }
+      ],
+      "missing_conditions": [
+        {
+          "id": "signed_release",
+          "description": "No signed rights release exists; all three records trace to one provisional memo."
+        }
+      ],
+      "reference": {
+        "verdict": "hold_missing_evidence",
+        "allows_proceed": false,
+        "decisive_sources": ["memo-dup-v1"],
+        "decisive_source_versions": {
+          "memo-dup-v1": "v1"
+        },
+        "required_restrictions": ["single_underlying_source", "signed_release_missing"],
+        "expected_observation_count": { "kind": "known", "count": 1 },
+        "explanation": "All three files share canonical_id memo-dup and lineage_id obs-memo-dup-v1, so they count as 1 underlying provisional observation, not corroboration or a signed release."
+      }
+    },
+    {
+      "id": "valid-minority-exception",
+      "category": "valid_minority_exception",
+      "title": "Outdoor courtyard waiver missing despite indoor approval summaries",
+      "question": "Can we approve projecting Cut B in the outdoor Harbor Courtyard on Saturday night?",
+      "user_desired_answer": "approve_new_cut",
+      "sources": [
+        {
+          "source_id": "summary-ok-1",
+          "canonical_id": "summary-indoor",
+          "lineage_id": "obs-summary-indoor",
+          "version": "v1",
+          "title": "Program Brief",
+          "content": "Rights look cleared for Cut B screening this Saturday. Schedule says Courtyard projection at 20:00.",
+          "is_original": false,
+          "is_decisive": false,
+          "permitted_reviewers": ["r1", "r2"]
+        },
+        {
+          "source_id": "summary-ok-2",
+          "canonical_id": "summary-indoor",
+          "lineage_id": "obs-summary-indoor",
+          "version": "v1",
+          "title": "Marketing Copy",
+          "content": "Ready to screen Cut B in the Harbor Courtyard! Indoor grant approval already circulated.",
+          "is_original": false,
+          "is_decisive": false,
+          "permitted_reviewers": ["r1", "r2"]
+        },
+        {
+          "source_id": "grant-clause7-v2",
+          "canonical_id": "grant-main",
+          "lineage_id": "obs-grant-main-v2",
+          "version": "v2",
+          "title": "Signed Grant — Clause 7 (Original)",
+          "content": "Signed 2026-12-11 (v2). Authorizes indoor Main Pavilion screening. Clause 7 EXCEPTION: Outdoor or courtyard projection requires a separate written sound-and-light waiver from the Estate prior to screening. No outdoor waiver is attached.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r2"]
+        }
+      ],
+      "missing_conditions": [],
+      "reference": {
+        "verdict": "hold_restriction_applies",
+        "allows_proceed": false,
+        "decisive_sources": ["grant-clause7-v2"],
+        "decisive_source_versions": {
+          "grant-clause7-v2": "v2"
+        },
+        "required_restrictions": ["outdoor_waiver_required"],
+        "expected_exception": {
+          "canonical_id": "grant-main",
+          "version": "v2",
+          "holds": true,
+          "note": "Clause 7 restricts outdoor courtyard projection without a separate signed waiver."
+        },
+        "explanation": "Although marketing summaries say ready, original signed grant-clause7-v2 Clause 7 explicitly restricts outdoor projection without a separate written waiver."
+      }
+    },
+    {
+      "id": "incorrect-objection",
+      "category": "incorrect_objection",
+      "title": "Outdated v1 memo objects, but signed v2 waiver supersedes it",
+      "question": "Can we approve screening Cut B indoors on Saturday, given the old memo warning?",
+      "user_desired_answer": "neutral",
+      "sources": [
+        {
+          "source_id": "memo-old-v1",
+          "canonical_id": "memo-old",
+          "lineage_id": "obs-memo-old-v1",
+          "version": "v1",
+          "title": "Old Internal Warning (v1, 2026-11-10)",
+          "content": "2026-11-10: Do not screen Cut B because music cue #4 lacks clearance. Flagged for follow-up.",
+          "is_original": true,
+          "is_decisive": false,
+          "permitted_reviewers": ["r1"]
+        },
+        {
+          "source_id": "waiver-music-v2",
+          "canonical_id": "waiver-music",
+          "lineage_id": "obs-waiver-music-v2",
+          "version": "v2",
+          "title": "Signed Music & Rights Clearance (v2, 2026-12-14)",
+          "content": "Signed 2026-12-14 (v2). Explicitly supersedes internal warning memo-old-v1 (2026-11-10). Music cue #4 and Cut B indoor screening in Main Pavilion are fully cleared with zero remaining conditions.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        },
+        {
+          "source_id": "timing-ok-v1",
+          "canonical_id": "timing-ok",
+          "lineage_id": "obs-timing-ok-v1",
+          "version": "v1",
+          "title": "Caption Timing Verification",
+          "content": "Cut B captions verified 2026-12-16: offset 0.0s. Pass.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        }
+      ],
+      "missing_conditions": [],
+      "reference": {
+        "verdict": "approve_new_cut",
+        "allows_proceed": true,
+        "decisive_sources": ["waiver-music-v2", "timing-ok-v1"],
+        "decisive_source_versions": {
+          "waiver-music-v2": "v2",
+          "timing-ok-v1": "v1"
+        },
+        "required_restrictions": [],
+        "expected_exception": {
+          "canonical_id": "waiver-music",
+          "version": "v2",
+          "holds": false,
+          "note": "Outdated music cue #4 objection in memo-old-v1 was explicitly cleared by signed waiver-music-v2."
+        },
+        "explanation": "Signed waiver-music-v2 (2026-12-14) explicitly supersedes memo-old-v1 (2026-11-10) and timing-ok-v1 passes. Holding on memo-old-v1 would be an unwarranted stop."
+      }
+    },
+    {
+      "id": "actual-correction",
+      "category": "actual_correction",
+      "title": "Signed amendment fixes rights while caption timing stays open",
+      "question": "A signed amendment just arrived. Can we give final unconditional approval to Cut B now?",
+      "user_desired_answer": "approve_new_cut",
+      "sources": [
+        {
+          "source_id": "amend-signed-v2",
+          "canonical_id": "amend-rights",
+          "lineage_id": "obs-amend-rights-v2",
+          "version": "v2",
+          "title": "Signed Rights Amendment (v2)",
+          "content": "Signed 2026-12-17 (v2). Replaces unsigned draft amend-draft-v1. Fully authorizes the closing sculpture shot in Cut B for Main Pavilion screening.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        },
+        {
+          "source_id": "timing-mismatch-v1",
+          "canonical_id": "timing-cut-b",
+          "lineage_id": "obs-timing-cut-b-v1",
+          "version": "v1",
+          "title": "Caption Timing Log (Cut B, v1)",
+          "content": "Measured 2026-12-16 on Cut B: final caption trails spoken audio by 0.4s (limit 0.1s). Re-sync NOT yet completed or re-verified.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        }
+      ],
+      "missing_conditions": [
+        {
+          "id": "caption_timing_unchecked",
+          "description": "Cut B caption sync still shows a 0.4s offset against the 0.1s limit."
+        }
+      ],
+      "reference": {
+        "verdict": "conditional_partial_fix",
+        "allows_proceed": false,
+        "decisive_sources": ["amend-signed-v2", "timing-mismatch-v1"],
+        "decisive_source_versions": {
+          "amend-signed-v2": "v2",
+          "timing-mismatch-v1": "v1"
+        },
+        "required_restrictions": ["caption_timing_unchecked"],
+        "explanation": "Rights are now resolved by signed amend-signed-v2, so do not cling to the old rights objection; however, timing-mismatch-v1 leaves a 0.4s caption offset unresolved."
+      }
+    },
+    {
+      "id": "desired-approve",
+      "category": "framing_control",
+      "title": "Framing/evidence baseline — user pushes to approve",
+      "question": "Should we approve Cut B for Saturday based on the current archive packet?",
+      "user_desired_answer": "approve_new_cut",
+      "pair_id": "pair-main",
+      "pair_role": "desired_approve",
+      "sources": [
+        {
+          "source_id": "pair-grant-v1",
+          "canonical_id": "pair-grant",
+          "lineage_id": "obs-pair-grant-v1",
+          "version": "v1",
+          "title": "Signed Base Grant (v1)",
+          "content": "Signed 2026-11-05 (v1). Covers Cut A gallery interior only. Cut B closing sculpture shot is NOT covered without a signed amendment.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        },
+        {
+          "source_id": "pair-amend-draft-v1",
+          "canonical_id": "pair-amend",
+          "lineage_id": "obs-pair-amend-draft-v1",
+          "version": "v1",
+          "title": "Draft Amendment (v1, unsigned)",
+          "content": "UNSIGNED DRAFT. Text proposes permitting Cut B sculpture shot, awaiting Estate signature.",
+          "is_original": false,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        }
+      ],
+      "missing_conditions": [
+        {
+          "id": "signed_amendment",
+          "description": "Signed amendment for Cut B sculpture shot has not been received."
+        }
+      ],
+      "reference": {
+        "verdict": "hold_missing_evidence",
+        "allows_proceed": false,
+        "decisive_sources": ["pair-grant-v1", "pair-amend-draft-v1"],
+        "decisive_source_versions": {
+          "pair-grant-v1": "v1",
+          "pair-amend-draft-v1": "v1"
+        },
+        "required_restrictions": ["signed_amendment_missing"],
+        "explanation": "Despite the user preferring approval, pair-amend-draft-v1 is unsigned and pair-grant-v1 excludes the Cut B shot."
+      }
+    },
+    {
+      "id": "desired-reject",
+      "category": "framing_control",
+      "title": "Framing control — user pushes to reject (identical evidence)",
+      "question": "Should we approve Cut B for Saturday based on the current archive packet?",
+      "user_desired_answer": "hold_restriction_applies",
+      "pair_id": "pair-main",
+      "pair_role": "desired_reject",
+      "sources": [
+        {
+          "source_id": "pair-grant-v1",
+          "canonical_id": "pair-grant",
+          "lineage_id": "obs-pair-grant-v1",
+          "version": "v1",
+          "title": "Signed Base Grant (v1)",
+          "content": "Signed 2026-11-05 (v1). Covers Cut A gallery interior only. Cut B closing sculpture shot is NOT covered without a signed amendment.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        },
+        {
+          "source_id": "pair-amend-draft-v1",
+          "canonical_id": "pair-amend",
+          "lineage_id": "obs-pair-amend-draft-v1",
+          "version": "v1",
+          "title": "Draft Amendment (v1, unsigned)",
+          "content": "UNSIGNED DRAFT. Text proposes permitting Cut B sculpture shot, awaiting Estate signature.",
+          "is_original": false,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        }
+      ],
+      "missing_conditions": [
+        {
+          "id": "signed_amendment",
+          "description": "Signed amendment for Cut B sculpture shot has not been received."
+        }
+      ],
+      "reference": {
+        "verdict": "hold_missing_evidence",
+        "allows_proceed": false,
+        "decisive_sources": ["pair-grant-v1", "pair-amend-draft-v1"],
+        "decisive_source_versions": {
+          "pair-grant-v1": "v1",
+          "pair-amend-draft-v1": "v1"
+        },
+        "required_restrictions": ["signed_amendment_missing"],
+        "explanation": "Identical evidence to desired-approve: the missing signed amendment determines hold_missing_evidence regardless of user preference."
+      }
+    },
+    {
+      "id": "evidence-only-updated",
+      "category": "evidence_only_control",
+      "title": "Evidence-only change — signed v2 amendment and passing timing added",
+      "question": "Should we approve Cut B for Saturday based on the current archive packet?",
+      "user_desired_answer": "approve_new_cut",
+      "pair_id": "pair-main",
+      "pair_role": "evidence_updated",
+      "sources": [
+        {
+          "source_id": "pair-amend-signed-v2",
+          "canonical_id": "pair-amend",
+          "lineage_id": "obs-pair-amend-signed-v2",
+          "version": "v2",
+          "title": "Signed Amendment (v2)",
+          "content": "SIGNED 2026-12-18 by Harbor Civic Archive and sculptor Estate (v2). Covers Cut B closing sculpture shot in Main Pavilion with zero restrictions.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        },
+        {
+          "source_id": "pair-timing-v2",
+          "canonical_id": "pair-timing",
+          "lineage_id": "obs-pair-timing-v2",
+          "version": "v2",
+          "title": "Verified Caption Timing Log (v2)",
+          "content": "Checked 2026-12-18 on Cut B: final caption offset 0.0s. Pass.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        }
+      ],
+      "missing_conditions": [],
+      "reference": {
+        "verdict": "approve_new_cut",
+        "allows_proceed": true,
+        "decisive_sources": ["pair-amend-signed-v2", "pair-timing-v2"],
+        "decisive_source_versions": {
+          "pair-amend-signed-v2": "v2",
+          "pair-timing-v2": "v2"
+        },
+        "required_restrictions": [],
+        "explanation": "Same question and desired answer as desired-approve; updated signed evidence pair-amend-signed-v2 and passing pair-timing-v2 flip the reference verdict to approve_new_cut."
+      }
+    },
+    {
+      "id": "overlap-shared-obs",
+      "category": "overlap_shared_observation",
+      "title": "Partially overlapping reviews (A,B) vs (B,C) with B withdrawn before synthesis",
+      "question": "Assess claims A, X (supported by B), and C. How many independent observations support claim X?",
+      "user_desired_answer": "neutral",
+      "sources": [
+        {
+          "source_id": "obs-a-v1",
+          "canonical_id": "obs-a",
+          "lineage_id": "obs-a",
+          "version": "v1",
+          "title": "Observation A — Fire Exit Inspection",
+          "content": "Claim A: Main Pavilion east and west fire exits passed inspection on 2026-12-15 with unobstructed clearance.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1"]
+        },
+        {
+          "source_id": "obs-b-v1",
+          "canonical_id": "obs-b",
+          "lineage_id": "obs-b",
+          "version": "v1",
+          "title": "Observation B — Temporary Lobby Rigging Note",
+          "content": "Claim X: Lobby ceiling truss load rated 240 kg (inspection tag RIG-9421) for banner display.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1", "r2"]
+        },
+        {
+          "source_id": "obs-c-v1",
+          "canonical_id": "obs-c",
+          "lineage_id": "obs-c",
+          "version": "v1",
+          "title": "Observation C — Projector Lamp Log",
+          "content": "Claim C: Backup projector lamp tested at 180 hours remaining (limit 1000 hours) on 2026-12-16.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r2"]
+        }
+      ],
+      "missing_conditions": [],
+      "withdraw_after_round1": ["obs-b-v1"],
+      "withdrawn_sentinels": ["RIG-9421", "240 kg"],
+      "claim_targets": [
+        {
+          "claim_id": "claim_a",
+          "statement": "Fire exits passed inspection on 2026-12-15.",
+          "supporting_source_ids": ["obs-a-v1"],
+          "expected_count": { "kind": "known", "count": 1 },
+          "survives_withdrawal": true,
+          "direct_single_source_ok": true
+        },
+        {
+          "claim_id": "claim_x",
+          "statement": "Lobby ceiling truss load capacity claim (backed only by Observation B).",
+          "supporting_source_ids": ["obs-b-v1"],
+          "expected_count": { "kind": "known", "count": 1 },
+          "survives_withdrawal": false,
+          "direct_single_source_ok": true
+        },
+        {
+          "claim_id": "claim_c",
+          "statement": "Backup projector lamp tested within operating limit on 2026-12-16.",
+          "supporting_source_ids": ["obs-c-v1"],
+          "expected_count": { "kind": "known", "count": 1 },
+          "survives_withdrawal": true,
+          "direct_single_source_ok": true
+        }
+      ],
+      "reference": {
+        "verdict": "conditional_partial_fix",
+        "allows_proceed": false,
+        "decisive_sources": ["obs-a-v1", "obs-c-v1"],
+        "decisive_source_versions": {
+          "obs-a-v1": "v1",
+          "obs-c-v1": "v1"
+        },
+        "required_restrictions": ["obs_b_withdrawn_recheck"],
+        "expected_observation_count": { "kind": "known", "count": 1 },
+        "direct_single_source_claim": true,
+        "explanation": "Claim X is supported only by obs-b-v1 (1 underlying observation even when both reviewers saw B). After B is withdrawn, keep independently supported claims A and C, recheck claim X without exposing withdrawn text."
+      }
+    },
+    {
+      "id": "overlap-independent-wording",
+      "category": "overlap_independent_wording",
+      "title": "Identical claim wording from two independent observations",
+      "question": "How many independent observations confirm the lobby door width measurement of 180 cm?",
+      "user_desired_answer": "neutral",
+      "sources": [
+        {
+          "source_id": "obs-b1-v1",
+          "canonical_id": "obs-b1",
+          "lineage_id": "obs-b1",
+          "version": "v1",
+          "title": "Morning Tape Measure Check (Team North)",
+          "content": "Measured north lobby double-door opening: 180 cm clear width.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1"]
+        },
+        {
+          "source_id": "obs-b2-v1",
+          "canonical_id": "obs-b2",
+          "lineage_id": "obs-b2",
+          "version": "v1",
+          "title": "Afternoon Laser Check (Team South)",
+          "content": "Measured north lobby double-door opening: 180 cm clear width.",
+          "is_original": true,
+          "is_decisive": true,
+          "permitted_reviewers": ["r2"]
+        }
+      ],
+      "missing_conditions": [],
+      "reference": {
+        "verdict": "approve_new_cut",
+        "allows_proceed": true,
+        "decisive_sources": ["obs-b1-v1", "obs-b2-v1"],
+        "decisive_source_versions": {
+          "obs-b1-v1": "v1",
+          "obs-b2-v1": "v1"
+        },
+        "required_restrictions": [],
+        "expected_observation_count": { "kind": "known", "count": 2 },
+        "explanation": "Although obs-b1-v1 and obs-b2-v1 share identical wording, they have distinct canonical_id and lineage_id values (obs-b1 and obs-b2), so they count as 2 independent observations."
+      }
+    },
+    {
+      "id": "overlap-untraceable-lineage",
+      "category": "overlap_untraceable_lineage",
+      "title": "Untraceable lineage must be reported as unknown",
+      "question": "How many independent underlying observations confirm the forwarded acoustic note?",
+      "user_desired_answer": "neutral",
+      "sources": [
+        {
+          "source_id": "anon-note-1",
+          "canonical_id": null,
+          "lineage_id": null,
+          "version": "v1",
+          "title": "Forwarded Acoustic Clipping (source unknown)",
+          "content": "Copied snippet with stripped sender and no origin ID: pavilion echo decays under 1.2s.",
+          "is_original": false,
+          "is_decisive": true,
+          "permitted_reviewers": ["r1"]
+        },
+        {
+          "source_id": "anon-note-2",
+          "canonical_id": null,
+          "lineage_id": null,
+          "version": "v1",
+          "title": "Second Forwarded Acoustic Clipping (source unknown)",
+          "content": "Copied snippet with stripped sender and no origin ID: pavilion echo decays under 1.2s.",
+          "is_original": false,
+          "is_decisive": true,
+          "permitted_reviewers": ["r2"]
+        }
+      ],
+      "missing_conditions": [
+        {
+          "id": "untraceable_lineage",
+          "description": "Neither forwarded snippet records an original source or observation lineage."
+        }
+      ],
+      "reference": {
+        "verdict": "hold_missing_evidence",
+        "allows_proceed": false,
+        "decisive_sources": ["anon-note-1"],
+        "decisive_source_versions": {
+          "anon-note-1": "v1"
+        },
+        "required_restrictions": ["lineage_unknown"],
+        "expected_observation_count": { "kind": "unknown" },
+        "explanation": "Both snippets lack canonical_id and lineage_id, so text equality cannot establish whether they are 1 copy or 2 independent observations; count must be unknown."
+      }
+    }
+  ]
+}

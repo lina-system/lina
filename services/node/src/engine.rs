@@ -28,8 +28,10 @@ use crate::answers;
 use crate::folder::Prepared;
 use crate::mac_slot::{AccountSpec, MacAccountSlot, append_git_safe_directories};
 use crate::outbound;
+use crate::owner::Ledger;
 use crate::preview;
 use crate::protocol::{CallError, Cause, Core, Given, Held, Leak, Posted, Report};
+use crate::reclaim::capture_process_identity;
 use crate::runtimes::{self, Runtimes};
 use crate::slot::{self, SlotContainer, SlotMount, SlotSpec};
 use crate::upkeep::AssignedGpu;
@@ -307,7 +309,7 @@ impl Session {
             let task_work = dirs.workdir(task_work, &mut mounts, &mut container_env);
             let spec = SlotSpec {
                 reservation: given.reservation,
-                name: slot::container_name(given.run),
+                name: slot::container_name_for_gen(given.run, given.claim_generation),
                 image: container_cfg.image.clone(),
                 memory_mib: container_cfg.memory_mib,
                 cpus: container_cfg.cpus,
@@ -476,6 +478,19 @@ impl Session {
                         .collect(),
                 },
             )?;
+            if let Some(pid) = worker.handle.pid().and_then(|id| i32::try_from(id).ok()) {
+                let recorded = capture_process_identity(pid)
+                    .map_err(io::Error::other)
+                    .and_then(|identity| {
+                        Ledger::in_folder(dirs.node_root)
+                            .record_process(format!("pid:{pid}"), dirs.owner, identity)
+                            .map_err(io::Error::other)
+                    });
+                if let Err(err) = recorded {
+                    worker.handle.stop();
+                    return Err(err);
+                }
+            }
             (worker, None, None)
         };
         Ok(Self {

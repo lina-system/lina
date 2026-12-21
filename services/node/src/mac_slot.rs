@@ -31,9 +31,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::owner::{
-    EXPIRES_LABEL, GOAL_LABEL, Ledger, NODE_LABEL, ObjectKind, Owner, OwnerError, RUN_LABEL,
-    RUNS_DIR, RunTemp, node_id_for_folder,
+    CLAIM_GEN_LABEL, EXPIRES_LABEL, GOAL_LABEL, Ledger, NODE_LABEL, ObjectKind, Owner, OwnerError,
+    RUN_LABEL, RUNS_DIR, RunTemp, node_id_for_folder,
 };
+use crate::reclaim::{CleanupReport, ResourcePhase, dir_size};
 use crate::slot::absolute_mount_path;
 
 pub const DEFAULT_MAC_HOME_ROOT: &str = "/Users";
@@ -230,14 +231,24 @@ pub fn format_owner_comment(owner: &Owner) -> String {
     if let Some(node) = &owner.node {
         parts.push(format!("{NODE_LABEL}={node}"));
     }
+    if owner.claim_generation > 0 {
+        parts.push(format!("{CLAIM_GEN_LABEL}={}", owner.claim_generation));
+    }
     parts.join(" ")
 }
 
 /// Parses `lina.run`, `lina.expires`, and optional `lina.node` tokens from a `dscl` Comment value.
 pub fn parse_owner_comment(comment: &str) -> Option<(Uuid, i64, Option<String>)> {
+    let (run, expires, node, _) = parse_owner_comment_gen(comment)?;
+    Some((run, expires, node))
+}
+
+/// Parses `lina.run`, `lina.expires`, optional `lina.node`, and optional `lina.claim_generation`.
+pub fn parse_owner_comment_gen(comment: &str) -> Option<(Uuid, i64, Option<String>, i64)> {
     let mut run = None;
     let mut expires = None;
     let mut node = None;
+    let mut claim_gen = 0i64;
     for token in comment.split_whitespace() {
         if let Some(val) = token.strip_prefix(&format!("{RUN_LABEL}=")) {
             run = Uuid::parse_str(val).ok();
@@ -247,9 +258,11 @@ pub fn parse_owner_comment(comment: &str) -> Option<(Uuid, i64, Option<String>)>
             && !val.is_empty()
         {
             node = Some(val.to_owned());
+        } else if let Some(val) = token.strip_prefix(&format!("{CLAIM_GEN_LABEL}=")) {
+            claim_gen = val.parse::<i64>().unwrap_or(0);
         }
     }
-    Some((run?, expires.unwrap_or(0), node))
+    Some((run?, expires.unwrap_or(0), node, claim_gen))
 }
 
 /// Builds the ordered `dscl` argument lists that create an isolated hidden local macOS user.
@@ -832,6 +845,9 @@ pub struct MacSweepReport {
     pub removed_accounts: Vec<String>,
     pub removed_homes: Vec<PathBuf>,
     pub removed_temp_dirs: Vec<PathBuf>,
+    pub reclaimed_bytes: u64,
+    pub remaining_ids: Vec<String>,
+    pub reports: Vec<CleanupReport>,
     pub errors: Vec<String>,
 }
 
@@ -843,11 +859,17 @@ impl MacSweepReport {
     }
 }
 
-fn should_reclaim_with<F>(run: Uuid, expires: i64, is_active: &F, now: i64) -> bool
+fn should_reclaim_assignment<F>(
+    run: Uuid,
+    claim_generation: i64,
+    expires: i64,
+    is_active: &F,
+    now: i64,
+) -> bool
 where
-    F: Fn(Uuid) -> bool,
+    F: Fn(Uuid, i64) -> bool,
 {
-    !is_active(run) || (expires > 0 && expires <= now)
+    !is_active(run, claim_generation) || (expires > 0 && expires <= now)
 }
 
 /// One sweep that kills every surviving process of ended/expired macOS run accounts (including
@@ -884,6 +906,26 @@ where
     F: Fn(Uuid) -> bool,
     G: Fn(&str) -> bool,
 {
+    sweep_once_with_assignments(
+        node_folder,
+        config,
+        &|run, _gen| is_active(run),
+        is_active_account,
+        now,
+    )
+}
+
+pub fn sweep_once_with_assignments<F, G>(
+    node_folder: &Path,
+    config: &MacAccountConfig,
+    is_active_assignment: &F,
+    is_active_account: &G,
+    now: i64,
+) -> MacSweepReport
+where
+    F: Fn(Uuid, i64) -> bool,
+    G: Fn(&str) -> bool,
+{
     let mut report = MacSweepReport::default();
     let backend = match config.resolve_backend() {
         Ok(b) => b,
@@ -901,9 +943,17 @@ where
     struct SweepAccount {
         home: PathBuf,
         run: Uuid,
+        claim_generation: i64,
         expires: i64,
         granted_dirs: Vec<PathBuf>,
         granted_read_dirs: Vec<PathBuf>,
+    }
+
+    #[derive(Default)]
+    struct AssignmentOutcome {
+        reclaimed_bytes: u64,
+        remaining_ids: Vec<String>,
+        errors: Vec<String>,
     }
 
     // All known node accounts (including active runs) from write-ahead ledger and per-run records,
@@ -912,7 +962,7 @@ where
     let mut known_accounts: HashMap<String, SweepAccount> = HashMap::new();
     // Reclaim candidates: account -> SweepAccount
     let mut accounts: BTreeMap<String, SweepAccount> = BTreeMap::new();
-    let mut temp_dirs: BTreeMap<PathBuf, (Uuid, i64)> = BTreeMap::new();
+    let mut temp_dirs: BTreeMap<PathBuf, (Uuid, i64, i64)> = BTreeMap::new();
 
     match ledger.read_all() {
         Ok(entries) => {
@@ -925,23 +975,40 @@ where
                     let candidate = SweepAccount {
                         home,
                         run: entry.owner.run,
+                        claim_generation: entry.owner.claim_generation,
                         expires: entry.owner.expires,
                         granted_dirs: Vec::new(),
                         granted_read_dirs: Vec::new(),
                     };
                     known_accounts.insert(entry.id.clone(), candidate.clone());
-                    if should_reclaim_with(entry.owner.run, entry.owner.expires, is_active, now) {
+                    if should_reclaim_assignment(
+                        entry.owner.run,
+                        entry.owner.claim_generation,
+                        entry.owner.expires,
+                        is_active_assignment,
+                        now,
+                    ) {
                         accounts.insert(entry.id, candidate);
                     }
                     continue;
                 }
-                if !should_reclaim_with(entry.owner.run, entry.owner.expires, is_active, now) {
+                if !should_reclaim_assignment(
+                    entry.owner.run,
+                    entry.owner.claim_generation,
+                    entry.owner.expires,
+                    is_active_assignment,
+                    now,
+                ) {
                     continue;
                 }
                 if entry.kind == ObjectKind::TempDir {
                     temp_dirs.insert(
                         PathBuf::from(entry.id),
-                        (entry.owner.run, entry.owner.expires),
+                        (
+                            entry.owner.run,
+                            entry.owner.claim_generation,
+                            entry.owner.expires,
+                        ),
                     );
                 }
             }
@@ -966,58 +1033,75 @@ where
                 let candidate = SweepAccount {
                     home: rec.home,
                     run: rec.owner.run,
+                    claim_generation: rec.owner.claim_generation,
                     expires: rec.owner.expires,
                     granted_dirs: rec.granted_dirs,
                     granted_read_dirs: rec.granted_read_dirs,
                 };
                 known_accounts.insert(rec.account.clone(), candidate.clone());
-                if should_reclaim_with(candidate.run, candidate.expires, is_active, now) {
+                if should_reclaim_assignment(
+                    candidate.run,
+                    candidate.claim_generation,
+                    candidate.expires,
+                    is_active_assignment,
+                    now,
+                ) {
                     accounts.insert(rec.account, candidate);
+                } else {
+                    accounts.remove(&rec.account);
                 }
             }
             let meta = match RunTemp::read_owner(&path) {
-                Ok(owner) => Some((owner.run, owner.expires)),
+                Ok(owner) => Some((owner.run, owner.claim_generation, owner.expires)),
                 Err(_) => path
                     .file_name()
                     .and_then(|n| n.to_str())
                     .and_then(|s| Uuid::parse_str(s).ok())
-                    .map(|run| (run, 0)),
+                    .map(|run| (run, 0, 0)),
             };
-            if let Some((run, expires)) = meta
-                && should_reclaim_with(run, expires, is_active, now)
+            if let Some((run, claim_gen, expires)) = meta
+                && should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now)
             {
-                temp_dirs.insert(fs::canonicalize(&path).unwrap_or(path), (run, expires));
+                let canon = fs::canonicalize(&path).unwrap_or(path);
+                temp_dirs.entry(canon).or_insert((run, claim_gen, expires));
             }
         }
     }
 
     match list_node_accounts(&backend, &node_id, &prefix, &home_root) {
         Ok(live) => {
-            for (account, home, mut run, mut expires) in live {
+            for (account, home, mut run, mut expires, mut claim_gen) in live {
                 let mut granted_dirs = Vec::new();
                 let mut granted_read_dirs = Vec::new();
                 if let Some(known) = known_accounts.get(&account) {
                     if run.is_nil() {
                         run = known.run;
                         expires = known.expires;
+                        claim_gen = known.claim_generation;
+                    } else if claim_gen == 0 && run == known.run {
+                        claim_gen = known.claim_generation;
                     }
                     granted_dirs = known.granted_dirs.clone();
                     granted_read_dirs = known.granted_read_dirs.clone();
                 }
                 if run.is_nil() && is_active_account(&account) {
+                    accounts.remove(&account);
                     continue;
                 }
-                if should_reclaim_with(run, expires, is_active, now) {
+                if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                     accounts.insert(
                         account,
                         SweepAccount {
                             home,
                             run,
+                            claim_generation: claim_gen,
                             expires,
                             granted_dirs,
                             granted_read_dirs,
                         },
                     );
+                } else {
+                    accounts.remove(&account);
                 }
             }
         }
@@ -1026,15 +1110,42 @@ where
         }
     }
 
-    let mut reclaimed_keys: HashSet<(ObjectKind, String)> = HashSet::new();
+    let mut reclaimed_keys: HashSet<(ObjectKind, String, Uuid, i64)> = HashSet::new();
+    let mut outcomes: BTreeMap<(Uuid, i64), AssignmentOutcome> = BTreeMap::new();
+    let mut touched_ids: HashSet<(Uuid, i64, ObjectKind, String)> = HashSet::new();
 
     for (account, candidate) in accounts {
-        if (candidate.run.is_nil() && is_active_account(&account))
-            || !should_reclaim_with(candidate.run, candidate.expires, is_active, now)
+        if let Some(known) = known_accounts.get(&account)
+            && !should_reclaim_assignment(
+                known.run,
+                known.claim_generation,
+                known.expires,
+                is_active_assignment,
+                now,
+            )
         {
             continue;
         }
+        if (candidate.run.is_nil() && is_active_account(&account))
+            || !should_reclaim_assignment(
+                candidate.run,
+                candidate.claim_generation,
+                candidate.expires,
+                is_active_assignment,
+                now,
+            )
+        {
+            continue;
+        }
+        let key = (candidate.run, candidate.claim_generation);
+        touched_ids.insert((key.0, key.1, ObjectKind::Account, account.clone()));
+        outcomes.entry(key).or_default();
         let home_existed = candidate.home.exists();
+        let home_bytes = if home_existed {
+            dir_size(&candidate.home)
+        } else {
+            0
+        };
         match teardown_account(
             &backend,
             &account,
@@ -1043,43 +1154,121 @@ where
             &candidate.granted_read_dirs,
         ) {
             Ok(()) => {
-                reclaimed_keys.insert((ObjectKind::Account, account.clone()));
+                reclaimed_keys.insert((ObjectKind::Account, account.clone(), key.0, key.1));
+                outcomes.entry(key).or_default().reclaimed_bytes += home_bytes;
+                report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(home_bytes);
                 report.removed_accounts.push(account);
                 if home_existed {
                     report.removed_homes.push(candidate.home);
                 }
             }
             Err(err) => {
-                report
-                    .errors
-                    .push(format!("reclaim mac account {account}: {err}"));
+                let msg = format!("reclaim mac account {account}: {err}");
+                let entry = outcomes.entry(key).or_default();
+                entry.remaining_ids.push(account.clone());
+                entry.errors.push(msg.clone());
+                report.remaining_ids.push(account);
+                report.errors.push(msg);
             }
         }
     }
 
-    for (dir, (run, expires)) in temp_dirs {
-        if !should_reclaim_with(run, expires, is_active, now) {
+    for (dir, (run, claim_gen, expires)) in temp_dirs {
+        if !should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
             continue;
         }
-        match fs::remove_dir_all(&dir) {
+        let key = (run, claim_gen);
+        let id = dir.to_string_lossy().into_owned();
+        touched_ids.insert((run, claim_gen, ObjectKind::TempDir, id.clone()));
+        outcomes.entry(key).or_default();
+        let safe_dir = match crate::owner::owned_run_temp_dir(node_folder, &dir) {
+            Ok(Some(safe)) => safe,
+            Ok(None) => {
+                reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
+                continue;
+            }
+            Err(err) => {
+                reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
+                report.errors.push(err);
+                continue;
+            }
+        };
+        if let Ok(disk_owner) = RunTemp::read_owner(&safe_dir)
+            && !should_reclaim_assignment(
+                disk_owner.run,
+                disk_owner.claim_generation,
+                disk_owner.expires,
+                is_active_assignment,
+                now,
+            )
+        {
+            reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
+            continue;
+        }
+        let freed = dir_size(&safe_dir);
+        match fs::remove_dir_all(&safe_dir) {
             Ok(()) => {
-                reclaimed_keys.insert((ObjectKind::TempDir, dir.to_string_lossy().into_owned()));
-                report.removed_temp_dirs.push(dir);
+                reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
+                outcomes.entry(key).or_default().reclaimed_bytes += freed;
+                report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(freed);
+                report.removed_temp_dirs.push(safe_dir);
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                reclaimed_keys.insert((ObjectKind::TempDir, dir.to_string_lossy().into_owned()));
+                reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
             }
-            Err(err) => report
-                .errors
-                .push(format!("remove temp dir {}: {err}", dir.display())),
+            Err(err) => {
+                let msg = format!("remove temp dir {}: {err}", safe_dir.display());
+                let entry = outcomes.entry(key).or_default();
+                entry.remaining_ids.push(id.clone());
+                entry.errors.push(msg.clone());
+                report.remaining_ids.push(id);
+                report.errors.push(msg);
+            }
         }
     }
 
-    if !reclaimed_keys.is_empty()
-        && let Err(err) =
-            ledger.retain(|entry| !reclaimed_keys.contains(&(entry.kind, entry.id.clone())))
+    if (!reclaimed_keys.is_empty() || !outcomes.is_empty())
+        && let Err(err) = ledger.mutate_entries(|entry| {
+            let key = (entry.owner.run, entry.owner.claim_generation);
+            if reclaimed_keys.contains(&(entry.kind, entry.id.clone(), key.0, key.1)) {
+                return false;
+            }
+            if let Some(outcome) = outcomes.get(&key)
+                && touched_ids.contains(&(key.0, key.1, entry.kind, entry.id.clone()))
+                && !outcome.remaining_ids.is_empty()
+            {
+                entry.phase = ResourcePhase::Reclaiming;
+                entry.last_checked_at = Some(now);
+                entry.remaining_ids.clone_from(&outcome.remaining_ids);
+                entry.reclaimed_bytes = outcome.reclaimed_bytes;
+                entry.cleanup_error = if outcome.errors.is_empty() {
+                    None
+                } else {
+                    Some(outcome.errors.join("; "))
+                };
+            }
+            true
+        })
     {
         report.errors.push(format!("ledger compact failed: {err}"));
+    }
+
+    for ((run_id, claim_generation), outcome) in outcomes {
+        let phase = if outcome.remaining_ids.is_empty() {
+            ResourcePhase::Reclaimed
+        } else {
+            ResourcePhase::Reclaiming
+        };
+        let cleanup_error = (!outcome.errors.is_empty()).then(|| outcome.errors.join("; "));
+        report.reports.push(CleanupReport {
+            run_id,
+            claim_generation,
+            phase,
+            remaining_ids: outcome.remaining_ids,
+            reclaimed_bytes: outcome.reclaimed_bytes,
+            last_checked_at: now,
+            cleanup_error,
+        });
     }
 
     report
@@ -1394,12 +1583,14 @@ fn delete_account_and_home(
     }
 }
 
+type ListedAccount = (String, PathBuf, Uuid, i64, i64);
+
 fn list_node_accounts(
     backend: &AccountBackend,
     node_id: &str,
     prefix: &str,
     home_root: &Path,
-) -> Result<Vec<(String, PathBuf, Uuid, i64)>, MacSlotError> {
+) -> Result<Vec<ListedAccount>, MacSlotError> {
     match backend {
         AccountBackend::NativeMacos => {
             let out = run_checked(
@@ -1420,8 +1611,8 @@ fn list_node_accounts(
                     .filter(|o| o.status.success())
                     .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                     .unwrap_or_default();
-                let parsed = parse_owner_comment(&comment_out);
-                if let Some((run, expires, owner_node)) = parsed {
+                let parsed = parse_owner_comment_gen(&comment_out);
+                if let Some((run, expires, owner_node, claim_gen)) = parsed {
                     if owner_node.as_deref().is_some_and(|n| n != node_id) {
                         continue;
                     }
@@ -1438,9 +1629,9 @@ fn list_node_accounts(
                                 .map(PathBuf::from)
                         })
                         .unwrap_or_else(|| home_root.join(name));
-                    found.push((name.to_owned(), home, run, expires));
+                    found.push((name.to_owned(), home, run, expires, claim_gen));
                 } else {
-                    found.push((name.to_owned(), home_root.join(name), Uuid::nil(), 0));
+                    found.push((name.to_owned(), home_root.join(name), Uuid::nil(), 0, 0));
                 }
             }
             Ok(found)
@@ -1464,7 +1655,11 @@ fn list_node_accounts(
                 let run = Uuid::parse_str(parts[1].trim()).unwrap_or_else(|_| Uuid::nil());
                 let expires = parts[2].trim().parse::<i64>().unwrap_or(0);
                 let home = PathBuf::from(parts[4].trim());
-                found.push((account.to_owned(), home, run, expires));
+                let claim_gen = parts
+                    .get(5)
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+                    .unwrap_or(0);
+                found.push((account.to_owned(), home, run, expires, claim_gen));
             }
             Ok(found)
         }
@@ -2519,6 +2714,59 @@ git -c user.name=Slot -c user.email=slot@example.com commit -qm "slot commit"
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        slot.remove().unwrap();
+    }
+
+    #[test]
+    fn sweep_preserves_active_gen2_when_ledger_has_stale_gen1_account() {
+        let dir = TestDir::new("mac_slot_gen2_active");
+        let node = dir.path().join("node");
+        let state = dir.path().join("state");
+        let homes = dir.path().join("homes");
+        let log = dir.path().join("helper.log");
+        fs::create_dir_all(&node).unwrap();
+        fs::create_dir_all(&homes).unwrap();
+        let helper = fake_mac_helper(dir.path(), &state, &log);
+        let config = MacAccountConfig {
+            helper: Some(helper),
+            home_root: Some(homes),
+        };
+        let node_id = node_id_for_folder(&node);
+        let run = Uuid::new_v4();
+        let goal = Uuid::new_v4();
+        let now = unix_now();
+        let gen1 = Owner::new(run, Some(goal), now + 3600)
+            .unwrap()
+            .with_node(node_id.clone())
+            .with_claim_generation(1);
+        let gen2 = Owner::new(run, Some(goal), now + 3600)
+            .unwrap()
+            .with_node(node_id)
+            .with_claim_generation(2);
+        let acct = account_name(&gen1.node.clone().unwrap(), run);
+        // Record stale gen1 account in ledger, then create active gen2 account.
+        Ledger::in_folder(&node)
+            .record(ObjectKind::Account, &acct, &gen1)
+            .unwrap();
+        prepare_run_temp(&node, &gen2).unwrap();
+        let slot = MacAccountSlot::create(&node, &config, &gen2).unwrap();
+        assert_eq!(slot.account(), acct);
+
+        let report = sweep_once_with_assignments(
+            &node,
+            &config,
+            &|r, g| r == run && g == 2,
+            &|a| a == acct,
+            now,
+        );
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        assert!(
+            report.removed_accounts.is_empty(),
+            "stale gen1 ledger entry must not kill active gen2 account: {:?}",
+            report.removed_accounts
+        );
+        assert!(slot.home().exists());
+        assert!(state.join(format!("{acct}.acct")).exists());
         slot.remove().unwrap();
     }
 }

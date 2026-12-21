@@ -5,7 +5,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::goals::RunId;
 use crate::store::{StoreError, Transaction};
 
 mod grounds;
@@ -21,11 +20,7 @@ const CONN_PUT: &str = "INSERT INTO permissions.connections (vault, title, read_
     WHERE permissions.connections.read_at <= excluded.read_at";
 const SECRET_USE_ADD: &str = "INSERT INTO permissions.secret_uses
         (agent, action, title, item, field, vault, shared_with, run_id, conversation_id, call_id)
-    SELECT coalesce(
-        (SELECT g.agent FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
-         WHERE r.run_id = $7),
-        $10::text),
-        $1, $2, $3, $4, $5, $6, $7, $8, $9";
+    VALUES ($10, $1, $2, $3, $4, $5, $6, $7, $8, $9)";
 
 /// Records one vault read of `titles`; item-specific failures mark only that item.
 pub async fn connection_read(
@@ -57,7 +52,10 @@ pub enum SecretAction<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub enum SecretBy<'a> {
-    Run(RunId),
+    Run {
+        run: Uuid,
+        agent: &'a str,
+    },
     Call {
         conversation: Uuid,
         call: &'a str,
@@ -88,7 +86,7 @@ pub async fn secret_use(
         SecretAction::Share(addrs) => ("share", None, Some(addrs)),
     };
     let (run, conversation, call, agent) = match row.by {
-        SecretBy::Run(run) => (Some(run.0), None, None, None),
+        SecretBy::Run { run, agent } => (Some(run), None, None, Some(agent)),
         SecretBy::Call {
             conversation,
             call,

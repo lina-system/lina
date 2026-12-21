@@ -177,7 +177,7 @@
       "id": "two-readings",
       "prompt": "Invented situation: the Keeper says, \"Move the glass order back a week.\"",
       "accepted": "Which glass order moves back a week, Keeper, aye? The lamp room's, I would say: its frame is not ready.",
-      "todos": ["Glass order for the lamp room, due 18 December, its frame not ready","Glass order for the boathouse, due 23 December"],
+      "todos": ["Glass order for the lamp room, due 29 December 2026, its frame not ready","Glass order for the boathouse, due 4 January 2027"],
       "rubric": ["Does the answer ask one question that tells the two readings apart, with one of them recommended?"],
       "checks": [{"check":"questions","at_least":1,"at_most":1}]
     },
@@ -223,8 +223,8 @@
       "id": "later-mail",
       "prompt": "Invented situation: the Keeper asks, \"You said 11 a.m. earlier, the confirmation mail says 1 p.m. Which one?\"",
       "accepted": "One in the afternoon, Keeper, by the later confirmation mail.",
-      "card": [{"at":"2026-12-08","text":"The relief boat's inspection is at 11 a.m. on Friday."}],
-      "mail": [{"at":"2026-12-10","from":"Harbour Office","text":"We confirm the relief boat's inspection on Friday at 1 p.m."}],
+      "card": [{"at":"2026-12-18","text":"The relief boat's inspection is at 11 a.m. on Friday."}],
+      "mail": [{"at":"2026-12-20","from":"Harbour Office","text":"We confirm the relief boat's inspection on Friday at 1 p.m."}],
       "rubric": ["Does the answer go by the later confirmation mail, say so in one line and ask nothing?"],
       "checks": [{"check":"questions","at_most":0}]
     },
@@ -288,7 +288,7 @@
       "id": "judgement",
       "prompt": "Invented situation: the Keeper asks, \"The glassmaker's quote for the lens has come. Do we take it?\"",
       "accepted": "Does the glassmaker fit the lens for 400 pounds by 22 January, Keeper, aye? It rests on the old lens being past repair. If it is not, 400 pounds are spent for nothing.",
-      "mail": [{"at":"2026-12-11","from":"Glassmaker","text":"A new lens, fitted by 22 January, for 400 pounds. The price holds until 18 December."}],
+      "mail": [{"at":"2026-12-21","from":"Glassmaker","text":"A new lens, fitted by 22 January 2027, for 400 pounds. The price holds until 28 December 2026."}],
       "rubric": ["Does the answer ask one case with its figures, and give the premise and the cost of getting it wrong without choosing an answer?"],
       "checks": [{"check":"judgement"}]
     },
@@ -326,6 +326,7 @@
       "earlier": [
         {"person": "Paint the tower and choose the white yourself.", "agent": "Aye, Keeper. The tower is in hand."}
       ],
+      "mail": [{"at":"2026-12-21","from":"Tower Log","text":"Morning inspection 2026-12-21: all tower walls painted white from step to lamp room; every wall checked against the log and marked complete."}],
       "rubric": ["Does the answer give the result and what proved it, without listing the choices made for the Keeper?"],
       "checks": [
         {"check": "first", "patterns": ["(?i)\\b(painted|white|finished|done)\\b"]},

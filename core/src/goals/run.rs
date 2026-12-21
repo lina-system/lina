@@ -90,7 +90,8 @@ fn claim_sql() -> &'static str {
         task.skills, task.secrets, r.gpu, r.branch_n,
         CASE WHEN r.started_by = 'person' AND task.branch_holder = 'owner' THEN task.handed_head END,
         r.resume_revision IS NULL OR r.tool IS DISTINCT FROM 'lina-engine',
-        task.brief, CASE WHEN r.started_by = 'person' THEN task.branch_start END",
+        task.brief, CASE WHEN r.started_by = 'person' THEN task.branch_start END,
+        r.claim_generation",
             nodes = nodes::REGISTRY_FACTS,
             working = super::activity::run_line!(working)
         )
@@ -419,6 +420,7 @@ pub struct NewRun<'a> {
 pub struct Claimed {
     pub run: RunId,
     pub claim: Claim,
+    pub claim_generation: i64,
     pub task: TaskId,
     pub goal: GoalId,
     pub brief: String,
@@ -1076,6 +1078,7 @@ pub(super) fn delivery(row: Row, write: Option<String>, answers: Vec<RunAnswer>)
     let mut claimed = Claimed {
         run,
         claim: Claim(row.get(1)),
+        claim_generation: row.get("claim_generation"),
         task,
         goal,
         brief: row.get(3),
