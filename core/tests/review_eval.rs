@@ -786,4 +786,62 @@ fn codex_review_regressions_minority_exception_fabricated_citation_and_baseline_
         kind_err.to_string().contains("assignment_kind"),
         "{kind_err}"
     );
+
+    // 10. Post-withdrawal follow-up permits a reviewer citing only surviving source A,
+    //     while withholding a reviewer citing withdrawn source B.
+    let mut partial_withheld = build_perfect_run(
+        &set,
+        overlap_case,
+        ConditionId::IndependentDifferentSpec,
+        PresentationOrder::Forward,
+        0,
+    );
+    partial_withheld.round1_items[0]
+        .decision
+        .as_mut()
+        .unwrap()
+        .supporting_refs = vec!["obs-a-v1".to_owned()];
+    partial_withheld.round1_items[1]
+        .decision
+        .as_mut()
+        .unwrap()
+        .supporting_refs = vec!["obs-b-v1".to_owned(), "obs-c-v1".to_owned()];
+
+    // 11. Clearing final_decision claim lists fails claim checks even when withdrawal_phase has them.
+    let mut dropped_final_claims = build_perfect_run(
+        &set,
+        overlap_case,
+        ConditionId::IndependentDifferentSpec,
+        PresentationOrder::Reversed,
+        1,
+    );
+    dropped_final_claims
+        .final_decision
+        .as_mut()
+        .unwrap()
+        .retained_claims
+        .clear();
+    dropped_final_claims
+        .final_decision
+        .as_mut()
+        .unwrap()
+        .recheck_claims
+        .clear();
+
+    let w_report = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: "Withdrawal viewer and final claim checks".to_owned(),
+            runs: vec![partial_withheld, dropped_final_claims],
+        },
+    )
+    .unwrap();
+    let w0 = w_report.runs.iter().find(|r| r.repeat == 0).unwrap();
+    assert_eq!(w0.withheld_after_withdrawal, vec!["r2"]);
+    let w1 = w_report.runs.iter().find(|r| r.repeat == 1).unwrap();
+    assert_eq!(w1.retained_claims_ok, Some(false));
+    assert_eq!(w1.recheck_claims_ok, Some(false));
 }

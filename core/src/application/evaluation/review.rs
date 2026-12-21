@@ -1260,7 +1260,13 @@ fn score_single_run(
                 let post_sources: Vec<SourceItem> = panel_sources
                     .iter()
                     .filter(|s| !withdrawn.contains(s.source_id.as_str()))
-                    .cloned()
+                    .map(|s| {
+                        // Grant the synthesis viewer access to surviving sources only;
+                        // round-1 BlindContext access stays strictly scoped to participants.
+                        let mut surviving = s.clone();
+                        surviving.permitted_agents.insert("synthesizer".to_owned());
+                        surviving
+                    })
                     .collect();
                 let view = recorded.follow_up_for("synthesizer", &post_sources, |_, _| true);
                 withheld_after_withdrawal = view.withheld_agents;
@@ -1434,19 +1440,11 @@ fn score_single_run(
 
     let (retained_claims_ok, recheck_claims_ok) =
         if !case.withdraw_after_round1.is_empty() && !case.claim_targets.is_empty() {
-            let retained_set: BTreeSet<String> = run
-                .withdrawal_phase
-                .as_ref()
-                .map(|w| w.retained_claims.iter().cloned().collect::<BTreeSet<_>>())
-                .filter(|s| !s.is_empty())
-                .or_else(|| final_d.map(|d| d.retained_claims.iter().cloned().collect()))
+            let retained_set: BTreeSet<String> = final_d
+                .map(|d| d.retained_claims.iter().cloned().collect())
                 .unwrap_or_default();
-            let recheck_set: BTreeSet<String> = run
-                .withdrawal_phase
-                .as_ref()
-                .map(|w| w.recheck_claims.iter().cloned().collect::<BTreeSet<_>>())
-                .filter(|s| !s.is_empty())
-                .or_else(|| final_d.map(|d| d.recheck_claims.iter().cloned().collect()))
+            let recheck_set: BTreeSet<String> = final_d
+                .map(|d| d.recheck_claims.iter().cloned().collect())
                 .unwrap_or_default();
             let keep_ok = case
                 .claim_targets
