@@ -581,11 +581,13 @@ async fn turn(app: &Arc<App>, (turn, frames, stops): Waiting) -> Ended {
     {
         crate::store::report(&error);
     }
-    let change = talk::words(&turn.content).starts_with(talk::transfer_show::PREFIX);
-    talk::run::run(&app.services, &app.engine, turn, frames, stop, || {
+    let started_content = talk::run::run(&app.services, &app.engine, turn, frames, stop, || {
         app.replies.end(conversation);
     })
     .await;
+    let change = started_content
+        .as_deref()
+        .is_some_and(|content| talk::words(content).starts_with(talk::transfer_show::PREFIX));
     // A notification that arrived as the turn settled could not hit a tool boundary; re-check for an idle wake.
     app.services.background.notify();
     if change {

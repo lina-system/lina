@@ -62,7 +62,18 @@ async fn held_front_of_queue_message_blocks_dispatch_until_saved_or_cancelled() 
     .unwrap();
     assert_eq!(save_res["state"], "saved");
     read(&mut second, &mut second_body, None).await;
-    assert_eq!(reply_text(&frames(&second_body)), "Edited reply.");
+    let second_frames = frames(&second_body);
+    let run_started = second_frames
+        .iter()
+        .find(|f| f.event == "run.started")
+        .expect("second turn emitted run.started");
+    let started_content = run_started.data["user_message"]["content"].to_string();
+    assert!(
+        started_content.contains("Fresh edited text"),
+        "{started_content}"
+    );
+    assert!(!started_content.contains("Stale draft"), "{started_content}");
+    assert_eq!(reply_text(&second_frames), "Edited reply.");
     let sent_to_model = last_body(&m)["messages"].to_string();
     assert!(sent_to_model.contains("Fresh edited text"), "{sent_to_model}");
     assert!(!sent_to_model.contains("Stale draft"), "{sent_to_model}");

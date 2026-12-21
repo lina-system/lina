@@ -184,6 +184,7 @@ impl Target {
     }
 }
 
+#[derive(Clone)]
 pub struct Turn {
     pub agent: AgentId,
     pub conversation: Uuid,
