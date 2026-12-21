@@ -180,6 +180,37 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION memory.finding_live_passages(jsonb) FROM PUBLIC;
 
+-- Compute whether a finding version still meets the active invariants: at least 2 distinct live
+-- spans from at least 2 distinct sources, not withdrawn, and non-blank title and summary.
+CREATE FUNCTION memory.finding_version_status(
+    p_agent_id text,
+    p_passages jsonb,
+    p_title text,
+    p_summary text,
+    p_withdrawn boolean
+) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT CASE
+        WHEN NOT coalesce(p_withdrawn, false)
+             AND btrim(coalesce(p_title, '')) <> ''
+             AND btrim(coalesce(p_summary, '')) <> ''
+             AND count(DISTINCT sp.span_id) >= 2
+             AND count(DISTINCT sp.source_id) >= 2
+        THEN 'active'
+        ELSE 'withdrawn'
+    END
+    FROM (SELECT 1) AS _
+    LEFT JOIN LATERAL (
+        SELECT sp.span_id, sp.source_id
+        FROM jsonb_array_elements(coalesce(p_passages, '[]'::jsonb)) AS item
+        CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(item->'span_ids', '[]'::jsonb)) AS sid(raw)
+        JOIN memory.spans AS sp ON sp.span_id = sid.raw::bigint AND sp.agent_id = p_agent_id
+        WHERE jsonb_typeof(item) = 'object'
+          AND jsonb_typeof(item->'span_ids') = 'array'
+    ) AS sp ON true;
+$$;
+REVOKE ALL ON FUNCTION memory.finding_version_status(text, jsonb, text, text, boolean) FROM PUBLIC;
+
 -- Populate memory.finding_version_spans for every live span referenced in p_passages.
 CREATE FUNCTION memory.link_finding_version_spans(
     p_finding_id uuid,
@@ -382,6 +413,7 @@ DECLARE
     v_replacement jsonb;
     v_fields record;
     v_new_ver integer;
+    v_status text;
 BEGIN
     IF btrim(p_passage_id) = ''
        OR p_field NOT IN ('summary', 'when_applies', 'step', 'check', 'limit', 'rationale')
@@ -428,6 +460,9 @@ BEGIN
     END IF;
 
     SELECT * INTO v_fields FROM memory.rebuild_finding_fields(v_next);
+    v_status := memory.finding_version_status(
+        v_agent, v_next, v_curr.title, v_fields.summary, v_curr.withdrawn_at IS NOT NULL
+    );
     v_new_ver := v_f.current_version + 1;
 
     INSERT INTO memory.finding_versions (
@@ -438,10 +473,11 @@ BEGIN
         p_finding_id, v_new_ver, v_agent, v_f.current_version, NULL, 'owner', v_curr.title,
         v_fields.summary, v_curr.summary, v_fields.when_applies, v_fields.steps, v_fields.checks,
         v_fields.limits, v_fields.rationale, v_next, ARRAY[btrim(p_passage_id)],
-        CASE WHEN v_fields.summary = '' OR btrim(v_curr.title) = '' THEN coalesce(v_curr.withdrawn_at, now()) ELSE v_curr.withdrawn_at END
+        CASE WHEN v_status = 'withdrawn' THEN coalesce(v_curr.withdrawn_at, now()) ELSE NULL END
     );
     PERFORM memory.link_finding_version_spans(p_finding_id, v_new_ver, v_agent, v_next);
-    UPDATE memory.findings SET current_version = v_new_ver, updated_at = now()
+    UPDATE memory.findings
+    SET current_version = v_new_ver, status = v_status, updated_at = now()
     WHERE finding_id = p_finding_id;
     RETURN QUERY SELECT 'edited'::text, v_new_ver;
 END $$;
@@ -614,6 +650,7 @@ DECLARE
     v_has_before boolean := false;
     v_fields record;
     v_new_ver integer;
+    v_status text;
 BEGIN
     SELECT * INTO v_f
     FROM memory.findings AS f
@@ -690,6 +727,9 @@ BEGIN
     END IF;
 
     SELECT * INTO v_fields FROM memory.rebuild_finding_fields(v_next);
+    v_status := memory.finding_version_status(
+        v_agent, v_next, v_curr.title, v_fields.summary, v_curr.withdrawn_at IS NOT NULL
+    );
     v_new_ver := v_f.current_version + 1;
 
     INSERT INTO memory.finding_versions (
@@ -700,10 +740,11 @@ BEGIN
         p_finding_id, v_new_ver, v_agent, v_f.current_version, NULL, 'revert', v_curr.title,
         v_fields.summary, v_curr.summary, v_fields.when_applies, v_fields.steps, v_fields.checks,
         v_fields.limits, v_fields.rationale, v_next, ARRAY[v_pid],
-        CASE WHEN v_fields.summary = '' OR btrim(v_curr.title) = '' THEN coalesce(v_curr.withdrawn_at, now()) ELSE v_curr.withdrawn_at END
+        CASE WHEN v_status = 'withdrawn' THEN coalesce(v_curr.withdrawn_at, now()) ELSE NULL END
     );
     PERFORM memory.link_finding_version_spans(p_finding_id, v_new_ver, v_agent, v_next);
-    UPDATE memory.findings SET current_version = v_new_ver, updated_at = now()
+    UPDATE memory.findings
+    SET current_version = v_new_ver, status = v_status, updated_at = now()
     WHERE finding_id = p_finding_id;
     RETURN QUERY SELECT 'reverted'::text, v_new_ver, NULL::text;
 END $$;
@@ -722,8 +763,6 @@ DECLARE
     v_fields record;
     v_changed text[];
     v_new_ver integer;
-    v_live_spans integer;
-    v_live_sources integer;
     v_status text;
 BEGIN
     SELECT * INTO v_f
@@ -744,22 +783,9 @@ BEGIN
     WHERE fv.finding_id = p_finding_id AND fv.version = v_f.current_version;
 
     SELECT * INTO v_fields FROM memory.rebuild_finding_fields(v_target.passages);
-    SELECT count(DISTINCT sp.span_id)::integer, count(DISTINCT sp.source_id)::integer
-    INTO v_live_spans, v_live_sources
-    FROM jsonb_array_elements(coalesce(v_target.passages, '[]'::jsonb)) AS item
-    CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(item->'span_ids', '[]'::jsonb)) AS sid(raw)
-    JOIN memory.spans AS sp ON sp.span_id = sid.raw::bigint AND sp.agent_id = v_agent
-    WHERE jsonb_typeof(item) = 'object'
-      AND jsonb_typeof(item->'span_ids') = 'array';
-    v_status := CASE
-        WHEN coalesce(v_live_spans, 0) >= 2
-             AND coalesce(v_live_sources, 0) >= 2
-             AND NOT v_target.withdrawn
-             AND btrim(v_fields.summary) <> ''
-             AND btrim(v_target.title) <> ''
-        THEN 'active'
-        ELSE 'withdrawn'
-    END;
+    v_status := memory.finding_version_status(
+        v_agent, v_target.passages, v_target.title, v_fields.summary, v_target.withdrawn
+    );
     v_new_ver := v_f.current_version + 1;
     v_changed := memory.changed_passage_ids(v_curr.passages, v_target.passages);
 

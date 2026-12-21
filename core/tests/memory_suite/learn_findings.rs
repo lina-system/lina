@@ -2497,3 +2497,153 @@ async fn restore_version_reconciles_finding_status_and_active_summaries() {
         "restored intact finding must return to active summaries: {prompt2}"
     );
 }
+
+#[tokio::test]
+async fn revert_and_edit_reconcile_finding_status_and_active_summaries() {
+    let db = db_init("learn_revert_edit_status", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+
+    let (_, _, sp1, key1) =
+        seed_source_span(&o, &s, "alpha", conv1, "res-1", "Source A", 0, 8).await;
+    let (_, _, sp2, key2) =
+        seed_source_span(&o, &s, "alpha", conv2, "res-2", "Source B", 0, 8).await;
+
+    // fid1: summary backed only by sp1, step:1 backed only by sp2.
+    let split = json!([
+        {"id":"summary","field":"summary","text":"Split summary","by":"review","span_ids":[sp1]},
+        {"id":"step:1","field":"step","text":"Sole source B step","by":"review","span_ids":[sp2]},
+    ]);
+    // fid2: both summary and step:1 backed by [sp1, sp2]; reverting summary empties it.
+    let shared = json!([
+        {"id":"summary","field":"summary","text":"Removable summary","by":"review","span_ids":[sp1, sp2]},
+        {"id":"step:1","field":"step","text":"Shared step","by":"review","span_ids":[sp1, sp2]},
+    ]);
+    // fid3: split provenance; owner editing step:1 drops sp2.
+    let edit_split = json!([
+        {"id":"summary","field":"summary","text":"Edit split summary","by":"review","span_ids":[sp1]},
+        {"id":"step:1","field":"step","text":"Edit sole B step","by":"review","span_ids":[sp2]},
+    ]);
+    // fid4: control; summary retains [sp1, sp2] when step:1 is reverted.
+    let control = json!([
+        {"id":"summary","field":"summary","text":"STILL-ACTIVE-CONTROL","by":"review","span_ids":[sp1, sp2]},
+        {"id":"step:1","field":"step","text":"Optional step","by":"review","span_ids":[sp1, sp2]},
+    ]);
+
+    let (fid1, fid2, fid3, fid4): (Uuid, Uuid, Uuid, Uuid) = sc! { &s, "alpha", |tx| {
+        let f1: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('rev-drop-source', NULL, 'Rev drop source', $1, NULL)",
+            &[&split],
+        ).await?.get(0);
+        let f2: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('rev-empty-summary', NULL, 'Rev empty summary', $1, NULL)",
+            &[&shared],
+        ).await?.get(0);
+        let f3: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('edit-drop-source', NULL, 'Edit drop source', $1, NULL)",
+            &[&edit_split],
+        ).await?.get(0);
+        let f4: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('rev-keep-active', NULL, 'Rev keep active', $1, NULL)",
+            &[&control],
+        ).await?.get(0);
+        Ok((f1, f2, f3, f4))
+    }};
+
+    eq!(
+        sc! { &s, "alpha", |tx| findings::revert_passage(tx, fid1, 1, "step:1").await },
+        RevertOutcome::Reverted { version: 2 }
+    );
+    eq!(
+        sc! { &s, "alpha", |tx| findings::revert_passage(tx, fid2, 1, "summary").await },
+        RevertOutcome::Reverted { version: 2 }
+    );
+    eq!(
+        sc! { &s, "alpha", |tx| {
+            findings::edit_passage(tx, fid3, 1, "step:1", "step", "Owner step override").await
+        }},
+        EditOutcome::Edited { version: 2 }
+    );
+    eq!(
+        sc! { &s, "alpha", |tx| findings::revert_passage(tx, fid4, 1, "step:1").await },
+        RevertOutcome::Reverted { version: 2 }
+    );
+
+    for fid in [fid1, fid2, fid3] {
+        let st: String = q1!(
+            o,
+            "SELECT status FROM memory.findings WHERE finding_id = $1",
+            fid
+        );
+        eq!(st, "withdrawn");
+        let v2 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 2).await }.unwrap();
+        assert!(v2.withdrawn);
+    }
+    let f2_v2 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid2, 2).await }.unwrap();
+    eq!(f2_v2.summary, "");
+
+    let f4_status: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid4
+    );
+    eq!(f4_status, "active");
+    let f4_v2 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid4, 2).await }.unwrap();
+    assert!(!f4_v2.withdrawn);
+
+    // list_active_summaries() in the next review prompt omits fid1/fid2/fid3 and keeps fid4.
+    let magpie = Magpie::start(vec![reply(
+        "deferred",
+        "insufficient_evidence",
+        "Need more.",
+        None,
+    )]);
+    let gw = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "res-ev1",
+        &conv1.to_string(),
+        &key1,
+        "sub:res:1",
+        "A1",
+        &[sp1],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "res-ev2",
+            &conv2.to_string(),
+            &key2,
+            "sub:res:2",
+            "B1",
+            &[sp2],
+        )
+        .await
+    );
+    let StepOutcome::Settled(_) = learn::step_at(
+        &s,
+        &gw,
+        &agent,
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_787_000_000),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected review");
+    };
+    let prompt = user_prompt(&magpie.requests()[0].body);
+    assert!(!prompt.contains("rev-drop-source"), "{prompt}");
+    assert!(!prompt.contains("rev-empty-summary"), "{prompt}");
+    assert!(!prompt.contains("edit-drop-source"), "{prompt}");
+    assert!(
+        prompt.contains("rev-keep-active") && prompt.contains("STILL-ACTIVE-CONTROL"),
+        "{prompt}"
+    );
+}
