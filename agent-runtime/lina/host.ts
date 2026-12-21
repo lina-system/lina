@@ -497,7 +497,14 @@ export class Engine {
 		} else if (frame.type === "stop") this.#stop();
 		else if (frame.type === "hold") {
 			if (this.#turn.phase === "running") {
-				this.#turn.hold ??= "armed";
+				// Freshness invalidations hard-stop immediately even while background processes run.
+				if (frame.hard === true && this.#turn.hold !== "sent") {
+					this.#turn.hold = "reached";
+					this.#session.clearQueue();
+					this.#session.yieldQueue?.clear(CORE_BACKGROUND_MESSAGE_TYPE);
+				} else {
+					this.#turn.hold ??= "armed";
+				}
 				this.#subagents.pause();
 				this.#releaseAllGates(false);
 			}

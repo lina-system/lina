@@ -299,7 +299,17 @@ impl Session {
 
     #[rustfmt::skip]
     pub fn hold(&mut self) -> Vec<Act> {
-        if matches!(self.phase, Phase::Open) { vec![Act::Send(ToEngine::Hold)] } else { Vec::new() }
+        self.hold_mode(false)
+    }
+
+    #[rustfmt::skip]
+    pub fn hold_now(&mut self) -> Vec<Act> {
+        self.hold_mode(true)
+    }
+
+    #[rustfmt::skip]
+    fn hold_mode(&mut self, hard: bool) -> Vec<Act> {
+        if matches!(self.phase, Phase::Open) { vec![Act::Send(ToEngine::Hold { hard })] } else { Vec::new() }
     }
 
     #[rustfmt::skip]

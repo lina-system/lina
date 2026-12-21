@@ -311,6 +311,7 @@ impl Retries {
 enum Answer {
     Result {
         hold: bool,
+        hard_hold: bool,
         gate: bool,
         id: String,
         text: String,
@@ -319,6 +320,7 @@ enum Answer {
     },
     Verdict {
         hold: bool,
+        hard_hold: bool,
         id: String,
         call: String,
         verdict: frame::Verdict,
@@ -2316,7 +2318,15 @@ impl<'a> Conversing<'a, '_> {
                     let stale_context = stale_world || stale_tools;
                     if stale_context {
                         match &mut answer {
-                            Answer::Result { hold, .. } | Answer::Verdict { hold, .. } => *hold = true,
+                            Answer::Result {
+                                hold, hard_hold, ..
+                            }
+                            | Answer::Verdict {
+                                hold, hard_hold, ..
+                            } => {
+                                *hold = true;
+                                *hard_hold |= stale_tools;
+                            }
                         }
                     }
                     match heard {
@@ -2368,7 +2378,7 @@ impl<'a> Conversing<'a, '_> {
                             Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
                                 self.push_answer(&mut answers, &mut length, async move {
-                                    Answer::Result { hold: false, gate: false, id: call.id, text, is_error: true, note: None }
+                                    Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text, is_error: true, note: None }
                                 });
                             }
                             Gate::Open(note) if matches!(call.tool.as_str(), "search" | "open") => {
@@ -2392,13 +2402,15 @@ impl<'a> Conversing<'a, '_> {
                                     // Hold after rule(end) or rule(correct) commits a scoped term
                                     // change so the continuation drops or replaces it without
                                     // querying the pool inside recheck_world_for_answer.
-                                    let hold = call.tool == "forget"
+                                    let hard_hold = call.tool == "forget";
+                                    let hold = hard_hold
                                         || (hold_for_term
                                             && changed_scoped_term(
                                                 &call.tool, is_error, &text,
                                             ));
                                     Answer::Result {
                                         hold,
+                                        hard_hold,
                                         gate: false,
                                         id: call.id,
                                         text,
@@ -2408,7 +2420,7 @@ impl<'a> Conversing<'a, '_> {
                                 });
                             }
                             Gate::Shut { reason, ends } => {
-                                let answer = Answer::Result { hold: false, gate: false, id: call.id, text: reason, is_error: true, note: None };
+                                let answer = Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text: reason, is_error: true, note: None };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
                                     self.push_answer(&mut answers, &mut length, async move { answer });
                                 }
@@ -2434,10 +2446,10 @@ impl<'a> Conversing<'a, '_> {
                                     None => host.ask(&ask).await,
                                 };
                                 let (verdict, note) = noted(verdict, note);
-                                Answer::Verdict { hold: false, id: ask.id, call: ask.call, verdict, note }
+                                Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict, note }
                             }),
                             Gate::Shut { reason, ends } => {
-                                let answer = Answer::Verdict { hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None };
+                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
                                     self.push_answer(&mut answers, &mut length, async move { answer });
                                 }
@@ -2503,7 +2515,7 @@ impl<'a> Conversing<'a, '_> {
                                     {
                                         line = scrubbed;
                                     }
-                                    self.handle.hold();
+                                    self.handle.hold_now();
                                     if matches!(length, Length::Idle | Length::Long) {
                                         length = Length::Holding;
                                     }
@@ -2526,7 +2538,7 @@ impl<'a> Conversing<'a, '_> {
                                 {
                                     line = scrubbed;
                                 }
-                                self.handle.hold();
+                                self.handle.hold_now();
                                 if matches!(length, Length::Idle | Length::Long) {
                                     length = Length::Holding;
                                 }
@@ -2906,6 +2918,7 @@ impl<'a> Conversing<'a, '_> {
             let Ok(mut before) = load_forget_mark(&services.store, turn).await else {
                 let answer = Answer::Result {
                     hold: true,
+                    hard_hold: true,
                     gate: false,
                     id: call.id,
                     text: r#"{"error":"Could not verify memory freshness; try again."}"#.to_owned(),
@@ -2926,6 +2939,7 @@ impl<'a> Conversing<'a, '_> {
                 else {
                     let answer = Answer::Result {
                         hold: true,
+                        hard_hold: true,
                         gate: false,
                         id: call.id,
                         text: r#"{"error":"Could not verify memory freshness; try again."}"#
@@ -2942,6 +2956,7 @@ impl<'a> Conversing<'a, '_> {
                     let validated = (!is_error && !call.subagent).then_some((call.call, after));
                     let answer = Answer::Result {
                         hold: false,
+                        hard_hold: false,
                         gate: false,
                         id: call.id,
                         text,
@@ -2964,6 +2979,7 @@ impl<'a> Conversing<'a, '_> {
             }
             let answer = Answer::Result {
                 hold: true,
+                hard_hold: true,
                 gate: false,
                 id: call.id,
                 text: format!(r#"{{"error":"{RACY_TOOL_NOTE}"}}"#),
@@ -3005,6 +3021,7 @@ impl<'a> Conversing<'a, '_> {
         match answer {
             Answer::Result {
                 hold,
+                hard_hold,
                 gate,
                 id,
                 text,
@@ -3013,7 +3030,9 @@ impl<'a> Conversing<'a, '_> {
             } => {
                 // Hold before the result unblocks the next request (after a committed forget or
                 // World-slot invalidation before a tool continuation), then reopen from the saved result.
-                if hold {
+                if hard_hold {
+                    self.handle.hold_now();
+                } else if hold {
                     self.handle.hold();
                 }
                 if gate {
@@ -3024,12 +3043,15 @@ impl<'a> Conversing<'a, '_> {
             }
             Answer::Verdict {
                 hold,
+                hard_hold,
                 id,
                 call,
                 verdict,
                 note,
             } => {
-                if hold {
+                if hard_hold {
+                    self.handle.hold_now();
+                } else if hold {
                     self.handle.hold();
                 }
                 self.stream

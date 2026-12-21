@@ -368,7 +368,11 @@ pub enum ToEngine {
         #[serde(skip_serializing_if = "std::ops::Not::not")] may_end_empty: bool,
     },
     /// Pause before the next model request and emit `held`; dropped if the turn settles first.
-    Hold,
+    /// When `hard` is true, stop immediately even while background shell processes run.
+    Hold {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hard: bool,
+    },
     /// `note` is the core's own text after the result, as a part of its own.
     /// When `gate` is true, the engine waits for `continue` (or `hold`) before its next model request.
     ToolResult {
@@ -870,6 +874,14 @@ mod tests {
         assert_eq!(
             serde_json::to_value(ToEngine::ToolResult { id: "c1".into(), text: "ok".into(), is_error: false, note: None, gate: false }).unwrap(),
             serde_json::json!({"type": "tool_result", "id": "c1", "text": "ok", "is_error": false})
+        );
+        assert_eq!(
+            serde_json::to_value(ToEngine::Hold { hard: false }).unwrap(),
+            serde_json::json!({"type": "hold"})
+        );
+        assert_eq!(
+            serde_json::to_value(ToEngine::Hold { hard: true }).unwrap(),
+            serde_json::json!({"type": "hold", "hard": true})
         );
     }
 

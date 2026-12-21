@@ -182,7 +182,7 @@ export type CoreFrame =
 	| { type: "note"; note_id: string; text: string }
 	| { type: "stop" }
 	| RetryFrame
-	| { type: "hold" }
+	| { type: "hold"; hard?: boolean }
 	| ToolResultFrame
 	| VerdictFrame
 	| MaskedFrame
@@ -580,8 +580,11 @@ export function parseCoreFrame(line: string): CoreFrame {
 			};
 		}
 		case "stop":
-		case "hold":
 			return { type: frame.type };
+		case "hold": {
+			const hard = opt(frame, "hard", isBool, "a boolean");
+			return { type: "hold", ...(hard !== undefined && { hard }) };
+		}
 		case "retry": {
 			if (frame.images !== undefined && frame.images !== false)
 				throw malformed("retry", `"images" is false when present`);

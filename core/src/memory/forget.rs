@@ -397,6 +397,14 @@ async fn run_tx(
         expected_line = authorize_target(tx, &order, target, &explicit).await?;
     }
 
+    // Serialize mutations before any target row or page lock so concurrent batch
+    // forgets cannot deadlock against talk.forget_quoted_results' advisory lock.
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
+        &[],
+    )
+    .await?;
+
     // Record each explicit child before deleting a parent can cascade through it.
     let mut plan: Vec<_> = refs.iter().enumerate().collect();
     plan.sort_by_key(|(_, target)| match target {
