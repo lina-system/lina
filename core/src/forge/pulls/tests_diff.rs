@@ -607,6 +607,29 @@ fn is_rust_test_attr(attr: &str) -> bool {
     matches!(head, "test" | "rstest" | "test_case")
         || head.ends_with("::test")
         || head.ends_with("::rstest")
+        || head.ends_with("::test_case")
+}
+
+fn is_rust_param_attr(attr: &str) -> bool {
+    let Some(inner) = attr
+        .trim()
+        .strip_prefix("#[")
+        .and_then(|s| s.trim_end().strip_suffix(']'))
+        .map(str::trim)
+    else {
+        return false;
+    };
+    let head = inner.split('(').next().unwrap_or(inner).trim();
+    head.split("::")
+        .any(|seg| matches!(seg.trim(), "test_case" | "case" | "values" | "test_matrix"))
+}
+
+fn bracket_delta(masked_line: &str) -> i32 {
+    masked_line.bytes().fold(0i32, |acc, b| match b {
+        b'[' => acc + 1,
+        b']' => acc - 1,
+        _ => acc,
+    })
 }
 
 fn is_rust_ignore_attr(attr: &str) -> bool {
@@ -899,12 +922,29 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
     let decl_source = mask_comments(source, CommentStyle::Rust, true);
     let mut tests = Vec::new();
     let mut attrs: Vec<String> = Vec::new();
+    let mut active_attr: Option<(String, i32)> = None;
     let mut mods: Vec<(String, usize, Vec<String>)> = Vec::new();
     let mut offset = 0usize;
     for (line_idx, raw) in decl_source.split_inclusive('\n').enumerate() {
         let cur_line = line_idx + 1;
         let line_start = offset;
         offset += raw.len();
+        if let Some((mut acc, mut depth)) = active_attr.take() {
+            let piece = source[line_start..offset].trim();
+            if !piece.is_empty() {
+                if !acc.is_empty() {
+                    acc.push(' ');
+                }
+                acc.push_str(piece);
+            }
+            depth += bracket_delta(raw);
+            if depth <= 0 {
+                attrs.push(acc);
+            } else {
+                active_attr = Some((acc, depth));
+            }
+            continue;
+        }
         let trimmed = raw.trim();
         while mods.last().is_some_and(|(_, end, _)| line_start >= *end) {
             mods.pop();
@@ -923,7 +963,13 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
             continue;
         }
         if trimmed.starts_with("#[") {
-            attrs.push(source[line_start..offset].trim().to_owned());
+            let text = source[line_start..offset].trim().to_owned();
+            let depth = bracket_delta(raw);
+            if depth > 0 {
+                active_attr = Some((text, depth));
+            } else {
+                attrs.push(text);
+            }
             continue;
         }
         if trimmed.is_empty() {
@@ -944,7 +990,7 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
                 );
                 let mut expectations: Vec<String> = attrs
                     .iter()
-                    .filter(|a| is_rust_should_panic_attr(a))
+                    .filter(|a| is_rust_should_panic_attr(a) || is_rust_param_attr(a))
                     .map(|a| normalize_statement(a, true))
                     .collect();
                 if let Some(rel_brace) = source[line_start..].find('{')
@@ -1779,11 +1825,19 @@ fn push_go_expectation(out: &mut Vec<String>, guards: &[(String, usize)], raw_st
     }
 }
 
-fn collect_go_expectations(body: &str) -> Vec<String> {
+fn is_go_skip(line: &str) -> bool {
+    ["t.Skip(", "t.Skipf(", "t.SkipNow()"]
+        .iter()
+        .any(|token| line.contains(token))
+}
+
+fn collect_go_body(body: &str) -> (bool, Vec<String>, Vec<String>) {
+    let mut unconditional_skip = false;
+    let mut skip_conditions = Vec::new();
     let mut expectations = Vec::new();
     let mut guards: Vec<(String, usize)> = Vec::new();
     let mut pending_if: Option<String> = None;
-    let mut active_stmt: Option<String> = None;
+    let mut active_stmt: Option<(String, bool)> = None;
     let mut paren_depth = 0i32;
     let mut offset = 0usize;
     for raw in body.split_inclusive('\n') {
@@ -1796,17 +1850,25 @@ fn collect_go_expectations(body: &str) -> Vec<String> {
         if clean.is_empty() {
             continue;
         }
-        if let Some(mut stmt) = active_stmt.take() {
+        if let Some((mut stmt, is_skip)) = active_stmt.take() {
             if !stmt.is_empty() {
                 stmt.push(' ');
             }
             stmt.push_str(clean);
             paren_depth += paren_delta(clean);
             if paren_depth <= 0 {
-                push_go_expectation(&mut expectations, &guards, &stmt);
+                if is_skip {
+                    if guards.is_empty() {
+                        unconditional_skip = true;
+                    } else {
+                        push_go_expectation(&mut skip_conditions, &guards, &stmt);
+                    }
+                } else {
+                    push_go_expectation(&mut expectations, &guards, &stmt);
+                }
                 paren_depth = 0;
             } else {
-                active_stmt = Some(stmt);
+                active_stmt = Some((stmt, is_skip));
             }
             continue;
         }
@@ -1834,9 +1896,16 @@ fn collect_go_expectations(body: &str) -> Vec<String> {
                 let is_single_line = after_brace.ends_with('}');
                 if is_single_line {
                     let inner = after_brace.trim_end_matches('}').trim();
+                    let mut parts: Vec<&str> = guards.iter().map(|(c, _)| c.as_str()).collect();
+                    parts.push(&cond);
+                    if is_go_skip(inner) {
+                        skip_conditions.push(format!(
+                            "{} => {}",
+                            parts.join(" && "),
+                            normalize_statement(inner, false)
+                        ));
+                    }
                     if is_go_assertion(inner) {
-                        let mut parts: Vec<&str> = guards.iter().map(|(c, _)| c.as_str()).collect();
-                        parts.push(&cond);
                         expectations.push(format!(
                             "{} => {}",
                             parts.join(" && "),
@@ -1855,20 +1924,38 @@ fn collect_go_expectations(body: &str) -> Vec<String> {
             }
             continue;
         }
-        if is_go_assertion(clean) {
+        if is_go_skip(clean) {
             let delta = paren_delta(clean);
             if delta > 0 {
-                active_stmt = Some(clean.to_owned());
+                active_stmt = Some((clean.to_owned(), true));
+                paren_depth = delta;
+            } else if guards.is_empty() {
+                unconditional_skip = true;
+            } else {
+                push_go_expectation(&mut skip_conditions, &guards, clean);
+            }
+        } else if is_go_assertion(clean) {
+            let delta = paren_delta(clean);
+            if delta > 0 {
+                active_stmt = Some((clean.to_owned(), false));
                 paren_depth = delta;
             } else {
                 push_go_expectation(&mut expectations, &guards, clean);
             }
         }
     }
-    if let Some(stmt) = active_stmt {
-        push_go_expectation(&mut expectations, &guards, &stmt);
+    if let Some((stmt, is_skip)) = active_stmt {
+        if is_skip {
+            if guards.is_empty() {
+                unconditional_skip = true;
+            } else {
+                push_go_expectation(&mut skip_conditions, &guards, &stmt);
+            }
+        } else {
+            push_go_expectation(&mut expectations, &guards, &stmt);
+        }
     }
-    expectations
+    (unconditional_skip, skip_conditions, expectations)
 }
 
 fn parse_go(source: &str) -> Vec<ParsedTest> {
@@ -1884,22 +1971,20 @@ fn parse_go(source: &str) -> Vec<ParsedTest> {
             continue;
         };
         let mut skipped = false;
+        let mut skip_conditions = Vec::new();
         let mut expectations = Vec::new();
         if let Some(rel_brace) = raw.find('{')
             && let Some(end) = matching_brace(source, line_start + rel_brace, CommentStyle::Go)
         {
             let body = &source[line_start + rel_brace + 1..end - 1];
-            skipped = body.contains("t.Skip(")
-                || body.contains("t.Skipf(")
-                || body.contains("t.SkipNow()");
-            expectations = collect_go_expectations(body);
+            (skipped, skip_conditions, expectations) = collect_go_body(body);
         }
         tests.push(ParsedTest {
             key: name.to_owned(),
             name: name.to_owned(),
             line: line_number(source, line_start),
             skipped,
-            skip_conditions: Vec::new(),
+            skip_conditions,
             expectations,
         });
     }
@@ -2343,5 +2428,36 @@ mod tests {
         let js_pat_diff = diff_file("pat.test.ts", js_pat_base, js_pat_head, None);
         assert_eq!(js_pat_diff.len(), 1);
         assert_eq!(js_pat_diff[0].change, TestChangeKind::ExpectationChanged);
+    }
+
+    #[test]
+    fn rust_param_attrs_multiline_attrs_and_go_skip_predicates_are_tracked() {
+        let tc_base = "#[test_case(1, 2)]\n#[test_case(2, 4)]\nfn doubles(x: i32, y: i32) {\n    assert_eq!(x * 2, y);\n}\n";
+        let tc_head =
+            "#[test_case(1, 2)]\nfn doubles(x: i32, y: i32) {\n    assert_eq!(x * 2, y);\n}\n";
+        let tc_diff = diff_file("cases.rs", tc_base, tc_head, None);
+        assert_eq!(tc_diff.len(), 1);
+        assert_eq!(tc_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let rs_base = "#[rstest]\n#[case(1, 1)]\n#[case(2, 2)]\nfn eq_case(a: i32, b: i32) {\n    assert_eq!(a, b);\n}\n";
+        let rs_head = "#[rstest]\n#[case(1, 1)]\n#[case(2, 3)]\nfn eq_case(a: i32, b: i32) {\n    assert_eq!(a, b);\n}\n";
+        let rs_diff = diff_file("rstest.rs", rs_base, rs_head, None);
+        assert_eq!(rs_diff.len(), 1);
+        assert_eq!(rs_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let ml_base = "#[tokio::test(flavor = \"current_thread\")]\nasync fn runs() {\n    assert_eq!(1, 1);\n}\n";
+        let ml_reformat = "#[tokio::test(\n    flavor = \"current_thread\"\n)]\nasync fn runs() {\n    assert_eq!(1, 1);\n}\n";
+        assert!(diff_file("multi_attr.rs", ml_base, ml_reformat, None).is_empty());
+        let ml_changed = "#[tokio::test(\n    flavor = \"current_thread\"\n)]\nasync fn runs() {\n    assert_eq!(1, 2);\n}\n";
+        let ml_diff = diff_file("multi_attr.rs", ml_base, ml_changed, None);
+        assert_eq!(ml_diff.len(), 1);
+        assert_eq!(ml_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let go_base = "func TestCondSkip(t *testing.T) {\n\tif false { t.Skip(\"later\") }\n\tassert.Equal(t, 1, got)\n}\n";
+        let go_head = "func TestCondSkip(t *testing.T) {\n\tif true { t.Skip(\"later\") }\n\tassert.Equal(t, 1, got)\n}\n";
+        let go_diff = diff_file("skip_test.go", go_base, go_head, None);
+        assert_eq!(go_diff.len(), 1);
+        assert_eq!(go_diff[0].change, TestChangeKind::Skipped);
+        assert_eq!(go_diff[0].test, "TestCondSkip");
     }
 }
