@@ -19,6 +19,8 @@ The owner controls the entire source file, including its front matter, prose, an
 
 The core records new shared refinements in `Refinements/<page_id>.md`. The file holds current facts with their dates, grades, and `line:` references. An external fact needs confirmation from a conversation or a channel before it can appear. The database keeps the source links. If an owner file is marked for a person, it controls that person's summary. The core omits the generated summary on write and skips it on restore.
 
+Each goal area has one shared `concept` page at `areas/area-<hash>.md`, where `<hash>` is the lowercase SHA-256 of the exact area name in UTF-8 and the frontmatter `title` is the NFC-normalized area name. When the person corrects an area's intent, `area_page` (offered in app and goal conversations) copies the person's own message verbatim from `talk.messages` as an `owner`-grade timeline bullet citing `msg:<uid>`, commits it through the Forge, indexes it into `memory.pages` / `memory.lines` / `memory.line_sources`, and records a `memory.corrections` row with `about = 'work'` and `detail` holding `area`, `goal`, and `path`. The tool accepts no sentence from the agent, refuses turns with no message from the person (or goals with no area, or secrets), leaves existing owner prose and frontmatter untouched, and opens no to-do. The person's edits and restores through the Desk stay allowed.
+
 Upgrading alone publishes no existing rows. The core checks the file version before each write. A concurrent owner edit wins. If the owner edits the generated file, automatic writes to it stop until the owner restores a recorded version.
 
 Revert the change in the `brain` repository to restore the previous version. On the next pass the core checks the file digest against `memory.refinement_versions` and reconciles the original lines in the same transaction as `memory.index`. Search stops returning a reverted addition. Reverting the first addition removes the generated file. The index cannot recreate a line whose source is gone. `memory.refine_marks` records the indexed commit so another pass leaves the restored state in place.
@@ -43,6 +45,8 @@ The tool checks the size, secret mask, arguments and source message first. It re
 4. Hold a calculated result (`derived`).
 5. Apply the store's existing checks for similar lines, replacements and protected lines.
 
+Setting `about` to another served agent's exact ID writes the line to `agent:<id>` in the same turn, using the same source, duplicate, `similar`, `replaces`, and `keeps` rules; naming the calling agent or an unserved ID is refused with the served agent IDs.
+
 The local checks recognize common English and Korean command and date forms. They catch arithmetic equations and a new total that sums the whole numbers in the source message. They cannot establish the meaning of every paraphrase or trace calculations across earlier messages.
 
 ## Reading reactions (proposal)
@@ -60,7 +64,7 @@ How strongly and for how long a pushback or a request to stop should shape later
 
 `memory.page_of(subject, own)` finds or creates a page. The subject includes its kind, so `person:b` and `agent:b` stay separate even when the names match. Agent IDs are case-sensitive. `agent:b` and `agent:B` name different pages. With `own = false`, every agent can read the page. With `own = true`, only the caller can read it. For caller `a`, the private page about agent `b` is `agent:b@a`.
 
-If the person tells `a` that agent `b` handles deliveries, the person refiner can keep that fact on `agent:b`. Agent `c` can find it with `search`. The hit names `page:agent:b`. The original conversation stays private. The store accepts a line on a shared agent page only when every source is a message the person sent to the caller. This also applies when a writer adds sources to a line already there.
+If the person tells `a` that agent `b` handles deliveries, `remember` (with `about: b`) or the person refiner can keep that fact on `agent:b`. Agent `c` can find it with `search`. The hit names `page:agent:b`. The original conversation stays private. The store accepts a line on a shared agent page only when every source is a message the person sent to the caller. This also applies when a writer adds sources to a line already there.
 
 ## Context and memory model
 

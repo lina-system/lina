@@ -1763,7 +1763,7 @@ impl<'a> Conversing<'a, '_> {
                     Ok(_) => {}
                     Err(failure) => return Ended::Failed(failure),
                 },
-                Ok(()) = bg_pushes.changed(), if course == Course::Running && self.setup.kind == Kind::App && self.setup.background_ids.is_empty() => {
+                Ok(()) = bg_pushes.changed(), if course == Course::Running && self.setup.kind == Kind::App => {
                     self.push_background().await;
                 }
                 () = tokio::time::sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => {
@@ -2432,7 +2432,7 @@ impl<'a> Conversing<'a, '_> {
     }
 
     async fn push_background(&mut self) {
-        if self.setup.kind != Kind::App || !self.setup.background_ids.is_empty() {
+        if self.setup.kind != Kind::App {
             return;
         }
         let items = match super::background::pending_for_conversation(
@@ -2593,7 +2593,8 @@ impl<'a> Conversing<'a, '_> {
         if !self.setup.background_ids.is_empty() {
             self.sent_background
                 .extend(self.setup.background_ids.iter().copied());
-        } else if self.setup.kind == Kind::App {
+        }
+        if self.setup.kind == Kind::App {
             self.push_background().await;
         }
         Ok(said)

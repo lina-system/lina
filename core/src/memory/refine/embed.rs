@@ -16,6 +16,7 @@ const DUE: &str = "WITH raw AS (
         {records}
         UNION ALL SELECT 'sum', summary_id, text, made_at FROM memory.summaries
         UNION ALL SELECT 'line', l.line_id, l.text, l.made_at FROM memory.lines AS l
+            WHERE l.state IN ('current', 'contested')
         UNION ALL SELECT 'page', p.page_id, p.title || ' ' || p.compiled_truth, p.compiled_at FROM memory.pages AS p
     ), newest AS (
         SELECT raw.kind, raw.item_id, left(raw.body, $2) AS body, md5(raw.body) AS digest,
@@ -105,6 +106,10 @@ impl Batch {
         vectors: &[Vec<f32>],
     ) -> Result<(), StoreError> {
         for (row, vector) in self.rows.iter().zip(vectors) {
+            let line = row.kind == "line";
+            if line {
+                tx.batch_execute("SAVEPOINT embed_line").await?;
+            }
             tx.execute(
                 PUT,
                 &[
@@ -116,6 +121,21 @@ impl Batch {
                 ],
             )
             .await?;
+            if line {
+                // put_vector locks the line FOR SHARE as the owner; recheck after it returns so a
+                // line replaced or ended while embedding keeps no vector, without changing put_vector
+                // for callers that seed inactive lines directly.
+                let active = tx
+                    .query_opt(
+                        "SELECT 1 FROM memory.lines WHERE line_id = $1 AND state IN ('current', 'contested')",
+                        &[&row.item],
+                    )
+                    .await?;
+                if active.is_none() {
+                    tx.batch_execute("ROLLBACK TO SAVEPOINT embed_line").await?;
+                }
+                tx.batch_execute("RELEASE SAVEPOINT embed_line").await?;
+            }
         }
         Ok(())
     }

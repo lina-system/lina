@@ -5,6 +5,8 @@ use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
+#[path = "engine_local/admission.rs"]
+mod admission;
 #[path = "engine_local/background.rs"]
 mod background;
 #[path = "engine_local/cache_breaks.rs"]

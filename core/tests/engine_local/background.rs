@@ -587,3 +587,115 @@ async fn hosted_stop_cancels_running_detached_job_without_waking() {
         1
     );
 }
+
+#[tokio::test]
+async fn wake_turn_delivers_newly_queued_result_at_next_tool_boundary() {
+    let stand_in = StandIn::new("engine-bg", "wake-fresh");
+    let (db, _magpie, core, store) = start_server("wake_fresh", &stand_in).await;
+    let owner = owner_client(&db).await;
+    let agent = AgentId::new("alpha");
+    let release_file = stand_in.home.join("release-wake-fresh");
+    let _ = std::fs::remove_file(&release_file);
+    let subagent_line = json!({
+        "type": "message",
+        "id": "sub_wake_j2",
+        "message": {"role": "assistant", "content": [{"type": "text", "text": "Finding two."}]}
+    })
+    .to_string();
+    let detached_task = format!(
+        "await:{}",
+        json!([
+            {"type": "wait", "file": release_file.to_str().unwrap()},
+            {"type": "line", "line": subagent_line},
+            {"type": "settled", "says": 1, "outcome": "completed"}
+        ])
+    );
+    stand_in.next(&[
+        json!({
+            "type": "detach_task",
+            "id": "d_wake",
+            "call": "call_wake",
+            "label": "Second job",
+            "task": detached_task,
+            "context": ""
+        }),
+        json!({"type": "wait", "for": "detach_accepted"}),
+        answer_frame("a1", Some(1), "Started second job."),
+    ]);
+    let _ = send_talk(&core, "Hello").await;
+    wait_until("turn 1 completes", async || {
+        (scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM talk.turns WHERE state = 'complete'",
+            &[],
+        )
+        .await
+            == 1)
+            .then_some(())
+    })
+    .await;
+    let accepted = stand_in.of("detach_accepted").into_iter().next().unwrap();
+    let j2 = Uuid::parse_str(accepted["job_id"].as_str().unwrap()).unwrap();
+    let conv: Uuid = scalar(
+        &owner,
+        "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'",
+        &[],
+    )
+    .await;
+    let turn1: Uuid = scalar(
+        &owner,
+        "SELECT turn_id FROM talk.turns ORDER BY seq LIMIT 1",
+        &[],
+    )
+    .await;
+
+    let user_line = json!({
+        "type": "message",
+        "id": "u_wake",
+        "message": {"role": "user", "content": [{"type": "text", "text": "opener"}]}
+    })
+    .to_string();
+    stand_in.next(&[
+        json!({"type": "line", "line": user_line}),
+        json!({"type": "wait", "for": "background_result"}),
+        answer_frame("a2", Some(2), "Both findings delivered."),
+    ]);
+
+    let bg = Background::default();
+    let j1 = background::start_job(&store, &agent, conv, turn1, None, "cw1", "First wake job")
+        .await
+        .unwrap();
+    assert!(
+        background::observe_and_queue(&store, &bg, &agent, j1, Ok("Finding one.".into()))
+            .await
+            .unwrap()
+    );
+    let wake_turn_id = wait_until(
+        "wake turn starts and marks opener j1 delivered",
+        async || {
+            let rec = background::job(&store, &agent, j1).await.unwrap()?;
+            (rec.state == "delivered")
+                .then_some(rec.delivery_turn_id)
+                .flatten()
+        },
+    )
+    .await;
+
+    // Release the real detached subagent while the wake turn is running; it uses core's real
+    // `services.background` notifier and must reach the active wake turn without duplicating j1.
+    std::fs::write(&release_file, "go").unwrap();
+    let r2 = wait_until("second job delivered to active wake turn", async || {
+        let rec = background::job(&store, &agent, j2).await.unwrap()?;
+        (rec.state == "delivered").then_some(rec)
+    })
+    .await;
+    assert_eq!(r2.delivery_turn_id, Some(wake_turn_id));
+    let pushed = stand_in.of("background_result");
+    assert_eq!(pushed.len(), 1);
+    assert_eq!(pushed[0]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(pushed[0]["items"][0]["id"], j2.to_string());
+    assert_eq!(
+        scalar::<i64>(&owner, "SELECT count(*) FROM talk.turns", &[]).await,
+        2
+    );
+}

@@ -1458,6 +1458,41 @@ async fn the_wider_vectors_migration_keeps_every_stored_vector_and_goes_on_servi
 }
 
 #[tokio::test]
+async fn the_inactive_line_vectors_migration_keeps_existing_rows_and_drops_on_state_change() {
+    let (store, c) = store_below(&number_of("_lines_drop_inactive_vector.sql")).await;
+    batch! { c, "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
+            VALUES ('person:owner', '*', 'person', 'owner', '', 'owner');
+        INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+            VALUES ('*', 'person:owner', current_date, 'agent', 'old fact'),
+                   ('*', 'person:owner', current_date, 'agent', 'live fact');
+        INSERT INTO memory.embeddings (kind, item_id, agent_id, model, dim, embedding)
+            SELECT 'line', line_id, agent_id, 'm', 1024,
+                (SELECT array_agg((n = 1)::int::real ORDER BY n)::vector FROM generate_series(1, 1024) AS n)
+            FROM memory.lines;
+        INSERT INTO memory.embeddings_2048 (kind, item_id, agent_id, model, embedding)
+            SELECT 'line', line_id, agent_id, 'm',
+                (SELECT array_agg((n = 1)::int::real ORDER BY n)::halfvec FROM generate_series(1, 2048) AS n)
+            FROM memory.lines;" };
+    let old: i64 = q1! { c, "SELECT line_id FROM memory.lines WHERE text = 'old fact'" };
+    let live: i64 = q1! { c, "SELECT line_id FROM memory.lines WHERE text = 'live fact'" };
+    let snapshot = "SELECT (SELECT md5(string_agg(l::text, '' ORDER BY l.line_id)) FROM memory.lines AS l)
+        || (SELECT md5(string_agg(e::text, '' ORDER BY e.item_id)) FROM memory.embeddings AS e)
+        || (SELECT md5(string_agg(e::text, '' ORDER BY e.item_id)) FROM memory.embeddings_2048 AS e)";
+    let before: String = q1! { c, snapshot };
+    store.migrate("lina");
+    let after: String = q1! { c, snapshot };
+    eq! { after, before };
+    ex! { c, "UPDATE memory.lines SET state = 'replaced', replaced_by = $2 WHERE line_id = $1", old, live };
+    let counts =
+        "SELECT (SELECT count(*) FROM memory.embeddings WHERE kind = 'line' AND item_id = $1),
+        (SELECT count(*) FROM memory.embeddings_2048 WHERE kind = 'line' AND item_id = $1)";
+    let row_old = c.query_one(counts, &[&old]).await.unwrap();
+    let row_live = c.query_one(counts, &[&live]).await.unwrap();
+    eq! { (row_old.get::<_, i64>(0), row_old.get::<_, i64>(1)), (0, 0) };
+    eq! { (row_live.get::<_, i64>(0), row_live.get::<_, i64>(1)), (1, 1) };
+}
+
+#[tokio::test]
 async fn the_world_events_migration_keeps_existing_world_rows_and_protects_new_tables() {
     let (store, c) = store_below(&number_of("_world_events.sql")).await;
     batch! { c, "INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha'), ('beta', 'test-model', 'Beta');
