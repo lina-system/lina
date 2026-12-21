@@ -944,3 +944,174 @@ async fn run_cycle_pins_generation_across_steps_and_pending_schedule_stops_promp
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn stale_friendship_or_observation_withdrawn_mid_flight_cancels_commit() {
+    let (db, owner) = open_owner("world_runner_stale_source").await;
+    seed_agents(
+        &owner,
+        &[
+            ("alpha", "Alpha", "Botany", "Warm."),
+            ("beta", "Beta", "Transit", "Direct."),
+        ],
+    )
+    .await;
+    let (owner_store, app_store) = stores(&db).await;
+
+    let mut oc = owner_store.client().await.unwrap();
+    let otx = oc.transaction().await.unwrap();
+    friendships::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
+        .await
+        .unwrap();
+    otx.commit().await.unwrap();
+
+    let (release_pair, gate_pair) = mpsc::channel();
+    let (release_day, gate_day) = mpsc::channel();
+    let magpie = Magpie::start(vec![
+        json_reply(json!({
+            "summary": "Initial cafe sketching talk.",
+            "participant_views": {"alpha": "Met beta at the cafe.", "beta": "Brief chat."},
+            "peer_updates": [{"agent_id": "alpha", "peer_agent_id": "beta", "effect": "closer", "note": "Old cafe note."}]
+        })),
+        Reply::Gated(
+            vec![
+                json!({
+                    "summary": "Follow-up echoing stale friendship.",
+                    "participant_views": {"alpha": "Restored old note.", "beta": "Okay."},
+                    "peer_updates": [{"agent_id": "alpha", "peer_agent_id": "beta", "effect": "closer", "note": "Restored from old cafe note."}]
+                })
+                .to_string(),
+            ],
+            gate_pair,
+        ),
+        json_reply(json!({
+            "summary": "Second event to withdraw during day_generation.",
+            "participant_views": {"alpha": "Saw rain on the canal.", "beta": "Saw rain."},
+            "peer_updates": []
+        })),
+        Reply::Gated(
+            vec![
+                json!({
+                    "cause": "stale_reflection",
+                    "summary": "Should not commit after source withdrawal.",
+                    "detail": "Echoed withdrawn rain event without made_from.",
+                    "made_from": []
+                })
+                .to_string(),
+            ],
+            gate_day,
+        ),
+    ]);
+    let runner = Arc::new(runner_for(owner_store, app_store.clone(), &magpie));
+
+    // Seed day-1 exchange creating alpha -> beta friendship (note: "Old cafe note.").
+    let day1 = runner
+        .run_pair_exchange(&ExchangeSpec {
+            occurred_at_rfc3339: "2026-12-01T09:00:00Z".into(),
+            participants: vec!["alpha".into(), "beta".into()],
+            cause: "day1_cafe".into(),
+            topic: "sketching".into(),
+            caused_by_event_id: None,
+            made_from: Vec::new(),
+            trust_grade: TrustGrade::External,
+        })
+        .await
+        .unwrap();
+    let day1_ev = match day1 {
+        ExchangeOutcome::Committed { result, .. } => result.event.event_id,
+        other => panic!("expected Committed day1, got {other:?}"),
+    };
+
+    // Start day-2 pair_exchange whose prompt carries "Old cafe note."; withdraw day-1 mid-flight.
+    let pair_runner = Arc::clone(&runner);
+    let inflight_pair = tokio::spawn(async move {
+        pair_runner
+            .run_pair_exchange(&ExchangeSpec {
+                occurred_at_rfc3339: "2026-12-02T09:00:00Z".into(),
+                participants: vec!["alpha".into(), "beta".into()],
+                cause: "day2_followup".into(),
+                topic: "follow up".into(),
+                caused_by_event_id: None,
+                made_from: Vec::new(),
+                trust_grade: TrustGrade::External,
+            })
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(
+        magpie.requests()[1].body["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Old cafe note.")
+    );
+    let wtx = oc.transaction().await.unwrap();
+    events::withdraw_event(&wtx, day1_ev, Some(1), Some("2026-12-02T09:05:00Z"))
+        .await
+        .unwrap();
+    wtx.commit().await.unwrap();
+    release_pair.send(()).unwrap();
+    assert_eq!(
+        inflight_pair.await.unwrap().unwrap(),
+        ExchangeOutcome::CancelledStaleSource
+    );
+
+    let alpha_beta = app_store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            friendships::list_for_agent(tx).await
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|f| f.peer_agent_id == "beta")
+        .unwrap();
+    assert_eq!(alpha_beta.stance, Stance::Acquaintance);
+    assert_eq!(alpha_beta.direct_event_count, 0);
+    assert_eq!(alpha_beta.note, "");
+
+    // Repeat for day_generation when an input observation is withdrawn mid-flight (made_from: []).
+    let ev2 = runner
+        .run_pair_exchange(&ExchangeSpec {
+            occurred_at_rfc3339: "2026-12-03T09:00:00Z".into(),
+            participants: vec!["alpha".into(), "beta".into()],
+            cause: "day3_rain".into(),
+            topic: "rain".into(),
+            caused_by_event_id: None,
+            made_from: Vec::new(),
+            trust_grade: TrustGrade::External,
+        })
+        .await
+        .unwrap();
+    let ev2_id = match ev2 {
+        ExchangeOutcome::Committed { result, .. } => result.event.event_id,
+        other => panic!("expected Committed ev2, got {other:?}"),
+    };
+    let day_runner = Arc::clone(&runner);
+    let inflight_day = tokio::spawn(async move {
+        day_runner
+            .run_day_generation(&DaySpec {
+                agent: "alpha".into(),
+                occurred_at_rfc3339: "2026-12-04T09:00:00Z".into(),
+                hint: None,
+            })
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let wtx = oc.transaction().await.unwrap();
+    events::withdraw_event(&wtx, ev2_id, Some(1), Some("2026-12-04T09:05:00Z"))
+        .await
+        .unwrap();
+    wtx.commit().await.unwrap();
+    release_day.send(()).unwrap();
+    assert_eq!(
+        inflight_day.await.unwrap().unwrap(),
+        DayOutcome::CancelledStaleSource
+    );
+    assert_eq!(
+        count_of(
+            &owner,
+            "SELECT count(*) FROM world.shared_events WHERE state = 'active'"
+        )
+        .await,
+        0
+    );
+}

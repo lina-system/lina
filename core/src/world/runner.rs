@@ -320,6 +320,7 @@ impl WorldRunner {
 
         let allowed_participants: BTreeSet<String> = participants.iter().cloned().collect();
         let mut participant_prompts = Vec::with_capacity(participants.len());
+        let mut expected_friendships: Vec<(String, String, i32)> = Vec::new();
         for name in &participants {
             let id = AgentId::new(name.clone());
             let (profile, peers) = self
@@ -334,7 +335,14 @@ impl WorldRunner {
             let known_peers = peers
                 .into_iter()
                 .filter(|f| f.agent_id == *name && allowed_participants.contains(&f.peer_agent_id))
-                .map(friendship_prompt)
+                .map(|f| {
+                    expected_friendships.push((
+                        f.agent_id.clone(),
+                        f.peer_agent_id.clone(),
+                        f.revision,
+                    ));
+                    friendship_prompt(f)
+                })
                 .collect();
             participant_prompts.push(PairParticipantPrompt {
                 agent_id: name.clone(),
@@ -344,6 +352,7 @@ impl WorldRunner {
                 known_peers,
             });
         }
+        expected_friendships.sort();
 
         let input = serde_json::to_string(&PairExchangeInput {
             occurred_at: spec.occurred_at_rfc3339.trim(),
@@ -391,15 +400,16 @@ impl WorldRunner {
 
         let mut oc = self.owner_store.client().await?;
         let tx = oc.transaction().await?;
-        let committed = friendships::record_private_exchange(
+        let committed = commit_exchange_event(
             &tx,
-            Some(generation),
+            generation,
             &event,
             &draft.peer_updates,
+            &expected_friendships,
         )
         .await;
         match committed {
-            Ok(result) => {
+            Ok(Some(result)) => {
                 tx.commit().await?;
                 Ok(ExchangeOutcome::Committed {
                     activity,
@@ -408,6 +418,7 @@ impl WorldRunner {
                     result,
                 })
             }
+            Ok(None) => Ok(ExchangeOutcome::CancelledStaleSource),
             Err(error) => match classify_commit_rejection(&error) {
                 Some(CommitRejection::Disabled) => Ok(ExchangeOutcome::CancelledDisabled),
                 Some(CommitRejection::StaleGeneration) => {
@@ -460,12 +471,14 @@ impl WorldRunner {
             .await?;
 
         let mut allowed_refs = BTreeSet::new();
+        let mut expected_observations: Vec<(Uuid, i32)> = Vec::new();
         let obs_prompts: Vec<ObservationPrompt> = observations
             .into_iter()
             .filter(|obs| obs.agent_id == agent_name)
             .map(|obs| {
                 let event_ref = events::event_source_ref(obs.event_id, obs.event_revision);
                 allowed_refs.insert(event_ref.clone());
+                expected_observations.push((obs.observation_id, obs.event_revision));
                 ObservationPrompt {
                     event_ref,
                     how: obs.how,
@@ -476,11 +489,21 @@ impl WorldRunner {
                 }
             })
             .collect();
+        expected_observations.sort();
+        let mut expected_friendships: Vec<(String, String, i32)> = Vec::new();
         let friendship_prompts: Vec<FriendshipPrompt> = friendships
             .into_iter()
             .filter(|f| f.agent_id == agent_name)
-            .map(friendship_prompt)
+            .map(|f| {
+                expected_friendships.push((
+                    f.agent_id.clone(),
+                    f.peer_agent_id.clone(),
+                    f.revision,
+                ));
+                friendship_prompt(f)
+            })
             .collect();
+        expected_friendships.sort();
 
         let hint = spec
             .hint
@@ -535,9 +558,16 @@ impl WorldRunner {
 
         let mut oc = self.owner_store.client().await?;
         let tx = oc.transaction().await?;
-        let committed = commit_day_event(&tx, generation, &event).await;
+        let committed = commit_day_event(
+            &tx,
+            generation,
+            &event,
+            &expected_observations,
+            &expected_friendships,
+        )
+        .await;
         match committed {
-            Ok(event) => {
+            Ok(Some(event)) => {
                 tx.commit().await?;
                 Ok(DayOutcome::Committed {
                     activity,
@@ -546,6 +576,7 @@ impl WorldRunner {
                     event,
                 })
             }
+            Ok(None) => Ok(DayOutcome::CancelledStaleSource),
             Err(error) => match classify_commit_rejection(&error) {
                 Some(CommitRejection::Disabled) => Ok(DayOutcome::CancelledDisabled),
                 Some(CommitRejection::StaleGeneration) => Ok(DayOutcome::CancelledStaleGeneration),
@@ -904,24 +935,129 @@ fn friendship_prompt(f: Friendship) -> FriendshipPrompt {
     }
 }
 
-async fn commit_day_event(
+async fn friendships_match(
+    tx: &Transaction<'_>,
+    participants: &[String],
+    expected: &[(String, String, i32)],
+) -> Result<bool, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT agent_id, peer_agent_id, revision
+             FROM world.friendships
+             WHERE agent_id = ANY($1) AND peer_agent_id = ANY($1)
+             ORDER BY agent_id, peer_agent_id",
+            &[&participants],
+        )
+        .await?;
+    let current: Vec<(String, String, i32)> = rows
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    Ok(current == expected)
+}
+
+async fn agent_friendships_match(
+    tx: &Transaction<'_>,
+    agent: &str,
+    expected: &[(String, String, i32)],
+) -> Result<bool, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT agent_id, peer_agent_id, revision
+             FROM world.friendships
+             WHERE agent_id = $1
+             ORDER BY agent_id, peer_agent_id",
+            &[&agent],
+        )
+        .await?;
+    let current: Vec<(String, String, i32)> = rows
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    Ok(current == expected)
+}
+
+async fn observations_match(
+    tx: &Transaction<'_>,
+    agent: &str,
+    expected: &[(Uuid, i32)],
+) -> Result<bool, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT observation_id, event_revision
+             FROM world.observations
+             WHERE agent_id = $1 AND state = 'active'
+             ORDER BY observation_id, event_revision",
+            &[&agent],
+        )
+        .await?;
+    let current: Vec<(Uuid, i32)> = rows
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    Ok(current == expected)
+}
+
+async fn commit_exchange_event(
     tx: &Transaction<'_>,
     expected_generation: i64,
     event: &NewEvent,
-) -> Result<CommittedEvent, StoreError> {
-    // Follow the 0345 lock order: engine_state FOR UPDATE -> events -> advance_processed_at.
+    peer_updates: &[PeerUpdate],
+    expected_friendships: &[(String, String, i32)],
+) -> Result<Option<ExchangeResult>, StoreError> {
+    // Match 0345/0340 lock order (engine_state FOR UPDATE -> shared_events.graph) so no concurrent
+    // correction, withdrawal, or friendship write can land between revalidation and commit.
     tx.execute(
         "SELECT world.require_active_generation($1, $2::text::timestamptz)",
         &[&expected_generation, &event.occurred_at_rfc3339],
     )
     .await?;
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('world.shared_events.graph', 0))",
+        &[],
+    )
+    .await?;
+    if !friendships_match(tx, &event.participants, expected_friendships).await? {
+        return Ok(None);
+    }
+    Ok(Some(
+        friendships::record_private_exchange(tx, Some(expected_generation), event, peer_updates)
+            .await?,
+    ))
+}
+
+async fn commit_day_event(
+    tx: &Transaction<'_>,
+    expected_generation: i64,
+    event: &NewEvent,
+    expected_observations: &[(Uuid, i32)],
+    expected_friendships: &[(String, String, i32)],
+) -> Result<Option<CommittedEvent>, StoreError> {
+    // Follow the 0345/0340 lock order: engine_state FOR UPDATE -> shared_events.graph -> events ->
+    // advance_processed_at.
+    tx.execute(
+        "SELECT world.require_active_generation($1, $2::text::timestamptz)",
+        &[&expected_generation, &event.occurred_at_rfc3339],
+    )
+    .await?;
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('world.shared_events.graph', 0))",
+        &[],
+    )
+    .await?;
+    let agent = &event.participants[0];
+    if !observations_match(tx, agent, expected_observations).await?
+        || !agent_friendships_match(tx, agent, expected_friendships).await?
+    {
+        return Ok(None);
+    }
     let committed = events::commit_event(tx, event).await?;
     tx.execute(
         "SELECT world.advance_processed_at($1::text::timestamptz)",
         &[&event.occurred_at_rfc3339],
     )
     .await?;
-    Ok(committed)
+    Ok(Some(committed))
 }
 
 fn classify_commit_rejection(error: &StoreError) -> Option<CommitRejection> {
