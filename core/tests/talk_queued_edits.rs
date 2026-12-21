@@ -1104,3 +1104,94 @@ async fn startup_recovery_cancels_stale_holds_and_marks_draft_carried() {
     assert_eq!(cancel_res.status(), 200);
     assert_eq!(cancel_res.json::<Value>().await.unwrap()["replayed"], true);
 }
+
+#[tokio::test]
+async fn saving_goal_edit_refreshes_later_queued_goal_digests() {
+    let (_db, store, _magpie, core) = setup("talk_queued_goal_digest_refresh").await;
+    let alpha = AgentId::new("alpha");
+    let goal_conv = Uuid::new_v4();
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'sys')",
+                &[&goal_conv],
+            )
+            .await?;
+            lina_core::goals::goal_open(
+                tx,
+                &alpha,
+                goal_conv,
+                "Trip plan",
+                "Plan the trip",
+                None,
+                None,
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let (_, _, first_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        goal_conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 11:00 UTC]\n\nOriginal goal draft",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Original goal draft"}]}}),
+    )
+    .await;
+    let (_, _, digest_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        goal_conv,
+        "queued",
+        "user",
+        "[LINA goal 2026-12-21 11:01 UTC]\n\nGoal: Trip plan\nEarlier in this conversation:\n- person: Original goal draft\n\nWhy you are woken: The person sent a message.",
+        json!({"note": {}, "digest": {}}),
+    )
+    .await;
+
+    let hold: Value = post_edit(&core, "alpha", &first_uid, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let edit_id = hold["edit_id"].as_str().unwrap();
+    let saved = post_edit(
+        &core,
+        "alpha",
+        &first_uid,
+        "save",
+        json!({
+            "edit_id": edit_id,
+            "parts": [{"type": "text", "text": "Replaced goal instruction"}]
+        }),
+    )
+    .await;
+    assert_eq!(saved.status(), 200);
+
+    let refreshed: String = store
+        .scoped(&alpha, async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT content FROM talk.messages WHERE uid = $1",
+                    &[&digest_uid],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert!(
+        refreshed.contains("Replaced goal instruction"),
+        "{refreshed}"
+    );
+    assert!(!refreshed.contains("Original goal draft"), "{refreshed}");
+    assert!(
+        refreshed.contains("Why you are woken: The person sent a message."),
+        "{refreshed}"
+    );
+}

@@ -484,6 +484,16 @@ pub(crate) async fn chat(
     }
 }
 
+pub(crate) async fn render_digest(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+    turn: Uuid,
+    budget: usize,
+) -> Result<(String, Value), StoreError> {
+    let (body, sizes) = digest(tx, goal, turn, budget).await?;
+    Ok((body, json!(sizes)))
+}
+
 async fn digest(
     tx: &Transaction<'_>,
     goal: &Goal,

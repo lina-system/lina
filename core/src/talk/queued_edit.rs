@@ -62,6 +62,23 @@ const UPDATE_OUTSIDE: &str = "UPDATE talk.messages
          native = $3
      WHERE message_id = $1";
 const DELETE_OUTSIDE: &str = "DELETE FROM talk.messages WHERE message_id = $1";
+const CONVERSATION_PROMPT: &str =
+    "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1";
+const QUEUED_GOAL_DIGESTS: &str = "SELECT t.turn_id, m.message_id, m.content
+     FROM talk.turns AS t
+     JOIN talk.messages AS m ON m.turn_id = t.turn_id
+     WHERE t.conversation_id = $1
+       AND t.state = 'queued'
+       AND t.seq > (SELECT seq FROM talk.turns WHERE turn_id = $2)
+       AND m.role = 'user'
+       AND m.native ? 'digest'
+     ORDER BY t.seq, m.message_id
+     FOR UPDATE OF t";
+const UPDATE_DIGEST: &str = "UPDATE talk.messages
+     SET content = $2,
+         content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'),
+         native = jsonb_set(native, '{digest}', $3::jsonb)
+     WHERE message_id = $1";
 const STORED_MESSAGE_TEXT: &str =
     "SELECT content, native -> 'input' FROM talk.messages WHERE agent_id = $1 AND uid = $2";
 const TURN_DISPATCH_STATE: &str =
@@ -405,6 +422,7 @@ pub(crate) async fn save(
                 return Ok(Err(EditError::UnknownAgent));
             };
             let timezone: String = agent_row.get("timezone");
+            let context_window: i32 = agent_row.get("context_window");
             let Some(edit) = tx.query_opt(LOCK_EDIT, &[&edit_id]).await? else {
                 return Ok(Err(missing_edit_error(tx, agent, message_uid).await?));
             };
@@ -428,6 +446,7 @@ pub(crate) async fn save(
             let message_id: i64 = msg.get("message_id");
             let turn_id: Uuid = msg.get("turn_id");
             let conversation_id: Uuid = msg.get("conversation_id");
+            let conversation_kind: String = msg.get("conversation_kind");
             let existing_content: String = msg.get("content");
             let existing_native: Option<tokio_postgres::types::Json<Value>> = msg.get("native");
             let role: &str = msg.get("role");
@@ -504,6 +523,9 @@ pub(crate) async fn save(
                 }
                 (None, None) => {}
             }
+            if conversation_kind == "goal" {
+                refresh_queued_goal_digests(tx, conversation_id, turn_id, context_window).await?;
+            }
             tx.execute(FINISH_EDIT, &[&edit_id, &"saved"]).await?;
             events::append(tx, agent).await?;
             Ok(Ok(EditOutcome::Saved {
@@ -556,6 +578,48 @@ pub(crate) async fn cancel(
             }
         })
         .await?
+}
+
+async fn refresh_queued_goal_digests(
+    tx: &Transaction<'_>,
+    conversation_id: Uuid,
+    edited_turn_id: Uuid,
+    context_window: i32,
+) -> Result<(), StoreError> {
+    let Some(goal) = crate::goals::session::of_conversation(tx, conversation_id).await? else {
+        return Ok(());
+    };
+    let rows = tx
+        .query(QUEUED_GOAL_DIGESTS, &[&conversation_id, &edited_turn_id])
+        .await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let system: String = tx
+        .query_one(CONVERSATION_PROMPT, &[&conversation_id])
+        .await?
+        .get(0);
+    let window = usize::try_from(context_window).unwrap_or(0);
+    for row in rows {
+        let later_turn: Uuid = row.get(0);
+        let digest_id: i64 = row.get(1);
+        let content: String = row.get(2);
+        let Some((header, rest)) = content.split_once("\n\n") else {
+            continue;
+        };
+        let Some((_, why)) = rest.rsplit_once("\n\nWhy you are woken: ") else {
+            continue;
+        };
+        let budget = window.saturating_sub(
+            system.len() + header.len() + "\n\n\n\nWhy you are woken: ".len() + why.len(),
+        );
+        let (new_digest, sizes_json) =
+            crate::goals::session::render_digest(tx, &goal, later_turn, budget).await?;
+        let new_content = format!("{header}\n\n{new_digest}\n\nWhy you are woken: {why}");
+        tx.execute(UPDATE_DIGEST, &[&digest_id, &new_content, &sizes_json])
+            .await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn turn_is_held(tx: &Transaction<'_>, turn_id: Uuid) -> Result<bool, StoreError> {
