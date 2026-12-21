@@ -64,6 +64,7 @@ impl ToolPackage {
                 "goal_set",
                 "open",
                 "plan",
+                "rule",
                 "search",
                 "todo_open",
                 "verify",
@@ -905,6 +906,7 @@ mod tests {
 
         let essential = |package: ToolPackage, names: &[&str]| names.iter().filter(|n| package.load_mode(n) == ToolLoadMode::Essential).count();
         assert_eq!(essential(ToolPackage::Conversation, &["clarify", "goal_open", "kind", "open", "remember", "search", "todo_open", "plan", "lina_open", "bash"]), 7);
+        assert_eq!(ToolPackage::Goal.load_mode("rule"), ToolLoadMode::Essential);
         assert_eq!(essential(ToolPackage::Goal, &["goal_set", "open", "plan", "search", "todo_open", "verify", "clarify", "remember", "lina_recall"]), 6);
         assert_eq!(essential(ToolPackage::Worker, &["lina_recall", "lina_open", "lina_act", "open", "search", "bash"]), 3);
     }

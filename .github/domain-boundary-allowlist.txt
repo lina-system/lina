@@ -361,7 +361,7 @@ storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read go
 storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.tasks
 storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read talk.turns
 storage/postgres/migrations/0276_memory_reads.sql:memory.line_readable read talk.messages
-storage/postgres/migrations/0276_memory_reads.sql:memory.rule_readable read talk.messages
+storage/postgres/migrations/0353_goal_scoped_rules.sql:memory.rule_readable read talk.messages
 storage/postgres/migrations/0276_memory_reads.sql:memory.span_readable read talk.messages
 storage/postgres/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_accounts
 storage/postgres/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_messages
@@ -381,9 +381,9 @@ storage/postgres/migrations/0312_search_width_cast.sql:memory.search read talk.m
 storage/postgres/migrations/0313_handoff_work.sql:goals.bound_display read talk.conversations
 storage/postgres/migrations/0313_handoff_work.sql:goals.bound_display read talk.messages
 storage/postgres/migrations/0313_handoff_work.sql:goals.bound_display read talk.turns
-storage/postgres/migrations/0313_handoff_work.sql:goals.handoff_view read memory.standing_rules
-storage/postgres/migrations/0313_handoff_work.sql:goals.handoff_view read talk.messages
-storage/postgres/migrations/0313_handoff_work.sql:goals.handoff_view read world.agents
+storage/postgres/migrations/0353_goal_scoped_rules.sql:goals.handoff_view read memory.standing_rules
+storage/postgres/migrations/0353_goal_scoped_rules.sql:goals.handoff_view read talk.messages
+storage/postgres/migrations/0353_goal_scoped_rules.sql:goals.handoff_view read world.agents
 storage/postgres/migrations/0317_agent_pages.sql:memory.write_line read talk.messages
 storage/postgres/migrations/0320_receipt_tokens_at_least.sql:goals.goal_receipts read talk.turns
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_check_order read talk.messages

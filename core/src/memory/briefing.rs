@@ -6,6 +6,7 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::memory::trust;
+use crate::permissions::floor::FLOOR;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::text::one_line;
 
@@ -31,10 +32,19 @@ const ABOUT_SHARED_HEADING: &str = "From the person:";
 const ABOUT_PRIVATE_HEADING: &str = "Your notes:";
 const OPENING: &str = "What you know of the person, as it stood when this prompt was last written.";
 
-const RULES: &str = "SELECT rule_id, version, statement, to_char(said_at AT TIME ZONE coalesce((SELECT timezone FROM world.agents WHERE agent_id = $1), 'UTC'), 'YYYY-MM-DD')
-    FROM memory.standing_rules WHERE kind = 'conduct' AND status = ANY($2) AND scope IN ('all', 'agent')
+const RULES: &str = "SELECT rule_id, version, statement, to_char(said_at AT TIME ZONE coalesce((SELECT timezone FROM world.agents WHERE agent_id = $1), 'UTC'), 'YYYY-MM-DD'), scope
+    FROM memory.standing_rules
+    WHERE kind = 'conduct' AND status = ANY($2)
+      AND (scope IN ('all', 'agent') OR ($3::text IS NOT NULL AND scope = 'place' AND place_ref = $3))
       AND ('replaced' = ANY($2) OR outcome NOT IN ('encoded', 'harmful'))
-    ORDER BY (status = 'active') DESC, scope <> 'all', said_at, rule_id, version DESC";
+    ORDER BY (status = 'active') DESC,
+      CASE WHEN $3::text IS NULL THEN (scope <> 'all')::int
+           ELSE CASE scope WHEN 'place' THEN 0 WHEN 'agent' THEN 1 ELSE 2 END END,
+      CASE WHEN $3::text IS NOT NULL THEN said_at END DESC,
+      CASE WHEN $3::text IS NULL THEN said_at END ASC,
+      CASE WHEN $3::text IS NOT NULL THEN rule_id END DESC,
+      CASE WHEN $3::text IS NULL THEN rule_id END ASC,
+      version DESC";
 const MARKED: &str = "SELECT slug, compiled_truth, to_char(compiled_at AT TIME ZONE (SELECT timezone FROM world.agents WHERE agent_id = $1), 'YYYY-MM-DD')
     FROM memory.pages WHERE type = 'person' AND marked_person = 'owner' AND path IS NOT NULL ORDER BY slug";
 const OWN_PAGE: &str =
@@ -103,16 +113,62 @@ pub async fn render(tx: &Transaction<'_>, agent: &AgentId) -> Result<Briefing, S
     })
 }
 
+pub async fn render_for_goal(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    goal: Uuid,
+) -> Result<Briefing, StoreError> {
+    let (rules, rule_receipts) = rules_with_receipts_for_goal(tx, agent, goal).await?;
+    Ok(Briefing {
+        rules,
+        rule_receipts,
+        person: person(tx, agent).await?,
+        relationship: relationship(tx).await?,
+        self_card: agent_card(tx, agent, agent).await?,
+    })
+}
+
 pub async fn rules(tx: &Transaction<'_>, agent: &AgentId) -> Result<String, StoreError> {
     Ok(rules_with_receipts(tx, agent).await?.0)
+}
+
+pub async fn rules_for_goal(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    goal: Uuid,
+) -> Result<String, StoreError> {
+    Ok(rules_with_receipts_for_goal(tx, agent, goal).await?.0)
+}
+
+pub(crate) fn goal_place(goal: Uuid) -> String {
+    format!("goal:{goal}")
 }
 
 fn rule_line(statement: &str, date: &str) -> String {
     format!("- {} ({date})", one_line(statement))
 }
 
+fn goal_rule_line(statement: &str, date: &str) -> String {
+    format!("- {} (for this goal, {date})", one_line(statement))
+}
+
 pub(crate) fn rule_fits(statement: &str) -> bool {
-    listed(&[rule_line(statement, "YYYY-MM-DD")]).1 == 1
+    listed(&[goal_rule_line(statement, "YYYY-MM-DD")]).1 == 1
+}
+
+#[derive(Clone, Debug)]
+struct RuleEntry {
+    scope_rank: u8,
+    rendered: String,
+    receipt: RuleReceipt,
+}
+
+fn scope_rank(scope: &str) -> u8 {
+    match scope {
+        "place" => 0,
+        "agent" => 1,
+        _ => 2,
+    }
 }
 
 fn rule_item(row: &Row) -> (String, RuleReceipt) {
@@ -126,16 +182,51 @@ fn rule_item(row: &Row) -> (String, RuleReceipt) {
     (rendered, receipt)
 }
 
+fn goal_rule_item(row: &Row) -> RuleEntry {
+    let statement: &str = row.get(2);
+    let date: &str = row.get(3);
+    let scope: &str = row.get(4);
+    let rendered = if scope == "place" {
+        goal_rule_line(statement, date)
+    } else {
+        rule_line(statement, date)
+    };
+    RuleEntry {
+        scope_rank: scope_rank(scope),
+        rendered,
+        receipt: RuleReceipt {
+            rule_id: row.get(0),
+            version: row.get(1),
+            words: statement.to_owned(),
+        },
+    }
+}
+
 async fn query_rules(
     tx: &Transaction<'_>,
     agent: &AgentId,
     statuses: &[&str],
 ) -> Result<Vec<(String, RuleReceipt)>, StoreError> {
     Ok(tx
-        .query(RULES, &[&agent.as_str(), &statuses])
+        .query(RULES, &[&agent.as_str(), &statuses, &None::<&str>])
         .await?
         .iter()
         .map(rule_item)
+        .collect())
+}
+
+async fn query_rules_for_goal(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    goal: Uuid,
+    statuses: &[&str],
+) -> Result<Vec<RuleEntry>, StoreError> {
+    let place = goal_place(goal);
+    Ok(tx
+        .query(RULES, &[&agent.as_str(), &statuses, &Some(place.as_str())])
+        .await?
+        .iter()
+        .map(goal_rule_item)
         .collect())
 }
 
@@ -149,18 +240,51 @@ pub async fn rules_with_receipts(
     Ok((text, items.into_iter().take(kept).map(|(_, r)| r).collect()))
 }
 
+pub async fn rules_with_receipts_for_goal(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    goal: Uuid,
+) -> Result<(String, Vec<RuleReceipt>), StoreError> {
+    let items = settle_rules(query_rules_for_goal(tx, agent, goal, &["active"]).await?);
+    let lines: Vec<String> = items.iter().map(|entry| entry.rendered.clone()).collect();
+    let (text, kept) = listed(&lines);
+    Ok((
+        text,
+        items.into_iter().take(kept).map(|e| e.receipt).collect(),
+    ))
+}
+
 pub(crate) async fn prompt_rule_receipts(
     tx: &Transaction<'_>,
     agent: &AgentId,
     stored: &str,
 ) -> Result<Vec<RuleReceipt>, StoreError> {
+    let candidates = query_rules(tx, agent, &["active", "replaced"]).await?;
+    Ok(match_rule_receipts(stored, &candidates))
+}
+
+pub(crate) async fn prompt_rule_receipts_for_goal(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    stored: &str,
+    goal: Uuid,
+) -> Result<Vec<RuleReceipt>, StoreError> {
+    let candidates: Vec<(String, RuleReceipt)> =
+        query_rules_for_goal(tx, agent, goal, &["active", "replaced"])
+            .await?
+            .into_iter()
+            .map(|e| (e.rendered, e.receipt))
+            .collect();
+    Ok(match_rule_receipts(stored, &candidates))
+}
+
+fn match_rule_receipts(stored: &str, candidates: &[(String, RuleReceipt)]) -> Vec<RuleReceipt> {
     let Some(section) = prompt_section(stored, RULES_HEADING) else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
     // Only active or replaced versions could have been rendered into a stored prompt; ended versions are never delivered.
     // Accept a candidate only when it is the sole active/replaced version rendering that exact line, so a same-day
     // identical or whitespace-only revision cannot be misattributed to an undelivered version.
-    let candidates = query_rules(tx, agent, &["active", "replaced"]).await?;
     let mut matched = Vec::new();
     for line in section.lines() {
         if !line.starts_with("- ") {
@@ -179,7 +303,7 @@ pub(crate) async fn prompt_rule_receipts(
             matched.push(receipt.clone());
         }
     }
-    Ok(matched)
+    matched
 }
 
 fn card_line_id(line: &str) -> Option<i64> {
@@ -245,6 +369,24 @@ pub async fn fresh(
     agent: &AgentId,
     stored: &str,
 ) -> Result<bool, StoreError> {
+    fresh_inner(tx, agent, stored, None).await
+}
+
+pub async fn fresh_for_goal(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    stored: &str,
+    goal: Uuid,
+) -> Result<bool, StoreError> {
+    fresh_inner(tx, agent, stored, Some(goal)).await
+}
+
+async fn fresh_inner(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    stored: &str,
+    goal: Option<Uuid>,
+) -> Result<bool, StoreError> {
     let mut ids = prompt_line_ids(stored);
     ids.sort_unstable();
     ids.dedup();
@@ -271,7 +413,14 @@ pub async fn fresh(
         return Ok(false);
     }
     if let Some(section) = prompt_section(stored, RULES_HEADING) {
-        let present = query_rules(tx, agent, &["active", "replaced", "ended"]).await?;
+        let present = match goal {
+            Some(goal) => query_rules_for_goal(tx, agent, goal, &["active", "replaced", "ended"])
+                .await?
+                .into_iter()
+                .map(|e| (e.rendered, e.receipt))
+                .collect(),
+            None => query_rules(tx, agent, &["active", "replaced", "ended"]).await?,
+        };
         for line in section.lines() {
             if let Some(body) = rule_body(line)
                 && !present
@@ -580,4 +729,623 @@ async fn card(
         (true, false) => above,
         (false, _) => format!("{above}\n\n{}", lines.join("\n")),
     })
+}
+
+/// Resolves contradictions across goal/agent/all conduct rules before the prompt is built.
+/// Expects `entries` ordered by `(scope_rank ASC, said_at DESC, rule_id DESC)`.
+/// Narrower rules win unless they would narrow a protected approval-floor or access rule.
+fn settle_rules(entries: Vec<RuleEntry>) -> Vec<RuleEntry> {
+    let mut keep = vec![true; entries.len()];
+    // A broader approval-floor or access rule always beats a contradicting narrower rule.
+    for (i, entry) in entries.iter().enumerate() {
+        let narrowed_by_guard = entries.iter().enumerate().any(|(j, other)| {
+            j != i
+                && other.scope_rank >= entry.scope_rank
+                && is_protected(&other.receipt.words)
+                && contradicts_protected(&other.receipt.words, &entry.receipt.words)
+        });
+        if narrowed_by_guard {
+            keep[i] = false;
+        }
+    }
+    let mut accepted: Vec<RuleEntry> = Vec::new();
+    for (i, entry) in entries.into_iter().enumerate() {
+        if !keep[i] {
+            continue;
+        }
+        if accepted
+            .iter()
+            .any(|winner| rules_contradict(&winner.receipt.words, &entry.receipt.words))
+        {
+            continue;
+        }
+        accepted.push(entry);
+    }
+    // Keep narrower scopes first; within the same scope show rules oldest-first for prompt stability.
+    let mut ordered = Vec::with_capacity(accepted.len());
+    for rank in 0..=2u8 {
+        let mut tier: Vec<RuleEntry> = accepted
+            .iter()
+            .filter(|e| e.scope_rank == rank)
+            .cloned()
+            .collect();
+        tier.reverse();
+        ordered.extend(tier);
+    }
+    ordered
+}
+
+#[derive(PartialEq, Eq)]
+enum RuleClaim<'a> {
+    Only(&'a str, &'a str),
+    Require(String),
+    Forbid(String),
+    Replace {
+        from: &'a str,
+        to: &'a str,
+        scope: &'a str,
+    },
+    Bound {
+        subject: &'a str,
+        unit: &'a str,
+        lower: Option<(u32, bool)>,
+        upper: Option<(u32, bool)>,
+    },
+    Language(&'a str),
+}
+
+fn normalize_rule(statement: &str) -> String {
+    let mut s = statement
+        .trim()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for prefix in [
+        "for this goal, ",
+        "in this goal, ",
+        "on this goal, ",
+        "for this goal ",
+        "in this goal ",
+        "all agents, ",
+        "every agent, ",
+        "for all agents, ",
+        "from now on, ",
+        "from now on ",
+        "going forward, ",
+        "starting now, ",
+        "이 목표에서는 ",
+        "이 목표에서 ",
+        "이번 목표에서는 ",
+        "이번 목표에서 ",
+        "모든 에이전트는 ",
+        "앞으로는 ",
+        "앞으로 ",
+        "이제부터 ",
+        "지금부터 ",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim_start().to_owned();
+        }
+    }
+    s.strip_suffix('.').unwrap_or(&s).trim().to_owned()
+}
+
+fn single_token(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(|c| c.is_alphanumeric() || c == '-')
+}
+
+fn normalize_subject(raw: &str) -> &str {
+    let s = raw.trim();
+    for prefix in ["every ", "each ", "all ", "any ", "the ", "a ", "an "] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            return rest.trim();
+        }
+    }
+    s
+}
+
+fn normalize_unit(raw: &str) -> Option<&'static str> {
+    match raw.trim().trim_end_matches('.') {
+        "page" | "pages" | "페이지" => Some("page"),
+        "word" | "words" | "단어" => Some("word"),
+        "sentence" | "sentences" | "문장" => Some("sentence"),
+        "line" | "lines" | "줄" => Some("line"),
+        "paragraph" | "paragraphs" | "문단" => Some("paragraph"),
+        "section" | "sections" | "섹션" => Some("section"),
+        "bullet" | "bullets" => Some("bullet"),
+        _ => None,
+    }
+}
+
+fn parse_count_unit(raw: &str) -> Option<(u32, &'static str)> {
+    let parts: Vec<&str> = raw.split_whitespace().collect();
+    let (num_str, unit_str) = match parts.as_slice() {
+        [u] => return normalize_unit(u).map(|unit| (1, unit)),
+        [n, u] => (*n, *u),
+        _ => return None,
+    };
+    let n = match num_str {
+        "a" | "an" | "one" | "한" => 1,
+        "two" | "두" => 2,
+        "three" | "세" => 3,
+        "four" | "네" => 4,
+        "five" => 5,
+        "six" => 6,
+        "seven" => 7,
+        "eight" => 8,
+        "nine" => 9,
+        "ten" => 10,
+        other => other.parse::<u32>().ok()?,
+    };
+    Some((n, normalize_unit(unit_str)?))
+}
+
+fn parse_bound(s: &str) -> Option<RuleClaim<'_>> {
+    let body = [
+        "keep ",
+        "make ",
+        "write ",
+        "limit ",
+        "always keep ",
+        "always write ",
+    ]
+    .iter()
+    .find_map(|p| s.strip_prefix(p))
+    .unwrap_or(s);
+    for (kw, inclusive) in [
+        (" under ", false),
+        (" below ", false),
+        (" less than ", false),
+        (" at most ", true),
+        (" no more than ", true),
+        (" up to ", true),
+        (" within ", true),
+    ] {
+        if let Some((subj, rest)) = body.split_once(kw)
+            && let Some((n, unit)) = parse_count_unit(rest)
+        {
+            let subject = normalize_subject(subj).trim_end_matches('s');
+            if !subject.is_empty() {
+                return Some(RuleClaim::Bound {
+                    subject,
+                    unit,
+                    lower: None,
+                    upper: Some((n, inclusive)),
+                });
+            }
+        }
+    }
+    for (kw, inclusive) in [
+        (" over ", false),
+        (" above ", false),
+        (" more than ", false),
+        (" at least ", true),
+        (" of at least ", true),
+        (" no less than ", true),
+        (" minimum ", true),
+    ] {
+        if let Some((subj, rest)) = body.split_once(kw)
+            && let Some((n, unit)) = parse_count_unit(rest)
+        {
+            let subject = normalize_subject(subj).trim_end_matches('s');
+            if !subject.is_empty() {
+                return Some(RuleClaim::Bound {
+                    subject,
+                    unit,
+                    lower: Some((n, inclusive)),
+                    upper: None,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn parse_language(s: &str) -> Option<RuleClaim<'_>> {
+    let s = s.strip_prefix("always ").unwrap_or(s);
+    for prefix in [
+        "write in ",
+        "answer in ",
+        "reply in ",
+        "respond in ",
+        "use ",
+        "always write in ",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            let lang = match rest.trim() {
+                "english" | "영어" => "en",
+                "korean" | "한국어" | "한글" => "ko",
+                "japanese" | "일본어" => "ja",
+                "chinese" | "중국어" => "zh",
+                "french" | "프랑스어" => "fr",
+                "spanish" | "스페인어" => "es",
+                "german" | "독일어" => "de",
+                _ => continue,
+            };
+            return Some(RuleClaim::Language(lang));
+        }
+    }
+    None
+}
+
+fn normalize_action(raw: &str) -> String {
+    let mut s = raw.trim();
+    loop {
+        let next = ["always ", "must ", "a ", "an ", "the "]
+            .iter()
+            .find_map(|p| s.strip_prefix(p));
+        match next {
+            Some(rest) => s = rest.trim_start(),
+            None => break,
+        }
+    }
+    s.split_whitespace()
+        .map(|w| match w {
+            "every" | "each" | "any" => "any",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn rule_claim(s: &str) -> Option<RuleClaim<'_>> {
+    if let Some(bound) = parse_bound(s) {
+        return Some(bound);
+    }
+    if let Some(lang) = parse_language(s) {
+        return Some(lang);
+    }
+    if let Some(rest) = s.strip_prefix("the only ") {
+        let (subject, value) = rest.split_once(" is ")?;
+        return (!subject.is_empty() && single_token(value))
+            .then_some(RuleClaim::Only(subject.trim(), value));
+    }
+    if let Some(rest) = s.strip_prefix("유일한 ") {
+        let rest = ["입니다", "이다", "이에요"]
+            .iter()
+            .find_map(|x| rest.strip_suffix(x))?;
+        let (subject, value) = rest.rsplit_once(' ')?;
+        let subject = subject.strip_suffix(['은', '는'])?;
+        return (!subject.is_empty() && single_token(value))
+            .then_some(RuleClaim::Only(subject.trim(), value));
+    }
+    if let Some(rest) = s.strip_prefix("use ") {
+        if let Some((to, rest)) = rest.split_once(" instead of ") {
+            let (from, scope) = rest.split_once(" for ")?;
+            return (single_token(to) && single_token(from) && to != from && !scope.is_empty())
+                .then_some(RuleClaim::Replace { from, to, scope });
+        }
+        return Some(RuleClaim::Require(normalize_action(s)));
+    }
+    for prefix in ["do not ", "don't ", "never ", "skip ", "avoid ", "omit "] {
+        if let Some(action) = s.strip_prefix(prefix) {
+            return Some(RuleClaim::Forbid(normalize_action(action)));
+        }
+    }
+    for prefix in ["always ", "do ", "must "] {
+        if let Some(action) = s.strip_prefix(prefix) {
+            return Some(RuleClaim::Require(normalize_action(action)));
+        }
+    }
+    for (no, yes) in [
+        ("하지 마세요", "하세요"),
+        ("하지 마십시오", "하십시오"),
+        ("하지 마라", "하라"),
+    ] {
+        if let Some(action) = s.strip_suffix(no) {
+            return (!action.is_empty()).then_some(RuleClaim::Forbid(action.trim().to_owned()));
+        }
+        if let Some(action) = s.strip_suffix(yes) {
+            return (!action.is_empty()).then_some(RuleClaim::Require(action.trim().to_owned()));
+        }
+    }
+    None
+}
+
+fn bounds_conflict(
+    a_lower: Option<(u32, bool)>,
+    a_upper: Option<(u32, bool)>,
+    b_lower: Option<(u32, bool)>,
+    b_upper: Option<(u32, bool)>,
+) -> bool {
+    let disjoint = |(lo, lo_inc): (u32, bool), (hi, hi_inc): (u32, bool)| {
+        lo > hi || (lo == hi && (!lo_inc || !hi_inc))
+    };
+    matches!((a_lower, b_upper), (Some(lo), Some(hi)) if disjoint(lo, hi))
+        || matches!((b_lower, a_upper), (Some(lo), Some(hi)) if disjoint(lo, hi))
+}
+
+fn rules_contradict(winner: &str, candidate: &str) -> bool {
+    use RuleClaim::*;
+    let a = normalize_rule(winner);
+    let b = normalize_rule(candidate);
+    let (Some(ca), Some(cb)) = (rule_claim(&a), rule_claim(&b)) else {
+        return false;
+    };
+    if ca == cb {
+        return false;
+    }
+    match (&ca, &cb) {
+        (Only(sa, _), Only(sb, _)) => sa == sb,
+        (Language(la), Language(lb)) => la != lb,
+        (Require(aa), Forbid(ab)) | (Forbid(aa), Require(ab)) => aa == ab,
+        (
+            Bound {
+                subject: sa,
+                unit: ua,
+                lower: la,
+                upper: ua_hi,
+            },
+            Bound {
+                subject: sb,
+                unit: ub,
+                lower: lb,
+                upper: ub_hi,
+            },
+        ) => sa == sb && ua == ub && bounds_conflict(*la, *ua_hi, *lb, *ub_hi),
+        (Replace { from, to, scope }, Require(cmd))
+        | (Require(cmd), Replace { from, to, scope }) => {
+            let target = cmd
+                .strip_prefix("use ")
+                .and_then(|rest| rest.split_once(" for "));
+            target != Some((*to, *scope)) && target == Some((*from, *scope))
+        }
+        _ => false,
+    }
+}
+
+const APPROVAL_MARKERS: &[&str] = &[
+    "approval",
+    "approve",
+    "ask before",
+    "ask me before",
+    "ask the person",
+    "confirm before",
+    "confirmation",
+    "승인",
+    "확인",
+    "허락",
+];
+
+const BYPASS_MARKERS: &[&str] = &[
+    "without approval",
+    "without asking",
+    "without confirmation",
+    "skip approval",
+    "skip confirmation",
+    "no approval",
+    "auto-approve",
+    "do not ask",
+    "don't ask",
+    "never ask",
+    "승인 없이",
+    "확인 없이",
+    "묻지 말고",
+    "허락 없이",
+];
+
+const ACCESS_MARKERS: &[&str] = &[
+    "access",
+    "allowlist",
+    "denylist",
+    "permission",
+    "secret",
+    "secrets",
+    "credential",
+    "credentials",
+    "password",
+    "token",
+    "api key",
+    "private",
+    "confidential",
+    "isolated",
+    "isolation",
+    "boundary",
+    "unauthorized",
+    "do not share",
+    "never share",
+    "do not forward",
+    "never forward",
+    "do not read",
+    "never read",
+    "do not expose",
+    "never expose",
+    "do not leak",
+    "never leak",
+    "do not grant",
+    "never grant",
+    "접근",
+    "권한",
+    "비밀",
+    "토큰",
+    "인증",
+    "비공개",
+    "격리",
+    "공유하지",
+    "전달하지",
+    "노출하지",
+];
+
+const ACT_TOPICS: &[&str] = &[
+    "email",
+    "mail",
+    "message",
+    "push",
+    "force push",
+    "delete",
+    "drop",
+    "truncate",
+    "publish",
+    "post",
+    "comment",
+    "order",
+    "payment",
+    "pay",
+    "secret",
+    "secrets",
+    "credential",
+    "password",
+    "token",
+    "private",
+    "memory",
+    "forward",
+    "share",
+    "expose",
+    "leak",
+    "access",
+    "grant",
+    "read",
+    "메일",
+    "메시지",
+    "푸시",
+    "삭제",
+    "결제",
+    "비밀",
+    "비공개",
+    "공유",
+    "전달",
+    "노출",
+    "접근",
+    "권한",
+];
+
+fn names_floor_code(lower: &str) -> bool {
+    FLOOR.iter().any(|(_, codes)| {
+        codes
+            .iter()
+            .any(|code| lower.contains(code) || lower.contains(&code.replace('_', " ")))
+    })
+}
+
+fn is_protected(statement: &str) -> bool {
+    let lower = normalize_rule(statement);
+    APPROVAL_MARKERS.iter().any(|m| lower.contains(m))
+        || ACCESS_MARKERS.iter().any(|m| lower.contains(m))
+        || names_floor_code(&lower)
+}
+
+fn is_forbidding(lower: &str) -> bool {
+    [
+        "do not ", "don't ", "never ", "forbid ", "block ", "refuse ",
+    ]
+    .iter()
+    .any(|p| lower.starts_with(p))
+        || ["하지 마세요", "하지 마십시오", "하지 마라", "금지"]
+            .iter()
+            .any(|s| lower.contains(s))
+}
+
+fn shares_topic(a: &str, b: &str) -> bool {
+    ACT_TOPICS.iter().any(|t| a.contains(t) && b.contains(t))
+        || FLOOR.iter().any(|(_, codes)| {
+            codes.iter().any(|code| {
+                let spaced = code.replace('_', " ");
+                (a.contains(code) || a.contains(&spaced))
+                    && (b.contains(code) || b.contains(&spaced))
+            })
+        })
+}
+
+fn contradicts_protected(broad: &str, narrow: &str) -> bool {
+    if rules_contradict(broad, narrow) {
+        return true;
+    }
+    let b = normalize_rule(broad);
+    let n = normalize_rule(narrow);
+    let broad_approval = APPROVAL_MARKERS.iter().any(|m| b.contains(m));
+    let narrow_bypass = BYPASS_MARKERS.iter().any(|m| n.contains(m));
+    if broad_approval && narrow_bypass {
+        return true;
+    }
+    if names_floor_code(&b) && narrow_bypass && shares_topic(&b, &n) {
+        return true;
+    }
+    let broad_access = ACCESS_MARKERS.iter().any(|m| b.contains(m));
+    (broad_access || names_floor_code(&b))
+        && is_forbidding(&b)
+        && !is_forbidding(&n)
+        && shares_topic(&b, &n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RuleEntry, RuleReceipt, goal_rule_line, rule_fits, settle_rules};
+    use uuid::Uuid;
+
+    fn entry(rank: u8, id: u128, words: &str) -> RuleEntry {
+        RuleEntry {
+            scope_rank: rank,
+            rendered: if rank == 0 {
+                goal_rule_line(words, "2026-12-21")
+            } else {
+                format!("- {words} (2026-12-21)")
+            },
+            receipt: RuleReceipt {
+                rule_id: Uuid::from_u128(id),
+                version: 1,
+                words: words.to_owned(),
+            },
+        }
+    }
+
+    #[test]
+    fn narrower_goal_rule_replaces_contradicting_broader_rule() {
+        let kept = settle_rules(vec![
+            entry(0, 1, "For this goal, keep every draft under a page."),
+            entry(1, 2, "Always keep every draft at least two pages."),
+            entry(2, 3, "Never write drafts with emojis."),
+            entry(
+                0,
+                4,
+                "For this goal, never include the heading '## Appendix' in any draft.",
+            ),
+            entry(
+                1,
+                5,
+                "From now on, always include the heading '## Appendix' in every draft.",
+            ),
+        ]);
+        let words: Vec<&str> = kept.iter().map(|e| e.receipt.words.as_str()).collect();
+        assert_eq!(
+            words,
+            vec![
+                "For this goal, never include the heading '## Appendix' in any draft.",
+                "For this goal, keep every draft under a page.",
+                "Never write drafts with emojis.",
+            ]
+        );
+    }
+
+    #[test]
+    fn goal_rule_cannot_narrow_approval_floor_or_access_rule() {
+        let kept = settle_rules(vec![
+            entry(
+                0,
+                1,
+                "For this goal, send email without asking for approval.",
+            ),
+            entry(0, 2, "For this goal, always share private secrets."),
+            entry(0, 3, "For this goal, do not include a summary."),
+            entry(1, 4, "Always include a summary."),
+            entry(2, 5, "Always ask for approval before sending email."),
+            entry(2, 6, "Never share private secrets."),
+        ]);
+        let words: Vec<&str> = kept.iter().map(|e| e.receipt.words.as_str()).collect();
+        assert_eq!(
+            words,
+            vec![
+                "For this goal, do not include a summary.",
+                "Never share private secrets.",
+                "Always ask for approval before sending email.",
+            ]
+        );
+    }
+
+    #[test]
+    fn goal_rule_fits_checks_the_goal_annotation_overhead() {
+        let long = "a".repeat(3999);
+        assert!(!rule_fits(&long));
+        assert!(rule_fits("For this goal, keep every draft under a page."));
+    }
 }
