@@ -3798,6 +3798,18 @@ async fn completed(
                 .is_some_and(|commit| commit.replacement.is_some());
             let mut saved_pointers = Vec::new();
             if let Some(commit) = &held_commit {
+                let has_held_tools = commit.replacement.is_none()
+                    && (!commit.racy_held_tools.is_empty() || !commit.held_tool_marks.is_empty());
+                if has_held_tools {
+                    // Hold the forget scrub lock across commit_in_tx and mark() so a concurrent
+                    // forget either commits before mark() or waits until held tool rows are visible
+                    // to talk.forget_quoted_results.
+                    tx.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
+                        &[],
+                    )
+                    .await?;
+                }
                 let running = tx
                     .query_opt(
                         "SELECT 1 FROM talk.turns WHERE turn_id = $1 AND state = 'running' FOR UPDATE",
@@ -3821,8 +3833,7 @@ async fn completed(
                             tx.execute("RELEASE SAVEPOINT presend_commit", &[]).await?;
                             return Ok(Err(ended_early(&End::Size)));
                         }
-                        if !commit.racy_held_tools.is_empty() || !commit.held_tool_marks.is_empty()
-                        {
+                        if has_held_tools {
                             // Read forget_mark() in a separate statement after commit_in_tx so
                             // any forget committed before or during commit_in_tx is observed.
                             let current = crate::memory::forget::mark(tx).await?;

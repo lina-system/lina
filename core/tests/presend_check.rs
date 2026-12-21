@@ -2136,3 +2136,203 @@ async fn forget_during_presend_held_continuation_holds_next_tool() {
         .get(0);
     assert_eq!(leaked_msgs, 0);
 }
+
+#[tokio::test]
+async fn forget_during_presend_commit_serializes_with_held_tool_result() {
+    const FACT_GONE: &str = "Rowan keeps cobalt coins in the vault.";
+    const PAUSE_KEY: i64 = 177_305;
+    let db = support::database("presend_commit_race");
+    let own = owner(&db).await;
+    let locker = owner(&db).await;
+    let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+    let turn = seed_turn_for(&own, "beta").await;
+    own.execute(
+        "INSERT INTO world.agents (agent_id, display_name, specialty, persona, model, reasoning_effort, timezone, context_window)
+         VALUES ('alpha', 'Alpha', 'General', 'Alpha speaks plainly.', 'test-model', 'medium', 'UTC', 4000)
+         ON CONFLICT (agent_id) DO NOTHING",
+        &[],
+    )
+    .await
+    .unwrap();
+    own.execute(
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-cobalt', '*', 'concept', 'Vault', '')",
+        &[],
+    )
+    .await
+    .unwrap();
+    let gone_id: i64 = own
+        .query_one(
+            "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, who)
+             VALUES ('*', 'page-cobalt', '2026-11-20', 'owner', $1, 'person:owner')
+             RETURNING line_id",
+            &[&FACT_GONE],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let alpha_conv = Uuid::new_v4();
+    own.execute(
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
+         VALUES ($1, 'alpha', 'app', 'sys', '[]'::jsonb)",
+        &[&alpha_conv],
+    )
+    .await
+    .unwrap();
+    let alpha_turn = Uuid::new_v4();
+    own.execute(
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, 'alpha', $2, 'running', 'test-model', 'medium')",
+        &[&alpha_turn, &alpha_conv],
+    )
+    .await
+    .unwrap();
+    let order = format!("Forget line:{gone_id}.");
+    own.execute(
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, speaker_ref, grade, scope, content, content_sha256, ts)
+         VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'owner', 'person:owner', 'owner', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now())",
+        &[&format!("owner:alpha:{gone_id}"), &alpha_conv.to_string(), &alpha_turn, &order],
+    )
+    .await
+    .unwrap();
+
+    // Pause beta's completed() transaction after commit_in_tx + mark() + turn completion UPDATE,
+    // right before COMMIT, so alpha's forget races against the uncommitted held search result.
+    own.batch_execute(&format!(
+        "CREATE FUNCTION public.pause_presend_turn_commit() RETURNS trigger
+         LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NEW.turn_id = '{}' AND NEW.state = 'complete' THEN
+                 PERFORM pg_advisory_lock_shared({PAUSE_KEY});
+                 PERFORM pg_advisory_unlock_shared({PAUSE_KEY});
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER trg_pause_presend_turn_commit
+             AFTER UPDATE ON talk.turns
+             FOR EACH ROW EXECUTE FUNCTION public.pause_presend_turn_commit();",
+        turn.id
+    ))
+    .await
+    .unwrap();
+    locker
+        .execute("SELECT pg_advisory_lock($1)", &[&PAUSE_KEY])
+        .await
+        .unwrap();
+
+    let hit_json = json!({
+        "hits": [{"ref": format!("line:{gone_id}"), "kind": "line", "excerpt": FACT_GONE}]
+    })
+    .to_string();
+    let search_line = json!({
+        "type": "message",
+        "id": "t-cobalt",
+        "message": {
+            "role": "toolResult",
+            "toolCallId": "s1",
+            "toolName": "search",
+            "isError": false,
+            "content": [{"type": "text", "text": hit_json}]
+        }
+    })
+    .to_string();
+    let eng = ScriptedEngine::new(
+        "presend_commit_race",
+        json!([
+            [
+                {"type": "line", "line": user_line("u1", "search cobalt")},
+                {"type": "line", "line": assistant_line("a1", 100, "Checking vault notes.")},
+                {"type": "tool_call", "id": "s1", "call": "s1", "tool": "search", "arguments": {"query": "cobalt"}},
+                {"type": "wait_tool_result"},
+                {"type": "line", "line": search_line},
+                {"type": "line", "line": assistant_line("a2", 101, "Found vault notes.")},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ]
+        ]),
+    );
+    let boundary = Arc::new(ScriptedBoundary::new(
+        vec![CheckOutcome::Pass],
+        SafePath::HoldBack,
+    ));
+    let svc = services(store.clone(), eng.dir.join("home"), boundary);
+    let engine = Arc::new(talk::test_engine(eng.script.clone(), eng.dir.join("home")));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let t = clone_turn(&turn);
+    let s = svc.clone();
+    let e = engine.clone();
+    let beta_task = tokio::spawn(async move {
+        talk::test_run_turn(&s, &e, t, tx, std::future::pending()).await;
+    });
+
+    let wait_for_lock = async |want: i64| {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let waiting: i64 = own
+                .query_one(
+                    "SELECT count(*)::bigint FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if waiting >= want {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {want} lock waiter(s), saw {waiting}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    wait_for_lock(1).await;
+
+    let alpha_store = store.clone();
+    let alpha_task = tokio::spawn(async move {
+        lina_core::memory::forget::run(
+            &alpha_store,
+            None,
+            &lina_core::store::AgentId::new("alpha"),
+            alpha_turn,
+            &[lina_core::memory::forget::TargetRef::Line(gone_id)],
+            lina_core::memory::forget::Scope::Item,
+        )
+        .await
+    });
+    // Give alpha time either to commit immediately (bug on base) or block on the scrub lock (fixed).
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    locker
+        .execute("SELECT pg_advisory_unlock($1)", &[&PAUSE_KEY])
+        .await
+        .unwrap();
+    beta_task.await.unwrap();
+    let out = alpha_task.await.unwrap().expect("alpha forget failed");
+    assert_eq!(out.forgotten, vec![format!("line:{gone_id}")]);
+
+    let leaked_msgs: i64 = own
+        .query_one(
+            "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND content LIKE $2",
+            &[&turn.id, &format!("%{FACT_GONE}%")],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        leaked_msgs, 0,
+        "forgotten held search result committed to talk.messages"
+    );
+    let leaked_lines: i64 = own
+        .query_one(
+            "SELECT count(*) FROM talk.session_lines WHERE conversation_id = $1 AND line LIKE $2",
+            &[&turn.conversation, &format!("%{FACT_GONE}%")],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        leaked_lines, 0,
+        "forgotten held search result committed to talk.session_lines"
+    );
+}
