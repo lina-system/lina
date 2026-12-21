@@ -75,6 +75,24 @@ const TURN_EDIT_HELD: &str =
 const CANCEL_FOR_TURN: &str =
     "UPDATE talk.queued_edits SET state = 'cancelled', finished_at = clock_timestamp()
      WHERE turn_id = $1 AND state = 'held'";
+const RECOVER_INTERRUPTED_HOLDS: &str = "WITH cancelled AS (
+         UPDATE talk.queued_edits AS qe
+         SET state = 'cancelled', finished_at = clock_timestamp()
+         FROM talk.turns AS t
+         WHERE qe.turn_id = t.turn_id
+           AND qe.state = 'held'
+           AND t.state <> 'queued'
+         RETURNING qe.turn_id
+     ),
+     marked AS (
+         UPDATE talk.messages AS m
+         SET native = coalesce(m.native, '{}'::jsonb) || jsonb_build_object('carried', m.turn_id)
+         FROM cancelled
+         WHERE m.turn_id = cancelled.turn_id
+           AND m.role = 'user'
+           AND m.speaker = 'owner'
+     )
+     SELECT count(*) FROM cancelled";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -589,6 +607,25 @@ pub(crate) async fn cancel_for_turn(
             Ok(())
         })
         .await
+}
+
+/// Cancels holds whose turns startup recovery interrupted and marks their drafts carried so
+/// neither the edit hold nor the unreleased original text leaks across a core restart.
+pub async fn recover_interrupted_holds(store: &Store, agents: &[AgentId]) {
+    for agent in agents {
+        let res = store
+            .scoped(agent, async |tx| {
+                let cancelled: i64 = tx.query_one(RECOVER_INTERRUPTED_HOLDS, &[]).await?.get(0);
+                if cancelled > 0 {
+                    events::append(tx, agent).await?;
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(error) = res {
+            crate::store::report(&error);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1016,3 +1016,91 @@ async fn admission_effects_block_edit_and_goal_edits_reject_view_references() {
         "Check this tomorrow"
     );
 }
+
+#[tokio::test]
+async fn startup_recovery_cancels_stale_holds_and_marks_draft_carried() {
+    let db = support::database("talk_queued_edit_startup_recovery");
+    db.lina_core(&["agent", "set", "alpha", "--model", "picky"]);
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let conv = seed_app_conversation(&store, "alpha").await;
+
+    // Seed a queued turn with an active hold before starting lina-core (which runs recover_turns + recover_interrupted_holds).
+    let (turn_id, _, msg_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:10 UTC]\n\nHeld before restart",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Held before restart"}]}}),
+    )
+    .await;
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.queued_edits (edit_id, agent_id, conversation_id, turn_id, message_uid, state)
+                 VALUES ('pre-restart-hold', 'alpha', $1, $2, $3, 'held')",
+                &[&conv, &turn_id, &msg_uid],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let magpie = magpie::Magpie::start(vec![]);
+    let core = Core::start(&db, &magpie);
+
+    // Hold row must be cancelled and owner draft marked carried so neither is stranded or resurrected.
+    let (turn_state, edit_state, has_finished, carried): (String, String, bool, bool) = store
+        .scoped(&alpha, async |tx| {
+            let t = tx
+                .query_one("SELECT state FROM talk.turns WHERE turn_id = $1", &[&turn_id])
+                .await?;
+            let e = tx
+                .query_one(
+                    "SELECT state, finished_at IS NOT NULL FROM talk.queued_edits WHERE edit_id = 'pre-restart-hold'",
+                    &[],
+                )
+                .await?;
+            let m = tx
+                .query_one(
+                    "SELECT coalesce(native ? 'carried', false) FROM talk.messages WHERE uid = $1",
+                    &[&msg_uid],
+                )
+                .await?;
+            Ok((t.get(0), e.get(0), e.get(1), m.get(0)))
+        })
+        .await
+        .unwrap();
+    assert_eq!(turn_state, "interrupted");
+    assert_eq!(edit_state, "cancelled");
+    assert!(has_finished);
+    assert!(carried);
+
+    let save_res = post_edit(
+        &core,
+        "alpha",
+        &msg_uid,
+        "save",
+        json!({"edit_id": "pre-restart-hold", "parts": [{"type": "text", "text": "Too late"}]}),
+    )
+    .await;
+    assert_eq!(save_res.status(), 409);
+    assert_eq!(
+        save_res.json::<Value>().await.unwrap()["error"]["code"],
+        "edit_cancelled"
+    );
+    let cancel_res = post_edit(
+        &core,
+        "alpha",
+        &msg_uid,
+        "cancel",
+        json!({"edit_id": "pre-restart-hold"}),
+    )
+    .await;
+    assert_eq!(cancel_res.status(), 200);
+    assert_eq!(cancel_res.json::<Value>().await.unwrap()["replayed"], true);
+}
