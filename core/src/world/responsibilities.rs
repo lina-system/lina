@@ -634,7 +634,9 @@ pub fn classify_standing_request(
     {
         return OwnerIntent::Unclear;
     }
-    let scoped = pick_scope(&lower, areas);
+    let Some(scoped) = pick_scope(&lower, areas) else {
+        return OwnerIntent::Unclear;
+    };
     let candidates: Vec<MatchArea<'_>> = areas
         .iter()
         .filter(|a| a.scope == scoped)
@@ -821,26 +823,49 @@ fn is_unclear_or_negated(lower: &str) -> bool {
     UNCLEAR.iter().any(|w| lower.contains(w))
 }
 
-fn pick_scope(lower: &str, areas: &[AreaView]) -> String {
-    let mut non_default: Vec<&str> = areas
-        .iter()
-        .map(|a| a.scope.as_str())
-        .filter(|s| *s != DEFAULT_SCOPE)
+fn pick_scope(lower: &str, areas: &[AreaView]) -> Option<String> {
+    let mut mentioned = Vec::new();
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != ':')
+        .filter(|t| !t.is_empty())
         .collect();
-    non_default.sort_unstable();
-    non_default.dedup();
-    let matched: Vec<&str> = non_default
-        .into_iter()
-        .filter(|s| {
-            lower.contains(&format!("scope:{s}"))
-                || lower.contains(&format!("scope {s}"))
-                || lower.contains(&format!("{s} scope"))
-        })
-        .collect();
-    if matched.len() == 1 {
-        matched[0].to_owned()
-    } else {
-        DEFAULT_SCOPE.to_owned()
+    const FILLER: &[&str] = &[
+        "in", "the", "of", "to", "for", "on", "a", "an", "and", "or", "is", "from",
+    ];
+    fn clean(raw: &str) -> &str {
+        raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+    }
+    for (idx, tok) in tokens.iter().enumerate() {
+        if let Some(after) = tok.strip_prefix("scope:") {
+            let name = clean(after);
+            if !name.is_empty() && !mentioned.contains(&name.to_owned()) {
+                mentioned.push(name.to_owned());
+            }
+            continue;
+        }
+        if *tok != "scope" {
+            continue;
+        }
+        if let Some(next) = tokens.get(idx + 1) {
+            let name = clean(next);
+            if !name.is_empty() && !FILLER.contains(&name) && !mentioned.contains(&name.to_owned())
+            {
+                mentioned.push(name.to_owned());
+                continue;
+            }
+        }
+        if idx > 0 {
+            let prev = clean(tokens[idx - 1]);
+            if !prev.is_empty() && !FILLER.contains(&prev) && !mentioned.contains(&prev.to_owned())
+            {
+                mentioned.push(prev.to_owned());
+            }
+        }
+    }
+    match mentioned.as_slice() {
+        [] => Some(DEFAULT_SCOPE.to_owned()),
+        [only] => areas.iter().any(|a| a.scope == *only).then(|| only.clone()),
+        _ => None,
     }
 }
 
@@ -1061,6 +1086,61 @@ mod tests {
         );
         assert_eq!(
             parse("Handle future stuff from now on."),
+            OwnerIntent::Unclear
+        );
+        let scoped_areas = vec![
+            area(
+                "accounts",
+                "Accounts",
+                &["statement"],
+                Some("muse"),
+                &["muse"],
+            ),
+            AreaView {
+                area: "accounts".into(),
+                scope: "work".into(),
+                label: "Work Accounts".into(),
+                keywords: vec!["statement".into()],
+                default_agent: Some("muse".into()),
+                agents: vec!["muse".into()],
+            },
+            AreaView {
+                area: "accounts".into(),
+                scope: "home".into(),
+                label: "Home Accounts".into(),
+                keywords: vec!["statement".into()],
+                default_agent: Some("muse".into()),
+                agents: vec!["muse".into()],
+            },
+        ];
+        assert_eq!(
+            classify_standing_request(
+                "From now on, handle accounts in scope work.",
+                &scoped_areas,
+                "beta",
+                &agents,
+            ),
+            OwnerIntent::SetStandingDefault {
+                area: "accounts".into(),
+                scope: "work".into(),
+            }
+        );
+        assert_eq!(
+            classify_standing_request(
+                "From now on, handle accounts in scope work and scope home.",
+                &scoped_areas,
+                "beta",
+                &agents,
+            ),
+            OwnerIntent::Unclear
+        );
+        assert_eq!(
+            classify_standing_request(
+                "From now on, handle accounts in scope unknown.",
+                &scoped_areas,
+                "beta",
+                &agents,
+            ),
             OwnerIntent::Unclear
         );
     }
