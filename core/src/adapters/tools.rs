@@ -220,7 +220,7 @@ pub(super) async fn ensure_no_internal_refs(
         goal.map(|g| g.0),
     )
     .await?;
-    let owner_texts: Vec<&str> = raw.iter().map(|c| crate::talk::words(c)).collect();
+    let owner_texts: Vec<&str> = raw.iter().map(String::as_str).collect();
     let issues: Vec<(&str, Vec<goals::FoundRef>)> = fields
         .iter()
         .filter_map(|(name, text)| {

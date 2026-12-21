@@ -176,11 +176,26 @@ const LATEST_OWNER_MESSAGE: &str = "SELECT message_id, content FROM talk.message
     WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
     ORDER BY message_id DESC LIMIT 1";
 
-const OWNER_TEXTS_FOR_REF_CHECK: &str = "SELECT content FROM talk.messages
-    WHERE agent_id = $1 AND role = 'user' AND speaker = 'owner' AND forgotten_at IS NULL
-      AND (conversation_id = $2
-           OR ($3::text IS NOT NULL AND (native #>> '{ref,id}' = $3 OR native -> 'opened' ? $3)))
-    ORDER BY message_id";
+const OWNER_TEXTS_FOR_REF_CHECK: &str = "SELECT
+        m.native -> 'input' IS NULL,
+        CASE WHEN jsonb_typeof(m.native #> '{input,parts}') = 'array' THEN
+            coalesce((SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
+                      FROM jsonb_array_elements(m.native #> '{input,parts}') WITH ORDINALITY AS p(part, n)
+                      WHERE part->>'type' = 'text'), '')
+             WHEN m.native -> 'input' IS NULL THEN m.content
+             ELSE '' END
+    FROM talk.messages AS m
+    WHERE m.agent_id = $1 AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
+      AND (m.conversation_id = $2
+           OR ($3::text IS NOT NULL AND (
+               m.native #>> '{ref,id}' = $3
+               OR m.native -> 'opened' ? $3
+               OR m.conversation_id IN (
+                   SELECT c.conversation_id::text FROM talk.conversations AS c
+                   WHERE c.agent_id = $1 AND c.kind = 'app'
+                     AND c.holder = public.lina_current_person()
+               ))))
+    ORDER BY m.message_id";
 
 pub(crate) async fn first_queued(
     tx: &Transaction<'_>,
@@ -548,6 +563,14 @@ pub(crate) async fn owner_texts_for_ref_check(
         .query(OWNER_TEXTS_FOR_REF_CHECK, &[&agent, &conv_s, &goal_s])
         .await?
         .into_iter()
-        .map(|r| r.get(0))
+        .map(|r| {
+            let is_raw: bool = r.get(0);
+            let text: String = r.get(1);
+            if is_raw {
+                super::words(&text).to_owned()
+            } else {
+                text
+            }
+        })
         .collect())
 }

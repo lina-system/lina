@@ -677,3 +677,98 @@ async fn plan_refuses_unspoken_internal_refs_in_tier_3_todo_and_stores_nothing()
         1
     );
 }
+
+#[tokio::test]
+async fn attachment_contents_do_not_excuse_unspoken_internal_refs() {
+    use base64::Engine as _;
+
+    let (db, s) = store("internal_refs_attachment_not_excused").await;
+    let attached_text = "Internal log: run 9 failed at /tmp/work/secret.txt";
+    let bad_todo = json!({
+        "what": "Check run 9 output",
+        "why": "See /tmp/work/secret.txt",
+    });
+    let m = keyed(vec![
+        ("app", call_id("todo_bad", "todo_open", bad_todo)),
+        ("app", text("Rewriting without internal refs.")),
+    ]);
+    let core = owner_core(&db, &m, "internal-refs-attach", false);
+    let parts = json!([
+        {"type": "text", "text": "Please check this attached note."},
+        {
+            "type": "file",
+            "name": "note.txt",
+            "media_type": "text/plain",
+            "data": base64::engine::general_purpose::STANDARD.encode(attached_text),
+        }
+    ]);
+    talk_parts(&core, "alpha", parts).await;
+    wait_asked(&m, "app", 2).await;
+
+    let app = asked(&m, "app");
+    let refused = tool_result(&app[1], "todo_bad");
+    assert_contains_all(
+        refused["error"].as_str().unwrap(),
+        &["run 9", "/tmp/work/secret.txt"],
+    );
+    assert_eq!(
+        q1::<i64>(&s, "SELECT count(*) FROM goals.todos", &[]).await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn goal_session_keeps_internal_ref_exemption_from_earlier_app_message() {
+    let path = "/srv/app/config.toml";
+    let (db, s) = store("internal_refs_app_to_goal").await;
+    let open = json!({
+        "title": format!("Fix {path}"),
+        "purpose": PURPOSE,
+        "direction": DIRECTION,
+        "how": "work-on",
+    });
+    let rename = json!({"title": format!("Update {path}")});
+    let ask = json!({
+        "what": format!("Confirm edits to {path}"),
+        "why": format!("Waiting before editing {path}"),
+    });
+    let m = keyed(vec![
+        ("app", text("Shall I open a goal?")),
+        ("app", call_id("open_goal", "goal_open", open)),
+        ("app", text("Opened.")),
+        ("goal", call_id("rename_goal", "goal_set", rename)),
+        ("goal", call_id("ask_todo", "todo_open", ask)),
+        ("goal", text("Asked.")),
+    ]);
+    let core = owner_core(&db, &m, "internal-refs-carry", true);
+    talk(&core, &format!("We need to fix {path} soon.")).await;
+    talk(&core, "yes, proceed").await;
+    wait_asked(&m, "goal", 3).await;
+    let (goal_id, conv): (Uuid, Uuid) = row2(
+        &s,
+        "SELECT goal_id, conversation_id FROM goals.goals WHERE agent = 'alpha'",
+        &[],
+    )
+    .await;
+    wait_settled(&s, conv).await;
+
+    let goal_reqs = asked(&m, "goal");
+    assert!(tool_result(&goal_reqs[1], "rename_goal")["error"].is_null());
+    assert!(tool_result(&goal_reqs[2], "ask_todo")["error"].is_null());
+    let title: String = q1(
+        &s,
+        "SELECT title FROM goals.goals WHERE goal_id = $1",
+        &[&goal_id],
+    )
+    .await;
+    assert_eq!(title, format!("Update {path}"));
+    assert_eq!(
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM goals.todos WHERE goal_id = $1",
+            &[&goal_id]
+        )
+        .await,
+        1
+    );
+}
