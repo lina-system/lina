@@ -251,9 +251,60 @@ fn is_overlapped(taken: &[(usize, usize)], start: usize, end: usize) -> bool {
     taken.iter().any(|&(a, b)| start < b && end > a)
 }
 
+const KO_PARTICLES: &[&str] = &[
+    "에서부터",
+    "으로부터",
+    "으로서",
+    "에서",
+    "으로",
+    "로서",
+    "까지",
+    "부터",
+    "이랑",
+    "이나",
+    "은",
+    "는",
+    "이",
+    "가",
+    "을",
+    "를",
+    "의",
+    "에",
+    "로",
+    "과",
+    "와",
+    "도",
+    "만",
+    "나",
+    "랑",
+    "께",
+];
+
+fn case_sensitive(kind: RefKind) -> bool {
+    matches!(kind, RefKind::WorkPath | RefKind::Branch)
+}
+
 fn trim_end_dot(text: &str, start: usize, mut end: usize) -> usize {
     while end > start && text.as_bytes()[end - 1] == b'.' {
         end -= 1;
+    }
+    end
+}
+
+/// Trims trailing sentence dots and Korean grammatical particles attached directly to ASCII path endings
+/// (e.g. `/srv/app/config.toml을` -> `/srv/app/config.toml`) while keeping Hangul path names intact.
+fn trim_path_end(text: &str, start: usize, end: usize) -> usize {
+    let end = trim_end_dot(text, start, end);
+    let slice = &text[start..end];
+    for particle in KO_PARTICLES {
+        if let Some(stem) = slice.strip_suffix(particle)
+            && stem
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+        {
+            return start + stem.len();
+        }
     }
     end
 }
@@ -272,7 +323,12 @@ fn push_unique(
     }
     taken.push((start, end));
     let slice = &text[start..end];
-    if seen.insert(slice.to_lowercase()) {
+    let key = if case_sensitive(kind) {
+        slice.to_owned()
+    } else {
+        slice.to_lowercase()
+    };
+    if seen.insert(key) {
         found.push(FoundRef {
             kind,
             text: slice.to_owned(),
@@ -288,7 +344,11 @@ pub fn find_internal_refs(text: &str) -> Vec<FoundRef> {
     let mut seen = HashSet::new();
 
     for m in CORE_ID.find_iter(&masked) {
-        let end = trim_end_dot(&masked, m.start(), m.end());
+        let end = if m.as_str().len() >= 5 && m.as_str()[..5].eq_ignore_ascii_case("file:") {
+            trim_path_end(&masked, m.start(), m.end())
+        } else {
+            trim_end_dot(&masked, m.start(), m.end())
+        };
         push_unique(
             &mut found,
             &mut taken,
@@ -310,7 +370,7 @@ pub fn find_internal_refs(text: &str) -> Vec<FoundRef> {
         if !file_uri && !leading_clear(&masked, m.start(), disallow_dash) {
             continue;
         }
-        let end = trim_end_dot(&masked, m.start(), m.end());
+        let end = trim_path_end(&masked, m.start(), m.end());
         push_unique(
             &mut found,
             &mut taken,
@@ -384,9 +444,14 @@ pub fn find_internal_refs(text: &str) -> Vec<FoundRef> {
 
 /// Checks whether `owner_text` contains the complete reference token `needle` (not a prefix of a
 /// longer path, branch, id, or number token; trailing sentence punctuation and Korean particles pass).
-fn owner_used_ref(owner_text: &str, needle: &str) -> bool {
-    let hay = mask_addresses(owner_text).to_lowercase();
-    let pat = needle.to_lowercase();
+/// Paths and branches match case-sensitively.
+fn owner_used_ref(owner_text: &str, needle: &FoundRef) -> bool {
+    let masked = mask_addresses(owner_text);
+    let (hay, pat) = if case_sensitive(needle.kind) {
+        (masked, needle.text.clone())
+    } else {
+        (masked.to_lowercase(), needle.text.to_lowercase())
+    };
     let mut from = 0;
     while let Some(offset) = hay[from..].find(&pat) {
         let start = from + offset;
@@ -418,11 +483,7 @@ pub fn unspoken_internal_refs(text: &str, owner_texts: &[&str]) -> Vec<FoundRef>
     }
     found
         .into_iter()
-        .filter(|r| {
-            !owner_texts
-                .iter()
-                .any(|words| owner_used_ref(words, &r.text))
-        })
+        .filter(|r| !owner_texts.iter().any(|words| owner_used_ref(words, r)))
         .collect()
 }
 
@@ -623,6 +684,40 @@ mod tests {
         );
         let ko_particle = ["/srv/app/config.toml를 확인해줘"];
         assert!(unspoken_internal_refs("Update /srv/app/config.toml", &ko_particle).is_empty());
+        let ko_plain = ["/srv/app/config.toml 확인해줘"];
+        assert!(unspoken_internal_refs("/srv/app/config.toml을 수정", &ko_plain).is_empty());
+        assert_eq!(
+            find_internal_refs("/srv/app/config.toml을 수정"),
+            vec![FoundRef {
+                kind: RefKind::WorkPath,
+                text: "/srv/app/config.toml".to_owned(),
+            }]
+        );
+        assert_eq!(
+            find_internal_refs("Check /Users/준/문서/노을"),
+            vec![FoundRef {
+                kind: RefKind::WorkPath,
+                text: "/Users/준/문서/노을".to_owned(),
+            }]
+        );
+        let upper_path = ["Check /srv/app/Config.toml"];
+        assert_eq!(
+            unspoken_internal_refs("Update /srv/app/config.toml", &upper_path).len(),
+            1
+        );
+        let upper_branch = ["Check refs/heads/Release"];
+        assert_eq!(
+            unspoken_internal_refs("Push refs/heads/release", &upper_branch).len(),
+            1
+        );
+        assert_eq!(
+            find_internal_refs("Compare /srv/app/Config.toml and /srv/app/config.toml").len(),
+            2
+        );
+        assert_eq!(
+            find_internal_refs("Compare refs/heads/Release and refs/heads/release").len(),
+            2
+        );
     }
 
     #[test]
