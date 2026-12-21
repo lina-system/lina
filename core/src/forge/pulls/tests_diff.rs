@@ -162,14 +162,23 @@ fn needs_space(out: &str, next: char) -> bool {
 }
 
 fn normalize_statement(text: &str, rust_lifetimes: bool) -> String {
+    normalize_statement_impl(text, rust_lifetimes, false)
+}
+
+fn normalize_js_statement(text: &str) -> String {
+    normalize_statement_impl(text, false, true)
+}
+
+fn normalize_statement_impl(text: &str, rust_lifetimes: bool, js_regex: bool) -> String {
     let mut out = String::new();
     let mut prev_space = false;
     let mut quote: Option<u8> = None;
     let mut raw_hashes: Option<usize> = None;
     let mut escaped = false;
     let mut call_parens: Vec<bool> = Vec::new();
+    let mut can_start_regex = true;
     let raw = text.as_bytes();
-    let mut chars = text.char_indices();
+    let mut chars = text.char_indices().peekable();
     while let Some((idx, ch)) = chars.next() {
         if let Some(hashes) = raw_hashes {
             out.push(ch);
@@ -183,6 +192,7 @@ fn normalize_statement(text: &str, rust_lifetimes: bool) -> String {
                     }
                 }
                 raw_hashes = None;
+                can_start_regex = false;
             }
             continue;
         }
@@ -194,11 +204,28 @@ fn normalize_statement(text: &str, rust_lifetimes: bool) -> String {
                 escaped = true;
             } else if ch as u32 == q as u32 {
                 quote = None;
+                can_start_regex = false;
             }
             continue;
         }
         if ch.is_whitespace() {
             prev_space = !out.is_empty();
+            continue;
+        }
+        if js_regex
+            && ch == '/'
+            && can_start_regex
+            && let Some(end) = skip_js_regex(raw, idx)
+        {
+            if prev_space && needs_space(&out, ch) {
+                out.push(' ');
+            }
+            prev_space = false;
+            out.push_str(&text[idx..end]);
+            while chars.peek().is_some_and(|(next_idx, _)| *next_idx < end) {
+                chars.next();
+            }
+            can_start_regex = false;
             continue;
         }
         if rust_lifetimes && ch == 'r' {
@@ -251,6 +278,24 @@ fn normalize_statement(text: &str, rust_lifetimes: bool) -> String {
             out.push(ch);
             continue;
         }
+        if js_regex && (ch.is_ascii_alphabetic() || ch == '_' || ch == '$') {
+            if prev_space && needs_space(&out, ch) {
+                out.push(' ');
+            }
+            prev_space = false;
+            let mut end = idx + ch.len_utf8();
+            while let Some((next_idx, next_ch)) = chars.peek().copied() {
+                if next_ch.is_ascii_alphanumeric() || next_ch == '_' || next_ch == '$' {
+                    end = next_idx + next_ch.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            out.push_str(&text[idx..end]);
+            can_start_regex = is_js_regex_keyword(&raw[idx..end]);
+            continue;
+        }
         if prev_space && needs_space(&out, ch) {
             out.push(' ');
         }
@@ -267,6 +312,9 @@ fn normalize_statement(text: &str, rust_lifetimes: bool) -> String {
             }
         } else if ch == ']' && out.ends_with(',') {
             out.pop();
+        }
+        if js_regex {
+            can_start_regex = ch.is_ascii() && js_token_allows_regex(ch as u8);
         }
         out.push(ch);
     }
@@ -670,6 +718,7 @@ fn scan_stmt_line(
 fn collect_statements(
     body: &str,
     rust_lifetimes: bool,
+    js_regex: bool,
     is_assertion: impl Fn(&str) -> bool,
 ) -> Vec<String> {
     let raw_lines: Vec<&str> = body.lines().collect();
@@ -694,7 +743,7 @@ fn collect_statements(
                     .find(|l| !l.is_empty())
                     .is_some_and(|next| next.starts_with('.'));
                 if paren_depth <= 0 && !next_chains {
-                    statements.push(normalize_statement(&current, rust_lifetimes));
+                    statements.push(normalize_statement_impl(&current, rust_lifetimes, js_regex));
                     active = false;
                     current.clear();
                     paren_depth = 0;
@@ -727,14 +776,14 @@ fn collect_statements(
             .is_some_and(|next| next.starts_with('.'));
         let continues_dot = clean.ends_with('.') || next_chains;
         if in_quote.is_none() && in_raw.is_none() && paren_depth <= 0 && !continues_dot {
-            statements.push(normalize_statement(&current, rust_lifetimes));
+            statements.push(normalize_statement_impl(&current, rust_lifetimes, js_regex));
             active = false;
             current.clear();
             paren_depth = 0;
         }
     }
     if active && !current.is_empty() {
-        statements.push(normalize_statement(&current, rust_lifetimes));
+        statements.push(normalize_statement_impl(&current, rust_lifetimes, js_regex));
     }
     statements
 }
@@ -1143,7 +1192,7 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
                         matching_brace(source, line_start + rel_brace, CommentStyle::Rust)
                 {
                     let body = &source[line_start + rel_brace + 1..end - 1];
-                    expectations.extend(collect_statements(body, true, is_rust_assertion));
+                    expectations.extend(collect_statements(body, true, false, is_rust_assertion));
                 }
                 let key = if mods.is_empty() {
                     name.to_owned()
@@ -1445,7 +1494,7 @@ fn parse_js_call(source: &str, line_start: usize, raw: &str) -> Option<JsCall> {
             if *is_each {
                 let table_open = after_open - 1;
                 let table_end = matching_paren(source, table_open)?;
-                table = Some(normalize_statement(&source[table_open..table_end], false));
+                table = Some(normalize_js_statement(&source[table_open..table_end]));
                 let call_open = skip_ws_and_comments(source, table_end);
                 if source.as_bytes().get(call_open).copied() != Some(b'(') {
                     return None;
@@ -1541,7 +1590,7 @@ fn collect_js_skips(body: &str) -> (bool, Vec<String>) {
                             if args.is_empty() {
                                 unconditional = true;
                             } else {
-                                conditions.push(normalize_statement(&body[i..end], false));
+                                conditions.push(normalize_js_statement(&body[i..end]));
                             }
                             i = end;
                             can_start_regex = false;
@@ -1633,13 +1682,13 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
                 if let Some(end) = matching_brace(source, brace_pos, CommentStyle::Js) {
                     let body = &source[brace_pos + 1..end - 1];
                     (body_skip, body_skip_conditions) = collect_js_skips(body);
-                    expectations.extend(collect_statements(body, false, is_js_assertion));
+                    expectations.extend(collect_statements(body, false, true, is_js_assertion));
                 }
             }
             Some(JsBody::Expr(expr_start, expr_end)) => {
                 let body = &source[expr_start..expr_end];
                 (body_skip, body_skip_conditions) = collect_js_skips(body);
-                expectations.extend(collect_statements(body, false, is_js_assertion));
+                expectations.extend(collect_statements(body, false, true, is_js_assertion));
             }
             None => {}
         }
@@ -1848,9 +1897,13 @@ fn is_python_skip_call(code_only: &str) -> bool {
 }
 
 fn find_python_colon(line: &str) -> Option<usize> {
+    find_python_colon_at(line, 0)
+}
+
+fn find_python_colon_at(line: &str, start_depth: i32) -> Option<usize> {
     let bytes = line.as_bytes();
     let mut i = 0usize;
-    let mut depth = 0i32;
+    let mut depth = start_depth;
     let mut quote: Option<u8> = None;
     while i < bytes.len() {
         let b = bytes[i];
@@ -2289,15 +2342,38 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
                     .filter(|d| is_python_parametrize_decorator(d))
                     .map(|d| normalize_statement(d, false)),
             );
+            let mut sig_idx = idx;
+            let mut sig_clean = strip_hash_comment(trimmed);
+            let mut prev_sig_depth = 0i32;
+            let mut sig_depth = paren_delta(sig_clean);
+            let mut sig_triple: Option<u8> = None;
+            scan_triple_quote_delta(trimmed, &mut sig_triple);
+            while (sig_depth > 0
+                || sig_triple.is_some()
+                || find_python_colon_at(sig_clean, prev_sig_depth).is_none())
+                && sig_idx + 1 < lines.len()
+            {
+                sig_idx += 1;
+                let sig_raw = lines[sig_idx];
+                let prev_sig_triple = sig_triple;
+                scan_triple_quote_delta(sig_raw, &mut sig_triple);
+                if prev_sig_triple.is_some() {
+                    sig_clean = "";
+                    continue;
+                }
+                prev_sig_depth = sig_depth;
+                sig_clean = strip_hash_comment(sig_raw).trim();
+                sig_depth += paren_delta(sig_clean);
+            }
             let mut body_lines = Vec::new();
-            let inline_suite = find_python_colon(trimmed)
-                .map(|pos| strip_hash_comment(&trimmed[pos + 1..]).trim())
+            let inline_suite = find_python_colon_at(sig_clean, prev_sig_depth)
+                .map(|pos| sig_clean[pos + 1..].trim())
                 .unwrap_or("");
             if !inline_suite.is_empty() {
                 body_lines.extend(split_python_semicolons(inline_suite));
             } else {
                 let mut body_triple: Option<u8> = None;
-                for next in &lines[idx + 1..] {
+                for next in &lines[sig_idx + 1..] {
                     let prev_body_triple = body_triple;
                     scan_triple_quote_delta(next, &mut body_triple);
                     if prev_body_triple.is_some() {
@@ -3116,5 +3192,28 @@ mod tests {
         );
         assert_eq!(inline_pass.len(), 1);
         assert_eq!(inline_pass[0].change, TestChangeKind::ExpectationChanged);
+    }
+
+    #[test]
+    fn python_multiline_signatures_and_js_regex_normalization_are_tracked() {
+        let py_base = "def test_one(\n    actual,\n):\n    assert actual == 1\n";
+        let py_head = "def test_one(\n    actual,\n):\n    assert actual == 2\n";
+        let py_diff = diff_file("test_sig.py", py_base, py_head, None);
+        assert_eq!(py_diff.len(), 1);
+        assert_eq!(py_diff[0].change, TestChangeKind::ExpectationChanged);
+        let py_pass = diff_file(
+            "test_sig.py",
+            py_base,
+            "def test_one(\n    actual,\n):\n    pass\n",
+            None,
+        );
+        assert_eq!(py_pass.len(), 1);
+        assert_eq!(py_pass[0].change, TestChangeKind::ExpectationChanged);
+
+        let js_base = "test('match', () => {\n  expect(actual).toMatch(/hello  world/);\n});\n";
+        let js_head = "test('match', () => {\n  expect(actual).toMatch(/hello world/);\n});\n";
+        let js_diff = diff_file("match.test.ts", js_base, js_head, None);
+        assert_eq!(js_diff.len(), 1);
+        assert_eq!(js_diff[0].change, TestChangeKind::ExpectationChanged);
     }
 }
