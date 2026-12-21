@@ -458,4 +458,81 @@ async fn stop_failed_turn_cancel_all_and_destination_isolation() {
             format!("goal:{alpha_goal}")
         );
     }
+    // 6. Explicit stop during startup (after setup commits carry marks, before launch completes)
+    //    preserves stop suppression so the next ordinary turn does not re-carry the stopped part.
+    {
+        let db = alpha_db("talk_rp_startup_stop");
+        db_exec(
+            &db,
+            "UPDATE world.agents SET context_window = $1 WHERE agent_id = 'alpha'",
+            &[&WINDOW],
+        )
+        .await;
+        let filler: String = (1..700_u64)
+            .map(|n| format!("w{:06x}", n * 2_654_435_761 % 0xff_ffff))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = std::sync::Mutex::new(Some(gate));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = std::sync::Arc::clone(&calls);
+        let m = Magpie::answering(move |_| {
+            match calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => Reply::Stream(vec![format!("Long filler. {filler}")], Some(usage(500, 3))),
+                1 => rp_call(
+                    "c_s",
+                    json!({"action": "add", "key": "s", "label": "Carried startup part"}),
+                ),
+                2 => Reply::Status(
+                    400,
+                    json!({"error": {"message": "bad request (HTTP 400)"}}).to_string(),
+                ),
+                3 => {
+                    if let Some(rx) = gate.lock().unwrap().take() {
+                        let _ = rx.recv();
+                    }
+                    says(SUMMARY)
+                }
+                _ => says("Fresh post-stop turn."),
+            }
+        });
+        let core = Core::start(&db, &m);
+        done(&say(&core, "Seed long history.").await);
+        ev_is(
+            &say(&core, "Open part S.").await,
+            "talk.started run.started tool.started tool.completed error done",
+        );
+        db_batch(&db, "UPDATE talk.conversations SET stale = true").await;
+        let (mut t3, mut b3) = (
+            send(&core, "alpha", "Trigger startup compact.").await,
+            String::new(),
+        );
+        // Wait until setup() committed carried_turn_id AND compact() is blocked inside Magpie.
+        until("startup carry committed", || async {
+            db_one::<bool>(
+                &db,
+                "SELECT carried_turn_id IS NOT NULL FROM talk.request_parts WHERE key = 's'",
+            )
+            .await
+            .then_some(())
+        })
+        .await;
+        until_requests(&m, 4).await;
+        assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+        read(&mut t3, &mut b3, None).await;
+        let _ = release.send(());
+        until("startup-stopped turn settled", || async {
+            (turns(&db).await.last().map(String::as_str) == Some("interrupted")).then_some(())
+        })
+        .await;
+        assert!(
+            db_one::<bool>(
+                &db,
+                "SELECT stopped_at IS NOT NULL FROM talk.request_parts WHERE key = 's'",
+            )
+            .await
+        );
+        done(&say(&core, "Next ordinary turn.").await);
+        lacks! { &last_user(&m, 4); "req:s@", "Carried startup part" };
+    }
 }

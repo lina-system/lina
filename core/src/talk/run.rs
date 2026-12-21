@@ -821,10 +821,14 @@ pub async fn run(
     );
     if !matches!(started, Some(Ok(_))) {
         // Setup may have committed its carry marks, but no request went out with its notes.
+        let startup_failed = started.is_some();
         let uncarried = turn
             .scoped(&services.store, async |tx| {
                 super::figures::uncarry(tx, &turn).await?;
-                super::request_parts::uncarry(tx, &turn).await
+                if startup_failed {
+                    super::request_parts::uncarry(tx, &turn).await?;
+                }
+                Ok(())
             })
             .await;
         if let Err(error) = uncarried {
