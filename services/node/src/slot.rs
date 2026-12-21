@@ -859,21 +859,29 @@ where
                 containers
                     .entry(name)
                     .or_insert((run, claim_gen, expires, 0));
+            } else {
+                containers.remove(&name);
             }
         }
         for (name, run, expires, claim_gen) in query_labelled_volumes(rt, &node_id) {
             if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 volumes.entry(name).or_insert((run, claim_gen, expires, 0));
+            } else {
+                volumes.remove(&name);
             }
         }
         for (name, run, expires, claim_gen) in query_labelled_networks(rt, &node_id) {
             if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 networks.entry(name).or_insert((run, claim_gen, expires, 0));
+            } else {
+                networks.remove(&name);
             }
         }
         for (name, run, expires, claim_gen) in query_labelled_images(rt, &node_id) {
             if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 images.entry(name).or_insert((run, claim_gen, expires, 0));
+            } else {
+                images.remove(&name);
             }
         }
     }

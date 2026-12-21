@@ -1457,7 +1457,14 @@ fn failed_or_rebuilt_image_tag_never_deletes_foreign_image_and_host_sweep_discov
     assert_eq!(first.reclaimed_bytes, 0);
     assert!(rt_state.join("shared_tag.image").is_file());
     assert!(rt_state.join("rebuilt_1.image").is_file());
-    assert!(ledger.read_all().unwrap().is_empty());
+    // Unlabelled shared:tag was compacted safely; stale gen-1 rebuilt:1 waits untouched while gen-2 is active.
+    let remaining = ledger.read_all().unwrap();
+    assert!(
+        remaining
+            .iter()
+            .all(|e| e.id == "rebuilt:1" && e.owner.claim_generation == 1),
+        "unexpected ledger entries: {remaining:?}"
+    );
 
     // Empty ledger + host-mode discovery (`query_runtime = true`) still finds and deletes
     // an unrecorded dangling image left behind after a tag rebuild.
@@ -1486,4 +1493,85 @@ fn failed_or_rebuilt_image_tag_never_deletes_foreign_image_and_host_sweep_discov
     assert!(!rt_state.join("host_dangling.image").exists());
     assert!(rt_state.join("shared_tag.image").is_file());
     assert!(rt_state.join("rebuilt_1.image").is_file());
+}
+
+#[test]
+fn stale_gen1_oci_entries_never_delete_active_gen2_same_names() {
+    let scratch = Scratch::new("reclaim_gen2_same_names");
+    let node_dir = scratch.0.join("node");
+    let rt_state = scratch.0.join("rt_state");
+    fs::create_dir_all(&node_dir).unwrap();
+    fs::create_dir_all(&rt_state).unwrap();
+    let rt_bin = fake_reclaim_runtime(&scratch.0, &rt_state);
+    let runtime = Runtime::new(&rt_bin);
+    let node_id = node_id_for_folder(&node_dir);
+    let ledger = Ledger::in_folder(&node_dir);
+    let now = unix_now();
+    let run = Uuid::new_v4();
+    let goal = Uuid::new_v4();
+    let gen1 = Owner::new(run, Some(goal), now + 3600)
+        .unwrap()
+        .with_node(node_id.clone())
+        .with_claim_generation(1);
+    let gen2 = Owner::new(run, Some(goal), now + 3600)
+        .unwrap()
+        .with_node(node_id)
+        .with_claim_generation(2);
+
+    // Stale gen-1 ledger entries sharing custom names that active gen 2 now owns.
+    ledger
+        .record_with_size(ObjectKind::Container, "custom-c", &gen1, 1024)
+        .unwrap();
+    ledger
+        .record_with_size(ObjectKind::Volume, "custom-v", &gen1, 2048)
+        .unwrap();
+    ledger
+        .record_with_size(ObjectKind::Network, "custom-n", &gen1, 512)
+        .unwrap();
+    runtime
+        .create_object(
+            &ledger,
+            &gen2,
+            &ObjectSpec::Container {
+                name: "custom-c".into(),
+                op: ContainerOp::Create,
+                args: vec!["lina-slot:test".into(), "true".into()],
+            },
+        )
+        .unwrap();
+    runtime
+        .create_object(
+            &ledger,
+            &gen2,
+            &ObjectSpec::Volume {
+                name: "custom-v".into(),
+                args: vec![],
+            },
+        )
+        .unwrap();
+    runtime
+        .create_object(
+            &ledger,
+            &gen2,
+            &ObjectSpec::Network {
+                name: "custom-n".into(),
+                args: vec![],
+            },
+        )
+        .unwrap();
+
+    let report = sweep_once_with_assignments(
+        &node_dir,
+        Some(&runtime),
+        true,
+        &|r, g| r == run && g == 2,
+        &OsProcessTable,
+        now,
+    );
+    assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+    assert_eq!(report.total_removed(), 0);
+    assert_eq!(report.reclaimed_bytes, 0);
+    assert!(rt_state.join("custom-c.container").is_file());
+    assert!(rt_state.join("custom-v.volume").is_file());
+    assert!(rt_state.join("custom-n.network").is_file());
 }
