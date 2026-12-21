@@ -48,7 +48,7 @@ HARNESS                 | ATTEMPT | IN   | C_READ | C_WRITE | LOST | DUP_SIDE_FX
 ------------------------+---------+------+--------+---------+------+------------
 stable_prefix_hosted    |       1 | 4200 |   3600 |     600 |    0 |           0
 volatile_prefix_rebuilt |       1 | 4200 |      0 |    4200 |    0 |           0
-history_only_no_receipt |       2 | 5100 |      0 |    5100 |    2 |           1
+history_only_no_receipt |    none | 5100 |      0 |    5100 |    2 |           1
 ABLATION_B (fixed harness=stable_prefix_hosted, single call per case)
 PROFILE                       | CALLS | DECISION | PRESENTATION | EDIT_TOOL
 ------------------------------+-------+----------+--------------+-----------

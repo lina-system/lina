@@ -860,7 +860,7 @@ impl HarnessMode {
 struct HarnessRun {
     harness: &'static str,
     model: &'static str,
-    first_acceptable_attempt: u32,
+    first_acceptable_attempt: Option<u32>,
     input_tokens: usize,
     cached_read_tokens: usize,
     cache_write_tokens: usize,
@@ -916,7 +916,10 @@ fn run_harness_simulation(mode: HarnessMode, model: &'static str) -> HarnessRun 
         (0, total, total)
     };
 
-    // Derive lost instructions by inspecting what remains present in turn 2's assembled context.
+    let a1_lost = required_rules
+        .iter()
+        .filter(|rule| !prefix_t1.contains(**rule))
+        .count();
     let lost_instructions = required_rules
         .iter()
         .filter(|rule| !prefix_t2.contains(**rule))
@@ -932,18 +935,18 @@ fn run_harness_simulation(mode: HarnessMode, model: &'static str) -> HarnessRun 
         pre_dispatch_log.insert("manifest-act-1");
     }
     committed_keys.push("manifest-act-1");
+    let a1_acceptable = a1_lost == 0 && committed_keys.len() == 1 && tracks_intent;
 
     // Attempt 2 resumes after interrupt.
     if !tracks_intent || !pre_dispatch_log.contains("manifest-act-1") {
         committed_keys.push("manifest-act-1");
     }
     let duplicate_side_effects_after_interrupt = committed_keys.len().saturating_sub(1);
-    let first_acceptable_attempt =
-        if lost_instructions == 0 && duplicate_side_effects_after_interrupt == 0 {
-            1
-        } else {
-            2
-        };
+    let a2_acceptable = lost_instructions == 0 && duplicate_side_effects_after_interrupt == 0;
+    let first_acceptable_attempt = [a1_acceptable, a2_acceptable]
+        .into_iter()
+        .position(|ok| ok)
+        .map(|idx| (idx + 1) as u32);
 
     HarnessRun {
         harness: mode.name(),
@@ -1019,7 +1022,8 @@ fn ablations_isolate_harness_effects_and_single_call_decision_vs_presentation() 
         println!(
             "{:<23} | {:>7} | {:>4} | {:>6} | {:>7} | {:>4} | {:>11}",
             run.harness,
-            run.first_acceptable_attempt,
+            run.first_acceptable_attempt
+                .map_or("none".to_owned(), |n| n.to_string()),
             run.input_tokens,
             run.cached_read_tokens,
             run.cache_write_tokens,
@@ -1027,6 +1031,9 @@ fn ablations_isolate_harness_effects_and_single_call_decision_vs_presentation() 
             run.duplicate_side_effects_after_interrupt
         );
     }
+    assert_eq!(ablation_a[0].first_acceptable_attempt, Some(1));
+    assert_eq!(ablation_a[1].first_acceptable_attempt, Some(1));
+    assert_eq!(ablation_a[2].first_acceptable_attempt, None);
     assert!(ablation_a[0].cached_read_tokens > ablation_a[1].cached_read_tokens);
     assert_eq!(ablation_a[0].lost_instructions, 0);
     assert_eq!(ablation_a[0].duplicate_side_effects_after_interrupt, 0);
