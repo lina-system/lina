@@ -1452,6 +1452,7 @@ struct JsSuite {
     name: String,
     skipped: bool,
     only: bool,
+    skip_conditions: Vec<String>,
     table: Option<String>,
     end: usize,
 }
@@ -1459,6 +1460,30 @@ struct JsSuite {
 fn parse_js_call(source: &str, line_start: usize, raw: &str) -> Option<JsCall> {
     let trimmed = strip_line_comment(raw).trim();
     const FORMS: &[(&str, &str, bool, bool, bool)] = &[
+        ("test.describe.skip.each(", "describe", true, true, false),
+        ("test.describe.only.each(", "describe", false, true, true),
+        ("test.describe.each(", "describe", false, true, false),
+        ("test.describe.serial.skip(", "describe", true, false, false),
+        ("test.describe.serial.only(", "describe", false, false, true),
+        ("test.describe.serial(", "describe", false, false, false),
+        (
+            "test.describe.parallel.skip(",
+            "describe",
+            true,
+            false,
+            false,
+        ),
+        (
+            "test.describe.parallel.only(",
+            "describe",
+            false,
+            false,
+            true,
+        ),
+        ("test.describe.parallel(", "describe", false, false, false),
+        ("test.describe.skip(", "describe", true, false, false),
+        ("test.describe.only(", "describe", false, false, true),
+        ("test.describe(", "describe", false, false, false),
         ("describe.skip.each(", "describe", true, true, false),
         ("describe.only.each(", "describe", false, true, true),
         ("xdescribe.each(", "describe", true, true, false),
@@ -1642,14 +1667,44 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
     let mut tests: Vec<(ParsedTest, bool)> = Vec::new();
     let mut suites: Vec<JsSuite> = Vec::new();
     let mut any_only = false;
+    let mut module_skipped = false;
+    let mut module_skip_conditions: Vec<String> = Vec::new();
+    let mut in_test_end: Option<usize> = None;
     let mut offset = 0usize;
     for raw in decl_source.split_inclusive('\n') {
         let line_start = offset;
         offset += raw.len();
+        if in_test_end.is_some_and(|end| line_start < end) {
+            continue;
+        }
+        in_test_end = None;
         while suites.last().is_some_and(|s| line_start >= s.end) {
             suites.pop();
         }
         let Some(call) = parse_js_call(source, line_start, raw) else {
+            let trimmed = strip_line_comment(raw).trim();
+            if trimmed.starts_with("test.skip(")
+                && let Some(prefix_pos) = raw.find("test.skip(")
+            {
+                let open = line_start + prefix_pos + "test.skip".len();
+                if let Some(end) = matching_paren(source, open) {
+                    let args = source[open + 1..end - 1].trim();
+                    if args.is_empty() {
+                        if let Some(suite) = suites.last_mut() {
+                            suite.skipped = true;
+                        } else {
+                            module_skipped = true;
+                        }
+                    } else {
+                        let cond = normalize_js_statement(&source[line_start + prefix_pos..end]);
+                        if let Some(suite) = suites.last_mut() {
+                            suite.skip_conditions.push(cond);
+                        } else {
+                            module_skip_conditions.push(cond);
+                        }
+                    }
+                }
+            }
             continue;
         };
         if call.only {
@@ -1665,6 +1720,7 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
                     name: call.name,
                     skipped: parent_skipped || call.skipped,
                     only: parent_only || call.only,
+                    skip_conditions: Vec::new(),
                     table: call.table,
                     end,
                 });
@@ -1675,19 +1731,28 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
         if let Some(table) = call.table {
             expectations.push(table);
         }
+        let mut skip_conditions: Vec<String> = suites
+            .iter()
+            .flat_map(|s| s.skip_conditions.iter().cloned())
+            .collect();
         let mut body_skip = false;
-        let mut body_skip_conditions = Vec::new();
         match call.body {
             Some(JsBody::Block(brace_pos)) => {
                 if let Some(end) = matching_brace(source, brace_pos, CommentStyle::Js) {
+                    in_test_end = Some(end);
                     let body = &source[brace_pos + 1..end - 1];
-                    (body_skip, body_skip_conditions) = collect_js_skips(body);
+                    let (s, conds) = collect_js_skips(body);
+                    body_skip = s;
+                    skip_conditions.extend(conds);
                     expectations.extend(collect_statements(body, false, true, is_js_assertion));
                 }
             }
             Some(JsBody::Expr(expr_start, expr_end)) => {
+                in_test_end = Some(expr_end);
                 let body = &source[expr_start..expr_end];
-                (body_skip, body_skip_conditions) = collect_js_skips(body);
+                let (s, conds) = collect_js_skips(body);
+                body_skip = s;
+                skip_conditions.extend(conds);
                 expectations.extend(collect_statements(body, false, true, is_js_assertion));
             }
             None => {}
@@ -1708,7 +1773,7 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
                 name: call.name,
                 line: line_number(source, line_start),
                 skipped: parent_skipped || call.skipped || body_skip,
-                skip_conditions: body_skip_conditions,
+                skip_conditions,
                 expectations,
             },
             parent_only || call.only,
@@ -1717,8 +1782,13 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
     tests
         .into_iter()
         .map(|(mut test, only)| {
-            if any_only && !only {
+            if module_skipped || (any_only && !only) {
                 test.skipped = true;
+            }
+            if !module_skip_conditions.is_empty() {
+                let mut merged = module_skip_conditions.clone();
+                merged.append(&mut test.skip_conditions);
+                test.skip_conditions = merged;
             }
             test
         })
@@ -3215,5 +3285,35 @@ mod tests {
         let js_diff = diff_file("match.test.ts", js_base, js_head, None);
         assert_eq!(js_diff.len(), 1);
         assert_eq!(js_diff[0].change, TestChangeKind::ExpectationChanged);
+    }
+
+    #[test]
+    fn playwright_describe_and_module_or_suite_skips_are_tracked() {
+        let pw_suite_base = "test.describe('suite', () => {\n  test('one', () => {\n    expect(1).toBe(1);\n  });\n});\n";
+        let pw_suite_head = "test.describe.skip('suite', () => {\n  test('one', () => {\n    expect(1).toBe(1);\n  });\n});\n";
+        let pw_suite_diff = diff_file("chat-sidebar.spec.ts", pw_suite_base, pw_suite_head, None);
+        assert_eq!(pw_suite_diff.len(), 1);
+        assert_eq!(pw_suite_diff[0].change, TestChangeKind::Skipped);
+        assert_eq!(pw_suite_diff[0].test, "suite::one");
+
+        let pw_mod_base = "test('one', () => {\n  expect(1).toBe(1);\n});\n";
+        let pw_mod_head =
+            "test.skip(true, 'later');\ntest('one', () => {\n  expect(1).toBe(1);\n});\n";
+        let pw_mod_diff = diff_file("work-only.spec.ts", pw_mod_base, pw_mod_head, None);
+        assert_eq!(pw_mod_diff.len(), 1);
+        assert_eq!(pw_mod_diff[0].change, TestChangeKind::Skipped);
+
+        let pw_scoped_base = "test.describe('s', () => {\n  test('inside', () => {\n    expect(1).toBe(1);\n  });\n});\ntest('outside', () => {\n  expect(2).toBe(2);\n});\n";
+        let pw_scoped_head = "test.describe('s', () => {\n  test.skip(true, 'later');\n  test('inside', () => {\n    expect(1).toBe(1);\n  });\n});\ntest('outside', () => {\n  expect(2).toBe(2);\n});\n";
+        let pw_scoped_diff = diff_file("scoped.spec.ts", pw_scoped_base, pw_scoped_head, None);
+        assert_eq!(pw_scoped_diff.len(), 1);
+        assert_eq!(pw_scoped_diff[0].test, "s::inside");
+        assert_eq!(pw_scoped_diff[0].change, TestChangeKind::Skipped);
+
+        let pw_no_leak_base = "test('a', () => {\n  expect(1).toBe(1);\n});\ntest('b', () => {\n  expect(2).toBe(2);\n});\n";
+        let pw_no_leak_head = "test('a', () => {\n  test.skip(true, 'later');\n  expect(1).toBe(1);\n});\ntest('b', () => {\n  expect(2).toBe(2);\n});\n";
+        let pw_no_leak = diff_file("noleak.spec.ts", pw_no_leak_base, pw_no_leak_head, None);
+        assert_eq!(pw_no_leak.len(), 1);
+        assert_eq!(pw_no_leak[0].test, "a");
     }
 }
