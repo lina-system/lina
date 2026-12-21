@@ -466,9 +466,14 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
         sys(req).to_owned()
     };
     let of_a = told("a").await;
+    let goal_chat = chat
+        .lines()
+        .filter(|line| !line.starts_with("- report-16:") && !line.starts_with("- know-6:"))
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
         of_a == format!(
-            "{chat}\n\n{}",
+            "{goal_chat}\n\n{}",
             include_str!("../../src/goals/session.md").trim()
         )
     );

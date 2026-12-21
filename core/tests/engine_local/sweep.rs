@@ -51,18 +51,22 @@ async fn an_old_file_goes_with_a_log_line_a_fresh_one_beside_it_stays_and_an_emp
     })
     .await;
     assert!(fresh.exists() && mixed.join("local").exists());
-    let said: Vec<_> = core
-        .stderr()
-        .into_iter()
-        .filter(|line| line.contains("engine/sessions"))
-        .collect();
-    let named = |file: &Path| {
+    let named = |said: &[String], file: &Path| {
         said.iter()
             .filter(|l| l.contains(&*file.to_string_lossy()) && l.contains("removed"))
             .count()
     };
+    let said = wait_until("both removed files are logged", async || {
+        let said: Vec<_> = core
+            .stderr()
+            .into_iter()
+            .filter(|line| line.contains("engine/sessions"))
+            .collect();
+        (said.len() >= 2 && named(&said, &old) >= 1 && named(&said, &gone) >= 1).then_some(said)
+    })
+    .await;
     assert!(
-        said.len() == 2 && named(&old) == 1 && named(&gone) == 1,
+        said.len() == 2 && named(&said, &old) == 1 && named(&said, &gone) == 1,
         "{said:?}"
     );
 }

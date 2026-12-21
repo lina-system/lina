@@ -40,9 +40,11 @@ pub mod node_tools;
 mod outward;
 mod plan;
 pub mod progress;
+mod proposals;
 mod pull_request;
 pub(crate) use pull_request::{
-    Decision as ForgeDecision, decide, gate as merge_gate, pending_pull, prepare_merge,
+    BaseEvidence, CHANGED_TESTS_CHECK, Decision as ForgeDecision, Finding as ForgeFinding, decide,
+    format_changed_tests, gate as merge_gate, pending_pull, prepare_merge, pull_request_target,
     still_current,
 };
 mod read;
@@ -64,7 +66,7 @@ pub(crate) mod transfer;
 pub mod verify;
 pub mod worker;
 
-pub(crate) use goal::{goal_link, goal_resume_checked};
+pub(crate) use goal::{goal_link, goal_resume_checked, goal_resume_gate};
 pub(crate) use read::no_node;
 pub(crate) use run::Admission;
 pub(crate) use run::wake;
@@ -78,8 +80,10 @@ use crate::store::{AgentId, StoreError, Transaction};
 
 pub use crate::wire::worker::ROUND_LIMIT;
 pub use acts::{
-    AGAIN, Begun, NewAct, Outcome, Reported, Seen, Standing, Unknown, WAS_DONE, act_begin, act_end,
-    act_key,
+    AGAIN, ActEvidence, ActLookup, Begun, DEFAULT_READ_LIMIT, DEFAULT_READ_WINDOW, NewAct, Outcome,
+    OutcomeSource, PriorReceipt, Reported, Seen, Standing, Unknown, WAS_DONE, account_ref,
+    act_begin, act_begin_checked, act_end, act_key, act_retry_target, destination_ref,
+    prior_receipts,
 };
 pub(crate) use answers::unread as run_unread;
 pub use answers::{AnsweredBy, RunAnswer, answers_file, task_answers};
@@ -91,26 +95,27 @@ pub use artifact::{
 };
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
 pub(crate) use drive::shell_script;
-pub use drive::{acts_settle, go_ahead, show_held};
+pub use drive::{acts_settle, acts_settle_with, go_ahead, show_held};
 pub use end::admit as ends;
 pub use evidence::{TodosChecked, todos_check};
 pub use goal::{
-    AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin, Renamed,
-    StandaloneShellRun, StandaloneShellRunAttempt, Undone, decision_add, goal_area,
-    goal_area_by_person, goal_area_kept, goal_closed, goal_done, goal_done_and_verified,
-    goal_done_by_person, goal_expect, goal_folders, goal_follow, goal_known, goal_open,
-    goal_rename, goal_rename_by_person, goal_resume, goal_set_work_plan, goal_stop, goal_undo_done,
-    goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
+    AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin,
+    PauseStatus, Renamed, StandaloneShellRun, StandaloneShellRunAttempt, Undone, decision_add,
+    goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done, goal_done_and_verified,
+    goal_done_by_person, goal_expect, goal_folders, goal_follow, goal_known, goal_open, goal_pause,
+    goal_rename, goal_rename_by_person, goal_resume, goal_set_work_plan, goal_stop, goal_stop_at,
+    goal_undo_done, goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
 };
 pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub(crate) use outward::blocked_send;
-pub use outward::{OutwardAct, outward_begin};
+pub use outward::{OutwardAct, outward_begin, outward_begin_checked};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in, tasks_hold};
+pub use proposals::open_pending as open_proposal_cards;
 pub use pull_request::{
-    Checked, CodeRun, Merge, MergeReady, Merged, Opened, PullRequest, Review, Reviewer, RunCheck,
-    RunHead, code_checking, merge_ready, merge_record, pull_request, pull_request_link,
-    pull_request_record,
+    ChangedTest, Checked, CodeRun, Merge, MergeReady, Merged, Opened, PullRequest,
+    PullRequestChangedTest, Review, Reviewer, RunCheck, RunHead, TestChangeKind, code_checking,
+    merge_ready, merge_record, pull_request, pull_request_link, pull_request_record,
 };
 pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
@@ -122,20 +127,20 @@ pub(crate) use run::{
     recover_with_contacts, run_round_limit, runs_recover_revoked, take_with_contacts,
 };
 pub use run::{
-    Check, Claimed, End, NewRun, Noted, RunNote, StartedBy, Verdict, Wait, WithSkills, run_cancel,
-    run_cancel_silent, run_check, run_claim, run_claim_without_skills, run_end, run_lost,
-    run_not_handed, run_note, run_notes_hand, run_queue, run_read, run_refused, run_renew,
-    run_take, run_unjoined, run_unstarted, run_verdict, run_waits, runs_recover_quiet,
-    runs_running, runs_with_skills, task_needs_set,
+    Check, Claimed, End, NewRun, Noted, RunNote, StartedBy, Verdict, Wait, WithSkills,
+    confirm_exit_at, run_cancel, run_cancel_at, run_cancel_silent, run_check, run_claim,
+    run_claim_without_skills, run_end, run_lost, run_not_handed, run_note, run_notes_hand,
+    run_queue, run_read, run_refused, run_renew, run_take, run_unjoined, run_unstarted,
+    run_verdict, run_waits, runs_recover_quiet, runs_running, runs_with_skills, task_needs_set,
 };
 pub use stall::{STALL, Stall, runs_stall};
 pub use todo::{
-    Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Prepared, Reopened,
-    Revision, Same, Source, goal_busy, question_answered_before, question_wait, todo_answer,
-    todo_answered_before, todo_approval, todo_ask_again, todo_asked_in, todo_assign, todo_close,
-    todo_default, todo_held, todo_line, todo_open, todo_prepare, todo_release, todo_reopen,
-    todo_revise, todo_same, todo_show, todo_wait, todos_default_due, todos_due, todos_idle,
-    went_ahead,
+    Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenQuestion, OpenedBy, Prepared,
+    QuestionCard, Reopened, Revision, Same, Source, goal_busy, open_questions,
+    question_answered_before, question_open, question_wait, todo_answer, todo_answered_before,
+    todo_approval, todo_ask_again, todo_asked_in, todo_assign, todo_close, todo_default, todo_held,
+    todo_line, todo_open, todo_prepare, todo_release, todo_reopen, todo_revise, todo_same,
+    todo_show, todo_wait, todos_default_due, todos_due, todos_idle, went_ahead,
 };
 pub(crate) use todo::{
     OpenTitle, approved_mcp, todo_check_off, todo_defer, todo_lock_reply, todos_titled, tomorrow,

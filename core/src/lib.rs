@@ -18,7 +18,7 @@ pub mod world;
 
 pub(crate) use adapters::tools;
 pub use adapters::{push, serve, wire};
-pub use application::evaluation::{grade, voice};
+pub use application::evaluation::{grade, review, voice};
 pub use application::intake;
 pub(crate) use application::services;
 pub(crate) use application::sessions::{host, prompt};

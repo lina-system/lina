@@ -131,7 +131,15 @@ impl Held {
     }
 }
 
-fn buffer_if_held(held: Option<&Held>, event: &Event) -> bool {
+fn event_triggers_hold(event: &Event) -> bool {
+    match event {
+        Event::Line(line) => lines::triggers_hold(line),
+        Event::Rewrite { lines, .. } => lines.iter().any(|line| lines::triggers_hold(line)),
+        _ => false,
+    }
+}
+
+fn buffer_if_held(held: Option<&Held>, event: &Event, triggers: bool) -> bool {
     let Some(held) = held else {
         return false;
     };
@@ -140,11 +148,6 @@ fn buffer_if_held(held: Option<&Held>, event: &Event) -> bool {
     }
     let mut state = held.state();
     if !state.holding {
-        let triggers = match event {
-            Event::Line(line) => lines::triggers_hold(line),
-            Event::Rewrite { lines, .. } => lines.iter().any(|line| lines::triggers_hold(line)),
-            _ => false,
-        };
         if !triggers {
             return false;
         }
@@ -152,6 +155,44 @@ fn buffer_if_held(held: Option<&Held>, event: &Event) -> bool {
     }
     state.events.push(event.clone());
     true
+}
+
+fn relay_event(
+    after: Stop,
+    sent: &mut HashMap<String, String>,
+    held: Option<&Held>,
+    event: Event,
+) -> Option<(Event, bool)> {
+    // Evaluate hold eligibility before `cut_to_sent` strips assistant text to empty; otherwise a
+    // stop racing ahead of `Event::Piece` leaks an empty (or thinking-bearing) assistant line.
+    let triggers = held.is_some() && event_triggers_hold(&event);
+    let event = match (after, event) {
+        (Stop::Running, Event::Piece { answer, text }) => {
+            sent.entry(answer.clone())
+                .or_default()
+                .push_str(&text.replace('\0', ""));
+            Event::Piece { answer, text }
+        }
+        (Stop::Running, Event::Line(line)) => {
+            if let Some(id) = serde_json::from_str(&line)
+                .ok()
+                .as_ref()
+                .and_then(lines::answer)
+            {
+                sent.remove(&id);
+            }
+            Event::Line(line)
+        }
+        // A stream that stopped sends nothing more, and the line of an answer is kept as it was sent,
+        // so no store, however slow, holds text the person was not shown.
+        (Stop::ToSent, Event::Piece { .. }) => return None,
+        (Stop::ToSent, Event::Line(line)) => {
+            Event::Line(lines::cut_to_sent(&line, sent).unwrap_or(line))
+        }
+        (_, event) => event,
+    };
+    let is_held = buffer_if_held(held, &event, triggers);
+    Some((event, is_held))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -303,30 +344,10 @@ fn relay<T: Send + 'static>(
                 Report::End(end) => (Report::End(failed.take().unwrap_or(end)), false),
                 _ if failed.is_some() => continue,
                 Report::Event(event) => {
-                    let event = match (after, event) {
-                        (Stop::Running, Event::Piece { answer, text }) => {
-                            sent.entry(answer.clone())
-                                .or_default()
-                                .push_str(&text.replace('\0', ""));
-                            Event::Piece { answer, text }
-                        }
-                        (Stop::Running, Event::Line(line)) => {
-                            if let Some(id) = serde_json::from_str(&line)
-                                .ok()
-                                .as_ref()
-                                .and_then(lines::answer)
-                            {
-                                sent.remove(&id);
-                            }
-                            Event::Line(line)
-                        }
-                        // A stream that stopped sends nothing more, and the line of an answer is kept as it was sent,
-                        // so no store, however slow, holds text the person was not shown.
-                        (Stop::ToSent, Event::Piece { .. }) => continue,
-                        (Stop::ToSent, Event::Line(line)) => {
-                            Event::Line(lines::cut_to_sent(&line, &sent).unwrap_or(line))
-                        }
-                        (_, event) => event,
+                    let Some((event, is_held)) =
+                        relay_event(after, &mut sent, held.as_ref(), event)
+                    else {
+                        continue;
                     };
                     // The stream flushed its pending text at the stop, before it knew about calls.
                     let rows = rows.map(|mut rows| {
@@ -335,7 +356,6 @@ fn relay<T: Send + 'static>(
                         }
                         rows
                     });
-                    let is_held = buffer_if_held(held.as_ref(), &event);
                     let kept = if is_held {
                         Ok(Fit::Applied)
                     } else {
@@ -455,14 +475,21 @@ mod tests {
         })
         .to_string();
         let held = Held::new();
-        assert!(buffer_if_held(Some(&held), &Event::Line(first.clone())));
+        let first_event = Event::Line(first.clone());
+        let rewrite_event = Event::Rewrite {
+            from: 1,
+            lines: vec![first, second],
+            size: 0,
+        };
         assert!(buffer_if_held(
             Some(&held),
-            &Event::Rewrite {
-                from: 1,
-                lines: vec![first, second],
-                size: 0,
-            }
+            &first_event,
+            event_triggers_hold(&first_event)
+        ));
+        assert!(buffer_if_held(
+            Some(&held),
+            &rewrite_event,
+            event_triggers_hold(&rewrite_event)
         ));
         assert_eq!(
             held.assistant_texts(Cut::default()),
@@ -489,11 +516,54 @@ mod tests {
             })
             .to_string();
             let held = Held::new();
+            let event = Event::Line(line);
             assert!(
-                buffer_if_held(Some(&held), &Event::Line(line)),
+                buffer_if_held(Some(&held), &event, event_triggers_hold(&event)),
                 "{tool} toolCall line must be held even with no text part"
             );
             assert!(held.is_holding());
         }
+    }
+
+    #[test]
+    fn stop_before_piece_still_holds_assistant_line_instead_of_persisting_cut_stub() {
+        let line = json!({
+            "type": "message",
+            "id": "a1",
+            "message": {
+                "role": "assistant",
+                "timestamp": 100,
+                "content": [
+                    {"type": "thinking", "thinking": "private reasoning"},
+                    {"type": "text", "text": "held text\n\n1. item"}
+                ]
+            }
+        })
+        .to_string();
+        let held = Held::new();
+        let mut sent = HashMap::new();
+        let (_, is_held) = relay_event(
+            Stop::ToSent,
+            &mut sent,
+            Some(&held),
+            Event::Line(line.clone()),
+        )
+        .expect("stopped assistant line is still relayed");
+        assert!(
+            is_held,
+            "assistant line cut to empty text on stop must still be held, not persisted"
+        );
+        assert!(held.is_holding());
+
+        // Unchecked turns still cut the text and do not hold.
+        let (unchecked, unchecked_held) =
+            relay_event(Stop::ToSent, &mut sent, None, Event::Line(line))
+                .expect("unchecked stopped line is relayed");
+        assert!(!unchecked_held);
+        let Event::Line(cut) = unchecked else {
+            panic!("expected line event");
+        };
+        assert!(cut.contains("\"type\":\"thinking\""));
+        assert!(!cut.contains("held text"));
     }
 }

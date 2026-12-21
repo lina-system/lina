@@ -688,3 +688,92 @@ async fn a_question_that_names_no_attempt_settles_nothing_and_the_core_asks_once
     assert_eq!(questions(&h, task).await, asked_now);
     assert_eq!(attempt(&h, task).await, read);
 }
+
+#[tokio::test]
+async fn a_replacement_task_reads_inherited_acts_in_its_brief_and_gets_done_from_lina_act() {
+    let h = Harness::with_args("acts_replace_node", &["--lease", "90"]).await;
+    let (_, token) = h.join("box").await;
+    let node = h.scripted(&token);
+    let (goal, task_a, _) = h.queue_one("chairs", TaskOpts::default()).await;
+    let one = take(&node).await;
+    let key = approved(&h, &node, &one).await;
+    let end = json!({"call": "end", "key": key, "ok": true, "result": "request 77 accepted"});
+    assert_eq!(act(&node, &one, end).await.1["recorded"], "done");
+    killed(&h, one.run).await;
+
+    let task_b = h
+        .shared(async |tx| {
+            let n_a: i32 = tx
+                .query_one("SELECT n FROM goals.tasks WHERE task_id = $1", &[&task_a.0])
+                .await?
+                .get(0);
+            goals::plan_change(tx, goal, &[], &[(task_a, "replaced")]).await?;
+            let needs = goals::TaskNeeds {
+                replaces: Some(n_a),
+                ..Default::default()
+            };
+            let nt = goals::NewTask {
+                title: "chairs v2".to_owned(),
+                purpose: "chairs".to_owned(),
+                done_when: "done".to_owned(),
+                kind: goals::TaskKind::Other { doer: None },
+                brief: "finish it".to_owned(),
+                skills: Vec::new(),
+                tool: None,
+                after: Vec::new(),
+                needs,
+                secrets: Vec::new(),
+                proof: Vec::new(),
+                outward: Vec::new(),
+            };
+            let task_b = goals::plan_change(tx, goal, &[nt], &[]).await?[0];
+            let nr = NewRun {
+                brief: "finish it",
+                started_by: StartedBy::Plan,
+                tool: None,
+            };
+            goals::run_queue(tx, task_b, nr).await?;
+            Ok(task_b)
+        })
+        .await;
+
+    let two = take(&node).await;
+    assert!(
+        two.brief
+            .starts_with("This task replaces an earlier task that recorded outward acts."),
+        "{}",
+        two.brief
+    );
+    assert!(
+        !two.brief.contains("This task ran before."),
+        "{}",
+        two.brief
+    );
+    assert!(
+        two.brief
+            .contains("- done: message_send, Ask the vendor for a quote."),
+        "{}",
+        two.brief
+    );
+    assert!(
+        two.brief.contains("Result: request 77 accepted"),
+        "{}",
+        two.brief
+    );
+
+    let (status, answer) = act(&node, &two, message()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (
+            answer["answer"].as_str(),
+            answer["key"].as_str(),
+            answer["result"].as_str()
+        ),
+        (
+            Some("done"),
+            Some(key.as_str()),
+            Some("request 77 accepted")
+        )
+    );
+    assert!(acts(&h, task_b).await.is_empty());
+}

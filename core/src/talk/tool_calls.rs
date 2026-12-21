@@ -1,5 +1,7 @@
 //! SQL access for `talk.tool_calls` and the turn/question queries tied to it.
 
+use std::time::SystemTime;
+
 use serde_json::Value;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
@@ -23,7 +25,7 @@ const STAGE_APPROVED: &str = "INSERT INTO talk.tool_calls
     ON CONFLICT DO NOTHING
     RETURNING call_id";
 
-/// What the call asked the person, with the content version its to-do is keyed by (crate::permissions::ask::todo::answered).
+/// What the call asked the person, with the content version its to-do is keyed by ([`answered`]).
 /// A call of the engine's own tools has no row yet and gets one that is done: it did not run. The time is the
 /// statement's, never before the creation of the to-do that was open for it.
 const QUESTION: &str = "INSERT INTO talk.tool_calls AS calls
@@ -155,6 +157,26 @@ pub(crate) async fn record_question(
             &writes,
             &Json(question),
         ],
+    )
+    .await?;
+    Ok(())
+}
+
+/// `$3` is NULL for a secret answer, which is never stored.
+const ANSWERED: &str = "UPDATE talk.tool_calls SET answer = $3, answered_at = $5
+    WHERE conversation_id = $1 AND question ->> 'version' = $2 AND asked_at >= $4 AND answered_at IS NULL";
+
+pub(crate) async fn answered(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    content_version: &str,
+    answer: Option<&str>,
+    made: SystemTime,
+    ended: SystemTime,
+) -> Result<(), StoreError> {
+    tx.execute(
+        ANSWERED,
+        &[&conversation, &content_version, &answer, &made, &ended],
     )
     .await?;
     Ok(())

@@ -1,6 +1,6 @@
 //! What the core answers one engine session of a conversation's turn (docs/core/engine.md): the result of each host
 //! tool it runs, and the verdict on each call of the engine's own tools. A call that needs the person never waits: its
-//! question becomes a card, the person's to-do (crate::permissions::ask::todo), and their answer comes as a new turn
+//! question becomes a card, the person's to-do (crate::goals::question_open), and their answer comes as a new turn
 //! (crate::serve::items). An approval given there is a stored grant (crate::permissions::ask::grant) that lets the call through
 //! once when it comes again.
 //!
@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::goals;
 use crate::permissions::ask::todo::{self, Todo, content_version};
 use crate::permissions::ask::{Question, act_key};
 use crate::permissions::decision;
@@ -904,7 +905,16 @@ impl Host<'_> {
     ) -> Value {
         let asked = self.scoped(async |tx| {
             let same = Todo::new(self.conversation, &call.tool, arguments, question);
-            if let Some(answer) = todo::answered_before(tx, &same).await? {
+            if same.can_reuse_answer()
+                && let Some(answer) = goals::question_answered_before(
+                    tx,
+                    &todo::prefix(self.conversation),
+                    &same.key().once_key(),
+                    same.what(),
+                    same.options(),
+                )
+                .await?
+            {
                 return Ok(Some(answer));
             }
             self.card(
@@ -1108,9 +1118,24 @@ async fn record_card_with_writes(
     label: Option<&str>,
     mutating: bool,
 ) -> Result<(), StoreError> {
-    Todo::new(conversation, name, arguments, question)
-        .open(tx, agent, turn, label)
-        .await?;
+    let card = Todo::new(conversation, name, arguments, question);
+    if let Some(conv) = card.conversation() {
+        let new = goals::QuestionCard {
+            prefix: &todo::prefix(conv),
+            once_key: &card.key().once_key(),
+            what: card.what(),
+            why: card.why(),
+            options: card.options(),
+            recommend: card.recommend(),
+            judgement: card.judgement(),
+            approval: card.approval(),
+            asking: card.asking_question(),
+            secret: card.is_secret(),
+        };
+        if let Some(todo) = goals::question_open(tx, agent, new).await? {
+            crate::talk::point::card_asked_in(tx, conv, todo.0, turn, label).await?;
+        }
+    }
     let mut asked = json!(question.asked());
     asked["version"] = json!(content_version(name, arguments));
     crate::talk::tool_calls::record_question(
