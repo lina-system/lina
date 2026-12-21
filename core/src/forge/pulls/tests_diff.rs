@@ -14,6 +14,7 @@ struct ParsedTest {
     name: String,
     line: usize,
     skipped: bool,
+    skip_conditions: Vec<String>,
     expectations: Vec<String>,
 }
 
@@ -77,7 +78,9 @@ pub(super) fn diff_file(
             });
             continue;
         };
-        if !old.skipped && new.skipped {
+        let skip_condition_changed =
+            old.skip_conditions != new.skip_conditions && !new.skip_conditions.is_empty();
+        if (!old.skipped && new.skipped) || skip_condition_changed {
             changes.push(ChangedTest {
                 change: TestChangeKind::Skipped,
                 location: format!("{path}:{}", new.line),
@@ -515,7 +518,110 @@ fn is_rust_assertion(line: &str) -> bool {
     })
 }
 
+/// Replaces Rust `//` and nested `/* ... */` comments with spaces while keeping newlines,
+/// strings, raw strings, char literals, and byte offsets intact.
+fn mask_rust_comments(source: &str) -> String {
+    let mut out = source.as_bytes().to_vec();
+    let mut i = 0usize;
+    while i < out.len() {
+        match out[i] {
+            b'/' if i + 1 < out.len() && out[i + 1] == b'/' => {
+                out[i] = b' ';
+                out[i + 1] = b' ';
+                i += 2;
+                while i < out.len() && out[i] != b'\n' {
+                    out[i] = b' ';
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < out.len() && out[i + 1] == b'*' => {
+                let mut depth = 1usize;
+                out[i] = b' ';
+                out[i + 1] = b' ';
+                i += 2;
+                while i < out.len() && depth > 0 {
+                    if out[i] == b'/' && i + 1 < out.len() && out[i + 1] == b'*' {
+                        depth += 1;
+                        out[i] = b' ';
+                        out[i + 1] = b' ';
+                        i += 2;
+                    } else if out[i] == b'*' && i + 1 < out.len() && out[i + 1] == b'/' {
+                        depth -= 1;
+                        out[i] = b' ';
+                        out[i + 1] = b' ';
+                        i += 2;
+                    } else {
+                        if out[i] != b'\n' {
+                            out[i] = b' ';
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            b'r' => {
+                let mut hashes = 0usize;
+                let mut j = i + 1;
+                while j < out.len() && out[j] == b'#' {
+                    hashes += 1;
+                    j += 1;
+                }
+                if j < out.len() && out[j] == b'"' {
+                    i = j + 1;
+                    while i < out.len() {
+                        if out[i] == b'"'
+                            && i + hashes < out.len()
+                            && out[i + 1..i + 1 + hashes].iter().all(|&b| b == b'#')
+                        {
+                            i += 1 + hashes;
+                            break;
+                        }
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            b'"' => {
+                i += 1;
+                while i < out.len() {
+                    if out[i] == b'\\' {
+                        i = (i + 2).min(out.len());
+                        continue;
+                    }
+                    if out[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'\'' => {
+                if i + 2 >= out.len() || (out[i + 1] != b'\\' && out[i + 2] != b'\'') {
+                    i += 1;
+                    continue;
+                }
+                i += 1;
+                while i < out.len() {
+                    if out[i] == b'\\' {
+                        i = (i + 2).min(out.len());
+                        continue;
+                    }
+                    if out[i] == b'\'' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    String::from_utf8(out).expect("masking ASCII comment bytes preserves UTF-8")
+}
+
 fn parse_rust(source: &str) -> Vec<ParsedTest> {
+    let source = mask_rust_comments(source);
+    let source = source.as_str();
     let mut tests = Vec::new();
     let mut attrs: Vec<String> = Vec::new();
     let mut mods: Vec<(String, usize)> = Vec::new();
@@ -524,7 +630,7 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
         let cur_line = line_idx + 1;
         let line_start = offset;
         offset += raw.len();
-        let trimmed = strip_line_comment(raw).trim();
+        let trimmed = raw.trim();
         while mods.last().is_some_and(|(_, end)| line_start >= *end) {
             mods.pop();
         }
@@ -570,6 +676,7 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
                     name: name.to_owned(),
                     line: cur_line,
                     skipped,
+                    skip_conditions: Vec::new(),
                     expectations,
                 });
             }
@@ -878,27 +985,35 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
             name,
             line: line_number(source, line_start),
             skipped: parent_skipped || call_skipped || body_skip,
+            skip_conditions: Vec::new(),
             expectations,
         });
     }
     tests
 }
 
-fn is_python_skip_decorator(line: &str) -> bool {
+fn decorator_matches(line: &str, prefixes: &[&str]) -> bool {
     let trimmed = line.trim();
-    [
-        "@pytest.mark.skip",
-        "@pytest.mark.skipif",
-        "@unittest.skip",
-        "@unittest.skipIf",
-        "@unittest.skipUnless",
-    ]
-    .iter()
-    .any(|prefix| {
+    prefixes.iter().any(|prefix| {
         trimmed
             .strip_prefix(prefix)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('(') || rest.starts_with(' '))
     })
+}
+
+fn is_python_skip_decorator(line: &str) -> bool {
+    decorator_matches(line, &["@pytest.mark.skip", "@unittest.skip"])
+}
+
+fn is_python_conditional_skip_decorator(line: &str) -> bool {
+    decorator_matches(
+        line,
+        &[
+            "@pytest.mark.skipif",
+            "@unittest.skipIf",
+            "@unittest.skipUnless",
+        ],
+    )
 }
 
 fn is_python_assertion(line: &str) -> bool {
@@ -1030,14 +1145,14 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
     let lines: Vec<&str> = source.lines().collect();
     let mut tests = Vec::new();
     let mut decorators: Vec<&str> = Vec::new();
-    let mut classes: Vec<(usize, String, bool)> = Vec::new();
+    let mut classes: Vec<(usize, String, bool, Vec<String>)> = Vec::new();
     for (idx, raw) in lines.iter().enumerate() {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
         let indent = indent_of(raw);
-        while classes.last().is_some_and(|(ci, _, _)| indent <= *ci) {
+        while classes.last().is_some_and(|(ci, _, _, _)| indent <= *ci) {
             classes.pop();
         }
         if trimmed.starts_with('@') {
@@ -1046,13 +1161,28 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
         }
         if let Some(cls) = parse_python_class_name(trimmed) {
             let class_skipped = decorators.iter().any(|d| is_python_skip_decorator(d));
-            classes.push((indent, cls.to_owned(), class_skipped));
+            let class_conditions: Vec<String> = decorators
+                .iter()
+                .filter(|d| is_python_conditional_skip_decorator(d))
+                .map(|d| normalize_statement(d, false))
+                .collect();
+            classes.push((indent, cls.to_owned(), class_skipped, class_conditions));
             decorators.clear();
             continue;
         }
         if let Some(name) = parse_python_fn_name(trimmed) {
             let skipped_dec = decorators.iter().any(|d| is_python_skip_decorator(d));
-            let parent_skipped = classes.iter().any(|(_, _, s)| *s);
+            let parent_skipped = classes.iter().any(|(_, _, s, _)| *s);
+            let mut skip_conditions: Vec<String> = classes
+                .iter()
+                .flat_map(|(_, _, _, conds)| conds.iter().cloned())
+                .collect();
+            skip_conditions.extend(
+                decorators
+                    .iter()
+                    .filter(|d| is_python_conditional_skip_decorator(d))
+                    .map(|d| normalize_statement(d, false)),
+            );
             let mut body_lines = Vec::new();
             for next in &lines[idx + 1..] {
                 let nt = next.trim();
@@ -1075,7 +1205,7 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
             } else {
                 let prefix = classes
                     .iter()
-                    .map(|(_, c, _)| c.as_str())
+                    .map(|(_, c, _, _)| c.as_str())
                     .collect::<Vec<_>>()
                     .join("::");
                 format!("{prefix}::{name}")
@@ -1085,6 +1215,7 @@ fn parse_python(source: &str) -> Vec<ParsedTest> {
                 name: name.to_owned(),
                 line: idx + 1,
                 skipped: parent_skipped || skipped_dec || body_skip,
+                skip_conditions,
                 expectations,
             });
         }
@@ -1237,6 +1368,7 @@ fn parse_go(source: &str) -> Vec<ParsedTest> {
             name: name.to_owned(),
             line: line_number(source, line_start),
             skipped,
+            skip_conditions: Vec::new(),
             expectations,
         });
     }
@@ -1463,5 +1595,33 @@ mod tests {
         assert_eq!(expr.len(), 1);
         assert_eq!(expr[0].change, TestChangeKind::ExpectationChanged);
         assert_eq!(expr[0].test, "one");
+    }
+
+    #[test]
+    fn block_commented_rust_tests_and_python_skipif_changes_are_tracked() {
+        let rs_base = "#[test]\nfn commented_out() {\n    assert_eq!(1, 1);\n}\n";
+        let rs_head = "/*\n#[test]\nfn commented_out() {\n    assert_eq!(1, 1);\n}\n*/\n";
+        let rs = diff_file("blocked.rs", rs_base, rs_head, None);
+        assert_eq!(rs.len(), 1);
+        assert_eq!(rs[0].change, TestChangeKind::Removed);
+        assert_eq!(rs[0].test, "commented_out");
+
+        let py_base =
+            "@pytest.mark.skipif(False, reason='later')\ndef test_cond():\n    assert 1 == 1\n";
+        let py_head =
+            "@pytest.mark.skipif(True, reason='later')\ndef test_cond():\n    assert 1 == 1\n";
+        let py = diff_file("test_cond.py", py_base, py_head, None);
+        assert_eq!(py.len(), 1);
+        assert_eq!(py[0].change, TestChangeKind::Skipped);
+        assert_eq!(py[0].test, "test_cond");
+        assert!(
+            diff_file(
+                "test_cond.py",
+                py_head,
+                "def test_cond():\n    assert 1 == 1\n",
+                None
+            )
+            .is_empty()
+        );
     }
 }
