@@ -189,6 +189,7 @@ impl Session {
             worker_commands: given.supports_command_until,
             browser: None,
             request_ids: true,
+            async_jobs: false,
             models: config.models,
             model: config.model,
             effort: config.effort,

@@ -256,6 +256,269 @@ fn reaches_kept(text: &str, roots: &Roots) -> bool {
             && (near || paths.iter().any(|p| read::holds_kept(p, roots.home))))
 }
 
+const LANDLOCK_DEVICES: &[&str] = &["/dev/null", "/dev/tty", "/dev/ptmx"];
+const WRITE_VERBS: &[&str] = &[
+    "cannot create ",
+    "cannot touch ",
+    "cannot remove ",
+    "cannot move ",
+    "cannot rename ",
+    "cannot unlink ",
+    "cannot truncate ",
+    "cannot write ",
+    "failed to create ",
+    "failed to remove ",
+];
+
+struct DeniedWrite<'a> {
+    path: &'a str,
+    quoted: bool,
+    allow_bare: bool,
+    is_shell_redirect: bool,
+    dir_entry: bool,
+}
+
+fn led_entry(path: &Path) -> PathBuf {
+    let mut comps = path.components();
+    match comps.next_back() {
+        Some(std::path::Component::Normal(name)) => read::led(comps.as_path()).join(name),
+        _ => read::led(path),
+    }
+}
+
+/// Whether a failed bash command's `Permission denied` output reports a write/mutation refusal
+/// on a path outside `scratch` (following symlinks and folding `..`), rather than a read failure
+/// or a scratch-local permission error (lina#566).
+pub(crate) fn outside_permission_denied(
+    content: &str,
+    command: &str,
+    workdir: &Path,
+    scratch: &Path,
+) -> bool {
+    let scratch_led = read::led(scratch);
+    let effects = command::scope::shell_effects(command);
+    let allowed = |p: &Path| {
+        p.starts_with(&scratch_led)
+            || p.to_str().is_some_and(|s| LANDLOCK_DEVICES.contains(&s))
+            || p.starts_with("/dev/pts")
+    };
+    let home = std::env::home_dir();
+    let matches_redirect = |led_full: &Path| {
+        effects.redirects.iter().any(|word| {
+            expand_known_root(word, home.as_deref(), scratch, workdir)
+                .is_some_and(|p| read::led(&p) == led_full)
+        })
+    };
+    let outside = |t: &DeniedWrite<'_>| {
+        let raw = t.path.trim();
+        let (raw, quoted) = match raw
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+            .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+        {
+            Some(inner) => (inner, true),
+            None => (raw, t.quoted),
+        };
+        if raw.is_empty() || raw.contains('\0') {
+            return false;
+        }
+        let path = Path::new(raw);
+        let full = if path.is_absolute() {
+            path.to_owned()
+        } else if effects.changes_dir
+            || raw.starts_with("line ")
+            || (!quoted && !t.allow_bare && !raw.contains('/'))
+        {
+            return false;
+        } else {
+            workdir.join(path)
+        };
+        let led_full = if t.dir_entry {
+            led_entry(&full)
+        } else {
+            read::led(&full)
+        };
+        !allowed(&led_full) && (!t.is_shell_redirect || matches_redirect(&led_full))
+    };
+    let mut targets = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let Some((before, _)) = trimmed.split_once("Permission denied") else {
+            continue;
+        };
+        let Some(before) = before.trim_end().strip_suffix(':') else {
+            continue;
+        };
+        targets.clear();
+        push_denied_writes(before, &mut targets);
+        if targets.iter().any(outside) {
+            return true;
+        }
+    }
+    false
+}
+
+fn push_denied_writes<'a>(before: &'a str, out: &mut Vec<DeniedWrite<'a>>) {
+    let before = before.trim_end();
+    if before.contains(": cd: ") || before.starts_with("cd: ") {
+        return;
+    }
+    let verb_match = WRITE_VERBS
+        .iter()
+        .filter_map(|&v| {
+            before
+                .match_indices(v)
+                .find(|(i, _)| *i == 0 || before[..*i].ends_with(": "))
+                .map(|(i, _)| (i, v))
+        })
+        .min_by_key(|(i, _)| *i);
+    if let Some((i, verb)) = verb_match {
+        let raw_rest = &before[i + verb.len()..];
+        let kind = [
+            "regular file ",
+            "directory ",
+            "symbolic link ",
+            "hard link ",
+            "special file ",
+            "sparse file ",
+            "fifo ",
+            "temporary file in ",
+        ]
+        .into_iter()
+        .find(|kind| raw_rest.starts_with(kind));
+        let rest = kind.map_or(raw_rest, |k| &raw_rest[k.len()..]);
+        let is_move = matches!(verb, "cannot move " | "cannot rename ");
+        let dir_entry = is_move
+            || matches!(
+                verb,
+                "cannot remove " | "cannot unlink " | "failed to remove " | "failed to create "
+            )
+            || (verb == "cannot create "
+                && matches!(kind, Some("directory " | "symbolic link " | "hard link ")));
+        let push = |path, quoted, allow_bare| DeniedWrite {
+            path,
+            quoted,
+            allow_bare,
+            is_shell_redirect: false,
+            dir_entry,
+        };
+        if let Some((first, after)) = take_quoted(rest) {
+            out.push(push(first, true, false));
+            if is_move && let Some((second, _)) = after.strip_prefix(" to ").and_then(take_quoted) {
+                out.push(push(second, true, false));
+            }
+        } else if is_move && let Some((first, second)) = rest.split_once(" to ") {
+            out.push(push(first, false, true));
+            out.push(push(second, false, true));
+        } else {
+            out.push(push(rest, false, true));
+        }
+        return;
+    }
+    for quote in ['\'', '"'] {
+        if let Some((prefix, quoted)) = before
+            .strip_suffix(quote)
+            .and_then(|s| s.rsplit_once(quote))
+        {
+            let head = prefix.trim_end().strip_suffix(':').map(str::trim_end);
+            if head == Some("tee") {
+                out.push(DeniedWrite {
+                    path: quoted,
+                    quoted: true,
+                    allow_bare: false,
+                    is_shell_redirect: false,
+                    dir_entry: false,
+                });
+            } else if head.is_some_and(is_shell_diag_head) {
+                out.push(DeniedWrite {
+                    path: quoted,
+                    quoted: true,
+                    allow_bare: false,
+                    is_shell_redirect: true,
+                    dir_entry: false,
+                });
+            }
+            return;
+        }
+    }
+    let (head, tail) = match before.rsplit_once(": ") {
+        Some((h, t)) => (Some(h), t),
+        None => (None, before),
+    };
+    if head == Some("tee") && !tail.contains(char::is_whitespace) {
+        out.push(DeniedWrite {
+            path: tail,
+            quoted: false,
+            allow_bare: true,
+            is_shell_redirect: false,
+            dir_entry: false,
+        });
+    } else if head.is_some_and(is_shell_diag_head) {
+        out.push(DeniedWrite {
+            path: tail,
+            quoted: false,
+            allow_bare: true,
+            is_shell_redirect: true,
+            dir_entry: false,
+        });
+    }
+}
+
+fn take_quoted(s: &str) -> Option<(&str, &str)> {
+    let quote = s.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let rest = &s[quote.len_utf8()..];
+    let end = rest.find(quote)?;
+    Some((&rest[..end], &rest[end + quote.len_utf8()..]))
+}
+
+fn expand_known_root(
+    word: &str,
+    home: Option<&Path>,
+    scratch: &Path,
+    workdir: &Path,
+) -> Option<PathBuf> {
+    for (prefix, root) in [
+        ("$TMPDIR", Some(scratch)),
+        ("${TMPDIR}", Some(scratch)),
+        ("$HOME", home),
+        ("${HOME}", home),
+        ("~", home),
+    ] {
+        if word == prefix {
+            return root.map(Path::to_path_buf);
+        }
+        if let Some(rest) = word.strip_prefix(prefix)
+            && let Some(rest) = rest.strip_prefix('/')
+        {
+            return root.map(|r| r.join(rest));
+        }
+    }
+    if word.contains('$') || word.contains('`') {
+        return None;
+    }
+    let p = Path::new(word);
+    Some(if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        workdir.join(p)
+    })
+}
+
+fn is_shell_diag_head(head: &str) -> bool {
+    if matches!(head, "bash" | "sh") {
+        return true;
+    }
+    let Some(rest) = head
+        .strip_prefix("bash: ")
+        .or_else(|| head.strip_prefix("sh: "))
+    else {
+        return false;
+    };
+    let last = rest.rsplit_once(": ").map_or(rest, |(_, s)| s);
+    let num = last.strip_prefix("line ").unwrap_or(last);
+    !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// The paths a command names, as written and as each leads: `~`, `$HOME` and `$TMPDIR` put in, and a relative path
 /// under the folder it runs in.
 fn named_paths(text: &str, roots: &Roots) -> Vec<PathBuf> {
@@ -866,6 +1129,266 @@ mod tests {
             out.extend([format!("bash -c '{text}'"), format!("env A=1 zsh -c '{text}'"), format!("sh -c \"bash -c '{quoted}'\"")]);
         }
         out
+    }
+
+    #[test]
+    fn outside_permission_denied_distinguishes_confinement_from_scratch_local_errors() {
+        use std::os::unix::fs::symlink;
+
+        let p = Place::new("outside_denied");
+        let scratch = p.root.join("scratch");
+        let outside = p.root.join("outside");
+        fs::create_dir_all(&scratch).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(scratch.join("ro.txt"), "x").unwrap();
+        symlink(&outside, scratch.join("link")).unwrap();
+        let scratch_canon = fs::canonicalize(&scratch).unwrap();
+        let outside_file = outside.join("note.txt");
+        let scratch_file = scratch_canon.join("ro.txt");
+        let outside_to_scratch = outside.join("to_scratch");
+        symlink(&scratch_file, &outside_to_scratch).unwrap();
+        let outside_existing = outside.join("existing.txt");
+        fs::write(&outside_existing, "x").unwrap();
+        let file_link_escape = scratch_canon.join("file_link");
+        symlink(&outside_existing, &file_link_escape).unwrap();
+        let link_escape = scratch_canon.join("link/note.txt");
+        let dotdot_escape = scratch_canon.join("../outside/note.txt");
+
+        for (content, command) in [
+            (
+                format!("bash: line 1: {}: Permission denied", outside_file.display()),
+                format!("echo x > '{}'", outside_file.display()),
+            ),
+            (
+                format!("sh: 1: cannot create {}: Permission denied", outside_file.display()),
+                format!("sh -c 'echo x > {}'", outside_file.display()),
+            ),
+            (
+                format!("touch: cannot touch '{}': Permission denied", outside_file.display()),
+                "touch outside/note.txt".to_owned(),
+            ),
+            (
+                format!(
+                    "mkdir: cannot create directory '{}': Permission denied",
+                    outside_file.display()
+                ),
+                format!("mkdir '{}'", outside_file.display()),
+            ),
+            (
+                format!("cp: cannot create regular file '{}': Permission denied", outside_file.display()),
+                "cp \"$TMPDIR/note\" outside/note.txt".to_owned(),
+            ),
+            (
+                format!("mv: cannot move 'a' to '{}': Permission denied", outside_file.display()),
+                "mv a outside/note.txt".to_owned(),
+            ),
+            (
+                format!(
+                    "mv: cannot move '{}' to '{}': Permission denied",
+                    outside_file.display(),
+                    scratch_file.display()
+                ),
+                format!("mv '{}' '{}'", outside_file.display(), scratch_file.display()),
+            ),
+            (
+                format!(
+                    "cp: cannot create symbolic link '{}' to '{}': Permission denied",
+                    outside_file.display(),
+                    scratch_file.display()
+                ),
+                format!("cp -s '{}' '{}'", scratch_file.display(), outside_file.display()),
+            ),
+            (
+                format!(
+                    "ln: failed to create hard link '{}' => '{}': Permission denied",
+                    outside_file.display(),
+                    scratch_file.display()
+                ),
+                format!("ln '{}' '{}'", scratch_file.display(), outside_file.display()),
+            ),
+            (
+                format!("rm: cannot remove '{}': Permission denied", outside_to_scratch.display()),
+                format!("rm '{}'", outside_to_scratch.display()),
+            ),
+            (
+                format!(
+                    "mv: cannot move '{}' to '{}': Permission denied",
+                    outside_to_scratch.display(),
+                    scratch_canon.join("moved").display()
+                ),
+                format!("mv '{}' \"$TMPDIR/moved\"", outside_to_scratch.display()),
+            ),
+            (
+                format!("bash: line 1: {}: Permission denied", file_link_escape.display()),
+                "echo x > \"$TMPDIR/file_link\"".to_owned(),
+            ),
+            (
+                format!("tee: {}: Permission denied", outside_file.display()),
+                format!("echo x | tee '{}'", outside_file.display()),
+            ),
+            (
+                format!("bash: line 1: {}: Permission denied", link_escape.display()),
+                "echo x > \"$TMPDIR/link/note.txt\"".to_owned(),
+            ),
+            (
+                format!("bash: line 1: {}: Permission denied", dotdot_escape.display()),
+                "echo x > \"$TMPDIR/../outside/note.txt\"".to_owned(),
+            ),
+            (
+                "touch: cannot touch 'rel.txt': Permission denied".to_owned(),
+                "touch rel.txt".to_owned(),
+            ),
+            (
+                "bash: line 1: note.txt: Permission denied".to_owned(),
+                "echo x > note.txt".to_owned(),
+            ),
+            (
+                "bash: line 1: my note.txt: Permission denied".to_owned(),
+                "echo x > 'my note.txt'".to_owned(),
+            ),
+            (
+                "sh: 1: note.txt: Permission denied".to_owned(),
+                "sh -c 'echo x > note.txt'".to_owned(),
+            ),
+            (
+                "bash: eval: line 1: note.txt: Permission denied".to_owned(),
+                "eval 'echo x > note.txt'".to_owned(),
+            ),
+        ] {
+            assert!(
+                outside_permission_denied(&content, &command, &p.workdir, &scratch),
+                "expected outside refusal: {content} ({command})"
+            );
+        }
+
+        for (content, command) in [
+            (
+                format!("bash: line 1: {}: Permission denied", scratch_file.display()),
+                "echo x > \"$TMPDIR/ro.txt\"".to_owned(),
+            ),
+            (
+                format!("touch: cannot touch '{}': Permission denied", scratch_file.display()),
+                "touch \"$TMPDIR/ro.txt\"".to_owned(),
+            ),
+            (
+                format!("PermissionError: [Errno 13] Permission denied: '{}'", outside_file.display()),
+                format!("python3 -c 'print(open(\"{}\").read())'", outside_file.display()),
+            ),
+            (
+                format!("PermissionError: [Errno 13] Permission denied: '{}'", scratch_file.display()),
+                "python3 -c 'open(...)'".to_owned(),
+            ),
+            (
+                format!("bash: line 1: {}: Permission denied", outside_file.display()),
+                format!("cat < '{}'", outside_file.display()),
+            ),
+            (
+                format!("bash: line 1: {}: Permission denied", outside_file.display()),
+                format!("cat < '{}' > \"$TMPDIR/ok\"", outside_file.display()),
+            ),
+            (
+                format!("sh: 1: cannot open {}: Permission denied", outside_file.display()),
+                format!("sh -c 'cat < {}'", outside_file.display()),
+            ),
+            (
+                format!("cp: cannot open '{}' for reading: Permission denied", outside_file.display()),
+                format!("cp '{}' \"$TMPDIR/ok\"", outside_file.display()),
+            ),
+            (
+                format!(
+                    "mv: cannot move '{}' to '{}': Permission denied",
+                    scratch_file.display(),
+                    scratch_canon.join("dst").display()
+                ),
+                format!("mv '{}' \"$TMPDIR/dst\"", scratch_file.display()),
+            ),
+            (
+                format!(
+                    "cp: cannot create symbolic link '{}' to '{}': Permission denied",
+                    scratch_canon.join("new_link").display(),
+                    outside_file.display()
+                ),
+                format!("cp -s '{}' \"$TMPDIR/new_link\"", outside_file.display()),
+            ),
+            (
+                format!(
+                    "ln: failed to create hard link '{}' => '{}': Permission denied",
+                    scratch_canon.join("hard").display(),
+                    outside_file.display()
+                ),
+                format!("ln '{}' \"$TMPDIR/hard\"", outside_file.display()),
+            ),
+            (
+                format!(
+                    "rm: cannot remove '{}': Permission denied",
+                    scratch_canon.join("link").display()
+                ),
+                "rm \"$TMPDIR/link\"".to_owned(),
+            ),
+            (
+                format!("jq: error: Could not open file '{}': Permission denied", outside_file.display()),
+                format!("jq . '{}'", outside_file.display()),
+            ),
+            (
+                "cat: /etc/shadow: Permission denied".to_owned(),
+                "touch \"$TMPDIR/ok\"; cat /etc/shadow".to_owned(),
+            ),
+            (
+                "bash: line 1: cd: /root: Permission denied".to_owned(),
+                "cd /root; touch \"$TMPDIR/ok\"".to_owned(),
+            ),
+            (
+                "bash: line 1: /dev/null: Permission denied".to_owned(),
+                "echo x > /dev/null".to_owned(),
+            ),
+            (
+                "Permission denied".to_owned(),
+                "echo 'Permission denied'; exit 1".to_owned(),
+            ),
+            (
+                "error: Permission denied".to_owned(),
+                "echo 'error: Permission denied'; exit 1".to_owned(),
+            ),
+            (
+                "touch: cannot touch 'note': Permission denied".to_owned(),
+                "cd \"$TMPDIR\" && touch note".to_owned(),
+            ),
+            (
+                "touch: cannot touch 'note': Permission denied".to_owned(),
+                "(cd \"$TMPDIR\" && touch note)".to_owned(),
+            ),
+            (
+                "touch: cannot touch 'note': Permission denied".to_owned(),
+                "sh -c 'cd \"$TMPDIR\" && touch note'".to_owned(),
+            ),
+            (
+                "touch: cannot touch 'note': Permission denied".to_owned(),
+                "eval 'cd \"$TMPDIR/locked\"; touch note'".to_owned(),
+            ),
+            (
+                "touch: cannot touch 'note': Permission denied".to_owned(),
+                "bash -c \"eval 'cd \\\"$TMPDIR/locked\\\"; touch note'\"".to_owned(),
+            ),
+            (
+                "bash: line 1: note.txt: Permission denied".to_owned(),
+                "cd \"$TMPDIR\" && echo x > note.txt".to_owned(),
+            ),
+            (
+                "bash: line 1: echo: write error: Permission denied".to_owned(),
+                "echo x".to_owned(),
+            ),
+        ] {
+            assert!(
+                !outside_permission_denied(&content, &command, &p.workdir, &scratch),
+                "expected non-confinement error: {content} ({command})"
+            );
+        }
+        assert!(!outside_permission_denied(
+            "bash: line 1: note.txt: Permission denied",
+            "echo x > note.txt",
+            &scratch,
+            &scratch,
+        ));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! `lina-core voice check`: scores an agent's answers against its persona (docs/core/voice.md).
 
+pub mod blind;
 pub(crate) mod checks;
 mod variety;
 
@@ -63,8 +64,6 @@ const MAIL_SQL: &str = "INSERT INTO talk.messages (uid, source, agent_id, scope,
         content_sha256, ts)
     VALUES ('messages:' || $1::text, 'messages', $2, 'agent', 'user', 'mail:' || $3::text, 'messages:mail:' || $2::text,
         $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), $5::text::date)";
-const CUT_SQL: &str =
-    "SELECT after_turn FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'";
 const ITEM_SQL: &str = "SELECT kind, title, line FROM goals.items WHERE item_id = $1";
 const RAISED_SQL: &str =
     "SELECT what, options, once_key, why, recommend, judgement FROM goals.todos
@@ -312,9 +311,9 @@ enum Kind {
     Variety,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Opened {
+pub enum Opened {
     Goal,
     Todo,
 }
@@ -326,6 +325,8 @@ struct Said {
     /// The agent's own messages, without cards and questions.
     bubbles: Vec<String>,
     text: String,
+    /// Card sentence slots without short option labels, used for address and register checks.
+    prose: String,
     opened: Vec<Opened>,
     questions: usize,
     /// How many of the questions are judgements.
@@ -668,6 +669,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         } else {
             AppTools::Cards
         },
+        background: crate::talk::background::Background::default(),
         embed: model.embedding(),
         forge: None,
         home: run.home,
@@ -681,6 +683,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         shells: Shells::default(),
         steers: Steers::default(),
         store,
+        summary_claims: crate::memory::refine::summary::Claims::default(),
         tool_limit: run.tool_limit,
         world_state: Arc::new(crate::world::context::Disabled),
     };
@@ -895,12 +898,8 @@ impl LongRunner<'_> {
         {
             self.replies.push(s.text.clone());
         }
-        self.record.turned(
-            self.owner
-                .query_opt(CUT_SQL, &[&self.conv.as_str()])
-                .await?
-                .and_then(|r| r.get(0)),
-        );
+        self.record
+            .turned(crate::talk::queries::app_after_turn(self.owner, self.conv.as_str()).await?);
         Ok(said)
     }
 }
@@ -1217,10 +1216,17 @@ async fn ask(
             _ => break,
         }
     }
-    let messages = questions.first().map_or(messages, |q| vec![q.text.clone()]);
+    let (messages, prose) = match questions.first() {
+        Some(q) => (vec![q.text.clone()], q.prose.clone()),
+        None => {
+            let prose = messages.join("\n\n");
+            (messages, prose)
+        }
+    };
     let text = messages.join("\n\n");
     ended.map(|()| Said {
         text,
+        prose,
         messages,
         bubbles,
         opened,
@@ -1238,6 +1244,8 @@ async fn ask(
 struct Raised {
     key: String,
     text: String,
+    /// Question and optional reason without short option labels.
+    prose: String,
     clarify: bool,
     judgement: bool,
     open_recommendation: Option<String>,
@@ -1267,12 +1275,17 @@ async fn raised(services: &Services, conversation: Uuid) -> Result<Vec<Raised>, 
             let open_recommendation =
                 (clarify && options.is_empty() && !recommend.is_empty()).then_some(recommend);
             let choices = if clarify { options } else { Vec::new() };
+            let prose = iter::once(what.as_str())
+                .chain((!why.is_empty()).then_some(why.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n");
             Raised {
                 text: iter::once(what)
                     .chain(choices)
                     .chain((!why.is_empty()).then_some(why))
                     .collect::<Vec<_>>()
                     .join("\n"),
+                prose,
                 key,
                 clarify,
                 judgement: row.get(5),

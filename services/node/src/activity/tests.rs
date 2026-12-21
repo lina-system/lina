@@ -65,6 +65,7 @@ fn engine() -> Session {
         worker_commands: false,
         browser: None,
         request_ids: false,
+        async_jobs: false,
     };
     let (mut session, _) = Session::start(open, vec![]);
     session.frame(FromEngine::Hello {

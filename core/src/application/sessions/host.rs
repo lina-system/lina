@@ -18,7 +18,6 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde_json::{Value, json};
-use tokio_postgres::types::{Json, ToSql};
 use uuid::Uuid;
 
 use crate::permissions::ask::todo::{self, Todo, content_version};
@@ -53,36 +52,6 @@ pub const ASKED: &str = "The question is now a card for the person, and their an
 
 const UNKEPT: &str = "This call did not run: the core could not store its record of it.";
 
-/// A call id comes from the model. One the conversation has already keeps its first row.
-const STAGE: &str =
-    "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
-    VALUES ($1, $2, $3, $4, 'staged', $5) ON CONFLICT DO NOTHING";
-
-const STAGE_APPROVED: &str = "INSERT INTO talk.tool_calls
-        (conversation_id, call_id, agent_id, turn_id, state, tool_name)
-    VALUES ($1, CASE WHEN EXISTS (
-        SELECT FROM talk.tool_calls WHERE conversation_id = $1 AND call_id = $2 AND turn_id <> $4
-            AND question ->> 'version' = $6 AND question ->> 'kind' = 'approval'
-        ) THEN $2 || ':' || $4::uuid::text ELSE $2 END, $3, $4, 'staged', $5)
-    RETURNING call_id";
-
-/// What the call asked the person, with the content version its to-do is keyed by (crate::permissions::ask::todo::answered). A call
-/// of the engine's own tools has no row yet and gets one that is done: it did not run. The time is the statement's,
-/// never before the creation of the to-do that was open for it.
-const QUESTION: &str = "INSERT INTO talk.tool_calls AS calls
-        (conversation_id, call_id, agent_id, turn_id, state, tool_name, question, asked_at)
-    VALUES ($1, $2, $3, $4, 'done', $5, $6, clock_timestamp())
-    ON CONFLICT (conversation_id, call_id)
-        DO UPDATE SET question = excluded.question, asked_at = excluded.asked_at
-        WHERE calls.turn_id = excluded.turn_id";
-
-const DONE: &str = "UPDATE talk.tool_calls SET state = 'done'
-    WHERE conversation_id = $1 AND call_id = $2 AND turn_id = $3 AND state = 'staged'";
-
-/// A call a stopped or failed turn left with no result.
-const UNKNOWN: &str =
-    "UPDATE talk.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
-
 pub struct Host<'a> {
     pub store: &'a Store,
     pub agent: &'a AgentId,
@@ -112,6 +81,7 @@ enum Pending {
     Granted(String),
     Kept(i64, keep::Handle),
     Remote(i64, decision::Remote),
+    Held { command: String, folder: PathBuf },
 }
 
 impl Host<'_> {
@@ -132,15 +102,13 @@ impl Host<'_> {
             }
             _ => {
                 self.scoped(async |tx| {
-                    tx.execute(
-                        STAGE,
-                        &[
-                            &self.conversation,
-                            &call.call,
-                            &self.agent.as_str(),
-                            &self.turn,
-                            &call.tool,
-                        ],
+                    crate::talk::tool_calls::stage(
+                        tx,
+                        self.conversation,
+                        &call.call,
+                        self.agent.as_str(),
+                        self.turn,
+                        &call.tool,
                     )
                     .await?;
                     Ok(Some(call.call.clone()))
@@ -155,8 +123,11 @@ impl Host<'_> {
                     Some(q @ Question::Clarify { .. }) => self.clarify(call, &arguments, &q).await,
                     _ => self.tools.run(&call.tool, &arguments, &record).await,
                 };
-                self.write(DONE, &[&self.conversation, &record, &self.turn])
-                    .await;
+                self.write(async |tx| {
+                    crate::talk::tool_calls::mark_done(tx, self.conversation, &record, self.turn)
+                        .await
+                })
+                .await;
                 result
             }
             Err(error) => unkept(&error),
@@ -166,11 +137,17 @@ impl Host<'_> {
     }
 
     pub async fn close(&self) {
-        self.write(UNKNOWN, &[&self.turn]).await;
+        self.write(async |tx| crate::talk::tool_calls::mark_unknown(tx, self.turn).await)
+            .await;
+        self.close_detached().await;
+    }
+
+    /// Settles pending records belonging to this host without marking another turn's staged calls `unknown`.
+    pub async fn close_detached(&self) {
         let mut rest =
             std::mem::take(&mut *self.settling.lock().expect("settling is never poisoned"));
-        rest.retain(|s| !matches!(s.pending, Pending::Granted(_)));
-        self.settle(rest).await;
+        rest.retain(|s| !matches!(s.pending, Pending::Granted(_) | Pending::Held { .. }));
+        self.settle(rest, None).await;
     }
 
     /// Records the engine's result and the final state of any paths the call changed.
@@ -183,13 +160,23 @@ impl Host<'_> {
         {
             return;
         }
-        let calls: Vec<String> = lines::derive(line, None)
-            .into_iter()
+        let refused = scratch_refused_call(line);
+        let derived = lines::derive(line, None);
+        let calls: Vec<String> = derived
+            .iter()
             .filter_map(|d| match d {
-                Derived::Tool { call_id, .. } => Some(call_id),
+                Derived::Tool { call_id, .. } => Some(call_id.clone()),
                 Derived::Assistant { .. } => None,
             })
             .collect();
+        let refused_content = refused.as_deref().and_then(|id| {
+            derived.iter().find_map(|d| match d {
+                Derived::Tool {
+                    call_id, content, ..
+                } if call_id == id => Some((id, content.as_str())),
+                _ => None,
+            })
+        });
         let due: Vec<Settling> = {
             let mut settling = self.settling.lock().expect("settling is never poisoned");
             let (due, wait) = std::mem::take(&mut *settling)
@@ -198,15 +185,54 @@ impl Host<'_> {
             *settling = wait;
             due
         };
-        self.settle(due).await;
+        self.settle(due, refused_content).await;
     }
 
-    async fn settle(&self, due: Vec<Settling>) {
+    async fn settle(&self, due: Vec<Settling>, scratch_refused: Option<(&str, &str)>) {
         for s in due {
             let (decision, after) = match s.pending {
                 Pending::Granted(record) => {
-                    self.write(DONE, &[&self.conversation, &record, &self.turn])
-                        .await;
+                    self.write(async |tx| {
+                        crate::talk::tool_calls::mark_done(
+                            tx,
+                            self.conversation,
+                            &record,
+                            self.turn,
+                        )
+                        .await
+                    })
+                    .await;
+                    continue;
+                }
+                Pending::Held { command, folder } => {
+                    if let Some((id, content)) = scratch_refused
+                        && id == s.call.as_str()
+                        && !command::scope::read_only(&command)
+                        && policy::outside_permission_denied(
+                            content,
+                            &command,
+                            &self.workdir,
+                            &folder,
+                        )
+                    {
+                        let folder = folder.display().to_string();
+                        if let Err(error) = self
+                            .scoped(async |tx| {
+                                decision::refused_outside(
+                                    tx,
+                                    self.agent,
+                                    Some(self.conversation),
+                                    &command,
+                                    &folder,
+                                    decision::SCRATCH_ONLY_REASON,
+                                )
+                                .await
+                            })
+                            .await
+                        {
+                            report(&error);
+                        }
+                    }
                     continue;
                 }
                 Pending::Kept(decision, handle) => {
@@ -239,6 +265,27 @@ impl Host<'_> {
             {
                 report(&error);
             }
+        }
+    }
+
+    fn held_scratch(&self) -> Option<&std::path::Path> {
+        self.scratch.as_deref().filter(|_| landlock::available())
+    }
+
+    fn watch_held(&self, call: &str, text: &str) {
+        if let Some(scratch) = self.held_scratch()
+            && !command::scope::read_only(text)
+        {
+            self.settling
+                .lock()
+                .expect("settling is never poisoned")
+                .push(Settling {
+                    call: call.to_owned(),
+                    pending: Pending::Held {
+                        command: text.to_owned(),
+                        folder: scratch.to_owned(),
+                    },
+                });
         }
     }
 
@@ -411,6 +458,41 @@ impl Host<'_> {
         Some(())
     }
 
+    /// Evaluates hardline/denial policy rules without opening an approval card or writing to `talk.tool_calls`.
+    pub async fn block_reason(&self, ask: &Ask) -> Option<String> {
+        let text = (ask.server.is_none() && ask.tool == "bash")
+            .then(|| ask.arguments.get("command").and_then(Value::as_str))
+            .flatten();
+        let own = if text.and_then(command::ssh).is_some()
+            || text.and_then(command::copy_host).is_some()
+        {
+            self.store
+                .shared(async |tx| crate::nodes::own_hosts(tx).await)
+                .await
+                .unwrap_or_else(|error| {
+                    report(&error);
+                    Vec::new()
+                })
+        } else {
+            Vec::new()
+        };
+        let roots = Roots {
+            workdir: &self.workdir,
+            home: &self.home,
+            scratch: self.scratch.as_deref(),
+            role: &self.role,
+            own: &own,
+        };
+        let rule = match &ask.server {
+            Some(server) => policy::served(ask, server, &self.servers),
+            None => policy::rule(ask, &roots),
+        };
+        match rule {
+            Rule::Block(reason) | Rule::Refused(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
     pub async fn ask(&self, ask: &Ask) -> Verdict {
         // Only a command over `ssh` (lina#614) or a copy with `scp` or `rsync` (lina#574) needs the person's own machines.
         let text = (ask.server.is_none() && ask.tool == "bash")
@@ -512,11 +594,41 @@ impl Host<'_> {
             if matches!(verdict, Verdict::Allow) {
                 // The person said yes to the act itself, so it runs even where no copy can be kept.
                 let _ = self.keep(&ask.call, text).await;
+                self.watch_held(&ask.call, text);
             }
             return verdict;
         }
+        if let Some(scratch) = self.held_scratch()
+            && !command::scope::read_only(text)
+        {
+            let folder = scratch.display().to_string();
+            match self
+                .scoped(async |tx| {
+                    decision::prior_outside_refusal(
+                        tx,
+                        self.agent,
+                        Some(self.conversation),
+                        text,
+                        &folder,
+                    )
+                    .await
+                })
+                .await
+            {
+                Ok(Some((id, choice))) => {
+                    return Verdict::Block {
+                        reason: format!("Refused (following decision {id}): {choice}"),
+                    };
+                }
+                Ok(None) => {}
+                Err(error) => report(&error),
+            }
+        }
         match self.keep(&ask.call, text).await {
-            Ok(()) => Verdict::Allow,
+            Ok(()) => {
+                self.watch_held(&ask.call, text);
+                Verdict::Allow
+            }
             Err(unkept) => {
                 self.asked(ask, &policy::unkept_card(text, &unkept.why()))
                     .await
@@ -592,14 +704,8 @@ impl Host<'_> {
     }
 
     /// A change of call rows after their result is decided. One that cannot be written is only reported.
-    async fn write(&self, statement: &str, parameters: &[&(dyn ToSql + Sync)]) {
-        if let Err(error) = self
-            .scoped(async |tx| {
-                tx.execute(statement, parameters).await?;
-                Ok(())
-            })
-            .await
-        {
+    async fn write(&self, work: impl AsyncFnOnce(&Transaction<'_>) -> Result<(), StoreError>) {
+        if let Err(error) = self.scoped(work).await {
             report(&error);
         }
     }
@@ -629,20 +735,17 @@ impl Host<'_> {
         self.scoped(async |tx| {
             for (key, what) in std::iter::once(&exact).chain(&acts) {
                 if crate::talk::approval::take(tx, self.conversation, key, what, None).await? {
-                    let row = tx
-                        .query_one(
-                            STAGE_APPROVED,
-                            &[
-                                &self.conversation,
-                                &call,
-                                &self.agent.as_str(),
-                                &self.turn,
-                                &name,
-                                &key,
-                            ],
-                        )
-                        .await?;
-                    return Ok(Some(row.get(0)));
+                    let record = crate::talk::tool_calls::stage_approved(
+                        tx,
+                        self.conversation,
+                        call,
+                        self.agent.as_str(),
+                        self.turn,
+                        name,
+                        key,
+                    )
+                    .await?;
+                    return Ok(Some(record));
                 }
             }
             let label = match on_floor {
@@ -693,22 +796,114 @@ pub(crate) async fn record_card(
         .await?;
     let mut asked = json!(question.asked());
     asked["version"] = json!(content_version(name, arguments));
-    tx.execute(
-        QUESTION,
-        &[
-            &conversation,
-            &call,
-            &agent.as_str(),
-            &turn,
-            &name,
-            &Json(asked),
-        ],
+    crate::talk::tool_calls::record_question(
+        tx,
+        conversation,
+        call,
+        agent.as_str(),
+        turn,
+        name,
+        &asked,
     )
     .await?;
     Ok(())
 }
 
+fn scratch_refused_call(line: &str) -> Option<String> {
+    let entry: Value = serde_json::from_str(line).ok()?;
+    if entry["type"] != "message" {
+        return None;
+    }
+    let msg = &entry["message"];
+    let failed = msg["isError"] == Value::Bool(true)
+        || msg["details"]["exitCode"].as_i64().is_some_and(|c| c != 0);
+    (failed
+        && msg["role"] == "toolResult"
+        && msg["toolName"] == "bash"
+        && msg["details"]["source"] != "assistant_stop_error"
+        && msg["details"]["scratchRefused"] == Value::Bool(true))
+    .then(|| msg["toolCallId"].as_str().map(str::to_owned))?
+}
+
 fn unkept(error: &StoreError) -> Value {
     report(error);
     json!({"error": UNKEPT})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scratch_refused_call_requires_structured_extension_flag() {
+        let flagged = json!({
+            "type": "message",
+            "id": "m1",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_1",
+                "toolName": "bash",
+                "content": [{"type": "text", "text": "Permission denied"}],
+                "details": {"exitCode": 1, "scratchRefused": true}
+            }
+        })
+        .to_string();
+        assert_eq!(scratch_refused_call(&flagged).as_deref(), Some("call_1"));
+
+        let spoofed_prose = json!({
+            "type": "message",
+            "id": "m2",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_2",
+                "toolName": "bash",
+                "content": [{"type": "text", "text": "Permission denied\nThis terminal writes only in its scratch folder ($TMPDIR): this needs a run, hand it to a goal."}],
+                "details": {"exitCode": 0}
+            }
+        })
+        .to_string();
+        assert_eq!(scratch_refused_call(&spoofed_prose), None);
+
+        let wrong_tool = json!({
+            "type": "message",
+            "id": "m3",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_3",
+                "toolName": "read",
+                "details": {"scratchRefused": true}
+            }
+        })
+        .to_string();
+        assert_eq!(scratch_refused_call(&wrong_tool), None);
+
+        let stop_error = json!({
+            "type": "message",
+            "id": "m4",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_4",
+                "toolName": "bash",
+                "isError": true,
+                "details": {"source": "assistant_stop_error", "scratchRefused": true}
+            }
+        })
+        .to_string();
+        assert_eq!(scratch_refused_call(&stop_error), None);
+
+        let succeeded = json!({
+            "type": "message",
+            "id": "m5",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_5",
+                "toolName": "bash",
+                "isError": false,
+                "content": [{"type": "text", "text": "Permission denied"}],
+                "details": {"exitCode": 0, "scratchRefused": true}
+            }
+        })
+        .to_string();
+        assert_eq!(scratch_refused_call(&succeeded), None);
+    }
 }

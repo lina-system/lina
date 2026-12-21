@@ -173,25 +173,35 @@ async fn link_report(
     (notice, at): (Uuid, String),
     code: Option<&str>,
 ) -> Result<(), StoreError> {
-    let sql="INSERT INTO public.mail_report_questions(turn_id,binding_id,notice_id,held_at,code,settings_rev)
-                SELECT f.turn_id,b.id,n.notice_id,p.held_at,p.failed_code,(SELECT max(rev) FROM public.settings)
+    let Some(manual_revision) =
+        crate::talk::queries::mail_report_message(tx, turn.id, &turn.message).await?
+    else {
+        return Ok(());
+    };
+    let Some(found) = crate::talk::notice::mail_failing_notice(tx, notice).await? else {
+        return Ok(());
+    };
+    let sql = "INSERT INTO public.mail_report_questions(turn_id,binding_id,notice_id,held_at,code,settings_rev)
+                SELECT f.turn_id,b.id,$3::uuid,p.held_at,p.failed_code,(SELECT max(rev) FROM public.settings)
                 FROM public.fires f JOIN memory.routine_bindings b USING(routine_id)
-                JOIN talk.messages m ON m.turn_id=f.turn_id AND m.uid=$2 AND m.role='user'
                 JOIN memory.channel_passes p ON p.channel='mail' AND p.node='core' AND p.told
-                JOIN talk.notices n ON n.notice_id=$3 AND n.at>=p.held_at AND n.kind='channel_failing'
-                WHERE f.turn_id=$1 AND ((f.dispatch='queued' AND p.failed_code=$6) OR (f.dispatch IS NULL AND $6 IS NULL)) AND b.revision=$4 AND b.output='mail_count'
-                AND p.held_at=$5::text::timestamptz AND n.data->>'code'=p.failed_code
-                AND n.data->>'machine'=p.node AND n.data->>'channel'=p.channel AND n.data->'held'='true'::jsonb
-                AND (f.routine_revision=b.revision OR (f.routine_revision IS NULL AND m.native->'manual_revision'=to_jsonb(b.revision)))";
+                WHERE f.turn_id=$1 AND ((f.dispatch='queued' AND p.failed_code=$5) OR (f.dispatch IS NULL AND $5 IS NULL)) AND b.revision=$2 AND b.output='mail_count'
+                AND p.held_at=$4::text::timestamptz AND $6::timestamptz>=p.held_at
+                AND $7::text=p.failed_code AND $8::text=p.node AND $9::text=p.channel
+                AND (f.routine_revision=b.revision OR (f.routine_revision IS NULL AND $10::jsonb=to_jsonb(b.revision)))";
     tx.execute(
         sql,
         &[
             &turn.id,
-            &turn.message,
-            &notice,
             &binding.schedule.revision,
+            &notice,
             &at,
             &code,
+            &found.at,
+            &found.code,
+            &found.machine,
+            &found.channel,
+            &manual_revision,
         ],
     )
     .await?;

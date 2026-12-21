@@ -17,17 +17,7 @@ use uuid::Uuid;
 
 use crate::{Error, owner_store, set_agent};
 
-const AGENTS: &str = "SELECT a.agent_id, c.conversation_id FROM world.agents AS a \
-    LEFT JOIN talk.conversations AS c ON c.agent_id = a.agent_id AND c.kind = 'app' \
-    WHERE a.model IS NOT NULL AND a.deleted_at IS NULL ORDER BY a.agent_id";
-
-const SAID: &str = "SELECT m.uid, m.content, m.forgotten_at IS NOT NULL \
-    FROM talk.messages AS m JOIN talk.turns AS t USING (turn_id) \
-    WHERE t.conversation_id = $1 AND m.content <> '' \
-    AND (m.role = 'user' OR (m.role = 'assistant' AND t.state IN ('complete', 'interrupted'))) \
-    ORDER BY t.seq, m.message_id";
-
-const LINES: &str = "SELECT line FROM talk.session_lines WHERE conversation_id = $1 ORDER BY seq";
+const AGENTS: &str = "SELECT agent_id FROM world.agents WHERE model IS NOT NULL AND deleted_at IS NULL ORDER BY agent_id";
 const MODEL: &str = "read-back";
 /// Fewer distinct terms than this can fall below search's hit cap among common rows.
 const DISTINCT: usize = 6;
@@ -50,16 +40,29 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
 
     let read = async {
         let mut failed = 0;
-        let agents = owner.query(AGENTS, &[]).await?;
-        for row in &agents {
-            let agent: String = row.get(0);
-            let Some(conv) = row.get::<_, Option<Uuid>>(1) else {
+        let agent_ids: Vec<String> = owner
+            .query(AGENTS, &[])
+            .await?
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
+        let agent_refs: Vec<&str> = agent_ids.iter().map(String::as_str).collect();
+        let convs = lina_core::talk::queries::read_back_app_convs(&owner, &agent_refs).await?;
+        let agents: Vec<(String, Option<Uuid>)> = agent_ids
+            .into_iter()
+            .map(|id| {
+                let conv = convs.get(&id).copied();
+                (id, conv)
+            })
+            .collect();
+        for (agent, conv) in &agents {
+            let Some(conv) = *conv else {
                 println!("{agent}: no app conversation");
                 continue;
             };
-            let failures = usize::from(!searched(&mut owner, &agent, conv).await?)
+            let failures = usize::from(!searched(&mut owner, agent, conv).await?)
                 + usize::from(
-                    !opened(&mut owner, &agent, conv, &engine, &dir, &base_url, &bodies).await?,
+                    !opened(&mut owner, agent, conv, &engine, &dir, &base_url, &bodies).await?,
                 );
             println!("{agent}: {}", if failures == 0 { "pass" } else { "FAIL" });
             failed += failures;
@@ -91,12 +94,7 @@ async fn query_said(
     owner: &mut ClientWrapper,
     conv: Uuid,
 ) -> Result<Vec<(String, String, bool)>, Error> {
-    Ok(owner
-        .query(SAID, &[&conv])
-        .await?
-        .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2)))
-        .collect())
+    Ok(lina_core::talk::queries::read_back_said(owner, conv).await?)
 }
 
 async fn searched(owner: &mut ClientWrapper, agent: &str, conv: Uuid) -> Result<bool, Error> {
@@ -149,12 +147,7 @@ async fn opened(
     base_url: &str,
     bodies: &Bodies,
 ) -> Result<bool, Error> {
-    let stored: Vec<String> = owner
-        .query(LINES, &[&conv])
-        .await?
-        .iter()
-        .map(|r| r.get(0))
-        .collect();
+    let stored = lina_core::talk::queries::read_back_lines(owner, conv).await?;
     if stored.is_empty() {
         println!("{agent}: engine: the conversation has no session lines");
         return Ok(false);
@@ -212,6 +205,7 @@ async fn opened(
         worker_commands: false,
         browser: None,
         request_ids: false,
+        async_jobs: false,
     };
     let (handle, mut reports) = pump::start(open, stored.clone(), launch)?;
     handle.say("read-back", When::Now, None);

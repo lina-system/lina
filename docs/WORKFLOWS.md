@@ -84,7 +84,7 @@ If the user asked about a Friday evening train, LINA reports the verified depart
 
 ## Connecting repeated work to reusable assets
 
-The agents module owns shared behavior rules and worker role instructions. The core owns session assembly and judgment prompts. The library holds the parts that stay reusable when today's date and target change.
+The agents module owns shared behavior rules and worker role instructions. The core owns session assembly and judgment prompts. Larnax holds the parts that stay reusable when today's date and target change.
 
 | Reusable asset | Question it answers | Train ticket example |
 | --- | --- | --- |
@@ -95,4 +95,4 @@ The agents module owns shared behavior rules and worker role instructions. The c
 
 A playbook combines a target (constraints to preserve) and a method (how far to go and where to stop), so new request combinations do not need new documents. A tool performs one action, a skill explains how to apply tools, and a work kit bundles the means and limits to prove one class of outcome. Opening a scenario card starts no work, and changing the agent leaves completion and approval criteria intact. Today's date, companions, approvals, and confirmation numbers stay in the run record, and personal accounts stay in owner settings.
 
-Authoring principles, kit splitting rules, and declarative Scenario Studio rules live in the [library authoring guide](../library/LIBRARY-GUIDE.md).
+Authoring principles, kit splitting rules, and declarative Scenario Studio rules live in the [Larnax guide](../toolbox/LIBRARY-GUIDE.md).

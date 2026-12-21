@@ -10,6 +10,7 @@ pub(crate) struct Diff {
     pub repo: String,
     pub base: String,
     pub head: String,
+    pub result: Option<String>,
 }
 
 /// The check belongs to the accepted run. Both branch tips can move after that check.
@@ -20,7 +21,7 @@ pub(crate) async fn submitted(
 ) -> Result<Option<Diff>, StoreError> {
     let row = tx
         .query_opt(
-            "SELECT p.repo, c.base_tip, c.head FROM goals.tasks t
+            "SELECT p.repo, c.base_tip, c.head, r.result FROM goals.tasks t
          JOIN goals.runs r USING (task_id)
          JOIN goals.pull_request_checks c ON c.run_id = r.run_id AND c.head = r.head
          JOIN goals.pull_requests p USING (pull_request_id)
@@ -34,6 +35,7 @@ pub(crate) async fn submitted(
         repo: r.get(0),
         base: r.get(1),
         head: r.get(2),
+        result: r.get(3),
     }))
 }
 

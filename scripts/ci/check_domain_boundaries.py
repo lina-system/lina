@@ -6,7 +6,7 @@
 
 ARCHITECTURE.md (Core domains) gives each domain its own code and schema.
 
-- use: domain imports follow ARROWS, with memory also allowed to use talk::records.
+- use: domain imports follow ARROWS, with memory also allowed to use talk::records and goals also allowed to use talk::goals.
   The node binary uses lina_core only through NODE_API.
 - read / write / call: production SQL anywhere under lina-core/src may name domain objects only from the
   owning module. Only the platform owner may name its listed public tables.
@@ -146,6 +146,8 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
         for rel, target in paths.targets("crate"):
             domain = target.split("::")[0]
             if owner == "memory" and target.split("::")[:2] == ["talk", "records"]:
+                continue
+            if owner == "goals" and target.split("::")[:2] == ["talk", "goals"]:
                 continue
             if domain in DOMAINS and domain != owner and domain not in ARROWS[owner]:
                 found[(rel, "use", "crate::" + target)] = 1

@@ -11,6 +11,7 @@ use crate::model::{Embedding, Magpie};
 use crate::permissions::mcp_oauth::McpOAuthRuntime;
 use crate::permissions::secrets::Vault;
 use crate::store::Store;
+use crate::talk::background::Background;
 use crate::talk::presend::Boundary as PreSendBoundary;
 use crate::talk::running::Running;
 use crate::talk::shells::Shells;
@@ -25,6 +26,7 @@ pub enum AppTools {
 
 pub struct Services {
     pub app_tools: AppTools,
+    pub background: Background,
     pub embed: Embedding,
     pub forge: Option<Arc<Git>>,
     pub home: PathBuf,
@@ -37,6 +39,7 @@ pub struct Services {
     pub shells: Shells,
     pub steers: Steers,
     pub store: Store,
+    pub summary_claims: crate::memory::refine::summary::Claims,
     pub tool_limit: Duration,
     pub world_state: Arc<dyn WorldStateProvider>,
 }

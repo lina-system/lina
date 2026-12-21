@@ -72,7 +72,7 @@ impl Evidence {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .filter(|path| self.library.get(*path) != library.digests.get(*path))
-            .map(|path| format!("library/{path}"))
+            .map(|path| format!("toolbox/{path}"))
             .collect();
         let paths: Vec<&str> = changed.iter().map(String::as_str).collect();
         let impact = library.impact(&paths, kits);

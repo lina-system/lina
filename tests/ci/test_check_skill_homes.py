@@ -71,7 +71,7 @@ def repo(tmp_path: Path) -> Path:
     _git(root, "init", "-q", "-b", "main")
     _git(root, "config", "user.email", "t@example.com")
     _git(root, "config", "user.name", "t")
-    files = {f"library/skills/{name}/SKILL.md": _skill(name) for name in SKILLS}
+    files = {f"toolbox/skills/{name}/SKILL.md": _skill(name) for name in SKILLS}
     files["notes/mention.md"] = "Ask the architect.\n"
     files["other/delivery/SKILL.md"] = _skill("delivery")
     _commit(root, files)
@@ -97,10 +97,10 @@ def test_one_home_each_passes(repo: Path):
 
 
 def test_a_deleted_skill_fails(repo: Path):
-    _commit(repo, {"library/skills/tdd/SKILL.md": None})
+    _commit(repo, {"toolbox/skills/tdd/SKILL.md": None})
     proc = _run(repo, "--root", str(repo))
     assert proc.returncode == 1, proc.stderr
-    assert "library/skills/tdd/SKILL.md is missing" in proc.stderr
+    assert "toolbox/skills/tdd/SKILL.md is missing" in proc.stderr
 
 
 def test_a_second_folder_fails(repo: Path):
@@ -146,7 +146,7 @@ def test_a_repo_with_no_skills_names_every_one(tmp_path: Path):
     proc = _run(root, "--root", str(root))
     assert proc.returncode == 1, proc.stderr
     missing = [line for line in proc.stderr.splitlines() if line.endswith(" is missing")]
-    assert missing == [f"library/skills/{name}/SKILL.md is missing" for name in SKILLS]
+    assert missing == [f"toolbox/skills/{name}/SKILL.md is missing" for name in SKILLS]
 
 
 def test_this_repository_passes(tmp_path: Path):

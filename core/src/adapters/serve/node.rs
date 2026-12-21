@@ -175,6 +175,8 @@ struct Given {
     original_input: String,
     #[serde(skip)]
     branch_start: Option<String>,
+    #[serde(skip)]
+    kit_settings_rev: Option<i32>,
     run: Uuid,
     claim: Uuid,
     supports_command_until: bool,
@@ -332,7 +334,14 @@ async fn give(
     folder: Option<&Folder>,
     files: Option<String>,
     mut claimed: Claimed,
-) -> Result<Option<(Given, Vec<secrets::Entry>)>, StoreError> {
+) -> Result<
+    Option<(
+        Given,
+        Vec<secrets::Entry>,
+        Vec<goals::lessons::LessonReceipt>,
+    )>,
+    StoreError,
+> {
     let entries = std::mem::take(&mut claimed.secrets);
     // Before any vault read: no value is resolved for a run that cannot be given it.
     if let Some(entry) = entries.iter().find(|e| e.file) {
@@ -373,8 +382,9 @@ async fn give(
     } else {
         None
     };
-    let (brief, rule_receipts, requires_proof) = if let Some(script) = shell_script {
-        (script.to_owned(), Vec::new(), false)
+    let (brief, rule_receipts, lesson_receipts, requires_proof) = if let Some(script) = shell_script
+    {
+        (script.to_owned(), Vec::new(), Vec::new(), false)
     } else {
         let handoff = Handoff::of(tx, claimed.task).await?;
         let agent_id = AgentId::new(agent.clone());
@@ -389,6 +399,12 @@ async fn give(
         } else {
             format!("\n\n{rules_section}")
         };
+        let (lessons_section, lesson_receipts) = goals::lessons::for_run(tx, claimed.task).await?;
+        let lessons_block = if lessons_section.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n{lessons_section}")
+        };
         // Only a worker engine run keeps and sends a progress file and declares its acts, so only it reads them back.
         let resumed = if engine {
             goals::progress::resume_note(tx, claimed.task, claimed.run).await?
@@ -401,6 +417,7 @@ async fn give(
             + "\n\n"
             + &claimed.brief
             + &rules_block
+            + &lessons_block
             + &guidance::rules(task, engine)
             + &after_note(&after_rows);
         if let Some(diff) = &review {
@@ -415,8 +432,81 @@ async fn give(
                 diff.head
             );
         }
-        (brief, rule_receipts, handoff.requires_proof())
+        (
+            brief,
+            rule_receipts,
+            lesson_receipts,
+            handoff.requires_proof(),
+        )
     };
+    let (research_cfg, operations_cfg, kit_settings_rev) =
+        if !shell && engine && worker::has_owner_settings(task, &claimed.skills) {
+            let existing = goals::runtime::started_scope(tx, claimed.run).await?;
+            let loaded = match existing {
+                None => {
+                    let rev = crate::settings::settings_revision(tx, None)
+                        .await?
+                        .expect("the newest revision always exists: no row is r0");
+                    Ok((rev.settings, Some(rev.rev)))
+                }
+                Some(serde_json::Value::Object(scope)) => match scope.get("kit_settings_rev") {
+                    // Legacy run started before kit settings revisions were pinned.
+                    None => Ok((serde_json::Value::Null, None)),
+                    Some(val) => match val
+                        .as_i64()
+                        .and_then(|n| i32::try_from(n).ok())
+                        .filter(|&n| n >= 0)
+                    {
+                        Some(rev) => match crate::settings::settings_revision(tx, Some(rev)).await?
+                        {
+                            Some(found) => Ok((found.settings, Some(found.rev))),
+                            None => Err(format!("kit settings: revision r{rev} is unavailable")),
+                        },
+                        None => Err("kit settings: pinned revision is invalid".to_owned()),
+                    },
+                },
+                Some(_) => Err("kit settings: pinned scope is invalid".to_owned()),
+            };
+            let (settings_val, rev) = match loaded {
+                Ok(pair) => pair,
+                Err(cause) => {
+                    goals::run_unstarted(tx, claimed.run, claimed.claim, &cause).await?;
+                    return Ok(None);
+                }
+            };
+            let (research_cfg, operations_cfg) = if goals::kit::research::asked(&claimed.skills) {
+                match goals::kit::research::Config::from_settings(&settings_val) {
+                    Ok(cfg) => (Some(cfg), None),
+                    Err(err) => {
+                        goals::run_unstarted(
+                            tx,
+                            claimed.run,
+                            claimed.claim,
+                            &format!("kit settings: {err}"),
+                        )
+                        .await?;
+                        return Ok(None);
+                    }
+                }
+            } else {
+                match goals::kit::operations::Config::from_settings(&settings_val) {
+                    Ok(cfg) => (None, Some(cfg)),
+                    Err(err) => {
+                        goals::run_unstarted(
+                            tx,
+                            claimed.run,
+                            claimed.claim,
+                            &format!("kit settings: {err}"),
+                        )
+                        .await?;
+                        return Ok(None);
+                    }
+                }
+            };
+            (research_cfg, operations_cfg, rev)
+        } else {
+            (None, None, None)
+        };
     let (skills, worker) = if shell || (!engine && claimed.skills.is_empty()) {
         (None, None)
     } else {
@@ -431,7 +521,14 @@ async fn give(
                     skills::role_may_start(text, role)
                 })
                 .map(|s| (Some(s), None)),
-            None => worker::kit(folder, task, &claimed.skills).map(|kit| {
+            None => worker::kit_with_config(
+                folder,
+                task,
+                &claimed.skills,
+                research_cfg.as_ref(),
+                operations_cfg.as_ref(),
+            )
+            .map(|kit| {
                 let mut worker = Worker::new(brief.clone(), kit);
                 // A review-only handoff or a custom kit with no playbooks has no step proof to check.
                 worker.verify_steps = task == guidance::Task::Code
@@ -470,6 +567,9 @@ async fn give(
         if moved {
             goals::run_unstarted(tx, claimed.run, claimed.claim, KIT_CHANGED).await?;
             return Ok(None);
+        }
+        if let Some(rev) = kit_settings_rev {
+            goals::runtime::pin_kit_settings(tx, claimed.run, claimed.claim, rev).await?;
         }
         if task == guidance::Task::Other
             && let Some(folder) = folder
@@ -550,6 +650,7 @@ async fn give(
         branch_pushed: claimed.branch_pushed,
         branch_at: claimed.branch_at,
         branch_start: claimed.branch_start,
+        kit_settings_rev,
         preview,
         write: claimed.write,
         outbound: outbound::Outbound {
@@ -558,7 +659,7 @@ async fn give(
             hosts,
         },
     };
-    Ok(Some((given, entries)))
+    Ok(Some((given, entries, lesson_receipts)))
 }
 
 /// Reads secrets outside any transaction so slow vaults hold no lock, then records usage under the claim.
@@ -716,8 +817,16 @@ async fn fill(app: &App, mut given: Given) -> Result<Option<Given>, Refusal> {
         tokio::time::timeout(AFTER_READ_LIMIT, read_after(app, rows, given.review.take())).await;
     let (run, claim) = (RunId(given.run), Claim(given.claim));
     let cause = match read {
-        Ok(Ok(files)) => {
+        Ok(Ok((files, changed_tests))) => {
             given.after = files;
+            if !changed_tests.is_empty() {
+                given.brief.push_str(
+                    "\n\nChanged tests on the branch (information only; a changed expectation is not assumed weaker):\n",
+                );
+                given
+                    .brief
+                    .push_str(&goals::format_changed_tests(&changed_tests).join("\n"));
+            }
             let holds = app
                 .shared(async |tx| goals::run_renew(tx, run, claim, app.lease).await)
                 .await?;
@@ -739,9 +848,10 @@ async fn read_after(
     app: &App,
     rows: Vec<AfterRow>,
     review: Option<run_after::Diff>,
-) -> Result<Vec<AfterFile>, Result<StoreError, String>> {
+) -> Result<(Vec<AfterFile>, Vec<goals::ChangedTest>), Result<StoreError, String>> {
     let s = &app.services;
     let mut files = Vec::with_capacity(rows.len());
+    let mut changed_tests = Vec::new();
     if let Some(diff) = review {
         if rows
             .iter()
@@ -756,19 +866,20 @@ async fn read_after(
             .forge
             .as_deref()
             .ok_or_else(|| Err("review_of needs the goal's Forge".to_owned()))?;
-        let content = crate::forge::pulls::review_diff(forge, &diff).await.map_err(|_| {
+        let reviewed = crate::forge::pulls::review_diff(forge, &diff).await.map_err(|_| {
             Err(format!("review_of: cannot read task {} from {} to {}. Check both commits are still available on the Forge.", diff.task, diff.base, diff.head))
         })?;
-        if content.len() as u64 > crate::large_files::POINTER_LIMIT {
+        if reviewed.diff.len() as u64 > crate::large_files::POINTER_LIMIT {
             return Err(Err(format!(
                 "review_of: the diff of task {} is too large to hand over. Split the change.",
                 diff.task
             )));
         }
+        changed_tests = reviewed.changed_tests;
         files.push(AfterFile {
             task: diff.task,
             name: "review.diff".into(),
-            content,
+            content: reviewed.diff,
         });
     }
     for row in rows {
@@ -802,7 +913,7 @@ async fn read_after(
             content,
         });
     }
-    Ok(files)
+    Ok((files, changed_tests))
 }
 
 fn recorded_cause(kind: &str, engine: bool, report: &Report) -> String {
@@ -827,12 +938,20 @@ fn recorded_cause(kind: &str, engine: bool, report: &Report) -> String {
     }
     if kind == "code"
         && report.cause == Cause::Stopped
-        && let Some(reason @ ("invalid playbook skip" | "missing Steps")) = report.line.as_deref()
+        && report.exit_code == Some(0)
+        && let Some(mut error) = report
+            .line
+            .as_deref()
+            .and_then(goals::kit::steps::StepError::parse)
     {
-        return format!(
-            "stopped: {reason}. Code tasks require implementation steps and a push. \
-             For read-only review, replace this task with kind other and review_of set to the accepted code task number"
-        );
+        if let Some(memo) = report.result.as_deref().and_then(RunResult::parse)
+            && let Err(parsed) = goals::kit::steps::lines(&memo.body)
+            && parsed.reason == error.reason
+            && parsed.entry.is_some()
+        {
+            error.entry = parsed.entry;
+        }
+        return crate::goals::verify::code::playbook_evidence_cause(report.exit_code, &error);
     }
     let readable = report
         .result
@@ -1397,14 +1516,16 @@ async fn poll(
     if !supports_device && let Some(selected) = selection.take() {
         app.prompts.remove(selected.id);
     }
-    let run = match run {
-        Some((given, entries)) => match fill(&app, given).await? {
-            Some(given) => handed(&app, given, &entries).await?,
-            None => None,
-        },
-        None => None,
+    let (mut run, lesson_receipts) = match run {
+        Some((given, entries, receipts)) => {
+            let given = match fill(&app, given).await? {
+                Some(given) => handed(&app, given, &entries).await?,
+                None => None,
+            };
+            (given, receipts)
+        }
+        None => (None, Vec::new()),
     };
-    let mut run = run;
     // Older nodes treat a host alone as permission for every write.
     if headers.get("x-lina-write-policy").is_none_or(|v| v != "1")
         && let Some(given) = &mut run
@@ -1439,8 +1560,30 @@ async fn poll(
                 given.branch_at.as_ref().or(given.branch_start.as_ref()),
                 given.after
             ]);
-            let access = serde_json::json!({"write":given.write,"hosts":given.outbound.hosts});
-            let Some(original)=app.shared(async |tx|Ok(tx.query_opt("UPDATE goals.runs SET started_scope=coalesce(started_scope,$3) WHERE run_id=$1 AND claim=$2 AND start_accepted AND lease_until>clock_timestamp() RETURNING started_scope",&[&given.run,&given.claim,&access]).await?.map(|row|row.get::<_,serde_json::Value>(0)))).await? else {return Err(stale_claim())};
+            let mut access = serde_json::json!({"write":given.write,"hosts":given.outbound.hosts});
+            if let Some(rev) = given.kit_settings_rev {
+                access["kit_settings_rev"] = serde_json::json!(rev);
+            }
+            let Some(original) = app
+                .shared(async |tx| {
+                    Ok(tx
+                        .query_opt(
+                            "UPDATE goals.runs SET started_scope = CASE
+                                WHEN started_scope IS NULL THEN $3
+                                WHEN started_scope ? 'hosts' THEN started_scope
+                                ELSE $3 || started_scope
+                            END
+                            WHERE run_id=$1 AND claim=$2 AND start_accepted AND lease_until>clock_timestamp()
+                            RETURNING started_scope",
+                            &[&given.run, &given.claim, &access],
+                        )
+                        .await?
+                        .map(|row| row.get::<_, serde_json::Value>(0)))
+                })
+                .await?
+            else {
+                return Err(stale_claim());
+            };
             if original["write"] != access["write"] {
                 given.write = None;
             }
@@ -1476,7 +1619,11 @@ async fn poll(
     if let Some(given) = &run
         && !app
             .shared(async |tx| {
-                goals::runtime::authorized(tx, machine.0, given.run, given.claim).await
+                if !goals::runtime::authorized(tx, machine.0, given.run, given.claim).await? {
+                    return Ok(false);
+                }
+                goals::lessons::record_run(tx, RunId(given.run), &lesson_receipts).await?;
+                Ok(true)
             })
             .await?
     {
@@ -1867,5 +2014,70 @@ mod tests {
             assert_eq!(body["error"]["code"], code);
             assert!(!called.load(Ordering::SeqCst));
         }
+    }
+
+    #[test]
+    fn invalid_playbook_evidence_is_reported_apart_from_stopped_process_failure() {
+        let memo =
+            "result: done\nstands: Edited\nnext: Review\n\nSteps\n- Ran debloat: removed helper";
+        let report = |exit_code, line: Option<&str>, result: Option<&str>| Report {
+            checkpoint: None,
+            resume_error: None,
+            claim: Uuid::nil(),
+            checks: false,
+            cause: Cause::Stopped,
+            incomplete_checkout: false,
+            exit_code,
+            result: result.map(str::to_owned),
+            head: None,
+            limit_until: None,
+            leak: None,
+            line: line.map(str::to_owned),
+            read: Vec::new(),
+            resources: None,
+        };
+        let evidence = recorded_cause(
+            "code",
+            true,
+            &report(Some(0), Some("missing step or detail"), Some(memo)),
+        );
+        let with_entry = recorded_cause(
+            "code",
+            true,
+            &report(
+                Some(0),
+                Some("missing step or detail: Ran debloat: removed helper"),
+                Some(memo),
+            ),
+        );
+        let skip = recorded_cause(
+            "code",
+            false,
+            &report(
+                Some(0),
+                Some("invalid playbook skip"),
+                Some("result: done\nstands: Done\nnext: Review\n"),
+            ),
+        );
+        let unknown = recorded_cause("code", true, &report(Some(0), Some("random stderr"), None));
+        let crashed = recorded_cause(
+            "code",
+            true,
+            &report(Some(1), Some("missing step or detail"), None),
+        );
+        assert_ne!(evidence, crashed);
+        assert_eq!(evidence, with_entry);
+        assert!(evidence.contains("exit 0"), "{evidence}");
+        assert!(evidence.contains("missing step or detail"), "{evidence}");
+        assert!(
+            evidence.contains("Ran debloat: removed helper"),
+            "{evidence}"
+        );
+        assert!(
+            skip.contains("invalid playbook skip") && skip.contains("review_of"),
+            "{skip}"
+        );
+        assert_eq!(unknown, "stopped");
+        assert_eq!(crashed, "stopped");
     }
 }

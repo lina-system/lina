@@ -1,12 +1,12 @@
 //! plan: adds/drops tasks, records decisions, and sets the goal's status line in one commit.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::kind::pair;
 use super::{
     Ctx, Needs, Step, ToolErr, Tools, conv_goal, decision, err, goal_chat, goal_task, parse_args,
     refuse, refuse_unserved,
@@ -23,14 +23,17 @@ use crate::goals::{
     self, Content, Decision, GoalId, GoalTitle, NewTask, NewTodo, OpenedBy, Origin, Outward, Proof,
     TaskKind, TodoId,
 };
+use crate::memory::briefing;
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
 use crate::playbook::{self, Pair};
 use crate::skills;
 use crate::store::{self, AgentId, Transaction};
 use crate::talk::attempts;
+use crate::talk::tools::kind::pair;
 use crate::talk::{self, Notice, point};
 
 const BUDGET: usize = 4_000;
+const RESULT_BUDGET: usize = 16_000;
 // A control character can take six characters in the JSON result.
 const PAGE_CHARS: usize = (BUDGET - 100) / 6;
 const MAX_HANDOFFS: usize = 3;
@@ -46,22 +49,15 @@ const DUPLICATE_TITLE: &str = "SELECT lower(btrim(title)) FROM unnest($1::text[]
     SELECT lower(btrim(title)) FROM goals.tasks
     WHERE goal_id = $2 AND state = 'planned' AND task_id <> ALL($3::uuid[])
       AND lower(btrim(title)) IN (SELECT lower(btrim(name)) FROM unnest($4::text[]) AS name)
-      AND (added_turn = $5 OR $6 OR NOT EXISTS (
-          SELECT FROM talk.messages WHERE role = 'user' AND speaker = 'owner'
-              AND (turn_id = $5 OR native ->> 'told' = $5::text)))
+      AND (added_turn = $5 OR $6)
     LIMIT 1";
-const ADDED: &str = "SELECT t.n, t.title, g.goal_id
+const ADDED: &str = "SELECT t.n, t.title, g.goal_id, t.task_id
     FROM goals.tasks t LEFT JOIN goals.goals g ON g.task_id = t.task_id
     WHERE t.task_id = ANY($1) ORDER BY t.n";
 const PROVEN: &str = "SELECT DISTINCT k FROM public.nodes m,
         jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
     WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL
     ORDER BY k";
-const CITED: &str = "SELECT message_id FROM talk.messages
-    WHERE agent_id = $1 AND role = 'user' AND speaker = 'owner'
-      AND CASE WHEN $2::bigint IS NULL THEN turn_id = $3
-          ELSE message_id = $2 AND (conversation_id = $4 OR native #>> '{ref,id}' = $5 OR native -> 'opened' ? $5) END
-    ORDER BY message_id DESC LIMIT 1";
 /// A task an earlier attempt at this turn's instruction saved under the same title, whatever became of it since: a
 /// retry keeps the one it has (lina#827). `$4` holds the numbers already matched in this call.
 const KEPT: &str = "SELECT n, title, state FROM goals.tasks
@@ -262,7 +258,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "playbook": playbook
         }),
         Step::Goal,
-        Some(BUDGET),
+        Some(RESULT_BUDGET),
         |args| format!("+{} -{}", args["add"].as_array().map_or(0, Vec::len), args["drop"].as_array().map_or(0, Vec::len)),
         ctx,
         |(ctx, home, role, vault, forge), args, _| async move {
@@ -461,11 +457,14 @@ async fn change(
         let requested: Vec<_> = args.add.iter().map(|t| t.title.as_str()).collect();
         let removed: Vec<_> = dropped.iter().map(|(id, _)| id.0).collect();
         let titles: Vec<_> = add.iter().map(|t| t.title.as_str()).collect();
-        let retry = !tried.is_empty();
+        let allow_dup = !tried.is_empty()
+            || !crate::talk::queries::turn_or_told_has_owner_message(tx, ctx.turn, None).await?;
         if let Some(row) = tx
             .query_opt(
                 DUPLICATE_TITLE,
-                &[&requested, &goal.id.0, &removed, &titles, &ctx.turn, &retry],
+                &[
+                    &requested, &goal.id.0, &removed, &titles, &ctx.turn, &allow_dup,
+                ],
             )
             .await?
         {
@@ -482,11 +481,16 @@ async fn change(
             cited.push(None);
             continue;
         }
-        let agent_s = goal.agent.as_str();
-        let row = tx
-            .query_opt(CITED, &[&agent_s, &d.message, &ctx.turn, &conv_s, &goal_s])
-            .await?;
-        cited.push(Some(row.ok_or_else(|| err(UNCITED))?.get::<_, i64>(0)));
+        let message_id = crate::talk::queries::cited_owner_message(
+            tx,
+            goal.agent.as_str(),
+            d.message,
+            ctx.turn,
+            &conv_s,
+            &goal_s,
+        )
+        .await?;
+        cited.push(Some(message_id.ok_or_else(|| err(UNCITED))?));
     }
     // A turn can process several messages and call plan more than once. Never attribute an
     // unrelated call (or an ambiguous set of decisions) to the turn's first message.
@@ -506,6 +510,7 @@ async fn change(
     };
     recheck.retain(|n| !revised.contains(n));
     let added = goals::plan_change_in(tx, goal.id, add, &dropped, Some(ctx.turn)).await?;
+    let mut cards = HashMap::new();
     for ((task, taker), id) in add.iter().zip(&takers).zip(&added) {
         if let Some((taker, title, chat)) = taker {
             store::scope(tx, taker.agent()).await?;
@@ -529,6 +534,10 @@ async fn change(
             goals::decision_add(tx, linked, dec).await?;
             store::scope(tx, &goal.agent).await?;
             point::card(tx, *chat, linked.0, None).await?;
+            let card = briefing::agent_card(tx, &goal.agent, taker.agent()).await?;
+            if !card.is_empty() {
+                cards.insert(id.0, card);
+            }
         }
     }
     let mut kept_decided = Vec::new();
@@ -621,6 +630,9 @@ async fn change(
         let mut t = json!({"n": r.get::<_, i32>(0), "title": r.get::<_, &str>(1)});
         if let Some(linked) = r.get::<_, Option<Uuid>>(2) {
             t["goal"] = json!(linked);
+        }
+        if let Some(card) = cards.remove(&r.get::<_, Uuid>(3)) {
+            t["agent_card"] = json!(card);
         }
         tasks.push(t);
     }
@@ -868,12 +880,12 @@ mod tests {
             .to_owned()
     }
 
-    /// A LINA home whose skills folder is `library/skills`, or the given skills when there are any.
+    /// A LINA home whose skills folder is `toolbox/skills`, or the given skills when there are any.
     fn home_with(own: &[(&str, &str)]) -> std::path::PathBuf {
         let home = std::env::temp_dir().join(format!("lina-plan-{}", Uuid::new_v4().simple()));
         if own.is_empty() {
             std::fs::create_dir_all(&home).unwrap();
-            let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills");
+            let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
             std::os::unix::fs::symlink(library, home.join("skills")).unwrap();
         }
         for (name, text) in own {

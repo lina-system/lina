@@ -12,12 +12,13 @@ Start UI changes in the [canonical prototype](prototype/README.md). Run its [che
 | Change shared visual values | [Design tokens](web-app.md#shared-design-tokens) and [tokens.json](tokens.json) |
 | Lay out a card or show an approval request | [Cards in the app](cards.md) and [questions and approvals](cards.md#questions-and-approvals) |
 | Adjust messages or the composer | [The chat window](chat.md) and [layout tests](../../apps/web/tests/chat-layout.spec.ts) |
+| Route multi-agent threads or run blind parallel replies | [Multi-agent routing and independent replies](multi-agent-routing.md) |
 
 ## Assignment examples
 
 [Agent roles](../AGENT-ROLES.md) ([한국어](../AGENT-ROLES.ko.md)) explains who owns a result. [Assignment examples](agent-roles-guide.md) ([한국어](agent-roles-guide.ko.md)) show what to ask a colleague and what to verify in the answer.
 
-For a reusable entry, follow the [library guide](../../library/LIBRARY-GUIDE.md) ([한국어](../../library/LIBRARY-GUIDE.ko.md)).
+For a reusable entry, follow the [Larnax guide](../../toolbox/LIBRARY-GUIDE.md) ([한국어](../../toolbox/LIBRARY-GUIDE.ko.md)).
 
 ## Required sections
 

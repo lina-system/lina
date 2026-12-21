@@ -4,7 +4,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::path::Path;
-use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
@@ -26,8 +25,7 @@ use crate::model;
 use crate::permissions::ask::todo::Key;
 use crate::services::Services;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
-use crate::talk::point;
-use crate::talk::{self, Opener, Said, Turn};
+use crate::talk::goals::{self as talk, Opener, Said, Turn};
 use crate::world::others::Other;
 
 /// True when every non-dropped task of the goal is a `shell` task that opted out of agent wake-ups.
@@ -175,39 +173,16 @@ const GOAL_STATE: &str = "SELECT state, wakes, title, limit_reason, final_turn, 
 const LIMIT_LIFTED: &str = "UPDATE goals.goals SET limit_until = NULL WHERE goal_id = $1";
 const WAKE_TURN: &str = "UPDATE goals.goals SET wake_turn = $2 WHERE goal_id = $1";
 const FINAL: &str = "UPDATE goals.goals SET limit_reason = $2, final_turn = $3 WHERE goal_id = $1";
-/// Whether the session has a turn on its way, when its last turn began, when its last complete turn began, and when
-/// its last turn ended: as ANSWERED reads them, an answer of the person's after the third, or one the session gave
-/// after the fourth, is not handled yet.
-pub(crate) const PENDING: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $1 AND state IN ('queued', 'running')),
-    (SELECT max(created_at) FROM talk.turns WHERE conversation_id = $1),
-    (SELECT max(created_at) FROM talk.turns WHERE conversation_id = $1 AND state = 'complete'),
-    (SELECT max(coalesce(ended_at, created_at)) FROM talk.turns WHERE conversation_id = $1)";
 
 /// The session of a task's goal, when the task waits on to-dos (lina#572).
 const HELD_IN: &str =
     "SELECT g.conversation_id, g.agent FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $1 AND t.held_by <> '{}'";
-fn closed_in_this_conversation(todo: &str, conversation: &str) -> String {
-    let handled = talk::turn_of_message_complete("d.message_id", conversation);
-    format!(
-        "NOT EXISTS (SELECT FROM goals.decisions d
-                WHERE d.todo_id = {todo}.todo_id AND d.at = {todo}.state_at
-                  AND {handled})"
-    )
-}
-static TASK_HELD: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "SELECT EXISTS (SELECT FROM goals.tasks t JOIN goals.todos h ON h.todo_id = ANY(t.held_by)
-    WHERE t.task_id = $1 AND (h.state = 'open'
-        OR h.ended_by = 'person' AND h.state_at > coalesce($2::timestamptz, '-infinity')
-        OR h.ended_by = 'agent' AND h.answer_source IS DISTINCT FROM 'this_turn'
-            AND h.state_at > coalesce($3::timestamptz, '-infinity')
-        OR h.ended_by = 'agent' AND h.answer_source = 'this_turn'
-            AND h.state_at > coalesce($2::timestamptz, '-infinity')
-            AND {}))",
-        closed_in_this_conversation("h", "$4")
-    )
-});
+const TASK_HELD: &str = "SELECT h.state, h.ended_by, h.answer_source, h.state_at,
+        ARRAY(SELECT d.message_id FROM goals.decisions d
+              WHERE d.todo_id = h.todo_id AND d.at = h.state_at AND d.message_id IS NOT NULL)
+    FROM goals.tasks t JOIN goals.todos h ON h.todo_id = ANY(t.held_by)
+    WHERE t.task_id = $1";
 const RUNS: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id) WHERE g.goal_id = $1 AND r.state_at >= g.state_at";
 const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
 
@@ -242,36 +217,19 @@ const HELD_AGAIN: &str = "SELECT t.task_id, t.brief, coalesce(r.tool, t.tool), r
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
           AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
-static ANSWERED: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "SELECT w.state_at, (SELECT count(*) FROM talk.turns
-        WHERE conversation_id = $2 AND created_at >= w.state_at AND state IN ('failed', 'interrupted')
-            AND NOT {}) AS tries
-    FROM goals.todos w, (SELECT
-        coalesce(max(created_at) FILTER (WHERE state = 'complete'), '-infinity') AS last_complete_start,
-        coalesce(max(coalesce(ended_at, created_at)), '-infinity') AS last_turn_end
-        FROM talk.turns WHERE conversation_id = $2) t
+const ANSWERED: &str = "SELECT w.state_at, w.ended_by, w.answer_source,
+        ARRAY(SELECT d.message_id FROM goals.decisions d
+              WHERE d.todo_id = w.todo_id AND d.at = w.state_at AND d.message_id IS NOT NULL)
+    FROM goals.todos w
     WHERE w.goal_id = $1 AND w.state = 'done'
-      AND (w.ended_by = 'person' AND w.state_at > t.last_complete_start
-        OR w.ended_by = 'agent' AND w.answer_source IS DISTINCT FROM 'this_turn'
-            AND w.state_at > t.last_turn_end
-        OR w.ended_by = 'agent' AND w.answer_source = 'this_turn'
-            AND w.state_at > t.last_complete_start
-            AND {})
-    ORDER BY w.state_at DESC LIMIT 1",
-        talk::at_known_limit!("turns"),
-        closed_in_this_conversation("w", "$2")
-    )
-});
+    ORDER BY w.state_at DESC";
 
 const STUCK_IF_UNCHANGED: &str = "UPDATE goals.goals SET wake_tries = $2::bigint
     WHERE goal_id = $1 AND wake_tries < $2::bigint AND changed_at <= $3";
 
-const FAILED: &str = "SELECT error FROM talk.turns WHERE conversation_id = $1 AND state = 'failed' ORDER BY seq DESC LIMIT 1";
 const SKILLS: &str = "SELECT skills, needs FROM goals.tasks t WHERE task_id = $1
     AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state IN ('queued','running','checking','unverified'))";
 const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
-const OWED: &str = "SELECT DISTINCT agent FROM talk.notices WHERE sentence IS NULL ORDER BY agent";
 
 /// A task was held for its vault items after the session's last turn that could review it began
 /// (crate::goals::grounds).
@@ -559,7 +517,7 @@ async fn show(store: &Store, keeper: &AgentId, todo: TodoId, set: Option<(DateTi
         };
         if shown && let Some(row) = row {
             let chat = talk::app_conversation(tx, keeper, &row).await?;
-            point::card(tx, chat, todo.0, None).await?;
+            talk::point_card(tx, chat, todo.0, None).await?;
         }
         Ok(())
     })
@@ -592,7 +550,7 @@ pub async fn acts_settle(store: &Store, read: impl AsyncFn(&Unknown) -> Seen) {
                 };
                 if let Some(todo) = acts::ask(tx, &act).await? {
                     let chat = talk::app_conversation(tx, &act.agent, &row).await?;
-                    point::card(tx, chat, todo.0, None).await?;
+                    talk::point_card(tx, chat, todo.0, None).await?;
                 }
                 Ok(())
             })
@@ -712,8 +670,8 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         title: goal_row.get(2),
         state,
     };
-    let turns = tx.query_one(PENDING, &[&goal.conversation]).await?;
-    let (pending, last_turn): (bool, Option<SystemTime>) = (turns.get(0), turns.get(1));
+    let turns = talk::turn_times(tx, goal.conversation).await?;
+    let (pending, last_turn) = (turns.pending, turns.last_turn);
     if pending && goal.state == "stopped" {
         return Ok(Driven::Pending);
     }
@@ -787,7 +745,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         {
             Some(HELD_WAKE)
         } else {
-            answer_wake(tx, goal, since).await?
+            answer_wake(tx, goal, &turns, since).await?
         };
         if let Some(why) = wake {
             return Ok(Driven::Turn(
@@ -905,16 +863,29 @@ async fn held_by_agent(tx: &Transaction<'_>, task: TaskId) -> Result<Option<Agen
     let conversation: Uuid = goal.get(0);
     let agent = AgentId::new(goal.get::<_, &str>(1));
     let held: bool = store::within(tx, &agent, async || {
-        let turns = tx.query_one(PENDING, &[&conversation]).await?;
-        let (complete, ended): (Option<SystemTime>, Option<SystemTime>) =
-            (turns.get(2), turns.get(3));
-        Ok(tx
-            .query_one(
-                TASK_HELD.as_str(),
-                &[&task.0, &complete, &ended, &conversation],
-            )
-            .await?
-            .get(0))
+        let turns = talk::turn_times(tx, conversation).await?;
+        for row in tx.query(TASK_HELD, &[&task.0]).await? {
+            let state: &str = row.get(0);
+            if state == "open" {
+                return Ok(true);
+            }
+            let ended_by: Option<&str> = row.get(1);
+            let answer_source: Option<&str> = row.get(2);
+            let state_at: SystemTime = row.get(3);
+            let msg_ids: Vec<i64> = row.get(4);
+            let after_complete = turns.last_complete.is_none_or(|b| state_at > b);
+            let after_ended = turns.last_ended.is_none_or(|b| state_at > b);
+            let waiting = (ended_by == Some("person") && after_complete)
+                || (ended_by == Some("agent") && answer_source != Some("this_turn") && after_ended)
+                || (ended_by == Some("agent")
+                    && answer_source == Some("this_turn")
+                    && after_complete
+                    && !talk::any_message_turn_complete(tx, conversation, &msg_ids).await?);
+            if waiting {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     })
     .await?;
     Ok(held.then_some(agent))
@@ -949,18 +920,35 @@ async fn limit_holds(
 async fn answer_wake(
     tx: &Transaction<'_>,
     goal: &Goal,
+    turns: &talk::TurnTimes,
     since: Option<SystemTime>,
 ) -> Result<Option<&'static str>, StoreError> {
-    let Some(answer) = tx
-        .query_opt(ANSWERED.as_str(), &[&goal.id.0, &goal.conversation])
-        .await?
-    else {
+    let mut matched = None;
+    for row in tx.query(ANSWERED, &[&goal.id.0]).await? {
+        let state_at: SystemTime = row.get(0);
+        let ended_by: Option<&str> = row.get(1);
+        let answer_source: Option<&str> = row.get(2);
+        let msg_ids: Vec<i64> = row.get(3);
+        let after_complete = turns.last_complete.is_none_or(|b| state_at > b);
+        let after_ended = turns.last_ended.is_none_or(|b| state_at > b);
+        let hit = (ended_by == Some("person") && after_complete)
+            || (ended_by == Some("agent") && answer_source != Some("this_turn") && after_ended)
+            || (ended_by == Some("agent")
+                && answer_source == Some("this_turn")
+                && after_complete
+                && !talk::any_message_turn_complete(tx, goal.conversation, &msg_ids).await?);
+        if hit {
+            matched = Some(state_at);
+            break;
+        }
+    }
+    let Some(at) = matched else {
         return Ok(None);
     };
-    if since.is_some_and(|stopped| answer.get::<_, SystemTime>("state_at") < stopped) {
+    if since.is_some_and(|stopped| at < stopped) {
         return Ok(None);
     }
-    if answer.get::<_, i64>("tries") < LIMITS.tries {
+    if talk::failed_tries_since(tx, goal.conversation, at).await? < LIMITS.tries {
         return Ok(Some(if goal.state == "open" {
             ANSWERED_OPEN
         } else {
@@ -968,7 +956,6 @@ async fn answer_wake(
         }));
     }
     if goal.state == "open" {
-        let at: SystemTime = answer.get("state_at");
         goals::lock_exec_event(
             tx,
             STUCK_IF_UNCHANGED,
@@ -990,10 +977,7 @@ async fn stuck(
     if spent {
         return ask(tx, goal, row, &past_limit_total()).await;
     }
-    let failed: Option<String> = tx
-        .query_opt(FAILED, &[&goal.conversation])
-        .await?
-        .and_then(|r| r.get(0));
+    let failed = talk::last_failed_error(tx, goal.conversation).await?;
     let cause = failed
         .filter(|e| !e.is_empty())
         .unwrap_or_else(|| "no_progress".to_owned());
@@ -1091,7 +1075,7 @@ pub(crate) async fn attempt(
         && let Some(row) = talk::agent(tx, &goal.agent).await?
     {
         let chat = talk::app_conversation(tx, &goal.agent, &row).await?;
-        point::card(tx, chat, todo.0, None).await?;
+        talk::point_card(tx, chat, todo.0, None).await?;
     }
     Ok(admission)
 }
@@ -1103,7 +1087,7 @@ pub(super) async fn point_card(
     todo: TodoId,
 ) -> Result<(), StoreError> {
     if let Some(chat) = session::chat(tx, agent).await? {
-        point::card(tx, chat, todo.0, None).await?;
+        talk::point_card(tx, chat, todo.0, None).await?;
     }
     Ok(())
 }
@@ -1136,7 +1120,7 @@ async fn ask(
         return Ok(None);
     };
     let chat = talk::app_conversation(tx, &goal.agent, row).await?;
-    point::card(tx, chat, todo.0, None).await?;
+    talk::point_card(tx, chat, todo.0, None).await?;
     Ok(Some(Say {
         todo,
         agent: goal.agent.clone(),
@@ -1230,10 +1214,7 @@ pub(crate) async fn phrase(services: &Services, say: Say) {
 }
 
 pub(crate) async fn owed(store: &Store) -> Vec<talk::NoticeOwed> {
-    let agents = shared_or(store, async |tx| {
-        Ok(session::texts(&tx.query(OWED, &[]).await?))
-    })
-    .await;
+    let agents = shared_or(store, async |tx| talk::agents_with_owed_notices(tx).await).await;
     let mut owed = Vec::new();
     for id in &agents {
         let agent = AgentId::new(id.as_str());
@@ -1252,19 +1233,18 @@ pub(crate) async fn tell(services: &Services, owed: talk::NoticeOwed) {
         talk::Reference::Title(t) => ("goal", t.as_str()),
         talk::Reference::Words(w) => ("the person's last words", w.as_str()),
     };
-    let (content, instruction, prompt) =
-        if let Some(speech) = crate::talk::speech::speech(&owed.kind) {
-            ((speech.request)(&owed.data, reference), speech.asking, None)
-        } else {
-            (
-                format!(
-                    "{label}: {reference}\nkind: {}\ndata: {}",
-                    owed.kind, owed.data
-                ),
-                NOTICE_SENTENCE,
-                Some(crate::prompt::system as Prompt),
-            )
-        };
+    let (content, instruction, prompt) = if let Some(speech) = talk::speech(&owed.kind) {
+        ((speech.request)(&owed.data, reference), speech.asking, None)
+    } else {
+        (
+            format!(
+                "{label}: {reference}\nkind: {}\ndata: {}",
+                owed.kind, owed.data
+            ),
+            NOTICE_SENTENCE,
+            Some(crate::prompt::system as Prompt),
+        )
+    };
     let asked = Sentence {
         agent: &owed.agent,
         what: "notice",

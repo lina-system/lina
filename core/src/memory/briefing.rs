@@ -14,12 +14,21 @@ const PERSON_CAP: usize = 6_000;
 const PERSON_COMPILED_CAP: usize = 4_500;
 const RELATIONSHIP_CAP: usize = 2_000;
 const RELATIONSHIP_COMPILED_CAP: usize = 1_200;
+const SELF_CAP: usize = 2_000;
+const SELF_COMPILED_CAP: usize = 1_200;
+const ABOUT_CAP: usize = 2_000;
+const ABOUT_SHARED_CAP: usize = 800;
+const ABOUT_SHARED_COMPILED_CAP: usize = 400;
+const ABOUT_PRIVATE_COMPILED_CAP: usize = 800;
 /// Floor on rendered line length so a query never fetches more lines than a card can hold.
 const SHORTEST_LINE: usize = 20;
 
 const RULES_HEADING: &str = "## The person's fixed rules";
 const PERSON_HEADING: &str = "## The person";
 const RELATIONSHIP_HEADING: &str = "## You and the person";
+const SELF_HEADING: &str = "## About you";
+const ABOUT_SHARED_HEADING: &str = "From the person:";
+const ABOUT_PRIVATE_HEADING: &str = "Your notes:";
 const OPENING: &str = "What you know of the person, as it stood when this prompt was last written.";
 
 const RULES: &str = "SELECT rule_id, version, statement, to_char(said_at AT TIME ZONE coalesce((SELECT timezone FROM world.agents WHERE agent_id = $1), 'UTC'), 'YYYY-MM-DD')
@@ -27,9 +36,11 @@ const RULES: &str = "SELECT rule_id, version, statement, to_char(said_at AT TIME
       AND ('replaced' = ANY($2) OR outcome NOT IN ('encoded', 'harmful'))
     ORDER BY (status = 'active') DESC, scope <> 'all', said_at, rule_id, version DESC";
 const MARKED: &str = "SELECT slug, compiled_truth, to_char(compiled_at AT TIME ZONE (SELECT timezone FROM world.agents WHERE agent_id = $1), 'YYYY-MM-DD')
-    FROM memory.pages WHERE type = 'person' AND marked_person = 'owner' AND path IS NOT NULL ORDER BY slug";
-const OWN_PAGE: &str =
-    "SELECT slug, compiled_truth FROM memory.pages WHERE person = 'owner' AND agent_id <> '*'";
+    FROM memory.pages WHERE type = 'person' AND marked_person = 'owner' AND path IS NOT NULL AND holder = public.lina_current_person() ORDER BY slug";
+const OWN_PAGE: &str = "SELECT slug, compiled_truth FROM memory.pages WHERE person = 'owner' AND agent_id <> '*' AND holder = public.lina_current_person()";
+const AGENT_PAGE: &str = "SELECT slug, compiled_truth
+    FROM memory.pages
+    WHERE type = 'agent' AND title COLLATE \"C\" = $1 AND agent_id = $2 AND holder = public.lina_current_person()";
 const LINES: &str = "SELECT line_id, text, at::text, grade, state, contested_with
     FROM memory.lines WHERE page_slug = ANY ($1) AND (grade IN ('owner', 'agent') OR grade = 'external' AND confirmed)
         AND state IN ('current', 'contested') AND strpos(memory.fold($2), memory.fold(text)) = 0 ORDER BY at DESC, line_id DESC LIMIT $3";
@@ -40,7 +51,7 @@ const FRESH_LINES: &str = "SELECT count(*)::bigint
         AND l.state IN ('current', 'contested')
         AND (l.grade IN ('owner', 'agent') OR (l.grade = 'external' AND l.confirmed))
         AND memory.line_readable(l.line_id)";
-const SHARED_PAGE: &str = "person:owner";
+const SHARED_PAGE: &str = "SELECT slug FROM memory.pages WHERE person = 'owner' AND agent_id = '*' AND holder = public.lina_current_person()";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleReceipt {
@@ -55,11 +66,17 @@ pub struct Briefing {
     rule_receipts: Vec<RuleReceipt>,
     person: String,
     relationship: String,
+    self_card: String,
 }
 
 impl Briefing {
     pub fn sections(&self) -> Vec<&str> {
-        let parts = [&self.rules, &self.person, &self.relationship];
+        let parts = [
+            &self.rules,
+            &self.person,
+            &self.relationship,
+            &self.self_card,
+        ];
         if parts.iter().all(|p| p.is_empty()) {
             return Vec::new();
         }
@@ -81,6 +98,7 @@ pub async fn render(tx: &Transaction<'_>, agent: &AgentId) -> Result<Briefing, S
         rule_receipts,
         person: person(tx, agent).await?,
         relationship: relationship(tx).await?,
+        self_card: agent_card(tx, agent, agent).await?,
     })
 }
 
@@ -174,7 +192,7 @@ fn card_line_id(line: &str) -> Option<i64> {
 
 pub(crate) fn prompt_line_ids(stored: &str) -> Vec<i64> {
     let mut ids = Vec::new();
-    for heading in [PERSON_HEADING, RELATIONSHIP_HEADING] {
+    for heading in [PERSON_HEADING, RELATIONSHIP_HEADING, SELF_HEADING] {
         let Some(section) = prompt_section(stored, heading) else {
             continue;
         };
@@ -245,6 +263,12 @@ pub async fn fresh(
     if stored_compiled(stored, RELATIONSHIP_HEADING) != rel_top {
         return Ok(false);
     }
+    let self_top = agent_page_compiled(tx, agent, "*", SELF_COMPILED_CAP)
+        .await?
+        .map_or_else(String::new, |(_, (shown, _))| shown);
+    if stored_compiled(stored, SELF_HEADING) != self_top {
+        return Ok(false);
+    }
     if let Some(section) = prompt_section(stored, RULES_HEADING) {
         let present = query_rules(tx, agent, &["active", "replaced", "ended"]).await?;
         for line in section.lines() {
@@ -271,7 +295,10 @@ fn prompt_section<'a>(stored: &'a str, heading: &str) -> Option<&'a str> {
             end = offset;
             break;
         }
-        if matches!(first, RULES_HEADING | PERSON_HEADING | RELATIONSHIP_HEADING) {
+        if matches!(
+            first,
+            RULES_HEADING | PERSON_HEADING | RELATIONSHIP_HEADING | SELF_HEADING
+        ) {
             if start.is_some() {
                 end = offset;
                 break;
@@ -347,7 +374,10 @@ async fn person_compiled(
             )
         }
     };
-    let mut pages = vec![SHARED_PAGE.to_owned()];
+    let mut pages = Vec::new();
+    if let Some(shared) = tx.query_opt(SHARED_PAGE, &[]).await? {
+        pages.push(shared.get(0));
+    }
     pages.extend(marked.iter().map(|f| f.get::<_, String>(0)));
     Ok((top, pages))
 }
@@ -373,6 +403,87 @@ async fn relationship(tx: &Transaction<'_>) -> Result<String, StoreError> {
         return Ok(String::new());
     };
     card(tx, RELATIONSHIP_HEADING, RELATIONSHIP_CAP, top, &[slug]).await
+}
+
+async fn agent_page_compiled(
+    tx: &Transaction<'_>,
+    about: &AgentId,
+    owner: &str,
+    cap: usize,
+) -> Result<Option<(String, (String, String))>, StoreError> {
+    let Some(page) = tx.query_opt(AGENT_PAGE, &[&about.as_str(), &owner]).await? else {
+        return Ok(None);
+    };
+    let slug: String = page.get(0);
+    let top = compiled(page.get(1), &slug, cap);
+    Ok(Some((slug, top)))
+}
+
+async fn agent_part(
+    tx: &Transaction<'_>,
+    about: &AgentId,
+    owner: &str,
+    heading: &str,
+    cap: usize,
+    compiled_cap: usize,
+) -> Result<String, StoreError> {
+    let head_overhead = heading.chars().count() + 2;
+    if cap <= head_overhead {
+        return Ok(String::new());
+    }
+    let compiled_cap = compiled_cap.min(cap - head_overhead);
+    let Some((slug, top)) = agent_page_compiled(tx, about, owner, compiled_cap).await? else {
+        return Ok(String::new());
+    };
+    card(tx, heading, cap, top, &[slug]).await
+}
+
+/// Renders a card about an agent inside the viewer's scoped transaction.
+/// For the viewer itself, reads only the shared page `agent:<id>` (up to 2,000 chars).
+/// For another agent, reads `agent:<id>` (up to 800 chars, heading included) followed by
+/// the viewer's private page `agent:<id>@<viewer>` (up to 2,000 chars total).
+pub async fn agent_card(
+    tx: &Transaction<'_>,
+    viewer: &AgentId,
+    about: &AgentId,
+) -> Result<String, StoreError> {
+    if viewer == about {
+        return agent_part(tx, about, "*", SELF_HEADING, SELF_CAP, SELF_COMPILED_CAP).await;
+    }
+    let heading = format!("## About {}", about.as_str());
+    let head_overhead = heading.chars().count() + 2;
+    let shared_cap = ABOUT_SHARED_CAP.saturating_sub(head_overhead);
+    let shared = agent_part(
+        tx,
+        about,
+        "*",
+        ABOUT_SHARED_HEADING,
+        shared_cap,
+        ABOUT_SHARED_COMPILED_CAP,
+    )
+    .await?;
+    let used = head_overhead
+        + if shared.is_empty() {
+            0
+        } else {
+            shared.chars().count() + 2
+        };
+    let private_cap = ABOUT_CAP.saturating_sub(used);
+    let private = agent_part(
+        tx,
+        about,
+        viewer.as_str(),
+        ABOUT_PRIVATE_HEADING,
+        private_cap,
+        ABOUT_PRIVATE_COMPILED_CAP,
+    )
+    .await?;
+    Ok(match (shared.is_empty(), private.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => format!("{heading}\n\n{shared}"),
+        (true, false) => format!("{heading}\n\n{private}"),
+        (false, false) => format!("{heading}\n\n{shared}\n\n{private}"),
+    })
 }
 
 fn own_file(slug: &str, text: &str, date: &str) -> (String, String) {

@@ -12,7 +12,7 @@ agent-runtime/packages/coding-agent/THIRD-PARTY-NOTICES.txt lina-server lina-age
 agent-runtime/packages/natives/THIRD-PARTY-NOTICES.txt lina-server lina-agent-runtime
 agent-runtime/crates/shell/NOTICE lina-server lina-agent-runtime
 agent-runtime/packages/coding-agent/src/markit/NOTICE lina-server lina-agent-runtime
-library/NOTICES.md lina-server
+toolbox/NOTICES.md lina-server
 LICENSES/Paperthin-MIT.txt lina-server
 LICENSES/pstack-MIT.txt lina-server
 LICENSES/prompt-kit-MIT.txt lina-server
