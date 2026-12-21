@@ -410,6 +410,7 @@ fn arguments(tool: &str) -> Value {
         "notebook" => json!({"action": "search", "query": "notes"}),
         "open" => json!({"ref": "no-such-ref"}),
         "remember" => json!({"text": "The person likes short notes."}),
+        "request_parts" => json!({"action": "list"}),
         "rule" => json!({"action": "list"}),
         "report" => {
             json!({"title": "Notes", "summary": "Short", "body": "The notes are short.", "line": "Short notes"})
