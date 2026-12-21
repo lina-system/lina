@@ -6,15 +6,127 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 
 use super::frame::Open;
-use super::lines::{self, Conversation, Fit, Rows};
+use super::lines::{self, Conversation, Derived, Fit, Rows};
 use super::pump::{self, Handle, Launch, Report, Stop};
 use super::session::{End, Event};
-use crate::store::{Store, StoreError, report};
+use crate::store::{Store, StoreError, Transaction, report};
+use crate::talk::split::Cut;
+
+#[derive(Default)]
+struct HeldState {
+    holding: bool,
+    events: Vec<Event>,
+}
+
+/// Buffers session lines and rewrites from the first non-empty assistant message onward until a
+/// pre-send check passes, keeping held reply text out of `talk.session_lines`, `talk.messages`, and
+/// `talk.notices` (lina#1953).
+#[derive(Clone, Default)]
+pub(crate) struct Held(Arc<Mutex<HeldState>>);
+
+impl Held {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn state(&self) -> MutexGuard<'_, HeldState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn is_holding(&self) -> bool {
+        self.state().holding
+    }
+
+    pub(crate) fn discard(&self) {
+        let mut state = self.state();
+        state.holding = false;
+        state.events.clear();
+    }
+
+    pub(crate) fn assistant_texts(&self, cut: Cut) -> Vec<String> {
+        let state = self.state();
+        let mut texts = Vec::new();
+        for event in &state.events {
+            match event {
+                Event::Line(line) => {
+                    for row in lines::derive(line, Some(cut)) {
+                        if let Derived::Assistant { content, .. } = row
+                            && !content.is_empty()
+                        {
+                            texts.push(content);
+                        }
+                    }
+                }
+                Event::Rewrite { lines, .. } => {
+                    texts.clear();
+                    for line in lines {
+                        for row in lines::derive(line, Some(cut)) {
+                            if let Derived::Assistant { content, .. } = row
+                                && !content.is_empty()
+                            {
+                                texts.push(content);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        texts
+    }
+
+    pub(crate) async fn commit_in_tx(
+        &self,
+        tx: &Transaction<'_>,
+        session: &Conversation,
+        rows: Option<Rows>,
+        fresh: bool,
+    ) -> Result<Fit, StoreError> {
+        let events = {
+            let mut state = self.state();
+            state.holding = false;
+            std::mem::take(&mut state.events)
+        };
+        for event in &events {
+            let fit = apply_event(tx, session, rows, fresh, event).await?;
+            if fit != Fit::Applied {
+                return Ok(fit);
+            }
+        }
+        Ok(Fit::Applied)
+    }
+}
+
+fn buffer_if_held(held: Option<&Held>, event: &Event) -> bool {
+    let Some(held) = held else {
+        return false;
+    };
+    if !matches!(event, Event::Line(_) | Event::Rewrite { .. }) {
+        return false;
+    }
+    let mut state = held.state();
+    if !state.holding {
+        let triggers = match event {
+            Event::Line(line) => lines::has_assistant_text(line),
+            Event::Rewrite { lines, .. } => {
+                lines.iter().any(|line| lines::has_assistant_text(line))
+            }
+            _ => false,
+        };
+        if !triggers {
+            return false;
+        }
+        state.holding = true;
+    }
+    state.events.push(event.clone());
+    true
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -24,30 +136,32 @@ pub enum StartError {
     Launch(#[from] io::Error),
 }
 
-pub async fn start(
+pub(crate) async fn start(
     store: &Store,
     session: Conversation,
     rows: Option<Rows>,
     open: Open,
     launch: Launch,
+    held: Option<Held>,
 ) -> Result<(Handle, mpsc::UnboundedReceiver<Report>), StartError> {
-    let held = store
+    let history = store
         .scoped(&session.agent, async |tx| lines::read(tx, &session).await)
         .await?;
-    let (handle, inner) = pump::start(open, held, launch)?;
-    Ok(relay(store, session, rows, false, handle, inner))
+    let (handle, inner) = pump::start(open, history, launch)?;
+    Ok(relay(store, session, rows, false, held, handle, inner))
 }
 
-pub fn start_fresh(
+pub(crate) fn start_fresh(
     store: &Store,
     session: Conversation,
     rows: Rows,
     open: Open,
     launch: Launch,
     lines: Vec<String>,
+    held: Option<Held>,
 ) -> Result<(Handle, mpsc::UnboundedReceiver<Report>), StartError> {
     let (handle, inner) = pump::start(open, lines, launch)?;
-    Ok(relay(store, session, Some(rows), true, handle, inner))
+    Ok(relay(store, session, Some(rows), true, held, handle, inner))
 }
 
 fn relay(
@@ -55,6 +169,7 @@ fn relay(
     session: Conversation,
     rows: Option<Rows>,
     fresh: bool,
+    held: Option<Held>,
     handle: Handle,
     mut inner: mpsc::UnboundedReceiver<Report>,
 ) -> (Handle, mpsc::UnboundedReceiver<Report>) {
@@ -113,12 +228,16 @@ fn relay(
                         }
                         rows
                     });
-                    let kept = tokio::select! {
-                        kept = keep(&store, &session, rows, fresh, &event) => kept,
-                        // Dropping the write cancels it with its connection; drop trailing events so kept lines stay a prefix.
-                        () = cut(&mut stopped) => {
-                            eprintln!("lina-core: a line the store held past a stop is not kept");
-                            Err(End::Store)
+                    let kept = if buffer_if_held(held.as_ref(), &event) {
+                        Ok(Fit::Applied)
+                    } else {
+                        tokio::select! {
+                            kept = keep(&store, &session, rows, fresh, &event) => kept,
+                            // Dropping the write cancels it with its connection; drop trailing events so kept lines stay a prefix.
+                            () = cut(&mut stopped) => {
+                                eprintln!("lina-core: a line the store held past a stop is not kept");
+                                Err(End::Store)
+                            }
                         }
                     };
                     match kept {
@@ -158,6 +277,27 @@ async fn cut(stopped: &mut watch::Receiver<Stop>) {
     tokio::time::sleep(STOPPED_KEEP).await;
 }
 
+async fn apply_event(
+    tx: &Transaction<'_>,
+    session: &Conversation,
+    rows: Option<Rows>,
+    fresh: bool,
+    event: &Event,
+) -> Result<Fit, StoreError> {
+    match (fresh, event) {
+        (false, Event::Line(line)) => lines::append(tx, session, rows, line).await?,
+        (false, Event::Rewrite { from, lines, size }) => {
+            return lines::rewrite(tx, session, rows, *from, lines, *size).await;
+        }
+        (true, Event::Line(line)) => {
+            lines::derived(tx, session, rows, std::slice::from_ref(line)).await?
+        }
+        (true, Event::Rewrite { lines, .. }) => lines::derived(tx, session, rows, lines).await?,
+        _ => {}
+    }
+    Ok(Fit::Applied)
+}
+
 async fn keep(
     store: &Store,
     session: &Conversation,
@@ -170,20 +310,7 @@ async fn keep(
     }
     store
         .scoped(&session.agent, async |tx| {
-            match (fresh, event) {
-                (false, Event::Line(line)) => lines::append(tx, session, rows, line).await?,
-                (false, Event::Rewrite { from, lines, size }) => {
-                    return lines::rewrite(tx, session, rows, *from, lines, *size).await;
-                }
-                (true, Event::Line(line)) => {
-                    lines::derived(tx, session, rows, std::slice::from_ref(line)).await?
-                }
-                (true, Event::Rewrite { lines, .. }) => {
-                    lines::derived(tx, session, rows, lines).await?
-                }
-                _ => {}
-            }
-            Ok(Fit::Applied)
+            apply_event(tx, session, rows, fresh, event).await
         })
         .await
         .map_err(|error| {

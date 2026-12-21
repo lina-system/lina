@@ -1,0 +1,988 @@
+//! Invariant tests for #1953: replies needing a pre-send check stream nothing to clients,
+//! in-progress history, notices, or receipts before the check passes; retries relaunch from clean
+//! session history; stop, interrupt, and restart match a failed check; unavailable checks follow
+//! the consumer's safe path; and unchecked turns stream unchanged.
+
+#[allow(dead_code, reason = "standalone test uses a subset of support helpers")]
+mod support;
+
+use std::fs;
+use std::future::Future;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use lina_core::store::{AgentId, Store};
+use lina_core::talk::presend::{
+    Boundary, CheckOutcome, Disabled, DraftReply, SafePath, TurnContext,
+};
+use lina_core::talk::{self, TestFrame, TestServices, Turn};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, mpsc};
+use tokio_postgres::{Client, NoTls};
+use uuid::Uuid;
+
+const AGENT: &str = "alpha";
+const WAIT: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StateSnapshot {
+    turn_state: String,
+    assistant_messages: i64,
+    assistant_session_lines: i64,
+    notices: i64,
+    outgoing: i64,
+    figure_checks: i64,
+    history_assistant_messages: usize,
+    history_has_reply: bool,
+    running_bubbles: bool,
+}
+
+struct ScriptedEngine {
+    dir: PathBuf,
+    script: PathBuf,
+}
+
+impl ScriptedEngine {
+    fn new(name: &str, plan: Value) -> Self {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("presend-{name}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("home")).unwrap();
+        fs::write(dir.join("plan.json"), plan.to_string()).unwrap();
+        let script = dir.join("engine.py");
+        fs::write(
+            &script,
+            r#"#!/usr/bin/env python3
+import json, os, sys, time
+
+plan_dir = sys.argv[1]
+plan = json.load(open(os.path.join(plan_dir, "plan.json")))
+count_path = os.path.join(plan_dir, "starts")
+attempt = int(open(count_path).read().strip()) if os.path.exists(count_path) else 0
+open(count_path, "w").write(str(attempt + 1))
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+send({"type": "hello", "version": 1})
+before = []
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        sys.exit(0)
+    frame = json.loads(raw)
+    if frame.get("type") == "line":
+        before.append(frame["line"])
+        continue
+    open(os.path.join(plan_dir, f"before-{attempt}.json"), "w").write(json.dumps(before))
+    break
+
+trigger = None
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        sys.exit(0)
+    frame = json.loads(raw)
+    if frame.get("type") in ("say", "retry"):
+        trigger = frame
+        open(os.path.join(plan_dir, f"trigger-{attempt}.json"), "w").write(json.dumps(frame))
+        break
+
+steps = plan[min(attempt, len(plan) - 1)]
+for step in steps:
+    if step["type"] == "echo_user":
+        notes = trigger.get("notes")
+        body = f"{notes}\n\n{trigger['text']}" if notes else trigger["text"]
+        send({"type": "line", "line": json.dumps({
+            "type": "message",
+            "id": "u-echo",
+            "message": {"role": "user", "content": [{"type": "text", "text": body}]}
+        })})
+    elif step["type"] == "touch":
+        open(os.path.join(plan_dir, step["file"]), "w").write("ok")
+    elif step["type"] == "wait_file":
+        target = os.path.join(plan_dir, step["file"])
+        deadline = time.time() + 15
+        while not os.path.exists(target):
+            if time.time() > deadline:
+                sys.exit(2)
+            time.sleep(0.01)
+    elif step["type"] == "wait_stop":
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                sys.exit(0)
+            frame = json.loads(raw)
+            if frame.get("type") == "stop":
+                send({"type": "settled", "says": 1, "outcome": "stopped"})
+                break
+    elif step["type"] == "sleep_forever":
+        while sys.stdin.readline():
+            pass
+        sys.exit(0)
+    else:
+        send(step)
+"#,
+        )
+        .unwrap();
+        let wrapper = dir.join("engine.sh");
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nexec python3 '{}' '{}'\n",
+                script.display(),
+                dir.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        Self {
+            dir,
+            script: wrapper,
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    fn touch(&self, name: &str) {
+        fs::write(self.path(name), "go").unwrap();
+    }
+
+    fn before(&self, attempt: usize) -> Vec<String> {
+        let raw = fs::read_to_string(self.path(&format!("before-{attempt}.json"))).unwrap();
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    fn trigger(&self, attempt: usize) -> Value {
+        let raw = fs::read_to_string(self.path(&format!("trigger-{attempt}.json"))).unwrap();
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    async fn wait_for(&self, name: &str) {
+        let target = self.path(name);
+        let deadline = Instant::now() + WAIT;
+        while !target.exists() {
+            assert!(Instant::now() < deadline, "timed out waiting for {name}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+struct ScriptedBoundary {
+    outcomes: Mutex<Vec<CheckOutcome>>,
+    unavailable_path: SafePath,
+    seen: Mutex<Vec<(u32, Vec<String>)>>,
+    started: Option<Arc<Notify>>,
+    gate: Option<Arc<Notify>>,
+}
+
+impl ScriptedBoundary {
+    fn new(outcomes: Vec<CheckOutcome>, unavailable_path: SafePath) -> Self {
+        Self {
+            outcomes: Mutex::new(outcomes),
+            unavailable_path,
+            seen: Mutex::new(Vec::new()),
+            started: None,
+            gate: None,
+        }
+    }
+
+    fn with_gate(mut self, started: Arc<Notify>, gate: Arc<Notify>) -> Self {
+        self.started = Some(started);
+        self.gate = Some(gate);
+        self
+    }
+
+    fn seen(&self) -> Vec<(u32, Vec<String>)> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl Boundary for ScriptedBoundary {
+    fn needs_check(&self, turn: &TurnContext) -> bool {
+        turn.owner_talk && !turn.routine
+    }
+
+    fn check<'a>(
+        &'a self,
+        turn: &'a TurnContext,
+        draft: &'a DraftReply,
+    ) -> Pin<Box<dyn Future<Output = CheckOutcome> + Send + 'a>> {
+        self.seen
+            .lock()
+            .unwrap()
+            .push((turn.attempt, draft.messages.clone()));
+        let next = {
+            let mut outcomes = self.outcomes.lock().unwrap();
+            if outcomes.is_empty() {
+                CheckOutcome::Unavailable
+            } else {
+                outcomes.remove(0)
+            }
+        };
+        let started = self.started.clone();
+        let gate = self.gate.clone();
+        Box::pin(async move {
+            if let Some(started) = started {
+                started.notify_waiters();
+            }
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+            next
+        })
+    }
+
+    fn unavailable(&self, _turn: &TurnContext) -> SafePath {
+        self.unavailable_path.clone()
+    }
+}
+
+async fn owner(db: &support::Database) -> Client {
+    let (client, conn) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    client
+}
+
+async fn seed_turn(own: &Client) -> Turn {
+    seed_turn_for(own, AGENT).await
+}
+
+async fn seed_turn_for(own: &Client, agent: &str) -> Turn {
+    own.execute(
+        "INSERT INTO world.agents (agent_id, display_name, specialty, persona, model, reasoning_effort, timezone, context_window)
+         VALUES ($1, 'Alpha', 'General', 'Alpha speaks plainly.', 'test-model', 'medium', 'UTC', 4000)
+         ON CONFLICT (agent_id) DO NOTHING",
+        &[&agent],
+    )
+    .await
+    .unwrap();
+    let conversation = Uuid::new_v4();
+    own.execute(
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
+         VALUES ($1, $2, 'app', 'You are Alpha.', '[]'::jsonb)",
+        &[&conversation, &agent],
+    )
+    .await
+    .unwrap();
+    let turn_id = Uuid::new_v4();
+    own.execute(
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, $2, $3, 'queued', 'test-model', 'medium')",
+        &[&turn_id, &agent, &conversation],
+    )
+    .await
+    .unwrap();
+    let message = format!("agent:{agent}:{}", turn_id.simple());
+    let content = "[LINA app] 2026-12-21 00:00 UTC\n\nhello";
+    let native = json!({"input": {"client": "web", "parts": [{"type": "text", "text": "hello"}]}});
+    own.execute(
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+             role, speaker, scope, content, content_sha256, ts, native)
+         VALUES ($1, 'agent', $2, $3, $3, $4, 'user', 'owner', 'agent', $5,
+             encode(sha256(convert_to($5, 'UTF8')), 'hex'), now(), $6)",
+        &[
+            &message,
+            &agent,
+            &conversation.to_string(),
+            &turn_id,
+            &content,
+            &native,
+        ],
+    )
+    .await
+    .unwrap();
+    Turn::test_new(
+        AgentId::new(agent),
+        conversation,
+        turn_id,
+        message,
+        content.to_owned(),
+        false,
+    )
+}
+
+fn services(store: Store, home: PathBuf, presend: Arc<dyn Boundary>) -> TestServices {
+    TestServices::new(store, home, presend)
+}
+
+fn clone_turn(turn: &Turn) -> Turn {
+    turn.test_clone()
+}
+
+fn assistant_line(id: &str, ts: u64, text: &str) -> String {
+    json!({
+        "type": "message",
+        "id": id,
+        "message": {
+            "role": "assistant",
+            "timestamp": ts,
+            "content": [{"type": "text", "text": text}]
+        }
+    })
+    .to_string()
+}
+
+fn user_line(id: &str, text: &str) -> String {
+    json!({
+        "type": "message",
+        "id": id,
+        "message": {
+            "role": "user",
+            "content": [{"type": "text", "text": text}]
+        }
+    })
+    .to_string()
+}
+
+fn frame_name(frame: &TestFrame) -> &'static str {
+    match frame {
+        TestFrame::TalkStarted { .. } => "talk.started",
+        TestFrame::RunStarted { .. } => "run.started",
+        TestFrame::MessageStarted { .. } => "message.started",
+        TestFrame::AssistantDelta { .. } => "assistant.delta",
+        TestFrame::AssistantCompleted { .. } => "assistant.completed",
+        TestFrame::RunCompleted { .. } => "run.completed",
+        TestFrame::RunCancelled { .. } => "run.cancelled",
+        TestFrame::ReportCard(_) => "report.card",
+        TestFrame::ToolStarted(_) => "tool.started",
+        TestFrame::ToolEnded { .. } => "tool.completed_or_failed",
+        TestFrame::Error(_) => "error",
+        TestFrame::Done => "done",
+    }
+}
+
+fn drain_frames(rx: &mut mpsc::UnboundedReceiver<TestFrame>) -> Vec<TestFrame> {
+    let mut out = Vec::new();
+    while let Ok(frame) = rx.try_recv() {
+        out.push(frame);
+    }
+    out
+}
+
+async fn snapshot(own: &Client, services: &TestServices, turn: &Turn) -> StateSnapshot {
+    let turn_state: String = own
+        .query_one(
+            "SELECT state FROM talk.turns WHERE turn_id = $1",
+            &[&turn.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let assistant_messages: i64 = own
+        .query_one(
+            "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND role = 'assistant' AND content <> ''",
+            &[&turn.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let assistant_session_lines: i64 = own
+        .query_one(
+            "SELECT count(*) FROM talk.session_lines WHERE conversation_id = $1 AND line LIKE '%\"role\": \"assistant\"%' OR (conversation_id = $1 AND line LIKE '%\"role\":\"assistant\"%')",
+            &[&turn.conversation],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let notices: i64 = own
+        .query_one("SELECT count(*) FROM talk.notices", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let outgoing: i64 = own
+        .query_one("SELECT count(*) FROM public.outgoing", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let figure_checks: i64 = own
+        .query_one(
+            "SELECT count(*) FROM talk.figure_checks WHERE turn_id = $1",
+            &[&turn.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let history = talk::test_history_json(services, &turn.agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let history_assistant_messages = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "assistant")
+        .count();
+    let history_has_reply = history.get("reply").is_some();
+    let running_bubbles = !history["reply"].is_null() && history.get("reply").is_some();
+    StateSnapshot {
+        turn_state,
+        assistant_messages,
+        assistant_session_lines,
+        notices,
+        outgoing,
+        figure_checks,
+        history_assistant_messages,
+        history_has_reply,
+        running_bubbles,
+    }
+}
+
+#[tokio::test]
+async fn checked_reply_holds_fragments_history_and_notices_until_check_passes() {
+    let db = support::database("presend_hold_fail");
+    let own = owner(&db).await;
+    let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+    let turn = seed_turn(&own).await;
+    let eng = ScriptedEngine::new(
+        "hold_fail",
+        json!([[
+            {"type": "line", "line": user_line("u1", "hello")},
+            {"type": "piece", "answer": "100", "text": "cruel "},
+            {"type": "piece", "answer": "100", "text": "1. sharp line"},
+            {"type": "line", "line": assistant_line("a1", 100, "cruel 1. sharp line")},
+            {"type": "touch", "file": "held"},
+            {"type": "wait_file", "file": "release"},
+            {"type": "settled", "says": 1, "outcome": "completed"}
+        ]]),
+    );
+    let boundary = Arc::new(ScriptedBoundary::new(
+        vec![CheckOutcome::SafePath(SafePath::HoldBack)],
+        SafePath::HoldBack,
+    ));
+    let svc = services(store, eng.dir.join("home"), boundary.clone());
+    let engine = Arc::new(talk::test_engine(eng.script.clone(), eng.dir.join("home")));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let t = clone_turn(&turn);
+    let s = svc.clone();
+    let e = engine.clone();
+    let task = tokio::spawn(async move {
+        talk::test_run_turn(&s, &e, t, tx, std::future::pending()).await;
+    });
+
+    eng.wait_for("held").await;
+    let mid_frames = drain_frames(&mut rx);
+    assert_eq!(
+        mid_frames.iter().map(frame_name).collect::<Vec<_>>(),
+        vec!["run.started"]
+    );
+    let mid_snap = snapshot(&own, &svc, &turn).await;
+    assert_eq!(mid_snap.turn_state, "running");
+    assert_eq!(mid_snap.assistant_messages, 0);
+    assert_eq!(mid_snap.assistant_session_lines, 0);
+    assert_eq!(mid_snap.notices, 0);
+    assert_eq!(mid_snap.outgoing, 0);
+    assert_eq!(mid_snap.figure_checks, 0);
+    assert_eq!(mid_snap.history_assistant_messages, 0);
+    assert!(!mid_snap.history_has_reply);
+
+    eng.touch("release");
+    task.await.unwrap();
+
+    let end_frames = drain_frames(&mut rx);
+    assert_eq!(
+        end_frames.iter().map(frame_name).collect::<Vec<_>>(),
+        vec!["run.cancelled", "done"]
+    );
+    assert_eq!(
+        boundary.seen(),
+        vec![(0, vec!["cruel 1. sharp line".to_owned()])]
+    );
+    let final_snap = snapshot(&own, &svc, &turn).await;
+    assert_eq!(
+        final_snap,
+        StateSnapshot {
+            turn_state: "interrupted".to_owned(),
+            assistant_messages: 0,
+            assistant_session_lines: 0,
+            notices: 0,
+            outgoing: 0,
+            figure_checks: 0,
+            history_assistant_messages: 0,
+            history_has_reply: false,
+            running_bubbles: false,
+        }
+    );
+}
+
+#[tokio::test]
+async fn held_reply_retries_from_clean_history_and_delivers_only_passing_reply() {
+    let db = support::database("presend_retry_pass");
+    let own = owner(&db).await;
+    let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+    let turn = seed_turn(&own).await;
+    let eng = ScriptedEngine::new(
+        "retry_pass",
+        json!([
+            [
+                {"type": "echo_user"},
+                {"type": "piece", "answer": "100", "text": "rude draft"},
+                {"type": "line", "line": assistant_line("a1", 100, "rude draft\n\n1. rude item")},
+                {"type": "touch", "file": "held"},
+                {"type": "wait_file", "file": "release"},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ],
+            [
+                {"type": "piece", "answer": "200", "text": "calm reply"},
+                {"type": "line", "line": assistant_line("a2", 200, "calm reply\n\n1. helpful item")},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ]
+        ]),
+    );
+    let boundary = Arc::new(ScriptedBoundary::new(
+        vec![CheckOutcome::Retry, CheckOutcome::Pass],
+        SafePath::HoldBack,
+    ));
+    let svc = services(store, eng.dir.join("home"), boundary.clone());
+    let engine = Arc::new(talk::test_engine(eng.script.clone(), eng.dir.join("home")));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let t = clone_turn(&turn);
+    let s = svc.clone();
+    let e = engine.clone();
+    let task = tokio::spawn(async move {
+        talk::test_run_turn(&s, &e, t, tx, std::future::pending()).await;
+    });
+
+    // Reconnect mid-turn during the held attempt before it is checked and retried.
+    eng.wait_for("held").await;
+    let mid_snap = snapshot(&own, &svc, &turn).await;
+    assert_eq!(mid_snap.turn_state, "running");
+    assert_eq!(mid_snap.assistant_messages, 0);
+    assert_eq!(mid_snap.assistant_session_lines, 0);
+    assert_eq!(mid_snap.notices, 0);
+    assert_eq!(mid_snap.outgoing, 0);
+    assert_eq!(mid_snap.figure_checks, 0);
+    assert_eq!(mid_snap.history_assistant_messages, 0);
+    assert!(!mid_snap.history_has_reply);
+
+    eng.touch("release");
+    task.await.unwrap();
+
+    let frames = drain_frames(&mut rx);
+    assert_eq!(
+        frames.iter().map(frame_name).collect::<Vec<_>>(),
+        vec![
+            "run.started",
+            "message.started",
+            "assistant.delta",
+            "assistant.completed",
+            "message.started",
+            "assistant.delta",
+            "assistant.completed",
+            "run.completed",
+            "done"
+        ]
+    );
+    let serialized = frames
+        .iter()
+        .filter_map(|f| match f {
+            TestFrame::AssistantDelta { delta, .. } => Some(delta.as_str()),
+            TestFrame::AssistantCompleted { content, .. } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!serialized.contains("rude"));
+    assert!(serialized.contains("calm reply"));
+    assert!(serialized.contains("helpful item"));
+
+    // Relaunch sent only the clean session history and asked the engine to retry.
+    assert!(eng.before(1).iter().all(|line| !line.contains("rude")));
+    assert_eq!(eng.trigger(1)["type"], "retry");
+    assert_eq!(
+        boundary.seen(),
+        vec![
+            (0, vec!["rude draft".to_owned(), "1. rude item".to_owned()]),
+            (
+                1,
+                vec!["calm reply".to_owned(), "1. helpful item".to_owned()]
+            ),
+        ]
+    );
+
+    let final_snap = snapshot(&own, &svc, &turn).await;
+    assert_eq!(final_snap.turn_state, "complete");
+    assert_eq!(final_snap.assistant_messages, 2);
+    assert_eq!(final_snap.assistant_session_lines, 1);
+    assert_eq!(final_snap.notices, 1);
+    assert_eq!(final_snap.history_assistant_messages, 2);
+    assert!(!final_snap.history_has_reply);
+}
+
+#[tokio::test]
+async fn stop_interrupt_and_restart_match_failed_check_state() {
+    // 1. Failed check (HoldBack)
+    let db_fail = support::database("presend_eq_fail");
+    let own_fail = owner(&db_fail).await;
+    let turn_fail = seed_turn(&own_fail).await;
+    let eng_fail = ScriptedEngine::new(
+        "eq_fail",
+        json!([[
+            {"type": "piece", "answer": "100", "text": "held text"},
+            {"type": "line", "line": assistant_line("a1", 100, "held text\n\n1. item")},
+            {"type": "settled", "says": 1, "outcome": "completed"}
+        ]]),
+    );
+    let svc_fail = services(
+        Store::connect(&db_fail.app_dsn(), 8).await.unwrap(),
+        eng_fail.dir.join("home"),
+        Arc::new(ScriptedBoundary::new(
+            vec![CheckOutcome::SafePath(SafePath::HoldBack)],
+            SafePath::HoldBack,
+        )),
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    talk::test_run_turn(
+        &svc_fail,
+        &talk::test_engine(eng_fail.script.clone(), eng_fail.dir.join("home")),
+        clone_turn(&turn_fail),
+        tx,
+        std::future::pending(),
+    )
+    .await;
+    let expected = snapshot(&own_fail, &svc_fail, &turn_fail).await;
+    assert_eq!(expected.turn_state, "interrupted");
+    assert_eq!(expected.assistant_messages, 0);
+    assert_eq!(expected.assistant_session_lines, 0);
+    assert_eq!(expected.notices, 0);
+
+    // 2. Stop during held reply before check runs
+    let db_stop = support::database("presend_eq_stop");
+    let own_stop = owner(&db_stop).await;
+    let turn_stop = seed_turn(&own_stop).await;
+    let eng_stop = ScriptedEngine::new(
+        "eq_stop",
+        json!([[
+            {"type": "piece", "answer": "100", "text": "held text"},
+            {"type": "line", "line": assistant_line("a1", 100, "held text\n\n1. item")},
+            {"type": "touch", "file": "ready"},
+            {"type": "wait_stop"}
+        ]]),
+    );
+    let svc_stop = services(
+        Store::connect(&db_stop.app_dsn(), 8).await.unwrap(),
+        eng_stop.dir.join("home"),
+        Arc::new(ScriptedBoundary::new(
+            vec![CheckOutcome::Pass],
+            SafePath::HoldBack,
+        )),
+    );
+    let stop_notify = Arc::new(Notify::new());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let t = clone_turn(&turn_stop);
+    let s = svc_stop.clone();
+    let e = talk::test_engine(eng_stop.script.clone(), eng_stop.dir.join("home"));
+    let stop_wait = stop_notify.clone();
+    let task = tokio::spawn(async move {
+        talk::test_run_turn(&s, &e, t, tx, stop_wait.notified()).await;
+    });
+    eng_stop.wait_for("ready").await;
+    stop_notify.notify_waiters();
+    task.await.unwrap();
+    assert_eq!(snapshot(&own_stop, &svc_stop, &turn_stop).await, expected);
+
+    // 3. Interrupt while the pre-send check itself is in flight
+    let db_int = support::database("presend_eq_int");
+    let own_int = owner(&db_int).await;
+    let turn_int = seed_turn(&own_int).await;
+    let eng_int = ScriptedEngine::new(
+        "eq_int",
+        json!([[
+            {"type": "piece", "answer": "100", "text": "held text"},
+            {"type": "line", "line": assistant_line("a1", 100, "held text\n\n1. item")},
+            {"type": "settled", "says": 1, "outcome": "completed"}
+        ]]),
+    );
+    let check_started = Arc::new(Notify::new());
+    let check_gate = Arc::new(Notify::new());
+    let svc_int = services(
+        Store::connect(&db_int.app_dsn(), 8).await.unwrap(),
+        eng_int.dir.join("home"),
+        Arc::new(
+            ScriptedBoundary::new(vec![CheckOutcome::Pass], SafePath::HoldBack)
+                .with_gate(check_started.clone(), check_gate),
+        ),
+    );
+    let stop_int = Arc::new(Notify::new());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let t = clone_turn(&turn_int);
+    let s = svc_int.clone();
+    let e = talk::test_engine(eng_int.script.clone(), eng_int.dir.join("home"));
+    let stop_wait = stop_int.clone();
+    let task = tokio::spawn(async move {
+        talk::test_run_turn(&s, &e, t, tx, stop_wait.notified()).await;
+    });
+    check_started.notified().await;
+    stop_int.notify_waiters();
+    task.await.unwrap();
+    assert_eq!(snapshot(&own_int, &svc_int, &turn_int).await, expected);
+
+    // 4. Restart (`talk.recover_turns()`) while a held reply is buffered in memory
+    let db_rst = support::database("presend_eq_restart");
+    let own_rst = owner(&db_rst).await;
+    let turn_rst = seed_turn(&own_rst).await;
+    let eng_rst = ScriptedEngine::new(
+        "eq_restart",
+        json!([[
+            {"type": "piece", "answer": "100", "text": "held text"},
+            {"type": "line", "line": assistant_line("a1", 100, "held text\n\n1. item")},
+            {"type": "touch", "file": "ready"},
+            {"type": "sleep_forever"}
+        ]]),
+    );
+    let svc_rst = services(
+        Store::connect(&db_rst.app_dsn(), 8).await.unwrap(),
+        eng_rst.dir.join("home"),
+        Arc::new(ScriptedBoundary::new(
+            vec![CheckOutcome::Pass],
+            SafePath::HoldBack,
+        )),
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let t = clone_turn(&turn_rst);
+    let s = svc_rst.clone();
+    let e = talk::test_engine(eng_rst.script.clone(), eng_rst.dir.join("home"));
+    let task = tokio::spawn(async move {
+        talk::test_run_turn(&s, &e, t, tx, std::future::pending()).await;
+    });
+    eng_rst.wait_for("ready").await;
+    task.abort();
+    let _ = task.await;
+    own_rst
+        .execute("SELECT talk.recover_turns()", &[])
+        .await
+        .unwrap();
+    assert_eq!(snapshot(&own_rst, &svc_rst, &turn_rst).await, expected);
+}
+
+#[tokio::test]
+async fn unavailable_check_follows_safe_path_and_never_streams_unchecked() {
+    // Default safe path: HoldBack
+    let db_hold = support::database("presend_unavail_hold");
+    let own_hold = owner(&db_hold).await;
+    let turn_hold = seed_turn(&own_hold).await;
+    let eng_hold = ScriptedEngine::new(
+        "unavail_hold",
+        json!([[
+            {"type": "piece", "answer": "100", "text": "unchecked reply"},
+            {"type": "line", "line": assistant_line("a1", 100, "unchecked reply")},
+            {"type": "settled", "says": 1, "outcome": "completed"}
+        ]]),
+    );
+    let svc_hold = services(
+        Store::connect(&db_hold.app_dsn(), 8).await.unwrap(),
+        eng_hold.dir.join("home"),
+        Arc::new(ScriptedBoundary::new(
+            vec![CheckOutcome::Unavailable],
+            SafePath::HoldBack,
+        )),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    talk::test_run_turn(
+        &svc_hold,
+        &talk::test_engine(eng_hold.script.clone(), eng_hold.dir.join("home")),
+        clone_turn(&turn_hold),
+        tx,
+        std::future::pending(),
+    )
+    .await;
+    assert_eq!(
+        drain_frames(&mut rx)
+            .iter()
+            .map(frame_name)
+            .collect::<Vec<_>>(),
+        vec!["run.started", "run.cancelled", "done"]
+    );
+    let snap = snapshot(&own_hold, &svc_hold, &turn_hold).await;
+    assert_eq!(snap.turn_state, "interrupted");
+    assert_eq!(snap.assistant_messages, 0);
+    assert_eq!(snap.assistant_session_lines, 0);
+
+    // Consumer safe path: Replace
+    let db_rep = support::database("presend_unavail_replace");
+    let own_rep = owner(&db_rep).await;
+    let turn_rep = seed_turn(&own_rep).await;
+    let eng_rep = ScriptedEngine::new(
+        "unavail_replace",
+        json!([[
+            {"type": "piece", "answer": "100", "text": "unchecked secret leak"},
+            {"type": "line", "line": assistant_line("a1", 100, "unchecked secret leak")},
+            {"type": "settled", "says": 1, "outcome": "completed"}
+        ]]),
+    );
+    let safe_line = "The reply could not be checked, so I am withholding it.";
+    let svc_rep = services(
+        Store::connect(&db_rep.app_dsn(), 8).await.unwrap(),
+        eng_rep.dir.join("home"),
+        Arc::new(ScriptedBoundary::new(
+            vec![CheckOutcome::Unavailable],
+            SafePath::Replace(safe_line.to_owned()),
+        )),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    talk::test_run_turn(
+        &svc_rep,
+        &talk::test_engine(eng_rep.script.clone(), eng_rep.dir.join("home")),
+        clone_turn(&turn_rep),
+        tx,
+        std::future::pending(),
+    )
+    .await;
+    let frames = drain_frames(&mut rx);
+    assert_eq!(
+        frames.iter().map(frame_name).collect::<Vec<_>>(),
+        vec![
+            "run.started",
+            "message.started",
+            "assistant.delta",
+            "assistant.completed",
+            "run.completed",
+            "done"
+        ]
+    );
+    let body = frames
+        .iter()
+        .filter_map(|f| match f {
+            TestFrame::AssistantDelta { delta, .. } => Some(delta.as_str()),
+            TestFrame::AssistantCompleted { content, .. } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!body.contains("unchecked secret leak"));
+    assert!(body.contains(safe_line));
+    let stored: String = own_rep
+        .query_one(
+            "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'assistant'",
+            &[&turn_rep.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored, safe_line);
+}
+
+#[tokio::test]
+async fn unchecked_turn_streams_immediately_and_records_check_latency() {
+    let db_open = support::database("presend_unchecked");
+    let own_open = owner(&db_open).await;
+    let turn_open = seed_turn(&own_open).await;
+    let eng_open = ScriptedEngine::new(
+        "unchecked",
+        json!([[
+            {"type": "piece", "answer": "100", "text": "live fragment"},
+            {"type": "touch", "file": "sent"},
+            {"type": "wait_file", "file": "release"},
+            {"type": "line", "line": assistant_line("a1", 100, "live fragment")},
+            {"type": "settled", "says": 1, "outcome": "completed"}
+        ]]),
+    );
+    let svc_open = services(
+        Store::connect(&db_open.app_dsn(), 8).await.unwrap(),
+        eng_open.dir.join("home"),
+        Arc::new(Disabled),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let t = clone_turn(&turn_open);
+    let s = svc_open.clone();
+    let e = talk::test_engine(eng_open.script.clone(), eng_open.dir.join("home"));
+    let task = tokio::spawn(async move {
+        talk::test_run_turn(&s, &e, t, tx, std::future::pending()).await;
+    });
+    eng_open.wait_for("sent").await;
+    let mut saw_delta = false;
+    let deadline = Instant::now() + WAIT;
+    while !saw_delta && Instant::now() < deadline {
+        for frame in drain_frames(&mut rx) {
+            if matches!(frame, TestFrame::AssistantDelta { delta, .. } if delta.contains("live fragment"))
+            {
+                saw_delta = true;
+            }
+        }
+        if !saw_delta {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    assert!(saw_delta, "unchecked turn must stream fragments mid-turn");
+    let mid_history = talk::test_history_json(&svc_open, &turn_open.agent)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(mid_history.get("reply").is_some());
+    eng_open.touch("release");
+    task.await.unwrap();
+
+    // Apples-to-apples latency comparison (identical scripted engine, no wait_file, 5 runs each).
+    let mut unchecked_samples = Vec::new();
+    let mut checked_samples = Vec::new();
+    let mut checked_first_delta_samples = Vec::new();
+    let mut unchecked_first_delta_samples = Vec::new();
+    let db_lat = support::database("presend_latency");
+    let own_lat = owner(&db_lat).await;
+    let store_lat = Store::connect(&db_lat.app_dsn(), 8).await.unwrap();
+    for i in 0..5 {
+        for checked in [false, true] {
+            let turn_lat = seed_turn_for(&own_lat, &format!("lat-{checked}-{i}")).await;
+            let eng_lat = ScriptedEngine::new(
+                &format!("lat_{checked}_{i}"),
+                json!([[
+                    {"type": "piece", "answer": "100", "text": "live fragment"},
+                    {"type": "line", "line": assistant_line("a1", 100, "live fragment")},
+                    {"type": "settled", "says": 1, "outcome": "completed"}
+                ]]),
+            );
+            let boundary: Arc<dyn Boundary> = if checked {
+                Arc::new(ScriptedBoundary::new(
+                    vec![CheckOutcome::Pass],
+                    SafePath::HoldBack,
+                ))
+            } else {
+                Arc::new(Disabled)
+            };
+            let svc_lat = services(store_lat.clone(), eng_lat.dir.join("home"), boundary);
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let e = talk::test_engine(eng_lat.script.clone(), eng_lat.dir.join("home"));
+            let started = Instant::now();
+            let task = tokio::spawn(async move {
+                talk::test_run_turn(&svc_lat, &e, turn_lat, tx, std::future::pending()).await;
+            });
+            let mut first_delta_ms = None;
+            while let Some(frame) = rx.recv().await {
+                if first_delta_ms.is_none() && matches!(frame, TestFrame::AssistantDelta { .. }) {
+                    first_delta_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+            task.await.unwrap();
+            let total_ms = started.elapsed().as_secs_f64() * 1000.0;
+            if checked {
+                checked_samples.push(total_ms);
+                checked_first_delta_samples.push(first_delta_ms.unwrap());
+            } else {
+                unchecked_samples.push(total_ms);
+                unchecked_first_delta_samples.push(first_delta_ms.unwrap());
+            }
+        }
+    }
+    unchecked_samples.sort_by(|a, b| a.total_cmp(b));
+    checked_samples.sort_by(|a, b| a.total_cmp(b));
+    unchecked_first_delta_samples.sort_by(|a, b| a.total_cmp(b));
+    checked_first_delta_samples.sort_by(|a, b| a.total_cmp(b));
+    eprintln!(
+        "presend latency median (n=5, 0ms scripted check): unchecked total={:.1}ms first_delta={:.1}ms; checked total={:.1}ms first_delta={:.1}ms; delta total={:+.1}ms first_delta={:+.1}ms",
+        unchecked_samples[2],
+        unchecked_first_delta_samples[2],
+        checked_samples[2],
+        checked_first_delta_samples[2],
+        checked_samples[2] - unchecked_samples[2],
+        checked_first_delta_samples[2] - unchecked_first_delta_samples[2],
+    );
+}
