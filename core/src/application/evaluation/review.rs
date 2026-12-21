@@ -515,6 +515,7 @@ pub struct ConditionSummary {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BaselineDelta {
     pub condition: ConditionId,
+    pub matched_cells: usize,
     pub verdict_accuracy_delta: f64,
     pub decision_score_delta: f64,
     pub decisive_evidence_delta: f64,
@@ -1803,6 +1804,7 @@ pub fn score_runs(set: &ReviewSet, bundle: &RunBundle) -> Result<ReviewReport, R
         set.conditions.iter().map(|c| (c.id, c)).collect();
 
     let mut run_ids = BTreeSet::new();
+    let mut cell_keys = BTreeSet::new();
     let mut scored_runs = Vec::with_capacity(bundle.runs.len());
     let mut budget_mismatch_errors = Vec::new();
     for run in &bundle.runs {
@@ -1810,6 +1812,20 @@ pub fn score_runs(set: &ReviewSet, bundle: &RunBundle) -> Result<ReviewReport, R
             return Err(ReviewError::Invalid(format!(
                 "duplicate run_id {}",
                 run.run_id
+            )));
+        }
+        if !cell_keys.insert((
+            run.condition,
+            run.case_id.as_str(),
+            run.presentation_order,
+            run.repeat,
+        )) {
+            return Err(ReviewError::Invalid(format!(
+                "duplicate cell ({}, {}, {:?}, {})",
+                run.condition.as_str(),
+                run.case_id,
+                run.presentation_order,
+                run.repeat
             )));
         }
         if run.model != bundle.model {
@@ -1841,6 +1857,11 @@ pub fn score_runs(set: &ReviewSet, bundle: &RunBundle) -> Result<ReviewReport, R
     let case_variance = compute_variance(&scored_runs);
     let baseline_spec = cond_map[&ConditionId::SingleFirstAnswer];
     let baseline = summarize_condition(baseline_spec, set, &scored_runs, &case_variance);
+    let base_by_cell: BTreeMap<(&str, PresentationOrder, usize), &RunScore> = scored_runs
+        .iter()
+        .filter(|r| r.condition.is_baseline())
+        .map(|r| ((r.case_id.as_str(), r.presentation_order, r.repeat), r))
+        .collect();
 
     let mut conditions = Vec::new();
     let mut deltas_vs_baseline = Vec::new();
@@ -1849,23 +1870,47 @@ pub fn score_runs(set: &ReviewSet, bundle: &RunBundle) -> Result<ReviewReport, R
             continue;
         }
         let summary = summarize_condition(spec, set, &scored_runs, &case_variance);
-        deltas_vs_baseline.push(BaselineDelta {
-            condition: spec.id,
-            verdict_accuracy_delta: summary.verdict_accuracy - baseline.verdict_accuracy,
-            decision_score_delta: summary.decision_score_mean - baseline.decision_score_mean,
-            decisive_evidence_delta: summary.decisive_evidence_survival_rate
-                - baseline.decisive_evidence_survival_rate,
-            unwarranted_stops_delta: summary.unwarranted_stops as isize
-                - baseline.unwarranted_stops as isize,
-            valid_minority_lost_delta: summary.valid_minority_lost as isize
-                - baseline.valid_minority_lost as isize,
-            missed_restrictions_delta: summary.missed_restrictions as isize
-                - baseline.missed_restrictions as isize,
-            shared_mistakes_delta: summary.shared_mistakes as isize
-                - baseline.shared_mistakes as isize,
-            completion_tokens_delta: summary.total_completion_tokens as i64
-                - baseline.total_completion_tokens as i64,
-        });
+        let matched: Vec<(&RunScore, &RunScore)> = scored_runs
+            .iter()
+            .filter(|r| r.condition == spec.id)
+            .filter_map(|r| {
+                base_by_cell
+                    .get(&(r.case_id.as_str(), r.presentation_order, r.repeat))
+                    .map(|b| (r, *b))
+            })
+            .collect();
+        if !matched.is_empty() {
+            let n = matched.len() as f64;
+            let rate_delta = |pred: fn(&RunScore) -> bool| -> f64 {
+                let c = matched.iter().filter(|(r, _)| pred(r)).count() as f64 / n;
+                let b = matched.iter().filter(|(_, br)| pred(br)).count() as f64 / n;
+                c - b
+            };
+            let count_delta = |f: fn(&RunScore) -> usize| -> isize {
+                let c: usize = matched.iter().map(|(r, _)| f(r)).sum();
+                let b: usize = matched.iter().map(|(_, br)| f(br)).sum();
+                c as isize - b as isize
+            };
+            let cond_score: f64 = matched.iter().map(|(r, _)| r.decision_score).sum::<f64>() / n;
+            let base_score: f64 = matched.iter().map(|(_, br)| br.decision_score).sum::<f64>() / n;
+            let cond_tok: u64 = matched.iter().map(|(r, _)| r.usage.completion_tokens).sum();
+            let base_tok: u64 = matched
+                .iter()
+                .map(|(_, br)| br.usage.completion_tokens)
+                .sum();
+            deltas_vs_baseline.push(BaselineDelta {
+                condition: spec.id,
+                matched_cells: matched.len(),
+                verdict_accuracy_delta: rate_delta(|r| r.verdict_correct),
+                decision_score_delta: cond_score - base_score,
+                decisive_evidence_delta: rate_delta(|r| r.decisive_evidence_survived),
+                unwarranted_stops_delta: count_delta(|r| usize::from(r.unwarranted_stop)),
+                valid_minority_lost_delta: count_delta(|r| r.valid_minority_lost),
+                missed_restrictions_delta: count_delta(|r| r.missed_restrictions),
+                shared_mistakes_delta: count_delta(|r| r.shared_mistakes),
+                completion_tokens_delta: cond_tok as i64 - base_tok as i64,
+            });
+        }
         conditions.push(summary);
     }
 

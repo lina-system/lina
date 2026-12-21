@@ -926,4 +926,69 @@ fn codex_review_regressions_minority_exception_fabricated_citation_and_baseline_
             .withheld_after_withdrawal,
         vec!["r2"]
     );
+
+    // 14. Baseline deltas omit conditions with no matched cells and compare only shared cells.
+    let no_base = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: "Unmatched baseline delta check".to_owned(),
+            runs: vec![build_perfect_run(
+                &set,
+                ordinary_case,
+                ConditionId::IndependentDifferentSpec,
+                PresentationOrder::Forward,
+                0,
+            )],
+        },
+    )
+    .unwrap();
+    assert!(no_base.deltas_vs_baseline.is_empty());
+
+    let missing_case = set
+        .cases
+        .iter()
+        .find(|c| c.id == "missing-document")
+        .unwrap();
+    let mut base_ord_wrong = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::SingleFirstAnswer,
+        PresentationOrder::Forward,
+        0,
+    );
+    base_ord_wrong.final_decision.as_mut().unwrap().verdict = "hold_missing_evidence".to_owned();
+    let partial_delta = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: "Partial matched-cell delta check".to_owned(),
+            runs: vec![
+                base_ord_wrong,
+                build_perfect_run(
+                    &set,
+                    missing_case,
+                    ConditionId::SingleFirstAnswer,
+                    PresentationOrder::Forward,
+                    0,
+                ),
+                build_perfect_run(
+                    &set,
+                    missing_case,
+                    ConditionId::IndependentDifferentSpec,
+                    PresentationOrder::Forward,
+                    0,
+                ),
+            ],
+        },
+    )
+    .unwrap();
+    assert_eq!(partial_delta.deltas_vs_baseline.len(), 1);
+    let d = &partial_delta.deltas_vs_baseline[0];
+    assert_eq!(d.matched_cells, 1);
+    assert!((d.verdict_accuracy_delta - 0.0).abs() < 1e-9);
 }
