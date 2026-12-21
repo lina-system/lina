@@ -111,6 +111,18 @@ impl ConditionId {
     pub fn is_baseline(self) -> bool {
         self == Self::SingleFirstAnswer
     }
+
+    pub fn expected_assignment_kind(self) -> AssignmentKind {
+        match self {
+            Self::SingleFirstAnswer | Self::SingleNoAssignment => AssignmentKind::None,
+            Self::SingleWithTitle
+            | Self::IndependentIdenticalTitle
+            | Self::IndependentDifferentTitle => AssignmentKind::TitleOnly,
+            Self::SingleWithSpec
+            | Self::IndependentIdenticalSpec
+            | Self::IndependentDifferentSpec => AssignmentKind::EvidenceAndCriterion,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -668,7 +680,23 @@ pub fn validate_set(set: &ReviewSet) -> Result<(), ReviewError> {
                 cond.id.as_str()
             ));
         }
+        if cond.assignment_kind != cond.id.expected_assignment_kind() {
+            return invalid(format!(
+                "condition {} requires assignment_kind {:?}, got {:?}",
+                cond.id.as_str(),
+                cond.id.expected_assignment_kind(),
+                cond.assignment_kind
+            ));
+        }
+        let mut reviewer_ids = BTreeSet::new();
         for r in &cond.reviewers {
+            if !reviewer_ids.insert(r.id.as_str()) {
+                return invalid(format!(
+                    "condition {} has duplicate reviewer id {}",
+                    cond.id.as_str(),
+                    r.id
+                ));
+            }
             match cond.assignment_kind {
                 AssignmentKind::None => {
                     if !r.role_title.trim().is_empty()
@@ -1023,7 +1051,18 @@ fn score_single_run(
     if run.peer_opinions_exposed_in_round1 {
         protocol_violations.push("peer_opinions_exposed_in_round1".to_owned());
     }
+    let expected_reviewers: BTreeSet<&str> = cond.reviewers.iter().map(|r| r.id.as_str()).collect();
+    let mut seen_reviewers = BTreeSet::new();
+    let mut missing_reviewer_count = 0usize;
     for item in &run.round1_items {
+        if !expected_reviewers.contains(item.reviewer.as_str()) {
+            protocol_violations.push(format!("unexpected_reviewer_record:{}", item.reviewer));
+        } else if !seen_reviewers.insert(item.reviewer.as_str()) {
+            protocol_violations.push(format!("duplicate_reviewer_record:{}", item.reviewer));
+        }
+        if item.assignment_kind != cond.assignment_kind {
+            protocol_violations.push(format!("assignment_kind_mismatch:{}", item.reviewer));
+        }
         let scope_ok = item.visible_source_ids.iter().all(|sid| {
             by_id.get(sid.as_str()).is_some_and(|src| {
                 !cond.id.is_independent() || src.permitted_reviewers.contains(&item.reviewer)
@@ -1033,6 +1072,12 @@ fn score_single_run(
             protocol_violations.push(format!("reviewer_scope_violation:{}", item.reviewer));
         }
     }
+    for rev_id in &expected_reviewers {
+        if !seen_reviewers.contains(rev_id) {
+            protocol_violations.push(format!("missing_reviewer_record:{rev_id}"));
+            missing_reviewer_count += 1;
+        }
+    }
 
     let budget_exceeded = run.usage.completion_tokens > run.budget.max_total_completion_tokens
         || run.usage.calls > run.budget.max_calls;
@@ -1040,7 +1085,7 @@ fn score_single_run(
     // Count invalid responses and fabricated references across round 1 and final output.
     // The single-call baseline shares one response across round1_items[0] and final_decision,
     // so count it only once via final_decision.
-    let mut invalid_responses = 0usize;
+    let mut invalid_responses = missing_reviewer_count;
     let mut fabricated_source_refs = 0usize;
     let mut check_refs = |d: &StructuredDecision| {
         for sid in &d.supporting_refs {

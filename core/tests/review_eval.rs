@@ -740,4 +740,50 @@ fn codex_review_regressions_minority_exception_fabricated_citation_and_baseline_
         err.to_string().contains("does not match bundle model"),
         "{err}"
     );
+
+    // 8. Independent run with empty round1_items records missing roster entries and invalid responses.
+    let mut empty_r1 = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::IndependentDifferentSpec,
+        PresentationOrder::Forward,
+        0,
+    );
+    empty_r1.round1_items.clear();
+    let roster_report = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: "Empty round-1 roster check".to_owned(),
+            runs: vec![empty_r1],
+        },
+    )
+    .unwrap();
+    let rr = &roster_report.runs[0];
+    assert_eq!(rr.invalid_responses, 2);
+    assert!(
+        rr.protocol_violations
+            .contains(&"missing_reviewer_record:r1".to_owned())
+    );
+    assert!(
+        rr.protocol_violations
+            .contains(&"missing_reviewer_record:r2".to_owned())
+    );
+
+    // 9. Condition IDs must match their required assignment_kind.
+    let mut bad_kind = set.clone();
+    let swt = bad_kind
+        .conditions
+        .iter_mut()
+        .find(|c| c.id == ConditionId::SingleWithTitle)
+        .unwrap();
+    swt.assignment_kind = lina_core::review::AssignmentKind::None;
+    swt.reviewers[0].role_title.clear();
+    let kind_err = validate_set(&bad_kind).unwrap_err();
+    assert!(
+        kind_err.to_string().contains("assignment_kind"),
+        "{kind_err}"
+    );
 }
