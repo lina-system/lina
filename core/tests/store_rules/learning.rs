@@ -327,3 +327,146 @@ async fn finish_review_enforces_agent_claim_and_preserves_withdrawal() {
         .map(|r| r.get(0));
     assert!(replay.is_none());
 }
+
+#[tokio::test]
+async fn finding_tables_isolate_agents_revoke_direct_writes_and_require_two_sources() {
+    let (db, owner) = open_owner("learning_findings_rls").await;
+    exec(
+        &owner,
+        "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test'), ('beta', 'test')",
+    )
+    .await;
+
+    let conv = uuid::Uuid::new_v4();
+    let turn = uuid::Uuid::new_v4();
+    run(
+        &owner,
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+         VALUES ($1, 'alpha', 'app', '')",
+        &[&conv],
+    )
+    .await;
+    run(
+        &owner,
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, 'alpha', $2, 'complete', 'test', 'medium')",
+        &[&turn, &conv],
+    )
+    .await;
+    let msg_id: i64 = one(
+        &owner,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, turn_id)
+         VALUES ('m-find', 'agent', 'alpha', 'tool', 'src', 'h0', $1) RETURNING message_id",
+        &[&turn],
+    )
+    .await;
+
+    let alpha = agent(&db, "alpha").await;
+    let beta = agent(&db, "beta").await;
+
+    // Seed two distinct sources and three spans (two on source 1, one on source 2).
+    let body1 = "Alpha span one. Alpha span two.";
+    let body2 = "Beta span one.";
+    let sha1 = {
+        use sha2::{Digest as _, Sha256};
+        base16ct::lower::encode_string(&Sha256::digest(body1.as_bytes()))
+    };
+    let sha2 = {
+        use sha2::{Digest as _, Sha256};
+        base16ct::lower::encode_string(&Sha256::digest(body2.as_bytes()))
+    };
+    let s1: i64 = one(
+        &owner,
+        "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+         VALUES ('alpha', $1, $2, 'file', 's1', $3, $4, $5) RETURNING source_id",
+        &[&turn, &msg_id, &sha1, &(body1.len() as i64), &body1],
+    )
+    .await;
+    let s2: i64 = one(
+        &owner,
+        "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+         VALUES ('alpha', $1, $2, 'file', 's2', $3, $4, $5) RETURNING source_id",
+        &[&turn, &msg_id, &sha2, &(body2.len() as i64), &body2],
+    )
+    .await;
+    let sp1a: i64 = one(&alpha, "SELECT memory.add_span($1, 0, 15)", &[&s1]).await;
+    let sp1b: i64 = one(&alpha, "SELECT memory.add_span($1, 16, 31)", &[&s1]).await;
+    let sp2: i64 = one(&alpha, "SELECT memory.add_span($1, 0, 14)", &[&s2]).await;
+
+    // 1 span or 2 spans from the same source must be refused.
+    let one_span = serde_json::json!([{"id":"summary","field":"summary","text":"Check totals","by":"review","span_ids":[sp1a]}]);
+    let same_source = serde_json::json!([{"id":"summary","field":"summary","text":"Check totals","by":"review","span_ids":[sp1a, sp1b]}]);
+    let two_sources = serde_json::json!([{"id":"summary","field":"summary","text":"Check totals","by":"review","span_ids":[sp1a, sp2]}]);
+
+    let r_one: String = one(
+        &alpha,
+        "SELECT outcome FROM memory.save_finding('check-totals', NULL, 'Check totals', $1, NULL)",
+        &[&one_span],
+    )
+    .await;
+    let r_same: String = one(
+        &alpha,
+        "SELECT outcome FROM memory.save_finding('check-totals', NULL, 'Check totals', $1, NULL)",
+        &[&same_source],
+    )
+    .await;
+    assert_eq!(r_one, "insufficient_spans");
+    assert_eq!(r_same, "insufficient_spans");
+
+    let saved = alpha
+        .query_one(
+            "SELECT outcome, finding_id, version FROM memory.save_finding('check-totals', NULL, 'Check totals', $1, NULL)",
+            &[&two_sources],
+        )
+        .await
+        .unwrap();
+    let fid: uuid::Uuid = saved.get(1);
+    assert_eq!(saved.get::<_, String>(0), "saved");
+    assert_eq!(saved.get::<_, i32>(2), 1);
+
+    let rev_id: uuid::Uuid = one(
+        &alpha,
+        "INSERT INTO learning.reviews (status, reason_code, evidence, rationale, reached_model)
+         VALUES ('kept', 'pattern_kept', '[]'::jsonb, 'ok', true) RETURNING review_id",
+        &[],
+    )
+    .await;
+    run(
+        &alpha,
+        "SELECT * FROM learning.upsert_proposal($1, 'branch_pr', 'org/repo', 'library/skills/check/SKILL.md', false, 'Add check', 'body', $2, $3)",
+        &[&fid, &rev_id, &vec![sp1a, sp2]],
+    )
+    .await;
+    run(
+        &alpha,
+        "SELECT learning.offer_custom_skill($1, 1, $2, 'check-totals', 'Personal check')",
+        &[&fid, &rev_id],
+    )
+    .await;
+
+    // Cross-agent RLS hides every finding, version, span link, proposal, and skill offer.
+    check! {
+        count_of(&beta, "SELECT count(*) FROM memory.findings", &[]).await => 0;
+        count_of(&beta, "SELECT count(*) FROM memory.finding_versions", &[]).await => 0;
+        count_of(&beta, "SELECT count(*) FROM memory.finding_version_spans", &[]).await => 0;
+        count_of(&beta, "SELECT count(*) FROM learning.proposals", &[]).await => 0;
+        count_of(&beta, "SELECT count(*) FROM learning.custom_skill_offers", &[]).await => 0;
+        count_of(&beta, "SELECT count(*) FROM memory.read_finding_version($1, 1)", &[&fid]).await => 0;
+    }
+    let beta_diff: Option<serde_json::Value> = beta
+        .query_one("SELECT memory.diff_finding_versions($1, 1, 1)", &[&fid])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(beta_diff.is_none());
+
+    // Direct writes are revoked from lina_app on all five new tables.
+    refused! { &alpha, SqlState::INSUFFICIENT_PRIVILEGE =>
+        "INSERT INTO memory.findings (finding_key) VALUES ('x')";
+        "UPDATE memory.findings SET current_version = 9";
+        "DELETE FROM memory.findings";
+        "DELETE FROM memory.finding_versions";
+        "DELETE FROM learning.proposals";
+        "DELETE FROM learning.custom_skill_offers";
+    }
+}
