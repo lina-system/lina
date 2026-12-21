@@ -683,6 +683,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         shells: Shells::default(),
         steers: Steers::default(),
         store,
+        summary_claims: crate::memory::refine::summary::Claims::default(),
         tool_limit: run.tool_limit,
         world_state: Arc::new(crate::world::context::Disabled),
     };

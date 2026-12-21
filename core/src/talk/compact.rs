@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use crate::memory::briefing::RuleReceipt;
-use crate::memory::refine::{self, summary::Summary};
+use crate::memory::refine::summary::{self, Summary};
 use crate::services::Services;
 use crate::store::{StoreError, Transaction};
 use crate::talk::before::{self, Image};
@@ -28,7 +28,7 @@ const CONVERSATION: &str = "SELECT c.after_turn, c.stale,
     FROM talk.turns JOIN talk.conversations AS c USING (conversation_id)
     WHERE turns.turn_id = $1";
 fn conversation() -> String {
-    CONVERSATION.replace("{cut}", crate::memory::summaries::CUT)
+    CONVERSATION.replace("{cut}", &crate::memory::summaries::cut())
 }
 const PLACE: &str =
     "UPDATE talk.conversations SET system_prompt = $2, summary = $3, after_turn = $4, stale = false, prompt_rules = $5
@@ -84,7 +84,7 @@ fn compacted(services: &Services, turn: &Turn, system: &str, lines: &[String]) {
 
 pub(super) async fn cover(services: &Services, turn: &Turn, window: i64) -> Result<(), StoreError> {
     let refiner = Summary::compressing(turn.conversation, window);
-    while refine::step(services, &turn.agent, &refiner).await?.more {}
+    while summary::step(services, &turn.agent, &refiner).await?.more {}
     Ok(())
 }
 
@@ -203,9 +203,16 @@ pub(super) async fn place(
     };
     let (system, rules) = talk::system(tx, &turn.agent, &agent_row).await?;
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
-    let nodes = tx
-        .query(&crate::memory::summaries::roots(), &[&turn.conversation])
-        .await?;
+    let nodes = match cut {
+        Some(cut) => {
+            tx.query(
+                &crate::memory::summaries::roots(),
+                &[&turn.conversation, &cut],
+            )
+            .await?
+        }
+        None => Vec::new(),
+    };
     let block = (!nodes.is_empty()).then(|| {
         nodes.iter().fold(PREAMBLE.to_owned(), |mut b, n| {
             let (id, depth, text, dates): (i64, i32, &str, &str) =
