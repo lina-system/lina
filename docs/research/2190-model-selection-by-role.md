@@ -61,13 +61,13 @@ OBS_CONTROLS saved_mutation=CAUGHT backfill=CAUGHT mid_output_fallback=CAUGHT re
 ok
 test judge_fallback_never_calls_gateway_when_off_or_unset ... JUDGE_FALLBACK routing_off=code retry_no_model=lasting
 ok
-test lifetime_boundaries_and_switch_invariance_hold_and_trigger_real_cache_ledger ... BOUNDARY         | EFFECTIVE   | CACHE_CAUSE | ID/GRANTS/OWNER
------------------+-------------+-------------+----------------
-DuringTurn       | model-a     | none        | true/true/true
+test lifetime_boundaries_and_switch_invariance_hold_and_trigger_real_cache_ledger ... BOUNDARY         | EFFECTIVE   | CACHE_CAUSE  | ID/GRANTS/OWNER
+-----------------+-------------+--------------+----------------
+DuringTurn       | model-a     | none         | true/true/true
 BetweenTurns     | model-b     | model_switch | true/true/true
-AfterCompaction  | model-b     | compaction  | true/true/true
-AfterRestart     | model-a     | restart     | true/true/true
-NewGoal          | model-goal  | none        | true/true/true
+AfterCompaction  | model-b     | compaction   | true/true/true
+AfterRestart     | model-a     | restart      | true/true/true
+NewGoal          | model-goal  | none         | true/true/true
 SWITCH_INVARIANCE bad_id=(false,true,true) bad_grants=(true,false,true) bad_owner=(true,true,false)
 ok
 test role_matrix_separates_retrieval_from_generation_and_checks_production_tables ... ROLE         | FIXTURE             | PURPOSES                                                               | RETR | GEN  | VERDICT
@@ -87,13 +87,13 @@ ok
 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
 ```
 
-What the harness proves deterministically:
+What the harness executes and derives (deterministic in-memory simulators + real `lina-core` helpers; **not** full `lina-agent-runtime` or PostgreSQL runs):
 
-1. **Retrieval vs generation separation:** `bad_retrieval_good_abstain` (`recall@3=33%`, faithful) yields `[RetrievalMissed]` alone; `good_retrieval_hallucinated` (`recall@3=100%`, unfaithful) yields `[GenerationUnfaithful]` alone; disabling separation fails with `[RetrievalAndGenerationConflated]`.
+1. **Retrieval vs generation separation:** `recall_at_k` scores queries directly against invented ferry document text (`hit_recall=100`, `miss_recall=0`), while `faithful_to_fixture`, `valid_tool_call`, and `strict_judge_valid` grade concrete synthetic replies. `bad_retrieval` (`recall@3=0%`, faithful) yields `[RetrievalMissed]` alone; `bad_generation` (`recall@3=100%`, hallucinated) yields `[GenerationUnfaithful]` alone; disabling separation fails with `[RetrievalAndGenerationConflated]`.
 2. **Default vs explicit preservation & observability controls:** evaluating choices leaves `SavedChoices` unchanged; mutating `goal_override`, backfilling `response_model` when omitted, switching after `output_started`, retrying `FailureKind::NotServed`, and leaking a secret in diagnostics are all rejected by the same evaluator.
 3. **Production `cache::ledger` behavior across boundaries:** verified directly with `lina_core::model::cache::ledger` that changing `model-a` -> `model-b` produces `Cause::ModelSwitch`, adding `CompactionCommitted` masks it as `Cause::Compaction`, and changing `instance` masks it as `Cause::Restart`.
-4. **Invariance across all five lifetime boundaries:** switching models during a turn, between turns, after compaction, after restart, or on a new goal never changes `agent_id`, `grants`, or `unfinished_work_owner`. Mutated negative controls fail their respective axis.
-5. **Two controlled ablations (Sections 4 and 5 below):** harness/prefix variations are separated from model-profile variations, and task decisions are scored separately from presentation in **one call per case** (zero second rewrite/critic call).
+4. **Invariance computed from executed transitions:** `apply_boundary` models `84c943d20`'s five boundary rules, and `check_boundary(&base, &after)` computes `(identity_unchanged, grants_unchanged, owner_unchanged)` rather than hardcoding `true`. Mutated negative controls fail their respective axis.
+5. **Two controlled synthetic ablations:** `run_harness_simulation` derives cache hits by comparing turn-1 and turn-2 assembled prefixes, derives `lost_instructions` by checking which required rule tags remain after history truncation, and derives `duplicate_side_effects_after_interrupt` by replaying a write-then-interrupt with/without a pre-dispatch intent log. `grade_single_call` invokes each synthetic model-reply closure exactly once (counted via `AtomicU32`) and grades task decisions and presentation independently from the returned reply fields. (Note: `input_tokens` in `Ablation A` is a deterministic token-count proxy, not live tokenizer output; live Magpie caching numbers appear in Section 3.)
 
 ## 3. Live Magpie Observations (`cost=0.0`, `is_byok=False` Asserted)
 
