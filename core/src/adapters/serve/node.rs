@@ -697,13 +697,17 @@ async fn handed(
                 }
             };
             let vault = vault.expect("only a vault reads a value");
+            let agent: String = tx.query_one(AGENT, &[&run.0]).await?.get(0);
             for (entry, used) in entries.iter().zip(&used) {
                 let row = SecretUse {
                     action: SecretAction::Use(&entry.field),
                     title: &entry.item,
                     item: &used.item,
                     vault: vault.name(),
-                    by: SecretBy::Run(run),
+                    by: SecretBy::Run {
+                        run: run.0,
+                        agent: &agent,
+                    },
                 };
                 permissions::secret_use(tx, row).await?;
             }
