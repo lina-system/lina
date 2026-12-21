@@ -965,4 +965,54 @@ async fn admission_effects_block_edit_and_goal_edits_reject_view_references() {
         refused.json::<Value>().await.unwrap()["error"]["code"],
         "view_in_item_talk"
     );
+
+    // Replacing an ordinary queued message with a numbered list action is rejected while keeping the hold.
+    let (_, _, plain_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        app_conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:03 UTC]\n\nCheck this later",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Check this later"}]}}),
+    )
+    .await;
+    let plain_hold: Value = post_edit(&core, "alpha", &plain_uid, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let plain_edit_id = plain_hold["edit_id"].as_str().unwrap();
+    let refused_action = post_edit(
+        &core,
+        "alpha",
+        &plain_uid,
+        "save",
+        json!({
+            "edit_id": plain_edit_id,
+            "parts": [{"type": "text", "text": "Morning: 3 done"}]
+        }),
+    )
+    .await;
+    assert_eq!(refused_action.status(), 409);
+    assert_eq!(
+        refused_action.json::<Value>().await.unwrap()["error"]["code"],
+        "numbered_action_in_edit"
+    );
+    let saved_plain = post_edit(
+        &core,
+        "alpha",
+        &plain_uid,
+        "save",
+        json!({
+            "edit_id": plain_edit_id,
+            "parts": [{"type": "text", "text": "Check this tomorrow"}]
+        }),
+    )
+    .await;
+    assert_eq!(saved_plain.status(), 200);
+    assert_eq!(
+        saved_plain.json::<Value>().await.unwrap()["text"],
+        "Check this tomorrow"
+    );
 }

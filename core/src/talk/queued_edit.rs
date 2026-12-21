@@ -114,6 +114,7 @@ pub(crate) enum EditError {
     UnknownMessage,
     NotQueued,
     NotEditable,
+    ActionInEdit,
     EditHeld,
     EditIdInUse,
     EditConflict,
@@ -424,6 +425,15 @@ pub(crate) async fn save(
                 .get::<_, bool>(0)
             {
                 return Ok(Err(EditError::NotEditable));
+            }
+            let is_retry = existing_native
+                .as_ref()
+                .is_some_and(|j| j.0.get("retry_of").is_some());
+            if !is_retry
+                && input.is_plain_text()
+                && super::numbered::read(&input.typed(), None, input.owner_device).is_some()
+            {
+                return Ok(Err(EditError::ActionInEdit));
             }
             let first = match existing_content.split_once("\n\n") {
                 Some((header, _)) => header.to_owned(),

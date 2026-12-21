@@ -71,6 +71,10 @@ fn edit_refusal(agent: &AgentId, error: EditError) -> Refusal {
             "message_not_editable",
             "this queued message already applied an action at admission and cannot be edited",
         ),
+        EditError::ActionInEdit => Refusal::conflict(
+            "numbered_action_in_edit",
+            "numbered list actions cannot be saved in a queued-message edit; cancel the edit and send the action as a new message",
+        ),
         EditError::EditHeld => Refusal::conflict(
             "edit_held",
             "this queued message is already held by another edit session",
