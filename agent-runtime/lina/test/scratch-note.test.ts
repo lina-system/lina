@@ -25,12 +25,13 @@ test("registers no handler without LINA_WRITE_ROOT", () => {
 	expect(register(undefined)).toBeUndefined();
 });
 
-test("flags bash Permission denied results while preserving existing details", () => {
+test("flags failed bash Permission denied results while preserving existing details", () => {
 	const handler = register("/tmp/scratch");
 	expect(handler).toBeDefined();
 
 	const withDetails = handler!({
 		toolName: "bash",
+		isError: true,
 		content: [{ type: "text", text: "touch: cannot touch '/outside/x': Permission denied" }],
 		details: { exitCode: 1 },
 	});
@@ -41,10 +42,35 @@ test("flags bash Permission denied results while preserving existing details", (
 
 	const withoutDetails = handler!({
 		toolName: "bash",
+		isError: true,
 		content: [{ type: "text", text: "Permission denied" }],
 		details: undefined,
 	});
 	expect(withoutDetails?.details).toEqual({ scratchRefused: true });
+
+	const nonZeroExit = handler!({
+		toolName: "bash",
+		isError: false,
+		content: [{ type: "text", text: "Permission denied" }],
+		details: { exitCode: 2 },
+	});
+	expect(nonZeroExit?.details).toEqual({ exitCode: 2, scratchRefused: true });
+});
+
+test("keeps advisory note without scratchRefused on successful bash output", () => {
+	const handler = register("/tmp/scratch");
+	expect(handler).toBeDefined();
+
+	const succeeded = handler!({
+		toolName: "bash",
+		isError: false,
+		content: [{ type: "text", text: "Permission denied" }],
+		details: { exitCode: 0 },
+	});
+	expect(succeeded?.details).toBeUndefined();
+	const content = succeeded?.content as Array<{ type: string; text: string }>;
+	expect(content).toHaveLength(2);
+	expect(content[1].text).toContain("writes only in its scratch folder ($TMPDIR)");
 });
 
 test("ignores non-bash results and bash results without Permission denied", () => {

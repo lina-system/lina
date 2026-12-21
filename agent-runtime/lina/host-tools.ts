@@ -629,11 +629,13 @@ export function createScratchNoteExtension(write?: string): ExtensionFactory {
 			}
 			const details =
 				typeof event.details === "object" && event.details !== null
-					? { ...event.details, scratchRefused: true }
-					: { scratchRefused: true };
+					? event.details
+					: undefined;
+			const exitCode = details && "exitCode" in details ? details.exitCode : undefined;
+			const failed = event.isError || (typeof exitCode === "number" && exitCode !== 0);
 			return {
 				content: [...event.content, { type: "text", text: note }],
-				details,
+				...(failed && { details: { ...details, scratchRefused: true } }),
 			};
 		});
 	};

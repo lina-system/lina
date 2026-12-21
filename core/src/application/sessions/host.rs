@@ -831,7 +831,10 @@ fn scratch_refused_call(line: &str) -> Option<String> {
         return None;
     }
     let msg = &entry["message"];
-    (msg["role"] == "toolResult"
+    let failed = msg["isError"] == Value::Bool(true)
+        || msg["details"]["exitCode"].as_i64().is_some_and(|c| c != 0);
+    (failed
+        && msg["role"] == "toolResult"
         && msg["toolName"] == "bash"
         && msg["details"]["source"] != "assistant_stop_error"
         && msg["details"]["scratchRefused"] == Value::Bool(true))
@@ -897,10 +900,26 @@ mod tests {
                 "role": "toolResult",
                 "toolCallId": "call_4",
                 "toolName": "bash",
+                "isError": true,
                 "details": {"source": "assistant_stop_error", "scratchRefused": true}
             }
         })
         .to_string();
         assert_eq!(scratch_refused_call(&stop_error), None);
+
+        let succeeded = json!({
+            "type": "message",
+            "id": "m5",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_5",
+                "toolName": "bash",
+                "isError": false,
+                "content": [{"type": "text", "text": "Permission denied"}],
+                "details": {"exitCode": 0, "scratchRefused": true}
+            }
+        })
+        .to_string();
+        assert_eq!(scratch_refused_call(&succeeded), None);
     }
 }
