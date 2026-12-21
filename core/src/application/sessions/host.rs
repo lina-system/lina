@@ -18,7 +18,6 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde_json::{Value, json};
-use tokio_postgres::types::{Json, ToSql};
 use uuid::Uuid;
 
 use crate::permissions::ask::todo::{self, Todo, content_version};
@@ -52,36 +51,6 @@ pub const ASKED: &str = "The question is now a card for the person, and their an
                          ask again. End the turn now.";
 
 const UNKEPT: &str = "This call did not run: the core could not store its record of it.";
-
-/// A call id comes from the model. One the conversation has already keeps its first row.
-const STAGE: &str =
-    "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
-    VALUES ($1, $2, $3, $4, 'staged', $5) ON CONFLICT DO NOTHING";
-
-const STAGE_APPROVED: &str = "INSERT INTO talk.tool_calls
-        (conversation_id, call_id, agent_id, turn_id, state, tool_name)
-    VALUES ($1, CASE WHEN EXISTS (
-        SELECT FROM talk.tool_calls WHERE conversation_id = $1 AND call_id = $2 AND turn_id <> $4
-            AND question ->> 'version' = $6 AND question ->> 'kind' = 'approval'
-        ) THEN $2 || ':' || $4::uuid::text ELSE $2 END, $3, $4, 'staged', $5)
-    RETURNING call_id";
-
-/// What the call asked the person, with the content version its to-do is keyed by (crate::permissions::ask::todo::answered). A call
-/// of the engine's own tools has no row yet and gets one that is done: it did not run. The time is the statement's,
-/// never before the creation of the to-do that was open for it.
-const QUESTION: &str = "INSERT INTO talk.tool_calls AS calls
-        (conversation_id, call_id, agent_id, turn_id, state, tool_name, question, asked_at)
-    VALUES ($1, $2, $3, $4, 'done', $5, $6, clock_timestamp())
-    ON CONFLICT (conversation_id, call_id)
-        DO UPDATE SET question = excluded.question, asked_at = excluded.asked_at
-        WHERE calls.turn_id = excluded.turn_id";
-
-const DONE: &str = "UPDATE talk.tool_calls SET state = 'done'
-    WHERE conversation_id = $1 AND call_id = $2 AND turn_id = $3 AND state = 'staged'";
-
-/// A call a stopped or failed turn left with no result.
-const UNKNOWN: &str =
-    "UPDATE talk.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
 
 pub struct Host<'a> {
     pub store: &'a Store,
@@ -132,15 +101,13 @@ impl Host<'_> {
             }
             _ => {
                 self.scoped(async |tx| {
-                    tx.execute(
-                        STAGE,
-                        &[
-                            &self.conversation,
-                            &call.call,
-                            &self.agent.as_str(),
-                            &self.turn,
-                            &call.tool,
-                        ],
+                    crate::talk::tool_calls::stage(
+                        tx,
+                        self.conversation,
+                        &call.call,
+                        self.agent.as_str(),
+                        self.turn,
+                        &call.tool,
                     )
                     .await?;
                     Ok(Some(call.call.clone()))
@@ -155,8 +122,11 @@ impl Host<'_> {
                     Some(q @ Question::Clarify { .. }) => self.clarify(call, &arguments, &q).await,
                     _ => self.tools.run(&call.tool, &arguments, &record).await,
                 };
-                self.write(DONE, &[&self.conversation, &record, &self.turn])
-                    .await;
+                self.write(async |tx| {
+                    crate::talk::tool_calls::mark_done(tx, self.conversation, &record, self.turn)
+                        .await
+                })
+                .await;
                 result
             }
             Err(error) => unkept(&error),
@@ -166,7 +136,8 @@ impl Host<'_> {
     }
 
     pub async fn close(&self) {
-        self.write(UNKNOWN, &[&self.turn]).await;
+        self.write(async |tx| crate::talk::tool_calls::mark_unknown(tx, self.turn).await)
+            .await;
         self.close_detached().await;
     }
 
@@ -210,8 +181,16 @@ impl Host<'_> {
         for s in due {
             let (decision, after) = match s.pending {
                 Pending::Granted(record) => {
-                    self.write(DONE, &[&self.conversation, &record, &self.turn])
-                        .await;
+                    self.write(async |tx| {
+                        crate::talk::tool_calls::mark_done(
+                            tx,
+                            self.conversation,
+                            &record,
+                            self.turn,
+                        )
+                        .await
+                    })
+                    .await;
                     continue;
                 }
                 Pending::Kept(decision, handle) => {
@@ -632,14 +611,8 @@ impl Host<'_> {
     }
 
     /// A change of call rows after their result is decided. One that cannot be written is only reported.
-    async fn write(&self, statement: &str, parameters: &[&(dyn ToSql + Sync)]) {
-        if let Err(error) = self
-            .scoped(async |tx| {
-                tx.execute(statement, parameters).await?;
-                Ok(())
-            })
-            .await
-        {
+    async fn write(&self, work: impl AsyncFnOnce(&Transaction<'_>) -> Result<(), StoreError>) {
+        if let Err(error) = self.scoped(work).await {
             report(&error);
         }
     }
@@ -669,20 +642,17 @@ impl Host<'_> {
         self.scoped(async |tx| {
             for (key, what) in std::iter::once(&exact).chain(&acts) {
                 if crate::talk::approval::take(tx, self.conversation, key, what, None).await? {
-                    let row = tx
-                        .query_one(
-                            STAGE_APPROVED,
-                            &[
-                                &self.conversation,
-                                &call,
-                                &self.agent.as_str(),
-                                &self.turn,
-                                &name,
-                                &key,
-                            ],
-                        )
-                        .await?;
-                    return Ok(Some(row.get(0)));
+                    let record = crate::talk::tool_calls::stage_approved(
+                        tx,
+                        self.conversation,
+                        call,
+                        self.agent.as_str(),
+                        self.turn,
+                        name,
+                        key,
+                    )
+                    .await?;
+                    return Ok(Some(record));
                 }
             }
             let label = match on_floor {
@@ -733,16 +703,14 @@ pub(crate) async fn record_card(
         .await?;
     let mut asked = json!(question.asked());
     asked["version"] = json!(content_version(name, arguments));
-    tx.execute(
-        QUESTION,
-        &[
-            &conversation,
-            &call,
-            &agent.as_str(),
-            &turn,
-            &name,
-            &Json(asked),
-        ],
+    crate::talk::tool_calls::record_question(
+        tx,
+        conversation,
+        call,
+        agent.as_str(),
+        turn,
+        name,
+        &asked,
     )
     .await?;
     Ok(())

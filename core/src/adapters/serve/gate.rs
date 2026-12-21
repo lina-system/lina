@@ -65,7 +65,7 @@ impl Owner {
     }
 }
 
-pub(super) struct Device {
+pub(crate) struct Device {
     login: String,
     name: String,
 }
