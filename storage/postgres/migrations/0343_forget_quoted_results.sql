@@ -4,9 +4,9 @@
 -- runtime session copies atomically inside each forget function.
 -- Rollback: restore memory.forget_line, memory.forget_source, memory.forget_span, and
 --     memory.forget_page from 0321_forget_source.sql, then DROP FUNCTION
---     talk.forget_quoted_results(bigint[], bigint[], text[], text[]),
+--     talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[]),
 --     memory.withdraw_summaries_returning(uuid),
---     talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], integer),
+--     talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], integer),
 --     talk.redact_page_text(text, text[], boolean),
 --     talk.redact_external_block(text, text[], text[], text[]).
 
@@ -144,6 +144,7 @@ CREATE FUNCTION talk.redact_tool_json(
     gone_spans text[],
     gone_pages text[],
     cleared_pages text[],
+    touched_pages text[],
     gone_sums text[],
     gone_msgs text[],
     depth integer DEFAULT 0
@@ -188,7 +189,7 @@ BEGIN
                 THEN
                     inner_redacted := talk.redact_tool_json(
                         inner_text, gone_lines, gone_spans, gone_pages,
-                        cleared_pages, gone_sums, gone_msgs, depth + 1
+                        cleared_pages, touched_pages, gone_sums, gone_msgs, depth + 1
                     );
                 ELSE
                     inner_redacted := 'This item was forgotten.';
@@ -230,10 +231,10 @@ BEGIN
                 changed := true;
             END IF;
             IF kind = 'page' AND jsonb_typeof(doc -> 'text') = 'string'
-                AND (ref = ANY(cleared_pages) OR cardinality(gone_lines) > 0)
+                AND (ref = ANY(cleared_pages) OR ref = ANY(touched_pages) OR cardinality(gone_lines) > 0)
             THEN
                 new_body := talk.redact_page_text(
-                    doc ->> 'text', gone_lines, ref = ANY(cleared_pages)
+                    doc ->> 'text', gone_lines, ref = ANY(cleared_pages) OR ref = ANY(touched_pages)
                 );
                 IF new_body IS DISTINCT FROM (doc ->> 'text') THEN
                     doc := jsonb_set(doc, '{text}', to_jsonb(new_body), false);
@@ -284,7 +285,7 @@ BEGIN
     END IF;
     RETURN doc::text;
 END $$;
-REVOKE ALL ON FUNCTION talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], integer) FROM PUBLIC;
 
 -- Owned by memory so talk.forget_quoted_results never mutates memory.summaries directly.
 CREATE FUNCTION memory.withdraw_summaries_returning(source_turn uuid) RETURNS bigint[]
@@ -304,7 +305,8 @@ CREATE FUNCTION talk.forget_quoted_results(
     p_line_ids bigint[],
     p_span_ids bigint[],
     p_page_slugs text[],
-    p_cleared_pages text[]
+    p_cleared_pages text[],
+    p_touched_pages text[] DEFAULT '{}'
 ) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -312,6 +314,7 @@ DECLARE
     gone_spans text[];
     gone_pages text[];
     cleared_pages text[];
+    touched_pages text[];
     gone_sums text[] := '{}';
     gone_msgs text[] := '{}';
     needles text[];
@@ -330,7 +333,8 @@ BEGIN
     gone_spans := coalesce((SELECT array_agg(DISTINCT 'span:' || id) FROM unnest(coalesce(p_span_ids, '{}')) AS id), '{}');
     gone_pages := coalesce((SELECT array_agg(DISTINCT 'page:' || slug) FROM unnest(coalesce(p_page_slugs, '{}')) AS slug), '{}');
     cleared_pages := coalesce((SELECT array_agg(DISTINCT 'page:' || slug) FROM unnest(coalesce(p_cleared_pages, '{}')) AS slug), '{}');
-    needles := gone_lines || gone_spans || gone_pages || cleared_pages;
+    touched_pages := coalesce((SELECT array_agg(DISTINCT 'page:' || slug) FROM unnest(coalesce(p_touched_pages, '{}')) AS slug), '{}');
+    needles := gone_lines || gone_spans || gone_pages || cleared_pages || touched_pages;
     IF cardinality(needles) = 0 THEN
         RETURN;
     END IF;
@@ -356,7 +360,7 @@ BEGIN
         LOOP
             new_content := talk.redact_tool_json(
                 msg_row.content, gone_lines, gone_spans, gone_pages,
-                cleared_pages, gone_sums, gone_msgs, 0
+                cleared_pages, touched_pages, gone_sums, gone_msgs, 0
             );
             IF new_content IS NOT DISTINCT FROM msg_row.content THEN
                 CONTINUE;
@@ -425,7 +429,7 @@ BEGIN
                         ), '');
                         sl_redacted := talk.redact_tool_json(
                             sl_text, gone_lines, gone_spans, gone_pages,
-                            cleared_pages, gone_sums, gone_msgs, 0
+                            cleared_pages, touched_pages, gone_sums, gone_msgs, 0
                         );
                         IF sl_redacted IS DISTINCT FROM sl_text THEN
                             UPDATE talk.session_lines
@@ -460,7 +464,7 @@ BEGIN
         needles := new_sums || new_msgs;
     END LOOP;
 END $$;
-REVOKE ALL ON FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[]) FROM PUBLIC;
 
 -- Forget a single memory line and scrub earlier search/open results quoting it.
 CREATE OR REPLACE FUNCTION memory.forget_line(target_line bigint, order_message bigint, actor_person text, expected_text text)
@@ -472,6 +476,7 @@ DECLARE
     found_page_id bigint;
     found_page_path text;
     cleared_pages text[] := '{}';
+    touched_pages text[] := '{}';
     text_hash text;
     src_id bigint;
     had_source boolean := false;
@@ -535,6 +540,7 @@ BEGIN
     END IF;
 
     IF row_line.page_slug IS NOT NULL AND row_line.state IN ('current', 'contested') THEN
+        touched_pages := ARRAY[row_line.page_slug];
         IF EXISTS (
             SELECT 1 FROM memory.pages AS p
             WHERE p.slug = row_line.page_slug AND p.path IS NULL AND p.compiled_truth <> ''
@@ -552,7 +558,7 @@ BEGIN
         END IF;
     END IF;
 
-    PERFORM talk.forget_quoted_results(ARRAY[row_line.line_id], '{}'::bigint[], '{}'::text[], cleared_pages);
+    PERFORM talk.forget_quoted_results(ARRAY[row_line.line_id], '{}'::bigint[], '{}'::text[], cleared_pages, touched_pages);
 
     RETURN QUERY SELECT 'forgotten'::text, row_line.page_slug, found_page_path, row_line.in_file, found_page_id,
         CASE WHEN row_line.in_file THEN row_line.text ELSE NULL END;
@@ -570,6 +576,7 @@ DECLARE
     affected_spans bigint[];
     affected_lines bigint[];
     cleared_pages text[] := '{}';
+    touched_pages text[] := '{}';
     affected_slug text;
     first_event bigint;
 BEGIN
@@ -625,6 +632,7 @@ BEGIN
             AND l.state IN ('current', 'contested')
         GROUP BY l.page_slug
     LOOP
+        touched_pages := array_append(touched_pages, affected_slug);
         IF EXISTS (
             SELECT 1 FROM memory.pages AS p
             WHERE p.slug = affected_slug AND p.path IS NULL AND p.compiled_truth <> ''
@@ -646,7 +654,7 @@ BEGIN
 
     UPDATE memory.refinement_heads SET generation = generation + 1 WHERE page_id = ANY(pages);
 
-    PERFORM talk.forget_quoted_results(affected_lines, affected_spans, '{}'::text[], cleared_pages);
+    PERFORM talk.forget_quoted_results(affected_lines, affected_spans, '{}'::text[], cleared_pages, touched_pages);
 
     RETURN QUERY SELECT 'forgotten'::text, pages;
 END $$;
@@ -662,6 +670,7 @@ DECLARE
     pages bigint[];
     affected_lines bigint[];
     cleared_pages text[] := '{}';
+    touched_pages text[] := '{}';
     affected_slug text;
     first_event bigint;
     overlapping_ids bigint[];
@@ -714,6 +723,7 @@ BEGIN
             AND l.state IN ('current', 'contested')
         GROUP BY l.page_slug
     LOOP
+        touched_pages := array_append(touched_pages, affected_slug);
         IF EXISTS (
             SELECT 1 FROM memory.pages AS p
             WHERE p.slug = affected_slug AND p.path IS NULL AND p.compiled_truth <> ''
@@ -731,7 +741,7 @@ BEGIN
 
     UPDATE memory.refinement_heads SET generation = generation + 1 WHERE page_id = ANY(pages);
 
-    PERFORM talk.forget_quoted_results(affected_lines, overlapping_ids, '{}'::text[], cleared_pages);
+    PERFORM talk.forget_quoted_results(affected_lines, overlapping_ids, '{}'::text[], cleared_pages, touched_pages);
 
     RETURN QUERY SELECT 'forgotten'::text, pages;
 END $$;

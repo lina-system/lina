@@ -739,3 +739,55 @@ async fn forget_line_in_same_turn_as_search_and_open_page_keeps_other_entries() 
         KEPT
     };
 }
+
+#[tokio::test]
+async fn forget_line_redacts_paginated_open_page_continuation_starting_mid_line() {
+    const FACT_TAIL: &str = "Rowan keeps obsidian compasses in the vault.";
+    const FACT_KEPT: &str = "Rowan keeps copper sundials in the garden.";
+    let db = alpha_db("talk_forget_page_slice");
+    page(&db, PAGE, "*", "").await;
+    // Exceed open's 8000-char page window so at=8000 starts mid-line without its [line:<id>] header.
+    let long_fact = format!("{} {FACT_TAIL}", "long note padding ".repeat(450));
+    let gone_id = line(&db, PAGE, "agent", &long_fact).await;
+    let kept_id = line(&db, PAGE, "agent", FACT_KEPT).await;
+    let gone_ref = format!("line:{gone_id}");
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_page_p0", open {"ref": "page:person:owner"}),
+            rcall!("call_open_page_p1", open {"ref": "page:person:owner", "at": 8000}),
+            says("Read both pages."),
+            rcall!("call_forget_slice", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Read my person page.").await;
+    let before = m.requests();
+    let p1_before = vs(paired_tool_result(&before[2], "call_open_page_p1"), "content");
+    lacks! { p1_before; &gone_ref };
+    has! { p1_before; FACT_TAIL, FACT_KEPT };
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let after_forget = m.requests().last().unwrap().clone();
+    lacks! { &after_forget.body.to_string(); FACT_TAIL };
+    has! { &after_forget.body.to_string(); FACT_KEPT };
+    let p1_after = vs(
+        paired_tool_result(&after_forget, "call_open_page_p1"),
+        "content",
+    );
+    has! {
+        p1_after;
+        "This item was forgotten.",
+        &format!("[line:{kept_id}]"),
+        FACT_KEPT
+    };
+    drop(core);
+
+    let (restarted, core) = run(&db, rs! { says("Ready.") });
+    say_ok(&core, "Resume.").await;
+    let restart_reqs = restarted.requests();
+    lacks! { &restart_reqs[0].body.to_string(); FACT_TAIL };
+    has! { &restart_reqs[0].body.to_string(); FACT_KEPT };
+    let _ = paired_tool_result(&restart_reqs[0], "call_open_page_p1");
+}
