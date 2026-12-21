@@ -27,6 +27,8 @@ const MAX_EVIDENCE: usize = 16;
 const MAX_ABOUT_PAGES: i64 = 2;
 const MAX_ABOUT_LINES: i64 = 8;
 const MAX_EVIDENCE_CHARS: usize = 14_000;
+const MAX_EVIDENCE_BYTES: usize = 18_000;
+const RESPONSE_MAX_BYTES: usize = crate::RESULT_MAX - 1;
 const LINE_CHARS: usize = 1_000;
 const PAGE_CHARS: usize = 2_400;
 const SUMMARY_CHARS: usize = 1_200;
@@ -456,7 +458,67 @@ fn hash_str(text: &str) -> String {
     base16ct::lower::encode_string(&Sha256::digest(normalized.as_bytes()))
 }
 
-fn clip(text: &str, max_chars: usize) -> String {
+fn clip_matching(
+    text: &str,
+    max_chars: usize,
+    terms: &[String],
+    fallback_excerpt: Option<&str>,
+) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars {
+        return text.to_owned();
+    }
+    if max_chars <= 2 {
+        return chars.into_iter().take(max_chars).collect();
+    }
+    let find_char_pos = |needle: &str| -> Option<usize> {
+        let needle_chars: Vec<char> = needle.to_lowercase().chars().collect();
+        if needle_chars.is_empty() || needle_chars.len() > chars.len() {
+            return None;
+        }
+        chars.windows(needle_chars.len()).position(|w| {
+            w.iter()
+                .flat_map(|c| c.to_lowercase())
+                .eq(needle_chars.iter().copied())
+        })
+    };
+    let anchor = terms
+        .iter()
+        .filter_map(|t| find_char_pos(t))
+        .min()
+        .or_else(|| {
+            fallback_excerpt
+                .map(|ex| ex.trim_matches(['…', ' ']))
+                .filter(|ex| !ex.is_empty())
+                .and_then(|ex| {
+                    let probe: String = ex.chars().take(40).collect();
+                    find_char_pos(&probe)
+                })
+        });
+    let Some(hit) = anchor else {
+        let mut out: String = chars.into_iter().take(max_chars - 1).collect();
+        out.push('…');
+        return out;
+    };
+    let lead = max_chars / 3;
+    let start = hit.saturating_sub(lead).min(chars.len() - max_chars);
+    let end = start + max_chars;
+    let take_start = if start > 0 { start + 1 } else { start };
+    let take_end = if end < chars.len() { end - 1 } else { end };
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    for &ch in &chars[take_start..take_end] {
+        out.push(ch);
+    }
+    if end < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
+fn clip_plain(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         text.to_owned()
     } else {
@@ -464,6 +526,59 @@ fn clip(text: &str, max_chars: usize) -> String {
         out.push('…');
         out
     }
+}
+
+fn clip_utf8_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let suffix = '…';
+    let budget = max_bytes.saturating_sub(suffix.len_utf8());
+    let mut out = String::new();
+    for ch in text.chars() {
+        if out.len() + ch.len_utf8() > budget {
+            break;
+        }
+        out.push(ch);
+    }
+    if max_bytes >= suffix.len_utf8() {
+        out.push(suffix);
+    }
+    out
+}
+
+fn render_external_block(
+    external_rows: &[&EvidenceItem],
+    visible_lines: &HashSet<i64>,
+    per_item_chars: Option<usize>,
+) -> Option<String> {
+    if external_rows.is_empty() {
+        return None;
+    }
+    let origins: Vec<String> = external_rows
+        .iter()
+        .map(|item| item.origin_label(visible_lines))
+        .collect();
+    let texts: Vec<String> = external_rows
+        .iter()
+        .map(|item| match per_item_chars {
+            Some(cap) => clip_plain(&item.text, cap),
+            None => item.text.clone(),
+        })
+        .collect();
+    let quoted_items: Vec<Quoted<'_>> = external_rows
+        .iter()
+        .zip(origins.iter())
+        .zip(texts.iter())
+        .map(|((item, origin), text)| Quoted {
+            source: &item.reference,
+            date: &item.date,
+            origin,
+            text,
+        })
+        .collect();
+    let block = quoted::block(&quoted_items);
+    (!block.is_empty()).then_some(block)
 }
 
 /// Runs grounded synthesis over `candidates` returned by `search::retrieve_raw`.
@@ -714,7 +829,7 @@ fn build_response(
         }
     }
 
-    let answer_text = parsed.answer.trim().to_owned();
+    let mut answer_text = parsed.answer.trim().to_owned();
     let mut unknown = parsed
         .unknown
         .map(|s| s.trim().to_owned())
@@ -726,36 +841,59 @@ fn build_response(
         );
     }
 
-    let external_block = if external_rows.is_empty() {
-        None
-    } else {
-        let origins: Vec<String> = external_rows
-            .iter()
-            .map(|item| item.origin_label(&snap.visible_lines))
-            .collect();
-        let quoted_items: Vec<Quoted<'_>> = external_rows
-            .iter()
-            .zip(origins.iter())
-            .map(|(item, origin)| Quoted {
-                source: &item.reference,
-                date: &item.date,
-                origin,
-                text: &item.text,
-            })
-            .collect();
-        let block = quoted::block(&quoted_items);
-        (!block.is_empty()).then_some(block)
+    let citations_json = Value::Array(citations);
+    let build_json = |ans: &str, unk: &Option<String>, ext: &Option<String>| {
+        let mut obj = json!({
+            "answer": ans,
+            "citations": citations_json,
+            "unknown": unk,
+            "cached": false,
+        });
+        if let Some(ext) = ext {
+            obj["external"] = json!(ext);
+        }
+        obj
     };
 
-    let citations_json = Value::Array(citations);
-    let mut out = json!({
-        "answer": answer_text,
-        "citations": citations_json,
-        "unknown": unknown,
-        "cached": false,
-    });
-    if let Some(ext) = &external_block {
-        out["external"] = json!(ext);
+    let mut external_block = render_external_block(&external_rows, &snap.visible_lines, None);
+    let mut out = build_json(&answer_text, &unknown, &external_block);
+    if out.to_string().len() > RESPONSE_MAX_BYTES && !external_rows.is_empty() {
+        let mut cap = external_rows
+            .iter()
+            .map(|r| r.text.chars().count())
+            .max()
+            .unwrap_or(0);
+        while out.to_string().len() > RESPONSE_MAX_BYTES && cap > 0 {
+            cap /= 2;
+            external_block = render_external_block(&external_rows, &snap.visible_lines, Some(cap));
+            out = build_json(&answer_text, &unknown, &external_block);
+        }
+        if out.to_string().len() > RESPONSE_MAX_BYTES {
+            external_block = None;
+            let note = "Quoted external excerpts exceeded the tool output limit; call open on the cited refs for full text.";
+            unknown = Some(match unknown.take() {
+                Some(existing) if !existing.contains(note) => format!("{existing} {note}"),
+                Some(existing) => existing,
+                None => note.to_owned(),
+            });
+            out = build_json(&answer_text, &unknown, &external_block);
+        }
+    }
+    if out.to_string().len() > RESPONSE_MAX_BYTES {
+        let empty_answer = build_json("", &unknown, &external_block).to_string().len();
+        let avail = RESPONSE_MAX_BYTES.saturating_sub(empty_answer);
+        answer_text = clip_utf8_bytes(&answer_text, avail);
+        out = build_json(&answer_text, &unknown, &external_block);
+    }
+    if out.to_string().len() > RESPONSE_MAX_BYTES
+        && let Some(unk) = unknown.take()
+    {
+        let empty_unk = build_json(&answer_text, &Some(String::new()), &external_block)
+            .to_string()
+            .len();
+        let avail = RESPONSE_MAX_BYTES.saturating_sub(empty_unk);
+        unknown = Some(clip_utf8_bytes(&unk, avail));
+        out = build_json(&answer_text, &unknown, &external_block);
     }
     (out, cited_line_ids, citations_json, unknown, external_block)
 }
@@ -1027,10 +1165,15 @@ async fn hydrate(
         .map(|m| (m.uid.clone(), m))
         .collect();
 
-    let mut items: Vec<EvidenceItem> = Vec::new();
-    let mut deps = Dependencies::default();
-    let mut used_chars = 0usize;
+    let match_terms = search_terms(question, about);
+    let excerpt_by_ref: HashMap<&str, &str> = candidates
+        .iter()
+        .map(|c| (c.reference.as_str(), c.text.as_str()))
+        .collect();
+
+    let mut built_items = Vec::new();
     for reference in ordered_refs {
+        let fallback = excerpt_by_ref.get(reference.as_str()).copied();
         let built = if let Some(id) = reference
             .strip_prefix("line:")
             .and_then(|s| s.parse::<i64>().ok())
@@ -1043,7 +1186,7 @@ async fn hydrate(
                     kind: "line".to_owned(),
                     date: r.get(5),
                     grade: r.get(6),
-                    text: clip(r.get(7), LINE_CHARS),
+                    text: clip_matching(r.get(7), LINE_CHARS, &match_terms, fallback),
                     revision: r.get(1),
                     page: page_slug.map(|s| format!("page:{s}")),
                     whose: Some(r.get(3)),
@@ -1064,16 +1207,19 @@ async fn hydrate(
                 let title: String = r.get(3);
                 let compiled: String = r.get(4);
                 let body = if compiled.trim().is_empty() {
-                    title
+                    clip_plain(&title, PAGE_CHARS)
                 } else {
-                    format!("{title}\n{compiled}")
+                    let prefix = clip_plain(&title, PAGE_CHARS / 4);
+                    let rest = PAGE_CHARS.saturating_sub(prefix.chars().count() + 1);
+                    let window = clip_matching(&compiled, rest, &match_terms, fallback);
+                    format!("{prefix}\n{window}")
                 };
                 let item = EvidenceItem {
                     reference: reference.clone(),
                     kind: "page".to_owned(),
                     date: r.get(5),
                     grade: "agent".to_owned(),
-                    text: clip(&body, PAGE_CHARS),
+                    text: body,
                     revision: r.get(1),
                     page: None,
                     whose: Some(r.get(6)),
@@ -1096,7 +1242,7 @@ async fn hydrate(
                     kind: "sum".to_owned(),
                     date: r.get(2),
                     grade: r.get(3),
-                    text: clip(r.get(4), SUMMARY_CHARS),
+                    text: clip_matching(r.get(4), SUMMARY_CHARS, &match_terms, fallback),
                     revision: r.get(1),
                     page: None,
                     whose: None,
@@ -1116,7 +1262,7 @@ async fn hydrate(
                     kind: "msg".to_owned(),
                     date: m.date.clone(),
                     grade: m.grade.clone(),
-                    text: clip(&m.content, MESSAGE_CHARS),
+                    text: clip_matching(&m.content, MESSAGE_CHARS, &match_terms, fallback),
                     revision: m.revision.clone(),
                     page: None,
                     whose: None,
@@ -1137,7 +1283,7 @@ async fn hydrate(
                     kind: cand.kind.clone(),
                     date: cand.date.clone(),
                     grade: cand.grade.clone(),
-                    text: clip(&cand.text, WORK_CHARS),
+                    text: clip_matching(&cand.text, WORK_CHARS, &match_terms, fallback),
                     revision: rev,
                     page: None,
                     whose: None,
@@ -1152,36 +1298,105 @@ async fn hydrate(
             })
         };
 
-        let Some((item, line_dep, page_dep, sum_dep, msg_dep)) = built else {
+        if let Some(entry) = built {
+            built_items.push(entry);
+        }
+    }
+
+    // Group connected contested lines so every contested pair is admitted or omitted atomically.
+    let index_by_line: HashMap<i64, usize> = built_items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (item, ..))| {
+            item.reference
+                .strip_prefix("line:")
+                .and_then(|s| s.parse::<i64>().ok())
+                .map(|id| (id, i))
+        })
+        .collect();
+    let mut adj: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, (item, ..)) in built_items.iter().enumerate() {
+        if item.state.as_deref() == Some("contested")
+            && let Some(partner_id) = item.contested_with
+            && let Some(&j) = index_by_line.get(&partner_id)
+        {
+            adj.entry(i).or_default().push(j);
+            adj.entry(j).or_default().push(i);
+        }
+    }
+
+    let mut assigned = vec![false; built_items.len()];
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for start in 0..built_items.len() {
+        if assigned[start] {
             continue;
-        };
-        let cost = item.text.chars().count() + 80;
-        if !items.is_empty() && used_chars + cost > MAX_EVIDENCE_CHARS {
-            // Avoid tearing a contested pair apart if space is exhausted for its partner.
-            if item
-                .contested_with
-                .is_none_or(|p| !items.iter().any(|it| it.reference == format!("line:{p}")))
-            {
-                continue;
+        }
+        let mut comp = vec![start];
+        assigned[start] = true;
+        let mut stack = vec![start];
+        while let Some(cur) = stack.pop() {
+            if let Some(neighbors) = adj.get(&cur) {
+                for &next in neighbors {
+                    if !assigned[next] {
+                        assigned[next] = true;
+                        comp.push(next);
+                        stack.push(next);
+                    }
+                }
             }
         }
-        used_chars += cost;
-        if let Some((id, msg_ids, spans, src_ids)) = line_dep {
-            deps.lines.push((id, item.revision.clone()));
-            deps.extra_msg_ids.extend(msg_ids);
-            deps.spans.extend(spans);
-            deps.sources.extend(src_ids);
+        comp.sort_unstable();
+        groups.push(comp);
+    }
+
+    let mut slots: Vec<Option<_>> = built_items.into_iter().map(Some).collect();
+    let mut items: Vec<EvidenceItem> = Vec::new();
+    let mut deps = Dependencies::default();
+    let mut used_chars = 0usize;
+    let mut used_bytes = 0usize;
+    for group in groups {
+        let group_chars: usize = group
+            .iter()
+            .filter_map(|&i| slots[i].as_ref())
+            .map(|(it, ..)| it.text.chars().count() + 80)
+            .sum();
+        let group_bytes: usize = group
+            .iter()
+            .filter_map(|&i| slots[i].as_ref())
+            .map(|(it, ..)| {
+                let overhead = if it.is_external() { 320 } else { 140 };
+                it.text.len() + overhead
+            })
+            .sum();
+        if !items.is_empty()
+            && (used_chars + group_chars > MAX_EVIDENCE_CHARS
+                || used_bytes + group_bytes > MAX_EVIDENCE_BYTES)
+        {
+            continue;
         }
-        if let Some(id) = page_dep {
-            deps.pages.push((id, item.revision.clone()));
+        used_chars += group_chars;
+        used_bytes += group_bytes;
+        for i in group {
+            let Some((item, line_dep, page_dep, sum_dep, msg_dep)) = slots[i].take() else {
+                continue;
+            };
+            if let Some((id, msg_ids, spans, src_ids)) = line_dep {
+                deps.lines.push((id, item.revision.clone()));
+                deps.extra_msg_ids.extend(msg_ids);
+                deps.spans.extend(spans);
+                deps.sources.extend(src_ids);
+            }
+            if let Some(id) = page_dep {
+                deps.pages.push((id, item.revision.clone()));
+            }
+            if let Some(id) = sum_dep {
+                deps.sums.push((id, item.revision.clone()));
+            }
+            if let Some(id) = msg_dep {
+                deps.msgs.push((id, item.revision.clone()));
+            }
+            items.push(item);
         }
-        if let Some(id) = sum_dep {
-            deps.sums.push((id, item.revision.clone()));
-        }
-        if let Some(id) = msg_dep {
-            deps.msgs.push((id, item.revision.clone()));
-        }
-        items.push(item);
     }
 
     let kept_lines: HashSet<i64> = items

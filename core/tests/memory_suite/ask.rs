@@ -551,3 +551,234 @@ async fn ask_cache_invalidates_on_correction_and_forgotten_source_across_agents(
     ok!(after_forget["unknown"].is_string());
     eq!(magpie.requests().len(), 3, "no readable hits after forget");
 }
+
+#[tokio::test]
+async fn ask_preserves_matching_passage_past_prefix_cap_in_long_message() {
+    let db = db_init("ask_long_message_window", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv_a = open_conv(&o, "alpha", "app").await;
+    let turn_a = make_turn(&o, conv_a, "alpha").await;
+
+    let long_body = format!(
+        "{} The harbor delivery passcode is HARBOR_PASSCODE_482 on Tuesday mornings. {}",
+        "unrelated filler text ".repeat(75),
+        "trailing context ".repeat(20)
+    );
+    ex!(
+        o,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, grade, scope, content, content_sha256, ts)
+         VALUES ('a:long1', 'agent', 'alpha', 'user', 'owner', 'owner', 'agent', $1, 'hlong', '2026-12-01T09:00:00Z')",
+        long_body
+    );
+
+    let magpie = Magpie::start(vec![reply_json(
+        "The harbor delivery passcode is HARBOR_PASSCODE_482.",
+        &["msg:a:long1".to_owned()],
+        None,
+    )]);
+    let model = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-key")
+        .unwrap()
+        .recording(s.clone());
+    let question = "What is the harbor delivery passcode?";
+    let cands = search_candidates(&s, "alpha", question, None, None, None).await;
+    let res = ask::answer(
+        &s,
+        &model,
+        &AgentId::new("alpha"),
+        conv_a,
+        turn_a,
+        question,
+        None,
+        cands,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    eq!(
+        res["citations"][0]["ref"],
+        "msg:a:long1",
+        "expected long message citation"
+    );
+    let prompt = user_prompt(&magpie.requests()[0].body);
+    ok!(
+        prompt.contains("HARBOR_PASSCODE_482"),
+        "long message clipped away matching passage: {prompt}"
+    );
+}
+
+#[tokio::test]
+async fn ask_selects_contested_pair_atomically_at_budget_boundary() {
+    let db = db_init("ask_atomic_contested_pair", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv_a = open_conv(&o, "alpha", "app").await;
+    let turn_a = make_turn(&o, conv_a, "alpha").await;
+
+    ex!(
+        o,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('person:owner', '*', 'person', 'owner', '')"
+    );
+    // 13 lines x ~1,080 chars = ~14,040 chars, consuming budget just before the contested pair.
+    let mut cands = Vec::new();
+    for i in 0..13 {
+        let body = format!("filler schedule note {i} {}", "x".repeat(950));
+        let id: i64 = q1!(
+            o,
+            "INSERT INTO memory.lines (agent_id, who, at, grade, text)
+             VALUES ('*', 'owner', '2026-12-01', 'agent', $1)
+             RETURNING line_id",
+            body
+        );
+        cands.push(SearchCandidate {
+            reference: format!("line:{id}"),
+            kind: "line".to_owned(),
+            date: "2026-12-01".to_owned(),
+            grade: "agent".to_owned(),
+            text: body,
+        });
+    }
+    let long_side_text = format!("schedule conflict long {}", "y".repeat(960));
+    let long_side: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, subject_key)
+         VALUES ('*', 'person:owner', '2026-12-01', 'owner', $1, 'sched')
+         RETURNING line_id",
+        long_side_text
+    );
+    let short_side_text = "schedule conflict short value".to_owned();
+    let short_side: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, subject_key, state, contested_with)
+         VALUES ('*', 'person:owner', '2026-12-01', 'agent', $1, 'sched', 'contested', $2)
+         RETURNING line_id",
+        short_side_text,
+        long_side
+    );
+    ex!(
+        o,
+        "UPDATE memory.lines SET state = 'contested', contested_with = $2 WHERE line_id = $1",
+        long_side,
+        short_side
+    );
+    cands.push(SearchCandidate {
+        reference: format!("line:{long_side}"),
+        kind: "line".to_owned(),
+        date: "2026-12-01".to_owned(),
+        grade: "owner".to_owned(),
+        text: long_side_text,
+    });
+    cands.push(SearchCandidate {
+        reference: format!("line:{short_side}"),
+        kind: "line".to_owned(),
+        date: "2026-12-01".to_owned(),
+        grade: "agent".to_owned(),
+        text: short_side_text,
+    });
+
+    let magpie = Magpie::start(vec![reply_json(
+        "Only filler notes fit.",
+        &[format!("line:{short_side}")],
+        Some("Schedule conflict was omitted due to budget."),
+    )]);
+    let model = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-key")
+        .unwrap()
+        .recording(s.clone());
+    let res = ask::answer(
+        &s,
+        &model,
+        &AgentId::new("alpha"),
+        conv_a,
+        turn_a,
+        "schedule conflict",
+        None,
+        cands,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    let prompt = user_prompt(&magpie.requests()[0].body);
+    let has_long = prompt.contains(&format!("[line:{long_side}]"));
+    let has_short = prompt.contains(&format!("[line:{short_side}]"));
+    eq!(
+        has_long,
+        has_short,
+        "contested pair must be admitted or omitted atomically: {prompt}"
+    );
+    ok!(
+        !has_short,
+        "short side must not sneak in alone when pair exceeds budget"
+    );
+    eq!(res["citations"], json!([]));
+}
+
+#[tokio::test]
+async fn ask_fits_multibyte_external_response_within_result_max() {
+    let db = db_init("ask_multibyte_byte_bound", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv_a = open_conv(&o, "alpha", "app").await;
+    let turn_a = make_turn(&o, conv_a, "alpha").await;
+
+    let mut cands = Vec::new();
+    let mut cite_all = Vec::new();
+    for i in 0..12 {
+        let body = format!("일정 메모 {i} {}", "가".repeat(980));
+        let id: i64 = q1!(
+            o,
+            "INSERT INTO memory.lines (agent_id, who, at, grade, text)
+             VALUES ('*', 'vendor', '2026-12-01', 'external', $1)
+             RETURNING line_id",
+            body
+        );
+        let r = format!("line:{id}");
+        cite_all.push(r.clone());
+        cands.push(SearchCandidate {
+            reference: r,
+            kind: "line".to_owned(),
+            date: "2026-12-01".to_owned(),
+            grade: "external".to_owned(),
+            text: body,
+        });
+    }
+
+    let magpie = Magpie::start(vec![reply_json(
+        "외부 일정 메모에 대한 요약 답변입니다.",
+        &cite_all,
+        Some("확정되지 않은 세부 사항이 있습니다."),
+    )]);
+    let model = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-key")
+        .unwrap()
+        .recording(s.clone());
+    let res = ask::answer(
+        &s,
+        &model,
+        &AgentId::new("alpha"),
+        conv_a,
+        turn_a,
+        "일정 메모 요약해 줘",
+        None,
+        cands,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    let encoded_len = res.to_string().len();
+    ok!(
+        encoded_len < lina_core::RESULT_MAX,
+        "serialized response {encoded_len} bytes must stay below RESULT_MAX {}",
+        lina_core::RESULT_MAX
+    );
+    eq!(res["answer"], "외부 일정 메모에 대한 요약 답변입니다.");
+    eq!(res["unknown"], "확정되지 않은 세부 사항이 있습니다.");
+    ok!(!res["citations"].as_array().unwrap().is_empty());
+    ok!(res["citations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["quoted"] == true));
+}
