@@ -1449,10 +1449,10 @@ struct JsCall {
 }
 
 struct JsSuite {
+    id: usize,
     name: String,
     skipped: bool,
     only: bool,
-    skip_conditions: Vec<String>,
     table: Option<String>,
     end: usize,
 }
@@ -1563,7 +1563,15 @@ fn parse_js_call(source: &str, line_start: usize, raw: &str) -> Option<JsCall> {
 
 fn is_js_assertion(line: &str) -> bool {
     [
-        "expect(", "assert(", "assert.", "assert_", ".should", "rejects", "resolves",
+        "expect(",
+        "expect.soft(",
+        "expect.poll(",
+        "assert(",
+        "assert.",
+        "assert_",
+        ".should",
+        "rejects",
+        "resolves",
     ]
     .iter()
     .any(|token| line.contains(token))
@@ -1664,8 +1672,10 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
     let source = mask_comments(source, CommentStyle::Js, false);
     let source = source.as_str();
     let decl_source = mask_comments(source, CommentStyle::Js, true);
-    let mut tests: Vec<(ParsedTest, bool)> = Vec::new();
+    let mut tests: Vec<(ParsedTest, bool, Vec<usize>)> = Vec::new();
     let mut suites: Vec<JsSuite> = Vec::new();
+    let mut suite_skips: BTreeMap<usize, (bool, Vec<String>)> = BTreeMap::new();
+    let mut next_suite_id = 0usize;
     let mut any_only = false;
     let mut module_skipped = false;
     let mut module_skip_conditions: Vec<String> = Vec::new();
@@ -1690,15 +1700,15 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
                 if let Some(end) = matching_paren(source, open) {
                     let args = source[open + 1..end - 1].trim();
                     if args.is_empty() {
-                        if let Some(suite) = suites.last_mut() {
-                            suite.skipped = true;
+                        if let Some(suite) = suites.last() {
+                            suite_skips.entry(suite.id).or_default().0 = true;
                         } else {
                             module_skipped = true;
                         }
                     } else {
                         let cond = normalize_js_statement(&source[line_start + prefix_pos..end]);
-                        if let Some(suite) = suites.last_mut() {
-                            suite.skip_conditions.push(cond);
+                        if let Some(suite) = suites.last() {
+                            suite_skips.entry(suite.id).or_default().1.push(cond);
                         } else {
                             module_skip_conditions.push(cond);
                         }
@@ -1716,11 +1726,13 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
             if let Some(JsBody::Block(brace_pos)) = call.body
                 && let Some(end) = matching_brace(source, brace_pos, CommentStyle::Js)
             {
+                let id = next_suite_id;
+                next_suite_id += 1;
                 suites.push(JsSuite {
+                    id,
                     name: call.name,
                     skipped: parent_skipped || call.skipped,
                     only: parent_only || call.only,
-                    skip_conditions: Vec::new(),
                     table: call.table,
                     end,
                 });
@@ -1731,10 +1743,7 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
         if let Some(table) = call.table {
             expectations.push(table);
         }
-        let mut skip_conditions: Vec<String> = suites
-            .iter()
-            .flat_map(|s| s.skip_conditions.iter().cloned())
-            .collect();
+        let mut skip_conditions: Vec<String> = Vec::new();
         let mut body_skip = false;
         match call.body {
             Some(JsBody::Block(brace_pos)) => {
@@ -1767,6 +1776,7 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
                 .join("::");
             format!("{prefix}::{}", call.name)
         };
+        let suite_ids: Vec<usize> = suites.iter().map(|s| s.id).collect();
         tests.push((
             ParsedTest {
                 key,
@@ -1777,16 +1787,25 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
                 expectations,
             },
             parent_only || call.only,
+            suite_ids,
         ));
     }
     tests
         .into_iter()
-        .map(|(mut test, only)| {
-            if module_skipped || (any_only && !only) {
+        .map(|(mut test, only, suite_ids)| {
+            let suite_skipped = suite_ids
+                .iter()
+                .any(|id| suite_skips.get(id).is_some_and(|(s, _)| *s));
+            if module_skipped || suite_skipped || (any_only && !only) {
                 test.skipped = true;
             }
-            if !module_skip_conditions.is_empty() {
-                let mut merged = module_skip_conditions.clone();
+            let mut merged = module_skip_conditions.clone();
+            for id in suite_ids {
+                if let Some((_, conds)) = suite_skips.get(&id) {
+                    merged.extend(conds.iter().cloned());
+                }
+            }
+            if !merged.is_empty() {
                 merged.append(&mut test.skip_conditions);
                 test.skip_conditions = merged;
             }
@@ -3315,5 +3334,29 @@ mod tests {
         let pw_no_leak = diff_file("noleak.spec.ts", pw_no_leak_base, pw_no_leak_head, None);
         assert_eq!(pw_no_leak.len(), 1);
         assert_eq!(pw_no_leak[0].test, "a");
+    }
+
+    #[test]
+    fn playwright_soft_poll_assertions_and_trailing_suite_skips_are_tracked() {
+        let soft_base = "test('soft', () => {\n  expect.soft(actual).toBe(1);\n});\n";
+        let soft_head = "test('soft', () => {\n  expect.soft(actual).toBe(2);\n});\n";
+        let soft_diff = diff_file("frame-invariants.spec.ts", soft_base, soft_head, None);
+        assert_eq!(soft_diff.len(), 1);
+        assert_eq!(soft_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let poll_base = "test('poll', async () => {\n  await expect.poll(() => v).toBe(1);\n});\n";
+        let poll_head = "test('poll', async () => {\n  await expect.poll(() => v).toBe(2);\n});\n";
+        let poll_diff = diff_file("goal-refusal.spec.ts", poll_base, poll_head, None);
+        assert_eq!(poll_diff.len(), 1);
+        assert_eq!(poll_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let trail_base = "test.describe('outer', () => {\n  test('before', () => {\n    expect(1).toBe(1);\n  });\n  test.describe('inner', () => {\n    test('nested', () => {\n      expect(2).toBe(2);\n    });\n  });\n});\n";
+        let trail_head = "test.describe('outer', () => {\n  test('before', () => {\n    expect(1).toBe(1);\n  });\n  test.describe('inner', () => {\n    test('nested', () => {\n      expect(2).toBe(2);\n    });\n  });\n  test.skip(true, 'later');\n});\n";
+        let trail_diff = diff_file("trailing.spec.ts", trail_base, trail_head, None);
+        assert_eq!(trail_diff.len(), 2);
+        assert_eq!(trail_diff[0].test, "outer::before");
+        assert_eq!(trail_diff[0].change, TestChangeKind::Skipped);
+        assert_eq!(trail_diff[1].test, "outer::inner::nested");
+        assert_eq!(trail_diff[1].change, TestChangeKind::Skipped);
     }
 }
