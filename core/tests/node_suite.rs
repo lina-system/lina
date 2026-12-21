@@ -35,6 +35,8 @@ mod gpu_proof;
 mod kept;
 #[path = "node_suite/large_files.rs"]
 mod large_files;
+#[path = "node_suite/lessons.rs"]
+mod lessons;
 #[path = "node_suite/live.rs"]
 mod live;
 #[cfg(feature = "engine")]
