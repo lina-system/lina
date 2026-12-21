@@ -267,6 +267,24 @@ pub struct Asker<'a> {
     pub goal: Option<Uuid>,
 }
 
+/// Owned copy of [`Asker`] fields passed into a spawned spend-gate reservation task.
+#[derive(Clone, Debug, Default)]
+pub struct CallScope {
+    pub agent: Option<AgentId>,
+    pub turn: Option<Uuid>,
+    pub goal: Option<Uuid>,
+}
+
+impl Asker<'_> {
+    fn scope(self) -> CallScope {
+        CallScope {
+            agent: self.agent.cloned(),
+            turn: self.turn,
+            goal: self.goal,
+        }
+    }
+}
+
 /// How a reserved metered judgment settles once the call finishes, stops, or drops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Settlement {
@@ -288,7 +306,7 @@ pub trait SpendGate: Send + Sync {
         &'a self,
         call_id: Uuid,
         point: Point,
-        asker: Asker<'a>,
+        scope: CallScope,
         deadline: SystemTime,
     ) -> GateFuture<'a, Result<(), Fallback>>;
 
@@ -298,6 +316,7 @@ pub trait SpendGate: Send + Sync {
 struct Reservation {
     gate: Option<Arc<dyn SpendGate>>,
     call_id: Uuid,
+    sent: bool,
 }
 
 impl Reservation {
@@ -332,7 +351,12 @@ impl Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         if let Some(gate) = self.gate.take() {
-            let _ = spawn_reconcile(gate, self.call_id, Settlement::Interrupted);
+            let settlement = if self.sent {
+                Settlement::Interrupted
+            } else {
+                Settlement::NotSent
+            };
+            let _ = spawn_reconcile(gate, self.call_id, settlement);
         }
     }
 }
@@ -407,22 +431,34 @@ impl Judge {
             if let Some(gate) = &self.spend {
                 let call_id = Uuid::new_v4();
                 let deadline_sys = SystemTime::now() + row.limit;
+                let (tx, rx) = tokio::sync::oneshot::channel::<Result<Reservation, Fallback>>();
+                let gate_task = Arc::clone(gate);
+                let point = case.point;
+                let scope = asker.scope();
+                // Run reserve to completion in its own task so a cancelled or timed-out wait still
+                // cleans up any reservation whose COMMIT landed on the server.
+                tokio::spawn(async move {
+                    let res = gate_task
+                        .reserve(call_id, point, scope, deadline_sys)
+                        .await
+                        .map(|()| Reservation {
+                            gate: Some(Arc::clone(&gate_task)),
+                            call_id,
+                            sent: false,
+                        });
+                    if let Err(Ok(guard)) = tx.send(res) {
+                        guard.detach(Settlement::NotSent);
+                    }
+                });
                 let reserved = tokio::select! {
                     biased;
                     () = &mut stop => return Err(Fallback::Stopped),
-                    res = tokio::time::timeout_at(
-                        deadline,
-                        gate.reserve(call_id, case.point, asker, deadline_sys),
-                    ) => res,
+                    res = tokio::time::timeout_at(deadline, rx) => res,
                 };
-                let Ok(reserved) = reserved else {
+                let Ok(Ok(reserved)) = reserved else {
                     return Err(Fallback::CoverageUnknown);
                 };
-                reserved?;
-                let guard = Reservation {
-                    gate: Some(Arc::clone(gate)),
-                    call_id,
-                };
+                let mut guard = reserved?;
                 if Instant::now() > deadline {
                     guard.detach(Settlement::NotSent);
                     return Err(Fallback::Late);
@@ -435,6 +471,7 @@ impl Judge {
                     }
                     () = std::future::ready(()) => {}
                 }
+                guard.sent = true;
                 reservation = Some(guard);
             }
             let asked = tokio::select! {

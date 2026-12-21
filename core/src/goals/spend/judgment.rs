@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::events;
 use crate::goals;
-use crate::judge::{Asker, Fallback, GateFuture, Point, Settlement, SpendGate};
+use crate::judge::{CallScope, Fallback, GateFuture, Point, Settlement, SpendGate};
 use crate::store::{Store, StoreError};
 
 /// Prefix reserving standing allowance service names for core judgments.
@@ -102,7 +102,7 @@ impl SpendGate for JudgmentGate {
         &'a self,
         call_id: Uuid,
         point: Point,
-        asker: Asker<'a>,
+        scope: CallScope,
         deadline: SystemTime,
     ) -> GateFuture<'a, Result<(), Fallback>> {
         Box::pin(async move {
@@ -113,10 +113,11 @@ impl SpendGate for JudgmentGate {
             let zone = goals::drive::person_zone(&self.store)
                 .await
                 .map_err(|_| Fallback::CoverageUnknown)?;
-            self.store
+            let reserved = self
+                .store
                 .shared(async |tx| {
                     tx.execute(events::LOCK, &[]).await?;
-                    if let Some(goal) = asker.goal
+                    if let Some(goal) = scope.goal
                         && tx
                             .query_opt(
                                 "SELECT FROM goals.goals WHERE goal_id = $1 AND state = 'open'",
@@ -159,16 +160,16 @@ impl SpendGate for JudgmentGate {
                         return Ok(Err(Fallback::OverCap));
                     }
                     let digest = Sha256::digest(
-                        json!([service, point.name(), estimate, asker.goal, asker.turn])
+                        json!([service, point.name(), estimate, scope.goal, scope.turn])
                             .to_string(),
                     )
                     .to_vec();
-                    let run_id = asker.turn.unwrap_or(call_id);
+                    let run_id = scope.turn.unwrap_or(call_id);
                     tx.execute(
                         INSERT_SQL,
                         &[
                             &call_id,
-                            &asker.goal,
+                            &scope.goal,
                             &run_id,
                             &digest,
                             &service,
@@ -180,8 +181,23 @@ impl SpendGate for JudgmentGate {
                     .await?;
                     Ok(Ok(()))
                 })
-                .await
-                .unwrap_or(Err(Fallback::CoverageUnknown))
+                .await;
+            match reserved {
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    // COMMIT acknowledgement may have been lost after inserting; clear any unsent row.
+                    let store = self.store.clone();
+                    tokio::spawn(async move {
+                        let _ = store
+                            .shared(async |tx| {
+                                tx.execute(events::LOCK, &[]).await?;
+                                Ok(tx.execute(SETTLE_NOT_SENT_SQL, &[&call_id]).await? > 0)
+                            })
+                            .await;
+                    });
+                    Err(Fallback::CoverageUnknown)
+                }
+            }
         })
     }
 

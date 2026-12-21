@@ -701,7 +701,7 @@ impl SpendGate for StubGate {
         &'a self,
         call_id: Uuid,
         point: Point,
-        _asker: Asker<'a>,
+        _scope: CallScope,
         _deadline: SystemTime,
     ) -> GateFuture<'a, Result<(), Fallback>> {
         self.reserved.lock().unwrap().push((call_id, point));
@@ -813,7 +813,7 @@ async fn spend_gate_skips_requests_on_refusal_and_stop_and_reconciles_settled_us
 }
 
 struct BlockingGate {
-    block_reserve: bool,
+    reserve_gate: Option<Arc<tokio::sync::Notify>>,
     reconcile_gate: Arc<tokio::sync::Notify>,
     reconciled: Arc<std::sync::Mutex<Vec<Settlement>>>,
 }
@@ -823,13 +823,13 @@ impl SpendGate for BlockingGate {
         &'a self,
         _call_id: Uuid,
         _point: Point,
-        _asker: Asker<'a>,
+        _scope: CallScope,
         _deadline: SystemTime,
     ) -> GateFuture<'a, Result<(), Fallback>> {
-        let block = self.block_reserve;
+        let gate = self.reserve_gate.clone();
         Box::pin(async move {
-            if block {
-                std::future::pending::<()>().await;
+            if let Some(notify) = gate {
+                notify.notified().await;
             }
             Ok(())
         })
@@ -853,12 +853,15 @@ async fn spend_gate_waits_respect_deadline_and_stop_without_blocking_reconciliat
         ..row
     });
 
-    // A hung reserve hits the decision deadline and sends zero requests.
+    // A hung reserve hits the decision deadline, sends zero requests, and reconciles NotSent if it commits late.
     let reserve_mock = picks_last();
+    let reserve_notify = Arc::new(tokio::sync::Notify::new());
+    let reconcile_notify = Arc::new(tokio::sync::Notify::new());
+    let late_reconciled = Arc::new(std::sync::Mutex::new(Vec::new()));
     let hung_reserve = Arc::new(BlockingGate {
-        block_reserve: true,
-        reconcile_gate: Arc::new(tokio::sync::Notify::new()),
-        reconciled: Arc::new(std::sync::Mutex::new(Vec::new())),
+        reserve_gate: Some(Arc::clone(&reserve_notify)),
+        reconcile_gate: Arc::clone(&reconcile_notify),
+        reconciled: Arc::clone(&late_reconciled),
     });
     let ruling = tokio::time::timeout(
         Duration::from_secs(2),
@@ -876,12 +879,62 @@ async fn spend_gate_waits_respect_deadline_and_stop_without_blocking_reconciliat
         ("lasting", By::Default(Fallback::CoverageUnknown))
     );
     assert!(reserve_mock.requests().is_empty());
+    reserve_notify.notify_one();
+    reconcile_notify.notify_one();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while late_reconciled.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(*late_reconciled.lock().unwrap(), [Settlement::NotSent]);
+
+    // A stop while reserve is in flight also reconciles NotSent once the late commit returns.
+    let stop_reserve_notify = Arc::new(tokio::sync::Notify::new());
+    let stop_reconcile_notify = Arc::new(tokio::sync::Notify::new());
+    let stop_reconciled = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stop_gate = Arc::new(BlockingGate {
+        reserve_gate: Some(Arc::clone(&stop_reserve_notify)),
+        reconcile_gate: Arc::clone(&stop_reconcile_notify),
+        reconciled: Arc::clone(&stop_reconciled),
+    });
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let trigger = Arc::clone(&stop);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        trigger.notify_one();
+    });
+    let stop_mock = picks_last();
+    let ruling = tokio::time::timeout(
+        Duration::from_secs(2),
+        Judge {
+            table: TABLE,
+            ..judge(&stop_mock)
+        }
+        .with_spend(stop_gate)
+        .decide_or_stop(&case, Asker::default(), stop.notified()),
+    )
+    .await
+    .expect("stop during reserve must return immediately");
+    assert_eq!(stands(&ruling), ("lasting", By::Default(Fallback::Stopped)));
+    assert!(stop_mock.requests().is_empty());
+    stop_reserve_notify.notify_one();
+    stop_reconcile_notify.notify_one();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while stop_reconciled.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(*stop_reconciled.lock().unwrap(), [Settlement::NotSent]);
 
     // A hung reconcile after completion still returns within the deadline, and background reconcile completes.
     let reconcile_notify = Arc::new(tokio::sync::Notify::new());
     let reconciled = Arc::new(std::sync::Mutex::new(Vec::new()));
     let hung_reconcile = Arc::new(BlockingGate {
-        block_reserve: false,
+        reserve_gate: None,
         reconcile_gate: Arc::clone(&reconcile_notify),
         reconciled: Arc::clone(&reconciled),
     });
@@ -916,7 +969,7 @@ async fn spend_gate_waits_respect_deadline_and_stop_without_blocking_reconciliat
     let reconcile_notify = Arc::new(tokio::sync::Notify::new());
     let reconciled = Arc::new(std::sync::Mutex::new(Vec::new()));
     let hung_reconcile = Arc::new(BlockingGate {
-        block_reserve: false,
+        reserve_gate: None,
         reconcile_gate: Arc::clone(&reconcile_notify),
         reconciled: Arc::clone(&reconciled),
     });
