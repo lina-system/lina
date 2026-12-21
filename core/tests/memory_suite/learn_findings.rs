@@ -2595,15 +2595,14 @@ async fn revert_and_edit_reconcile_finding_status_and_active_summaries() {
     assert!(!f4_v2.withdrawn);
 
     // list_active_summaries() in the next review prompt omits fid1/fid2/fid3 and keeps fid4.
-    let magpie = Magpie::start(vec![reply(
-        "deferred",
-        "insufficient_evidence",
-        "Need more.",
-        None,
-    )]);
+    let magpie = Magpie::start(vec![
+        reply("deferred", "insufficient_evidence", "Need more.", None),
+        reply("deferred", "insufficient_evidence", "Need more.", None),
+    ]);
     let gw = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
         .unwrap()
         .recording(s.clone());
+    let mut t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_787_000_000);
     add_ev_with_spans(
         &s,
         "alpha",
@@ -2628,15 +2627,8 @@ async fn revert_and_edit_reconcile_finding_status_and_active_summaries() {
         )
         .await
     );
-    let StepOutcome::Settled(_) = learn::step_at(
-        &s,
-        &gw,
-        &agent,
-        SystemTime::UNIX_EPOCH + Duration::from_secs(1_787_000_000),
-    )
-    .await
-    .unwrap() else {
-        panic!("expected review");
+    let StepOutcome::Settled(_) = learn::step_at(&s, &gw, &agent, t).await.unwrap() else {
+        panic!("expected review 1");
     };
     let prompt = user_prompt(&magpie.requests()[0].body);
     assert!(!prompt.contains("rev-drop-source"), "{prompt}");
@@ -2645,6 +2637,56 @@ async fn revert_and_edit_reconcile_finding_status_and_active_summaries() {
     assert!(
         prompt.contains("rev-keep-active") && prompt.contains("STILL-ACTIVE-CONTROL"),
         "{prompt}"
+    );
+
+    // Reverting fid3's edit restores sp2 while no source was deleted, so fid3 reactivates and
+    // returns to list_active_summaries().
+    eq!(
+        sc! { &s, "alpha", |tx| findings::revert_passage(tx, fid3, 2, "step:1").await },
+        RevertOutcome::Reverted { version: 3 }
+    );
+    let f3_status: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid3
+    );
+    eq!(f3_status, "active");
+    let f3_v3 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid3, 3).await }.unwrap();
+    assert!(!f3_v3.withdrawn);
+    eq!(f3_v3.steps, vec!["Edit sole B step"]);
+
+    t += COOLDOWN;
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "res-ev3",
+        &conv1.to_string(),
+        &key1,
+        "sub:res:3",
+        "A2",
+        &[sp1],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "res-ev4",
+            &conv2.to_string(),
+            &key2,
+            "sub:res:4",
+            "B2",
+            &[sp2],
+        )
+        .await
+    );
+    let StepOutcome::Settled(_) = learn::step_at(&s, &gw, &agent, t).await.unwrap() else {
+        panic!("expected review 2");
+    };
+    let prompt2 = user_prompt(&magpie.requests()[1].body);
+    assert!(
+        prompt2.contains("edit-drop-source") && prompt2.contains("Edit split summary"),
+        "reverted edit with both live sources must return to active summaries: {prompt2}"
     );
 }
 

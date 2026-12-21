@@ -730,8 +730,10 @@ BEGIN
     END IF;
 
     SELECT * INTO v_fields FROM memory.rebuild_finding_fields(v_next);
+    -- Pass false instead of v_curr.withdrawn_at so reverting an edit that dropped provenance can
+    -- reactivate the finding; source-scrubbed versions already clear v_curr.title to ''.
     v_status := memory.finding_version_status(
-        v_agent, v_next, v_curr.title, v_fields.summary, v_curr.withdrawn_at IS NOT NULL
+        v_agent, v_next, v_curr.title, v_fields.summary, false
     );
     v_new_ver := v_f.current_version + 1;
 
