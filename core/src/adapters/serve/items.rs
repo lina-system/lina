@@ -38,13 +38,12 @@ use crate::{
     },
     store::{AgentId, StoreError, Transaction},
     talk::{
-        self as chat, NoticeId, NoticeRead, Said,
+        self as chat, Said,
         input::{Client, Input},
     },
 };
 
 const FINISHED: i64 = 50;
-const NEWEST_NOTICES: i64 = 100;
 
 macro_rules! report_summary {
     () => {
@@ -64,31 +63,6 @@ const REPORT_ONE: &str = concat!(
         SELECT jsonb_agg(jsonb_build_object('version', w.version, 'at', extract(epoch FROM w.at)::bigint, 'title', w.title, 'summary', w.summary) ORDER BY w.version)
         FROM goals.report_items w WHERE w.report_id = r.report_id))
     FROM goals.report_items r WHERE report_id = $1 AND version = coalesce($2::bigint, newest)"
-);
-
-macro_rules! notice_obj {
-    () => {
-        "jsonb_build_object('id', notice_id, 'agent', agent, 'kind', kind, 'sentence', coalesce(sentence, ''),
-            'data', data, 'item_id', item_id, 'at', extract(epoch FROM at)::bigint, 'read', read_at IS NOT NULL)"
-    };
-}
-const NOTICES_LIST: &str = concat!(
-    "SELECT ",
-    notice_obj!(),
-    " FROM talk.notices WHERE kind <> 'list' ORDER BY at DESC, notice_id DESC LIMIT $1"
-);
-/// Keyset pagination by `(at, notice_id)` so notices sharing `at` are neither skipped nor repeated.
-const NOTICES_BEFORE: &str = concat!(
-    "SELECT ",
-    notice_obj!(),
-    " FROM talk.notices WHERE kind <> 'list' AND (at, notice_id) < (SELECT at, notice_id FROM talk.notices WHERE notice_id = $1) ORDER BY at DESC, notice_id DESC LIMIT $2"
-);
-const NOTICES_UNREAD: &str = "SELECT count(*) FROM talk.notices WHERE read_at IS NULL";
-const NOTICE_HAS: &str = "SELECT FROM talk.notices WHERE notice_id = $1";
-const NOTICE_ONE: &str = concat!(
-    "SELECT ",
-    notice_obj!(),
-    " FROM talk.notices WHERE notice_id = $1"
 );
 
 pub(super) fn routes() -> Router<Arc<App>> {
@@ -113,9 +87,6 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/reports", get(reports))
         .route("/reports/{id}", get(report))
         .route("/reports/{id}/images/{position}", get(report_image))
-        .route("/notices", get(notices))
-        .route("/notices/read", post(notices_read_through))
-        .route("/notices/{id}/read", post(notice_read))
 }
 
 fn invalid_filter() -> Refusal {
@@ -124,14 +95,11 @@ fn invalid_filter() -> Refusal {
         "conversation must be a uuid and limit a whole number above 0",
     )
 }
-pub(super) fn unknown_item() -> Refusal {
+pub(crate) fn unknown_item() -> Refusal {
     unknown("goal, task or to-do")
 }
 fn unknown(what: &str) -> Refusal {
     Refusal::not_found("unknown_item", format!("no {what} has this id"))
-}
-fn unknown_notice() -> Refusal {
-    Refusal::not_found("unknown_notice", "no notice has this id")
 }
 
 fn refused(answered: Answered) -> Refusal {
@@ -215,10 +183,6 @@ async fn for_the_person(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
         }
     }
     Ok(())
-}
-
-async fn unread_notices(tx: &Transaction<'_>) -> Result<i64, StoreError> {
-    Ok(tx.query_one(NOTICES_UNREAD, &[]).await?.get(0))
 }
 
 async fn agents(State(app): AppState, headers: HeaderMap) -> Res {
@@ -904,28 +868,50 @@ async fn deliver_registration(
     let Some(client) = Client::parse(pending.get(1)) else {
         return Ok(None);
     };
-    let sql="SELECT d.conversation_id, d.evidence, w.approval->'data'
+    let sql = "SELECT d.conversation_id, d.evidence, w.approval->'data'
         FROM permissions.decisions d
         JOIN permissions.mcp_registrations r ON r.registration_id=$1 AND r.agent_id=d.agent_id AND r.revoked_at IS NULL
         JOIN world.agents a ON a.agent_id=r.agent_id AND a.deleted_at IS NULL AND r.route=ANY(a.mcp_servers)
         JOIN goals.todos w ON w.todo_id=r.registration_id AND w.keeper=d.agent_id
-        JOIN talk.conversations c ON c.conversation_id=d.conversation_id AND c.agent_id=d.agent_id
         WHERE d.decision_id=$2 AND d.kind='approval_answer' AND d.choice='approve' AND d.agent_id=$3
           AND d.evidence->>'card'=$1::uuid::text AND d.evidence->>'method'='button'
           AND w.state='done' AND w.ended_by='person' AND w.answer='approve' AND w.approval->>'code'='mcp_connect'
           AND w.once_key='question:'||d.conversation_id::text||':approval:'||(d.evidence->>'version')
           AND w.approval#>>'{data,route}'=r.route AND w.approval#>>'{data,account}'=r.account
-          AND w.approval#>>'{data,url}'=r.url AND w.approval#>'{data,oauth}'=r.oauth
-          AND (c.kind='app' OR (c.kind='goal' AND EXISTS (SELECT FROM goals.goals g WHERE g.conversation_id=c.conversation_id AND g.agent=d.agent_id)))
-          AND EXISTS (SELECT FROM talk.messages m WHERE m.session_id=d.conversation_id::text AND m.source='core'
-            AND m.native#>>'{ref,kind}'='item' AND m.native#>>'{ref,id}'=$1::uuid::text AND m.native->'asked_in'=d.evidence->'request_turn')";
+          AND w.approval#>>'{data,url}'=r.url AND w.approval#>'{data,oauth}'=r.oauth";
     let Some(origin) = tx
         .query_opt(sql, &[&card, &answer, &keeper.as_str()])
         .await?
     else {
         return Ok(None);
     };
+    let conversation_id: Uuid = origin.get(0);
     let evidence: Value = origin.get(1);
+    let live = match chat::queries::conversation_kind(tx, conversation_id, keeper.as_str())
+        .await?
+        .as_deref()
+    {
+        Some("app") => true,
+        Some("goal") => tx
+            .query_opt(
+                "SELECT 1 FROM goals.goals WHERE conversation_id = $1 AND agent = $2",
+                &[&conversation_id, &keeper.as_str()],
+            )
+            .await?
+            .is_some(),
+        _ => false,
+    };
+    if !live
+        || !chat::queries::core_item_message_exists(
+            tx,
+            conversation_id,
+            card,
+            &evidence["request_turn"],
+        )
+        .await?
+    {
+        return Ok(None);
+    }
     let data: Value = origin.get(2);
     let by = &evidence["by"];
     let (Some(login), Some(device)) = (by["principal"].as_str(), by["device"].as_str()) else {
@@ -1096,7 +1082,18 @@ async fn answer_todo(
                     }
                 }
                 let native = Some(reply);
-                grant::grant_act(tx, keeper, key.as_ref(), &told.answer).await?;
+                let act = match &key {
+                    Some(Key::Question {
+                        kind: crate::permissions::ask::todo::Kind::Clarify,
+                        conversation,
+                        content_version,
+                        secret: None,
+                    }) => chat::tool_calls::act_json(tx, *conversation, content_version)
+                        .await?
+                        .and_then(|v| serde_json::from_value(v).ok()),
+                    _ => None,
+                };
+                grant::grant_act(tx, keeper, key.as_ref(), &told.answer, act).await?;
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
                     Some(Key::Question { conversation, .. }) => *conversation,
@@ -1248,90 +1245,4 @@ async fn report(State(app): AppState, Path(id): Path<String>, uri: Uri) -> JsonR
     report
         .map(Json)
         .ok_or_else(|| Refusal::not_found("unknown_report", "no report or version has this id"))
-}
-
-async fn with_sentence(app: &App, mut notice: Value) -> Result<Value, Refusal> {
-    let Some(speech) = notice
-        .get("kind")
-        .and_then(Value::as_str)
-        .and_then(crate::talk::speech::speech)
-    else {
-        return Ok(notice);
-    };
-    if notice.get("sentence").and_then(Value::as_str) != Some("") {
-        return Ok(notice);
-    }
-    let agent = AgentId::new(notice.get("agent").and_then(Value::as_str).unwrap_or(""));
-    let item = notice
-        .get("item_id")
-        .and_then(Value::as_str)
-        .and_then(|id| Uuid::parse_str(id).ok());
-    let id = agent.clone();
-    let reference = app
-        .scoped(&agent, async |tx| {
-            chat::notice_reference(tx, item, &id).await
-        })
-        .await?;
-    notice["sentence"] = json!((speech.sentence)(
-        notice.get("data").unwrap_or(&Value::Null),
-        &reference
-    ));
-    Ok(notice)
-}
-
-async fn notices(State(app): AppState, uri: Uri) -> JsonRes {
-    let before = query(&uri, "before")
-        .map(|v| parse_uuid(&v, unknown_notice))
-        .transpose()?;
-    let (notices, unread) = app
-        .shared(async |tx| {
-            if let Some(id) = before
-                && tx.query_opt(NOTICE_HAS, &[&id]).await?.is_none()
-            {
-                return Ok(None);
-            }
-            let rows = match before {
-                Some(id) => tx.query(NOTICES_BEFORE, &[&id, &NEWEST_NOTICES]).await?,
-                None => tx.query(NOTICES_LIST, &[&NEWEST_NOTICES]).await?,
-            };
-            let notices: Vec<Value> = rows.iter().map(|r| r.get(0)).collect();
-            Ok(Some((notices, unread_notices(tx).await?)))
-        })
-        .await?
-        .ok_or_else(unknown_notice)?;
-    let mut spoken = Vec::with_capacity(notices.len());
-    for notice in notices {
-        spoken.push(with_sentence(&app, notice).await?);
-    }
-    Ok(Json(json!({"notices": spoken, "unread": unread})))
-}
-
-async fn notices_read_through(State(app): AppState, body: Bytes) -> JsonRes {
-    let through = super::json_field(Ok(body), "through")
-        .and_then(|s| Uuid::parse_str(&s).ok())
-        .ok_or_else(unknown_notice)?;
-    let unread = app
-        .shared(async |tx| {
-            if chat::notices_read_through(tx, NoticeId(through)).await? == NoticeRead::Unknown {
-                return Ok(None);
-            }
-            Ok(Some(unread_notices(tx).await?))
-        })
-        .await?
-        .ok_or_else(unknown_notice)?;
-    Ok(Json(json!({"unread": unread})))
-}
-
-async fn notice_read(State(app): AppState, Path(id): Path<String>) -> JsonRes {
-    let id = parse_uuid(&id, unknown_notice)?;
-    let notice = app
-        .shared(async |tx| {
-            if chat::notice_read(tx, NoticeId(id)).await? == NoticeRead::Unknown {
-                return Ok(None);
-            }
-            Ok(Some(tx.query_one(NOTICE_ONE, &[&id]).await?.get(0)))
-        })
-        .await?
-        .ok_or_else(unknown_notice)?;
-    Ok(Json(with_sentence(&app, notice).await?))
 }

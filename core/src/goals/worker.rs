@@ -60,19 +60,44 @@ pub(crate) fn kit_entries(kind: &str) -> impl Iterator<Item = &'static str> {
         .flat_map(|k| k.skills.entry.iter().map(crate::kits::Name::as_str))
 }
 
+/// Default skills given to an `other` run beside those its task names.
+pub(crate) const OTHER_SKILLS: [&str; 2] = ["technical-writing", "principle-prove-it-works"];
+
+pub(crate) fn has_owner_settings(task: Task, requested: &[String]) -> bool {
+    task != Task::Code && (kit::research::asked(requested) || kit::operations::asked(requested))
+}
+
 pub(crate) fn kit(folder: &Folder, task: Task, requested: &[String]) -> Result<Kit, GatherError> {
+    kit_with_config(folder, task, requested, None, None)
+}
+
+pub(crate) fn kit_with_config(
+    folder: &Folder,
+    task: Task,
+    requested: &[String],
+    research: Option<&kit::research::Config>,
+    operations: Option<&kit::operations::Config>,
+) -> Result<Kit, GatherError> {
     if task == Task::Code {
         return kit::code(folder, requested);
     }
     if kit::research::asked(requested) {
-        return kit::research::research(folder, requested, kit::research::Config::sample());
+        let cfg = match research {
+            Some(cfg) => cfg,
+            None => kit::research::Config::sample(),
+        };
+        return kit::research::research(folder, requested, cfg);
     }
     if kit::operations::asked(requested) {
-        return kit::operations::operations(folder, requested, kit::operations::Config::sample());
+        let cfg = match operations {
+            Some(cfg) => cfg,
+            None => kit::operations::Config::sample(),
+        };
+        return kit::operations::operations(folder, requested, cfg);
     }
     let mut selected: Vec<_> = folder
         .names()
-        .filter(|name| matches!(*name, "technical-writing" | "principle-prove-it-works"))
+        .filter(|name| OTHER_SKILLS.contains(name))
         .map(str::to_owned)
         .collect();
     selected.extend_from_slice(requested);

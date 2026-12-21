@@ -36,12 +36,11 @@ const RULES: &str = "SELECT rule_id, version, statement, to_char(said_at AT TIME
       AND ('replaced' = ANY($2) OR outcome NOT IN ('encoded', 'harmful'))
     ORDER BY (status = 'active') DESC, scope <> 'all', said_at, rule_id, version DESC";
 const MARKED: &str = "SELECT slug, compiled_truth, to_char(compiled_at AT TIME ZONE (SELECT timezone FROM world.agents WHERE agent_id = $1), 'YYYY-MM-DD')
-    FROM memory.pages WHERE type = 'person' AND marked_person = 'owner' AND path IS NOT NULL ORDER BY slug";
-const OWN_PAGE: &str =
-    "SELECT slug, compiled_truth FROM memory.pages WHERE person = 'owner' AND agent_id <> '*'";
+    FROM memory.pages WHERE type = 'person' AND marked_person = 'owner' AND path IS NOT NULL AND holder = public.lina_current_person() ORDER BY slug";
+const OWN_PAGE: &str = "SELECT slug, compiled_truth FROM memory.pages WHERE person = 'owner' AND agent_id <> '*' AND holder = public.lina_current_person()";
 const AGENT_PAGE: &str = "SELECT slug, compiled_truth
     FROM memory.pages
-    WHERE type = 'agent' AND title COLLATE \"C\" = $1 AND agent_id = $2";
+    WHERE type = 'agent' AND title COLLATE \"C\" = $1 AND agent_id = $2 AND holder = public.lina_current_person()";
 const LINES: &str = "SELECT line_id, text, at::text, grade, state, contested_with
     FROM memory.lines WHERE page_slug = ANY ($1) AND (grade IN ('owner', 'agent') OR grade = 'external' AND confirmed)
         AND state IN ('current', 'contested') AND strpos(memory.fold($2), memory.fold(text)) = 0 ORDER BY at DESC, line_id DESC LIMIT $3";
@@ -52,7 +51,7 @@ const FRESH_LINES: &str = "SELECT count(*)::bigint
         AND l.state IN ('current', 'contested')
         AND (l.grade IN ('owner', 'agent') OR (l.grade = 'external' AND l.confirmed))
         AND memory.line_readable(l.line_id)";
-const SHARED_PAGE: &str = "person:owner";
+const SHARED_PAGE: &str = "SELECT slug FROM memory.pages WHERE person = 'owner' AND agent_id = '*' AND holder = public.lina_current_person()";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleReceipt {
@@ -389,7 +388,10 @@ async fn person_compiled(
             )
         }
     };
-    let mut pages = vec![SHARED_PAGE.to_owned()];
+    let mut pages = Vec::new();
+    if let Some(shared) = tx.query_opt(SHARED_PAGE, &[]).await? {
+        pages.push(shared.get(0));
+    }
     pages.extend(marked.iter().map(|f| f.get::<_, String>(0)));
     Ok((top, pages))
 }

@@ -27,6 +27,7 @@ pub use refine::{
     extract::{Extract, Outcome as ExtractionOutcome},
     peer::{Outcome as PeerOutcome, Peer},
     person::{Outcome as PersonOutcome, Person},
+    promote::Promote,
     summary::Summary,
 };
 pub mod routine_outputs;

@@ -65,8 +65,18 @@ path = "tests/voice.rs"
 required-features = ["engine"]
 
 [[test]]
+name = "base_prompt_live"
+path = "tests/base_prompt_live.rs"
+required-features = ["real-model"]
+
+[[test]]
 name = "contested_live"
 path = "tests/contested_live.rs"
+required-features = ["real-model"]
+
+[[test]]
+name = "world_runner_live"
+path = "tests/world_runner_live.rs"
 required-features = ["real-model"]
 
 # The fixed turn-path benchmark (docs/core/bench.md): `cargo bench --features engine --bench turn_path`. No test run

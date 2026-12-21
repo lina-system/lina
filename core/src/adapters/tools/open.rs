@@ -18,25 +18,17 @@ use crate::store::{AgentId, Store};
 /// A page stays under `RESULT_MAX` bytes at up to 4 bytes a character; a longer one would reach the model as a block, not as the page.
 const PAGE_CHARS: i32 = 8_000;
 
-const MESSAGE: &str = "SELECT role, to_char(coalesce(ts, observed_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-        coalesce(grade, 'external'), substr(coalesce(content, ''), $2 + 1, $3) AS text,
-        length(coalesce(content, '')) AS length,
-        concat(coalesce(author, speaker_ref, speaker),
-               CASE WHEN source = 'messages' THEN ' in ' || conversation_id END) AS origin
-    FROM talk.messages WHERE uid = $1 AND forgotten_at IS NULL";
-
 const CHANNEL: &str =
     "SELECT date, text, length, origin FROM memory.open_channel_message($1, $2, $3)";
 
 const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l.text, $2 + 1, $3) AS text,
         length(l.text) AS length,
-        ARRAY(SELECT 'msg:' || m.uid FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id)
-              WHERE s.line_id = l.line_id AND m.forgotten_at IS NULL ORDER BY m.message_id)
-            || memory.line_channel_refs(l.line_id),
+        memory.line_channel_refs(l.line_id),
         coalesce('line of page:' || l.page_slug, 'line about ' || l.who) AS origin,
         l.state, l.replaced_by, successor.grade AS successor_grade, left(successor.text, $3) AS successor_text,
         to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, l.end_reason,
-        l.contested_with
+        l.contested_with,
+        ARRAY(SELECT s.message_id FROM memory.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id IS NOT NULL ORDER BY s.message_id)
     FROM memory.lines AS l LEFT JOIN memory.lines AS successor ON successor.line_id = l.replaced_by
     WHERE l.line_id = $1";
 
@@ -203,7 +195,9 @@ pub(super) async fn open(
         };
         let reference = resolved.as_deref().unwrap_or(reference);
         let row = match target {
-            Target::Message(uid) => tx.query_opt(MESSAGE, &[&uid, &at, &PAGE_CHARS]).await?,
+            Target::Message(uid) => {
+                crate::talk::queries::open_message_row(tx, uid, at, PAGE_CHARS).await?
+            }
             Target::Channel(id) => tx.query_opt(CHANNEL, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Summary(id) => {
                 tx.query_opt(&crate::memory::summaries::open(), &[&id, &at, &PAGE_CHARS])
@@ -238,7 +232,11 @@ pub(super) async fn open(
                 } else {
                     None
                 };
-                line_open(reference, &row, &text, next, verdict.as_ref())
+                let message_ids: Vec<i64> = row.get(14);
+                let mut sources =
+                    crate::talk::queries::message_refs_by_ids(tx, &message_ids).await?;
+                sources.extend(row.get::<_, Vec<String>>(5));
+                line_open(reference, &row, &text, next, sources, verdict.as_ref())
             }
             Target::Span(_) => json!({"ref": reference, "kind": "span", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1), "text": text, "next": next}),
             Target::Page(_) => {
@@ -311,12 +309,13 @@ fn line_open(
     row: &tokio_postgres::Row,
     text: &str,
     next: Option<i32>,
+    sources: Vec<String>,
     verdict: Option<&trust::Verdict>,
 ) -> Value {
     let state: String = row.get("state");
     let mut line = json!({
         "ref": reference, "kind": "line", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1),
-        "page": row.get::<_, Option<String>>(2), "state": state, "text": text, "next": next, "sources": row.get::<_, Vec<String>>(5),
+        "page": row.get::<_, Option<String>>(2), "state": state, "text": text, "next": next, "sources": sources,
     });
     match state.as_str() {
         "replaced" => {

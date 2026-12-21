@@ -88,9 +88,10 @@ impl Check {
 
     pub(super) fn holds(&self, said: &Said) -> bool {
         let answer = said.text.as_str();
+        let prose = said.prose.as_str();
         match self {
-            Self::Address { forms } => forms.iter().any(|f| answer.contains(f.as_str())),
-            Self::Register { sentence, endings } => sentences(answer)
+            Self::Address { forms } => forms.iter().any(|f| prose.contains(f.as_str())),
+            Self::Register { sentence, endings } => sentences(prose)
                 .into_iter()
                 .filter(|s| Sentence::of(s) == *sentence)
                 .all(|s| {

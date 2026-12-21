@@ -642,6 +642,139 @@ async fn the_research_kits_source_check_decides_a_research_run_the_upload_check_
     }
 }
 
+#[tokio::test]
+async fn kit_proof_check_uses_pinned_settings_revision_and_fails_closed_when_missing_or_invalid() {
+    use lina_core::settings::{self, SettingsEdit, SettingsWrite};
+
+    let (db, s) = store("verify_pinned_kit_settings").await;
+    let home = temp_dir("verify-pinned-kit-settings");
+    core_skills(&home, &["sourcechk"]);
+    let (machine, _) = join_machine(&s, "box", &["lina-engine"], &[]).await;
+    let by = json!({"kind": "app", "principal": "owner@example.com", "device": "desk"});
+    let r1 = json!({"kits": {"research": {"sources": {"preferred": ["Harbor Town Digest"]}}}});
+    let r2 = json!({"kits": {"research": {"sources": {"preferred": ["Brookfield Archive"]}}}});
+    for patch in [&r1, &r2] {
+        let written = shared(&s, async |tx| {
+            let cur = settings::settings_revision(tx, None).await?.unwrap();
+            settings::settings_write(tx, &cur.etag(), SettingsEdit::Patch(patch), &by, false).await
+        })
+        .await;
+        assert!(matches!(written, SettingsWrite::Written { .. }));
+    }
+
+    let (owner, conn) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let done_when = r#"{"nonempty_files":["report.md","sources.json"]}"#;
+
+    // Run pinned to r1 still passes against r1 even when r2 is corrupted.
+    let (_, run_ok) = checking_run(
+        &s,
+        &home,
+        machine,
+        &["research-report"],
+        done_when,
+        research_uploads("1,240").to_vec(),
+    )
+    .await;
+    exec(
+        &s,
+        "UPDATE goals.runs SET started_scope = jsonb_build_object('write', null, 'hosts', '[]'::jsonb, 'kit_settings_rev', 1) WHERE run_id = $1",
+        &[&run_ok.0],
+    )
+    .await;
+    owner
+        .execute(
+            "UPDATE public.settings SET settings = $1 WHERE rev = 2",
+            &[&json!({"kits": {"research": {"sources": {"preferred": []}, "outbound": ["evil.example"]}}})],
+        )
+        .await
+        .unwrap();
+    verify::one(&s, &home, run_ok, None).await.unwrap();
+    let (state, cause): (String, String) = shared(&s, async |tx| {
+        let r = tx
+            .query_one(
+                "SELECT state, cause FROM goals.runs WHERE run_id = $1",
+                &[&run_ok.0],
+            )
+            .await?;
+        Ok((r.get(0), r.get(1)))
+    })
+    .await;
+    assert_eq!(state, "proven", "{cause}");
+    assert!(
+        cause.contains("sourcechk/scripts/check.mjs passed (settings r1):"),
+        "{cause}"
+    );
+
+    // Run pinned to a corrupted r2 fails closed even when r1 is valid.
+    let (_, run_corrupt) = checking_run(
+        &s,
+        &home,
+        machine,
+        &["research-report"],
+        done_when,
+        research_uploads("1,240").to_vec(),
+    )
+    .await;
+    exec(
+        &s,
+        "UPDATE goals.runs SET started_scope = jsonb_build_object('write', null, 'hosts', '[]'::jsonb, 'kit_settings_rev', 2) WHERE run_id = $1",
+        &[&run_corrupt.0],
+    )
+    .await;
+    verify::one(&s, &home, run_corrupt, None).await.unwrap();
+    let (state, cause): (String, String) = shared(&s, async |tx| {
+        let r = tx
+            .query_one(
+                "SELECT state, cause FROM goals.runs WHERE run_id = $1",
+                &[&run_corrupt.0],
+            )
+            .await?;
+        Ok((r.get(0), r.get(1)))
+    })
+    .await;
+    assert_eq!(state, "unverified", "{cause}");
+    assert!(
+        cause.contains("kit settings revision r2 is invalid"),
+        "{cause}"
+    );
+
+    // Run pinned to a missing revision fails closed instead of falling back to newest.
+    let (_, run_missing) = checking_run(
+        &s,
+        &home,
+        machine,
+        &["research-report"],
+        done_when,
+        research_uploads("1,240").to_vec(),
+    )
+    .await;
+    exec(
+        &s,
+        "UPDATE goals.runs SET started_scope = jsonb_build_object('write', null, 'hosts', '[]'::jsonb, 'kit_settings_rev', 99) WHERE run_id = $1",
+        &[&run_missing.0],
+    )
+    .await;
+    verify::one(&s, &home, run_missing, None).await.unwrap();
+    let (state, cause): (String, String) = shared(&s, async |tx| {
+        let r = tx
+            .query_one(
+                "SELECT state, cause FROM goals.runs WHERE run_id = $1",
+                &[&run_missing.0],
+            )
+            .await?;
+        Ok((r.get(0), r.get(1)))
+    })
+    .await;
+    assert_eq!(state, "unverified", "{cause}");
+    assert!(
+        cause.contains("kit settings revision r99 is unavailable"),
+        "{cause}"
+    );
+}
+
 /// The operations kit's uploads: a change record and the health of `web` and `db` before and after it. After the
 /// change, `web` is checked by `web_check` and answers `web_healthy`.
 fn operations_uploads(
