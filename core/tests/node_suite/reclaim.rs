@@ -1,0 +1,1227 @@
+//! Reclaim lifecycle tests (docs/core/machines.md, docs/core/preview.md, lina#1036).
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use lina_core::goals::{self, Needs, TaskKind};
+use reqwest::StatusCode;
+use reqwest::header::{COOKIE, SET_COOKIE};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::lina_node::{self, Runner, Scratch};
+use super::owner::{
+    CLAIM_GEN_LABEL, ContainerOp, EXPIRES_LABEL, Ledger, NODE_LABEL, ObjectKind, ObjectSpec, Owner,
+    RUN_LABEL, Runtime, node_id_for_folder, prepare_run_temp,
+};
+use super::reclaim::{
+    CleanupReport, OsProcessTable, ProcSignal, ProcessHandle, ProcessIdentity, ProcessTable,
+    ResourcePhase,
+};
+use super::slot::{container_name_for_gen, sweep_once_with_assignments, unix_now};
+use super::{Harness, LEASE, TaskOpts, eventually, write_executable};
+
+/// Stand-in OCI runtime tracking containers, volumes, networks, and images with owner labels,
+/// supporting busy-volume refusal (`$STATE/<vol>.busy`), transient runtime-restart failure
+/// (`$STATE/down`), and image label filtering while keeping unlabelled base images intact.
+fn fake_reclaim_runtime(dir: &Path, state_dir: &Path) -> PathBuf {
+    fs::create_dir_all(state_dir).unwrap();
+    let bin = dir.join("fake-reclaim-rt");
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+STATE="{state}"
+for arg in "$@"; do
+  if [ "$arg" = "--help" ]; then
+    echo "  --label list   Set metadata labels"
+    exit 0
+  fi
+done
+if [ -f "$STATE/down" ]; then
+  echo "Cannot connect to container runtime" >&2
+  exit 1
+fi
+if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  printf 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n'
+  exit 0
+fi
+parse_labels() {{
+  name=""; run_id=""; expires="0"; node_id=""; claim_gen="0"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --name) name="$2"; shift 2 ;;
+      --label)
+        case "$2" in
+          {run_lbl}=*) run_id="${{2#{run_lbl}=}}" ;;
+          {exp_lbl}=*) expires="${{2#{exp_lbl}=}}" ;;
+          {node_lbl}=*) node_id="${{2#{node_lbl}=}}" ;;
+          {gen_lbl}=*) claim_gen="${{2#{gen_lbl}=}}" ;;
+        esac
+        shift 2 ;;
+      -t) name="$2"; shift 2 ;;
+      --) shift; break ;;
+      -*) shift ;;
+      *) last="$1"; shift ;;
+    esac
+  done
+  if [ -z "$name" ] && [ -n "${{last:-}}" ]; then name="$last"; fi
+}}
+filter_rows() {{
+  ext="$1"; shift
+  want_node=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --filter)
+        case "$2" in
+          label={node_lbl}=*) want_node="${{2#label={node_lbl}=}}" ;;
+        esac
+        shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  for f in "$STATE"/*."$ext"; do
+    [ -f "$f" ] || continue
+    if [ -n "$want_node" ]; then
+      col=$(awk -F '\t' -v ext="$ext" '{{print (ext=="image"?$5:$4)}}' "$f")
+      [ "$col" = "$want_node" ] || continue
+    fi
+    cat "$f"
+  done
+}}
+cmd="${{1:-}}"
+shift || true
+case "$cmd" in
+  create)
+    name=""; run_id=""; expires="0"; node_id=""; claim_gen="0"; workdir=""
+    env_file="$STATE/.env.$$"
+    : > "$env_file"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --name) name="$2"; shift 2 ;;
+        --workdir) workdir="$2"; shift 2 ;;
+        --label)
+          case "$2" in
+            {run_lbl}=*) run_id="${{2#{run_lbl}=}}" ;;
+            {exp_lbl}=*) expires="${{2#{exp_lbl}=}}" ;;
+            {node_lbl}=*) node_id="${{2#{node_lbl}=}}" ;;
+            {gen_lbl}=*) claim_gen="${{2#{gen_lbl}=}}" ;;
+          esac
+          shift 2 ;;
+        -e)
+          case "$2" in
+            *=*) printf '%s\n' "$2" >> "$env_file" ;;
+            *) eval "val=\${{$2:-}}"; printf '%s=%s\n' "$2" "$val" >> "$env_file" ;;
+          esac
+          shift 2 ;;
+        --mount|--memory|--cpus|--cpu-shares|--cgroup-parent|--user|--group-add|--gpus|--device|--pull|--network) shift 2 ;;
+        --pull=*|--init|--interactive|-i) shift ;;
+        --) shift; break ;;
+        -*) shift ;;
+        *) shift; break ;;
+      esac
+    done
+    printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$run_id" "$expires" "$node_id" "$claim_gen" > "$STATE/$name.container"
+    printf '%s\n' "$workdir" > "$STATE/$name.workdir"
+    mv "$env_file" "$STATE/$name.env"
+    : > "$STATE/$name.cmd"
+    for c in "$@"; do
+      printf '%s\n' "$c" >> "$STATE/$name.cmd"
+    done
+    ;;
+  start)
+    name=""
+    for a in "$@"; do
+      case "$a" in -*) ;; *) name="$a" ;; esac
+    done
+    [ -f "$STATE/$name.container" ] || exit 1
+    workdir=$(cat "$STATE/$name.workdir")
+    printf '%s\n' "$$" > "$STATE/$name.pid"
+    [ -n "$workdir" ] && cd "$workdir"
+    while IFS= read -r kv; do
+      [ -n "$kv" ] || continue
+      export "${{kv%%=*}}=${{kv#*=}}"
+    done < "$STATE/$name.env"
+    set --
+    while IFS= read -r arg; do
+      if [ "$arg" = /sys/fs/cgroup ]; then arg="$STATE/cgroup"; fi
+      set -- "$@" "$arg"
+    done < "$STATE/$name.cmd"
+    exec "$@"
+    ;;
+  exec)
+    [ "${{1:-}}" = "-i" ] && shift
+    name="$1"; shift
+    [ -f "$STATE/$name.container" ] || exit 1
+    exec "$@"
+    ;;
+  build)
+    last=""
+    parse_labels "$@"
+    safe=$(printf '%s' "$name" | tr '/:' '__')
+    printf '%s\tsha256:%s\t%s\t%s\t%s\t%s\n' "$name" "$safe" "$run_id" "$expires" "$node_id" "$claim_gen" > "$STATE/$safe.image"
+    ;;
+  ps)
+    filter_rows container "$@"
+    ;;
+  rm)
+    [ "${{1:-}}" = "-f" ] && shift
+    name="$1"
+    if [ ! -f "$STATE/$name.container" ]; then
+      echo "Error: No such container: $name" >&2
+      exit 1
+    fi
+    if [ -f "$STATE/$name.pid" ]; then
+      pid=$(cat "$STATE/$name.pid" || true)
+      if [ -n "$pid" ]; then
+        kill -TERM "$pid" 2>/dev/null || true
+        kill -KILL "$pid" 2>/dev/null || true
+      fi
+      rm -f "$STATE/$name.pid"
+    fi
+    rm -f "$STATE/$name.container" "$STATE/$name.workdir" "$STATE/$name.env" "$STATE/$name.cmd"
+    ;;
+  volume)
+    sub="${{1:-}}"; shift || true
+    case "$sub" in
+      create)
+        last=""
+        parse_labels "$@"
+        printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$run_id" "$expires" "$node_id" "$claim_gen" > "$STATE/$name.volume"
+        ;;
+      ls) filter_rows volume "$@" ;;
+      rm)
+        [ "${{1:-}}" = "-f" ] && shift
+        name="$1"
+        if [ -f "$STATE/$name.busy" ]; then
+          echo "Error response from daemon: volume $name is in use" >&2
+          exit 1
+        fi
+        if [ ! -f "$STATE/$name.volume" ]; then
+          echo "Error: No such volume: $name" >&2
+          exit 1
+        fi
+        rm -f "$STATE/$name.volume"
+        ;;
+    esac
+    ;;
+  network)
+    sub="${{1:-}}"; shift || true
+    case "$sub" in
+      create)
+        last=""
+        parse_labels "$@"
+        printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$run_id" "$expires" "$node_id" "$claim_gen" > "$STATE/$name.network"
+        ;;
+      ls) filter_rows network "$@" ;;
+      rm)
+        name="$1"
+        if [ ! -f "$STATE/$name.network" ]; then
+          echo "Error: No such network: $name" >&2
+          exit 1
+        fi
+        rm -f "$STATE/$name.network"
+        ;;
+    esac
+    ;;
+  image)
+    sub="${{1:-}}"; shift || true
+    case "$sub" in
+      ls) filter_rows image "$@" ;;
+      rm)
+        name="$1"
+        safe=$(printf '%s' "$name" | tr '/:' '__')
+        if [ -f "$STATE/$safe.busy" ]; then
+          echo "Error: image $name is in use" >&2
+          exit 1
+        fi
+        if [ ! -f "$STATE/$safe.image" ]; then
+          echo "Error: No such image: $name" >&2
+          exit 1
+        fi
+        rm -f "$STATE/$safe.image"
+        ;;
+    esac
+    ;;
+esac
+"#,
+        state = state_dir.display(),
+        run_lbl = RUN_LABEL,
+        exp_lbl = EXPIRES_LABEL,
+        node_lbl = NODE_LABEL,
+        gen_lbl = CLAIM_GEN_LABEL,
+    );
+    write_executable(&bin, &script);
+    bin
+}
+
+fn snapshot_tree(root: &Path, ignore_prefix: &Path) -> BTreeSet<PathBuf> {
+    let mut out = BTreeSet::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.starts_with(ignore_prefix) {
+                continue;
+            }
+            let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+            out.insert(rel);
+            if path.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    out
+}
+
+struct FakeHandle {
+    observed: io::Result<Option<ProcessIdentity>>,
+    signals: Arc<Mutex<Vec<(i32, ProcSignal)>>>,
+    pid: i32,
+}
+
+impl ProcessHandle for FakeHandle {
+    fn identity(&self) -> io::Result<Option<ProcessIdentity>> {
+        match &self.observed {
+            Ok(id) => Ok(id.clone()),
+            Err(err) => Err(io::Error::new(err.kind(), err.to_string())),
+        }
+    }
+
+    fn signal(&self, signal: ProcSignal) -> io::Result<()> {
+        self.signals.lock().unwrap().push((self.pid, signal));
+        Ok(())
+    }
+}
+
+struct FakeTable {
+    boot_id: String,
+    entries: Mutex<std::collections::HashMap<i32, io::Result<Option<ProcessIdentity>>>>,
+    signals: Arc<Mutex<Vec<(i32, ProcSignal)>>>,
+}
+
+impl ProcessTable for FakeTable {
+    fn current_boot_id(&self) -> Option<String> {
+        Some(self.boot_id.clone())
+    }
+
+    fn open(&self, pid: i32) -> io::Result<Option<Box<dyn ProcessHandle>>> {
+        let guard = self.entries.lock().unwrap();
+        let Some(entry) = guard.get(&pid) else {
+            return Ok(None);
+        };
+        let observed = match entry {
+            Ok(id) => Ok(id.clone()),
+            Err(err) => Err(io::Error::new(err.kind(), err.to_string())),
+        };
+        Ok(Some(Box::new(FakeHandle {
+            observed,
+            signals: Arc::clone(&self.signals),
+            pid,
+        })))
+    }
+}
+
+#[test]
+fn host_snapshot_differs_only_in_declared_caches_and_preserves_live_run() {
+    let scratch = Scratch::new("reclaim_snapshot");
+    let host_root = scratch.0.join("host");
+    let node_dir = host_root.join("node");
+    let rt_state = host_root.join("rt_state");
+    let declared_cache = host_root.join("cache");
+    let ctx = scratch.0.join("ctx");
+    for d in [&node_dir, &rt_state, &declared_cache, &ctx] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let rt_bin = fake_reclaim_runtime(&scratch.0, &rt_state);
+    let runtime = Runtime::new(&rt_bin);
+    let node_id = node_id_for_folder(&node_dir);
+    let now = unix_now();
+    let goal = Uuid::new_v4();
+
+    // Unlabelled base image must never be touched by sweep.
+    fs::write(
+        rt_state.join("lina-base_pinned.image"),
+        "lina-base:pinned\tsha256:base\t\t0\t\t0\n",
+    )
+    .unwrap();
+
+    // Live run created before snapshot must remain completely untouched.
+    let live_run = Uuid::new_v4();
+    let live_owner = Owner::new(live_run, Some(goal), now + 3600)
+        .unwrap()
+        .with_node(node_id.clone())
+        .with_claim_generation(1);
+    let live_temp = prepare_run_temp(&node_dir, &live_owner).unwrap();
+    fs::write(live_temp.tmp.join("live.txt"), "still running").unwrap();
+    let ledger = Ledger::in_folder(&node_dir);
+    runtime
+        .create_object(
+            &ledger,
+            &live_owner,
+            &ObjectSpec::Container {
+                name: container_name_for_gen(live_run, 1),
+                op: ContainerOp::Create,
+                args: vec!["lina-slot:test".into(), "true".into()],
+            },
+        )
+        .unwrap();
+    runtime
+        .create_object(
+            &ledger,
+            &live_owner,
+            &ObjectSpec::Image {
+                tag: format!("lina-img-{live_run}:1"),
+                context: ctx.clone(),
+                args: vec![],
+            },
+        )
+        .unwrap();
+
+    let before = snapshot_tree(&host_root, &declared_cache);
+
+    // Simulate N ended runs (normal, failed, killed -9, daemon crash, runtime restart).
+    let mut total_reclaimed = 0u64;
+    for (idx, fail_first) in [false, false, false, false, true].into_iter().enumerate() {
+        let run = Uuid::new_v4();
+        let owner = Owner::new(run, Some(goal), now + 3600)
+            .unwrap()
+            .with_node(node_id.clone())
+            .with_claim_generation(1);
+        let temp = prepare_run_temp(&node_dir, &owner).unwrap();
+        fs::write(temp.tmp.join(format!("artifact-{idx}.bin")), vec![7u8; 256]).unwrap();
+        runtime
+            .create_object(
+                &ledger,
+                &owner,
+                &ObjectSpec::Container {
+                    name: container_name_for_gen(run, 1),
+                    op: ContainerOp::Create,
+                    args: vec!["lina-slot:test".into(), "true".into()],
+                },
+            )
+            .unwrap();
+        runtime
+            .create_object(
+                &ledger,
+                &owner,
+                &ObjectSpec::Volume {
+                    name: format!("lina-vol-{run}"),
+                    args: vec![],
+                },
+            )
+            .unwrap();
+        runtime
+            .create_object(
+                &ledger,
+                &owner,
+                &ObjectSpec::Network {
+                    name: format!("lina-net-{run}"),
+                    args: vec![],
+                },
+            )
+            .unwrap();
+        runtime
+            .create_object(
+                &ledger,
+                &owner,
+                &ObjectSpec::Image {
+                    tag: format!("lina-img-{run}:1"),
+                    context: ctx.clone(),
+                    args: vec![],
+                },
+            )
+            .unwrap();
+        // Declared cache write must survive every sweep.
+        fs::write(declared_cache.join(format!("crate-{idx}.cache")), "cached").unwrap();
+
+        if fail_first {
+            // Simulate container runtime restart outage on the first sweep.
+            fs::write(rt_state.join("down"), "").unwrap();
+            let during_outage = sweep_once_with_assignments(
+                &node_dir,
+                Some(&runtime),
+                true,
+                &|r, g| r == live_run && g == 1,
+                &OsProcessTable,
+                now,
+            );
+            assert!(
+                !during_outage.remaining_ids.is_empty(),
+                "outage must leave entries retryable"
+            );
+            total_reclaimed += during_outage.reclaimed_bytes;
+            fs::remove_file(rt_state.join("down")).unwrap();
+        }
+    }
+
+    let report = sweep_once_with_assignments(
+        &node_dir,
+        Some(&runtime),
+        true,
+        &|r, g| r == live_run && g == 1,
+        &OsProcessTable,
+        now,
+    );
+    total_reclaimed += report.reclaimed_bytes;
+    assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+    assert_eq!(report.removed_containers.len(), 5);
+    assert_eq!(report.removed_volumes.len(), 5);
+    assert_eq!(report.removed_networks.len(), 5);
+    assert_eq!(report.removed_images.len(), 5);
+    assert!(
+        total_reclaimed >= 5 * 256,
+        "expected >= {} reclaimed bytes across outage+recovery sweeps, got {total_reclaimed}",
+        5 * 256
+    );
+
+    let after = snapshot_tree(&host_root, &declared_cache);
+    assert_eq!(
+        before, after,
+        "host snapshot outside declared caches must match identically"
+    );
+    assert!(declared_cache.join("crate-0.cache").is_file());
+    assert!(rt_state.join("lina-base_pinned.image").is_file());
+    assert!(live_temp.tmp.join("live.txt").is_file());
+}
+
+#[test]
+fn reassign_same_run_sweeps_previous_generation_twice_with_zero_bytes_on_second() {
+    let scratch = Scratch::new("reclaim_reassign");
+    let node_dir = scratch.0.join("node");
+    let rt_state = scratch.0.join("rt_state");
+    let warm_shared = scratch.0.join("warm/gen/shared_layer");
+    let ctx = scratch.0.join("ctx");
+    for d in [&node_dir, &rt_state, &warm_shared, &ctx] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(warm_shared.join("layer.tar"), vec![1u8; 512]).unwrap();
+    let rt_bin = fake_reclaim_runtime(&scratch.0, &rt_state);
+    let runtime = Runtime::new(&rt_bin);
+    let node_id = node_id_for_folder(&node_dir);
+    let ledger = Ledger::in_folder(&node_dir);
+    let now = unix_now();
+    let run = Uuid::new_v4();
+    let goal = Uuid::new_v4();
+
+    let gen1 = Owner::new(run, Some(goal), now + 3600)
+        .unwrap()
+        .with_node(node_id.clone())
+        .with_claim_generation(1);
+    let gen2 = Owner::new(run, Some(goal), now + 3600)
+        .unwrap()
+        .with_node(node_id)
+        .with_claim_generation(2);
+
+    // Record gen1 container, sized volume, image, and native process.
+    let c1 = container_name_for_gen(run, 1);
+    let c2 = container_name_for_gen(run, 2);
+    runtime
+        .create_object(
+            &ledger,
+            &gen1,
+            &ObjectSpec::Container {
+                name: c1.clone(),
+                op: ContainerOp::Create,
+                args: vec!["lina-slot:test".into(), "true".into()],
+            },
+        )
+        .unwrap();
+    ledger
+        .record_with_size(
+            ObjectKind::Volume,
+            format!("lina-vol-{run}-g1"),
+            &gen1,
+            4096,
+        )
+        .unwrap();
+    fs::write(
+        rt_state.join(format!("lina-vol-{run}-g1.volume")),
+        format!(
+            "lina-vol-{run}-g1\t{run}\t{}\t{}\t1\n",
+            gen1.expires,
+            gen1.node.as_deref().unwrap()
+        ),
+    )
+    .unwrap();
+    ledger
+        .record_process(
+            "pid:1001",
+            &gen1,
+            ProcessIdentity {
+                boot_id: "boot-1".into(),
+                pid: 1001,
+                start_ticks: 111,
+                executable: "/bin/old-worker".into(),
+            },
+        )
+        .unwrap();
+
+    // Record gen2 container, files under runs/<run>/, and native process.
+    let gen2_temp = prepare_run_temp(&node_dir, &gen2).unwrap();
+    fs::write(gen2_temp.tmp.join("active.txt"), "gen2 alive").unwrap();
+    runtime
+        .create_object(
+            &ledger,
+            &gen2,
+            &ObjectSpec::Container {
+                name: c2.clone(),
+                op: ContainerOp::Create,
+                args: vec!["lina-slot:test".into(), "true".into()],
+            },
+        )
+        .unwrap();
+    ledger
+        .record_process(
+            "pid:2002",
+            &gen2,
+            ProcessIdentity {
+                boot_id: "boot-1".into(),
+                pid: 2002,
+                start_ticks: 222,
+                executable: "/bin/new-worker".into(),
+            },
+        )
+        .unwrap();
+
+    // Add a stale TempDir ledger entry for gen1 pointing at the path gen2 now owns.
+    ledger
+        .record(
+            ObjectKind::TempDir,
+            gen2_temp.root.to_string_lossy().into_owned(),
+            &gen1,
+        )
+        .unwrap();
+
+    let table = FakeTable {
+        boot_id: "boot-1".into(),
+        entries: Mutex::new(
+            [
+                (
+                    1001,
+                    // PID 1001 reused by an unrelated process: must get zero signals!
+                    Ok(Some(ProcessIdentity {
+                        boot_id: "boot-1".into(),
+                        pid: 1001,
+                        start_ticks: 999,
+                        executable: "/bin/unrelated".into(),
+                    })),
+                ),
+                (
+                    2002,
+                    Ok(Some(ProcessIdentity {
+                        boot_id: "boot-1".into(),
+                        pid: 2002,
+                        start_ticks: 222,
+                        executable: "/bin/new-worker".into(),
+                    })),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        signals: Arc::new(Mutex::new(Vec::new())),
+    };
+
+    let first = sweep_once_with_assignments(
+        &node_dir,
+        Some(&runtime),
+        true,
+        &|r, g| r == run && g == 2,
+        &table,
+        now,
+    );
+    assert!(first.errors.is_empty(), "errors: {:?}", first.errors);
+    assert_eq!(first.removed_containers, vec![c1]);
+    assert_eq!(first.removed_volumes, vec![format!("lina-vol-{run}-g1")]);
+    assert_eq!(first.reclaimed_bytes, 4096);
+    assert!(
+        table.signals.lock().unwrap().is_empty(),
+        "zero signals to reused or live PIDs"
+    );
+    assert!(rt_state.join(format!("{c2}.container")).is_file());
+    assert!(gen2_temp.tmp.join("active.txt").is_file());
+    assert!(warm_shared.join("layer.tar").is_file());
+
+    // Second sweep of the previous assignment frees zero bytes.
+    let second = sweep_once_with_assignments(
+        &node_dir,
+        Some(&runtime),
+        true,
+        &|r, g| r == run && g == 2,
+        &table,
+        now,
+    );
+    assert!(second.errors.is_empty(), "errors: {:?}", second.errors);
+    assert_eq!(second.total_removed(), 0);
+    assert_eq!(second.reclaimed_bytes, 0);
+    assert!(rt_state.join(format!("{c2}.container")).is_file());
+    assert!(gen2_temp.tmp.join("active.txt").is_file());
+    assert!(warm_shared.join("layer.tar").is_file());
+}
+
+#[test]
+fn unresolved_process_retains_retryable_entry_while_unrelated_leftovers_are_reclaimed() {
+    let scratch = Scratch::new("reclaim_unresolved_pid");
+    let node_dir = scratch.0.join("node");
+    let rt_state = scratch.0.join("rt_state");
+    fs::create_dir_all(&node_dir).unwrap();
+    fs::create_dir_all(&rt_state).unwrap();
+    let rt_bin = fake_reclaim_runtime(&scratch.0, &rt_state);
+    let runtime = Runtime::new(&rt_bin);
+    let ledger = Ledger::in_folder(&node_dir);
+    let now = unix_now();
+    let run = Uuid::new_v4();
+    let goal = Uuid::new_v4();
+    let owner = Owner::new(run, Some(goal), now + 3600)
+        .unwrap()
+        .with_node(node_id_for_folder(&node_dir))
+        .with_claim_generation(1);
+
+    let temp = prepare_run_temp(&node_dir, &owner).unwrap();
+    fs::write(temp.tmp.join("leftover.txt"), vec![9u8; 128]).unwrap();
+    runtime
+        .create_object(
+            &ledger,
+            &owner,
+            &ObjectSpec::Container {
+                name: container_name_for_gen(run, 1),
+                op: ContainerOp::Create,
+                args: vec!["lina-slot:test".into(), "true".into()],
+            },
+        )
+        .unwrap();
+    ledger
+        .record_process(
+            "pid:3003",
+            &owner,
+            ProcessIdentity {
+                boot_id: "boot-1".into(),
+                pid: 3003,
+                start_ticks: 333,
+                executable: "/bin/worker".into(),
+            },
+        )
+        .unwrap();
+
+    let table = FakeTable {
+        boot_id: "boot-1".into(),
+        entries: Mutex::new(
+            [(
+                3003,
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "unreadable",
+                )),
+            )]
+            .into_iter()
+            .collect(),
+        ),
+        signals: Arc::new(Mutex::new(Vec::new())),
+    };
+
+    let report =
+        sweep_once_with_assignments(&node_dir, Some(&runtime), true, &|_, _| false, &table, now);
+    assert!(table.signals.lock().unwrap().is_empty());
+    assert_eq!(report.removed_containers.len(), 1);
+    assert!(!temp.root.exists());
+    assert_eq!(report.remaining_ids, vec!["pid:3003".to_owned()]);
+    assert!(report.reports.iter().any(|r| {
+        r.phase == ResourcePhase::Reclaiming
+            && r.cleanup_error
+                .as_deref()
+                .is_some_and(|e| e.contains("unreadable"))
+    }));
+    let kept = ledger.read_all().unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].id, "pid:3003");
+    assert_eq!(kept[0].phase, ResourcePhase::Reclaiming);
+}
+
+#[tokio::test]
+async fn cancel_during_extraction_and_startup_busy_volume_holds_capacity_until_removed() {
+    let h = Harness::with_args("reclaim_cancel_busy", &["--lease", LEASE]).await;
+    let scratch = Scratch::new("reclaim_cancel_busy_rt");
+    let rt_state = scratch.0.join("rt_state");
+    let rt_bin = fake_reclaim_runtime(&scratch.0, &rt_state);
+    let rt_str = rt_bin.to_string_lossy().into_owned();
+    let runtime = Runtime::new(&rt_bin);
+    let node_dir = h.dir("cancel-node");
+    let (_, token) = h.join("cancel-box").await;
+    let bin = lina_node::stand_in(&scratch.0);
+
+    // Run 1: cancel during extraction (before tool executes / while preparing).
+    let (goal1, _, run1) = h
+        .queue_one(
+            "Cancel during extraction",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                brief: "sleep 60",
+                ..Default::default()
+            },
+        )
+        .await;
+    let mut runner1 = Runner::start(
+        &node_dir,
+        &h.core,
+        &token,
+        1,
+        &bin,
+        &[
+            "--container-image",
+            "lina-slot:test",
+            "--container-runtime",
+            &rt_str,
+        ],
+    );
+    eventually("extraction ledger entry recorded", async || {
+        Ledger::in_folder(&node_dir)
+            .read_all()
+            .ok()
+            .filter(|entries| entries.iter().any(|e| e.owner.run == run1.0))
+    })
+    .await;
+    let owner1 = Ledger::in_folder(&node_dir)
+        .read_all()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.owner.run == run1.0)
+        .unwrap()
+        .owner;
+    // Attach a busy volume simulating a mid-extraction mount that refuses immediate removal.
+    let busy_vol1 = format!("busy-extract-{}", run1.0);
+    Ledger::in_folder(&node_dir)
+        .record_with_size(ObjectKind::Volume, &busy_vol1, &owner1, 2048)
+        .unwrap();
+    fs::write(
+        rt_state.join(format!("{busy_vol1}.volume")),
+        format!(
+            "{busy_vol1}\t{}\t{}\t{}\t{}\n",
+            owner1.run,
+            owner1.expires,
+            owner1.node.as_deref().unwrap_or_default(),
+            owner1.claim_generation
+        ),
+    )
+    .unwrap();
+    fs::write(rt_state.join(format!("{busy_vol1}.busy")), "").unwrap();
+    h.shared(async |tx| goals::goal_stop(tx, goal1, "cancel extraction").await)
+        .await;
+    runner1.kill();
+
+    let sweep1 = sweep_once_with_assignments(
+        &node_dir,
+        Some(&runtime),
+        true,
+        &|_, _| false,
+        &OsProcessTable,
+        unix_now(),
+    );
+    assert!(sweep1.remaining_ids.contains(&busy_vol1));
+    assert!(
+        Ledger::in_folder(&node_dir)
+            .read_all()
+            .unwrap()
+            .iter()
+            .any(|e| e.id == busy_vol1 && e.phase == ResourcePhase::Reclaiming)
+    );
+    fs::remove_file(rt_state.join(format!("{busy_vol1}.busy"))).unwrap();
+    let sweep1_done = sweep_once_with_assignments(
+        &node_dir,
+        Some(&runtime),
+        true,
+        &|_, _| false,
+        &OsProcessTable,
+        unix_now(),
+    );
+    assert!(sweep1_done.errors.is_empty(), "{:?}", sweep1_done.errors);
+    assert!(sweep1_done.removed_volumes.contains(&busy_vol1));
+    assert_eq!(sweep1_done.reclaimed_bytes, 2048);
+
+    // Run 2: cancel during startup (container created, volume busy), verify capacity held until freed.
+    let (goal2, _, run2) = h
+        .queue_one(
+            "Cancel during startup",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                brief: "sleep 60",
+                ..Default::default()
+            },
+        )
+        .await;
+    let mut runner2 = Runner::start(
+        &node_dir,
+        &h.core,
+        &token,
+        1,
+        &bin,
+        &[
+            "--container-image",
+            "lina-slot:test",
+            "--container-runtime",
+            &rt_str,
+        ],
+    );
+    let c2 = container_name_for_gen(run2.0, 1);
+    eventually("startup container created", async || {
+        rt_state
+            .join(format!("{c2}.container"))
+            .exists()
+            .then_some(())
+    })
+    .await;
+    let owner2 = Ledger::in_folder(&node_dir)
+        .read_all()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.owner.run == run2.0)
+        .unwrap()
+        .owner;
+    let busy_vol2 = format!("busy-start-{}", run2.0);
+    Ledger::in_folder(&node_dir)
+        .record_with_size(ObjectKind::Volume, &busy_vol2, &owner2, 1024)
+        .unwrap();
+    fs::write(
+        rt_state.join(format!("{busy_vol2}.volume")),
+        format!(
+            "{busy_vol2}\t{}\t{}\t{}\t{}\n",
+            owner2.run,
+            owner2.expires,
+            owner2.node.as_deref().unwrap_or_default(),
+            owner2.claim_generation
+        ),
+    )
+    .unwrap();
+    fs::write(rt_state.join(format!("{busy_vol2}.busy")), "").unwrap();
+
+    h.shared(async |tx| goals::goal_stop(tx, goal2, "cancel startup").await)
+        .await;
+    // Wait until sweep tried and kept busy_vol2 in reclaiming phase; runner2 still holds its slot.
+    eventually("busy volume marked reclaiming", async || {
+        Ledger::in_folder(&node_dir)
+            .read_all()
+            .ok()
+            .filter(|entries| {
+                entries
+                    .iter()
+                    .any(|e| e.id == busy_vol2 && e.phase == ResourcePhase::Reclaiming)
+            })
+    })
+    .await;
+    // Queue a third run while busy_vol2 is still held; the single-slot node must not claim it yet.
+    let (_, _, run3) = h
+        .queue_one(
+            "Wait for busy volume",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                brief: "echo after-release > notes.md\nprintf 'result: done\\nstands: ok\\nnext: none\\nartifacts: notes.md\\n\\nDone.\\n' > RESULT.md",
+                done_when: r#"{"nonempty_files": ["notes.md"]}"#,
+                ..Default::default()
+            },
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        h.run_state(run3).await,
+        "queued",
+        "busy volume must hold local capacity until confirmed removed"
+    );
+
+    // Release the busy volume; the next poll sweep frees it and admits run3.
+    fs::remove_file(rt_state.join(format!("{busy_vol2}.busy"))).unwrap();
+    eventually("run3 admitted after busy volume released", async || {
+        (h.run_state(run3).await != "queued").then_some(())
+    })
+    .await;
+    runner2.kill();
+    let _ = fs::remove_dir_all(&rt_state);
+}
+
+#[tokio::test]
+async fn preview_requests_through_claim_expiry_return_404_and_never_restart_listener() {
+    let h = Harness::with_args("reclaim_preview_expiry", &["--lease", "60"]).await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let base = lina_node::base(&h.core).to_owned();
+    let scratch = Scratch::new("reclaim_preview_expiry_srv");
+    let starts_file = scratch.0.join("listener.starts");
+    let brief = format!(
+        "echo start >> '{starts}'\n\
+         mkdir -p \"site$LINA_PREVIEW_BASE\"\n\
+         echo '<p>live</p>' > \"site${{LINA_PREVIEW_BASE}}index.html\"\n\
+         python3 -m http.server \"$LINA_PREVIEW_PORT\" --bind 127.0.0.1 --directory site >/dev/null 2>&1 &\n\
+         until [ -e ../stop ]; do sleep 0.1; done\n",
+        starts = starts_file.display(),
+    );
+    let (_, task, run) = h
+        .queue_one(
+            "preview expiry",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                brief: &brief,
+                needs: Needs {
+                    preview: true,
+                    ..Needs::NONE
+                },
+                ..Default::default()
+            },
+        )
+        .await;
+    let (_, token) = h.join("preview-expiry-box").await;
+    let mut runner = h.runner("preview-expiry-node", &token, 1, &[]);
+
+    eventually("preview offered", async || {
+        let resp = client
+            .get(format!("{base}/api/lina/previews"))
+            .header("x-lina-token", super::server::TOKEN)
+            .send()
+            .await
+            .unwrap();
+        let body: Value = resp.json().await.unwrap();
+        body["previews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["run"] == json!(run.0))
+            .then_some(())
+    })
+    .await;
+
+    let open = client
+        .post(format!("{base}/api/lina/runs/{}/preview", run.0))
+        .header("x-lina-token", super::server::TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(open.status(), StatusCode::OK);
+    let cookie = open.headers()[SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split_once(';')
+        .unwrap()
+        .0
+        .to_owned();
+    let address = open.json::<Value>().await.unwrap()["address"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Set lease_until far ahead so a concurrent background poll (which sets now + 60s)
+    // cannot mask a preview request extending the lease past lease_before.
+    let lease_before: i64 = h
+        .shared(async |tx| {
+            let row = tx
+                .query_one(
+                    "UPDATE goals.runs SET lease_until = now() + interval '10 minutes' WHERE run_id = $1 RETURNING (extract(epoch FROM lease_until) * 1000)::bigint",
+                    &[&run.0],
+                )
+                .await?;
+            Ok(row.get(0))
+        })
+        .await;
+    for _ in 0..3 {
+        let live_resp = client
+            .get(format!("{base}{address}"))
+            .header(COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(live_resp.status(), StatusCode::OK);
+    }
+    let lease_after: i64 = h
+        .shared(async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT (extract(epoch FROM lease_until) * 1000)::bigint FROM goals.runs WHERE run_id = $1",
+                    &[&run.0],
+                )
+                .await?;
+            Ok(row.get(0))
+        })
+        .await;
+    assert!(
+        lease_after <= lease_before,
+        "preview traffic must never renew a claim lease ({lease_after} > {lease_before})"
+    );
+    runner.kill();
+
+    let claim: Uuid = h
+        .shared(async |tx| {
+            let row = tx
+                .query_one(
+                    "UPDATE goals.runs SET lease_until = now() - interval '5 seconds' WHERE run_id = $1 RETURNING claim",
+                    &[&run.0],
+                )
+                .await?;
+            Ok(row.get(0))
+        })
+        .await;
+
+    let expired_resp = client
+        .get(format!("{base}{address}"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(expired_resp.status(), StatusCode::NOT_FOUND);
+
+    let next_resp = client
+        .post(format!("{base}/api/lina/node/runs/{}/preview/next", run.0))
+        .bearer_auth(&token)
+        .header("x-lina-claim", claim.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(next_resp.status(), StatusCode::CONFLICT);
+
+    let list_resp = client
+        .get(format!("{base}/api/lina/previews"))
+        .header("x-lina-token", super::server::TOKEN)
+        .send()
+        .await
+        .unwrap();
+    let list_body: Value = list_resp.json().await.unwrap();
+    assert!(
+        list_body["previews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["run"] != json!(run.0))
+    );
+
+    let starts = fs::read_to_string(&starts_file).unwrap();
+    assert_eq!(
+        starts.lines().count(),
+        1,
+        "no listener may restart: {starts}"
+    );
+    fs::write(h.task_dir("preview-expiry-node", task).join("stop"), "").unwrap();
+}
+
+#[tokio::test]
+async fn cleanup_report_over_authenticated_poll_cannot_submit_run_result() {
+    let h = Harness::with_args("reclaim_poll_report", &["--lease", LEASE]).await;
+    let (_, token) = h.join("reclaim-box").await;
+    let (_, _, run) = h
+        .queue_one(
+            "Report cleanup only",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                brief: "echo running",
+                ..Default::default()
+            },
+        )
+        .await;
+    let client = reqwest::Client::new();
+    let base = lina_node::base(&h.core).to_owned();
+    let facts = crate::facts();
+
+    let first = client
+        .post(format!("{base}/api/lina/node/poll"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "build": lina_core::VERSION,
+            "facts": facts,
+            "room": 1,
+            "tools": ["claude"],
+            "claims": [],
+            "exited": [],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let body: Value = first.json().await.unwrap();
+    let claim_gen = body["prepare"]["claim_generation"].as_i64().unwrap();
+    assert_eq!(claim_gen, 1);
+
+    let valid_report = CleanupReport {
+        run_id: run.0,
+        claim_generation: claim_gen,
+        phase: ResourcePhase::Reclaimed,
+        remaining_ids: Vec::new(),
+        reclaimed_bytes: 512,
+        last_checked_at: unix_now(),
+        cleanup_error: None,
+    };
+    let ok = client
+        .post(format!("{base}/api/lina/node/poll"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "build": lina_core::VERSION,
+            "facts": facts,
+            "room": 0,
+            "tools": ["claude"],
+            "claims": [],
+            "reclaims": [valid_report],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(h.run_state(run).await, "running");
+
+    // Smuggling result/exit_code/cause inside reclaims must be rejected without mutating the run.
+    let smuggled = client
+        .post(format!("{base}/api/lina/node/poll"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "build": lina_core::VERSION,
+            "facts": facts,
+            "room": 0,
+            "tools": ["claude"],
+            "claims": [],
+            "reclaims": [{
+                "run_id": run.0,
+                "claim_generation": claim_gen,
+                "phase": "reclaimed",
+                "remaining_ids": [],
+                "reclaimed_bytes": 0,
+                "last_checked_at": unix_now(),
+                "result": "done",
+                "exit_code": 0,
+                "cause": "exit",
+            }],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(smuggled.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (state, cause, exit_code, result, _) = super::run_info(&h.store, run).await;
+    assert_eq!(state, "running");
+    assert_eq!(cause, "");
+    assert_eq!(exit_code, None);
+    assert_eq!(result, None);
+
+    let negative_gen = client
+        .post(format!("{base}/api/lina/node/poll"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "build": lina_core::VERSION,
+            "facts": facts,
+            "room": 0,
+            "tools": ["claude"],
+            "claims": [],
+            "reclaims": [{
+                "run_id": run.0,
+                "claim_generation": -1,
+                "phase": "reclaimed",
+                "remaining_ids": [],
+                "reclaimed_bytes": 0,
+                "last_checked_at": unix_now(),
+            }],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(negative_gen.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}

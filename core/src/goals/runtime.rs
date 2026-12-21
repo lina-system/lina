@@ -127,7 +127,7 @@ pub(crate) async fn reserve(
         release(tx, claim.run.0, claim.claim.0, machine).await?;
         return Ok(None);
     }
-    let mut prepare = json!({"run":claim.run.0,"claim":claim.claim.0,"task":claim.task.0,"goal":claim.goal.0,"tool":claim.tool,"branch":claim.branch,"branch_pushed":claim.branch_pushed,"branch_at":claim.branch_at,"repo":claim.repo,"base":claim.base,"gpu":claim.gpu,"setup":setup,"kit":kit,"pinned":first,"workspace_head":row.get::<_,Option<String>>("workspace_head")});
+    let mut prepare = json!({"run":claim.run.0,"claim":claim.claim.0,"claim_generation":claim.claim_generation,"task":claim.task.0,"goal":claim.goal.0,"tool":claim.tool,"branch":claim.branch,"branch_pushed":claim.branch_pushed,"branch_at":claim.branch_at,"repo":claim.repo,"base":claim.base,"gpu":claim.gpu,"setup":setup,"kit":kit,"pinned":first,"workspace_head":row.get::<_,Option<String>>("workspace_head")});
     if let Some(size) = row.get::<_, Option<Value>>("reservation") {
         prepare["reservation"] = size;
     }
@@ -263,7 +263,8 @@ pub(crate) async fn accept(
         CASE WHEN r.started_by='person' AND t.branch_holder='owner' THEN t.handed_head END,
         r.resume_revision IS NULL,t.brief,CASE WHEN r.started_by='person' THEN t.branch_start END,
         r.runtime_offer,r.started_runtime,r.start_accepted,
-        coalesce(r.started_scope,r.runtime_offer)->>'write' AS requested_write
+        coalesce(r.started_scope,r.runtime_offer)->>'write' AS requested_write,
+        r.claim_generation
         FROM goals.runs r JOIN goals.tasks t USING(task_id)
         WHERE r.run_id=$1 AND r.claim=$2 AND r.node_id=$3 AND r.state='running'
         AND r.lease_until>clock_timestamp() FOR UPDATE OF r",&[&start.run,&start.claim,&machine]).await? else {return Ok(None)};

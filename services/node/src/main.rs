@@ -22,6 +22,7 @@ mod pressure;
 mod preview;
 mod probe;
 pub mod protocol;
+pub mod reclaim;
 mod runtimes;
 mod seal;
 mod secrets;
@@ -254,10 +255,17 @@ fn resolve_assigned_gpu(probed: &[ProbedGpu], index: u32) -> AssignedGpu {
         })
 }
 
+struct ReclaimingHold {
+    _workspace: Option<Arc<disk::Lease>>,
+    charge: Option<capacity::Charge>,
+    gpu: Option<u32>,
+}
+
 struct Holding {
     _workspace: Option<Arc<disk::Lease>>,
     charge: Option<capacity::Charge>,
     claim: Uuid,
+    claim_generation: i64,
     stop: Option<oneshot::Sender<()>>,
     accepted: Arc<OnceLock<()>>,
     tool: Option<String>,
@@ -284,6 +292,9 @@ struct Runner {
     mac_account: Option<mac_slot::MacAccountConfig>,
     build_cache: Option<build_cache::BuildCacheConfig>,
     active_runs: Arc<Mutex<HashSet<Uuid>>>,
+    active_assignments: Arc<Mutex<HashSet<(Uuid, i64)>>>,
+    reclaiming_holds: Arc<Mutex<HashMap<(Uuid, i64), ReclaimingHold>>>,
+    pending_reclaims: Arc<Mutex<Vec<reclaim::CleanupReport>>>,
     sweep_gate: Arc<tokio::sync::Mutex<()>>,
     tools: Vec<Kept>,
     held: HashMap<Uuid, Holding>,
@@ -296,52 +307,137 @@ struct Runner {
     notes: mpsc::UnboundedSender<(usize, Note)>,
 }
 
-/// Removes `run` from `active_runs` when the drive task finishes, stops, or panics.
+/// Removes `(run, claim_generation)` from active tracking when the drive task finishes, stops, or panics.
 struct ActiveRunGuard {
     run: Uuid,
+    claim_generation: i64,
     active_runs: Arc<Mutex<HashSet<Uuid>>>,
+    active_assignments: Arc<Mutex<HashSet<(Uuid, i64)>>>,
 }
 
 impl Drop for ActiveRunGuard {
     fn drop(&mut self) {
-        self.active_runs
+        let mut assignments = self
+            .active_assignments
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.run);
+            .unwrap_or_else(PoisonError::into_inner);
+        assignments.remove(&(self.run, self.claim_generation));
+        let still_active = assignments.iter().any(|&(r, _)| r == self.run);
+        drop(assignments);
+        if !still_active {
+            self.active_runs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&self.run);
+        }
     }
+}
+
+fn merge_cleanup_reports(
+    pending: &Mutex<Vec<reclaim::CleanupReport>>,
+    incoming: Vec<reclaim::CleanupReport>,
+) {
+    if incoming.is_empty() {
+        return;
+    }
+    let mut guard = pending.lock().unwrap_or_else(PoisonError::into_inner);
+    for report in incoming {
+        if let Some(existing) = guard
+            .iter_mut()
+            .find(|r| r.run_id == report.run_id && r.claim_generation == report.claim_generation)
+        {
+            *existing = report;
+        } else {
+            guard.push(report);
+        }
+    }
+}
+
+fn release_confirmed_holds(
+    folder: &Path,
+    active_assignments: &Mutex<HashSet<(Uuid, i64)>>,
+    reclaiming_holds: &Mutex<HashMap<(Uuid, i64), ReclaimingHold>>,
+    reports: &[reclaim::CleanupReport],
+) {
+    let mut unresolved: HashSet<(Uuid, i64)> = reports
+        .iter()
+        .filter(|r| !r.remaining_ids.is_empty())
+        .map(|r| (r.run_id, r.claim_generation))
+        .collect();
+    // Retain local capacity for any ledger entry that still survives on disk until a sweep clears it.
+    if let Ok(entries) = owner::Ledger::in_folder(folder).read_all() {
+        for entry in entries {
+            unresolved.insert((entry.owner.run, entry.owner.claim_generation));
+        }
+    } else {
+        // If the ledger cannot be read, keep all holds conservatively until the next sweep.
+        return;
+    }
+    let active = active_assignments
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    reclaiming_holds
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|key, _| active.contains(key) || unresolved.contains(key));
+}
+
+struct SweepState {
+    active_runs: Arc<Mutex<HashSet<Uuid>>>,
+    active_assignments: Arc<Mutex<HashSet<(Uuid, i64)>>>,
+    reclaiming_holds: Arc<Mutex<HashMap<(Uuid, i64), ReclaimingHold>>>,
+    pending_reclaims: Arc<Mutex<Vec<reclaim::CleanupReport>>>,
+    sweep_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 async fn run_sweep(
     folder: PathBuf,
     container: Option<slot::ContainerConfig>,
     mac_account: Option<mac_slot::MacAccountConfig>,
-    active_runs: Arc<Mutex<HashSet<Uuid>>>,
-    sweep_gate: Arc<tokio::sync::Mutex<()>>,
+    state: SweepState,
 ) {
-    if container.is_none() && mac_account.is_none() {
-        return;
-    }
+    let SweepState {
+        active_runs,
+        active_assignments,
+        reclaiming_holds,
+        pending_reclaims,
+        sweep_gate,
+    } = state;
     let _gate = sweep_gate.lock().await;
     let _ = tokio::task::spawn_blocking(move || {
-        let is_active = |run: Uuid| {
-            active_runs
+        let is_active_assignment = |run: Uuid, claim_gen: i64| {
+            let assignments = active_assignments
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains(&run)
+                .unwrap_or_else(PoisonError::into_inner);
+            if assignments.contains(&(run, claim_gen)) {
+                return true;
+            }
+            // Legacy entries recorded without claim_generation (0) stay protected while any
+            // generation of that run is active only when the node has no assignment entries for it.
+            claim_gen == 0
+                && !assignments.iter().any(|&(r, _)| r == run)
+                && active_runs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .contains(&run)
         };
+        let mut all_reports = Vec::new();
         if let Some(container) = container {
             let runtime = container.resolve_runtime().ok();
-            let report = slot::sweep_once_with_active(
+            let report = slot::sweep_once_with_assignments(
                 &folder,
                 runtime.as_ref(),
-                &is_active,
+                true,
+                &is_active_assignment,
+                &reclaim::OsProcessTable,
                 slot::unix_now(),
             );
             for err in report.errors {
                 eprintln!("lina-node: sweep: {err}");
             }
-        }
-        if let Some(mac_account) = mac_account {
+            all_reports.extend(report.reports);
+        } else if let Some(mac_account) = mac_account {
             let node_id = owner::node_id_for_folder(&folder);
             let is_active_account = |acct: &str| {
                 active_runs
@@ -350,17 +446,43 @@ async fn run_sweep(
                     .iter()
                     .any(|&r| mac_slot::account_name(&node_id, r) == acct)
             };
-            let report = mac_slot::sweep_once_with_active(
+            let report = mac_slot::sweep_once_with_assignments(
                 &folder,
                 &mac_account,
-                &is_active,
+                &is_active_assignment,
                 &is_active_account,
                 slot::unix_now(),
             );
             for err in report.errors {
                 eprintln!("lina-node: mac sweep: {err}");
             }
+            all_reports.extend(report.reports);
+        } else {
+            let host_rt = if slot::ledger_has_oci_objects(&folder) {
+                slot::default_runtime()
+            } else {
+                None
+            };
+            let report = slot::sweep_once_with_assignments(
+                &folder,
+                host_rt.as_ref(),
+                false,
+                &is_active_assignment,
+                &reclaim::OsProcessTable,
+                slot::unix_now(),
+            );
+            for err in report.errors {
+                eprintln!("lina-node: host sweep: {err}");
+            }
+            all_reports.extend(report.reports);
         }
+        release_confirmed_holds(
+            &folder,
+            &active_assignments,
+            &reclaiming_holds,
+            &all_reports,
+        );
+        merge_cleanup_reports(&pending_reclaims, all_reports);
     })
     .await;
 }
@@ -386,9 +508,20 @@ impl Runner {
     }
 
     fn free_gpus(&mut self) -> Vec<u32> {
-        let held = self.held.values().filter_map(|h| h.gpu);
+        let held: Vec<u32> = self.held.values().filter_map(|h| h.gpu).collect();
+        let reclaiming: Vec<u32> = self
+            .reclaiming_holds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter_map(|h| h.gpu)
+            .collect();
         let proofs = self.tools.iter().filter_map(|k| k.gpu.map(|g| g.index));
-        free_gpus(&self.facts.gpus, held.chain(proofs), &mut self.batches)
+        free_gpus(
+            &self.facts.gpus,
+            held.into_iter().chain(reclaiming).chain(proofs),
+            &mut self.batches,
+        )
     }
 
     async fn fits(&mut self) -> bool {
@@ -423,10 +556,29 @@ impl Runner {
             self.folder.clone(),
             self.container.clone(),
             self.mac_account.clone(),
-            Arc::clone(&self.active_runs),
-            Arc::clone(&self.sweep_gate),
+            SweepState {
+                active_runs: Arc::clone(&self.active_runs),
+                active_assignments: Arc::clone(&self.active_assignments),
+                reclaiming_holds: Arc::clone(&self.reclaiming_holds),
+                pending_reclaims: Arc::clone(&self.pending_reclaims),
+                sweep_gate: Arc::clone(&self.sweep_gate),
+            },
         )
         .await;
+    }
+
+    fn stash_reclaiming_hold(&self, run: Uuid, holding: Holding) {
+        self.reclaiming_holds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                (run, holding.claim_generation),
+                ReclaimingHold {
+                    _workspace: holding._workspace,
+                    charge: holding.charge,
+                    gpu: holding.gpu,
+                },
+            );
     }
 
     async fn poll(&mut self) -> (Duration, Option<Uuid>) {
@@ -475,10 +627,19 @@ impl Runner {
     }
 
     fn charges(&self) -> Vec<capacity::Charge> {
-        self.held
+        let mut out: Vec<capacity::Charge> = self
+            .held
             .values()
             .filter_map(|h| h.charge.clone())
-            .collect()
+            .collect();
+        out.extend(
+            self.reclaiming_holds
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+                .filter_map(|h| h.charge.clone()),
+        );
+        out
     }
 
     async fn start(&mut self, given: Given) -> bool {
@@ -570,6 +731,7 @@ impl Runner {
                 _workspace: workspace.clone(),
                 charge: grant.as_ref().map(|(_, _, charge)| charge.clone()),
                 claim: given.claim,
+                claim_generation: given.claim_generation,
                 stop: Some(stop),
                 accepted: Arc::clone(&accepted),
                 tool: given.tool.clone(),
@@ -587,7 +749,11 @@ impl Runner {
         );
         let warm = self.warm.clone();
         let active_runs = Arc::clone(&self.active_runs);
+        let active_assignments = Arc::clone(&self.active_assignments);
+        let reclaiming_holds = Arc::clone(&self.reclaiming_holds);
+        let pending_reclaims = Arc::clone(&self.pending_reclaims);
         let sweep_gate = Arc::clone(&self.sweep_gate);
+        let claim_generation = given.claim_generation;
         {
             // Serialize run registration with any in-flight sweep so newly started runs cannot be
             // reclaimed by a concurrent after-run sweep.
@@ -596,6 +762,10 @@ impl Runner {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(run);
+            active_assignments
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert((run, claim_generation));
         }
         let (core, reported) = (Arc::clone(&self.core), self.reported.clone());
         let before = self.drives.remove(&task);
@@ -606,7 +776,9 @@ impl Runner {
         let drive = tokio::spawn(async move {
             let guard = ActiveRunGuard {
                 run,
+                claim_generation,
                 active_runs: Arc::clone(&active_runs),
+                active_assignments: Arc::clone(&active_assignments),
             };
             if let Some(before) = before {
                 let _ = before.await;
@@ -628,7 +800,19 @@ impl Runner {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             drop(guard);
-            run_sweep(folder, container, mac_account, active_runs, sweep_gate).await;
+            run_sweep(
+                folder,
+                container,
+                mac_account,
+                SweepState {
+                    active_runs,
+                    active_assignments,
+                    reclaiming_holds,
+                    pending_reclaims,
+                    sweep_gate,
+                },
+            )
+            .await;
             // A cancelled preparation can leave `held` before its drive finishes.
             drop(workspace);
             let Some(pending) = pending else {
@@ -718,7 +902,9 @@ impl Runner {
                         if self.held.get(&done.run).is_none_or(|h| h.claim != done.claim) {
                             continue;
                         }
-                        self.held.remove(&done.run);
+                        if let Some(removed) = self.held.remove(&done.run) {
+                            self.stash_reclaiming_hold(done.run, removed);
+                        }
                         self.sweep().await;
                         break;
                     }
@@ -807,7 +993,17 @@ impl PollDriver for Runner {
                 l.pressure == Pressure::Ok && (l.avail_cpus > 0.0 || !self.facts.gpus.is_empty())
             }));
         }
-        let avail = room(&self.facts, self.held.values().map(|h| h.gpu));
+        let reclaiming_gpus: Vec<Option<u32>> = self
+            .reclaiming_holds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|h| h.gpu)
+            .collect();
+        let avail = room(
+            &self.facts,
+            self.held.values().map(|h| h.gpu).chain(reclaiming_gpus),
+        );
         // Poll with room=0 when full so held leases still renew.
         if avail > 0 && !self.fits().await {
             0
@@ -840,6 +1036,11 @@ impl PollDriver for Runner {
                 claim: h.claim,
             })
             .collect();
+        let reclaims = self
+            .pending_reclaims
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let sent = std::time::Instant::now();
         let answer = match self
             .core
@@ -848,8 +1049,7 @@ impl PollDriver for Runner {
                 avail,
                 (&gpus, self.live.as_ref()),
                 (&names, &failing),
-                &claims,
-                self.exits.pending(),
+                (&claims, &reclaims, self.exits.pending()),
             )
             .await
         {
@@ -863,6 +1063,12 @@ impl PollDriver for Runner {
                 return PollStep::Error;
             }
         };
+        if !reclaims.is_empty() {
+            self.pending_reclaims
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|cur| !reclaims.contains(cur));
+        }
         self.pressure.latency(sent.elapsed());
         if let Err(e) = self.exits.acknowledged() {
             eprintln!("lina-node: could not clear worker exits: {e}");
@@ -874,8 +1080,11 @@ impl PollDriver for Runner {
             {
                 let _ = stop.send(());
                 // A released preparation can be reassigned while its reply is still in flight.
-                if h.accepted.get().is_none() {
-                    self.held.remove(&run);
+                // Hold its local capacity until a sweep confirms all objects are removed.
+                if h.accepted.get().is_none()
+                    && let Some(removed) = self.held.remove(&run)
+                {
+                    self.stash_reclaiming_hold(run, removed);
                 }
             }
         }
@@ -1481,6 +1690,9 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         mac_account,
         build_cache,
         active_runs: Arc::new(Mutex::new(HashSet::new())),
+        active_assignments: Arc::new(Mutex::new(HashSet::new())),
+        reclaiming_holds: Arc::new(Mutex::new(HashMap::new())),
+        pending_reclaims: Arc::new(Mutex::new(Vec::new())),
         sweep_gate: Arc::new(tokio::sync::Mutex::new(())),
         tools,
         held: HashMap::new(),
