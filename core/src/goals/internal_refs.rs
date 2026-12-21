@@ -382,22 +382,26 @@ pub fn find_internal_refs(text: &str) -> Vec<FoundRef> {
     found
 }
 
-/// Checks whether `owner_text` contains `needle` with safe boundaries (allowing Korean particles to follow).
+/// Checks whether `owner_text` contains the complete reference token `needle` (not a prefix of a
+/// longer path, branch, id, or number token; trailing sentence punctuation and Korean particles pass).
 fn owner_used_ref(owner_text: &str, needle: &str) -> bool {
-    let hay = owner_text.to_lowercase();
+    let hay = mask_addresses(owner_text).to_lowercase();
     let pat = needle.to_lowercase();
     let mut from = 0;
     while let Some(offset) = hay[from..].find(&pat) {
         let start = from + offset;
         let end = start + pat.len();
-        let before_ok = hay[..start]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
-        let after_ok = hay[end..]
-            .chars()
-            .next()
-            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '/');
+        let before_ok = hay[..start].chars().next_back().is_none_or(|c| {
+            !matches!(c, '_' | '/' | '-' | '.' | '\\') && !c.is_ascii_alphanumeric()
+        });
+        let mut after = hay[end..].chars();
+        let after_ok = match after.next() {
+            None => true,
+            Some('.') => after
+                .next()
+                .is_none_or(|c| !matches!(c, '_' | '/' | '-' | '\\') && !c.is_ascii_alphanumeric()),
+            Some(c) => !matches!(c, '_' | '/' | '-' | '\\') && !c.is_ascii_alphanumeric(),
+        };
         if before_ok && after_ok {
             return true;
         }
@@ -592,9 +596,13 @@ mod tests {
 
     #[test]
     fn excuses_only_exact_references_the_person_used() {
-        let owner = ["Please fix /srv/app/config.toml and check task 2"];
+        let owner = [
+            "Please fix /srv/app/config.toml. Check task 2 and /srv/app/config.toml.bak, feat/1768-backup, and https://example.com/feat/42-demo",
+        ];
         assert!(unspoken_internal_refs("Update /srv/app/config.toml", &owner).is_empty());
         assert!(unspoken_internal_refs("Confirm task 2 details", &owner).is_empty());
+        assert!(unspoken_internal_refs("Update /srv/app/config.toml.bak", &owner).is_empty());
+        assert!(unspoken_internal_refs("Check feat/1768-backup", &owner).is_empty());
         assert_eq!(
             unspoken_internal_refs("Confirm task 20 details", &owner).len(),
             1
@@ -603,6 +611,18 @@ mod tests {
             unspoken_internal_refs("Update /srv/app/config.toml/extra", &owner).len(),
             1
         );
+        assert_eq!(unspoken_internal_refs("Check feat/1768", &owner).len(), 1);
+        assert_eq!(
+            unspoken_internal_refs("Check feat/42-demo", &owner).len(),
+            1
+        );
+        let bak_only = ["Restore /srv/app/config.toml.bak"];
+        assert_eq!(
+            unspoken_internal_refs("Update /srv/app/config.toml", &bak_only).len(),
+            1
+        );
+        let ko_particle = ["/srv/app/config.toml를 확인해줘"];
+        assert!(unspoken_internal_refs("Update /srv/app/config.toml", &ko_particle).is_empty());
     }
 
     #[test]
