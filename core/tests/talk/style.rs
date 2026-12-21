@@ -7,8 +7,8 @@ use super::*;
 use lina_core::memory::briefing::Briefing;
 use lina_core::memory::style::{self, BehaviorCode, GoalContext, StateContext, StyleContext, TimeContext};
 
-const RULES_HEADING: &str = "## The person's fixed rules";
-const PERSON_HEADING: &str = "## The person";
+const RULES_HEADING: &str = "## The person's fixed rules\n";
+const PERSON_HEADING: &str = "## The person\n";
 
 #[tokio::test]
 async fn rule_refuses_partial_and_reworded_sentences_and_accepts_verbatim_sentence() {
