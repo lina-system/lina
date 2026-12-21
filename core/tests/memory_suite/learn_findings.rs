@@ -2059,15 +2059,26 @@ async fn refinement_review_omits_copied_previous_summary_and_withdrawal_strips_l
             .unwrap_or("")
             .contains("SOURCE-A-SUMMARY-SECRET")
     );
-    for rev_id in [r2.review_id, legacy_rev] {
-        let finding_json: Value = q1!(
-            o,
-            "SELECT finding FROM learning.reviews WHERE review_id = $1",
-            rev_id
-        );
-        assert!(finding_json.get("previous_summary").is_none());
-        assert!(!finding_json.to_string().contains("SOURCE-A-SUMMARY-SECRET"));
-    }
+    let r2_finding_after: Option<Value> = q1!(
+        o,
+        "SELECT finding FROM learning.reviews WHERE review_id = $1",
+        r2.review_id
+    );
+    assert!(
+        r2_finding_after.is_none(),
+        "r2 saw v1 summary backed by source A so withdrawal scrubs r2"
+    );
+    let legacy_finding_after: Value = q1!(
+        o,
+        "SELECT finding FROM learning.reviews WHERE review_id = $1",
+        legacy_rev
+    );
+    assert!(legacy_finding_after.get("previous_summary").is_none());
+    assert!(
+        !legacy_finding_after
+            .to_string()
+            .contains("SOURCE-A-SUMMARY-SECRET")
+    );
 }
 
 #[tokio::test]
@@ -3577,17 +3588,14 @@ async fn partial_withdrawal_scrubs_title_derived_finding_key_from_prompt_and_rev
     eq!(status_after, "active");
     eq!(key_after, expected_key);
 
-    let r2_finding: Value = q1!(
+    let r2_finding: Option<Value> = q1!(
         o,
         "SELECT finding FROM learning.reviews WHERE review_id = $1",
         r2.review_id
     );
-    eq!(r2_finding["finding_key"], json!(expected_key));
     assert!(
-        !r2_finding
-            .to_string()
-            .to_lowercase()
-            .contains("sourceonesecret")
+        r2_finding.is_none(),
+        "r2 saw v1 key derived from source 1 so withdrawal clears r2"
     );
 
     // Subsequent review input sees only the scrubbed key.
@@ -3717,4 +3725,246 @@ async fn selective_revert_restores_deleted_passage_at_original_position() {
     );
     let r8 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 8).await }.unwrap();
     eq!(r8.steps, vec!["prepare", "validate", "Owner publish"]);
+}
+
+#[tokio::test]
+async fn deferred_and_inflight_reviews_withdraw_when_rendered_existing_finding_loses_source() {
+    let db = db_init("learn_existing_finding_deps", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 4).await;
+    let agent = AgentId::new("alpha");
+    let conv_a = open_conv(&o, "alpha", "app").await;
+    let conv_b = open_conv(&o, "alpha", "goal").await;
+    let conv_c = open_conv(&o, "alpha", "goal").await;
+    let conv_d = open_conv(&o, "alpha", "goal").await;
+    let conv_e = open_conv(&o, "alpha", "goal").await;
+    let conv_f = open_conv(&o, "alpha", "goal").await;
+
+    let (_, src_a, sp_a, _) =
+        seed_source_span(&o, &s, "alpha", conv_a, "efd-a", "Source A secret", 0, 15).await;
+    let (_, _, sp_b, _) =
+        seed_source_span(&o, &s, "alpha", conv_b, "efd-b", "Source B clean", 0, 14).await;
+    let (_, _, sp_c, key_c) =
+        seed_source_span(&o, &s, "alpha", conv_c, "efd-c", "Queue C clean", 0, 13).await;
+    let (_, _, sp_d, key_d) =
+        seed_source_span(&o, &s, "alpha", conv_d, "efd-d", "Queue D clean", 0, 13).await;
+    let (_, src_e, sp_e, _) =
+        seed_source_span(&o, &s, "alpha", conv_e, "efd-e", "Source E secret", 0, 15).await;
+    let (_, _, sp_f, _) =
+        seed_source_span(&o, &s, "alpha", conv_f, "efd-f", "Source F clean", 0, 14).await;
+
+    let ab_passages = json!([
+        {"id":"summary","field":"summary","text":"FINDING-A-SUMMARY-SECRET","by":"review","span_ids":[sp_a, sp_b]},
+    ]);
+    let ef_passages = json!([
+        {"id":"summary","field":"summary","text":"FINDING-E-INFLIGHT-SECRET","by":"review","span_ids":[sp_e, sp_f]},
+    ]);
+    let (fid_ab, fid_ef): (Uuid, Uuid) = sc! { &s, "alpha", |tx| {
+        let f1: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('existing-ab-key', NULL, 'AB finding', $1, NULL)",
+            &[&ab_passages],
+        ).await?.get(0);
+        let f2: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('existing-ef-key', NULL, 'EF finding', $1, NULL)",
+            &[&ef_passages],
+        ).await?.get(0);
+        Ok((f1, f2))
+    }};
+
+    // Part A: deferred review queued by C/D sees AB finding summary and quotes it in rationale.
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "efd-ev-c1",
+        &conv_c.to_string(),
+        &key_c,
+        "sub:efd:c1",
+        "C1",
+        &[sp_c],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "efd-ev-d1",
+            &conv_d.to_string(),
+            &key_d,
+            "sub:efd:d1",
+            "D1",
+            &[sp_d],
+        )
+        .await
+    );
+    let magpie1 = Magpie::start(vec![reply(
+        "deferred",
+        "no_reusable_pattern",
+        "Overlaps with FINDING-A-SUMMARY-SECRET.",
+        None,
+    )]);
+    let gw1 = lina_core::model::Magpie::new(&magpie1.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let mut t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_791_000_000);
+    let StepOutcome::Settled(r1) = learn::step_at(&s, &gw1, &agent, t).await.unwrap() else {
+        panic!("expected deferred review");
+    };
+    eq!(r1.status, ReviewStatus::Deferred);
+    assert!(r1.rationale.contains("FINDING-A-SUMMARY-SECRET"));
+    assert!(user_prompt(&magpie1.requests()[0].body).contains("FINDING-A-SUMMARY-SECRET"));
+    eq!(
+        cnt!(
+            o,
+            "learning.review_spans WHERE review_id = $1 AND span_id = $2",
+            r1.review_id,
+            sp_a
+        ),
+        1
+    );
+
+    crate::forget::insert_turn_msg(
+        &o,
+        conv_a,
+        "alpha",
+        "running",
+        "alpha:efd-forget-a",
+        Some("person:owner"),
+        &format!("Forget source:{src_a}."),
+    )
+    .await;
+    let forget_a: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:efd-forget-a'"
+    );
+    forget::run(
+        &s,
+        None,
+        &agent,
+        forget_a,
+        &[TargetRef::Source(src_a)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    // C/D evidence survived, AB finding is withdrawn, and the deferred review rationale is scrubbed.
+    eq!(cnt!(o, "learning.evidence"), 2);
+    let ab_status: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid_ab
+    );
+    eq!(ab_status, "withdrawn");
+    let (st1, rc1, rat1, find1): (String, String, String, Option<Value>) = {
+        let r = o
+            .query_one(
+                "SELECT status, reason_code, rationale, finding FROM learning.reviews WHERE review_id = $1",
+                &[&r1.review_id],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1), r.get(2), r.get(3))
+    };
+    eq!(st1, "deferred");
+    eq!(rc1, "evidence_withdrawn");
+    eq!(rat1, "");
+    assert!(find1.is_none());
+
+    // Part B: in-flight review queued by C/D sees EF finding summary; forgetting E mid-flight
+    // discards the late reply with evidence_withdrawn.
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "efd-ev-c2",
+        &conv_c.to_string(),
+        &key_c,
+        "sub:efd:c2",
+        "C2",
+        &[sp_c],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "efd-ev-d2",
+            &conv_d.to_string(),
+            &key_d,
+            "sub:efd:d2",
+            "D2",
+            &[sp_d],
+        )
+        .await
+    );
+    let (release, gate) = mpsc::channel();
+    let magpie2 = Magpie::start(vec![Reply::Gated(
+        vec![
+            json!({
+                "outcome": "deferred",
+                "reason_code": "no_reusable_pattern",
+                "rationale": "Inflight saw FINDING-E-INFLIGHT-SECRET.",
+                "finding": null,
+            })
+            .to_string(),
+        ],
+        gate,
+    )]);
+    let gw2 = lina_core::model::Magpie::new(&magpie2.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    t += COOLDOWN;
+    let s_bg = s.clone();
+    let agent_bg = agent.clone();
+    let step_task = tokio::spawn(async move { learn::step_at(&s_bg, &gw2, &agent_bg, t).await });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while magpie2.requests().is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "review request never reached mock gateway"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(user_prompt(&magpie2.requests()[0].body).contains("FINDING-E-INFLIGHT-SECRET"));
+
+    crate::forget::insert_turn_msg(
+        &o,
+        conv_e,
+        "alpha",
+        "running",
+        "alpha:efd-forget-e",
+        Some("person:owner"),
+        &format!("Forget source:{src_e}."),
+    )
+    .await;
+    let forget_e: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:efd-forget-e'"
+    );
+    forget::run(
+        &s,
+        None,
+        &agent,
+        forget_e,
+        &[TargetRef::Source(src_e)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    release.send(()).unwrap();
+
+    let StepOutcome::Settled(r2) = step_task.await.unwrap().unwrap() else {
+        panic!("expected settled inflight review");
+    };
+    eq!(r2.status, ReviewStatus::Deferred);
+    eq!(r2.reason_code, "evidence_withdrawn");
+    eq!(r2.rationale, "");
+    assert!(r2.finding.is_none());
+    let ef_status: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid_ef
+    );
+    eq!(ef_status, "withdrawn");
+    eq!(cnt!(o, "learning.evidence"), 4);
 }

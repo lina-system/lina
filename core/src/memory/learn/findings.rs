@@ -9,7 +9,20 @@ use uuid::Uuid;
 use crate::store::{StoreError, Transaction};
 
 const LIST_ACTIVE_SUMMARIES: &str =
-    "SELECT f.finding_id, f.finding_key, f.current_version, v.summary
+    "SELECT f.finding_id, f.finding_key, f.current_version, v.summary,
+            coalesce((
+                SELECT array_agg(DISTINCT fvs.span_id ORDER BY fvs.span_id)
+                FROM memory.finding_version_spans AS fvs
+                WHERE fvs.finding_id = f.finding_id
+                  AND fvs.agent_id = f.agent_id
+                  AND (
+                      fvs.version = f.current_version
+                      OR (
+                          fvs.version = 1
+                          AND f.finding_key <> ('withdrawn:' || f.finding_id::text)
+                      )
+                  )
+            ), '{}') AS span_ids
     FROM memory.findings AS f
     JOIN memory.finding_versions AS v
       ON v.finding_id = f.finding_id AND v.version = f.current_version
@@ -61,6 +74,8 @@ pub struct FindingSummary {
     pub finding_key: String,
     pub version: i32,
     pub summary: String,
+    #[serde(default)]
+    pub span_ids: Vec<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -343,6 +358,7 @@ pub(super) async fn list_active_summaries(
             finding_key: row.get(1),
             version: row.get(2),
             summary: row.get(3),
+            span_ids: row.get(4),
         })
         .collect())
 }

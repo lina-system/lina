@@ -240,6 +240,23 @@ pub struct ShownIds {
     pub source_keys: HashSet<String>,
     pub notebook_ids: HashSet<Uuid>,
     pub finding_ids: HashSet<Uuid>,
+    /// Backing spans for rendered existing finding summaries/keys (withdrawal dependencies only,
+    /// not citable raw spans).
+    pub finding_span_ids: HashSet<i64>,
+}
+
+impl ShownIds {
+    fn tracked_span_ids(&self) -> Vec<i64> {
+        let mut set: HashSet<i64> = self
+            .span_ids
+            .iter()
+            .copied()
+            .chain(self.finding_span_ids.iter().copied())
+            .collect();
+        let mut out: Vec<i64> = set.drain().collect();
+        out.sort_unstable();
+        out
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -685,6 +702,9 @@ pub fn build_input_with_context(
             out.push_str(&line);
             findings_heading_written = true;
             shown_ids.finding_ids.insert(finding.finding_id);
+            shown_ids
+                .finding_span_ids
+                .extend(finding.span_ids.iter().copied());
         }
     }
 
@@ -1109,17 +1129,13 @@ async fn claim_review(
     if live_count != ids.len() {
         return Ok(ClaimState::Idle);
     }
-    let shown_spans: Vec<i64> = {
-        let mut v: Vec<i64> = shown_ids.span_ids.iter().copied().collect();
-        v.sort_unstable();
-        v
-    };
-    if !shown_spans.is_empty() {
+    let tracked_spans = shown_ids.tracked_span_ids();
+    if !tracked_spans.is_empty() {
         let live_spans: i64 = tx
-            .query_one(COUNT_LIVE_SPANS, &[&shown_spans])
+            .query_one(COUNT_LIVE_SPANS, &[&tracked_spans])
             .await?
             .get(0);
-        if live_spans as usize != shown_spans.len() {
+        if live_spans as usize != tracked_spans.len() {
             return Ok(ClaimState::Idle);
         }
     }
@@ -1147,8 +1163,8 @@ async fn claim_review(
     )
     .await?;
     tx.execute(MARK_SHOWN, &[&review_id, &ids]).await?;
-    if !shown_spans.is_empty() {
-        tx.execute(RECORD_REVIEW_SPANS, &[&review_id, &shown_spans])
+    if !tracked_spans.is_empty() {
+        tx.execute(RECORD_REVIEW_SPANS, &[&review_id, &tracked_spans])
             .await?;
     }
     tx.execute(CLAIM_QUEUE, &[&queue_id, &claim, &review_id, &lease_until])
@@ -1251,7 +1267,7 @@ async fn settle_review(
         .iter()
         .filter(|row| live.contains(&row.evidence_id))
         .collect();
-    let expected_spans = prepared.shown_ids.span_ids.len();
+    let expected_spans = prepared.shown_ids.tracked_span_ids().len();
     let live_spans: i64 = if expected_spans == 0 {
         0
     } else {
