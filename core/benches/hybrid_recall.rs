@@ -348,6 +348,22 @@ fn write_stand_in_script(dir: &Path, timing_dir: &Path, cmd_dir: &Path) -> PathB
     script
 }
 
+async fn wait_for_stand_in_record(timing_dir: &Path, tag: &str) -> Result<StandInRecord, String> {
+    let rec_path = timing_dir.join(format!("{tag}.json"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(raw) = fs::read_to_string(&rec_path)
+            && let Ok(rec) = serde_json::from_str::<StandInRecord>(&raw)
+        {
+            return Ok(rec);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("timed out reading stand-in record for {tag}"));
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 struct BenchCore {
     child: process::Child,
     agents: String,
@@ -439,19 +455,7 @@ impl BenchCore {
         if !resp.contains("event: done") && !resp.contains("event: run.completed") {
             return Err(format!("turn {tag} did not complete: {resp}"));
         }
-        let rec_path = self.timing_dir.join(format!("{tag}.json"));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Ok(raw) = fs::read_to_string(&rec_path)
-                && let Ok(rec) = serde_json::from_str::<StandInRecord>(&raw)
-            {
-                return Ok(rec);
-            }
-            if Instant::now() >= deadline {
-                return Err(format!("timed out reading stand-in record for {tag}"));
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        wait_for_stand_in_record(&self.timing_dir, tag).await
     }
 
     fn terminate(&mut self) {
@@ -1839,15 +1843,19 @@ async fn run_cutover_and_refusal(script_dir: &Path) -> Value {
     }
     let _ = release_tx.send(());
     let _ = talk_task.await;
-    let rec: StandInRecord =
-        serde_json::from_str(&fs::read_to_string(timing_dir.join("cut-1.json")).unwrap()).unwrap();
-    let parsed: Value = serde_json::from_str(&rec.tool_result_text).unwrap_or_default();
-    let mut cut_refs = hit_refs(&parsed);
-    cut_refs.sort();
-    if cut_refs != ["msg:alpha:new-1", "msg:alpha:new-2"] {
-        errors.push(format!(
-            "cutover: expected new index hits, got {cut_refs:?}"
-        ));
+    let mut cut_refs = Vec::new();
+    match wait_for_stand_in_record(&timing_dir, "cut-1").await {
+        Ok(rec) => {
+            let parsed: Value = serde_json::from_str(&rec.tool_result_text).unwrap_or_default();
+            cut_refs = hit_refs(&parsed);
+            cut_refs.sort();
+            if cut_refs != ["msg:alpha:new-1", "msg:alpha:new-2"] {
+                errors.push(format!(
+                    "cutover: expected new index hits, got {cut_refs:?}"
+                ));
+            }
+        }
+        Err(e) => errors.push(format!("cutover: {e}")),
     }
     let search_reqs: Vec<Request> = gw
         .embedding_requests()
