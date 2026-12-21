@@ -1636,38 +1636,30 @@ async fn keeper_persona_and_memory_across_conv_goals_workers_resume_and_permissi
     })
     .await;
 
-    let mut tasks = Vec::new();
-    for (idx, g) in goal_ids.iter().enumerate() {
-        let task = store
-            .scoped(&AgentId::new("alpha"), async |tx| {
-                let t = goals::plan_change(
-                    tx,
-                    *g,
-                    &[other_task(
-                        &format!("Goal {} task", idx + 1),
-                        "Do scoped work only.",
-                    )],
-                    &[],
-                )
-                .await?[0];
-                if idx == 0 {
-                    goals::run_queue(
-                        tx,
-                        t,
-                        NewRun {
-                            brief: "Do scoped work only.",
-                            started_by: StartedBy::Plan,
-                            tool: Some("lina-engine"),
-                        },
-                    )
-                    .await?;
-                }
-                Ok(t)
-            })
-            .await
-            .unwrap();
-        tasks.push(task);
-    }
+    // Plan only one task before resume so the goal driver cannot queue a competing run ahead of it.
+    let first_task_id = store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let t = goals::plan_change(
+                tx,
+                goal_ids[0],
+                &[other_task("Goal 1 task", "Do scoped work only.")],
+                &[],
+            )
+            .await?[0];
+            goals::run_queue(
+                tx,
+                t,
+                NewRun {
+                    brief: "Do scoped work only.",
+                    started_by: StartedBy::Plan,
+                    tool: Some("lina-engine"),
+                },
+            )
+            .await?;
+            Ok(t)
+        })
+        .await
+        .unwrap();
 
     // Claim new worker, record PROGRESS.md, lose run, re-queue and claim resumed worker.
     let new_worker = poll_worker(&core, "tok-keeper").await;
@@ -1680,6 +1672,7 @@ async fn keeper_persona_and_memory_across_conv_goals_workers_resume_and_permissi
         .await
         .unwrap()
         .get(0);
+    assert_eq!(first_task, first_task_id.0);
     owner
         .execute(
             "INSERT INTO goals.run_activity (run_id, seq, kind, at, data)
@@ -1698,21 +1691,40 @@ async fn keeper_persona_and_memory_across_conv_goals_workers_resume_and_permissi
                 &[&first_run],
             )
             .await?;
-            goals::run_queue(
+            let queued = goals::run_queue(
                 tx,
                 goals::TaskId(first_task),
                 NewRun {
-                    brief: "Do scoped work only.",
+                    brief: "Resumed scoped work.",
                     started_by: StartedBy::Plan,
                     tool: Some("lina-engine"),
                 },
             )
             .await?;
+            assert!(queued.is_some(), "expected resumed run for first_task");
             Ok(())
         })
         .await
         .unwrap();
-    let resumed_worker = poll_worker(&core, "tok-keeper").await;
+    let resumed_worker = loop {
+        let candidate = poll_worker(&core, "tok-keeper").await;
+        if candidate["worker"]["brief"]
+            .as_str()
+            .is_some_and(|b| b.contains("Resumed scoped work."))
+        {
+            break candidate;
+        }
+    };
+    let resumed_run = Uuid::parse_str(resumed_worker["run"].as_str().unwrap()).unwrap();
+    let resumed_task: Uuid = owner
+        .query_one(
+            "SELECT task_id FROM goals.runs WHERE run_id = $1",
+            &[&resumed_run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(resumed_task, first_task);
 
     let opens = stand_in.of("open");
     let conv_sys = opens
