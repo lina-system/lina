@@ -2350,3 +2350,145 @@ async fn forget_in_alpha_rebuilds_running_beta_goal_waiting_on_tool() {
     );
     has! { hits.iter().find(|h| h["ref"] == kept_ref).unwrap()["excerpt"].as_str().unwrap(); FACT_KEPT };
 }
+
+#[tokio::test]
+async fn forget_in_alpha_revalidates_inflight_beta_search_before_delivery() {
+    const FACT_GONE: &str = "Rowan keeps jasper keys in the boathouse.";
+    const FACT_KEPT: &str = "Rowan keeps jasper chimes by the door.";
+    let (db, _, _) = start_agents("talk_forget_inflight_search", &["alpha", "beta"], vec![]);
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-gone', '*', 'concept', 'Boathouse', ''),
+                ('page-kept', '*', 'concept', 'Door', '')",
+        &[],
+    )
+    .await;
+    let gone_id = line(&db, "page-gone", "agent", FACT_GONE).await;
+    let _kept_id = line(&db, "page-kept", "agent", FACT_KEPT).await;
+    let gone_ref = format!("line:{gone_id}");
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search_inflight", search {"query": "jasper"}),
+            says("Checked jasper notes."),
+        },
+    );
+
+    let setup = owner(&db).await;
+    setup
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'alpha', 'app', 'sys')
+             ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING",
+            &[&uuid::Uuid::new_v4()],
+        )
+        .await
+        .unwrap();
+    let alpha_conv: uuid::Uuid = setup
+        .query_one(
+            "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let alpha_turn = uuid::Uuid::new_v4();
+    setup
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, 'alpha', $2, 'running', 'test-model', 'medium')",
+            &[&alpha_turn, &alpha_conv],
+        )
+        .await
+        .unwrap();
+    let order_text = format!("Forget {gone_ref}.");
+    let alpha_order: i64 = setup
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+             VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'owner', 'owner', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now())
+             RETURNING message_id",
+            &[&format!("owner:alpha:{gone_id}"), &alpha_conv.to_string(), &alpha_turn, &order_text],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    // Pause beta inside Host::tool_call's DONE write after search already fetched FACT_GONE into memory.
+    setup
+        .batch_execute(
+            "CREATE FUNCTION talk.hold_inflight_done() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.call_id = 'call_search_inflight' AND NEW.state = 'done' THEN
+                     PERFORM pg_advisory_xact_lock(177301);
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER hold_inflight_done BEFORE UPDATE ON talk.tool_calls
+                 FOR EACH ROW EXECUTE FUNCTION talk.hold_inflight_done();",
+        )
+        .await
+        .unwrap();
+
+    let blocker = owner(&db).await;
+    blocker
+        .batch_execute("SELECT pg_advisory_lock(177301);")
+        .await
+        .unwrap();
+    let watcher = owner(&db).await;
+    let alpha_conn = owner(&db).await;
+
+    let beta_turn = post(&core, "beta", "Search jasper.");
+    let alpha_forget = async {
+        until("beta blocked inside DONE write after search", || async {
+            let waiting: i64 = watcher
+                .query_one(
+                    "SELECT count(*) FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+                     WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            (waiting >= 1).then_some(())
+        })
+        .await;
+        // Alpha forgets FACT_GONE while beta's search result exists only in memory.
+        alpha_conn
+            .batch_execute(
+                "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+            )
+            .await
+            .unwrap();
+        let outcome: String = alpha_conn
+            .query_one(
+                "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+                &[&gone_id, &alpha_order],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        alpha_conn.batch_execute("COMMIT").await.unwrap();
+        assert_eq!(outcome, "forgotten");
+        blocker
+            .batch_execute("SELECT pg_advisory_unlock(177301);")
+            .await
+            .unwrap();
+    };
+    let (beta_frames, ()) = tokio::join!(beta_turn, alpha_forget);
+    done(&beta_frames);
+
+    let next_req = m.requests().last().unwrap().clone();
+    let next_body = next_req.body.to_string();
+    lacks! { &next_body; FACT_GONE };
+    has! { &next_body; FACT_KEPT };
+    let stored: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_search_inflight'",
+        &[],
+    )
+    .await;
+    lacks! { &stored; FACT_GONE };
+    has! { &stored; FACT_KEPT };
+}

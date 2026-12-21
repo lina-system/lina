@@ -1633,6 +1633,34 @@ fn folder(services: &Services, turn: &Turn, workdir: Option<String>) -> PathBuf 
         })
 }
 
+async fn load_forget_mark(store: &crate::store::Store, turn: &Turn) -> Result<(i64, i64), Failure> {
+    turn.scoped(store, async |tx| crate::memory::forget::mark(tx).await)
+        .await
+        .map_err(Failure::store)
+}
+
+struct PendingSearch(Option<(crate::memory::recall::Session, String)>);
+
+impl PendingSearch {
+    fn rollback(&self) {
+        if let Some((recall, call_id)) = &self.0 {
+            recall.rollback_call(call_id);
+        }
+    }
+
+    fn commit(mut self) {
+        if let Some((recall, call_id)) = self.0.take() {
+            recall.commit_call(&call_id);
+        }
+    }
+}
+
+impl Drop for PendingSearch {
+    fn drop(&mut self) {
+        self.rollback();
+    }
+}
+
 async fn load_tool_digests(
     store: &crate::store::Store,
     turn: &Turn,
@@ -1934,10 +1962,78 @@ impl<'a> Conversing<'a, '_> {
                                     Answer::Result { hold: false, id: call.id, text, is_error: true, note: None }
                                 });
                             }
-                            Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
-                                let (text, is_error) = host.tool_call(&call).await;
-                                Answer::Result { hold: call.tool == "forget", id: call.id, text, is_error, note }
-                            }),
+                            Gate::Open(note) => {
+                                let revalidate = matches!(call.tool.as_str(), "search" | "open");
+                                let pending = PendingSearch(
+                                    (call.tool == "search").then(|| {
+                                        (
+                                            self.services
+                                                .running
+                                                .recall
+                                                .conversation(self.turn.conversation),
+                                            call.call.clone(),
+                                        )
+                                    }),
+                                );
+                                let (services, turn) = (self.services, self.turn);
+                                self.push_answer(&mut answers, &mut length, async move {
+                                    if !revalidate {
+                                        let (text, is_error) = host.tool_call(&call).await;
+                                        return Answer::Result {
+                                            hold: call.tool == "forget",
+                                            id: call.id,
+                                            text,
+                                            is_error,
+                                            note,
+                                        };
+                                    }
+                                    let Ok(mut before) = load_forget_mark(&services.store, turn).await else {
+                                        return Answer::Result {
+                                            hold: true,
+                                            id: call.id,
+                                            text: r#"{"error":"Could not verify memory freshness; try again."}"#.to_owned(),
+                                            is_error: true,
+                                            note,
+                                        };
+                                    };
+                                    let (mut text, mut is_error) = host.tool_call(&call).await;
+                                    // Re-run read if a forget committed while the result was only in memory (e.g. during DONE write).
+                                    for _ in 0..3 {
+                                        let Ok(after) = load_forget_mark(&services.store, turn).await else {
+                                            return Answer::Result {
+                                                hold: true,
+                                                id: call.id,
+                                                text: r#"{"error":"Could not verify memory freshness; try again."}"#.to_owned(),
+                                                is_error: true,
+                                                note,
+                                            };
+                                        };
+                                        if after == before {
+                                            if !is_error {
+                                                pending.commit();
+                                            }
+                                            return Answer::Result {
+                                                hold: false,
+                                                id: call.id,
+                                                text,
+                                                is_error,
+                                                note,
+                                            };
+                                        }
+                                        // Unmark hits from the discarded attempt so the retry can return surviving hits.
+                                        pending.rollback();
+                                        before = after;
+                                        (text, is_error) = host.tool_call(&call).await;
+                                    }
+                                    Answer::Result {
+                                        hold: true,
+                                        id: call.id,
+                                        text: r#"{"error":"Memory changed while reading; try again."}"#.to_owned(),
+                                        is_error: true,
+                                        note,
+                                    }
+                                });
+                            }
                             Gate::Shut { reason, ends } => {
                                 let answer = Answer::Result { hold: false, id: call.id, text: reason, is_error: true, note: None };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {

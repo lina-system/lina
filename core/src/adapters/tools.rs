@@ -275,6 +275,7 @@ pub(crate) async fn worker_read(
                 crate::model::SearchSource::Run(run),
                 args,
                 &crate::memory::recall::Session::default(),
+                None,
             )
             .await
         }

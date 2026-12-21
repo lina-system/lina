@@ -28,6 +28,8 @@ const FORGET_PAGE: &str =
 const FORGET_RULE: &str = "SELECT memory.forget_rule($1, $2, $3)";
 const FORGET_CHAN: &str = "SELECT outcome, affected_pages FROM memory.forget_channel($1, $2, $3)";
 const ENQUEUE_REPO_PURGE: &str = "SELECT memory.enqueue_repo_purge($1, $2, $3, $4, $5)";
+const MARK: &str =
+    "SELECT count(*)::bigint, coalesce(max(forget_id), 0)::bigint FROM memory.forgotten";
 
 const STOPWORDS: &[&str] = &[
     "a",
@@ -288,6 +290,12 @@ struct RepoWork {
     purged_pages: Vec<(i64, Option<String>, bool)>,
     in_file_lines: Vec<(String, String)>,
     sync_refinements: bool,
+}
+
+/// Snapshot of visible forget-ledger writes so in-flight search/open results revalidate before delivery.
+pub async fn mark(tx: &Transaction<'_>) -> Result<(i64, i64), StoreError> {
+    let row = tx.query_one(MARK, &[]).await?;
+    Ok((row.get(0), row.get(1)))
 }
 
 /// Executes an authorized forget request for `refs` under `scope`, using the core-supplied ordering
