@@ -17,7 +17,8 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::presend::{CheckOutcome, DraftReply, SafePath, TurnContext};
+use super::point::{self, NewReport, Pointer, PointerKind};
+use super::presend::{CheckOutcome, DraftReply, HeldReports, PendingReport, SafePath, TurnContext};
 use super::repeats::{self, Repeats};
 use super::{Kind, Turn, cold, compact, end_frames, send, steer, subagent};
 use crate::events;
@@ -157,6 +158,7 @@ enum HeldAction {
 
 struct HeldCommit {
     held: Option<kept::Held>,
+    reports: Vec<PendingReport>,
     rows: Rows,
     fresh: bool,
     model: String,
@@ -795,8 +797,14 @@ pub async fn run(
     };
     let mut stream = Stream::new(&frames, &services.running, &turn);
     let (mut usage, mut stderr, mut said, mut kept) = (None, String::new(), None, None);
-    let (mut held, mut held_commit, mut deferred_reads, mut reads, mut read_secrets) =
-        (None, None, Vec::new(), HashMap::new(), Vec::new());
+    let (
+        mut held,
+        mut held_reports,
+        mut held_commit,
+        mut deferred_reads,
+        mut reads,
+        mut read_secrets,
+    ) = (None, None, None, Vec::new(), HashMap::new(), Vec::new());
     if !matches!(started, Some(Ok(_))) {
         // Setup may have committed its carry marks, but no request went out with its notes.
         let uncarried = turn
@@ -811,7 +819,16 @@ pub async fn run(
     let ended = match started {
         None => Ended::Stopped,
         Some(Err(failure)) => Ended::Failed(failure),
-        Some(Ok((setup, tools, access, handle, mut reports, base, initial_held))) => {
+        Some(Ok((
+            setup,
+            tools,
+            access,
+            handle,
+            mut reports,
+            base,
+            initial_held,
+            initial_reports,
+        ))) => {
             if (setup.awaiting && !setup.reset_reply) || turn.routine {
                 handle.may_end_empty();
             }
@@ -851,6 +868,7 @@ pub async fn run(
                 repeats: Repeats::default(),
                 repeated: None,
                 held: initial_held,
+                held_reports: initial_reports,
                 deferred_read_lines: Vec::new(),
                 replacement: None,
             };
@@ -878,15 +896,24 @@ pub async fn run(
                 kept = Some((rows, c.setup.model.clone()));
             }
             held = c.held.clone();
+            held_reports = c.held_reports.clone();
             if matches!(ended, Ended::Completed | Ended::RoundLimit)
-                && (c.held.is_some() || c.replacement.is_some())
+                && (c.held.is_some() || c.held_reports.is_some() || c.replacement.is_some())
             {
+                let pending_reports = if c.replacement.is_some() {
+                    Vec::new()
+                } else {
+                    c.held_reports
+                        .as_ref()
+                        .map_or_else(Vec::new, HeldReports::take_all)
+                };
                 held_commit = Some(HeldCommit {
                     held: if c.replacement.is_some() {
                         None
                     } else {
                         c.held.clone()
                     },
+                    reports: pending_reports,
                     rows: Rows {
                         turn: turn.id,
                         cut: c.setup.cut,
@@ -953,9 +980,13 @@ pub async fn run(
             if held_commit
                 .as_ref()
                 .is_some_and(|commit| commit.replacement.is_some())
-                && let Some(held) = &held
             {
-                held.discard();
+                if let Some(held) = &held {
+                    held.discard();
+                }
+                if let Some(reports) = &held_reports {
+                    reports.discard();
+                }
             }
             let commit_ok = completed(
                 services,
@@ -979,6 +1010,9 @@ pub async fn run(
             if let Some(held) = &held {
                 held.discard();
             }
+            if let Some(reports) = &held_reports {
+                reports.discard();
+            }
             carry(services, &turn, said, false).await;
             let tail = if stderr.is_empty() {
                 String::new()
@@ -997,6 +1031,9 @@ pub async fn run(
         Ended::Stopped | Ended::HeldBack => {
             if let Some(held) = &held {
                 held.discard();
+            }
+            if let Some(reports) = &held_reports {
+                reports.discard();
             }
             if !hold_reply && let (Some((rows, model)), Some(late)) = (kept, stream.late) {
                 // Bounded like the engine's own lines after a stop, so a stalled store never holds up a stop (lina#477).
@@ -1037,6 +1074,7 @@ async fn start(
         UnboundedReceiver<Report>,
         usize,
         Option<kept::Held>,
+        Option<HeldReports>,
     )>,
     Failure,
 > {
@@ -1080,6 +1118,9 @@ async fn start(
             .await
             .map_err(Failure::store)?;
     }
+    let needs_check = services.presend.needs_check(&setup.turn_context(turn));
+    let held = needs_check.then(kept::Held::new);
+    let held_reports = needs_check.then(|| HeldReports::new(true));
     let tools = if setup.final_record || setup.reset_reply || super::transfer_show::review(turn) {
         Tools::new(services.home.clone(), services.tool_limit)
     } else {
@@ -1091,6 +1132,7 @@ async fn start(
             role: &setup.role,
             services,
             turn,
+            held_reports: held_reports.clone(),
         })
     };
     let granted = match setup.kind {
@@ -1107,10 +1149,6 @@ async fn start(
         Kind::Goal => Granted::default(),
     };
     setup.servers = granted.servers;
-    let held = services
-        .presend
-        .needs_check(&setup.turn_context(turn))
-        .then(kept::Held::new);
     let (handle, reports) =
         launch(services, engine, turn, &mut setup, &tools, held.clone()).await?;
     Ok(Some((
@@ -1121,6 +1159,7 @@ async fn start(
         reports,
         base,
         held,
+        held_reports,
     )))
 }
 
@@ -1607,6 +1646,7 @@ struct Conversing<'a, 's> {
     /// Set when the count of repeats stopped the engine, so the stop ends the turn as failed.
     repeated: Option<Failure>,
     held: Option<kept::Held>,
+    held_reports: Option<HeldReports>,
     deferred_read_lines: Vec<String>,
     replacement: Option<String>,
 }
@@ -1811,7 +1851,7 @@ impl<'a> Conversing<'a, '_> {
                             }
                             let end = settled(course, outcome, retries.heard);
                             if matches!(end, Ended::Completed | Ended::RoundLimit)
-                                && self.held.as_ref().is_some_and(kept::Held::is_holding)
+                                && self.has_held_output()
                             {
                                 match self.check_held(&host.tools, &mut stop, end).await {
                                     HeldAction::Finish(end) => return end,
@@ -1850,7 +1890,7 @@ impl<'a> Conversing<'a, '_> {
                             } else {
                                 let end = settled(course, outcome, retries.heard);
                                 if matches!(end, Ended::Completed | Ended::RoundLimit)
-                                    && self.held.as_ref().is_some_and(kept::Held::is_holding)
+                                    && self.has_held_output()
                                 {
                                     match self.check_held(&host.tools, &mut stop, end).await {
                                         HeldAction::Finish(end) => return end,
@@ -2107,13 +2147,21 @@ impl<'a> Conversing<'a, '_> {
         })
     }
 
+    fn has_held_output(&self) -> bool {
+        self.held.as_ref().is_some_and(kept::Held::is_holding)
+            || self
+                .held_reports
+                .as_ref()
+                .is_some_and(HeldReports::has_pending)
+    }
+
     fn discard_held_attempt(&mut self) {
-        let Some(held) = &self.held else {
-            return;
-        };
-        held.discard();
-        self.deferred_read_lines.clear();
-        self.stream.discard_held();
+        clear_held_state(
+            self.held.as_ref(),
+            self.held_reports.as_ref(),
+            &mut self.deferred_read_lines,
+            self.stream,
+        );
     }
 
     async fn check_held(
@@ -2122,10 +2170,13 @@ impl<'a> Conversing<'a, '_> {
         stop: &mut (impl Future<Output = ()> + Unpin),
         end: Ended,
     ) -> HeldAction {
-        let Some(held) = self.held.clone() else {
-            return HeldAction::Finish(end);
-        };
-        let messages = held.assistant_texts(self.setup.cut);
+        let mut messages = self
+            .held
+            .as_ref()
+            .map_or_else(Vec::new, |held| held.assistant_texts(self.setup.cut));
+        if let Some(reports) = &self.held_reports {
+            messages.extend(reports.draft_texts());
+        }
         if messages.is_empty() {
             return HeldAction::Finish(end);
         }
@@ -2139,6 +2190,12 @@ impl<'a> Conversing<'a, '_> {
         match outcome {
             CheckOutcome::Pass => HeldAction::Finish(end),
             CheckOutcome::Retry => {
+                if self.setup.kind == Kind::Goal
+                    && self.setup.rounds >= crate::goals::ROUND_LIMIT.get()
+                {
+                    let safe = self.services.presend.unavailable(&ctx);
+                    return self.apply_safe_path(safe, Ended::RoundLimit);
+                }
                 self.handle.ender().end(End::Reopened);
                 while let Some(report) = self.reports.recv().await {
                     if let Report::End(end @ (End::Size | End::Store)) = report {
@@ -2269,6 +2326,9 @@ impl<'a> Conversing<'a, '_> {
             .presend
             .needs_check(&self.setup.turn_context(self.turn));
         self.stream.hold = needs_check;
+        if let Some(reports) = &self.held_reports {
+            reports.set_active(needs_check);
+        }
         let held = if needs_check {
             Some(self.held.get_or_insert_with(kept::Held::new).clone())
         } else {
@@ -2648,6 +2708,7 @@ async fn completed(
             let replaced = held_commit
                 .as_ref()
                 .is_some_and(|commit| commit.replacement.is_some());
+            let mut saved_reports = Vec::new();
             if let Some(commit) = &held_commit {
                 let running = tx
                     .query_opt(
@@ -2660,16 +2721,45 @@ async fn completed(
                     tx.execute("SAVEPOINT presend_commit", &[]).await?;
                     if let Some(text) = &commit.replacement {
                         store_replacement(tx, &session, commit.rows, &commit.model, text).await?;
-                    } else if let Some(held) = &commit.held
-                        && held
-                            .commit_in_tx(tx, &session, Some(commit.rows), commit.fresh)
-                            .await?
-                            != Fit::Applied
-                    {
-                        tx.execute("ROLLBACK TO SAVEPOINT presend_commit", &[])
-                            .await?;
-                        tx.execute("RELEASE SAVEPOINT presend_commit", &[]).await?;
-                        return Ok(Err(ended_early(&End::Size)));
+                    } else {
+                        if let Some(held) = &commit.held
+                            && held
+                                .commit_in_tx(tx, &session, Some(commit.rows), commit.fresh)
+                                .await?
+                                != Fit::Applied
+                        {
+                            tx.execute("ROLLBACK TO SAVEPOINT presend_commit", &[])
+                                .await?;
+                            tx.execute("RELEASE SAVEPOINT presend_commit", &[]).await?;
+                            return Ok(Err(ended_early(&End::Size)));
+                        }
+                        if !commit.reports.is_empty() {
+                            let item = session::of_conversation(tx, turn.conversation)
+                                .await?
+                                .map(|g| g.id.0);
+                            for report in &commit.reports {
+                                let saved = point::report_save_with_id(
+                                    tx,
+                                    turn.conversation,
+                                    &report.id,
+                                    &NewReport {
+                                        title: &report.title,
+                                        summary: &report.summary,
+                                        body: &report.body,
+                                        images: &report.images,
+                                        line: &report.line,
+                                        item,
+                                    },
+                                )
+                                .await?;
+                                saved_reports.push((
+                                    saved.message,
+                                    saved.report,
+                                    report.line.clone(),
+                                    report.call_id.clone(),
+                                ));
+                            }
+                        }
                     }
                     tx.execute("RELEASE SAVEPOINT presend_commit", &[]).await?;
                 }
@@ -2706,10 +2796,15 @@ async fn completed(
                 .collect();
             super::figures::check_turn(tx, turn, &final_answers).await?;
             let said: Vec<(String, String)> = rows.iter().map(|r| (r.get(1), r.get(2))).collect();
-            Ok(Ok((said, super::last(tx, turn).await?, resolved_label)))
+            Ok(Ok((
+                said,
+                super::last(tx, turn).await?,
+                resolved_label,
+                saved_reports,
+            )))
         })
         .await;
-    let (said, last, resolved_label) = match committed {
+    let (said, last, resolved_label, saved_reports) = match committed {
         Ok(Ok(c)) => c,
         Ok(Err(failure)) => {
             super::fail(&services.store, turn, &failure, false).await;
@@ -2723,6 +2818,16 @@ async fn completed(
             return false;
         }
     };
+    for (message, report, line, call_id) in saved_reports {
+        super::pointed(
+            frames,
+            message,
+            Pointer::to(PointerKind::Report, report),
+            &line,
+            Some(call_id),
+            None,
+        );
+    }
     for (uid, content) in said {
         if !started.contains(&uid) {
             let msg_label = resolved_label
@@ -2916,9 +3021,34 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
     }
 }
 
+fn clear_held_state(
+    held: Option<&kept::Held>,
+    held_reports: Option<&HeldReports>,
+    deferred_read_lines: &mut Vec<String>,
+    stream: &mut Stream<'_>,
+) {
+    if held.is_none() && held_reports.is_none() {
+        return;
+    }
+    if let Some(held) = held {
+        held.discard();
+    }
+    if let Some(reports) = held_reports {
+        reports.discard();
+    }
+    deferred_read_lines.clear();
+    stream.discard_held();
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{opener_missing, should_defer_world_reopen};
+    use super::{Label, Stream, clear_held_state, opener_missing, should_defer_world_reopen};
+    use crate::store::AgentId;
+    use crate::talk::Turn;
+    use crate::talk::running::Running;
+    use crate::wire::kept;
+    use tokio::sync::mpsc;
+    use uuid::Uuid;
 
     #[test]
     fn opener_missing_matches_notes_plus_text_and_consumes_only_once() {
@@ -2936,5 +3066,38 @@ mod tests {
         assert!(should_defer_world_reopen(true, false));
         assert!(should_defer_world_reopen(false, true));
         assert!(should_defer_world_reopen(true, true));
+    }
+
+    #[test]
+    fn clear_held_state_preserves_unchecked_stream_and_clears_held_attempt() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let running = Running::default();
+        let turn = Turn {
+            agent: AgentId::new("alpha"),
+            conversation: Uuid::new_v4(),
+            id: Uuid::new_v4(),
+            message: "m1".to_owned(),
+            reset_for: None,
+            content: String::new(),
+            routine: false,
+        };
+        let mut stream = Stream::new(&tx, &running, &turn);
+        stream.started.insert("msg-1".to_owned());
+        stream.label = Label::Given {
+            uid: "msg-1".to_owned(),
+            phrase: "Reviewing".to_owned(),
+        };
+        let mut deferred = vec!["tool-line".to_owned()];
+
+        clear_held_state(None, None, &mut deferred, &mut stream);
+        assert!(stream.started.contains("msg-1"));
+        assert!(matches!(stream.label, Label::Given { .. }));
+        assert_eq!(deferred, vec!["tool-line".to_owned()]);
+
+        let held = kept::Held::new();
+        clear_held_state(Some(&held), None, &mut deferred, &mut stream);
+        assert!(stream.started.is_empty());
+        assert!(matches!(stream.label, Label::Pending { .. }));
+        assert!(deferred.is_empty());
     }
 }

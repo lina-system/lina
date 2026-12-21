@@ -6,9 +6,11 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use uuid::Uuid;
 
+use super::picture::Picture;
 use crate::store::AgentId;
 
 /// Identifies the turn asking whether its reply needs a pre-send check.
@@ -74,6 +76,86 @@ pub trait Boundary: Send + Sync {
     /// Defaults to [`SafePath::HoldBack`] so an unchecked reply is never streamed.
     fn unavailable(&self, _turn: &TurnContext) -> SafePath {
         SafePath::HoldBack
+    }
+}
+
+/// A report created by the `report` tool during a checked turn, held until the boundary passes.
+pub struct PendingReport {
+    pub id: String,
+    pub call_id: String,
+    pub title: String,
+    pub summary: String,
+    pub body: String,
+    pub images: Vec<Picture>,
+    pub line: String,
+}
+
+impl PendingReport {
+    pub fn draft_text(&self) -> String {
+        format!(
+            "{}\n\n{}\n\n{}\n\n{}",
+            self.title, self.summary, self.body, self.line
+        )
+    }
+}
+
+struct HeldReportsState {
+    active: bool,
+    reports: Vec<PendingReport>,
+}
+
+/// Buffers `report` tool publications so neither the report row, pointing message, nor outgoing
+/// receipt is persisted or emitted before a pre-send check passes (lina#1953).
+#[derive(Clone)]
+pub struct HeldReports(Arc<Mutex<HeldReportsState>>);
+
+impl HeldReports {
+    pub fn new(active: bool) -> Self {
+        Self(Arc::new(Mutex::new(HeldReportsState {
+            active,
+            reports: Vec::new(),
+        })))
+    }
+
+    fn state(&self) -> MutexGuard<'_, HeldReportsState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.state().active
+    }
+
+    pub fn set_active(&self, active: bool) {
+        self.state().active = active;
+    }
+
+    pub fn push_if_active(&self, report: PendingReport) -> bool {
+        let mut state = self.state();
+        if !state.active {
+            return false;
+        }
+        state.reports.push(report);
+        true
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self.state().reports.is_empty()
+    }
+
+    pub fn draft_texts(&self) -> Vec<String> {
+        self.state()
+            .reports
+            .iter()
+            .map(PendingReport::draft_text)
+            .collect()
+    }
+
+    pub fn take_all(&self) -> Vec<PendingReport> {
+        std::mem::take(&mut self.state().reports)
+    }
+
+    pub fn discard(&self) {
+        self.state().reports.clear();
     }
 }
 

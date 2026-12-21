@@ -93,13 +93,27 @@ async fn card_of(
     insert(tx, &agent, conv, "", &ptr, asked_in, label).await
 }
 
+pub fn new_report_id() -> String {
+    format!("rep_{}", &Uuid::new_v4().simple().to_string()[..12])
+}
+
 pub async fn report_save(
     tx: &Transaction<'_>,
     conversation: Uuid,
     report: &NewReport<'_>,
 ) -> Result<Saved, StoreError> {
+    let id = new_report_id();
+    report_save_with_id(tx, conversation, &id, report).await
+}
+
+pub async fn report_save_with_id(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    id: &str,
+    report: &NewReport<'_>,
+) -> Result<Saved, StoreError> {
     let agent = lock_and_agent(tx, conversation).await?;
-    let id = format!("rep_{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let id = id.to_owned();
     let (a, conv, item) = (
         agent.as_str(),
         conversation.to_string(),

@@ -8,6 +8,7 @@ use super::{Ctx, Needs, Step, Tools, arg_str, err, one_line, store_err};
 use crate::goals::session;
 use crate::talk;
 use crate::talk::point::{self, NewReport, Pointer, PointerKind};
+use crate::talk::presend::PendingReport;
 
 const TITLE_MAX: usize = 200;
 const SUMMARY_MAX: usize = 280;
@@ -26,8 +27,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Step::Report,
         Some(BUDGET),
         |args| one_line(arg_str(args, "title")),
-        (Ctx::new(needs), needs.services.home.clone()),
-        |(ctx, home), args, call| async move {
+        (
+            Ctx::new(needs),
+            needs.services.home.clone(),
+            needs.held_reports.clone(),
+        ),
+        |(ctx, home, held_reports), args, call| async move {
             let (title, summary) = (one_line(arg_str(&args, "title")), one_line(arg_str(&args, "summary")));
             let (body, line) = (arg_str(&args, "body").trim(), arg_str(&args, "line").trim());
             ensure!(!title.is_empty(), "a report needs a title");
@@ -45,6 +50,23 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             } else {
                 (body.to_owned(), Vec::new())
             };
+            if let Some(held_reports) = &held_reports
+                && held_reports.is_active()
+            {
+                let id = point::new_report_id();
+                if held_reports.push_if_active(PendingReport {
+                    id: id.clone(),
+                    call_id: call.clone(),
+                    title: title.clone(),
+                    summary: summary.clone(),
+                    body: body.clone(),
+                    images,
+                    line: line.to_owned(),
+                }) {
+                    return Ok(json!({"report_id": id}));
+                }
+                return Err(err("the report buffer became inactive before saving"));
+            }
             let saved = ctx.store.scoped(&ctx.agent, async |tx| {
                 let item = session::of_conversation(tx, ctx.conv).await?.map(|g| g.id.0);
                 point::report_save(tx, ctx.conv, &NewReport { title: &title, summary: &summary, body: &body, images: &images, line, item }).await

@@ -110,6 +110,15 @@ for step in steps:
             if time.time() > deadline:
                 sys.exit(2)
             time.sleep(0.01)
+    elif step["type"] == "wait_tool_result":
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                sys.exit(0)
+            frame = json.loads(raw)
+            if frame.get("type") == "tool_result":
+                open(os.path.join(plan_dir, f"tool-{frame['id']}.json"), "w").write(json.dumps(frame))
+                break
     elif step["type"] == "wait_stop":
         while True:
             raw = sys.stdin.readline()
@@ -1036,4 +1045,298 @@ async fn reset_reply_routes_through_pre_send_check_before_committing() {
     assert_eq!(snap.turn_state, "interrupted");
     assert_eq!(snap.assistant_messages, 0);
     assert_eq!(snap.assistant_session_lines, 0);
+}
+
+#[tokio::test]
+async fn report_tool_holds_row_pointer_and_receipt_until_check_passes() {
+    let report_args = json!({
+        "title": "Harbor review",
+        "summary": "Short summary line.",
+        "body": "## Findings\nHeld report body text.",
+        "line": "Read the harbor review."
+    });
+    // 1. HoldBack: nothing persisted, no outgoing receipt, no report frame, and draft holds report text.
+    let db_hold = support::database("presend_report_hold");
+    let own_hold = owner(&db_hold).await;
+    let turn_hold = seed_turn(&own_hold).await;
+    let eng_hold = ScriptedEngine::new(
+        "report_hold",
+        json!([[
+            {"type": "tool_call", "id": "r1", "call": "r1", "tool": "report", "arguments": report_args},
+            {"type": "wait_tool_result"},
+            {"type": "touch", "file": "after_tool"},
+            {"type": "wait_file", "file": "release"},
+            {"type": "settled", "says": 1, "outcome": "completed"}
+        ]]),
+    );
+    let boundary_hold = Arc::new(ScriptedBoundary::new(
+        vec![CheckOutcome::SafePath(SafePath::HoldBack)],
+        SafePath::HoldBack,
+    ));
+    let svc_hold = services(
+        Store::connect(&db_hold.app_dsn(), 8).await.unwrap(),
+        eng_hold.dir.join("home"),
+        boundary_hold.clone(),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let t = clone_turn(&turn_hold);
+    let s = svc_hold.clone();
+    let e = talk::test_engine(eng_hold.script.clone(), eng_hold.dir.join("home"));
+    let task = tokio::spawn(async move {
+        talk::test_run_turn(&s, &e, t, tx, std::future::pending()).await;
+    });
+    eng_hold.wait_for("after_tool").await;
+    assert_eq!(
+        drain_frames(&mut rx)
+            .iter()
+            .map(frame_name)
+            .collect::<Vec<_>>(),
+        vec!["run.started"]
+    );
+    let mid_reports: i64 = own_hold
+        .query_one("SELECT count(*) FROM goals.reports", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let mid_outgoing: i64 = own_hold
+        .query_one("SELECT count(*) FROM public.outgoing", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(mid_reports, 0);
+    assert_eq!(mid_outgoing, 0);
+
+    eng_hold.touch("release");
+    task.await.unwrap();
+    assert_eq!(
+        drain_frames(&mut rx)
+            .iter()
+            .map(frame_name)
+            .collect::<Vec<_>>(),
+        vec!["run.cancelled", "done"]
+    );
+    let seen = boundary_hold.seen();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].1[0].contains("Held report body text."));
+    assert!(seen[0].1[0].contains("Read the harbor review."));
+    let final_reports: i64 = own_hold
+        .query_one("SELECT count(*) FROM goals.reports", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let final_outgoing: i64 = own_hold
+        .query_one("SELECT count(*) FROM public.outgoing", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(final_reports, 0);
+    assert_eq!(final_outgoing, 0);
+    assert_eq!(
+        snapshot(&own_hold, &svc_hold, &turn_hold)
+            .await
+            .assistant_messages,
+        0
+    );
+
+    // 2. Pass: report row, pointing message, and outgoing receipt commit together after approval.
+    let db_pass = support::database("presend_report_pass");
+    let own_pass = owner(&db_pass).await;
+    let turn_pass = seed_turn(&own_pass).await;
+    let eng_pass = ScriptedEngine::new(
+        "report_pass",
+        json!([[
+            {"type": "tool_call", "id": "r2", "call": "r2", "tool": "report", "arguments": report_args},
+            {"type": "wait_tool_result"},
+            {"type": "settled", "says": 1, "outcome": "completed"}
+        ]]),
+    );
+    let boundary_pass = Arc::new(ScriptedBoundary::new(
+        vec![CheckOutcome::Pass],
+        SafePath::HoldBack,
+    ));
+    let svc_pass = services(
+        Store::connect(&db_pass.app_dsn(), 8).await.unwrap(),
+        eng_pass.dir.join("home"),
+        boundary_pass,
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    talk::test_run_turn(
+        &svc_pass,
+        &talk::test_engine(eng_pass.script.clone(), eng_pass.dir.join("home")),
+        clone_turn(&turn_pass),
+        tx,
+        std::future::pending(),
+    )
+    .await;
+    let frames = drain_frames(&mut rx);
+    assert_eq!(
+        frames.iter().map(frame_name).collect::<Vec<_>>(),
+        vec![
+            "run.started",
+            "message.started",
+            "assistant.completed",
+            "run.completed",
+            "done"
+        ]
+    );
+    let final_reports: i64 = own_pass
+        .query_one("SELECT count(*) FROM goals.reports", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let final_outgoing: i64 = own_pass
+        .query_one("SELECT count(*) FROM public.outgoing", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let ptr_msgs: i64 = own_pass
+        .query_one(
+            "SELECT count(*) FROM talk.messages WHERE role = 'assistant' AND native #>> '{ref,kind}' = 'report'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(final_reports, 1);
+    assert_eq!(final_outgoing, 1);
+    assert_eq!(ptr_msgs, 1);
+}
+
+#[tokio::test]
+async fn goal_turn_at_round_limit_follows_safe_path_instead_of_uncapped_retry() {
+    let db = support::database("presend_goal_limit");
+    let own = owner(&db).await;
+    own.execute(
+        "INSERT INTO world.agents (agent_id, display_name, specialty, persona, model, reasoning_effort, timezone, context_window)
+         VALUES ($1, 'Alpha', 'General', 'Alpha speaks plainly.', 'test-model', 'medium', 'UTC', 4000)
+         ON CONFLICT (agent_id) DO NOTHING",
+        &[&AGENT],
+    )
+    .await
+    .unwrap();
+    let conversation = Uuid::new_v4();
+    let goal_id = Uuid::new_v4();
+    own.execute(
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
+         VALUES ($1, $2, 'goal', 'You are Alpha.', '[]'::jsonb)",
+        &[&conversation, &AGENT],
+    )
+    .await
+    .unwrap();
+    own.execute(
+        "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state)
+         VALUES ($1, $2, $3, 'Goal', 'Check', 'open')",
+        &[&goal_id, &AGENT, &conversation],
+    )
+    .await
+    .unwrap();
+    let turn_id = Uuid::new_v4();
+    own.execute(
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, $2, $3, 'queued', 'test-model', 'medium')",
+        &[&turn_id, &AGENT, &conversation],
+    )
+    .await
+    .unwrap();
+    let message = format!("agent:{AGENT}:{}", turn_id.simple());
+    let content = "[LINA goal] 2026-12-21 00:00 UTC\n\ncheck goal";
+    own.execute(
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+             role, speaker, scope, content, content_sha256, ts)
+         VALUES ($1, 'agent', $2, $3, $3, $4, 'user', 'gateway', 'agent', $5,
+             encode(sha256(convert_to($5, 'UTF8')), 'hex'), now())",
+        &[
+            &message,
+            &AGENT,
+            &conversation.to_string(),
+            &turn_id,
+            &content,
+        ],
+    )
+    .await
+    .unwrap();
+    let turn = Turn::test_new(
+        AgentId::new(AGENT),
+        conversation,
+        turn_id,
+        message,
+        content.to_owned(),
+        false,
+    );
+
+    let mut steps = Vec::new();
+    for i in 0..lina_core::goals::ROUND_LIMIT.get() {
+        steps.push(json!({
+            "type": "usage",
+            "model": "test-model",
+            "started_at": 1000 + i,
+            "duration_ms": 1,
+            "input": 1,
+            "output": 1,
+            "cache_read": 0,
+            "cache_write": 0,
+            "failed": false
+        }));
+    }
+    steps.push(json!({"type": "piece", "answer": "100", "text": "held goal text"}));
+    steps.push(json!({"type": "line", "line": assistant_line("a1", 100, "held goal text")}));
+    steps.push(json!({"type": "settled", "says": 1, "outcome": "completed"}));
+    let eng = ScriptedEngine::new("goal_limit", json!([steps]));
+
+    struct GoalCheck;
+    impl Boundary for GoalCheck {
+        fn needs_check(&self, _turn: &TurnContext) -> bool {
+            true
+        }
+        fn check<'a>(
+            &'a self,
+            _turn: &'a TurnContext,
+            _draft: &'a DraftReply,
+        ) -> Pin<Box<dyn Future<Output = CheckOutcome> + Send + 'a>> {
+            Box::pin(async { CheckOutcome::Retry })
+        }
+        fn unavailable(&self, _turn: &TurnContext) -> SafePath {
+            SafePath::HoldBack
+        }
+    }
+    let svc = services(
+        Store::connect(&db.app_dsn(), 8).await.unwrap(),
+        eng.dir.join("home"),
+        Arc::new(GoalCheck),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    talk::test_run_turn(
+        &svc,
+        &talk::test_engine(eng.script.clone(), eng.dir.join("home")),
+        clone_turn(&turn),
+        tx,
+        std::future::pending(),
+    )
+    .await;
+    assert_eq!(
+        drain_frames(&mut rx)
+            .iter()
+            .map(frame_name)
+            .collect::<Vec<_>>(),
+        vec!["run.started", "run.cancelled", "done"]
+    );
+    assert_eq!(fs::read_to_string(eng.path("starts")).unwrap().trim(), "1");
+    let state: String = own
+        .query_one(
+            "SELECT state FROM talk.turns WHERE turn_id = $1",
+            &[&turn.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(state, "interrupted");
+    let msgs: i64 = own
+        .query_one(
+            "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND role = 'assistant'",
+            &[&turn.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(msgs, 0);
 }
