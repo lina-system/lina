@@ -25,6 +25,8 @@ pub const AGAIN: &str = "do it again";
 pub const DEFAULT_READ_LIMIT: i32 = 3;
 /// Default deadline window from the first transient read error during which automatic retries may continue.
 pub const DEFAULT_READ_WINDOW: Duration = Duration::from_secs(60 * 60);
+/// Lease window reserving an automatic read slot while the external lookup runs outside any transaction.
+const READ_CLAIM_LEASE: Duration = Duration::from_secs(5 * 60);
 const REF_MAX_CHARS: usize = 256;
 
 /// Whether the act `a` is `failed` only because the person answered [`AGAIN`] on its to-do while its outcome was
@@ -109,36 +111,66 @@ const UNKNOWN: &str = "UPDATE goals.acts SET state = 'outcome_unknown', state_at
 const UNKNOWN_ATTEMPT: &str =
     "UPDATE goals.act_attempts SET state = 'outcome_unknown', state_at = now()
     WHERE act_id = $1 AND attempt = $2 AND state = 'started'";
-/// Records a transient lookup failure while allowance and deadline remain. Keeps `read_at` NULL.
+/// Atomically reserves one automatic read slot before invoking the external reader.
+const CLAIM_READ: &str = "UPDATE goals.acts
+    SET read_count = read_count + 1,
+        next_read_at = least(
+            coalesce(read_deadline, now() + make_interval(secs => $3)),
+            now() + make_interval(secs => $4)
+        ),
+        state_at = now()
+    WHERE act_id = $1 AND attempt = $2 AND state = 'outcome_unknown' AND read_at IS NULL
+      AND read_count < read_limit
+      AND (read_deadline IS NULL OR now() < read_deadline)
+      AND (next_read_at IS NULL OR next_read_at <= now())
+    RETURNING read_count, read_deadline, next_read_at";
+const CLAIM_READ_ATTEMPT: &str = "UPDATE goals.act_attempts
+    SET read_count = $3, next_read_at = $4, state_at = now()
+    WHERE act_id = $1 AND attempt = $2 AND state = 'outcome_unknown' AND read_at IS NULL";
+/// Records a transient lookup failure while allowance and deadline remain. Keeps `read_at` NULL and only updates the
+/// row if `read_count` still matches the claimed slot so a delayed reader cannot overwrite a newer schedule.
 const DEFER_READ: &str = "UPDATE goals.acts
-    SET read_count = $3, lookup_method = coalesce($4, lookup_method),
+    SET lookup_method = coalesce($4, lookup_method),
         read_deadline = $5, next_read_at = $6, state_at = now()
-    WHERE act_id = $1 AND attempt = $2 AND state = 'outcome_unknown' AND read_at IS NULL";
+    WHERE act_id = $1 AND attempt = $2 AND state = 'outcome_unknown'
+      AND read_at IS NULL AND read_count = $3";
 const DEFER_READ_ATTEMPT: &str = "UPDATE goals.act_attempts
-    SET read_count = $3, lookup_method = coalesce($4, lookup_method),
+    SET lookup_method = coalesce($4, lookup_method),
         read_deadline = $5, next_read_at = $6, state_at = now()
-    WHERE act_id = $1 AND attempt = $2 AND state = 'outcome_unknown' AND read_at IS NULL";
+    WHERE act_id = $1 AND attempt = $2 AND state = 'outcome_unknown'
+      AND read_at IS NULL AND read_count = $3";
 /// Marks an unread unknown attempt exhausted/read without changing its state.
 const CLOSE_READ: &str = "UPDATE goals.acts
     SET read_at = now(), next_read_at = NULL, read_count = $3,
         lookup_method = coalesce($4, lookup_method), read_deadline = coalesce($5, read_deadline),
         evidence_ref = coalesce($6, evidence_ref)
-    WHERE act_id = $1 AND attempt = $2 AND state = 'outcome_unknown' AND read_at IS NULL";
+    WHERE act_id = $1 AND attempt = $2 AND state = 'outcome_unknown'
+      AND read_at IS NULL AND read_count = $7";
 const CLOSE_READ_ATTEMPT: &str = "UPDATE goals.act_attempts
     SET read_at = now(), next_read_at = NULL, read_count = $3,
         lookup_method = coalesce($4, lookup_method), read_deadline = coalesce($5, read_deadline),
         evidence_ref = coalesce($6, evidence_ref)
+    WHERE act_id = $1 AND attempt = $2 AND state = 'outcome_unknown'
+      AND read_at IS NULL AND read_count = $7";
+/// Closes automatic reads once the allowance or deadline is spent without lowering `read_count`.
+const EXHAUST_READ: &str = "UPDATE goals.acts
+    SET read_at = now(), next_read_at = NULL, read_deadline = coalesce($3, read_deadline)
+    WHERE act_id = $1 AND attempt = $2 AND state = 'outcome_unknown' AND read_at IS NULL";
+const EXHAUST_READ_ATTEMPT: &str = "UPDATE goals.act_attempts
+    SET read_at = now(), next_read_at = NULL, read_deadline = coalesce($3, read_deadline)
     WHERE act_id = $1 AND attempt = $2 AND state = 'outcome_unknown' AND read_at IS NULL";
 /// Settles the attempt a reading was about (`$4`), and no later one.
 const SETTLE: &str = "UPDATE goals.acts
     SET state = $2, result = $3, outcome_source = 'receiver_proof',
-        read_at = coalesce(read_at, now()), next_read_at = NULL, read_count = $5,
+        read_at = coalesce(read_at, now()), next_read_at = NULL,
+        read_count = greatest(read_count, $5),
         lookup_method = coalesce($6, lookup_method), evidence_ref = coalesce($7, evidence_ref),
         state_at = now()
     WHERE act_id = $1 AND attempt = $4 AND state = 'outcome_unknown'";
 const SETTLE_ATTEMPT: &str = "UPDATE goals.act_attempts
     SET state = $2, result = $3, outcome_source = 'receiver_proof',
-        read_at = coalesce(read_at, now()), next_read_at = NULL, read_count = $5,
+        read_at = coalesce(read_at, now()), next_read_at = NULL,
+        read_count = greatest(read_count, $5),
         lookup_method = coalesce($6, lookup_method), evidence_ref = coalesce($7, evidence_ref),
         state_at = now()
     WHERE act_id = $1 AND attempt = $4 AND state = 'outcome_unknown'";
@@ -186,7 +218,8 @@ const UNSETTLED: &str = "SELECT a.act_id, a.task_id, a.run_id, a.key, a.kind, a.
             AND (a.read_deadline IS NULL OR now() < a.read_deadline)
             AND (a.next_read_at IS NULL OR a.next_read_at <= now()) AS read_due,
         a.read_at IS NULL
-            AND (a.read_count >= a.read_limit
+            AND ((a.read_count >= a.read_limit
+                  AND (a.next_read_at IS NULL OR a.next_read_at <= now()))
                  OR (a.read_deadline IS NOT NULL AND now() >= a.read_deadline)) AS read_exhausted,
         g.agent
     FROM goals.acts a JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
@@ -196,7 +229,8 @@ const UNSETTLED: &str = "SELECT a.act_id, a.task_id, a.run_id, a.key, a.kind, a.
               (a.read_count < a.read_limit
                AND (a.read_deadline IS NULL OR now() < a.read_deadline)
                AND (a.next_read_at IS NULL OR a.next_read_at <= now()))
-              OR a.read_count >= a.read_limit
+              OR (a.read_count >= a.read_limit
+                  AND (a.next_read_at IS NULL OR a.next_read_at <= now()))
               OR (a.read_deadline IS NOT NULL AND now() >= a.read_deadline)
           ))
           OR (a.read_at IS NOT NULL AND a.floor AND NOT EXISTS (
@@ -1050,38 +1084,56 @@ pub(super) enum Decided {
     Waiting,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ReadClaim {
+    read_count: i32,
+    read_deadline: Option<SystemTime>,
+}
+
+pub(super) async fn claim_read(
+    tx: &Transaction<'_>,
+    act: &Unsettled,
+) -> Result<Option<ReadClaim>, StoreError> {
+    lock(tx).await?;
+    let window = DEFAULT_READ_WINDOW.as_secs_f64();
+    let lease = READ_CLAIM_LEASE.as_secs_f64();
+    let Some(row) = tx
+        .query_opt(
+            CLAIM_READ,
+            &[&act.unknown.act, &act.unknown.attempt, &window, &lease],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let read_count: i32 = row.get(0);
+    let read_deadline: Option<SystemTime> = row.get(1);
+    let next_read_at: SystemTime = row.get(2);
+    tx.execute(
+        CLAIM_READ_ATTEMPT,
+        &[
+            &act.unknown.act,
+            &act.unknown.attempt,
+            &read_count,
+            &next_read_at,
+        ],
+    )
+    .await?;
+    Ok(Some(ReadClaim {
+        read_count,
+        read_deadline,
+    }))
+}
+
 pub(super) async fn exhaust(tx: &Transaction<'_>, act: &Unsettled) -> Result<Decided, StoreError> {
     lock(tx).await?;
     let id = act.unknown.act;
     let attempt = act.unknown.attempt;
-    if !exec_hit(
-        tx,
-        CLOSE_READ,
-        &[
-            &id,
-            &attempt,
-            &act.unknown.read_count,
-            &Option::<String>::None,
-            &act.read_deadline,
-            &Option::<String>::None,
-        ],
-    )
-    .await?
-    {
+    if !exec_hit(tx, EXHAUST_READ, &[&id, &attempt, &act.read_deadline]).await? {
         return Ok(Decided::Settled);
     }
-    tx.execute(
-        CLOSE_READ_ATTEMPT,
-        &[
-            &id,
-            &attempt,
-            &act.unknown.read_count,
-            &Option::<String>::None,
-            &act.read_deadline,
-            &Option::<String>::None,
-        ],
-    )
-    .await?;
+    tx.execute(EXHAUST_READ_ATTEMPT, &[&id, &attempt, &act.read_deadline])
+        .await?;
     if !act.floor {
         let evidence = json!({
             "act": id, "task": act.unknown.task.0, "run": act.unknown.run.0,
@@ -1107,27 +1159,40 @@ pub(super) async fn decide(
     act: &Unsettled,
     seen: Seen,
 ) -> Result<Decided, StoreError> {
-    decide_inner(tx, act, ActLookup::from(seen), false).await
+    decide_inner(tx, act, None, ActLookup::from(seen), false).await
 }
 
 pub(super) async fn decide_lookup(
     tx: &Transaction<'_>,
     act: &Unsettled,
+    claim: ReadClaim,
     lookup: ActLookup,
 ) -> Result<Decided, StoreError> {
-    decide_inner(tx, act, lookup, true).await
+    decide_inner(tx, act, Some(claim), lookup, true).await
 }
 
 async fn decide_inner(
     tx: &Transaction<'_>,
     act: &Unsettled,
+    claim: Option<ReadClaim>,
     lookup: ActLookup,
     verify: bool,
 ) -> Result<Decided, StoreError> {
     lock(tx).await?;
     let id = act.unknown.act;
     let attempt = act.unknown.attempt;
-    let next_count = act.unknown.read_count + 1;
+    let (expected_count, next_count, current_deadline) = match claim {
+        Some(c) => (
+            c.read_count,
+            c.read_count,
+            c.read_deadline.or(act.read_deadline),
+        ),
+        None => (
+            act.unknown.read_count,
+            act.unknown.read_count + 1,
+            act.read_deadline,
+        ),
+    };
     let now = SystemTime::now();
     if let ActLookup::Transient {
         lookup_method,
@@ -1135,13 +1200,13 @@ async fn decide_inner(
     } = lookup
     {
         let method = clean_ref(lookup_method.as_deref());
-        let deadline = act.read_deadline.unwrap_or(now + DEFAULT_READ_WINDOW);
+        let deadline = current_deadline.unwrap_or(now + DEFAULT_READ_WINDOW);
         if next_count < act.unknown.read_limit && now < deadline {
             let due = (now + retry_after).min(deadline);
             let hit = exec_hit(
                 tx,
                 DEFER_READ,
-                &[&id, &attempt, &next_count, &method, &deadline, &due],
+                &[&id, &attempt, &expected_count, &method, &deadline, &due],
             )
             .await?;
             if !hit {
@@ -1149,7 +1214,7 @@ async fn decide_inner(
             }
             tx.execute(
                 DEFER_READ_ATTEMPT,
-                &[&id, &attempt, &next_count, &method, &deadline, &due],
+                &[&id, &attempt, &expected_count, &method, &deadline, &due],
             )
             .await?;
             return Ok(Decided::Waiting);
@@ -1164,6 +1229,7 @@ async fn decide_inner(
                 &method,
                 &Some(deadline),
                 &Option::<String>::None,
+                &expected_count,
             ],
         )
         .await?
@@ -1179,6 +1245,7 @@ async fn decide_inner(
                 &method,
                 &Some(deadline),
                 &Option::<String>::None,
+                &expected_count,
             ],
         )
         .await?;
@@ -1258,8 +1325,9 @@ async fn decide_inner(
                     &attempt,
                     &next_count,
                     &method,
-                    &act.read_deadline,
+                    &current_deadline,
                     &evidence_ref,
+                    &expected_count,
                 ],
             )
             .await?,
@@ -1277,8 +1345,9 @@ async fn decide_inner(
                 &attempt,
                 &next_count,
                 &method,
-                &act.read_deadline,
+                &current_deadline,
                 &evidence_ref,
+                &expected_count,
             ],
         )
         .await?;

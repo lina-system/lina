@@ -1089,3 +1089,113 @@ async fn legacy_act_keys_with_node_or_run_fields_are_preserved_on_replay() {
             .unwrap();
     eq! { target.key, unknown_legacy };
 }
+
+/// Overlapping `acts_settle_with` passes reserve a read slot before calling the reader, so only one lookup runs for a
+/// due slot, a delayed lookup cannot overwrite a newer schedule after lease expiry, and the final claimed slot is not
+/// prematurely closed as exhausted while still in flight.
+#[tokio::test]
+async fn overlapping_acts_settle_with_calls_reserve_read_allowance_before_lookup() {
+    let l = Ledger::new("acts_overlap_read_claim").await;
+    let (_, task) = l.task("overlap read claim").await;
+    let run = l.run(task).await;
+    let content = json!({
+        "account": "acct-overlap",
+        "destination": "https://pay.example.com/charge",
+        "request_ref": "ov-1",
+    });
+    let key = l.go(&run, "payment", &content, APPROVED).await;
+    l.lose(&run).await;
+    let act = l.act_id(task, &key).await;
+
+    // 1. Overlapping call while slot 1 is in flight must not invoke the reader again or consume a second slot.
+    let calls = AtomicUsize::new(0);
+    goals::acts_settle_with(&l.s, async |_| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        let (reserved, leased): (i32, bool) = sh! { &l.s, |tx| {
+            let r = tx.query_one(
+                "SELECT read_count, next_read_at > now() FROM goals.acts WHERE act_id = $1",
+                &[&act],
+            ).await?;
+            Ok((r.get(0), r.get(1)))
+        } };
+        eq! { (reserved, leased), (1, true) };
+        goals::acts_settle_with(&l.s, async |_| -> ActLookup {
+            panic!("overlapping pass must not invoke the reader for a claimed slot")
+        })
+        .await;
+        ActLookup::Transient {
+            lookup_method: Some("first_method".into()),
+            retry_after: Duration::from_secs(600),
+        }
+    })
+    .await;
+    eq! { calls.load(Ordering::SeqCst), 1 };
+    let (count_after_first, closed_after_first): (i32, bool) = sh! { &l.s, |tx| {
+        let r = tx.query_one(
+            "SELECT read_count, read_at IS NOT NULL FROM goals.acts WHERE act_id = $1",
+            &[&act],
+        ).await?;
+        Ok((r.get(0), r.get(1)))
+    } };
+    eq! { (count_after_first, closed_after_first), (1, false) };
+
+    // 2. If slot 2 stalls past its lease and slot 3 writes a newer schedule, late slot 2 must not overwrite it.
+    ex! { &l.s, "UPDATE goals.acts SET read_limit = 4, next_read_at = now() - interval '1 second' WHERE act_id = $1", act };
+    goals::acts_settle_with(&l.s, async |_| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        ex! { &l.s, "UPDATE goals.acts SET next_read_at = now() - interval '1 second' WHERE act_id = $1", act };
+        goals::acts_settle_with(&l.s, async |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            ActLookup::Transient {
+                lookup_method: Some("newer_method".into()),
+                retry_after: Duration::from_secs(900),
+            }
+        })
+        .await;
+        ActLookup::Transient {
+            lookup_method: Some("stale_method".into()),
+            retry_after: Duration::from_secs(30),
+        }
+    })
+    .await;
+    eq! { calls.load(Ordering::SeqCst), 3 };
+    let (count, method, future_enough): (i32, Option<String>, bool) = sh! { &l.s, |tx| {
+        let r = tx.query_one(
+            "SELECT read_count, lookup_method, next_read_at > now() + interval '600 seconds' FROM goals.acts WHERE act_id = $1",
+            &[&act],
+        ).await?;
+        Ok((r.get(0), r.get(1), r.get(2)))
+    } };
+    eq! { (count, method.as_deref(), future_enough), (3, Some("newer_method"), true) };
+    let (h_count, h_method): (i32, Option<String>) = sh! { &l.s, |tx| {
+        let r = tx.query_one(
+            "SELECT read_count, lookup_method FROM goals.act_attempts WHERE act_id = $1 AND attempt = 1",
+            &[&act],
+        ).await?;
+        Ok((r.get(0), r.get(1)))
+    } };
+    eq! { (h_count, h_method.as_deref()), (3, Some("newer_method")) };
+
+    // 3. Final slot 4 still in flight must not be prematurely marked exhausted/read by an overlapping pass.
+    ex! { &l.s, "UPDATE goals.acts SET next_read_at = now() - interval '1 second' WHERE act_id = $1", act };
+    goals::acts_settle_with(&l.s, async |u| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        goals::acts_settle_with(&l.s, async |_| -> ActLookup {
+            panic!("must not read again while final slot is leased")
+        })
+        .await;
+        eq! { l.act_todos(act).await.len(), 0, "final slot in flight must not open a question yet" };
+        ActLookup::Done(ActEvidence {
+            account_ref: u.account_ref.clone(),
+            destination_ref: u.destination_ref.clone(),
+            request_ref: u.request_ref.clone(),
+            attempt: Some(u.attempt),
+            evidence_ref: Some("rcpt-final-slot".into()),
+            lookup_method: Some("http_get_idempotency".into()),
+        })
+    })
+    .await;
+    eq! { calls.load(Ordering::SeqCst), 4 };
+    eq! { l.state(task, &key).await, "done" };
+    eq! { l.act_todos(act).await.len(), 0 };
+}

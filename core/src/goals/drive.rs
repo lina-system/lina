@@ -568,7 +568,7 @@ async fn show(store: &Store, keeper: &AgentId, todo: TodoId, set: Option<(DateTi
 
 enum Settlement {
     Legacy(Seen),
-    Structured(ActLookup),
+    Structured(acts::ReadClaim, ActLookup),
 }
 
 /// Settles the outward acts whose outcome is unknown (lina#165). Each is read once with `read`, outside every
@@ -586,12 +586,24 @@ pub async fn acts_settle(store: &Store, read: impl AsyncFn(&Unknown) -> Seen) {
 }
 
 /// Like [`acts_settle`], supporting structured receiver evidence and transient read retries within persisted limits
-/// (`read_limit`, `read_deadline`, `next_read_at`). A transient error keeps `read_at` NULL and asks nobody until the
-/// retry allowance or deadline is exhausted; a restart preserves the remaining allowance.
+/// (`read_limit`, `read_deadline`, `next_read_at`). Each due read slot is reserved atomically before calling `read`, so
+/// overlapping passes cannot exceed `read_limit` or overwrite a newer schedule. A transient error keeps `read_at` NULL
+/// and asks nobody until the retry allowance or deadline is exhausted; a restart preserves the remaining allowance.
 pub async fn acts_settle_with(store: &Store, read: impl AsyncFn(&Unknown) -> ActLookup) {
     for act in shared_or(store, async |tx| acts::unsettled(tx).await).await {
         let lookup = if act.read_due {
-            Some(Settlement::Structured(read(&act.unknown).await))
+            let claim = match store
+                .shared(async |tx| acts::claim_read(tx, &act).await)
+                .await
+            {
+                Ok(Some(claim)) => claim,
+                Ok(None) => continue,
+                Err(error) => {
+                    store::report(&error);
+                    continue;
+                }
+            };
+            Some(Settlement::Structured(claim, read(&act.unknown).await))
         } else {
             None
         };
@@ -604,7 +616,9 @@ async fn settle_one(store: &Store, act: &acts::Unsettled, lookup: Option<Settlem
         let result = store
             .shared(async |tx| match lookup {
                 Settlement::Legacy(seen) => acts::decide(tx, act, seen).await,
-                Settlement::Structured(lookup) => acts::decide_lookup(tx, act, lookup).await,
+                Settlement::Structured(claim, lookup) => {
+                    acts::decide_lookup(tx, act, claim, lookup).await
+                }
             })
             .await;
         match result {
