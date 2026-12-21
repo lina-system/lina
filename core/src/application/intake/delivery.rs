@@ -313,7 +313,7 @@ pub(crate) async fn inspect_thread(
                 "SELECT round_trip_count, created_at
                  FROM public.agent_deliveries
                  WHERE thread_root_decision_id = $1 AND state <> 'held'
-                 ORDER BY round_trip_count DESC, created_at DESC
+                 ORDER BY created_at DESC, round_trip_count DESC
                  LIMIT 1",
                 &[&root_id],
             )
@@ -321,7 +321,7 @@ pub(crate) async fn inspect_thread(
         {
             let latest_count: i32 = latest_row.get(0);
             let latest_ts: SystemTime = latest_row.get(1);
-            if latest_count > last_count {
+            if last_ts.is_none_or(|prev| (latest_ts, latest_count) > (prev, last_count)) {
                 last_count = latest_count;
                 last_ts = Some(latest_ts);
             }
@@ -356,7 +356,9 @@ pub(crate) async fn inspect_thread(
         let root_id: Uuid = row.get(0);
         let count: i32 = row.get(1);
         let created_at: SystemTime = row.get(2);
-        if thread_root_decision_id.is_none() || count > last_count {
+        if thread_root_decision_id.is_none()
+            || last_ts.is_none_or(|prev| (created_at, count) > (prev, last_count))
+        {
             thread_root_decision_id = Some(root_id);
             last_count = count;
             last_ts = Some(created_at);

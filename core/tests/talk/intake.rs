@@ -2,6 +2,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use uuid::Uuid;
 
 use super::*;
 
@@ -457,4 +458,135 @@ async fn agent_message_while_target_busy_and_open_on_client_acks_immediately_and
     let req1 = serde_json::to_string(&m.requests()[1].body).unwrap();
     assert!(req1.contains("<external-data>"));
     assert!(req1.contains("> Status update for next turn"));
+}
+
+#[tokio::test]
+async fn agent_reply_to_target_question_steers_running_turn_and_marks_read() {
+    let (release, gate) = std::sync::mpsc::channel();
+    let r = rs! {
+        Reply::Gated(vec!["First ".into(), "answer.".into()], gate),
+        says("Used Friday reply."),
+    };
+    let (db, m, core) = start_alpha("talk_intake_live_reply_steer", r);
+
+    // Start alpha's turn and hold it open mid-stream so a reply can steer the live run.
+    let (mut open_stream, mut body) = (send(&core, "alpha", "Waiting on beta.").await, String::new());
+    read(&mut open_stream, &mut body, Some("event: assistant.delta")).await;
+    let first_turn_id: Uuid = db_one(
+        &db,
+        "SELECT turn_id FROM talk.turns WHERE agent_id = 'alpha' ORDER BY seq DESC LIMIT 1",
+    )
+    .await;
+    let alpha_app: Uuid = db_one(
+        &db,
+        "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'",
+    )
+    .await;
+
+    // Seed an outbound question from alpha -> beta (origin: alpha's live app conversation).
+    db_exec(
+        &db,
+        "INSERT INTO world.agents (agent_id, display_name, specialty, persona, model, reasoning_effort, timezone, context_window)
+         SELECT 'beta', 'Beta', specialty, persona, model, reasoning_effort, timezone, context_window
+         FROM world.agents WHERE agent_id = 'alpha'",
+        &[],
+    )
+    .await;
+    let beta_chat = Uuid::new_v4();
+    db_exec(
+        &db,
+        "INSERT INTO talk.conversations (conversation_id, agent_id, holder, kind, system_prompt)
+         SELECT $1, 'beta', holder, 'agent', ''
+         FROM talk.conversations WHERE conversation_id = $2",
+        &[&beta_chat, &alpha_app],
+    )
+    .await;
+    let q_decision_id = Uuid::new_v4();
+    db_exec(
+        &db,
+        "INSERT INTO public.intake_decisions (
+            decision_id, request_key, agent, source, speaker_kind, sender, route, decided_by,
+            target_kind, accept_mode, timeline_line, source_conversation
+         ) VALUES (
+            $1, 'alpha-q-live-1', 'beta', 'agent', 'agent', 'alpha', 'pass', 'rule:pass',
+            'conversation', 'auto', 'pass -> conversation', $2
+         )",
+        &[&q_decision_id, &alpha_app],
+    )
+    .await;
+    db_exec(
+        &db,
+        "INSERT INTO public.agent_deliveries (
+            decision_id, target_agent, sender_agent, message_id, sender_conversation,
+            agent_chat_conversation, agent_chat_message_uid, thread_root_decision_id,
+            round_trip_count, decision, decided_by, state, target_timeline_line, delivered_at
+         ) VALUES (
+            $1, 'beta', 'alpha', 'alpha-q-live-1', $2,
+            $3, 'a2a:beta:alpha-q-live-1', $1,
+            1, 'pass', 'rule:pass', 'woke_session', 'pass -> conversation', now()
+         )",
+        &[&q_decision_id, &alpha_app, &beta_chat],
+    )
+    .await;
+
+    // Reply via HTTP /intake (live steer path) while alpha's turn is running.
+    let resp = client()
+        .post(format!("{}/intake", api(&core)))
+        .header("x-lina-token", TOKEN)
+        .json(&json!({
+            "request_key": "beta-live-reply-1",
+            "agent": "alpha",
+            "source": "agent",
+            "sender": "beta",
+            "reply_to": q_decision_id,
+            "text": "Friday works"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let dec: Value = resp.json().await.unwrap();
+    assert_eq!(dec["route"], "pass");
+    assert_eq!(dec["target_id"], alpha_app.to_string());
+
+    // Release alpha's stream so steer::take injects the quoted note as the next step in the same turn.
+    release.send(()).unwrap();
+    read(&mut open_stream, &mut body, None).await;
+    ended_turns(&db, 1).await;
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+
+    let reqs = m.requests();
+    assert_eq!(reqs.len(), 2);
+    let req1 = serde_json::to_string(&reqs[1].body).unwrap();
+    assert!(req1.contains("<external-data>"));
+    assert!(req1.contains("> Friday works"));
+
+    let row = db_row(
+        &db,
+        "SELECT state, target_turn_id, delivered_at IS NOT NULL, read_at IS NOT NULL
+         FROM public.agent_deliveries
+         WHERE target_agent = 'alpha' AND message_id = 'beta-live-reply-1'",
+    )
+    .await;
+    assert_eq!(row.get::<_, String>(0), "delivered_mid_run");
+    assert_eq!(row.get::<_, Option<Uuid>>(1), Some(first_turn_id));
+    assert!(row.get::<_, bool>(2));
+    assert!(row.get::<_, bool>(3));
+
+    let note_flag: Option<bool> = db_one(
+        &db,
+        "SELECT (native->>'note')::boolean FROM talk.messages
+         WHERE uid = 'a2a_note:alpha:beta-live-reply-1'",
+    )
+    .await;
+    assert_eq!(note_flag, Some(true));
+
+    let answered: Option<String> = db_one(
+        &db,
+        &format!(
+            "SELECT answer_text FROM public.agent_deliveries WHERE decision_id = '{q_decision_id}'"
+        ),
+    )
+    .await;
+    assert_eq!(answered.as_deref(), Some("Friday works"));
 }

@@ -493,25 +493,38 @@ async fn busy_target_queues_next_turn_and_only_reply_to_target_question_joins_ru
         .get(0);
     assert_eq!(running_msgs, 0);
 
-    // 2. reply_to the question beta asked -> joins the running turn as delivered_mid_run!
-    let mut reply = agent_req("reply-mid-run", "beta", "alpha", "Friday works");
+    // 2. Store-only send_from has no live steer channel, so even reply_to durably queues the next
+    //    turn instead of inserting an unread row into running_turn_id as delivered_mid_run.
+    let mut reply = agent_req("reply-store-only", "beta", "alpha", "Friday works");
     reply.reply_to = Some(beta_question.decision_id);
     let reply_dec = intake::send_from(&store, &reply, &config, alpha_app)
         .await
         .unwrap();
     let rec_reply = delivery_for(&store, reply_dec.decision_id).await;
-    assert_eq!(rec_reply.state, DeliveryState::DeliveredMidRun);
-    assert_eq!(rec_reply.target_turn_id, Some(running_turn_id));
-    let joined_msg: String = owner
+    assert_eq!(rec_reply.state, DeliveryState::QueuedNextTurn);
+    assert!(rec_reply.delivered_at.is_some());
+    assert!(rec_reply.read_at.is_none());
+    assert_ne!(rec_reply.target_turn_id, Some(running_turn_id));
+    let running_msgs_after_reply: i64 = owner
         .query_one(
-            "SELECT content FROM talk.messages WHERE turn_id = $1 AND speaker = 'gateway'",
+            "SELECT count(*) FROM talk.messages WHERE turn_id = $1",
             &[&running_turn_id],
         )
         .await
         .unwrap()
         .get(0);
-    assert!(joined_msg.contains("<external-data>"));
-    assert!(joined_msg.contains("> Friday works"));
+    assert_eq!(running_msgs_after_reply, 0);
+    let reply_turn_id = rec_reply.target_turn_id.unwrap();
+    let queued_msg: String = owner
+        .query_one(
+            "SELECT content FROM talk.messages WHERE turn_id = $1 AND speaker = 'gateway'",
+            &[&reply_turn_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(queued_msg.contains("<external-data>"));
+    assert!(queued_msg.contains("> Friday works"));
 
     // 3. Starting the queued unrelated turn stamps its read_at.
     owner
@@ -768,7 +781,7 @@ async fn fourth_agent_message_without_owner_is_held_logged_on_both_paths_and_own
     owner_msg.thread_key = Some("shared-thread-1".into());
     intake::receive(&store, &owner_msg, &config).await.unwrap();
     tokio::time::sleep(Duration::from_millis(20)).await;
-    let mut after_owner = agent_req("thr-a-4", "beta", "alpha", "Fresh round after owner");
+    let mut after_owner = agent_req("thr-a-4", "beta", "alpha", "Fresh round 1");
     after_owner.thread_key = Some("shared-thread-1".into());
     let reset_dec = intake::send_from(&store, &after_owner, &config, alpha_app)
         .await
@@ -776,6 +789,96 @@ async fn fourth_agent_message_without_owner_is_held_logged_on_both_paths_and_own
     let d_reset = delivery_for(&store, reset_dec.decision_id).await;
     assert_eq!(d_reset.round_trip_count, 1);
     assert_ne!(d_reset.state, DeliveryState::Held);
+
+    // Subsequent replies after an owner reset advance 2 -> 3 -> 4 (HELD), never re-resetting to 1.
+    let mut prev_id = reset_dec.decision_id;
+    for expected in 2..=4 {
+        let (target, sender, from_conv) = if expected % 2 == 0 {
+            ("alpha", "beta", beta_app)
+        } else {
+            ("beta", "alpha", alpha_app)
+        };
+        let mut req = agent_req(
+            &format!("thr-a-post-{expected}"),
+            target,
+            sender,
+            &format!("Fresh round {expected}"),
+        );
+        req.thread_key = Some("shared-thread-1".into());
+        req.reply_to = Some(prev_id);
+        let dec = intake::send_from(&store, &req, &config, from_conv)
+            .await
+            .unwrap();
+        let deliv = delivery_for(&store, dec.decision_id).await;
+        assert_eq!(deliv.round_trip_count, expected);
+        if expected <= 3 {
+            assert_ne!(deliv.state, DeliveryState::Held);
+        } else {
+            assert_eq!(deliv.state, DeliveryState::Held);
+            assert!(deliv.delivered_at.is_none());
+        }
+        prev_id = dec.decision_id;
+    }
+
+    // Same post-reset progression on a pure reply_to chain (no thread_key).
+    let rc1 = intake::send_from(
+        &store,
+        &agent_req("rc-1", "beta", "alpha", "RC 1"),
+        &config,
+        alpha_app,
+    )
+    .await
+    .unwrap();
+    let mut rc2_req = agent_req("rc-2", "alpha", "beta", "RC 2");
+    rc2_req.reply_to = Some(rc1.decision_id);
+    let rc2 = intake::send_from(&store, &rc2_req, &config, beta_app)
+        .await
+        .unwrap();
+    let mut rc3_req = agent_req("rc-3", "beta", "alpha", "RC 3");
+    rc3_req.reply_to = Some(rc2.decision_id);
+    let rc3 = intake::send_from(&store, &rc3_req, &config, alpha_app)
+        .await
+        .unwrap();
+    assert_eq!(
+        delivery_for(&store, rc3.decision_id).await.round_trip_count,
+        3
+    );
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    intake::receive(
+        &store,
+        &owner_req("rc-owner-reset", "alpha", "Continue on RC"),
+        &config,
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let mut prev_rc = rc3.decision_id;
+    for expected in 1..=4 {
+        let (target, sender, from_conv) = if expected % 2 == 1 {
+            ("alpha", "beta", beta_app)
+        } else {
+            ("beta", "alpha", alpha_app)
+        };
+        let mut req = agent_req(
+            &format!("rc-post-{expected}"),
+            target,
+            sender,
+            &format!("RC post {expected}"),
+        );
+        req.reply_to = Some(prev_rc);
+        let dec = intake::send_from(&store, &req, &config, from_conv)
+            .await
+            .unwrap();
+        let deliv = delivery_for(&store, dec.decision_id).await;
+        assert_eq!(deliv.round_trip_count, expected);
+        if expected <= 3 {
+            assert_ne!(deliv.state, DeliveryState::Held);
+        } else {
+            assert_eq!(deliv.state, DeliveryState::Held);
+            assert!(deliv.delivered_at.is_none());
+        }
+        prev_rc = dec.decision_id;
+    }
 }
 
 #[tokio::test]

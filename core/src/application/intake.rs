@@ -1072,34 +1072,23 @@ pub(crate) async fn commit_prepared_with_steers(
                                 .is_some_and(|(_, _, _, th)| th.is_reply_to_target_question);
                             delivered_to_owned_goal = true;
                             delivery_target_conv = Some(conv);
-                            if is_reply
+                            if defer_mid_run_steer
+                                && is_reply
                                 && let Some(run_turn_id) = talk::running_turn(tx, conv).await?
                             {
                                 let note_uid = delivery::agent_note_message_uid(agent.as_str(), key);
                                 let note_native = serde_json::json!({
+                                    "note": true,
                                     "a2a": { "message_id": key, "sender": sender, "reply_to": reply_to }
                                 });
-                                if defer_mid_run_steer {
-                                    pending_mid_run = Some(talk::steer::NoteSteer {
-                                        agent: agent.clone(),
-                                        conversation: conv,
-                                        delivery_id: Uuid::nil(),
-                                        uid: note_uid,
-                                        content: payload.to_owned(),
-                                        native: note_native,
-                                    });
-                                } else {
-                                    talk::insert_agent_note_message(
-                                        tx,
-                                        &agent,
-                                        conv,
-                                        run_turn_id,
-                                        &note_uid,
-                                        payload,
-                                        &note_native,
-                                    )
-                                    .await?;
-                                }
+                                pending_mid_run = Some(talk::steer::NoteSteer {
+                                    agent: agent.clone(),
+                                    conversation: conv,
+                                    delivery_id: Uuid::nil(),
+                                    uid: note_uid,
+                                    content: payload.to_owned(),
+                                    native: note_native,
+                                });
                                 delivery_state = delivery::DeliveryState::DeliveredMidRun;
                                 delivery_target_turn = Some(run_turn_id);
                             } else {
@@ -1405,34 +1394,23 @@ pub(crate) async fn commit_prepared_with_steers(
                             .as_ref()
                             .is_some_and(|(_, _, _, th)| th.is_reply_to_target_question);
                         if source == Source::Agent
+                            && defer_mid_run_steer
                             && is_reply
                             && let Some(run_turn_id) = talk::running_turn(tx, conv).await?
                         {
                             let note_uid = delivery::agent_note_message_uid(agent.as_str(), key);
                             let note_native = serde_json::json!({
+                                "note": true,
                                 "a2a": { "message_id": key, "sender": sender, "reply_to": reply_to }
                             });
-                            if defer_mid_run_steer {
-                                pending_mid_run = Some(talk::steer::NoteSteer {
-                                    agent: agent.clone(),
-                                    conversation: conv,
-                                    delivery_id: Uuid::nil(),
-                                    uid: note_uid,
-                                    content: payload.to_owned(),
-                                    native: note_native,
-                                });
-                            } else {
-                                talk::insert_agent_note_message(
-                                    tx,
-                                    &agent,
-                                    conv,
-                                    run_turn_id,
-                                    &note_uid,
-                                    payload,
-                                    &note_native,
-                                )
-                                .await?;
-                            }
+                            pending_mid_run = Some(talk::steer::NoteSteer {
+                                agent: agent.clone(),
+                                conversation: conv,
+                                delivery_id: Uuid::nil(),
+                                uid: note_uid,
+                                content: payload.to_owned(),
+                                native: note_native,
+                            });
                             delivery_state = delivery::DeliveryState::DeliveredMidRun;
                             delivery_target_conv = Some(conv);
                             delivery_target_turn = Some(run_turn_id);
