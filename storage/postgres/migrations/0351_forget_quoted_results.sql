@@ -2341,6 +2341,13 @@ BEGIN
                 WHERE strpos(m.content, needle) > 0
             );
 
+        -- Serialize non-empty scrubs before locking any row so cross-pass summary/msg propagation
+        -- cannot invert message locks across concurrent forgets, while target-free forgets still
+        -- run concurrently (e.g. out-of-order shared_forget_marks commits).
+        IF cardinality(cand_ids) > 0 THEN
+            PERFORM pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0));
+        END IF;
+
         -- Pre-lock every candidate tool message in ascending message_id order before touching any
         -- message or conversation row so concurrent forgets on different targets cannot deadlock.
         PERFORM m.message_id

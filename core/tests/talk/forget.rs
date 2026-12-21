@@ -4433,3 +4433,281 @@ async fn forget_in_alpha_during_beta_message_persist_scrubs_and_restarts_clean()
     let restart_body = restarted.requests()[0].body.to_string();
     lacks! { &restart_body; FACT_GONE };
 }
+
+#[tokio::test]
+async fn forget_concurrent_summary_propagation_does_not_deadlock() {
+    const FACT_A: &str = "Rowan keeps jade keys in room A.";
+    const FACT_B: &str = "Rowan keeps onyx keys in room B.";
+    let (db, _, _) = start_agents("talk_forget_sum_deadlock", &["alpha", "beta"], vec![]);
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-sum-a', '*', 'concept', 'Room A', ''),
+                ('page-sum-b', '*', 'concept', 'Room B', '')",
+        &[],
+    )
+    .await;
+    let line_a = line(&db, "page-sum-a", "agent", FACT_A).await;
+    let line_b = line(&db, "page-sum-b", "agent", FACT_B).await;
+
+    let setup = owner(&db).await;
+    let mut orders = Vec::new();
+    let mut convs = Vec::new();
+    for (agent, target) in [("alpha", line_a), ("beta", line_b)] {
+        let conv_id = uuid::Uuid::new_v4();
+        setup
+            .execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, $2, 'app', 'sys')
+                 ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
+                &[&conv_id, &agent],
+            )
+            .await
+            .unwrap();
+        let conv_id: uuid::Uuid = setup
+            .query_one(
+                "SELECT conversation_id FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'",
+                &[&agent],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        convs.push(conv_id);
+        let turn_id = uuid::Uuid::new_v4();
+        setup
+            .execute(
+                "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                 VALUES ($1, $2, $3, 'running', 'test-model', 'medium')",
+                &[&turn_id, &agent, &conv_id],
+            )
+            .await
+            .unwrap();
+        let text = format!("Forget line:{target}.");
+        let msg_id: i64 = setup
+            .query_one(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+                 VALUES ($1, 'agent', $2, $3, $3, $4, 'user', 'owner', 'owner', 'agent', $5, encode(sha256(convert_to($5, 'UTF8')), 'hex'), now())
+                 RETURNING message_id",
+                &[&format!("owner:{agent}:{target}"), &agent, &conv_id.to_string(), &turn_id, &text],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        orders.push(msg_id);
+    }
+
+    // Build M1 < M2 < M3: M1 quotes A; M2 quotes sum(M1's turn) + B; M3 quotes A + B.
+    let m1_turn = uuid::Uuid::new_v4();
+    let m2_turn = uuid::Uuid::new_v4();
+    let m3_turn = uuid::Uuid::new_v4();
+    for (tid, conv) in [(m1_turn, convs[0]), (m2_turn, convs[1]), (m3_turn, convs[0])] {
+        let agent = if conv == convs[0] { "alpha" } else { "beta" };
+        setup
+            .execute(
+                "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                 VALUES ($1, $2, $3, 'complete', 'test-model', 'medium')",
+                &[&tid, &agent, &conv],
+            )
+            .await
+            .unwrap();
+    }
+    let m1_body = serde_json::json!({
+        "hits": [{"ref": format!("line:{line_a}"), "kind": "line", "excerpt": FACT_A}]
+    })
+    .to_string();
+    let m1_id: i64 = setup
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, scope, content, content_sha256, ts, tool_call_id, tool_name)
+             VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'tool', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), 'call_m1', 'search')
+             RETURNING message_id",
+            &[&format!("agent:alpha:m1:{line_a}"), &convs[0].to_string(), &m1_turn, &m1_body],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let m1_seq: i64 = setup
+        .query_one("SELECT seq FROM talk.turns WHERE turn_id = $1", &[&m1_turn])
+        .await
+        .unwrap()
+        .get(0);
+    let sum_id: i64 = setup
+        .query_one(
+            "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, turn_ids, text)
+             VALUES ('alpha', $1, 0, $2, $2, ARRAY[$3::uuid], 'Summary of M1.')
+             RETURNING summary_id",
+            &[&convs[0], &m1_seq, &m1_turn],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let m2_body = serde_json::json!({
+        "hits": [
+            {"ref": format!("sum:{sum_id}"), "kind": "sum", "excerpt": "Summary of M1."},
+            {"ref": format!("line:{line_b}"), "kind": "line", "excerpt": FACT_B}
+        ]
+    })
+    .to_string();
+    let m2_id: i64 = setup
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, scope, content, content_sha256, ts, tool_call_id, tool_name)
+             VALUES ($1, 'agent', 'beta', $2, $2, $3, 'tool', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), 'call_m2', 'search')
+             RETURNING message_id",
+            &[&format!("agent:beta:m2:{line_b}"), &convs[1].to_string(), &m2_turn, &m2_body],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let m3_body = serde_json::json!({
+        "hits": [
+            {"ref": format!("line:{line_a}"), "kind": "line", "excerpt": FACT_A},
+            {"ref": format!("line:{line_b}"), "kind": "line", "excerpt": FACT_B}
+        ]
+    })
+    .to_string();
+    let m3_id: i64 = setup
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, scope, content, content_sha256, ts, tool_call_id, tool_name)
+             VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'tool', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), 'call_m3', 'search')
+             RETURNING message_id",
+            &[&format!("agent:alpha:m3:{line_a}"), &convs[0].to_string(), &m3_turn, &m3_body],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(m1_id < m2_id && m2_id < m3_id);
+
+    setup
+        .batch_execute(
+            "CREATE FUNCTION public.pause_alpha_sum_del() RETURNS trigger
+                 LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF current_setting('lina.agent_id', true) = 'alpha' THEN
+                     PERFORM pg_advisory_lock_shared(91774);
+                     PERFORM pg_advisory_unlock_shared(91774);
+                 END IF;
+                 RETURN OLD;
+             END $$;
+             CREATE TRIGGER pause_alpha_sum_del_trg
+                 AFTER DELETE ON memory.summaries
+                 FOR EACH ROW EXECUTE FUNCTION public.pause_alpha_sum_del();",
+        )
+        .await
+        .unwrap();
+
+    let blocker = owner(&db).await;
+    let watcher = owner(&db).await;
+    let c1 = owner(&db).await;
+    let c2 = owner(&db).await;
+    blocker
+        .execute("SELECT pg_advisory_lock(91774)", &[])
+        .await
+        .unwrap();
+
+    let order_a = orders[0];
+    let t1 = tokio::spawn(async move {
+        c1.batch_execute(
+            "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+        )
+        .await
+        .unwrap();
+        let res = c1
+            .query_one(
+                "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+                &[&line_a, &order_a],
+            )
+            .await
+            .map(|r| r.get::<_, String>(0));
+        if res.is_ok() {
+            c1.batch_execute("COMMIT").await.unwrap();
+        } else {
+            let _ = c1.batch_execute("ROLLBACK").await;
+        }
+        res
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if t1.is_finished() {
+            panic!("alpha forget_line returned early: {:?}", t1.await);
+        }
+        let waiting: i64 = watcher
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database()
+                     AND wait_event_type = 'Lock'
+                     AND wait_event = 'advisory'
+                     AND query LIKE '%forget_line%'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if waiting >= 1 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "alpha did not pause");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let order_b = orders[1];
+    let t2 = tokio::spawn(async move {
+        c2.batch_execute(
+            "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'beta', true);",
+        )
+        .await
+        .unwrap();
+        let res = c2
+            .query_one(
+                "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+                &[&line_b, &order_b],
+            )
+            .await
+            .map(|r| r.get::<_, String>(0));
+        if res.is_ok() {
+            c2.batch_execute("COMMIT").await.unwrap();
+        } else {
+            let _ = c2.batch_execute("ROLLBACK").await;
+        }
+        res
+    });
+
+    until("beta waiting on lock held by alpha", || async {
+        let waiting: i64 = watcher
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database()
+                     AND wait_event_type = 'Lock'
+                     AND query LIKE '%forget_line%'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        (waiting >= 2).then_some(())
+    })
+    .await;
+
+    blocker
+        .execute("SELECT pg_advisory_unlock(91774)", &[])
+        .await
+        .unwrap();
+
+    let (r1, r2) = tokio::join!(t1, t2);
+    assert_eq!(r1.unwrap().unwrap(), "forgotten");
+    assert_eq!(r2.unwrap().unwrap(), "forgotten");
+
+    let m2_after: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE message_id = $1",
+        &[&m2_id],
+    )
+    .await;
+    lacks! { &m2_after; "Summary of M1.", FACT_B };
+    let m3_after: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE message_id = $1",
+        &[&m3_id],
+    )
+    .await;
+    lacks! { &m3_after; FACT_A, FACT_B };
+}

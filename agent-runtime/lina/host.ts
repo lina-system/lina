@@ -626,7 +626,15 @@ export class Engine {
 		if (!turn.hold && this.#gatedResults.size > 0) {
 			const ok = await this.#awaitResultGates(signal);
 			if (this.#turn.phase !== "running" || this.#turn.id !== turn.id) return { stop: true };
-			if (!ok && !this.#turn.hold) return { stop: true };
+			if (!ok) {
+				// A rejected freshness gate stops continuation even if a background process keeps hold armed.
+				if (this.#turn.hold === "armed") {
+					this.#turn.hold = "reached";
+					this.#session.clearQueue();
+					this.#session.yieldQueue?.clear(CORE_BACKGROUND_MESSAGE_TYPE);
+				}
+				return { stop: true };
+			}
 		}
 		if (this.#turn.phase !== "running" || this.#turn.id !== turn.id) return undefined;
 		if (this.#turn.hold) {

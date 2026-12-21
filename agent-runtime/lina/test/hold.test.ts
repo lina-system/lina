@@ -292,4 +292,30 @@ describe("result gate", () => {
 		await Bun.sleep(300);
 		expect(h.recorder.chatBodies).toHaveLength(1);
 	}, 90_000);
+
+	test("hold on a gated tool_result stops continuation even while a background process runs", async () => {
+		const layout = await makeLayout();
+		const engine = await open(layout);
+		h.recorder.script(
+			call("bash", { command: "nohup sh -c 'while [ ! -f go ]; do sleep 0.05; done' >/dev/null 2>&1 &" }),
+			search,
+			{ text: "Never sent." },
+		);
+		engine.send(say("run and search"));
+		const ask = await engine.nextOfType("ask");
+		engine.send({ type: "verdict", id: ask.id, verdict: "allow" });
+		const tc = await engine.nextOfType("tool_call");
+		engine.send({ ...toolResult(tc.id, "Stale fact."), gate: true });
+		await engine.nextOfType("line");
+		await Bun.sleep(300);
+		expect(h.recorder.chatBodies).toHaveLength(2);
+		engine.send({ type: "hold" });
+		try {
+			await engine.nextOfType("held");
+			await Bun.sleep(300);
+			expect(h.recorder.chatBodies).toHaveLength(2);
+		} finally {
+			await fs.writeFile(path.join(layout.project, "go"), "");
+		}
+	}, 90_000);
 });
