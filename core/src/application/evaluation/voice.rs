@@ -325,6 +325,8 @@ struct Said {
     /// The agent's own messages, without cards and questions.
     bubbles: Vec<String>,
     text: String,
+    /// Card sentence slots without short option labels, used for address and register checks.
+    prose: String,
     opened: Vec<Opened>,
     questions: usize,
     /// How many of the questions are judgements.
@@ -1214,10 +1216,17 @@ async fn ask(
             _ => break,
         }
     }
-    let messages = questions.first().map_or(messages, |q| vec![q.text.clone()]);
+    let (messages, prose) = match questions.first() {
+        Some(q) => (vec![q.text.clone()], q.prose.clone()),
+        None => {
+            let prose = messages.join("\n\n");
+            (messages, prose)
+        }
+    };
     let text = messages.join("\n\n");
     ended.map(|()| Said {
         text,
+        prose,
         messages,
         bubbles,
         opened,
@@ -1235,6 +1244,8 @@ async fn ask(
 struct Raised {
     key: String,
     text: String,
+    /// Question and optional reason without short option labels.
+    prose: String,
     clarify: bool,
     judgement: bool,
     open_recommendation: Option<String>,
@@ -1264,12 +1275,17 @@ async fn raised(services: &Services, conversation: Uuid) -> Result<Vec<Raised>, 
             let open_recommendation =
                 (clarify && options.is_empty() && !recommend.is_empty()).then_some(recommend);
             let choices = if clarify { options } else { Vec::new() };
+            let prose = iter::once(what.as_str())
+                .chain((!why.is_empty()).then_some(why.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n");
             Raised {
                 text: iter::once(what)
                     .chain(choices)
                     .chain((!why.is_empty()).then_some(why))
                     .collect::<Vec<_>>()
                     .join("\n"),
+                prose,
                 key,
                 clarify,
                 judgement: row.get(5),

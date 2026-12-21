@@ -20,6 +20,7 @@ use crate::store::{Store, StoreError, Transaction};
 
 const RUN: &str = "SELECT t.kind, t.repo, t.done_when, t.skills, r.tool, r.cause, r.exit_code, r.result,
         r.head, coalesce(r.head ~ $2, false) AS pushed, r.started_runtime->>'kit' AS revision, r.kit_checker,
+        r.started_scope->'kit_settings_rev' AS settings_rev,
         floor(extract(epoch FROM statement_timestamp() - r.state_at))::bigint AS waited,
         (SELECT coalesce(json_object_agg(a.name, a.bytes), '{}') FROM goals.artifacts a WHERE a.run_id = r.run_id) AS uploaded
     FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1 AND r.state = 'checking'";
@@ -179,6 +180,17 @@ impl Rerun {
         }
     }
 
+    fn check_settings(self, settings: &serde_json::Value) -> Result<(), String> {
+        match self {
+            Self::Research => research::Config::from_settings(settings)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            Self::Operations => operations::Config::from_settings(settings)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+        }
+    }
+
     async fn rerun(self, skills: &Folder, uploaded: BTreeMap<String, Vec<u8>>) -> Verdict {
         match self {
             Self::Research => research::rerun(skills, uploaded, research::RERUN_LIMIT).await,
@@ -240,6 +252,7 @@ pub(crate) async fn pin_checker(
 struct Rerunning {
     kit: Rerun,
     revision: Option<String>,
+    settings_rev: Option<i32>,
     snapshot: Option<Json<Skills>>,
     ended: String,
     uploads: Vec<(String, Artifact)>,
@@ -298,19 +311,23 @@ impl Rerunning {
         let names = uploaded.keys().cloned().collect::<Vec<_>>().join(", ");
         let verified = kit.verified(&uploaded);
         let verdict = kit.rerun(&skills, uploaded).await;
+        let settings = self
+            .settings_rev
+            .map_or_else(String::new, |rev| format!(" (settings r{rev})"));
         Ok(match verdict {
-            Verdict::Passed => {
-                Found::ProvenOn(format!("{ended}: {checker} passed: {verified} in {names}"))
-            }
-            Verdict::Failed(reasons) => {
-                Found::Rejected(format!("{ended}: {checker} failed: {}", reasons.join("; ")))
-            }
+            Verdict::Passed => Found::ProvenOn(format!(
+                "{ended}: {checker} passed{settings}: {verified} in {names}"
+            )),
+            Verdict::Failed(reasons) => Found::Rejected(format!(
+                "{ended}: {checker} failed{settings}: {}",
+                reasons.join("; ")
+            )),
             Verdict::Refused(problems) => Found::Rejected(format!(
-                "{ended}: {checker} refused the uploads: {}",
+                "{ended}: {checker} refused the uploads{settings}: {}",
                 problems.join("; ")
             )),
             Verdict::Broken(why) => {
-                Found::Unverified(format!("{ended}: {checker} did not run: {why}"))
+                Found::Unverified(format!("{ended}: {checker} did not run{settings}: {why}"))
             }
         })
     }
@@ -413,9 +430,46 @@ pub async fn one(
                     }
                     _ => end.cause.to_owned(),
                 };
+                let settings_rev = match r.try_get::<_, Option<serde_json::Value>>("settings_rev")?
+                {
+                    None => None,
+                    Some(val) => {
+                        let Some(rev) = val
+                            .as_i64()
+                            .and_then(|n| i32::try_from(n).ok())
+                            .filter(|&n| n >= 0)
+                        else {
+                            let found = Found::Unverified(format!(
+                                "{ended}: {} did not run: kit settings revision is invalid",
+                                kit.checker()
+                            ));
+                            goals::run_check(tx, run, found.as_check()).await?;
+                            return Ok(None);
+                        };
+                        let Some(stored) = crate::settings::settings_revision(tx, Some(rev)).await?
+                        else {
+                            let found = Found::Unverified(format!(
+                                "{ended}: {} did not run: kit settings revision r{rev} is unavailable",
+                                kit.checker()
+                            ));
+                            goals::run_check(tx, run, found.as_check()).await?;
+                            return Ok(None);
+                        };
+                        if let Err(error) = kit.check_settings(&stored.settings) {
+                            let found = Found::Unverified(format!(
+                                "{ended}: {} did not run: kit settings revision r{rev} is invalid: {error}",
+                                kit.checker()
+                            ));
+                            goals::run_check(tx, run, found.as_check()).await?;
+                            return Ok(None);
+                        }
+                        Some(rev)
+                    }
+                };
                 return Ok(Some(Rerunning {
                     kit,
                     revision: r.get("revision"),
+                    settings_rev,
                     snapshot: r.try_get("kit_checker")?,
                     ended,
                     uploads,

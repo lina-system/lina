@@ -108,6 +108,7 @@ enum Pending {
     Granted(String, bool),
     Kept(i64, keep::Handle),
     Remote(i64, decision::Remote),
+    Held { command: String, folder: PathBuf },
 }
 
 enum Staged {
@@ -282,8 +283,8 @@ impl Host<'_> {
     pub async fn close_detached(&self) {
         let mut rest =
             std::mem::take(&mut *self.settling.lock().expect("settling is never poisoned"));
-        rest.retain(|s| !matches!(s.pending, Pending::Granted(..)));
-        self.settle(rest).await;
+        rest.retain(|s| !matches!(s.pending, Pending::Granted(..) | Pending::Held { .. }));
+        self.settle(rest, None).await;
     }
 
     /// Records the engine's result and the final state of any paths the call changed.
@@ -312,6 +313,20 @@ impl Host<'_> {
         {
             return;
         }
+        let refused = scratch_refused_call(line);
+        let derived = refused.as_ref().map(|_| lines::derive(line, None));
+        let refused_content =
+            refused
+                .as_deref()
+                .zip(derived.as_deref())
+                .and_then(|(id, derived)| {
+                    derived.iter().find_map(|d| match d {
+                        Derived::Tool {
+                            call_id, content, ..
+                        } if call_id == id => Some((id, content.as_str())),
+                        _ => None,
+                    })
+                });
         let due: Vec<Settling> = {
             let mut settling = self.settling.lock().expect("settling is never poisoned");
             let (due, wait) = std::mem::take(&mut *settling)
@@ -320,14 +335,45 @@ impl Host<'_> {
             *settling = wait;
             due
         };
-        self.settle(due).await;
+        self.settle(due, refused_content).await;
     }
 
-    async fn settle(&self, due: Vec<Settling>) {
+    async fn settle(&self, due: Vec<Settling>, scratch_refused: Option<(&str, &str)>) {
         for s in due {
             let (decision, after) = match s.pending {
                 Pending::Granted(record, mutating) => {
                     self.finish_call(&record, mutating).await;
+                    continue;
+                }
+                Pending::Held { command, folder } => {
+                    if let Some((id, content)) = scratch_refused
+                        && id == s.call.as_str()
+                        && !command::scope::read_only(&command)
+                        && policy::outside_permission_denied(
+                            content,
+                            &command,
+                            &self.workdir,
+                            &folder,
+                        )
+                    {
+                        let folder = folder.display().to_string();
+                        if let Err(error) = self
+                            .scoped(async |tx| {
+                                decision::refused_outside(
+                                    tx,
+                                    self.agent,
+                                    Some(self.conversation),
+                                    &command,
+                                    &folder,
+                                    decision::SCRATCH_ONLY_REASON,
+                                )
+                                .await
+                            })
+                            .await
+                        {
+                            report(&error);
+                        }
+                    }
                     continue;
                 }
                 Pending::Kept(decision, handle) => {
@@ -360,6 +406,27 @@ impl Host<'_> {
             {
                 report(&error);
             }
+        }
+    }
+
+    fn held_scratch(&self) -> Option<&std::path::Path> {
+        self.scratch.as_deref().filter(|_| landlock::available())
+    }
+
+    fn watch_held(&self, call: &str, text: &str) {
+        if let Some(scratch) = self.held_scratch()
+            && !command::scope::read_only(text)
+        {
+            self.settling
+                .lock()
+                .expect("settling is never poisoned")
+                .push(Settling {
+                    call: call.to_owned(),
+                    pending: Pending::Held {
+                        command: text.to_owned(),
+                        folder: scratch.to_owned(),
+                    },
+                });
         }
     }
 
@@ -670,11 +737,44 @@ impl Host<'_> {
             if matches!(verdict, Verdict::Allow) {
                 // The person said yes to the act itself, so it runs even where no copy can be kept.
                 let _ = self.keep(&ask.call, text).await;
+                self.watch_held(&ask.call, text);
             }
             return verdict;
         }
+        if let Some(scratch) = self.held_scratch()
+            && !command::scope::read_only(text)
+        {
+            let folder = scratch.display().to_string();
+            match self
+                .scoped(async |tx| {
+                    decision::prior_outside_refusal(
+                        tx,
+                        self.agent,
+                        Some(self.conversation),
+                        text,
+                        &folder,
+                    )
+                    .await
+                })
+                .await
+            {
+                Ok(Some((id, choice))) => {
+                    return Verdict::Block {
+                        reason: format!("Refused (following decision {id}): {choice}"),
+                    };
+                }
+                Ok(None) => {}
+                Err(error) => report(&error),
+            }
+        }
         match self.keep(&ask.call, text).await {
-            Ok(()) => self.allow_ask(ask, mutating).await,
+            Ok(()) => {
+                let verdict = self.allow_ask(ask, mutating).await;
+                if matches!(verdict, Verdict::Allow) {
+                    self.watch_held(&ask.call, text);
+                }
+                verdict
+            }
             Err(unkept) => {
                 self.asked(ask, &policy::unkept_card(text, &unkept.why()), mutating)
                     .await
@@ -1027,7 +1127,101 @@ async fn record_card_with_writes(
     Ok(())
 }
 
+fn scratch_refused_call(line: &str) -> Option<String> {
+    let entry: Value = serde_json::from_str(line).ok()?;
+    if entry["type"] != "message" {
+        return None;
+    }
+    let msg = &entry["message"];
+    let failed = msg["isError"] == Value::Bool(true)
+        || msg["details"]["exitCode"].as_i64().is_some_and(|c| c != 0);
+    (failed
+        && msg["role"] == "toolResult"
+        && msg["toolName"] == "bash"
+        && msg["details"]["source"] != "assistant_stop_error"
+        && msg["details"]["scratchRefused"] == Value::Bool(true))
+    .then(|| msg["toolCallId"].as_str().map(str::to_owned))?
+}
+
 fn unkept(error: &StoreError) -> Value {
     report(error);
     json!({"error": UNKEPT})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scratch_refused_call_requires_structured_extension_flag() {
+        let flagged = json!({
+            "type": "message",
+            "id": "m1",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_1",
+                "toolName": "bash",
+                "content": [{"type": "text", "text": "Permission denied"}],
+                "details": {"exitCode": 1, "scratchRefused": true}
+            }
+        })
+        .to_string();
+        assert_eq!(scratch_refused_call(&flagged).as_deref(), Some("call_1"));
+
+        let spoofed_prose = json!({
+            "type": "message",
+            "id": "m2",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_2",
+                "toolName": "bash",
+                "content": [{"type": "text", "text": "Permission denied\nThis terminal writes only in its scratch folder ($TMPDIR): this needs a run, hand it to a goal."}],
+                "details": {"exitCode": 0}
+            }
+        })
+        .to_string();
+        assert_eq!(scratch_refused_call(&spoofed_prose), None);
+
+        let wrong_tool = json!({
+            "type": "message",
+            "id": "m3",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_3",
+                "toolName": "read",
+                "details": {"scratchRefused": true}
+            }
+        })
+        .to_string();
+        assert_eq!(scratch_refused_call(&wrong_tool), None);
+
+        let stop_error = json!({
+            "type": "message",
+            "id": "m4",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_4",
+                "toolName": "bash",
+                "isError": true,
+                "details": {"source": "assistant_stop_error", "scratchRefused": true}
+            }
+        })
+        .to_string();
+        assert_eq!(scratch_refused_call(&stop_error), None);
+
+        let succeeded = json!({
+            "type": "message",
+            "id": "m5",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_5",
+                "toolName": "bash",
+                "isError": false,
+                "content": [{"type": "text", "text": "Permission denied"}],
+                "details": {"exitCode": 0, "scratchRefused": true}
+            }
+        })
+        .to_string();
+        assert_eq!(scratch_refused_call(&succeeded), None);
+    }
 }

@@ -4,7 +4,8 @@
 //! The first kind is a snapshot kept before a command that may write runs (crate::permissions::keep). An undo puts
 //! its scopes back once each still looks as the command left it, and is a row of its own; so is the removal of a
 //! snapshot past its retention period or above the store limit. A call the rules refuse
-//! because it would change the engine's state is a `refused` row (lina#692).
+//! A call the rules refuse because it would change the engine's state, or a command refused for writing outside its
+//! confined folder (lina#566), is a `refused` row (lina#692).
 
 use std::path::Path;
 use std::time::Duration;
@@ -47,9 +48,35 @@ pub(crate) async fn routine(
 
 const KEPT: &str = "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence, undo)
     VALUES ($1, $2, 'kept', $3, 'ran it after keeping a snapshot of what it may change', $4, $5) RETURNING decision_id";
+pub const SCRATCH_ONLY: &str = "scratch_only";
+pub const SCRATCH_ONLY_REASON: &str = "This terminal writes only in its scratch folder ($TMPDIR): this needs a run, hand it to a goal.";
+
 const REFUSED: &str =
     "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice)
     VALUES ($1, $2, 'refused', $3, $4)";
+const LOCK_REFUSED_OUTSIDE: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
+const REFUSED_OUTSIDE: &str =
+    "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
+    SELECT $1, $2, 'refused', $3, $4, $5
+    WHERE NOT EXISTS (
+        SELECT FROM permissions.standing_decisions
+        WHERE agent_id = $1
+          AND conversation_id IS NOT DISTINCT FROM $2
+          AND kind = 'refused'
+          AND what = $3
+          AND evidence ->> 'rule' = $6
+          AND evidence ->> 'folder' = $7
+    )
+    RETURNING decision_id";
+const PRIOR_REFUSED_OUTSIDE: &str = "SELECT decision_id, choice FROM permissions.standing_decisions
+    WHERE agent_id = $1
+      AND conversation_id IS NOT DISTINCT FROM $2
+      AND kind = 'refused'
+      AND what = $3
+      AND evidence ->> 'rule' = $4
+      AND evidence ->> 'folder' = $5
+    ORDER BY decision_id
+    LIMIT 1";
 const ACT: &str =
     "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
     VALUES ($1, NULL, 'act', $2, $3, $4)";
@@ -146,6 +173,59 @@ pub async fn refused(
     tx.execute(REFUSED, &[&agent.as_str(), &conversation, &what, &reason])
         .await?;
     Ok(())
+}
+
+/// Records a command refused for writing outside `folder` once per `(agent, conversation, folder, command)` scope.
+/// Both the chat path (`Some(conversation)`) and task path (`None`) write the same `refused` row shape with no card.
+pub async fn refused_outside(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Option<Uuid>,
+    what: &str,
+    folder: &str,
+    reason: &str,
+) -> Result<Option<i64>, StoreError> {
+    let lock_key = json!([agent.as_str(), conversation, folder, what]).to_string();
+    tx.execute(LOCK_REFUSED_OUTSIDE, &[&lock_key]).await?;
+    let evidence = json!({"rule": SCRATCH_ONLY, "folder": folder});
+    let row = tx
+        .query_opt(
+            REFUSED_OUTSIDE,
+            &[
+                &agent.as_str(),
+                &conversation,
+                &what,
+                &reason,
+                &Json(evidence),
+                &SCRATCH_ONLY,
+                &folder,
+            ],
+        )
+        .await?;
+    Ok(row.map(|r| r.get(0)))
+}
+
+/// Returns the first standing refusal for writing outside `folder` with the same command in the same scope.
+pub async fn prior_outside_refusal(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Option<Uuid>,
+    what: &str,
+    folder: &str,
+) -> Result<Option<(i64, String)>, StoreError> {
+    let row = tx
+        .query_opt(
+            PRIOR_REFUSED_OUTSIDE,
+            &[
+                &agent.as_str(),
+                &conversation,
+                &what,
+                &SCRATCH_ONLY,
+                &folder,
+            ],
+        )
+        .await?;
+    Ok(row.map(|r| (r.get(0), r.get(1))))
 }
 
 /// Writes the row of an outward act whose outcome nobody reported and the core settled without asking (lina#165).
