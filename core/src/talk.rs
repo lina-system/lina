@@ -497,7 +497,6 @@ pub(crate) async fn observe_style_reply(
                      FROM jsonb_array_elements(coalesce(native #> '{input,parts}', '[]'::jsonb))
                           WITH ORDINALITY AS p(part, n)
                      WHERE part->>'type' = 'text'),
-                    ts,
                     extract(hour FROM ts AT TIME ZONE $2)::integer
              FROM talk.messages
              WHERE uid = $1 AND agent_id = public.lina_current_agent()
@@ -516,11 +515,10 @@ pub(crate) async fn observe_style_reply(
     else {
         return Ok(());
     };
-    let owner_ts: std::time::SystemTime = owner_row.get(2);
-    let hour: i32 = owner_row.get(3);
+    let hour: i32 = owner_row.get(2);
     let Some(prev_row) = tx
         .query_opt(
-            "SELECT content, ts
+            "SELECT content
              FROM talk.messages
              WHERE conversation_id = $1 AND agent_id = public.lina_current_agent()
                AND role = 'assistant' AND content <> '' AND forgotten_at IS NULL
@@ -533,22 +531,14 @@ pub(crate) async fn observe_style_reply(
         return Ok(());
     };
     let prev_content: String = prev_row.get(0);
-    let prev_ts: std::time::SystemTime = prev_row.get(1);
     let prev_had_list = crate::memory::style::has_list(&prev_content);
     let prev_asked_q = crate::memory::style::asks_question(&prev_content);
-    let idle_gap = owner_ts
-        .duration_since(prev_ts)
-        .is_ok_and(|d| d >= model::CACHE_LIFE);
-    let reply_len = if prev_had_list && idle_gap {
-        None
-    } else {
-        Some(owner_text.chars().count())
-    };
+    // Preserve delayed replies as answers instead of treating cache expiry as an unanswered list.
     let signals = crate::memory::style::observe_answer(
         prev_content.chars().count(),
         prev_had_list,
         prev_asked_q,
-        reply_len,
+        Some(owner_text.chars().count()),
     );
     if signals.is_empty() {
         return Ok(());

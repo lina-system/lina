@@ -395,3 +395,35 @@ async fn short_owner_reply_to_long_assistant_reply_records_behavior_candidate_au
     );
     assert_eq!(styles[0]["behavior_code"], "brief_replies");
 }
+
+#[tokio::test]
+async fn delayed_reply_to_bulleted_list_is_not_recorded_as_avoid_lists() {
+    let list_reply = "Here are the options:\n- Option A: keep the current schedule.\n- Option B: shift to Tuesday.\nWhich works better?";
+    let detailed = "Let's review both carefully: Option A fits my morning meetings on Monday, whereas Option B gives the team another full day to send their draft notes before we decide together.";
+    let r = rs! {
+        says(list_reply),
+        says("Noted.")
+    };
+    let (db, _m, core) = start_alpha("style_delayed_list_reply", r);
+    say_ok(&core, "What are the options?").await;
+    let own = owner(&db).await;
+    own.execute(
+        "UPDATE talk.messages SET ts = now() - interval '2 hours' WHERE agent_id = 'alpha'",
+        &[],
+    )
+    .await
+    .unwrap();
+    say_ok(&core, detailed).await;
+    let codes: Vec<String> = own
+        .query(
+            "SELECT behavior_code FROM memory.style_lines WHERE kind = 'behavior' ORDER BY behavior_code",
+            &[],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(!codes.iter().any(|c| c == "avoid_lists"));
+    assert_eq!(codes, vec!["detailed_replies", "follow_up_questions"]);
+}
