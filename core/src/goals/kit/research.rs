@@ -13,7 +13,7 @@ use super::{Kit, assemble, manifest};
 use crate::goals::run_skills::{Folder, GatherError};
 use crate::kits::{self, Text};
 
-const SAMPLE: &str = include_str!("../../../../library/kits/research/config.sample.yaml");
+const SAMPLE: &str = include_str!("../../../../toolbox/kits/research/config.sample.yaml");
 /// Calls the pinned check with the core's read path: the run's own copies of its sources.
 const DRIVER: &str = include_str!("research/rerun.mjs");
 
@@ -53,7 +53,7 @@ pub fn research(folder: &Folder, named: &[String], config: &Config) -> Result<Ki
     })
 }
 
-/// The owner's config, in the shape of `library/kits/research/config.sample.yaml`. It chooses only within the
+/// The owner's config, in the shape of `toolbox/kits/research/config.sample.yaml`. It chooses only within the
 /// manifest: every key is known, so a config that adds a host, paid tool, secret name or permission does not parse.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,11 +106,19 @@ impl Config {
         serde_norway::from_str(text)
     }
 
+    /// Reads the owner's research kit config from `public.settings`. Returns the sample when unset.
+    pub fn from_settings(settings: &Value) -> Result<Config, serde_json::Error> {
+        match settings.pointer("/kits/research") {
+            None | Some(Value::Null) => Ok(Config::sample().clone()),
+            Some(value) => serde_json::from_value(value.clone()),
+        }
+    }
+
     /// The sample config the kit ships, which a run is given until the owner keeps one in core storage.
     pub fn sample() -> &'static Config {
         static SAMPLE_CONFIG: LazyLock<Config> = LazyLock::new(|| {
             Config::parse(SAMPLE)
-                .expect("library/kits/research/config.sample.yaml is compiled in and checked by the kit tests")
+                .expect("toolbox/kits/research/config.sample.yaml is compiled in and checked by the kit tests")
         });
         &SAMPLE_CONFIG
     }
@@ -206,7 +214,7 @@ mod tests {
     use super::*;
 
     fn library() -> Folder {
-        Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills")).unwrap()
+        Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills")).unwrap()
     }
 
     fn sources(capture: &str) -> String {

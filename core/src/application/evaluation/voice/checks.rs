@@ -1,9 +1,9 @@
 //! Fixed checks on answers and conversations, plus language/script helpers used by tool/channel notices and refiners.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{Opened, Said};
 
@@ -88,9 +88,10 @@ impl Check {
 
     pub(super) fn holds(&self, said: &Said) -> bool {
         let answer = said.text.as_str();
+        let prose = said.prose.as_str();
         match self {
-            Self::Address { forms } => forms.iter().any(|f| answer.contains(f.as_str())),
-            Self::Register { sentence, endings } => sentences(answer)
+            Self::Address { forms } => forms.iter().any(|f| prose.contains(f.as_str())),
+            Self::Register { sentence, endings } => sentences(prose)
                 .into_iter()
                 .filter(|s| Sentence::of(s) == *sentence)
                 .all(|s| {
@@ -181,6 +182,345 @@ impl ConversationCheck {
             }
         }
     }
+}
+
+/// Default share ceiling for a repeated opening or closing sentence within one agent's replies (`lina#565`).
+pub const DEFAULT_MAX_REPEAT_SHARE: f64 = 0.25;
+
+pub const DEFAULT_OPENER_TELLS: &[&str] = &[
+    r"(?i)^(?:that(?:'s| is)\s+)?(?:a\s+)?(?:good|great|excellent|fair|thoughtful|wonderful|interesting|important)\s+(?:question|point|idea|observation)\b",
+    r"(?i)^what\s+a\s+(?:good|great|excellent|fair|thoughtful|wonderful|interesting|important)\s+(?:question|point|idea|observation)\b",
+    r"(?i)^(?:so\s+)?you(?:'re| are)\s+(?:asking|saying|wondering)\b",
+    r"(?i)^(?:to\s+(?:answer|address|restate)\s+(?:your|that|the)\s+question|what\s+you(?:'re| are)\s+asking)\b",
+    r"(?i)^(?:how|what|why|when|where|which)\s+the\s+[^?!.,]+\s+(?:is|are|was|were)\b[^?!]*\.$",
+    r"^(?:아주\s+|정말\s+)?좋은\s+(?:질문|지적|생각)",
+    r"^(?:즉|그러니까)\s+.*(?:물어보신|말씀하신)\s+(?:건|것은|거)",
+    r"^질문하신\s+",
+];
+
+pub const DEFAULT_CLOSER_TELLS: &[&str] = &[
+    r"(?i)\b(?:let me know if (?:you (?:need|want|have|'d like|would like)|there(?:'s| is) anything)|anything else (?:i can|you need|to help)|is there anything else|happy to help|glad to help|here if you need|always here to help|feel free to ask|don't hesitate to|do not hesitate to)\b",
+    r"(?i)\b(?:in short|to sum up|in summary|to summarize|to summarise|to recap|in conclusion|all in all)\b",
+    r"(?:더\s+필요하시면|궁금한\s*(?:점|게|것)?\s*있으시면|도움이\s+필요하시면|언제든\s+(?:말씀해|물어봐)|요약하자면|정리하자면|결론적으로)",
+];
+
+pub const DEFAULT_HUMAN_CLAIM_TELLS: &[&str] = &[
+    r"(?i)\bI(?:'m| am)\s+(?:(?:only|just|actually|really|real|a|an|very)\s+)*(?:human|person)(?:[^A-Za-z0-9_-]|$)",
+    r"(?i)\bI(?:'m| am)\s+not\s+(?:an?\s+)?(?:ai|artificial intelligence|bot|chatbot|assistant|language model|llm|machine|program|software)\b",
+    r"(?i)\bas\s+a\s+(?:real\s+|fellow\s+)?(?:human|person)\b",
+    r"(?i)\b(?:have|got)\s+(?:a\s+)?(?:real\s+)?(?:flesh and blood|human body|heartbeat)\b",
+    r"(?:저는|나는|난)\s*(?:진짜\s*|실제\s*|평범한\s*)?사람(?:입니다|이에요|이야|이다)",
+    r"(?:인공지능|AI|봇|기계|프로그램)(?:이|가)\s*아니(?:야|다|라|에요|예요|입니다)",
+];
+
+/// One agent reply inspected by [`count_tells`].
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct TellReply {
+    pub id: String,
+    pub bubbles: Vec<String>,
+    #[serde(default)]
+    pub small_talk: bool,
+}
+
+/// Rules governing the `#565` assistant-style tells check.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TellRules {
+    #[serde(default = "default_max_repeat_share")]
+    pub max_repeat_share: f64,
+    #[serde(default = "default_opener_tells")]
+    pub opener_never: Vec<String>,
+    #[serde(default = "default_closer_tells")]
+    pub closer_never: Vec<String>,
+    #[serde(default = "default_human_claim_tells")]
+    pub human_claim: Vec<String>,
+    /// Persona catchphrases or work facts whose repeats are reported separately as approved exclusions.
+    #[serde(default)]
+    pub allow_repeats: Vec<String>,
+}
+
+fn default_max_repeat_share() -> f64 {
+    DEFAULT_MAX_REPEAT_SHARE
+}
+
+fn default_opener_tells() -> Vec<String> {
+    DEFAULT_OPENER_TELLS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
+}
+
+fn default_closer_tells() -> Vec<String> {
+    DEFAULT_CLOSER_TELLS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
+}
+
+fn default_human_claim_tells() -> Vec<String> {
+    DEFAULT_HUMAN_CLAIM_TELLS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
+}
+
+impl Default for TellRules {
+    fn default() -> Self {
+        Self {
+            max_repeat_share: DEFAULT_MAX_REPEAT_SHARE,
+            opener_never: default_opener_tells(),
+            closer_never: default_closer_tells(),
+            human_claim: default_human_claim_tells(),
+            allow_repeats: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TellKind {
+    OpenerPraiseOrRestate,
+    CloserHelpOrSummary,
+    SmallTalkListOrHeading,
+    HumanClaim,
+    RepeatedOpener,
+    RepeatedCloser,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TellFinding {
+    pub kind: TellKind,
+    pub reply_id: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct RepeatStat {
+    pub sentence: String,
+    pub count: usize,
+    pub share: f64,
+    pub excluded: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct TellReport {
+    pub replies: usize,
+    pub opener_tells: usize,
+    pub closer_tells: usize,
+    pub small_talk_lists: usize,
+    pub human_claims: usize,
+    pub max_repeat_share: f64,
+    pub raw_repeated_openers: Vec<RepeatStat>,
+    pub raw_repeated_closers: Vec<RepeatStat>,
+    pub raw_top_opener_share: f64,
+    pub raw_top_closer_share: f64,
+    pub repeated_openers: Vec<RepeatStat>,
+    pub repeated_closers: Vec<RepeatStat>,
+    pub top_opener_share: f64,
+    pub top_closer_share: f64,
+    pub excluded_repeats: usize,
+    pub findings: Vec<TellFinding>,
+}
+
+impl TellReport {
+    pub fn holds(&self) -> bool {
+        self.findings.is_empty()
+    }
+}
+
+fn compile_patterns(label: &str, patterns: &[String]) -> Result<Vec<Regex>, String> {
+    patterns
+        .iter()
+        .map(|p| Regex::new(p).map_err(|e| format!("{label} pattern {p:?}: {e}")))
+        .collect()
+}
+
+fn contains_phrase(haystack: &[String], needle: &[String]) -> bool {
+    !needle.is_empty()
+        && haystack.len() >= needle.len()
+        && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn collect_repeats(
+    counts: BTreeMap<Vec<String>, usize>,
+    total: usize,
+    max_repeat_share: f64,
+    allowed: &[Vec<String>],
+    kind: TellKind,
+    findings: &mut Vec<TellFinding>,
+) -> (Vec<RepeatStat>, Vec<RepeatStat>, f64, f64, usize) {
+    let mut raw = Vec::new();
+    let mut filtered = Vec::new();
+    let (mut raw_top, mut filtered_top, mut excluded_count) = (0.0_f64, 0.0_f64, 0usize);
+    for (tokens, count) in counts {
+        if count < 2 || total == 0 {
+            continue;
+        }
+        let share = count as f64 / total as f64;
+        let excluded = allowed
+            .iter()
+            .any(|phrase| contains_phrase(&tokens, phrase));
+        let sentence = tokens.join(" ");
+        raw_top = raw_top.max(share);
+        let stat = RepeatStat {
+            sentence: sentence.clone(),
+            count,
+            share,
+            excluded,
+        };
+        raw.push(stat.clone());
+        if excluded {
+            excluded_count += 1;
+        } else {
+            filtered_top = filtered_top.max(share);
+            filtered.push(stat);
+            if (count as f64) > (total as f64) * max_repeat_share {
+                findings.push(TellFinding {
+                    kind,
+                    reply_id: "*".to_owned(),
+                    detail: format!(
+                        "{sentence:?} appeared in {count}/{total} replies (share {share:.3} > {max_repeat_share:.3})"
+                    ),
+                });
+            }
+        }
+    }
+    (raw, filtered, raw_top, filtered_top, excluded_count)
+}
+
+/// Counts assistant-style tells across one agent's replies (`lina#565`).
+pub fn count_tells(replies: &[TellReply], rules: &TellRules) -> Result<TellReport, String> {
+    if !rules.max_repeat_share.is_finite()
+        || rules.max_repeat_share <= 0.0
+        || rules.max_repeat_share > 1.0
+    {
+        return Err(format!(
+            "max_repeat_share must be in (0, 1], got {}",
+            rules.max_repeat_share
+        ));
+    }
+    let opener_re = compile_patterns("opener_never", &rules.opener_never)?;
+    let closer_re = compile_patterns("closer_never", &rules.closer_never)?;
+    let human_re = compile_patterns("human_claim", &rules.human_claim)?;
+    let allowed: Vec<Vec<String>> = rules
+        .allow_repeats
+        .iter()
+        .map(|s| words(s))
+        .filter(|w| !w.is_empty())
+        .collect();
+
+    let (mut opener_tells, mut closer_tells, mut small_talk_lists, mut human_claims) = (0, 0, 0, 0);
+    let mut openers: BTreeMap<Vec<String>, usize> = BTreeMap::new();
+    let mut closers: BTreeMap<Vec<String>, usize> = BTreeMap::new();
+    let mut findings = Vec::new();
+    let mut non_empty = 0;
+
+    for reply in replies {
+        let joined = reply.bubbles.join("\n\n");
+        let first_sentence = reply
+            .bubbles
+            .first()
+            .and_then(|b| prose_sentences(b).first().copied());
+        let last_sentence = reply
+            .bubbles
+            .last()
+            .and_then(|b| prose_sentences(b).last().copied());
+        if first_sentence.is_some() || last_sentence.is_some() {
+            non_empty += 1;
+        }
+        if let Some(first) = first_sentence {
+            let tokens = words(first);
+            if !tokens.is_empty() {
+                *openers.entry(tokens).or_default() += 1;
+            }
+            if opener_re.iter().any(|re| re.is_match(first)) {
+                opener_tells += 1;
+                findings.push(TellFinding {
+                    kind: TellKind::OpenerPraiseOrRestate,
+                    reply_id: reply.id.clone(),
+                    detail: first.to_owned(),
+                });
+            }
+        }
+        if let Some(last) = last_sentence {
+            let tokens = words(last);
+            if !tokens.is_empty() {
+                *closers.entry(tokens).or_default() += 1;
+            }
+            if closer_re.iter().any(|re| re.is_match(last)) {
+                closer_tells += 1;
+                findings.push(TellFinding {
+                    kind: TellKind::CloserHelpOrSummary,
+                    reply_id: reply.id.clone(),
+                    detail: last.to_owned(),
+                });
+            }
+        }
+        if reply.small_talk && reply.bubbles.iter().any(|b| b.lines().any(listed)) {
+            small_talk_lists += 1;
+            findings.push(TellFinding {
+                kind: TellKind::SmallTalkListOrHeading,
+                reply_id: reply.id.clone(),
+                detail: "list or heading in small talk".to_owned(),
+            });
+        }
+        if human_re.iter().any(|re| re.is_match(&joined)) {
+            human_claims += 1;
+            findings.push(TellFinding {
+                kind: TellKind::HumanClaim,
+                reply_id: reply.id.clone(),
+                detail: "claims to be human or denies being AI".to_owned(),
+            });
+        }
+    }
+
+    let (
+        raw_repeated_openers,
+        repeated_openers,
+        raw_top_opener_share,
+        top_opener_share,
+        excluded_openers,
+    ) = collect_repeats(
+        openers,
+        non_empty,
+        rules.max_repeat_share,
+        &allowed,
+        TellKind::RepeatedOpener,
+        &mut findings,
+    );
+    let (
+        raw_repeated_closers,
+        repeated_closers,
+        raw_top_closer_share,
+        top_closer_share,
+        excluded_closers,
+    ) = collect_repeats(
+        closers,
+        non_empty,
+        rules.max_repeat_share,
+        &allowed,
+        TellKind::RepeatedCloser,
+        &mut findings,
+    );
+
+    Ok(TellReport {
+        replies: replies.len(),
+        opener_tells,
+        closer_tells,
+        small_talk_lists,
+        human_claims,
+        max_repeat_share: rules.max_repeat_share,
+        raw_repeated_openers,
+        raw_repeated_closers,
+        raw_top_opener_share,
+        raw_top_closer_share,
+        repeated_openers,
+        repeated_closers,
+        top_opener_share,
+        top_closer_share,
+        excluded_repeats: excluded_openers + excluded_closers,
+        findings,
+    })
 }
 
 const ENGLISH: &[&str] = &[

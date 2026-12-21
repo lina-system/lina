@@ -20,7 +20,7 @@ use uuid::Uuid;
 use super::point::{self, Pointer, PointerKind};
 use super::presend::{CheckOutcome, DraftReply, HeldOutputs, SafePath, TakenOutputs, TurnContext};
 use super::repeats::{self, Repeats};
-use super::{Kind, Turn, cold, compact, end_frames, send, steer, subagent};
+use super::{Kind, Mode, Turn, cold, compact, end_frames, send, steer, subagent};
 use crate::events;
 use crate::goals::session;
 use crate::host::Host;
@@ -304,7 +304,7 @@ struct Setup {
     // A goal starts fresh on every wake. Only this turn can reopen these lines.
     goal_lines: Vec<String>,
     rounds: u32,
-    subagent_requests: u32,
+    subagent_budget: super::background::TurnBudget,
     final_record: bool,
     said: Words,
     model: String,
@@ -329,6 +329,8 @@ struct Setup {
     presend_attempt: u32,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
+    /// Detached background notifications carried by this wake turn's opening message.
+    background_ids: Vec<Uuid>,
 }
 
 impl Setup {
@@ -805,9 +807,18 @@ pub async fn run(
         mut held_outputs,
         mut held_commit,
         mut deferred_reads,
+        mut held_background,
         mut reads,
         mut read_secrets,
-    ) = (None, None, None, Vec::new(), HashMap::new(), Vec::new());
+    ) = (
+        None,
+        None,
+        None,
+        Vec::new(),
+        Vec::new(),
+        HashMap::new(),
+        Vec::new(),
+    );
     if !matches!(started, Some(Ok(_))) {
         // Setup may have committed its carry marks, but no request went out with its notes.
         let uncarried = turn
@@ -873,7 +884,11 @@ pub async fn run(
                 held: initial_held,
                 held_outputs: initial_outputs,
                 deferred_read_lines: Vec::new(),
+                held_background: Vec::new(),
                 replacement: None,
+                sent_background: HashSet::new(),
+                wake_delivered: false,
+                server_access: host.servers.clone(),
             };
             let ended = match (c.converse(&host, stop).await, c.repeated.take()) {
                 (Ended::Stopped, Some(failure)) => Ended::Failed(failure),
@@ -927,6 +942,7 @@ pub async fn run(
                     replacement: c.replacement.take(),
                 });
                 deferred_reads = mem::take(&mut c.deferred_read_lines);
+                held_background = mem::take(&mut c.held_background);
                 reads = mem::take(&mut c.reads);
                 read_secrets = host
                     .servers
@@ -991,6 +1007,9 @@ pub async fn run(
                     outputs.discard();
                 }
             }
+            let replaced = held_commit
+                .as_ref()
+                .is_some_and(|commit| commit.replacement.is_some());
             let commit_ok = completed(
                 services,
                 &turn,
@@ -1004,6 +1023,22 @@ pub async fn run(
                 stream.scope,
             )
             .await;
+            if commit_ok && !replaced {
+                for (ids, delivered_at) in held_background {
+                    if let Err(err) = super::background::mark_delivered(
+                        &services.store,
+                        &turn.agent,
+                        turn.conversation,
+                        turn.id,
+                        &ids,
+                        delivered_at,
+                    )
+                    .await
+                    {
+                        crate::store::report(&err);
+                    }
+                }
+            }
             if commit_ok && !deferred_reads.is_empty() {
                 keep_deferred_reads(services, &turn, &mut reads, &read_secrets, deferred_reads)
                     .await;
@@ -1369,7 +1404,7 @@ async fn launch(
         write: None,
         subagents: frame::Subagents {
             models: setup.subagent_models.clone(),
-            turn_requests_used: Some(setup.subagent_requests),
+            turn_requests_used: Some(setup.subagent_budget.used()),
             ..subagent::LIMITS
         },
         agents: Vec::new(),
@@ -1379,6 +1414,11 @@ async fn launch(
         worker_commands: false,
         browser: None,
         request_ids: false,
+        async_jobs: setup.kind == Kind::App
+            && !setup.reset_reply
+            && !setup.final_record
+            && !super::transfer_show::review(turn)
+            && setup.background_ids.is_empty(),
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {
         eprintln!("lina-core: making {}: {e}", setup.folder.display());
@@ -1513,17 +1553,30 @@ async fn setup(
     services: &Services,
     turn: &Turn,
 ) -> Result<Setup, StoreError> {
-    let kind = super::kind(tx, turn).await?;
+    let (kind, handed_digest) = match &turn.mode {
+        Mode::Goal { digest } => (Kind::Goal, Some(digest.as_str())),
+        Mode::App => (super::kind(tx, turn).await?, None),
+    };
     match kind {
         Kind::App => super::keep_prompt(tx, turn).await?,
         Kind::Goal => session::keep_rules(tx, turn).await?,
     }
     let opening = tx.query(OPENING, &[&turn.id]).await?;
-    let (texts, images): (Vec<String>, Vec<Vec<String>>) = opening
+    let (mut texts, images): (Vec<String>, Vec<Vec<String>>) = opening
         .iter()
         .map(words)
         .map(|w| (w.text, w.images))
         .unzip();
+    if let Some(digest) = handed_digest {
+        if opening
+            .first()
+            .is_some_and(|message| message.get::<_, Option<Value>>(3).is_some())
+        {
+            texts[0] = digest.to_owned();
+        } else {
+            texts.insert(0, digest.to_owned());
+        }
+    }
     let opened: i64 = opening.last().map_or(0, |r| r.get(0));
     let row = tx.query_one(SETUP, &[&turn.id, &turn.message]).await?;
     let (model, effort, role, timezone): (String, String, String, String) =
@@ -1558,7 +1611,7 @@ async fn setup(
             .map(|r| r.get::<_, String>(0)),
     );
     if kind == Kind::App {
-        notes.extend(crate::permissions::ask::todo::withdrawn(tx, turn.id).await?);
+        notes.extend(crate::talk::tool_calls::withdrawn(tx, turn.id).await?);
         notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
     let final_record = kind == Kind::Goal && session::final_record(tx, turn).await?;
@@ -1577,13 +1630,18 @@ async fn setup(
         )
     };
     let talk = kind == Kind::App && row.get::<_, bool>(9);
+    let background_ids = if kind == Kind::App {
+        super::background::wake_ids(tx, turn.id).await?
+    } else {
+        Vec::new()
+    };
     // Expanded references and attachments belong in the prompt, not the language sample.
     let typed: Option<String> = row.get(13);
     Ok(Setup {
         kind,
         goal_lines: Vec::new(),
         rounds: 0,
-        subagent_requests: 0,
+        subagent_budget: super::background::TurnBudget::new(subagent::LIMITS.turn_requests),
         final_record,
         said: Words {
             text: texts.join("\n\n"),
@@ -1608,6 +1666,7 @@ async fn setup(
         presend_attempt: 0,
         mcp: row.get(10),
         servers: Vec::new(),
+        background_ids,
     })
 }
 
@@ -1651,7 +1710,24 @@ struct Conversing<'a, 's> {
     held: Option<kept::Held>,
     held_outputs: Option<HeldOutputs>,
     deferred_read_lines: Vec<String>,
+    /// Delivery receipts whose engine lines are buffered in `held` until the pre-send check commits them.
+    held_background: Vec<(Vec<Uuid>, u64)>,
     replacement: Option<String>,
+    sent_background: HashSet<Uuid>,
+    wake_delivered: bool,
+    server_access: BTreeMap<String, Access>,
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn line_is_user_message(line: &str) -> bool {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .is_some_and(|v| v["type"] == "message" && v["message"]["role"] == "user")
 }
 
 impl<'a> Conversing<'a, '_> {
@@ -1662,6 +1738,11 @@ impl<'a> Conversing<'a, '_> {
     ) -> Ended {
         let (mut course, mut pending) = (Course::Running, 1u32);
         let mut pushes = self.services.steers.pushes();
+        let mut bg_pushes = self.services.background.subscribe();
+        if !self.setup.background_ids.is_empty() {
+            self.sent_background
+                .extend(self.setup.background_ids.iter().copied());
+        }
         let mut answers: FuturesUnordered<BoxFuture<'_, (Answer, Heard)>> = FuturesUnordered::new();
         let mut init_length = Length::Idle;
         match self.steers(&host.tools, false, &mut init_length).await {
@@ -1670,6 +1751,7 @@ impl<'a> Conversing<'a, '_> {
             }
             Err(failure) => return Ended::Failed(failure),
         }
+        self.push_background().await;
         let mut retries = Retries::default();
         let (mut again, mut length, mut held_waiting_for_answers) =
             (None::<Instant>, init_length, false);
@@ -1694,6 +1776,9 @@ impl<'a> Conversing<'a, '_> {
                     Ok(_) => {}
                     Err(failure) => return Ended::Failed(failure),
                 },
+                Ok(()) = bg_pushes.changed(), if course == Course::Running && self.setup.kind == Kind::App => {
+                    self.push_background().await;
+                }
                 () = tokio::time::sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => {
                     again = None;
                     match self.retry_or_relaunch(&host.tools, false).await {
@@ -1815,6 +1900,24 @@ impl<'a> Conversing<'a, '_> {
                         self.stream.piece(answer, &text);
                     }
                     Some(Report::Event(Event::Line(line))) => {
+                        if !self.setup.background_ids.is_empty()
+                            && !self.wake_delivered
+                            && line_is_user_message(&line)
+                        {
+                            self.wake_delivered = true;
+                            if let Err(err) = super::background::mark_delivered(
+                                &self.services.store,
+                                &self.turn.agent,
+                                self.turn.conversation,
+                                self.turn.id,
+                                &self.setup.background_ids,
+                                now_millis(),
+                            )
+                            .await
+                            {
+                                crate::store::report(&err);
+                            }
+                        }
                         self.stream.line(&line, &host.tools);
                         host.ended(&line).await;
                         if line_held {
@@ -1827,7 +1930,7 @@ impl<'a> Conversing<'a, '_> {
                     // A subagent's request is spent on this turn, but it says nothing about the turn's own conversation:
                     // not its retry state, its stored usage, or how long it has grown.
                     Some(Report::Event(Event::Usage(usage))) if usage.subagent => {
-                        self.setup.subagent_requests = self.setup.subagent_requests.saturating_add(1);
+                        self.setup.subagent_budget.record_inline();
                         self.record(&usage).await;
                     }
                     Some(Report::Event(Event::Usage(usage))) => {
@@ -1944,6 +2047,26 @@ impl<'a> Conversing<'a, '_> {
                         if let Some(id) = call.id { self.handle.counted(id); }
                     }
                     Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(read),
+                    Some(Report::Event(Event::DetachTask(req))) => {
+                        self.handle_detach(req).await;
+                    }
+                    Some(Report::Event(Event::BackgroundDelivered(delivered))) => {
+                        if self.held.as_ref().is_some_and(kept::Held::is_holding) {
+                            self.held_background
+                                .push((delivered.ids, delivered.delivered_at));
+                        } else if let Err(err) = super::background::mark_delivered(
+                            &self.services.store,
+                            &self.turn.agent,
+                            self.turn.conversation,
+                            self.turn.id,
+                            &delivered.ids,
+                            delivered.delivered_at,
+                        )
+                        .await
+                        {
+                            crate::store::report(&err);
+                        }
+                    }
                     // A turn opens without `worker_activity`: the node is what keeps a part's moves (lina#166).
                     Some(Report::Event(Event::Noted { .. } | Event::Subagent(_) | Event::SubagentProgress(_) | Event::Retry(_) | Event::CommandDeclared { .. } | Event::CommandStarted { .. })) => {}
                     Some(Report::Event(Event::Held)) => {
@@ -2169,6 +2292,7 @@ impl<'a> Conversing<'a, '_> {
             self.held.as_ref(),
             self.held_outputs.as_ref(),
             &mut self.deferred_read_lines,
+            &mut self.held_background,
             self.stream,
         );
     }
@@ -2320,6 +2444,111 @@ impl<'a> Conversing<'a, '_> {
         Ok(1)
     }
 
+    async fn push_background(&mut self) {
+        if self.setup.kind != Kind::App {
+            return;
+        }
+        let items = match super::background::pending_for_conversation(
+            &self.services.store,
+            &self.turn.agent,
+            self.turn.conversation,
+        )
+        .await
+        {
+            Ok(items) => items,
+            Err(err) => {
+                crate::store::report(&err);
+                return;
+            }
+        };
+        let fresh: Vec<frame::BackgroundItem> = items
+            .into_iter()
+            .filter(|item| self.sent_background.insert(item.id))
+            .collect();
+        if !fresh.is_empty() {
+            self.handle.background_result(fresh);
+        }
+    }
+
+    async fn handle_detach(&mut self, req: frame::DetachTask) {
+        let eligible = self.setup.kind == Kind::App
+            && !self.setup.reset_reply
+            && !self.setup.final_record
+            && !super::transfer_show::review(self.turn)
+            && self.setup.background_ids.is_empty();
+        if !eligible {
+            self.handle.detach_accepted(
+                req.id,
+                None,
+                Some("Detached subagents are not available in this turn.".to_owned()),
+            );
+            return;
+        }
+        if req.task.trim().is_empty() {
+            self.handle
+                .detach_accepted(req.id, None, Some("Detached task is empty.".to_owned()));
+            return;
+        }
+        if self.setup.subagent_budget.remaining() == 0 {
+            self.handle.detach_accepted(
+                req.id,
+                None,
+                Some("This turn has used its subagent request limit.".to_owned()),
+            );
+            return;
+        }
+        let job_id = match super::background::start_job(
+            &self.services.store,
+            &self.turn.agent,
+            self.turn.conversation,
+            self.turn.id,
+            Some(&self.turn.message),
+            &req.call,
+            &req.label,
+        )
+        .await
+        {
+            Ok(id) => id,
+            Err(err) => {
+                crate::store::report(&err);
+                self.handle.detach_accepted(
+                    req.id,
+                    None,
+                    Some("Could not start detached work right now.".to_owned()),
+                );
+                return;
+            }
+        };
+        let env = super::background::DetachedEnv {
+            agent: self.turn.agent.clone(),
+            conversation_id: self.turn.conversation,
+            origin_turn_id: self.turn.id,
+            job_id,
+            system_prompt: self.setup.prompt.clone(),
+            model: self.setup.model.clone(),
+            effort: self.setup.effort.clone(),
+            window: self.setup.window,
+            subagent_models: self.setup.subagent_models.clone(),
+            folder: self.setup.folder.clone(),
+            role: self.setup.role.clone(),
+            servers: self.setup.servers.clone(),
+            access: self.server_access.clone(),
+            budget: self.setup.subagent_budget.clone(),
+            request: super::background::StartRequest {
+                call_id: req.call,
+                label: req.label,
+                task: req.task,
+                context: req.context,
+                agent: req.agent,
+                agent_prompt: req.agent_prompt,
+                size: req.size,
+            },
+        };
+        let host_env = super::background::DetachedHost::capture(self.services, self.engine);
+        super::background::spawn_detached(host_env, env);
+        self.handle.detach_accepted(req.id, Some(job_id), None);
+    }
+
     async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
         let mut heard = if self.setup.kind == Kind::Goal {
             compact::user_texts(&compact::parsed_entries(&self.setup.goal_lines, 0))
@@ -2372,6 +2601,14 @@ impl<'a> Conversing<'a, '_> {
                 self.handle.say(steer.clone(), When::Now, None);
                 said += 1;
             }
+        }
+        self.sent_background.clear();
+        if !self.setup.background_ids.is_empty() {
+            self.sent_background
+                .extend(self.setup.background_ids.iter().copied());
+        }
+        if self.setup.kind == Kind::App {
+            self.push_background().await;
         }
         Ok(said)
     }
@@ -2965,7 +3202,9 @@ async fn carry(services: &Services, turn: &Turn, said: Option<(usize, Vec<Words>
     let session = turn.session();
     let kept = turn
         .scoped(&services.store, async |tx| {
-            if super::kind(tx, turn).await? == Kind::Goal { return Ok(()); }
+            if matches!(turn.mode, Mode::Goal { .. }) || super::kind(tx, turn).await? == Kind::Goal {
+                return Ok(());
+            }
             let mut stored = lines::read(tx, &session).await?;
             let seeded = stored.is_empty();
             if seeded {
@@ -3049,7 +3288,7 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
     let res = turn
         .scoped(&services.store, async |tx| {
             // Withdraw opened cards before updating turn state (goals mutations take events lock first).
-            crate::permissions::ask::todo::withdraw(tx, turn.id).await?;
+            crate::talk::tool_calls::withdraw(tx, turn.id).await?;
             super::approval::interrupted(tx, turn.id).await?;
             super::awaiting::stopped(tx, turn).await?;
             if super::interrupted(tx, turn).await? {
@@ -3071,6 +3310,7 @@ fn clear_held_state(
     held: Option<&kept::Held>,
     held_outputs: Option<&HeldOutputs>,
     deferred_read_lines: &mut Vec<String>,
+    held_background: &mut Vec<(Vec<Uuid>, u64)>,
     stream: &mut Stream<'_>,
 ) {
     if held.is_none() && held_outputs.is_none() {
@@ -3083,6 +3323,7 @@ fn clear_held_state(
         outputs.discard();
     }
     deferred_read_lines.clear();
+    held_background.clear();
     stream.discard_held();
 }
 
@@ -3126,6 +3367,7 @@ mod tests {
             reset_for: None,
             content: String::new(),
             routine: false,
+            mode: super::Mode::App,
         };
         let mut stream = Stream::new(&tx, &running, &turn);
         stream.started.insert("msg-1".to_owned());
@@ -3134,16 +3376,25 @@ mod tests {
             phrase: "Reviewing".to_owned(),
         };
         let mut deferred = vec!["tool-line".to_owned()];
+        let mut held_background = vec![(vec![Uuid::new_v4()], 42)];
 
-        clear_held_state(None, None, &mut deferred, &mut stream);
+        clear_held_state(None, None, &mut deferred, &mut held_background, &mut stream);
         assert!(stream.started.contains("msg-1"));
         assert!(matches!(stream.label, Label::Given { .. }));
         assert_eq!(deferred, vec!["tool-line".to_owned()]);
+        assert_eq!(held_background.len(), 1);
 
         let held = kept::Held::new();
-        clear_held_state(Some(&held), None, &mut deferred, &mut stream);
+        clear_held_state(
+            Some(&held),
+            None,
+            &mut deferred,
+            &mut held_background,
+            &mut stream,
+        );
         assert!(stream.started.is_empty());
         assert!(matches!(stream.label, Label::Pending { .. }));
         assert!(deferred.is_empty());
+        assert!(held_background.is_empty());
     }
 }

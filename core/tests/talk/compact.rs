@@ -440,3 +440,237 @@ async fn compaction_steers_stops_and_image_refusal() {
         );
     }
 }
+
+#[tokio::test]
+async fn precover_after_lower_threshold_skips_compaction_model_call() {
+    let db = alpha_db("talk_precover_threshold");
+    set_window(&db).await;
+    let m = Magpie::keyed(
+        |r| {
+            if sys(r).starts_with(SUMMARISING) {
+                "summary"
+            } else {
+                "chat"
+            }
+        },
+        vec![
+            ("chat", answer(&oldest_answer(), 1_000)),
+            ("chat", answer("Second answer.", 2_600)),
+            ("chat", answer("Third answer.", 2_700)),
+            ("chat", answer("Fourth answer.", 3_200)),
+            ("chat", answer("Fifth answer.", UNDER)),
+            ("summary", says(SUMMARY)),
+        ],
+    );
+    let core = Core::start(&db, &m);
+    ev_end(
+        &say(&core, &format!("Please remember the {OLDEST}.")).await,
+        "run.completed done",
+    );
+    ev_end(&say(&core, "Second request.").await, "run.completed done");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(db_cnt(&db, "memory.summaries").await, 0);
+    assert_eq!(
+        db_cnt(&db, "public.model_calls WHERE purpose = 'summary'").await,
+        0
+    );
+
+    // 2,700 / 4,000 crosses the 2/3 pre-cover threshold while staying under the 3/4 compaction threshold.
+    ev_end(&say(&core, "Third request.").await, "run.completed done");
+    let call_ids = until("background summary after lower threshold", || async {
+        let rows: Vec<i64> = db_col(
+            &db,
+            "SELECT call_id FROM public.model_calls WHERE purpose = 'summary' ORDER BY call_id",
+        )
+        .await;
+        (db_cnt(&db, "memory.summaries").await == 1 && rows.len() == 1).then_some(rows)
+    })
+    .await;
+
+    // Turn 4 reports >= 3/4 usage; Turn 5 compacts and places the background summary without a model call.
+    ev_end(&say(&core, "Fourth request.").await, "run.completed done");
+    ev_end(&say(&core, "Fifth request.").await, "run.completed done");
+
+    let after_ids: Vec<i64> = db_col(
+        &db,
+        "SELECT call_id FROM public.model_calls WHERE purpose = 'summary' ORDER BY call_id",
+    )
+    .await;
+    assert_eq!(after_ids, call_ids);
+    let chats: Vec<Request> = m
+        .requests()
+        .into_iter()
+        .filter(|r| !sys(r).starts_with(SUMMARISING))
+        .collect();
+    let fifth = chats.last().unwrap();
+    let text = sent_text(fifth);
+    has! { &text; BLOCK, SUMMARY, "Second request.", "Fourth request." };
+    lacks! { &text; OLDEST };
+}
+
+#[tokio::test]
+async fn live_claim_wait_and_takeover_timing() {
+    let long = |turn: usize, u: Option<Value>| {
+        let line = format!("{turn}번째 턴의 긴 기록입니다, ok. ");
+        Reply::Stream(vec![line.repeat(30_000 / line.chars().count())], u)
+    };
+    let key = |r: &Request| {
+        if sys(r).starts_with(SUMMARISING) {
+            "summary"
+        } else {
+            "chat"
+        }
+    };
+    let summary_count = |m: &Magpie| m.requests().into_iter().filter(|r| key(r) == "summary").count();
+    let chat_count = |m: &Magpie| m.requests().into_iter().filter(|r| key(r) == "chat").count();
+
+    for (db_name, release_early) in [
+        ("talk_claim_wait_released", true),
+        ("talk_claim_wait_expired", false),
+    ] {
+        let db = alpha_db(db_name);
+        set_window(&db).await;
+        let (release, gate) = mpsc::channel();
+        let mut replies = vec![
+            ("chat", long(1, None)),
+            ("chat", long(2, None)),
+            ("chat", long(3, Some(usage(OVER, 3)))),
+            ("summary", Reply::Gated(vec!["앞의 두 턴 요약.".into()], gate)),
+            ("summary", says("세 번째 턴 요약.")),
+            ("chat", says("네 번째 답이에요.")),
+        ];
+        if !release_early {
+            replies.push(("summary", says("다시 덮은 앞의 두 턴 요약.")));
+        }
+        let m = Magpie::keyed(key, replies);
+        let core = Core::start(&db, &m);
+        for t in 1..=3 {
+            ev_end(
+                &say(&core, &format!("{t}번째 이야기를 길게 해 주세요.")).await,
+                "run.completed done",
+            );
+        }
+        until("background summary claim request", || async {
+            (summary_count(&m) == 1).then_some(())
+        })
+        .await;
+
+        let started = Instant::now();
+        let mut resp = send(&core, "alpha", "4번째 이야기를 해 주세요.").await;
+        let mut body = String::new();
+        if release_early {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            assert_eq!(summary_count(&m), 1);
+            release.send(()).unwrap();
+        }
+        until("runtime first chat request on compacting turn", || async {
+            (chat_count(&m) == 4).then_some(())
+        })
+        .await;
+        let elapsed = started.elapsed();
+        if !release_early {
+            release.send(()).unwrap();
+        }
+        read(&mut resp, &mut body, None).await;
+        ev_end(&frames(&body), "run.completed done");
+
+        let fourth = m
+            .requests()
+            .into_iter()
+            .rfind(|r| key(r) == "chat")
+            .unwrap();
+        has! { &sent_text(&fourth); BLOCK };
+        if release_early {
+            assert_eq!(summary_count(&m), 2);
+            assert!(
+                elapsed < Duration::from_secs(4),
+                "expected < 4s when claim released early, got {elapsed:?}"
+            );
+            has! { &sent_text(&fourth); "앞의 두 턴 요약." };
+            eprintln!("timing_claim_released_ms={}", elapsed.as_millis());
+        } else {
+            assert_eq!(summary_count(&m), 3);
+            assert!(
+                elapsed >= Duration::from_secs(4),
+                "expected >= 4s when claim held past bound, got {elapsed:?}"
+            );
+            eprintln!("timing_claim_held_ms={}", elapsed.as_millis());
+        }
+    }
+}
+
+#[tokio::test]
+async fn forget_in_middle_of_covered_turns_keeps_gap_raw() {
+    let db = alpha_db("talk_forget_middle_leaf");
+    let m = Magpie::start(rs! {
+        says("Answer 1."),
+        says("Answer 2."),
+        says("Answer 3."),
+        says("Answer 4.")
+    });
+    let core = Core::start(&db, &m);
+    for t in 1..=4 {
+        ev_end(&say(&core, &format!("marker-t{t}")).await, "run.completed done");
+    }
+    let rows = db_rows(
+        &db,
+        "SELECT t.seq, m.uid FROM talk.turns AS t JOIN talk.messages AS m USING (turn_id) WHERE m.role = 'user' ORDER BY t.seq",
+    )
+    .await;
+    let seqs: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
+    let uid_t2: String = rows[1].get(1);
+    let conv: uuid::Uuid = db_one(&db, "SELECT conversation_id FROM talk.conversations").await;
+    let own = owner(&db).await;
+    for (from, to, text) in [
+        (seqs[0], seqs[0], "summary-of-t1"),
+        (seqs[1], seqs[2], "summary-of-t2-t3"),
+        (seqs[3], seqs[3], "summary-of-t4"),
+    ] {
+        own.execute(
+            "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES ('alpha', $1, 0, $2, $3, $4)",
+            &[&conv, &from, &to, &text],
+        )
+        .await
+        .unwrap();
+    }
+    own.execute(
+        "UPDATE talk.conversations SET after_turn = $1, stale = false, summary = 'placed' WHERE conversation_id = $2",
+        &[&seqs[3], &conv],
+    )
+    .await
+    .unwrap();
+    drop(core);
+
+    // Forget turn 2 through the real forget tool so the trigger withdraws the middle leaf (turns 2..=3).
+    let reference = format!("msg:{uid_t2}");
+    let m2 = Magpie::start(rs! {
+        rcall!("forget_t2", forget {"refs": [&reference]}),
+        says("Forgot it."),
+        says("Answer 6.")
+    });
+    let core = Core::start(&db, &m2);
+    ev_end(
+        &say(&core, &format!("Forget {reference}.")).await,
+        "run.completed done",
+    );
+    assert_eq!(db_cnt(&db, "memory.summaries").await, 2);
+
+    ev_end(&say(&core, "What do you remember?").await, "run.completed done");
+    let row = db_row(
+        &db,
+        "SELECT after_turn, summary, stale FROM talk.conversations",
+    )
+    .await;
+    let (after_turn, summary, stale): (Option<i64>, Option<String>, bool) =
+        (row.get(0), row.get(1), row.get(2));
+    assert_eq!(after_turn, Some(seqs[0]));
+    assert!(!stale);
+    let summary = summary.unwrap();
+    has! { &summary; "summary-of-t1" };
+    lacks! { &summary; "summary-of-t4" };
+
+    let last = m2.requests().last().unwrap().clone();
+    let text = sent_text(&last);
+    has! { &text; "summary-of-t1", "marker-t3", "marker-t4" };
+    lacks! { &text; "marker-t2" };
+}

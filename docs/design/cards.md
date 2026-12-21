@@ -67,7 +67,7 @@ The core attaches the composed kind label only where the agent commits ([ARCHITE
   - "Send the draft to the landlord": the agent shows an approval-floor card, and `Proceed with a draft` sits above the card.
   - "Tidy up the downloads": the agent reads it one way and states that reading in one line, and `Organize` sits above its reply.
 - **Turns without a label:** a plain answer ("What time is the build?"), an explanation, a catch-up, or a discussion.
-- **Phrases.** The methods, targets, and label pieces are in [`library/workflows/index.yaml`](../../library/workflows/index.yaml); the rules the core applies are in [kinds.md](../core/kinds.md).
+- **Phrases.** The methods, targets, and label pieces are in [`toolbox/workflows/index.yaml`](../../toolbox/workflows/index.yaml); the rules the core applies are in [kinds.md](../core/kinds.md).
 
 ## Examples
 

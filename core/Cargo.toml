@@ -65,8 +65,18 @@ path = "tests/voice.rs"
 required-features = ["engine"]
 
 [[test]]
+name = "base_prompt_live"
+path = "tests/base_prompt_live.rs"
+required-features = ["real-model"]
+
+[[test]]
 name = "contested_live"
 path = "tests/contested_live.rs"
+required-features = ["real-model"]
+
+[[test]]
+name = "world_runner_live"
+path = "tests/world_runner_live.rs"
 required-features = ["real-model"]
 
 # The fixed turn-path benchmark (docs/core/bench.md): `cargo bench --features engine --bench turn_path`. No test run
@@ -84,6 +94,13 @@ name = "concurrent_admission"
 path = "benches/concurrent_admission.rs"
 harness = false
 required-features = ["engine"]
+
+# Opt-in deterministic hybrid recall and index cutover benchmark (docs/core/bench.md):
+# `cargo bench --locked -p lina-core --bench hybrid_recall`. No test run builds it, so its timings never gate a check.
+[[bench]]
+name = "hybrid_recall"
+path = "benches/hybrid_recall.rs"
+harness = false
 
 [dependencies]
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }

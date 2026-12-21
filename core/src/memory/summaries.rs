@@ -2,7 +2,22 @@
 
 use crate::talk::records;
 
-pub(crate) const CUT: &str = "SELECT max(s.to_turn) FROM memory.summaries AS s WHERE s.conversation_id = c.conversation_id AND s.depth = 0";
+const CUT: &str = "SELECT max(s.to_turn)
+    FROM memory.summaries AS s
+    WHERE s.conversation_id = c.conversation_id AND s.depth = 0
+        AND s.to_turn < coalesce((
+            SELECT min(t.seq) FROM ({live_turns}) AS t
+            WHERE t.conversation_id = c.conversation_id
+                AND NOT EXISTS (SELECT FROM memory.summaries AS cov
+                                WHERE cov.conversation_id = t.conversation_id
+                                    AND cov.depth = 0
+                                    AND int8range(cov.from_turn, cov.to_turn, '[]') @> t.seq)
+        ), 9223372036854775807)";
+pub(crate) const OVERLAPS: &str = "SELECT EXISTS (
+        SELECT 1 FROM memory.summaries AS s
+        WHERE s.conversation_id = $1 AND s.depth = $2
+            AND int8range(s.from_turn, s.to_turn, '[]') && int8range($3, $4, '[]')
+    )";
 pub(crate) const LATEST: &str =
     "SELECT max(s.made_at) FROM memory.summaries AS s WHERE s.conversation_id = c.conversation_id";
 
@@ -25,6 +40,7 @@ const SUMMARY_NODES: &str = "WITH marked AS (
                     WHERE up.conversation_id = s.conversation_id AND up.depth = s.depth + 1
                         AND up.from_turn <= s.from_turn AND up.to_turn >= s.to_turn) AS held
         FROM memory.summaries AS s
+        WHERE s.holder = public.lina_current_person()
     ), placed AS (
         SELECT *,
             coalesce(lag(held) OVER (PARTITION BY conversation_id, depth ORDER BY from_turn), false) AS after_held,
@@ -41,9 +57,11 @@ const NODES: &str = "SELECT s.summary_id, s.depth, s.text,
         ({dates})
     FROM memory.summaries AS s
     WHERE s.conversation_id = $1
+        AND s.to_turn <= $2
         AND NOT EXISTS (SELECT FROM memory.summaries AS up
                         WHERE up.conversation_id = s.conversation_id AND up.depth > s.depth
-                            AND up.from_turn <= s.from_turn AND up.to_turn >= s.to_turn)
+                            AND up.from_turn <= s.from_turn AND up.to_turn >= s.to_turn
+                            AND up.to_turn <= $2)
     ORDER BY s.from_turn";
 
 const SUMMARY: &str = "SELECT s.depth, to_char(s.made_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), s.grade,
@@ -57,6 +75,10 @@ const SUMMARY: &str = "SELECT s.depth, to_char(s.made_at AT TIME ZONE 'UTC', 'YY
                  AND d.from_turn >= s.from_turn AND d.to_turn <= s.to_turn)
         END, '') AS text) AS body
     WHERE s.summary_id = $1";
+
+pub(crate) fn cut() -> String {
+    CUT.replace("{live_turns}", records::LIVE_TURNS)
+}
 
 pub(crate) fn uncovered_turns() -> String {
     UNCOVERED_TURNS

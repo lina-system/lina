@@ -60,10 +60,8 @@ fn safe(text: &str) -> bool {
 
 const OPEN: &str = "INSERT INTO memory.notebook (agent_id, idea, expected)
     VALUES (public.lina_current_agent(), $1, $2) ON CONFLICT DO NOTHING RETURNING id";
-const EXISTING: &str =
-    "SELECT id, expected FROM memory.notebook WHERE memory.fold(idea) = memory.fold($1)";
-const LOCK: &str =
-    "SELECT verdict, dropped_at IS NOT NULL FROM memory.notebook WHERE id = $1 FOR UPDATE";
+const EXISTING: &str = "SELECT id, expected FROM memory.notebook WHERE memory.fold(idea) = memory.fold($1) AND holder = public.lina_current_person()";
+const LOCK: &str = "SELECT verdict, dropped_at IS NOT NULL FROM memory.notebook WHERE id = $1 AND holder = public.lina_current_person() FOR UPDATE";
 const VERDICT: &str =
     "UPDATE memory.notebook AS n SET verdict = $2, verdict_at = clock_timestamp(),
     dropped_at = CASE WHEN $2 = 'dropped' THEN clock_timestamp() ELSE dropped_at END
@@ -79,6 +77,7 @@ const RECORD_EXACT_LINE: &str = r"WITH held AS (
                ) - 1 AS pos
         FROM memory.sources AS s JOIN memory.notebook AS n ON n.agent_id = s.agent_id
         WHERE n.id = $1 AND s.turn_id = $2
+          AND n.holder = public.lina_current_person() AND s.holder = public.lina_current_person()
           AND s.body IS NOT NULL AND encode(sha256(convert_to(s.body, 'UTF8')), 'hex') = s.sha256
     )
     INSERT INTO memory.notebook_tries (entry_id, agent_id, turn_id, method, changed, observed_at, span_id)

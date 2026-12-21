@@ -219,6 +219,9 @@ pub struct Open {
     /// Each HTTP request to a model carries an id of its own, which its `usage` frame says ([`Usage::request`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub request_ids: bool,
+    /// Enable async jobs, shell auto-backgrounding, and core-owned detached subagent handoff.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub async_jobs: bool,
 }
 
 /// The browser host a session drives with its `browser` tool.
@@ -373,6 +376,53 @@ pub enum ToEngine {
     Masked { id: String, texts: Vec<String> },
     /// The core counted the call of the subagent's `unasked` frame `id`; the subagent's next model request waits for it.
     Counted { id: String },
+    /// Core accepted or refused a detached subagent requested by `detach_task`.
+    DetachAccepted {
+        id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        job_id: Option<uuid::Uuid>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Detached job results queued for delivery at the next tool boundary (never mid-generation).
+    BackgroundResult { items: Vec<BackgroundItem> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[rustfmt::skip]
+pub enum BackgroundStatus { Completed, Failed }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundItem {
+    pub id: uuid::Uuid,
+    pub label: String,
+    pub status: BackgroundStatus,
+    pub text: String,
+    pub observed_at: u64,
+    pub queued_at: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct DetachTask {
+    pub id: String,
+    pub call: String,
+    pub label: String,
+    pub task: String,
+    #[serde(default)]
+    pub context: String,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub agent_prompt: Option<String>,
+    #[serde(default)]
+    pub size: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct BackgroundDelivered {
+    pub ids: Vec<uuid::Uuid>,
+    pub delivered_at: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -747,6 +797,8 @@ pub enum FromEngine {
     Retry(Retry),
     CommandDeclared { call: String },
     CommandStarted { call: String, until: Option<i64> },
+    DetachTask(DetachTask),
+    BackgroundDelivered(BackgroundDelivered),
     Error { name: String, message: String },
 }
 
@@ -763,10 +815,10 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 20] = [
+    const KNOWN: [&str; 22] = [
         "noted",
         "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
-        "piece", "report_card", "usage", "read", "settled", "held", "subagent", "subagent_progress", "retry", "command_declared", "command_started", "error",
+        "piece", "report_card", "usage", "read", "settled", "held", "subagent", "subagent_progress", "retry", "command_declared", "command_started", "detach_task", "background_delivered", "error",
     ];
     if line.len() > FRAME_LIMIT {
         return Err(Broken::Oversize);

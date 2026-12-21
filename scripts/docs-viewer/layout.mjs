@@ -14,9 +14,9 @@ const icons = `<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/
 <symbol id="file-icon" viewBox="0 0 16 16"><path d="M3 1.5h6l4 4v9H3zM9 2v4h3.5M5.7 8.7h4.6M5.7 11.1h3.2"/></symbol>
 <symbol id="search-icon" viewBox="0 0 16 16"><circle cx="6.8" cy="6.8" r="4.7"/><path d="m10.4 10.4 3.8 3.8"/></symbol>
 <symbol id="menu-icon" viewBox="0 0 16 16"><path d="M1.5 3h13M1.5 8h13M1.5 13h13"/></symbol></defs></svg>`;
-const aliases = { 'docs/': 'docs', 'docs/design/': 'design', 'docs/core/': 'core', 'library/': 'library-root' };
+const aliases = { 'docs/': 'docs', 'docs/design/': 'design', 'docs/core/': 'core', 'toolbox/': 'library-root' };
 export const folderId = (dir) => aliases[dir] || 'folder-' + dir.slice(0, -1).replaceAll('/', '--');
-const rank = (key) => (key === 'docs/' ? -2 : key === 'library/' ? -1 : 0);
+const rank = (key) => (key === 'docs/' ? -2 : key === 'toolbox/' ? -1 : 0);
 export function entries(node, current) {
   const items = node.items.sort(
     (a, b) => +!a.path.endsWith('README.md') - +!b.path.endsWith('README.md') || a.path.localeCompare(b.path),

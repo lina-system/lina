@@ -1744,7 +1744,7 @@ async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_
         tx.execute(
             "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
              VALUES ($1, 'alpha', 'app', '', '[]'::jsonb)
-             ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING",
+             ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
             &[&app_conv],
         )
         .await?;

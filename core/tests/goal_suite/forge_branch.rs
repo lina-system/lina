@@ -82,7 +82,7 @@ async fn a_pushed_branch_is_reviewed_by_its_forge_record_though_the_memo_says_it
     let (db, s) = store("forge_branch").await;
     let (_, token) = invite_join(&s, "box").await;
     let home = temp_dir("forge_branch");
-    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills");
+    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
     std::os::unix::fs::symlink(library, home.join("skills")).unwrap();
     let root = home.join("repositories");
     std::fs::create_dir(&root).unwrap();
@@ -173,7 +173,7 @@ async fn a_replacement_reviews_the_accepted_diff_even_after_the_base_advances() 
     let (db, s) = store("review_diff").await;
     let (_, token) = invite_join(&s, "box").await;
     let home = temp_dir("review_diff");
-    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills");
+    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
     std::os::unix::fs::symlink(library, home.join("skills")).unwrap();
     let root = home.join("repositories");
     std::fs::create_dir(&root).unwrap();

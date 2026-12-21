@@ -17,6 +17,7 @@ const SEEDED: [(&str, &str); 2] = [
     ("parallel", "https://search.parallel.ai/mcp"),
 ];
 
+#[derive(Clone)]
 pub struct Access {
     /// Env, header, and stored OAuth values masked in cards, longest first.
     pub secrets: Vec<String>,

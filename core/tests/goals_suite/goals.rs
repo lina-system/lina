@@ -1591,3 +1591,198 @@ async fn pause_confirmation_covers_queued_untracked_pre_exited_linked_and_legacy
     sh! { &r.s, |tx| goals::confirm_exit_at(tx, node, r_legacy, &h_legacy, Some(t1)).await };
     eq! { sh! { &r.s, |tx| goals::goal_pause(tx, g_legacy).await }.unwrap().done, true };
 }
+
+#[tokio::test]
+async fn a_goal_turn_starts_from_the_handed_digest_replays_no_earlier_turns_and_is_never_compressed()
+ {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+
+    use lina_core::talk::{TestServices, Turn, presend, test_engine, test_run_turn};
+    use tokio::sync::mpsc;
+
+    let r = Rec::new("goal_mode_digest", 2).await;
+    let goal = r.goal("Digest mode goal").await;
+    let conv: Uuid =
+        q1! { &r.s, "SELECT conversation_id FROM goals.goals WHERE goal_id = $1", goal.0 };
+    let prev_turn = Uuid::new_v4();
+    let turn_id = Uuid::new_v4();
+    let msg_uid = format!("agent:alpha:{}", turn_id.simple());
+    let handed = "[LINA goal] 2026-12-21 12:00 UTC\n\nHANDED_DIGEST_SENTINEL";
+    let (owner, conn) = tokio_postgres::connect(&r.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    owner
+        .execute(
+            "UPDATE world.agents SET model = 'test-model', reasoning_effort = 'medium', timezone = 'UTC', context_window = 32000 WHERE agent_id = 'alpha'",
+            &[],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "UPDATE talk.conversations SET stale = true, summary = 'OLD_SUMMARY_SENTINEL' WHERE conversation_id = $1",
+            &[&conv],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, usage, ended_at)
+             VALUES ($1, 'alpha', $2, 'complete', 'test-model', 'medium', '{\"prompt_tokens\": 30000}'::jsonb, now())",
+            &[&prev_turn, &conv],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, scope, content, content_sha256, ts)
+             VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'owner', 'agent', 'EARLIER_TURN_SENTINEL', 'sha-prev', now())",
+            &[&format!("agent:alpha:{}", prev_turn.simple()), &conv.to_string(), &prev_turn],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO talk.session_lines (agent_id, conversation_id, seq, line)
+             VALUES ('alpha', $1, 1, $2)",
+            &[
+                &conv,
+                &json!({"type": "message", "id": "u0", "message": {"role": "user", "content": [{"type": "text", "text": "REPLAYED_LINE_SENTINEL"}]}}).to_string(),
+            ],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, 'alpha', $2, 'queued', 'test-model', 'medium')",
+            &[&turn_id, &conv],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, scope, content, content_sha256, ts, native)
+             VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'gateway', 'agent', 'STALE_ROW_DIGEST_SENTINEL', 'sha-cur', now(), '{\"note\": {}, \"digest\": {\"bytes\": 25}}'::jsonb)",
+            &[&msg_uid, &conv.to_string(), &turn_id],
+        )
+        .await
+        .unwrap();
+
+    let dir = std::env::temp_dir().join(format!("lina-goal-mode-{}", Uuid::new_v4()));
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let log = dir.join("frames.jsonl");
+    let script = dir.join("engine.py");
+    fs::write(
+        &script,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+log = open({log:?}, "a", encoding="utf-8")
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+emit({{"type": "hello", "version": 1}})
+for raw in sys.stdin:
+    frame = json.loads(raw)
+    log.write(json.dumps(frame) + "\n")
+    log.flush()
+    if frame.get("type") == "say":
+        emit({{"type": "settled", "says": 1, "outcome": "completed"}})
+        break
+"#,
+            log = log.display().to_string()
+        ),
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script, perms).unwrap();
+
+    let svc = TestServices::new(r.s.clone(), home.clone(), Arc::new(presend::Disabled));
+    let engine = test_engine(script, home);
+    let turn = Turn::test_new(
+        r.agent.clone(),
+        conv,
+        turn_id,
+        msg_uid,
+        handed.to_owned(),
+        false,
+    )
+    .test_with_goal_digest(handed.to_owned());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    test_run_turn(&svc, &engine, turn, tx, std::future::pending()).await;
+
+    let frames: Vec<Value> = fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let _ = fs::remove_dir_all(&dir);
+
+    assert!(
+        frames.iter().all(|f| f["type"] != "line"),
+        "goal turn replayed session lines: {frames:?}"
+    );
+    let open = frames
+        .iter()
+        .find(|f| f["type"] == "open")
+        .expect("open frame");
+    assert!(
+        open.get("compaction").is_none() || open["compaction"] == json!(false),
+        "unexpected compaction in open frame: {open}"
+    );
+    let say = frames
+        .iter()
+        .find(|f| f["type"] == "say")
+        .expect("say frame");
+    let say_text = say["text"].as_str().unwrap();
+    assert!(say_text.starts_with(handed), "say.text={say_text:?}");
+    for forbidden in [
+        "EARLIER_TURN_SENTINEL",
+        "REPLAYED_LINE_SENTINEL",
+        "OLD_SUMMARY_SENTINEL",
+        "STALE_ROW_DIGEST_SENTINEL",
+    ] {
+        assert!(
+            !say_text.contains(forbidden),
+            "unexpected {forbidden} in {say_text:?}"
+        );
+    }
+
+    let row = owner
+        .query_one(
+            "SELECT stale, summary, cardinality(compacted_at) FROM talk.conversations WHERE conversation_id = $1",
+            &[&conv],
+        )
+        .await
+        .unwrap();
+    assert!(row.get::<_, bool>(0), "goal turn cleared stale");
+    assert_eq!(
+        row.get::<_, Option<String>>(1).as_deref(),
+        Some("OLD_SUMMARY_SENTINEL")
+    );
+    assert_eq!(row.get::<_, Option<i32>>(2).unwrap_or(0), 0);
+    let lines: i64 = owner
+        .query_one(
+            "SELECT count(*) FROM talk.session_lines WHERE conversation_id = $1",
+            &[&conv],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(lines, 1);
+    let summaries: i64 = owner
+        .query_one(
+            "SELECT count(*) FROM public.model_calls WHERE conversation_id = $1 AND purpose = 'summary'",
+            &[&conv],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(summaries, 0);
+}
