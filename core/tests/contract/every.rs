@@ -234,23 +234,6 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let (garden, _) = seed::goal(&store, "alpha", "Water the plants").await;
     let picture = "msg_picture_000001";
     picture_message(&store, conv, picture).await;
-    let (queued_save, queued_cancel) = store
-        .scoped(&AgentId::new("alpha"), async |tx| {
-            let mut ids = Vec::new();
-            for n in [1, 2] {
-                let tid = Uuid::new_v4();
-                let uid = format!("agent:alpha:{}", tid.simple());
-                tx.execute("INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES ($1, 'alpha', $2, 'queued', 'picky', 'medium')", &[&tid, &conv]).await?;
-                tx.execute("INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, scope, content, content_sha256, ts, native) VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'owner', 'agent', '[LINA app]\n\nqueued', 'sha', now(), '{\"input\":{\"client\":\"web\",\"parts\":[{\"type\":\"text\",\"text\":\"queued\"}]}}'::jsonb)", &[&uid, &conv.to_string(), &tid]).await?;
-                if n == 2 {
-                    tx.execute("INSERT INTO talk.queued_edits (edit_id, agent_id, conversation_id, turn_id, message_uid, state) VALUES ('contract-cancel', 'alpha', $1, $2, $3, 'held')", &[&conv, &tid, &uid]).await?;
-                }
-                ids.push(uid);
-            }
-            Ok((ids.remove(0), ids.remove(0)))
-        })
-        .await
-        .unwrap();
     let (note, foreign_note) = notebook_entries(&store).await;
     let water = plan(&store, garden, &[task("Water them", None)]).await[0];
     let (site, _) = seed::goal(&store, "alpha", "Show the site").await;
@@ -387,6 +370,24 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         cmd.stdout(File::create(&stdout).unwrap()).stderr(File::create(&stderr).unwrap());
     }
     let core = Core::listening(cmd.spawn().unwrap(), &first_line(&stdout));
+    // Seed after startup so talk.recover_turns() does not interrupt these synthetic queued rows.
+    let (queued_save, queued_cancel) = store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let mut ids = Vec::new();
+            for n in [1, 2] {
+                let tid = Uuid::new_v4();
+                let uid = format!("agent:alpha:{}", tid.simple());
+                tx.execute("INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES ($1, 'alpha', $2, 'queued', 'picky', 'medium')", &[&tid, &conv]).await?;
+                tx.execute("INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, scope, content, content_sha256, ts, native) VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'owner', 'agent', '[LINA app]\n\nqueued', 'sha', now(), '{\"input\":{\"client\":\"web\",\"parts\":[{\"type\":\"text\",\"text\":\"queued\"}]}}'::jsonb)", &[&uid, &conv.to_string(), &tid]).await?;
+                if n == 2 {
+                    tx.execute("INSERT INTO talk.queued_edits (edit_id, agent_id, conversation_id, turn_id, message_uid, state) VALUES ('contract-cancel', 'alpha', $1, $2, $3, 'held')", &[&conv, &tid, &uid]).await?;
+                }
+                ids.push(uid);
+            }
+            Ok((ids.remove(0), ids.remove(0)))
+        })
+        .await
+        .unwrap();
     let push_key = get(&core, "GET /push/key", "/push/key").await.json();
     // The node lens waits for its run's preview requests for as long as the rows run, which is what offers it.
     let offering = {
