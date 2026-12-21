@@ -2211,7 +2211,12 @@ pub async fn drive(
         }
         if last_attempt {
             if let Some(file) = pending.file {
-                crate::outbox::retry(&node_root, core, file, check_target);
+                // Returning drops ActiveRunGuard and lets run_sweep reclaim the run's container resources.
+                let target = match check_target {
+                    check::Target::Container(_) => check::Target::ContainerUnavailable,
+                    other => other,
+                };
+                crate::outbox::retry(&node_root, core, file, target);
             }
             return None;
         }

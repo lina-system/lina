@@ -1071,7 +1071,7 @@ async fn container_command_refuses_symlinks_unavailable_target_timeout_and_exces
         )
         .await,
         Reading::Unavailable {
-            reason: "the run's container image is unavailable after restart".into(),
+            reason: "the run's container image is unavailable".into(),
         }
     );
 

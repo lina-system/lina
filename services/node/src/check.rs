@@ -480,9 +480,7 @@ async fn command(
     match target {
         Target::Host => host_command(work, kept, installed, argv, failure).await,
         Target::Container(target) => container_command(work, target, argv).await,
-        Target::ContainerUnavailable => {
-            Err("the run's container image is unavailable after restart")
-        }
+        Target::ContainerUnavailable => Err("the run's container image is unavailable"),
     }
 }
 
