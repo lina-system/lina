@@ -17,7 +17,7 @@ use crate::permissions::redact::stored;
 use crate::store::AgentId;
 use crate::talk::input::{self, Client, Input, Sent};
 use crate::talk::queued_edit::{self, EditError, EditOutcome, SaveCheck};
-use crate::talk::references::Scope;
+use crate::talk::references::{self, Scope};
 use crate::talk::{self};
 
 #[derive(Deserialize, Default)]
@@ -66,6 +66,10 @@ fn edit_refusal(agent: &AgentId, error: EditError) -> Refusal {
         EditError::NotQueued => Refusal::conflict(
             "turn_not_queued",
             "only a queued owner message can be edited",
+        ),
+        EditError::NotEditable => Refusal::conflict(
+            "message_not_editable",
+            "this queued message already applied an action at admission and cannot be edited",
         ),
         EditError::EditHeld => Refusal::conflict(
             "edit_held",
@@ -153,12 +157,28 @@ async fn save(
     let request: SaveRequest = serde_json::from_slice(&body)
         .map_err(|_| invalid_body("the body is {\"edit_id\": \"...\", \"parts\": [...]}"))?;
     validate_edit_id(&request.edit_id)?;
-    if let SaveCheck::Replayed(outcome) =
-        queued_edit::check_save(&app.services.store, &agent, &message, &request.edit_id)
+    let conversation_kind =
+        match queued_edit::check_save(&app.services.store, &agent, &message, &request.edit_id)
             .await
             .map_err(|err| edit_refusal(&agent, err))?
-    {
-        return Ok(Json(redact_outcome(outcome)));
+        {
+            SaveCheck::Replayed(outcome) => return Ok(Json(redact_outcome(outcome))),
+            SaveCheck::Ready { conversation_kind } => conversation_kind,
+        };
+    let names_view = |part: &Sent| {
+        matches!(
+            part,
+            Sent::Reference {
+                kind: references::Kind::View,
+                ..
+            }
+        )
+    };
+    if conversation_kind == "goal" && request.parts.iter().any(names_view) {
+        return Err(Refusal::bad_request(
+            "view_in_item_talk",
+            "a view is named in its agent's own conversation",
+        ));
     }
     let (workdir, window) = talk::workspace(&app.services.store, &agent)
         .await

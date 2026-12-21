@@ -941,13 +941,17 @@ pub(crate) async fn admit_owner_turn(
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let reply = item.and_then(|_| input.view_reply());
-    let went = todo::heard(
+    let heard = todo::heard_marked(
         tx,
         conversation,
         item,
         reply.as_deref().unwrap_or_else(|| input.words()),
     )
     .await?;
+    let mut native = native;
+    if heard.answered {
+        native.get_or_insert_with(|| json!({}))["admission_effect"] = json!(true);
+    }
     let applied = match &input.numbered {
         Some(reply) => lists::heard(tx, agent, conversation, reply).await?,
         None => None,
@@ -956,8 +960,8 @@ pub(crate) async fn admit_owner_turn(
         Some(goal) => goal::admit_words(tx, &goal, row, id, input, native).await?,
         None => queue(tx, agent, row, conversation, id, Said::Owner(input), native).await?,
     };
-    if let Some(note) = todo::went_ahead_note(&went) {
-        let ids: Vec<Uuid> = went.iter().map(|w| w.todo.0).collect();
+    if let Some(note) = todo::went_ahead_note(&heard.went) {
+        let ids: Vec<Uuid> = heard.went.iter().map(|w| w.todo.0).collect();
         insert_note(tx, &turn, &note, json!({"went_ahead": ids})).await?;
     }
     if let Some(note) = applied {

@@ -864,3 +864,105 @@ async fn saving_replacement_image_versions_history_and_revalidates_picture_cache
     );
     assert_eq!(versioned.bytes().await.unwrap().as_ref(), b"second");
 }
+
+#[tokio::test]
+async fn admission_effects_block_edit_and_goal_edits_reject_view_references() {
+    let (_db, store, _magpie, core) = setup("talk_queued_edit_guards").await;
+    let alpha = AgentId::new("alpha");
+    let app_conv = seed_app_conversation(&store, "alpha").await;
+
+    // A queued numbered reply already mutated to-dos at admission and must reject hold.
+    let (numbered_turn, _, numbered_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        app_conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:00 UTC]\n\n3 done",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "3 done"}]}}),
+    )
+    .await;
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, scope, content, content_sha256, ts, native)
+                 VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'gateway', 'agent', 'list applied', 'sha', now(), '{\"note\":{\"numbered\":true}}'::jsonb)",
+                &[&format!("agent:alpha:{}", Uuid::new_v4().simple()), &app_conv.to_string(), &numbered_turn],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let r = post_edit(&core, "alpha", &numbered_uid, "hold", json!({})).await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        r.json::<Value>().await.unwrap()["error"]["code"],
+        "message_not_editable"
+    );
+
+    // An admission-time clarification card answer is also excluded from editing.
+    let (_, _, answered_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        app_conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:01 UTC]\n\nyes",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "yes"}]}, "admission_effect": true}),
+    )
+    .await;
+    let r = post_edit(&core, "alpha", &answered_uid, "hold", json!({})).await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        r.json::<Value>().await.unwrap()["error"]["code"],
+        "message_not_editable"
+    );
+
+    // Goal-conversation edits reject view references just like POST /goals/items/{id}/talk.
+    let goal_conv = Uuid::new_v4();
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'sys')",
+                &[&goal_conv],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (_, _, goal_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        goal_conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:02 UTC]\n\nCheck this",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Check this"}]}}),
+    )
+    .await;
+    let hold: Value = post_edit(&core, "alpha", &goal_uid, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let edit_id = hold["edit_id"].as_str().unwrap();
+    let refused = post_edit(
+        &core,
+        "alpha",
+        &goal_uid,
+        "save",
+        json!({
+            "edit_id": edit_id,
+            "parts": [{"type": "reference", "kind": "view", "target": "view_0123456789ab"}]
+        }),
+    )
+    .await;
+    assert_eq!(refused.status(), 400);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap()["error"]["code"],
+        "view_in_item_talk"
+    );
+}

@@ -407,15 +407,22 @@ async fn chat_answer(
     tx: &Transaction<'_>,
     row: &tokio_postgres::Row,
     answer: &str,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let todo = goals::TodoId(row.get(0));
     // A concurrent answer or timeout may have won since OPEN_HERE.
     if goals::todo_close(tx, todo, Some(answer), EndedBy::Person, None).await? {
         let keeper = AgentId::new(row.get::<_, &str>("keeper"));
         let key = Key::parse(row.get("once_key"));
         super::grant::grant_act(tx, &keeper, key.as_ref(), answer).await?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
+}
+
+/// Outcome of [`heard_marked`]: cards that defaulted ahead and whether this message answered a card.
+pub struct Heard {
+    pub went: Vec<WentAhead>,
+    pub answered: bool,
 }
 
 /// A question that went ahead on its recommendation when the person's next message did not answer it.
@@ -431,12 +438,12 @@ pub struct WentAhead {
 /// other message ends its wait: it goes ahead on its recommendation, which the turn is told. A judgement's card, an approval card, a
 /// secret's card and one not shown yet are left as they are: an approval card ends only on its own approve or reject
 /// (lina#772), whatever the message says or whichever card it replies to.
-pub async fn heard(
+pub async fn heard_marked(
     tx: &Transaction<'_>,
     conversation: Uuid,
     item: Option<Uuid>,
     words: &str,
-) -> Result<Vec<WentAhead>, StoreError> {
+) -> Result<Heard, StoreError> {
     let rows = tx.query(OPEN_HERE, &[&prefix(conversation)]).await?;
     let said = words.trim();
     let number = said.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
@@ -457,18 +464,22 @@ pub async fn heard(
             .find(|r| shown_clarify(r) && r.get::<_, Uuid>(0) == id)
     {
         let answer = matches(row).unwrap_or_else(|| words.to_owned());
-        chat_answer(tx, row, &answer).await?;
-        return Ok(Vec::new());
+        let answered = chat_answer(tx, row, &answer).await?;
+        return Ok(Heard {
+            went: Vec::new(),
+            answered,
+        });
     }
     let labelled = rows
         .iter()
         .filter(|r| shown_clarify(r) && matches(r).is_some())
         .count();
     let mut went = Vec::new();
+    let mut answered = false;
     for r in rows.iter().filter(|r| shown_clarify(r)) {
         let todo = goals::TodoId(r.get(0));
         if let Some(answer) = matches(r).filter(|_| labelled == 1) {
-            chat_answer(tx, r, &answer).await?;
+            answered |= chat_answer(tx, r, &answer).await?;
         } else if goals::todo_default(tx, todo, goals::Ending::Heard)
             .await?
             .is_some()
@@ -480,7 +491,7 @@ pub async fn heard(
             });
         }
     }
-    Ok(went)
+    Ok(Heard { went, answered })
 }
 
 /// What the turn after a message that did not answer an open question is told about it.

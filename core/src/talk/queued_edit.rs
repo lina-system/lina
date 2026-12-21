@@ -19,12 +19,26 @@ const LOCK_EDIT: &str =
     "SELECT agent_id, conversation_id, turn_id, message_uid, state FROM talk.queued_edits
      WHERE edit_id = $1 FOR UPDATE";
 const LOCK_MESSAGE_TURN: &str =
-    "SELECT m.message_id, m.turn_id, t.conversation_id, m.content, m.native,
-            m.role, m.speaker, m.forgotten_at IS NOT NULL AS forgotten, t.state
+    "SELECT m.message_id, m.turn_id, t.conversation_id, c.kind AS conversation_kind,
+            m.content, m.native, m.role, m.speaker,
+            m.forgotten_at IS NOT NULL AS forgotten, t.state
      FROM talk.messages AS m
      JOIN talk.turns AS t ON t.turn_id = m.turn_id
+     JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
      WHERE m.agent_id = $1 AND m.uid = $2
      FOR UPDATE OF t";
+const HAS_ADMISSION_EFFECTS: &str = "SELECT EXISTS (
+         SELECT 1 FROM talk.messages
+         WHERE turn_id = $1
+           AND (native -> 'note' ? 'numbered'
+                OR native -> 'note' ? 'source_attached'
+                OR native -> 'note' ? 'follow_up'
+                OR native ? 'went_ahead'
+                OR native ? 'desk_source'
+                OR native ? 'opened'
+                OR native ? 'answers'
+                OR native ? 'admission_effect')
+     )";
 const MESSAGE_EXISTS: &str = "SELECT 1 FROM talk.messages WHERE agent_id = $1 AND uid = $2 LIMIT 1";
 const ACTIVE_HOLD_ON_TURN: &str =
     "SELECT edit_id FROM talk.queued_edits WHERE turn_id = $1 AND state = 'held'";
@@ -85,7 +99,7 @@ pub(crate) enum EditOutcome {
 }
 
 pub(crate) enum SaveCheck {
-    Ready,
+    Ready { conversation_kind: String },
     Replayed(EditOutcome),
 }
 
@@ -99,6 +113,7 @@ pub(crate) enum EditError {
     UnknownAgent,
     UnknownMessage,
     NotQueued,
+    NotEditable,
     EditHeld,
     EditIdInUse,
     EditConflict,
@@ -258,6 +273,13 @@ pub(crate) async fn hold(
             if role != "user" || speaker != "owner" || forgotten || turn_state != "queued" {
                 return Ok(Err(EditError::NotQueued));
             }
+            if tx
+                .query_one(HAS_ADMISSION_EFFECTS, &[&turn_id])
+                .await?
+                .get::<_, bool>(0)
+            {
+                return Ok(Err(EditError::NotEditable));
+            }
             if let Some(active) = tx.query_opt(ACTIVE_HOLD_ON_TURN, &[&turn_id]).await? {
                 let active_id: String = active.get(0);
                 if active_id == edit_id {
@@ -329,12 +351,21 @@ pub(crate) async fn check_save(
                     else {
                         return Ok(Err(EditError::NotQueued));
                     };
+                    let turn_id: Uuid = msg.get("turn_id");
+                    let conversation_kind: String = msg.get("conversation_kind");
                     let forgotten: bool = msg.get("forgotten");
                     let turn_state: &str = msg.get("state");
                     if forgotten || turn_state != "queued" {
                         return Ok(Err(EditError::NotQueued));
                     }
-                    Ok(Ok(SaveCheck::Ready))
+                    if tx
+                        .query_one(HAS_ADMISSION_EFFECTS, &[&turn_id])
+                        .await?
+                        .get::<_, bool>(0)
+                    {
+                        return Ok(Err(EditError::NotEditable));
+                    }
+                    Ok(Ok(SaveCheck::Ready { conversation_kind }))
                 }
                 _ => Ok(Err(EditError::EditConflict)),
             }
@@ -386,6 +417,13 @@ pub(crate) async fn save(
             let turn_state: &str = msg.get("state");
             if role != "user" || speaker != "owner" || forgotten || turn_state != "queued" {
                 return Ok(Err(EditError::NotQueued));
+            }
+            if tx
+                .query_one(HAS_ADMISSION_EFFECTS, &[&turn_id])
+                .await?
+                .get::<_, bool>(0)
+            {
+                return Ok(Err(EditError::NotEditable));
             }
             let first = match existing_content.split_once("\n\n") {
                 Some((header, _)) => header.to_owned(),
