@@ -260,6 +260,26 @@ async fn deterministic_reply_sole_task_and_single_member_skip_model() {
     assert_eq!(dec.invalid_mentions, vec![missing_task_id.to_string()]);
     assert!(!dec.model_invoked);
 
+    // Clear follow-up to a sole open task owned by an ineligible participant fails closed
+    // instead of falling through to SingleMember.
+    let mut sole_stale_owner = base_req("m-sole-stale-owner", "cancel");
+    sole_stale_owner.participants = vec![
+        Participant::new("alpha", "Alpha", "contracts", true),
+        Participant::new("retired", "Retired", "legacy billing", false),
+    ];
+    sole_stale_owner.default_contact = None;
+    sole_stale_owner.open_tasks = vec![OpenTask {
+        task_id: Uuid::new_v4(),
+        owner: "retired".to_owned(),
+        title: "Legacy invoice cleanup".to_owned(),
+        is_open: true,
+    }];
+    let dec = route_with_model(&sole_stale_owner, Some(&model), Some(&classifier_cfg())).await;
+    assert_eq!(dec.rule, RoutingRule::Unassigned);
+    assert!(dec.recipients.is_empty());
+    assert_eq!(dec.invalid_mentions, vec!["retired"]);
+    assert!(!dec.model_invoked);
+
     assert!(mock.requests().is_empty());
 }
 

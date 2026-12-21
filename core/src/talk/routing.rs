@@ -658,18 +658,21 @@ pub fn route_deterministic(request: &RoutingRequest) -> DeterministicOutcome {
         }
         if open.len() == 1 {
             let task = open.into_values().next().expect("checked len == 1");
-            if is_clear_task_followup(&request.text, &task.title)
-                && let Some((canonical, _)) = eligible.get_key_value(task.owner.trim())
-            {
-                return DeterministicOutcome::Decided(make_decision(
-                    request,
-                    &eligible,
-                    vec![canonical.clone()],
-                    Vec::new(),
-                    RoutingRule::SoleOpenTask,
-                    false,
-                    None,
-                ));
+            if is_clear_task_followup(&request.text, &task.title) {
+                if let Some((canonical, _)) = eligible.get_key_value(task.owner.trim()) {
+                    return DeterministicOutcome::Decided(make_decision(
+                        request,
+                        &eligible,
+                        vec![canonical.clone()],
+                        Vec::new(),
+                        RoutingRule::SoleOpenTask,
+                        false,
+                        None,
+                    ));
+                }
+                return DeterministicOutcome::InvalidTarget {
+                    invalid_mentions: vec![task.owner.trim().to_owned()],
+                };
             }
         }
     }
