@@ -394,6 +394,16 @@ fn build_prediction(text: &str, choice: DecisionChoice<'_>, config: &IntakeConfi
     }
 }
 
+fn apply_catch_all_guard(text: &str, pred: &mut Prediction) {
+    let title = super::summarize_title(text);
+    if pred.route.opens_work() && crate::goals::GoalTitle::parse(&title).is_err() {
+        pred.route = Route::Pass;
+        pred.decided_by = "rule:catch_all_title".to_owned();
+        pred.goal = None;
+        pred.agent = None;
+    }
+}
+
 fn prediction_from_model(
     text: &str,
     call: &model::ClassifyCall,
@@ -833,7 +843,8 @@ fn evaluate_rule_rows(
                     fallback: None,
                 },
             };
-            let prediction = build_prediction(text, choice, config);
+            let mut prediction = build_prediction(text, choice, config);
+            apply_catch_all_guard(text, &mut prediction);
             (
                 outcome,
                 ScoredRow {
@@ -959,9 +970,11 @@ pub async fn evaluate(
                         is_bot,
                         opts.config,
                     ) {
+                        let mut pipeline_pred = direct_pred;
+                        apply_catch_all_guard(text, &mut pipeline_pred);
                         ScoredRow {
                             item: item.clone(),
-                            prediction: direct_pred,
+                            prediction: pipeline_pred,
                             response_model: call.response_model,
                             usage: call.usage,
                             duration_ms: Some(call.duration_ms),

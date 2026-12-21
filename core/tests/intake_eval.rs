@@ -412,3 +412,72 @@ async fn omitted_context_matches_empty_context_and_outside_what_overrides_text()
     assert_eq!(rule_case.prediction.kit, "code");
     assert_eq!(rule_case.prediction.size, lina_core::intake::WorkSize::L);
 }
+
+#[tokio::test]
+async fn catch_all_title_guard_applies_to_rules_and_pipeline_not_direct_model() {
+    let items = parse_sample(
+        &[
+            json!({
+                "id": "rule-bucket",
+                "source": "owner",
+                "text": "Todo: misc stuff\nbuy chairs\nrenew the domain",
+                "expected": {"route": "pass"}
+            }),
+            json!({
+                "id": "model-bucket",
+                "source": "owner",
+                "text": "Misc\nImplement webhook retry queue",
+                "expected": {"route": "pass"}
+            }),
+        ]
+        .into_iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .expect("bucket sample parses");
+
+    let mock = MockMagpie::answering(|req| {
+        let route = if req.body.to_string().contains("buy chairs") {
+            "owner_todo"
+        } else {
+            "new_goal"
+        };
+        Reply::Stream(
+            vec![json!({"route": route, "reason": "work"}).to_string()],
+            None,
+        )
+    });
+    let gateway = Magpie::new(&mock.base_url(), "synthetic-key").expect("gateway");
+    let config = IntakeConfig::default();
+    let eval_agent = AgentId::new("intake-eval");
+    let opts = EvaluateOptions {
+        sample_path: None,
+        config: &config,
+        reasoning_effort: "low",
+        eval_agent: &eval_agent,
+    };
+    let output = eval::evaluate(&items, Some(&gateway), &["mock".into()], &opts).await;
+
+    let find = |decider: &str, id: &str| {
+        output
+            .cases
+            .iter()
+            .find(|c| c.decider == decider && c.id == id)
+            .expect("case present")
+    };
+
+    let rule_bucket = find("rules", "rule-bucket");
+    assert_eq!(rule_bucket.prediction.route, Route::Pass);
+    assert_eq!(rule_bucket.prediction.decided_by, "rule:catch_all_title");
+    assert_eq!(rule_bucket.prediction.agent, None);
+
+    let pipe_bucket = find("pipeline:mock", "model-bucket");
+    assert_eq!(pipe_bucket.prediction.route, Route::Pass);
+    assert_eq!(pipe_bucket.prediction.decided_by, "rule:catch_all_title");
+    assert_eq!(pipe_bucket.prediction.agent, None);
+
+    let direct_bucket = find("model:mock", "model-bucket");
+    assert_eq!(direct_bucket.prediction.route, Route::NewGoal);
+    assert_eq!(direct_bucket.prediction.decided_by, "model:mock");
+}
