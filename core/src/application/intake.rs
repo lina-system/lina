@@ -1930,51 +1930,74 @@ pub(crate) async fn admit_note_and_retarget(
     Ok(Some(turn))
 }
 
-/// Replay unread `delivered_mid_run` receipts left behind by a restart before `steer::take` ran.
-pub async fn recover_pending_mid_run(store: &Store) -> Result<Vec<talk::Turn>, StoreError> {
-    let pending = store.shared(delivery::pending_mid_run).await?;
+/// Replay unread `delivered_mid_run` receipts and reload unread queued/woke agent delivery turns
+/// on server startup without creating duplicate messages or turns.
+pub async fn recover_pending_deliveries(store: &Store) -> Result<Vec<talk::Turn>, StoreError> {
+    let pending = store.shared(delivery::pending_deliveries).await?;
+    let mut seen_turns = std::collections::HashSet::new();
     let mut turns = Vec::new();
     for item in pending {
         let agent = AgentId::new(&item.target_agent);
-        let recovered = store
-            .scoped(&agent, async |tx| {
-                let note_uid =
-                    delivery::agent_note_message_uid(&item.target_agent, &item.message_id);
-                if talk::queries::message_content_by_uid(tx, &note_uid)
-                    .await?
-                    .is_some()
-                {
-                    delivery::mark_delivery_read_by_id(tx, item.delivery_id).await?;
-                    return Ok(None);
-                }
-                let Some(content) =
-                    talk::queries::message_content_by_uid(tx, &item.agent_chat_message_uid).await?
-                else {
-                    eprintln!(
-                        "lina-core: missing agent chat message {} for delivery {}",
-                        item.agent_chat_message_uid, item.delivery_id
-                    );
-                    return Ok(None);
-                };
-                let note = talk::steer::NoteSteer {
-                    agent: agent.clone(),
-                    conversation: item.target_conversation,
-                    delivery_id: item.delivery_id,
-                    uid: note_uid,
-                    content,
-                    native: serde_json::json!({
-                        "note": true,
-                        "a2a": {
-                            "message_id": item.message_id,
-                            "sender": item.sender_agent,
-                            "reply_to": item.reply_to_decision_id,
+        let recovered = match item.state {
+            DeliveryState::DeliveredMidRun => {
+                store
+                    .scoped(&agent, async |tx| {
+                        let note_uid =
+                            delivery::agent_note_message_uid(&item.target_agent, &item.message_id);
+                        if talk::queries::message_content_by_uid(tx, &note_uid)
+                            .await?
+                            .is_some()
+                        {
+                            delivery::mark_delivery_read_by_id(tx, item.delivery_id).await?;
+                            return Ok(None);
                         }
-                    }),
+                        let Some(content) =
+                            talk::queries::message_content_by_uid(tx, &item.agent_chat_message_uid)
+                                .await?
+                        else {
+                            eprintln!(
+                                "lina-core: missing agent chat message {} for delivery {}",
+                                item.agent_chat_message_uid, item.delivery_id
+                            );
+                            return Ok(None);
+                        };
+                        let note = talk::steer::NoteSteer {
+                            agent: agent.clone(),
+                            conversation: item.target_conversation,
+                            delivery_id: item.delivery_id,
+                            uid: note_uid,
+                            content,
+                            native: serde_json::json!({
+                                "note": true,
+                                "a2a": {
+                                    "message_id": item.message_id,
+                                    "sender": item.sender_agent,
+                                    "reply_to": item.reply_to_decision_id,
+                                }
+                            }),
+                        };
+                        admit_note_and_retarget(tx, &note).await
+                    })
+                    .await?
+            }
+            DeliveryState::QueuedNextTurn | DeliveryState::WokeSession => {
+                let Some(turn_id) = item.target_turn_id else {
+                    continue;
                 };
-                admit_note_and_retarget(tx, &note).await
-            })
-            .await?;
-        if let Some(turn) = recovered {
+                if seen_turns.contains(&turn_id) {
+                    continue;
+                }
+                store
+                    .scoped(&agent, async |tx| {
+                        talk::queries::queued_turn(tx, &agent, turn_id).await
+                    })
+                    .await?
+            }
+            DeliveryState::Filed | DeliveryState::Held => None,
+        };
+        if let Some(turn) = recovered
+            && seen_turns.insert(turn.id)
+        {
             turns.push(turn);
         }
     }

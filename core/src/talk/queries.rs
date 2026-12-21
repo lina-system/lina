@@ -563,6 +563,60 @@ pub(crate) async fn message_content_by_uid(
         .map(|row| row.get(0)))
 }
 
+/// Reload a persisted `queued` turn so startup recovery can reschedule it without duplicating rows.
+pub(crate) async fn queued_turn(
+    tx: &Transaction<'_>,
+    agent: &crate::store::AgentId,
+    turn_id: Uuid,
+) -> Result<Option<Turn>, StoreError> {
+    let Some(turn_row) = tx
+        .query_opt(
+            "SELECT t.conversation_id, c.kind
+             FROM talk.turns t
+             JOIN talk.conversations c USING (conversation_id)
+             WHERE t.turn_id = $1 AND t.agent_id = $2 AND t.state = 'queued'",
+            &[&turn_id, &agent.as_str()],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let conversation: Uuid = turn_row.get(0);
+    let kind: String = turn_row.get(1);
+    let msgs = tx
+        .query(
+            "SELECT uid, content, native ? 'digest'
+             FROM talk.messages
+             WHERE turn_id = $1 AND role = 'user'
+             ORDER BY message_id ASC",
+            &[&turn_id],
+        )
+        .await?;
+    let Some(last) = msgs.last() else {
+        return Ok(None);
+    };
+    let mode = if kind == "goal" {
+        let digest = msgs
+            .iter()
+            .find(|row| row.get::<_, bool>(2))
+            .map(|row| row.get::<_, String>(1))
+            .unwrap_or_default();
+        crate::talk::Mode::Goal { digest }
+    } else {
+        crate::talk::Mode::App
+    };
+    Ok(Some(Turn {
+        agent: agent.clone(),
+        conversation,
+        id: turn_id,
+        message: last.get(0),
+        reset_for: None,
+        content: last.get(1),
+        routine: false,
+        mode,
+    }))
+}
+
 pub(crate) async fn app_conversation_id(
     tx: &Transaction<'_>,
     agent: &str,

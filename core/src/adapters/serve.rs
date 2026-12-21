@@ -414,7 +414,7 @@ pub async fn serve_with_routine_clock(
             talk::push_quiet(&app, &mut waiting, turn);
         }
     }
-    match crate::intake::recover_pending_mid_run(&app.services.store).await {
+    match crate::intake::recover_pending_deliveries(&app.services.store).await {
         Ok(turns) if !turns.is_empty() => {
             let mut waiting = app.waiting.lock().await;
             for turn in turns {

@@ -1192,14 +1192,19 @@ async fn recover_pending_mid_run_replays_unread_delivery_once() {
         .await
         .unwrap();
 
-    let replayed = intake::recover_pending_mid_run(&store).await.unwrap();
-    assert_eq!(replayed.len(), 1);
-    assert_eq!(replayed[0].conversation, alpha_app);
-
+    let replayed = intake::recover_pending_deliveries(&store).await.unwrap();
+    let replayed_ids: Vec<Uuid> = replayed.iter().map(|t| t.id).collect();
     let after = delivery_for(&store, ans.decision_id).await;
     assert_eq!(after.state, DeliveryState::QueuedNextTurn);
-    assert_eq!(after.target_turn_id, Some(replayed[0].id));
+    let after_turn_id = after.target_turn_id.unwrap();
+    assert!(replayed_ids.contains(&after_turn_id));
     assert!(after.read_at.is_none());
+    let q_turn_id = delivery_for(&store, q.decision_id)
+        .await
+        .target_turn_id
+        .unwrap();
+    assert!(replayed_ids.contains(&q_turn_id));
+    assert_eq!(replayed.len(), 2);
 
     let note_row = owner
         .query_one(
@@ -1218,9 +1223,47 @@ async fn recover_pending_mid_run_replays_unread_delivery_once() {
     );
     assert_eq!(note_row.get::<_, Option<bool>>(1), Some(true));
 
-    // Replaying again is strictly idempotent.
+    // A second restart before queued turns begin reloads the exact same turn IDs without duplicating rows.
+    let replayed_again = intake::recover_pending_deliveries(&store).await.unwrap();
+    let again_ids: Vec<Uuid> = replayed_again.iter().map(|t| t.id).collect();
+    assert_eq!(again_ids, replayed_ids);
+    let note_count: i64 = owner
+        .query_one(
+            "SELECT count(*) FROM talk.messages WHERE uid = 'a2a_note:alpha:rec-a-1'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(note_count, 1);
+
+    // Once queued turns begin running (stamping read_at), recovery returns nothing.
+    let alpha = AgentId::new("alpha");
+    let beta = AgentId::new("beta");
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1",
+                &[&after_turn_id],
+            )
+            .await?;
+            intake::mark_delivery_read(tx, after_turn_id).await
+        })
+        .await
+        .unwrap();
+    store
+        .scoped(&beta, async |tx| {
+            tx.execute(
+                "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1",
+                &[&q_turn_id],
+            )
+            .await?;
+            intake::mark_delivery_read(tx, q_turn_id).await
+        })
+        .await
+        .unwrap();
     assert!(
-        intake::recover_pending_mid_run(&store)
+        intake::recover_pending_deliveries(&store)
             .await
             .unwrap()
             .is_empty()
@@ -1237,7 +1280,7 @@ async fn recover_pending_mid_run_replays_unread_delivery_once() {
         .await
         .unwrap();
     assert!(
-        intake::recover_pending_mid_run(&store)
+        intake::recover_pending_deliveries(&store)
             .await
             .unwrap()
             .is_empty()

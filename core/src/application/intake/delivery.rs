@@ -563,8 +563,8 @@ pub async fn mark_delivery_read_by_id(
     Ok(())
 }
 
-/// Unread mid-run delivery persisted before an in-memory steer was consumed.
-pub(crate) struct PendingMidRun {
+/// Unread delivery persisted before its target turn began (or before an in-memory steer ran).
+pub(crate) struct PendingDelivery {
     pub delivery_id: Uuid,
     pub target_agent: String,
     pub message_id: String,
@@ -572,18 +572,21 @@ pub(crate) struct PendingMidRun {
     pub reply_to_decision_id: Option<Uuid>,
     pub agent_chat_message_uid: String,
     pub target_conversation: Uuid,
+    pub target_turn_id: Option<Uuid>,
+    pub state: DeliveryState,
 }
 
-/// List unread `delivered_mid_run` rows so server startup can replay them as queued turns.
-pub(crate) async fn pending_mid_run(
+/// List unread `delivered_mid_run`, `queued_next_turn`, and `woke_session` rows so server startup
+/// replays unconsumed mid-run notes and reloads persisted queued turns.
+pub(crate) async fn pending_deliveries(
     tx: &Transaction<'_>,
-) -> Result<Vec<PendingMidRun>, StoreError> {
+) -> Result<Vec<PendingDelivery>, StoreError> {
     let rows = tx
         .query(
             "SELECT delivery_id, target_agent, message_id, sender_agent, reply_to_decision_id,
-                    agent_chat_message_uid, target_conversation
+                    agent_chat_message_uid, target_conversation, target_turn_id, state
              FROM public.agent_deliveries
-             WHERE state = 'delivered_mid_run'
+             WHERE state IN ('delivered_mid_run', 'queued_next_turn', 'woke_session')
                AND read_at IS NULL
                AND target_conversation IS NOT NULL
              ORDER BY created_at ASC, delivery_id ASC",
@@ -592,14 +595,19 @@ pub(crate) async fn pending_mid_run(
         .await?;
     Ok(rows
         .into_iter()
-        .map(|row| PendingMidRun {
-            delivery_id: row.get(0),
-            target_agent: row.get(1),
-            message_id: row.get(2),
-            sender_agent: row.get(3),
-            reply_to_decision_id: row.get(4),
-            agent_chat_message_uid: row.get(5),
-            target_conversation: row.get(6),
+        .filter_map(|row| {
+            let state = DeliveryState::parse(&row.get::<_, String>(8))?;
+            Some(PendingDelivery {
+                delivery_id: row.get(0),
+                target_agent: row.get(1),
+                message_id: row.get(2),
+                sender_agent: row.get(3),
+                reply_to_decision_id: row.get(4),
+                agent_chat_message_uid: row.get(5),
+                target_conversation: row.get(6),
+                target_turn_id: row.get(7),
+                state,
+            })
         })
         .collect())
 }
