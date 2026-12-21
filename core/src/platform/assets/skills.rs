@@ -316,6 +316,15 @@ pub(crate) fn frontmatter_yaml(text: &str) -> Option<String> {
     None
 }
 
+pub(crate) fn related_skills_in(front: &serde_norway::Value) -> Vec<String> {
+    front["metadata"]["hermes"]["related_skills"]
+        .as_sequence()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c.as_str().map(str::to_owned))
+        .collect()
+}
+
 fn frontmatter(text: &str) -> Option<Frontmatter> {
     serde_norway::from_str(&frontmatter_yaml(text)?).ok()
 }
