@@ -10,7 +10,9 @@ use lina_core::goals::{self, TaskKind};
 use sha2::{Digest as _, Sha256};
 
 use super::lina_node::{self, Runner, Scratch};
-use super::owner::{EXPIRES_LABEL, GOAL_LABEL, Ledger, NODE_LABEL, ObjectKind, RUN_LABEL, Runtime};
+use super::owner::{
+    CLAIM_GEN_LABEL, EXPIRES_LABEL, GOAL_LABEL, Ledger, NODE_LABEL, ObjectKind, RUN_LABEL, Runtime,
+};
 use super::slot::{
     FETCH_SOCK_IN_CONTAINER, NODE_BIN_IN_CONTAINER, OUTBOUND_CA_IN_CONTAINER,
     OUTBOUND_SOCK_IN_CONTAINER, container_name, sweep_once, unix_now,
@@ -48,6 +50,7 @@ case "$cmd" in
     run_id=""
     expires="0"
     node_id=""
+    claim_gen="0"
     workdir=""
     env_file="$STATE/.env.$$"
     : > "$env_file"
@@ -60,6 +63,7 @@ case "$cmd" in
             {run_lbl}=*) run_id="${{2#{run_lbl}=}}" ;;
             {exp_lbl}=*) expires="${{2#{exp_lbl}=}}" ;;
             {node_lbl}=*) node_id="${{2#{node_lbl}=}}" ;;
+            {gen_lbl}=*) claim_gen="${{2#{gen_lbl}=}}" ;;
           esac
           shift 2 ;;
         -e)
@@ -106,7 +110,7 @@ case "$cmd" in
           ;;
       esac
     done
-    printf '%s\t%s\t%s\t%s\n' "$name" "$run_id" "$expires" "$node_id" > "$STATE/$name.meta"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$run_id" "$expires" "$node_id" "$claim_gen" > "$STATE/$name.meta"
     printf '%s\n' "$workdir" > "$STATE/$name.workdir"
     mv "$env_file" "$STATE/$name.env"
     if [ -f "$STATE/.fetch_sock.$$" ]; then
@@ -227,6 +231,7 @@ esac
         run_lbl = RUN_LABEL,
         exp_lbl = EXPIRES_LABEL,
         node_lbl = NODE_LABEL,
+        gen_lbl = CLAIM_GEN_LABEL,
         fetch_sock = FETCH_SOCK_IN_CONTAINER,
         node_bin = NODE_BIN_IN_CONTAINER,
         outbound_sock = OUTBOUND_SOCK_IN_CONTAINER,
@@ -435,6 +440,55 @@ async fn container_slot_reclaims_after_node_sigkill_in_one_sweep() {
     assert!(!state_dir.join(format!("{cname}.meta")).exists());
     assert!(!node_dir.join("runs").join(run.0.to_string()).exists());
     assert!(ledger.read_all().unwrap().is_empty());
+}
+
+#[test]
+fn fake_container_runtime_preserves_claim_generation_across_sweep() {
+    let scratch = Scratch::new("slot_claim_gen");
+    let node_dir = scratch.0.join("node");
+    let state_dir = scratch.0.join("rt_state");
+    let log_file = scratch.0.join("rt.log");
+    fs::create_dir_all(&node_dir).unwrap();
+    let rt_bin = fake_container_runtime(&scratch.0, &state_dir, &log_file);
+    let runtime = Runtime::new(&rt_bin);
+    let node_id = super::owner::node_id_for_folder(&node_dir);
+    let ledger = Ledger::in_folder(&node_dir);
+    let run = uuid::Uuid::new_v4();
+    let goal = uuid::Uuid::new_v4();
+    let now = unix_now();
+    let owner = super::owner::Owner::new(run, Some(goal), now + 3600)
+        .unwrap()
+        .with_node(node_id)
+        .with_claim_generation(1);
+    let cname = container_name(run);
+    runtime
+        .create_object(
+            &ledger,
+            &owner,
+            &super::owner::ObjectSpec::Container {
+                name: cname.clone(),
+                op: super::owner::ContainerOp::Create,
+                args: vec!["lina-slot:test".into(), "true".into()],
+            },
+        )
+        .unwrap();
+    // Match Runner::poll's assignment check (services/node/src/main.rs): an active gen-1
+    // assignment must not be treated as a legacy gen-0 container by sweep.
+    let report = super::slot::sweep_once_with_assignments(
+        &node_dir,
+        Some(&runtime),
+        true,
+        &|r, g| r == run && g == 1,
+        &super::reclaim::OsProcessTable,
+        now,
+    );
+    assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+    assert!(
+        report.removed_containers.is_empty(),
+        "active gen-1 container was swept: {:?}",
+        report.removed_containers
+    );
+    assert!(state_dir.join(format!("{cname}.meta")).is_file());
 }
 
 /// The script of a run that copies its answers file, named by the last line of its brief, into notes.md.
