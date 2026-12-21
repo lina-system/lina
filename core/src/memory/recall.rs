@@ -2,6 +2,18 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::quoted::{self, Quoted};
+use crate::store::{StoreError, Transaction};
+
+const HITS: &str = "SELECT ref FROM memory.search($1, NULL, NULL, 50)";
+
+pub(crate) async fn search_finds(
+    tx: &Transaction<'_>,
+    terms: &[&str],
+    wanted: &str,
+) -> Result<bool, StoreError> {
+    let hits = tx.query(HITS, &[&terms]).await?;
+    Ok(hits.iter().any(|hit| hit.get::<_, &str>(0) == wanted))
+}
 
 #[derive(Default)]
 pub(crate) struct Sessions(lina_cognition::recall::Sessions);

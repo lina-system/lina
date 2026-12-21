@@ -346,13 +346,6 @@ core/src/adapters/tools/work_list.rs read world.person
 core/src/application/evaluation/voice.rs read goals.items
 core/src/application/evaluation/voice.rs read goals.todos
 core/src/application/evaluation/voice.rs read talk.conversations
-core/src/adapters/wire/before.rs call memory.search
-core/src/adapters/wire/before.rs read talk.conversations
-core/src/adapters/wire/before.rs read talk.messages
-core/src/adapters/wire/before.rs read talk.turns
-core/src/adapters/wire/lines.rs read talk.session_lines 4
-core/src/adapters/wire/lines.rs write talk.messages 2
-core/src/adapters/wire/lines.rs write talk.session_lines 4
 storage/postgres/migrations/0206_domain_schemas.sql:memory.check_sources read talk.messages
 storage/postgres/migrations/0206_domain_schemas.sql:memory.record_standing_rule read talk.messages
 storage/postgres/migrations/0206_domain_schemas.sql:world.taste_check_evidence read talk.messages

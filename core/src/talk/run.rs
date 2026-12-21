@@ -31,21 +31,21 @@ use crate::prompt;
 use crate::services::{AppTools, Services};
 use crate::skills;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
+use crate::talk::before;
 use crate::talk::failure::{self, Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
+use crate::talk::kept;
 use crate::talk::kinds;
+use crate::talk::lines::{self, Derived, Rows};
 use crate::talk::running::Running;
 use crate::talk::split::{Cut, Piece, Splitter};
 use crate::tools::{Needs, Tools, secrets};
 use crate::voice::checks::{Language, language};
-use crate::wire::before;
 use crate::wire::engines::{Engines, Priority};
 use crate::wire::frame::{
     self, Body, CommandEnv, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When,
     Words,
 };
-use crate::wire::kept;
-use crate::wire::lines::{self, Derived, Rows};
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event};
@@ -2374,7 +2374,7 @@ async fn completed(
 }
 
 /// Makes a stopped turn's stored answers keep only what the stream sent of them (lina#286): the line of an answer the
-/// engine wrote after the stop came already cut to it (`wire::kept`), and one the engine never wrote is added as the
+/// engine wrote after the stop came already cut to it (`talk::kept`), and one the engine never wrote is added as the
 /// stream sent it.
 async fn keep_said(
     services: &Services,

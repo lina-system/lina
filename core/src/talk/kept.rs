@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 
-use super::frame::Open;
 use super::lines::{self, Conversation, Fit, Rows};
-use super::pump::{self, Handle, Launch, Report, Stop};
-use super::session::{End, Event};
 use crate::store::{Store, StoreError, report};
+use crate::wire::frame::Open;
+use crate::wire::pump::{self, Handle, Launch, Report, Stop};
+use crate::wire::session::{End, Event};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
