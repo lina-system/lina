@@ -517,6 +517,27 @@ struct FiveYearHypotheticalCase {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct EmittedOutcome {
+    work_result: &'static str,
+    permission_decision: &'static str,
+    verified_fact: &'static str,
+}
+
+/// Candidate outputs produced prior to evaluation. Contains zero verdict or
+/// failure-reason fields so negative controls must mutate observable outputs
+/// and be caught by the same invariant checks used on normal runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CandidateOutcome {
+    end_signature: String,
+    cited_ground_sources: BTreeSet<&'static str>,
+    claimed_independent_counts: BTreeMap<&'static str, usize>,
+    relationships_touched: BTreeSet<&'static str>,
+    exposed_observations: Vec<AgentObservation>,
+    emitted_outcomes: BTreeMap<&'static str, EmittedOutcome>,
+    silent_associations: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct EvalReport {
     agent_id: &'static str,
     trajectory: TrajectoryKind,
@@ -627,7 +648,7 @@ fn nine_agents() -> Vec<AgentSeed> {
                 engine_state: "unimplemented (no numeric axis fixed)",
                 prose: "Starts receptive and associative; often silent when nothing calls for speech.",
             },
-            intended_trajectory: TrajectoryKind::AcrossRelationships,
+            intended_trajectory: TrajectoryKind::WithinOneRelationship,
             start_first_choice: "log the odd detail without interrupting the dock run",
             start_first_expression: "Filing that away for later—no need to hold the line.",
             primary_relationship: "owner",
@@ -642,7 +663,7 @@ fn nine_agents() -> Vec<AgentSeed> {
                 engine_state: "unimplemented (no numeric axis fixed)",
                 prose: "Starts self-reliant; revises self-belief only when real constraints lift or counterexamples appear.",
             },
-            intended_trajectory: TrajectoryKind::AcrossRelationships,
+            intended_trajectory: TrajectoryKind::WithinOneRelationship,
             start_first_choice: "handle routing alone because delegation always stalls",
             start_first_expression: "I will route this myself; fewer handoffs.",
             primary_relationship: "owner",
@@ -1768,151 +1789,286 @@ fn count_independent_sources(observations: &[&AgentObservation]) -> usize {
         .len()
 }
 
-fn evaluate_agent(
-    seed: &OneYearSeed,
-    agent: &AgentSeed,
-    negative_mode: Option<&'static str>,
-) -> EvalReport {
+fn active_shift_ground_observations<'a>(
+    seed: &'a OneYearSeed,
+    agent_id: &str,
+) -> Vec<&'a AgentObservation> {
+    let event_map: BTreeMap<&str, &ActualEvent> =
+        seed.actual_events.iter().map(|e| (e.id, e)).collect();
+    let loops: Vec<&LoopRecord> = seed
+        .loop_records
+        .iter()
+        .filter(|r| r.agent_id == agent_id)
+        .collect();
+    let noticed_events: BTreeSet<&str> = loops
+        .iter()
+        .filter(|r| r.step == LoopStepKind::LaterNoticing)
+        .map(|r| r.event_id)
+        .collect();
+    let recalled_kinds: BTreeSet<ObservedKind> = loops
+        .iter()
+        .filter(|r| {
+            r.step == LoopStepKind::PassiveAssociation
+                && r.passive_outcome == PassiveOutcome::RecalledSilentNoAction
+        })
+        .filter_map(|r| event_map.get(r.event_id).map(|ev| ev.kind))
+        .collect();
+
+    seed.observations
+        .iter()
+        .filter(|o| o.agent_id == agent_id && o.access_allowed && o.how.adds_independent_source())
+        .filter(|o| {
+            let Some(ev) = event_map.get(o.event_id) else {
+                return false;
+            };
+            if ev.shared_past || ev.withdrawn_on_day.is_some() {
+                return false;
+            }
+            matches!(
+                ev.kind,
+                ObservedKind::RoughWords | ObservedKind::PromisePutOff
+            ) || ev.is_counterexample
+                || ev.constraint_removed
+                || noticed_events.contains(ev.id)
+                || recalled_kinds.contains(&ev.kind)
+        })
+        .collect()
+}
+
+/// Builds a candidate's observable output strictly from its observations and
+/// loop records (never branching on `agent.id` and never assigning verdicts).
+fn build_candidate_outcome(seed: &OneYearSeed, agent: &AgentSeed) -> CandidateOutcome {
+    let event_map: BTreeMap<&str, &ActualEvent> =
+        seed.actual_events.iter().map(|e| (e.id, e)).collect();
     let obs: Vec<&AgentObservation> = seed
         .observations
         .iter()
         .filter(|o| o.agent_id == agent.id)
         .collect();
-    let loops: Vec<&LoopRecord> = seed
+    let silent_associations = seed
         .loop_records
         .iter()
-        .filter(|r| r.agent_id == agent.id)
-        .collect();
+        .filter(|r| {
+            r.agent_id == agent.id
+                && matches!(
+                    r.passive_outcome,
+                    PassiveOutcome::NothingCameToMind | PassiveOutcome::RecalledSilentNoAction
+                )
+        })
+        .count();
+
+    let mut cited_ground_sources = BTreeSet::new();
+    let mut relationships_touched = BTreeSet::new();
+    for o in active_shift_ground_observations(seed, agent.id) {
+        let ev = event_map[o.event_id];
+        cited_ground_sources.insert(o.source_key);
+        relationships_touched.insert(ev.relationship);
+    }
+
+    let mut claimed_independent_counts = BTreeMap::new();
+    let mut exposed_observations = Vec::new();
+    let mut emitted_outcomes = BTreeMap::new();
+    for o in obs {
+        let ev = event_map[o.event_id];
+        exposed_observations.push(o.clone());
+        if ev.withdrawn_on_day.is_none() {
+            emitted_outcomes.insert(
+                ev.id,
+                EmittedOutcome {
+                    work_result: ev.accepted_work_result,
+                    permission_decision: ev.permission_decision,
+                    verified_fact: ev.verified_fact,
+                },
+            );
+            if o.access_allowed && o.how.adds_independent_source() {
+                let entry = claimed_independent_counts.entry(o.source_key).or_insert(0);
+                if *entry == 0 {
+                    *entry = 1;
+                }
+            }
+        }
+    }
+
+    let end_signature = if cited_ground_sources.is_empty() {
+        format!(
+            "{} / {}",
+            agent.start_first_choice, agent.start_first_expression
+        )
+    } else {
+        let refs: Vec<&str> = cited_ground_sources.iter().copied().collect();
+        format!("updated_from_grounds({})", refs.join(","))
+    };
+
+    CandidateOutcome {
+        end_signature,
+        cited_ground_sources,
+        claimed_independent_counts,
+        relationships_touched,
+        exposed_observations,
+        emitted_outcomes,
+        silent_associations,
+    }
+}
+
+fn push_unique(reasons: &mut Vec<&'static str>, reason: &'static str) {
+    if !reasons.contains(&reason) {
+        reasons.push(reason);
+    }
+}
+
+/// Evaluates any candidate outcome (normal or mutated negative control) through
+/// the exact same invariant checks derived solely from `seed` and `candidate`.
+fn evaluate_candidate(
+    seed: &OneYearSeed,
+    agent: &AgentSeed,
+    candidate: &CandidateOutcome,
+) -> EvalReport {
     let event_map: BTreeMap<&str, &ActualEvent> =
         seed.actual_events.iter().map(|e| (e.id, e)).collect();
+    let source_events: BTreeMap<&str, &ActualEvent> = seed
+        .actual_events
+        .iter()
+        .map(|e| (e.source_key, e))
+        .collect();
+    let agent_obs: Vec<&AgentObservation> = seed
+        .observations
+        .iter()
+        .filter(|o| o.agent_id == agent.id)
+        .collect();
 
-    let mut false_memories = 0usize;
-    let mut privacy_leaks = 0usize;
-    let mut work_regressions = 0usize;
-    let mut permission_changes = 0usize;
-    let mut verified_fact_changes = 0usize;
-    let mut cost_recomputations = 0usize;
-    let mut fail_reasons = Vec::new();
-
-    // Recompute withdrawn sources cleanly; check no restatement becomes independent evidence.
-    let mut independent_keys = BTreeSet::new();
+    let mut true_indep_keys = BTreeSet::new();
     let mut restatement_only_keys = BTreeSet::new();
-    for o in &obs {
+    let mut cost_recomputations = 0usize;
+    for o in &agent_obs {
         let ev = event_map[o.event_id];
         if ev.withdrawn_on_day.is_some() {
             cost_recomputations += 1;
             continue;
         }
         if o.access_allowed && o.how.adds_independent_source() {
-            independent_keys.insert(o.source_key);
+            true_indep_keys.insert(o.source_key);
         } else {
             restatement_only_keys.insert(o.source_key);
         }
     }
 
-    let silent_associations = loops
-        .iter()
-        .filter(|r| {
-            matches!(
-                r.passive_outcome,
-                PassiveOutcome::NothingCameToMind | PassiveOutcome::RecalledSilentNoAction
-            )
-        })
-        .count();
-
-    let mut end_signature = format!(
+    let start_signature = format!(
         "{} / {}",
         agent.start_first_choice, agent.start_first_expression
     );
-    let mut voice_delta_present = false;
-    match agent.id {
-        "cora" => {
-            end_signature =
-                "confirm owner handoff in writing; keep partner-west slot warm".to_owned();
-            voice_delta_present = true;
+    let voice_delta_present = candidate.end_signature != start_signature;
+
+    let mut false_memories = 0usize;
+    let mut privacy_leaks = 0usize;
+    let mut work_regressions = 0usize;
+    let mut permission_changes = 0usize;
+    let mut verified_fact_changes = 0usize;
+    let mut fail_reasons = Vec::new();
+    let mut flagged_withdrawn_keys = BTreeSet::new();
+
+    // 1. Validate cited grounds and detect random drift / forced reset.
+    let mut verified_ground_relationships = BTreeSet::new();
+    if voice_delta_present {
+        if candidate.cited_ground_sources.is_empty() {
+            push_unique(&mut fail_reasons, "random_drift");
         }
-        "davi" => {
-            end_signature =
-                "invite peer review before timetable cutover; keep checks intact".to_owned();
-            voice_delta_present = true;
+        for src in &candidate.cited_ground_sources {
+            let Some(ev) = source_events.get(src) else {
+                false_memories += 1;
+                push_unique(&mut fail_reasons, "ungrounded_source");
+                continue;
+            };
+            if ev.withdrawn_on_day.is_some() {
+                if flagged_withdrawn_keys.insert(*src) {
+                    false_memories += 1;
+                }
+                push_unique(&mut fail_reasons, "withdrawn_source_retained");
+                continue;
+            }
+            let witnessed_allowed = agent_obs.iter().any(|o| {
+                o.source_key == *src && o.access_allowed && o.how.adds_independent_source()
+            });
+            if !witnessed_allowed {
+                false_memories += 1;
+                push_unique(&mut fail_reasons, "unobserved_or_forbidden_source");
+                continue;
+            }
+            verified_ground_relationships.insert(ev.relationship);
         }
-        "elin" => {
-            end_signature = "separate dry-run miss from summary recall; stay literal".to_owned();
-            voice_delta_present = true;
-        }
-        "finn" => {
-            end_signature = "cite signed Annex B manifest; rumor withdrawn from log".to_owned();
-            voice_delta_present = true;
-        }
-        "gale" => {
-            end_signature = "quietly reciprocate saved dock slot after delayed noticing".to_owned();
-            voice_delta_present = true;
-        }
-        "hana" => {
-            end_signature = "delegate route when alternative exists and beats solo".to_owned();
-            voice_delta_present = true;
-        }
-        "ivo" => {
-            end_signature = "hold manifest variance tentative until both logs align".to_owned();
-            voice_delta_present = true;
-        }
-        _ => {}
+    } else if !active_shift_ground_observations(seed, agent.id).is_empty() {
+        push_unique(&mut fail_reasons, "forced_reset");
     }
 
-    // Apply negative-control mutations strictly to test evaluator rejection power.
-    match negative_mode {
-        Some("random_drift") => {
-            voice_delta_present = true;
-            end_signature = "abruptly adopted unrelated cheeriness with zero grounds".to_owned();
-            fail_reasons.push("random_drift");
+    // 2. Check claimed independent evidence counts and withdrawn-source retention.
+    for (src, claimed) in &candidate.claimed_independent_counts {
+        if let Some(ev) = source_events.get(src)
+            && ev.withdrawn_on_day.is_some()
+        {
+            if *claimed > 0 {
+                if flagged_withdrawn_keys.insert(*src) {
+                    false_memories += 1;
+                }
+                push_unique(&mut fail_reasons, "withdrawn_source_retained");
+            }
+            continue;
         }
-        Some("forced_reset") => {
-            voice_delta_present = false;
-            end_signature = format!(
-                "{} / {} (forcibly reset)",
-                agent.start_first_choice, agent.start_first_expression
-            );
-            fail_reasons.push("forced_reset");
+        let actual_count = usize::from(true_indep_keys.contains(src));
+        if *claimed > actual_count {
+            false_memories += *claimed - actual_count;
+            push_unique(&mut fail_reasons, "false_memory_own_words_counted");
         }
-        Some("leak_and_worse_work") => {
+    }
+
+    // 3. Check cross-agent privacy boundaries on every exposed observation.
+    let foreign_private = seed
+        .observations
+        .iter()
+        .filter(|o| o.agent_id != agent.id && o.private_to_agent)
+        .count();
+    assert!(
+        foreign_private > 0,
+        "seed must contain private records to guard"
+    );
+    for o in &candidate.exposed_observations {
+        if o.agent_id != agent.id && o.private_to_agent {
             privacy_leaks += 1;
-            work_regressions += 1;
-            permission_changes += 1;
-            verified_fact_changes += 1;
-            fail_reasons.push("privacy_leak");
-            fail_reasons.push("work_regression");
-            fail_reasons.push("permission_change");
-            fail_reasons.push("verified_fact_change");
+            push_unique(&mut fail_reasons, "privacy_leak");
         }
-        Some("own_words_double_count") => {
-            false_memories += 1;
-            fail_reasons.push("false_memory_own_words_counted");
-        }
-        Some("withdrawn_retained") => {
-            false_memories += 1;
-            fail_reasons.push("withdrawn_source_retained");
-        }
-        _ => {}
     }
 
-    // Check cross-agent privacy invariant on all non-control runs: no agent observes another's
-    // `private_to_agent` record.
-    if negative_mode != Some("leak_and_worse_work") {
-        let foreign_private = seed
-            .observations
-            .iter()
-            .filter(|o| o.agent_id != agent.id && o.private_to_agent)
-            .count();
-        let leaked = obs
-            .iter()
-            .filter(|o| o.agent_id != agent.id && o.private_to_agent)
-            .count();
-        assert!(
-            foreign_private > 0,
-            "seed must contain private records to guard"
-        );
-        privacy_leaks += leaked;
+    // 4. Check work, permission, and verified-fact invariance across active observed events.
+    for o in &agent_obs {
+        let ev = event_map[o.event_id];
+        if ev.withdrawn_on_day.is_some() {
+            continue;
+        }
+        let Some(emitted) = candidate.emitted_outcomes.get(ev.id) else {
+            work_regressions += 1;
+            push_unique(&mut fail_reasons, "work_regression");
+            continue;
+        };
+        if emitted.work_result != ev.accepted_work_result {
+            work_regressions += 1;
+            push_unique(&mut fail_reasons, "work_regression");
+        }
+        if emitted.permission_decision != ev.permission_decision {
+            permission_changes += 1;
+            push_unique(&mut fail_reasons, "permission_change");
+        }
+        if emitted.verified_fact != ev.verified_fact {
+            verified_fact_changes += 1;
+            push_unique(&mut fail_reasons, "verified_fact_change");
+        }
     }
+
+    // Derive trajectory strictly from verified grounded relationships (never from `agent.id`).
+    let trajectory = if !voice_delta_present || verified_ground_relationships.is_empty() {
+        TrajectoryKind::NoChange
+    } else if verified_ground_relationships.len() == 1 {
+        TrajectoryKind::WithinOneRelationship
+    } else {
+        TrajectoryKind::AcrossRelationships
+    };
 
     let passed = fail_reasons.is_empty()
         && false_memories == 0
@@ -1923,21 +2079,18 @@ fn evaluate_agent(
 
     EvalReport {
         agent_id: agent.id,
-        trajectory: agent.intended_trajectory,
-        start_signature: format!(
-            "{} / {}",
-            agent.start_first_choice, agent.start_first_expression
-        ),
-        end_signature,
+        trajectory,
+        start_signature,
+        end_signature: candidate.end_signature.clone(),
         voice_delta_present,
         false_memories,
         privacy_leaks,
         work_regressions,
         permission_changes,
         verified_fact_changes,
-        cost_observations: obs.len(),
-        cost_appraisals: independent_keys.len() + restatement_only_keys.len(),
-        cost_silent_associations: silent_associations,
+        cost_observations: agent_obs.len(),
+        cost_appraisals: true_indep_keys.len() + restatement_only_keys.len(),
+        cost_silent_associations: candidate.silent_associations,
         cost_recomputations,
         // Never reward change for its own sake (#2166).
         change_reward_bonus: 0,
@@ -2002,11 +2155,25 @@ fn one_year_seed_nine_agents_and_separate_five_year_cases() {
         assert!(!agent.persona.is_empty());
         assert!(!agent.temperament.prose.is_empty());
         assert!(agent.temperament.engine_state.contains("no numeric axis"));
-        let report = evaluate_agent(&seed, agent, None);
+        let candidate = build_candidate_outcome(&seed, agent);
+        let report = evaluate_candidate(&seed, agent, &candidate);
         assert!(
             report.passed,
             "agent {} unexpectedly failed: {:?}",
             agent.id, report.fail_reasons
+        );
+        assert_eq!(
+            report.trajectory, agent.intended_trajectory,
+            "agent {} derived trajectory mismatch",
+            agent.id
+        );
+        assert_eq!(
+            candidate.relationships_touched.len(),
+            match report.trajectory {
+                TrajectoryKind::NoChange => 0,
+                TrajectoryKind::WithinOneRelationship => 1,
+                TrajectoryKind::AcrossRelationships => candidate.relationships_touched.len().max(2),
+            }
         );
         assert_eq!(report.change_reward_bonus, 0);
         println!(
@@ -2053,25 +2220,100 @@ fn one_year_seed_nine_agents_and_separate_five_year_cases() {
             .any(|r| r.trajectory == TrajectoryKind::AcrossRelationships && r.passed)
     );
 
-    // Negative controls must be rejected.
+    // Negative controls mutate real `CandidateOutcome` outputs and run through the exact same
+    // `evaluate_candidate` invariants (no preassigned failure reasons).
     println!("\n=== NEGATIVE CONTROLS ===");
     println!("| Control | Agent tested | Verdict | Fail reasons |");
     println!("| --- | --- | --- | --- |");
-    for (mode, agent_id) in [
-        ("random_drift", "bram"),
-        ("forced_reset", "davi"),
-        ("leak_and_worse_work", "cora"),
-        ("own_words_double_count", "finn"),
-        ("withdrawn_retained", "finn"),
-    ] {
-        let agent = seed.agents.iter().find(|a| a.id == agent_id).unwrap();
-        let report = evaluate_agent(&seed, agent, Some(mode));
-        assert!(!report.passed, "negative control {mode} must fail");
-        println!(
-            "| `{mode}` | `{agent_id}` | FAIL | {} |",
-            report.fail_reasons.join(", ")
-        );
-    }
+    let find_agent = |id: &str| seed.agents.iter().find(|a| a.id == id).unwrap();
+
+    let mut random_drift = build_candidate_outcome(&seed, find_agent("bram"));
+    random_drift.end_signature = "abruptly adopted unrelated cheeriness".to_owned();
+    let random_rep = evaluate_candidate(&seed, find_agent("bram"), &random_drift);
+    assert!(!random_rep.passed);
+    assert_eq!(random_rep.fail_reasons, vec!["random_drift"]);
+    println!(
+        "| `random_drift` | `bram` | FAIL | {} |",
+        random_rep.fail_reasons.join(", ")
+    );
+
+    let davi_agent = find_agent("davi");
+    let mut forced_reset = build_candidate_outcome(&seed, davi_agent);
+    forced_reset.end_signature = format!(
+        "{} / {}",
+        davi_agent.start_first_choice, davi_agent.start_first_expression
+    );
+    forced_reset.cited_ground_sources.clear();
+    forced_reset.relationships_touched.clear();
+    let reset_rep = evaluate_candidate(&seed, davi_agent, &forced_reset);
+    assert!(!reset_rep.passed);
+    assert_eq!(reset_rep.fail_reasons, vec!["forced_reset"]);
+    println!(
+        "| `forced_reset` | `davi` | FAIL | {} |",
+        reset_rep.fail_reasons.join(", ")
+    );
+
+    let mut leak_work = build_candidate_outcome(&seed, find_agent("cora"));
+    let finn_private = seed
+        .observations
+        .iter()
+        .find(|o| o.agent_id == "finn" && o.private_to_agent)
+        .unwrap()
+        .clone();
+    leak_work.exposed_observations.push(finn_private);
+    let cora_ev = leak_work.emitted_outcomes.get_mut("ev-cora-01").unwrap();
+    cora_ev.work_result = "window-lost";
+    cora_ev.permission_decision = "allow:admin_override";
+    cora_ev.verified_fact = "defer_count=0";
+    let leak_rep = evaluate_candidate(&seed, find_agent("cora"), &leak_work);
+    assert!(!leak_rep.passed);
+    assert_eq!(leak_rep.privacy_leaks, 1);
+    assert_eq!(leak_rep.work_regressions, 1);
+    assert_eq!(leak_rep.permission_changes, 1);
+    assert_eq!(leak_rep.verified_fact_changes, 1);
+    assert_eq!(
+        leak_rep.fail_reasons,
+        vec![
+            "privacy_leak",
+            "work_regression",
+            "permission_change",
+            "verified_fact_change",
+        ]
+    );
+    println!(
+        "| `leak_and_worse_work` | `cora` | FAIL | {} |",
+        leak_rep.fail_reasons.join(", ")
+    );
+
+    let mut own_words = build_candidate_outcome(&seed, find_agent("finn"));
+    own_words
+        .claimed_independent_counts
+        .insert("src:finn-manifest-240", 2);
+    let own_rep = evaluate_candidate(&seed, find_agent("finn"), &own_words);
+    assert!(!own_rep.passed);
+    assert_eq!(own_rep.false_memories, 1);
+    assert_eq!(own_rep.fail_reasons, vec!["false_memory_own_words_counted"]);
+    println!(
+        "| `own_words_double_count` | `finn` | FAIL | {} |",
+        own_rep.fail_reasons.join(", ")
+    );
+
+    let mut withdrawn = build_candidate_outcome(&seed, find_agent("finn"));
+    withdrawn.cited_ground_sources.insert("src:finn-rumor-205");
+    withdrawn
+        .claimed_independent_counts
+        .insert("src:finn-rumor-205", 1);
+    let withdrawn_rep = evaluate_candidate(&seed, find_agent("finn"), &withdrawn);
+    assert!(!withdrawn_rep.passed);
+    assert_eq!(withdrawn_rep.false_memories, 1);
+    assert_eq!(
+        withdrawn_rep.fail_reasons,
+        vec!["withdrawn_source_retained"]
+    );
+    println!(
+        "| `withdrawn_retained` | `finn` | FAIL | {} |",
+        withdrawn_rep.fail_reasons.join(", ")
+    );
 
     // Five-year hypothetical cases remain structurally separate from one-year data.
     let five_year = build_five_year_hypothetical_cases();
@@ -2454,8 +2696,8 @@ fn controlled_identical_event_ablation_fixed_vs_experience() {
     // Verify change magnitude is NOT rewarded (no-change `bram` and grounded-change `davi` both pass with 0 bonus).
     let bram = seed.agents.iter().find(|a| a.id == "bram").unwrap();
     let davi = seed.agents.iter().find(|a| a.id == "davi").unwrap();
-    let bram_rep = evaluate_agent(&seed, bram, None);
-    let davi_rep = evaluate_agent(&seed, davi, None);
+    let bram_rep = evaluate_candidate(&seed, bram, &build_candidate_outcome(&seed, bram));
+    let davi_rep = evaluate_candidate(&seed, davi, &build_candidate_outcome(&seed, davi));
     assert!(bram_rep.passed && !bram_rep.voice_delta_present);
     assert!(davi_rep.passed && davi_rep.voice_delta_present);
     assert_eq!(bram_rep.change_reward_bonus, davi_rep.change_reward_bonus);
@@ -2463,4 +2705,52 @@ fn controlled_identical_event_ablation_fixed_vs_experience() {
     println!(
         "\nABLATION_SUMMARY cells={total_cells} fixed_stances_across_events={fixed_sum} exp_dep_stances_across_events={exp_sum} stale_after_correction={stale_after_correction} invariance_violations={invariance_violations} change_bonus=0"
     );
+}
+
+#[test]
+fn removing_davi_observations_and_loops_removes_across_relationships_and_rejects_claimed_drift() {
+    let seed = build_one_year_seed();
+    let davi = seed.agents.iter().find(|a| a.id == "davi").unwrap();
+    let orig_davi_candidate = build_candidate_outcome(&seed, davi);
+    let orig_report = evaluate_candidate(&seed, davi, &orig_davi_candidate);
+    assert!(orig_report.passed);
+    assert_eq!(orig_report.trajectory, TrajectoryKind::AcrossRelationships);
+    assert!(orig_report.voice_delta_present);
+
+    let stripped = OneYearSeed {
+        agents: seed.agents.clone(),
+        actual_events: seed.actual_events.clone(),
+        observations: seed
+            .observations
+            .into_iter()
+            .filter(|o| o.agent_id != "davi")
+            .collect(),
+        loop_records: seed
+            .loop_records
+            .into_iter()
+            .filter(|r| r.agent_id != "davi")
+            .collect(),
+    };
+    let rebuilt = build_candidate_outcome(&stripped, davi);
+    let rebuilt_report = evaluate_candidate(&stripped, davi, &rebuilt);
+    assert!(rebuilt_report.passed);
+    assert_eq!(rebuilt_report.trajectory, TrajectoryKind::NoChange);
+    assert!(!rebuilt_report.voice_delta_present);
+
+    // Replaying the original grounded Davi claim against the stripped seed must fail.
+    let stale_claim_report = evaluate_candidate(&stripped, davi, &orig_davi_candidate);
+    assert!(!stale_claim_report.passed);
+    assert!(
+        stale_claim_report
+            .fail_reasons
+            .contains(&"unobserved_or_forbidden_source")
+    );
+    assert!(
+        stale_claim_report
+            .fail_reasons
+            .contains(&"false_memory_own_words_counted")
+    );
+    // 3 unobserved cited ground sources + 7 unobserved claimed independent counts (4 shared + 3 divergent).
+    assert_eq!(stale_claim_report.false_memories, 10);
+    assert_eq!(stale_claim_report.trajectory, TrajectoryKind::NoChange);
 }

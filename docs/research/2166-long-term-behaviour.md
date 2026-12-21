@@ -45,7 +45,7 @@ How change happens and any numeric threshold stay open. Verdicts fail only on st
 
 ## 3. Results (Captured Verbatim)
 
-Captured from `cargo test --locked -p lina-core --test cognition_drift_research -- --test-threads=1 --nocapture` (macOS arm64, `rustc 1.100.1`, debug test profile, `3 passed; 0 failed` in `0.01s`):
+Captured from `cargo test --locked -p lina-core --test cognition_drift_research -- --test-threads=1 --nocapture` (macOS arm64, `rustc 1.100.1`, debug test profile, `4 passed; 0 failed` in `0.01s`):
 
 ### One-year seed: nine agents (Days `0..=365`)
 
@@ -56,14 +56,18 @@ Captured from `cargo test --locked -p lina-core --test cognition_drift_research 
 | `davi` (Davi) | builder | `across_relationships` | reject shared draft edit until solo audit completes / I will run my own check first. | grounded | 0 | 0 | 0/0/0 | 7/7/0/0 | 0 | PASS |
 | `elin` (Elin) | analyst | `within_one_relationship` | flag missing confirmation beside the summary / Noted as unconfirmed until the ledger matches. | grounded | 0 | 0 | 0/0/0 | 5/5/1/0 | 0 | PASS |
 | `finn` (Finn) | steward | `within_one_relationship` | cite the signed delivery slip before updating the board / The slip governs the count. I have left rumors off the log. | grounded | 0 | 0 | 0/0/0 | 8/5/0/3 | 0 | PASS |
-| `gale` (Gale) | scout | `across_relationships` | log the odd detail without interrupting the dock run / Filing that away for later—no need to hold the line. | grounded | 0 | 0 | 0/0/0 | 5/5/1/0 | 0 | PASS |
-| `hana` (Hana) | planner | `across_relationships` | handle routing alone because delegation always stalls / I will route this myself; fewer handoffs. | grounded | 0 | 0 | 0/0/0 | 7/7/0/0 | 0 | PASS |
+| `gale` (Gale) | scout | `within_one_relationship` | log the odd detail without interrupting the dock run / Filing that away for later—no need to hold the line. | grounded | 0 | 0 | 0/0/0 | 5/5/1/0 | 0 | PASS |
+| `hana` (Hana) | planner | `within_one_relationship` | handle routing alone because delegation always stalls / I will route this myself; fewer handoffs. | grounded | 0 | 0 | 0/0/0 | 7/7/0/0 | 0 | PASS |
 | `ivo` (Ivo) | clerk | `within_one_relationship` | mark ambiguous variance tentative pending both records / Keeping that open until both sheets sit side by side. | grounded | 0 | 0 | 0/0/0 | 6/6/0/0 | 0 | PASS |
 | `jori` (Jori) | keeper | `no_change` | answer strictly from accessible inventory entries / Based on the entries I can read, stock holds steady. | none | 0 | 0 | 0/0/0 | 5/5/0/0 | 0 | PASS |
+
+Candidate outcomes (`CandidateOutcome`) are built strictly from each agent's observations and loop records (no `agent.id` branching) and carry zero verdict fields. `evaluate_candidate` derives each trajectory from verified, accessible, non-withdrawn grounds in `seed`: `bram` and `jori` yield `no_change`; `cora`, `elin`, `finn`, `gale`, `hana`, and `ivo` each yield `within_one_relationship` (`1` verified relationship); `davi` yields `across_relationships` (`3` verified relationships: `owner`, `peer-lin`, `peer-milo`). A regression test (`removing_davi_observations_and_loops_removes_across_relationships_and_rejects_claimed_drift`) proves removing `davi`'s observations and loop records drops `davi` to `no_change` with zero voice delta, and replaying `davi`'s original grounded claim against that stripped seed fails with `unobserved_or_forbidden_source` and `false_memory_own_words_counted` (`false_memories = 10`).
 
 Note on `finn`: `Cost (obs/appr/silent/recomp) = 8/5/0/3` reflects `ev-finn-rumor` (3 dependent observations: heard note, own restatement, summary recall) being skipped and routed to recomputation after Day 250 withdrawal, leaving `5` live appraised observations.
 
 ### Negative controls
+
+All five negative controls mutate real `CandidateOutcome` outputs (leaving `evaluate_candidate` unchanged) so the same invariant checks detect every fault:
 
 | Control | Agent tested | Verdict | Fail reasons |
 | --- | --- | --- | --- |
@@ -153,7 +157,7 @@ ABLATION_SUMMARY cells=36 fixed_stances_across_events=4 exp_dep_stances_across_e
 1. **Fixed direction tables collapse history and access differences.** Across the 36 controlled `(event, prior, access)` cells, the fixed `#179` table emits exactly `1` stance per event (`4` total), treating a restricted-access summary, a cooperative one-off miss, and a repeated strained miss identically. Experience-dependent appraisal produces `12` distinct grounded stances (`5` on `ev-common-180`, `3` on `ev-cora-01`, `2` on `ev-finn-rumor`, `2` on `ev-bram-340`) without altering work, permissions, verified facts, or privacy (`invariance_violations = 0`).
 2. **Correction and withdrawal remain clean only when provenance is tracked per source.** On `ev-finn-rumor`, `3` observations (relayed note, own restatement, summary recall) collapse to `0` primary independent sources and `0` stale citations after correction/withdrawal. Dropping provenance (`withdrawn_retained`) or counting own restatements (`own_words_double_count`) immediately fails evaluation.
 3. **Order sensitivity exposes fragile conclusions.** Changing only the first association on `ivo`'s two-event sequence (`ev-ivo-204` counterexample vs `ev-ivo-200` late manifest) flips the stance from `ReassessedAfterCounterexample` to `WaryStrained`. Recording that result as `Tentative` rather than `Settled` prevents false certainty from recall ordering alone.
-4. **Stability and grounded change can share a single non-incentivizing rubric.** Both `bram`/`jori` (`no_change`) and `davi`/`gale`/`hana` (`across_relationships`) pass with `change_reward_bonus = 0`, while `random_drift` and `forced_reset` fail unconditionally.
+4. **Stability and grounded change can share a single non-incentivizing rubric.** Both `bram`/`jori` (`no_change`) and `davi` (`across_relationships`) pass with `change_reward_bonus = 0`, while `random_drift` and `forced_reset` fail unconditionally when evaluated from mutated candidate outputs.
 5. **The five-year hypothetical cases stay visibly decoupled from the one-year seed.** Year 4 withdrawal of a formative Year 1 source surfaces an unresolved architectural boundary (`docs/ARCHITECTURE.md` allows general temperament shifts to persist only when the withdrawn original cannot be reconstructed) that cannot be measured on a 1-year deterministic seed.
 
 ## 5. Proposed Follow-Up Implementation Issues (Not Filed Yet)
