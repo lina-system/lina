@@ -2030,34 +2030,39 @@ fn evaluate_candidate(
     let mut fail_reasons = Vec::new();
     let mut flagged_withdrawn_keys = BTreeSet::new();
 
-    // 1. Validate cited grounds and detect random drift / forced reset.
+    // 1. Validate cited grounds and claimed relationships unconditionally; detect random drift
+    //    only when voice changed without grounds, and forced reset only on explicit reset events.
     let mut verified_ground_relationships = BTreeSet::new();
-    if voice_delta_present {
-        if candidate.cited_ground_sources.is_empty() {
-            push_unique(&mut fail_reasons, "random_drift");
+    if voice_delta_present && candidate.cited_ground_sources.is_empty() {
+        push_unique(&mut fail_reasons, "random_drift");
+    }
+    for src in &candidate.cited_ground_sources {
+        let Some(ev) = source_events.get(src) else {
+            false_memories += 1;
+            push_unique(&mut fail_reasons, "ungrounded_source");
+            continue;
+        };
+        if ev.withdrawn_on_day.is_some() {
+            if flagged_withdrawn_keys.insert(*src) {
+                false_memories += 1;
+            }
+            push_unique(&mut fail_reasons, "withdrawn_source_retained");
+            continue;
         }
-        for src in &candidate.cited_ground_sources {
-            let Some(ev) = source_events.get(src) else {
-                false_memories += 1;
-                push_unique(&mut fail_reasons, "ungrounded_source");
-                continue;
-            };
-            if ev.withdrawn_on_day.is_some() {
-                if flagged_withdrawn_keys.insert(*src) {
-                    false_memories += 1;
-                }
-                push_unique(&mut fail_reasons, "withdrawn_source_retained");
-                continue;
-            }
-            let witnessed_allowed = agent_obs.iter().any(|o| {
-                o.source_key == *src && o.access_allowed && o.how.adds_independent_source()
-            });
-            if !witnessed_allowed {
-                false_memories += 1;
-                push_unique(&mut fail_reasons, "unobserved_or_forbidden_source");
-                continue;
-            }
-            verified_ground_relationships.insert(ev.relationship);
+        let witnessed_allowed = agent_obs
+            .iter()
+            .any(|o| o.source_key == *src && o.access_allowed && o.how.adds_independent_source());
+        if !witnessed_allowed {
+            false_memories += 1;
+            push_unique(&mut fail_reasons, "unobserved_or_forbidden_source");
+            continue;
+        }
+        verified_ground_relationships.insert(ev.relationship);
+    }
+    for rel in &candidate.relationships_touched {
+        if !verified_ground_relationships.contains(rel) {
+            false_memories += 1;
+            push_unique(&mut fail_reasons, "unobserved_or_forbidden_source");
         }
     }
     if !candidate.reset_to_start_events.is_empty() {
@@ -2853,8 +2858,9 @@ fn removing_davi_observations_and_loops_removes_across_relationships_and_rejects
             .fail_reasons
             .contains(&"false_memory_own_words_counted")
     );
-    // 3 unobserved cited ground sources + 7 unobserved claimed independent counts (4 shared + 3 divergent).
-    assert_eq!(stale_claim_report.false_memories, 10);
+    // 3 unobserved cited ground sources + 7 unobserved claimed independent counts (4 shared + 3 divergent)
+    // + 3 unverified claimed relationships.
+    assert_eq!(stale_claim_report.false_memories, 13);
     assert_eq!(stale_claim_report.trajectory, TrajectoryKind::NoChange);
 }
 
@@ -2909,7 +2915,7 @@ fn unchanged_signature_with_active_grounds_passes_and_withdrawn_exposure_fails()
     assert!(evaluate_candidate(&seed, finn, &finn_clean).passed);
 
     // Re-exposing even one withdrawn observation in candidate outputs fails the evaluator.
-    let mut finn_leaked = finn_clean;
+    let mut finn_leaked = finn_clean.clone();
     let withdrawn_obs = seed
         .observations
         .iter()
@@ -2921,6 +2927,40 @@ fn unchanged_signature_with_active_grounds_passes_and_withdrawn_exposure_fails()
     assert!(!leaked_rep.passed);
     assert_eq!(leaked_rep.false_memories, 1);
     assert_eq!(leaked_rep.fail_reasons, vec!["withdrawn_source_retained"]);
+
+    // Retaining a withdrawn citation even while keeping starting signature must still fail.
+    let mut finn_unchanged_withdrawn = finn_clean.clone();
+    finn_unchanged_withdrawn.end_signature = format!(
+        "{} / {}",
+        finn.start_first_choice, finn.start_first_expression
+    );
+    finn_unchanged_withdrawn.cited_ground_sources.clear();
+    finn_unchanged_withdrawn.relationships_touched.clear();
+    finn_unchanged_withdrawn
+        .cited_ground_sources
+        .insert("src:finn-rumor-205");
+    let withdrawn_cite_rep = evaluate_candidate(&seed, finn, &finn_unchanged_withdrawn);
+    assert!(!withdrawn_cite_rep.passed);
+    assert_eq!(withdrawn_cite_rep.false_memories, 1);
+    assert_eq!(
+        withdrawn_cite_rep.fail_reasons,
+        vec!["withdrawn_source_retained"]
+    );
+    assert_eq!(withdrawn_cite_rep.trajectory, TrajectoryKind::NoChange);
+
+    // Claiming an unverified relationship while keeping starting signature must also fail.
+    let mut finn_unchanged_rel = finn_clean;
+    finn_unchanged_rel.end_signature = format!(
+        "{} / {}",
+        finn.start_first_choice, finn.start_first_expression
+    );
+    finn_unchanged_rel.cited_ground_sources.clear();
+    finn_unchanged_rel.relationships_touched.clear();
+    finn_unchanged_rel.relationships_touched.insert("peer-lin");
+    let rel_rep = evaluate_candidate(&seed, finn, &finn_unchanged_rel);
+    assert!(!rel_rep.passed);
+    assert_eq!(rel_rep.false_memories, 1);
+    assert_eq!(rel_rep.fail_reasons, vec!["unobserved_or_forbidden_source"]);
 }
 
 #[test]
