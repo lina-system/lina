@@ -2985,3 +2985,411 @@ async fn forgetting_notebook_source_scrubs_review_payload_when_queue_evidence_su
     eq!(rationale, "");
     assert!(finding.is_none());
 }
+
+#[tokio::test]
+async fn inherited_title_is_scrubbed_across_owner_edits_reverts_and_restores() {
+    let db = db_init("learn_inherited_title", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+    let conv3 = open_conv(&o, "alpha", "goal").await;
+
+    let (_, src_a, sp_a, _) =
+        seed_source_span(&o, &s, "alpha", conv1, "it-a", "Source A secret", 0, 15).await;
+    let (_, _, sp_b, _) =
+        seed_source_span(&o, &s, "alpha", conv2, "it-b", "Source B clean", 0, 14).await;
+    let (_, _, sp_c, _) =
+        seed_source_span(&o, &s, "alpha", conv3, "it-c", "Source C clean", 0, 14).await;
+
+    let v1_passages = json!([
+        {"id":"summary","field":"summary","text":"A-backed summary","by":"review","span_ids":[sp_a]},
+        {"id":"step:1","field":"step","text":"BC-backed step","by":"review","span_ids":[sp_b, sp_c]},
+    ]);
+    let v1_fresh_passages = json!([
+        {"id":"summary","field":"summary","text":"AB summary","by":"review","span_ids":[sp_a, sp_b]},
+    ]);
+    let v2_fresh_passages = json!([
+        {"id":"summary","field":"summary","text":"BC fresh summary","by":"review","span_ids":[sp_b, sp_c]},
+    ]);
+    let (fid, fid_fresh): (Uuid, Uuid) = sc! { &s, "alpha", |tx| {
+        let fid: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('inherited-title-rule', NULL, 'A-SECRET-TITLE', $1, NULL)",
+            &[&v1_passages],
+        ).await?.get(0);
+        let fid_fresh: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('fresh-title-rule', NULL, 'A-FRESH-ORIG', $1, NULL)",
+            &[&v1_fresh_passages],
+        ).await?.get(0);
+        tx.execute(
+            "SELECT * FROM memory.save_finding('fresh-title-rule', NULL, 'Clean BC Title', $1, 1)",
+            &[&v2_fresh_passages],
+        ).await?;
+        Ok((fid, fid_fresh))
+    }};
+
+    // Owner edit v2 (drops A provenance), owner edit v3, and restore v2 -> v4 all inherit v1's title.
+    eq!(
+        sc! { &s, "alpha", |tx| {
+            findings::edit_passage(tx, fid, 1, "summary", "summary", "Owner summary").await
+        }},
+        EditOutcome::Edited { version: 2 }
+    );
+    eq!(
+        sc! { &s, "alpha", |tx| {
+            findings::edit_passage(tx, fid, 2, "step:2", "step", "Owner extra step").await
+        }},
+        EditOutcome::Edited { version: 3 }
+    );
+    eq!(
+        sc! { &s, "alpha", |tx| findings::restore_version(tx, fid, 2).await },
+        RestoreOutcome::Restored { version: 4 }
+    );
+
+    crate::forget::insert_turn_msg(
+        &o,
+        conv1,
+        "alpha",
+        "running",
+        "alpha:it-forget-a",
+        Some("person:owner"),
+        &format!("Forget source:{src_a}."),
+    )
+    .await;
+    let forget_turn: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:it-forget-a'"
+    );
+    forget::run(
+        &s,
+        None,
+        &agent,
+        forget_turn,
+        &[TargetRef::Source(src_a)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    // All inherited versions v1..v4 lose the A-derived title and report withdrawn; diffs stay clean.
+    for ver in 1..=4 {
+        let fv = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, ver).await }.unwrap();
+        eq!(fv.title, "");
+        assert!(fv.withdrawn);
+    }
+    let diff12 = sc! { &s, "alpha", |tx| findings::diff_versions(tx, fid, 1, 2).await }.unwrap();
+    assert!(!diff12.to_string().contains("A-SECRET-TITLE"));
+    let diff24 = sc! { &s, "alpha", |tx| findings::diff_versions(tx, fid, 2, 4).await }.unwrap();
+    assert!(!diff24.to_string().contains("A-SECRET-TITLE"));
+
+    eq!(
+        sc! { &s, "alpha", |tx| findings::restore_version(tx, fid, 2).await },
+        RestoreOutcome::Restored { version: 5 }
+    );
+    let v5 = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 5).await }.unwrap();
+    eq!(v5.title, "");
+    assert!(v5.withdrawn);
+    let fid_status: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid
+    );
+    eq!(fid_status, "withdrawn");
+
+    // Control: a refined version that authored its own fresh title on B/C keeps it.
+    let fresh_v1 =
+        sc! { &s, "alpha", |tx| findings::read_version(tx, fid_fresh, 1).await }.unwrap();
+    eq!(fresh_v1.title, "");
+    let fresh_v2 =
+        sc! { &s, "alpha", |tx| findings::read_version(tx, fid_fresh, 2).await }.unwrap();
+    eq!(fresh_v2.title, "Clean BC Title");
+    assert!(!fresh_v2.withdrawn);
+    let fresh_status: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid_fresh
+    );
+    eq!(fresh_status, "active");
+}
+
+#[tokio::test]
+async fn deferred_and_inflight_reviews_withdraw_when_notebook_span_is_forgotten() {
+    let db = db_init("learn_nb_deferred_inflight", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 4).await;
+    let agent = AgentId::new("alpha");
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+    let conv3 = open_conv(&o, "alpha", "goal").await;
+    let conv4 = open_conv(&o, "alpha", "goal").await;
+
+    let (_, _, sp_a1, key_a1) =
+        seed_source_span(&o, &s, "alpha", conv1, "nbd-a1", "Queue A1", 0, 8).await;
+    let (_, _, sp_c1, key_c1) =
+        seed_source_span(&o, &s, "alpha", conv2, "nbd-c1", "Queue C1", 0, 8).await;
+    let (turn_b1, src_b1, sp_b1, _) = seed_source_span(
+        &o,
+        &s,
+        "alpha",
+        conv1,
+        "nbd-b1",
+        "NB-DEFER-B-SECRET\nMatches: 1\n",
+        18,
+        28,
+    )
+    .await;
+    let (turn_d1, _, sp_d1, _) = seed_source_span(
+        &o,
+        &s,
+        "alpha",
+        conv2,
+        "nbd-d1",
+        "Clean D1 line\nMatches: 2\n",
+        14,
+        24,
+    )
+    .await;
+
+    let insert_nb = async |idea: &str, expected: &str, turn: Uuid, sp: i64| {
+        let id: Uuid = q1!(
+            o,
+            "INSERT INTO memory.notebook (agent_id, idea, expected, opened_at, verdict)
+             VALUES ('alpha', $1, $2, now() - interval '1 hour', 'open') RETURNING id",
+            idea,
+            expected
+        );
+        ex!(
+            o,
+            "INSERT INTO memory.notebook_tries (entry_id, agent_id, turn_id, observed_at, method, span_id)
+             VALUES ($1, 'alpha', $2, now(), 'grep', $3)",
+            id,
+            turn,
+            sp
+        );
+        ex!(
+            o,
+            "UPDATE memory.notebook SET verdict = 'kept' WHERE id = $1",
+            id
+        );
+    };
+    insert_nb("nb-defer-b", "Matches: 1", turn_b1, sp_b1).await;
+    insert_nb("nb-defer-d", "Matches: 2", turn_d1, sp_d1).await;
+
+    // Part A: deferred review referencing notebook span B1 in rationale.
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "nbd-ev-a1",
+        &conv1.to_string(),
+        &key_a1,
+        "sub:nbd:a1",
+        "A1",
+        &[sp_a1],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "nbd-ev-c1",
+            &conv2.to_string(),
+            &key_c1,
+            "sub:nbd:c1",
+            "C1",
+            &[sp_c1],
+        )
+        .await
+    );
+    let magpie1 = Magpie::start(vec![reply(
+        "deferred",
+        "no_reusable_pattern",
+        "Deferred after reading NB-DEFER-B-SECRET.",
+        None,
+    )]);
+    let gw1 = lina_core::model::Magpie::new(&magpie1.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let mut t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_789_000_000);
+    let StepOutcome::Settled(r1) = learn::step_at(&s, &gw1, &agent, t).await.unwrap() else {
+        panic!("expected deferred review");
+    };
+    eq!(r1.status, ReviewStatus::Deferred);
+    assert!(r1.rationale.contains("NB-DEFER-B-SECRET"));
+    eq!(
+        cnt!(
+            o,
+            "learning.review_spans WHERE review_id = $1 AND span_id = $2",
+            r1.review_id,
+            sp_b1
+        ),
+        1
+    );
+
+    crate::forget::insert_turn_msg(
+        &o,
+        conv1,
+        "alpha",
+        "running",
+        "alpha:nbd-forget-b1",
+        Some("person:owner"),
+        &format!("Forget source:{src_b1}."),
+    )
+    .await;
+    let forget_b1: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:nbd-forget-b1'"
+    );
+    forget::run(
+        &s,
+        None,
+        &agent,
+        forget_b1,
+        &[TargetRef::Source(src_b1)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    eq!(cnt!(o, "learning.evidence"), 2);
+    let (st1, rc1, rat1, find1): (String, String, String, Option<Value>) = {
+        let r = o
+            .query_one(
+                "SELECT status, reason_code, rationale, finding FROM learning.reviews WHERE review_id = $1",
+                &[&r1.review_id],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1), r.get(2), r.get(3))
+    };
+    eq!(st1, "deferred");
+    eq!(rc1, "evidence_withdrawn");
+    eq!(rat1, "");
+    assert!(find1.is_none());
+
+    // Part B: in-flight review whose notebook span B2 is forgotten while the model call is paused.
+    let (_, _, sp_a2, key_a2) =
+        seed_source_span(&o, &s, "alpha", conv3, "nbd-a2", "Queue A2", 0, 8).await;
+    let (_, _, sp_c2, key_c2) =
+        seed_source_span(&o, &s, "alpha", conv4, "nbd-c2", "Queue C2", 0, 8).await;
+    let (turn_b2, src_b2, sp_b2, _) = seed_source_span(
+        &o,
+        &s,
+        "alpha",
+        conv3,
+        "nbd-b2",
+        "NB-INFLIGHT-B2-SECRET\nMatches: 3\n",
+        22,
+        32,
+    )
+    .await;
+    let (turn_d2, _, sp_d2, _) = seed_source_span(
+        &o,
+        &s,
+        "alpha",
+        conv4,
+        "nbd-d2",
+        "Clean D2 line\nMatches: 4\n",
+        14,
+        24,
+    )
+    .await;
+    insert_nb("nb-inflight-b", "Matches: 3", turn_b2, sp_b2).await;
+    insert_nb("nb-inflight-d", "Matches: 4", turn_d2, sp_d2).await;
+
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "nbd-ev-a2",
+        &conv3.to_string(),
+        &key_a2,
+        "sub:nbd:a2",
+        "A2",
+        &[sp_a2],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "nbd-ev-c2",
+            &conv4.to_string(),
+            &key_c2,
+            "sub:nbd:c2",
+            "C2",
+            &[sp_c2],
+        )
+        .await
+    );
+
+    let (release, gate) = mpsc::channel();
+    let magpie2 = Magpie::start(vec![Reply::Gated(
+        vec![
+            json!({
+                "outcome": "kept",
+                "reason_code": "pattern_kept",
+                "rationale": "Inflight NB-INFLIGHT-B2-SECRET rationale.",
+                "finding": {
+                    "finding_key": "inflight-nb-finding",
+                    "title": "Title NB-INFLIGHT-B2-SECRET",
+                    "summary": "Summary NB-INFLIGHT-B2-SECRET",
+                    "spans": [sp_b2, sp_d2],
+                },
+            })
+            .to_string(),
+        ],
+        gate,
+    )]);
+    let gw2 = lina_core::model::Magpie::new(&magpie2.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    t += COOLDOWN;
+    let s_bg = s.clone();
+    let agent_bg = agent.clone();
+    let step_task = tokio::spawn(async move { learn::step_at(&s_bg, &gw2, &agent_bg, t).await });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while magpie2.requests().is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "review request never reached mock gateway"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    crate::forget::insert_turn_msg(
+        &o,
+        conv3,
+        "alpha",
+        "running",
+        "alpha:nbd-forget-b2",
+        Some("person:owner"),
+        &format!("Forget source:{src_b2}."),
+    )
+    .await;
+    let forget_b2: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:nbd-forget-b2'"
+    );
+    forget::run(
+        &s,
+        None,
+        &agent,
+        forget_b2,
+        &[TargetRef::Source(src_b2)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    release.send(()).unwrap();
+
+    let StepOutcome::Settled(r2) = step_task.await.unwrap().unwrap() else {
+        panic!("expected settled inflight review");
+    };
+    eq!(r2.status, ReviewStatus::Deferred);
+    eq!(r2.reason_code, "evidence_withdrawn");
+    eq!(r2.rationale, "");
+    assert!(r2.finding.is_none());
+    eq!(cnt!(o, "memory.findings"), 0);
+    eq!(cnt!(o, "learning.evidence"), 4);
+}

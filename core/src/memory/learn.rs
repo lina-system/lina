@@ -107,6 +107,13 @@ const LOCK_RESERVED_EVIDENCE: &str = "SELECT evidence_id FROM learning.evidence
     WHERE evidence_id = ANY($1) AND shown_in_review_id = $2
     ORDER BY evidence_id FOR UPDATE";
 
+const COUNT_LIVE_SPANS: &str = "SELECT count(*)::bigint FROM memory.spans WHERE span_id = ANY($1)";
+
+const RECORD_REVIEW_SPANS: &str = "SELECT learning.record_review_spans($1, $2)";
+
+const COUNT_REVIEW_SPANS: &str =
+    "SELECT count(*)::bigint FROM learning.review_spans WHERE review_id = $1";
+
 const INSERT_REVIEW: &str = "INSERT INTO learning.reviews
         (review_id, status, reason_code, evidence, rationale, reached_model, rules_digest, finding, started_at, finished_at)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
@@ -1102,6 +1109,20 @@ async fn claim_review(
     if live_count != ids.len() {
         return Ok(ClaimState::Idle);
     }
+    let shown_spans: Vec<i64> = {
+        let mut v: Vec<i64> = shown_ids.span_ids.iter().copied().collect();
+        v.sort_unstable();
+        v
+    };
+    if !shown_spans.is_empty() {
+        let live_spans: i64 = tx
+            .query_one(COUNT_LIVE_SPANS, &[&shown_spans])
+            .await?
+            .get(0);
+        if live_spans as usize != shown_spans.len() {
+            return Ok(ClaimState::Idle);
+        }
+    }
 
     // Persist the model attempt and reserve shown evidence before releasing the claim transaction,
     // so a crash after claim or mid-call still enforces cooldown, daily cap, and single-use evidence.
@@ -1126,6 +1147,10 @@ async fn claim_review(
     )
     .await?;
     tx.execute(MARK_SHOWN, &[&review_id, &ids]).await?;
+    if !shown_spans.is_empty() {
+        tx.execute(RECORD_REVIEW_SPANS, &[&review_id, &shown_spans])
+            .await?;
+    }
     tx.execute(CLAIM_QUEUE, &[&queue_id, &claim, &review_id, &lease_until])
         .await?;
 
@@ -1226,7 +1251,17 @@ async fn settle_review(
         .iter()
         .filter(|row| live.contains(&row.evidence_id))
         .collect();
-    let (status, reason_code, rationale, finding) = if shown.len() != prepared.shown.len() {
+    let expected_spans = prepared.shown_ids.span_ids.len();
+    let live_spans: i64 = if expected_spans == 0 {
+        0
+    } else {
+        tx.query_one(COUNT_REVIEW_SPANS, &[&prepared.review_id])
+            .await?
+            .get(0)
+    };
+    let (status, reason_code, rationale, finding) = if shown.len() != prepared.shown.len()
+        || live_spans as usize != expected_spans
+    {
         (
             ReviewStatus::Deferred,
             "evidence_withdrawn".to_owned(),

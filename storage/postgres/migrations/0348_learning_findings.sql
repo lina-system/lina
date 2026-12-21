@@ -1,8 +1,24 @@
 -- Versioned learning findings in Memory, library proposals, owner custom-skill offers, and
 -- withdrawal-safe diff/revert history (lina#155).
--- Rollback: drop triggers/functions added here; drop learning.custom_skill_offers,
--- learning.proposals, memory.finding_version_spans, memory.finding_versions, memory.findings;
--- drop learning.evidence.span_ids; restore learning.on_goal_end() from 0278_learning_reviews.sql.
+-- Rollback: drop triggers/functions added here; drop learning.review_spans,
+-- learning.custom_skill_offers, learning.proposals, memory.finding_version_spans,
+-- memory.finding_versions, memory.findings; drop learning.evidence.span_ids;
+-- restore learning.on_goal_end() from 0278_learning_reviews.sql.
+
+-- Exact memory.spans shown to a learning review (including notebook evidence spans whose
+-- queueing learning.evidence rows belong to other sources), so deleting any shown span
+-- withdraws the review even when it deferred with no finding saved or is still in flight.
+CREATE TABLE learning.review_spans (
+    review_id uuid NOT NULL REFERENCES learning.reviews (review_id) ON DELETE CASCADE,
+    agent_id text NOT NULL DEFAULT public.lina_current_agent(),
+    span_id bigint NOT NULL REFERENCES memory.spans (span_id) ON DELETE CASCADE,
+    PRIMARY KEY (review_id, span_id)
+);
+CREATE INDEX review_spans_span ON learning.review_spans (span_id);
+
+SELECT public.lina_apply_agent_rls('learning.review_spans');
+REVOKE ALL ON learning.review_spans FROM lina_app;
+GRANT SELECT ON learning.review_spans TO lina_app;
 
 -- Optional exact memory.spans references captured on each learning evidence row.
 ALTER TABLE learning.evidence
@@ -33,6 +49,7 @@ CREATE TABLE memory.finding_versions (
     version integer NOT NULL CHECK (version >= 1),
     agent_id text NOT NULL DEFAULT public.lina_current_agent(),
     base_version integer CHECK (base_version IS NULL OR base_version = version - 1),
+    title_origin_version integer CHECK (title_origin_version IS NULL OR title_origin_version <= version),
     review_id uuid REFERENCES learning.reviews (review_id) ON DELETE RESTRICT,
     author text NOT NULL CHECK (author IN ('review', 'owner', 'revert')),
     title text NOT NULL,
@@ -340,11 +357,11 @@ BEGIN
         VALUES (v_agent, v_key, 1, 'active')
         RETURNING memory.findings.finding_id INTO v_new_id;
         INSERT INTO memory.finding_versions (
-            finding_id, version, agent_id, base_version, review_id, author, title,
+            finding_id, version, agent_id, base_version, title_origin_version, review_id, author, title,
             summary, previous_summary, when_applies, steps, checks, limits, rationale,
             passages, changed_passages
         ) VALUES (
-            v_new_id, 1, v_agent, NULL, p_review_id, 'review', v_title,
+            v_new_id, 1, v_agent, NULL, 1, p_review_id, 'review', v_title,
             v_fields.summary, NULL, v_fields.when_applies, v_fields.steps, v_fields.checks,
             v_fields.limits, v_fields.rationale, p_passages, v_changed
         );
@@ -379,11 +396,11 @@ BEGIN
     v_changed := memory.changed_passage_ids(v_old_ver.passages, p_passages);
 
     INSERT INTO memory.finding_versions (
-        finding_id, version, agent_id, base_version, review_id, author, title,
+        finding_id, version, agent_id, base_version, title_origin_version, review_id, author, title,
         summary, previous_summary, when_applies, steps, checks, limits, rationale,
         passages, changed_passages
     ) VALUES (
-        v_existing.finding_id, v_new_ver, v_agent, v_existing.current_version, p_review_id, 'review', v_title,
+        v_existing.finding_id, v_new_ver, v_agent, v_existing.current_version, v_new_ver, p_review_id, 'review', v_title,
         v_fields.summary, v_old_ver.summary, v_fields.when_applies, v_fields.steps, v_fields.checks,
         v_fields.limits, v_fields.rationale, p_passages, v_changed
     );
@@ -469,11 +486,13 @@ BEGIN
     v_new_ver := v_f.current_version + 1;
 
     INSERT INTO memory.finding_versions (
-        finding_id, version, agent_id, base_version, review_id, author, title,
+        finding_id, version, agent_id, base_version, title_origin_version, review_id, author, title,
         summary, previous_summary, when_applies, steps, checks, limits, rationale,
         passages, changed_passages, withdrawn_at
     ) VALUES (
-        p_finding_id, v_new_ver, v_agent, v_f.current_version, NULL, 'owner', v_curr.title,
+        p_finding_id, v_new_ver, v_agent, v_f.current_version,
+        coalesce(v_curr.title_origin_version, v_curr.version),
+        NULL, 'owner', v_curr.title,
         v_fields.summary, v_curr.summary, v_fields.when_applies, v_fields.steps, v_fields.checks,
         v_fields.limits, v_fields.rationale, v_next, ARRAY[btrim(p_passage_id)],
         CASE WHEN v_status = 'withdrawn' THEN coalesce(v_curr.withdrawn_at, now()) ELSE NULL END
@@ -738,11 +757,13 @@ BEGIN
     v_new_ver := v_f.current_version + 1;
 
     INSERT INTO memory.finding_versions (
-        finding_id, version, agent_id, base_version, review_id, author, title,
+        finding_id, version, agent_id, base_version, title_origin_version, review_id, author, title,
         summary, previous_summary, when_applies, steps, checks, limits, rationale,
         passages, changed_passages, withdrawn_at
     ) VALUES (
-        p_finding_id, v_new_ver, v_agent, v_f.current_version, NULL, 'revert', v_curr.title,
+        p_finding_id, v_new_ver, v_agent, v_f.current_version,
+        coalesce(v_curr.title_origin_version, v_curr.version),
+        NULL, 'revert', v_curr.title,
         v_fields.summary, v_curr.summary, v_fields.when_applies, v_fields.steps, v_fields.checks,
         v_fields.limits, v_fields.rationale, v_next, ARRAY[v_pid],
         CASE WHEN v_status = 'withdrawn' THEN coalesce(v_curr.withdrawn_at, now()) ELSE NULL END
@@ -769,6 +790,7 @@ DECLARE
     v_changed text[];
     v_new_ver integer;
     v_status text;
+    v_target_title_origin integer;
 BEGIN
     SELECT * INTO v_f
     FROM memory.findings AS f
@@ -783,6 +805,10 @@ BEGIN
         RETURN QUERY SELECT 'missing_version'::text, v_f.current_version;
         RETURN;
     END IF;
+    SELECT coalesce(fv.title_origin_version, fv.version)
+    INTO v_target_title_origin
+    FROM memory.finding_versions AS fv
+    WHERE fv.finding_id = p_finding_id AND fv.version = p_target_version AND fv.agent_id = v_agent;
     SELECT * INTO v_curr
     FROM memory.finding_versions AS fv
     WHERE fv.finding_id = p_finding_id AND fv.version = v_f.current_version;
@@ -795,11 +821,12 @@ BEGIN
     v_changed := memory.changed_passage_ids(v_curr.passages, v_target.passages);
 
     INSERT INTO memory.finding_versions (
-        finding_id, version, agent_id, base_version, review_id, author, title,
+        finding_id, version, agent_id, base_version, title_origin_version, review_id, author, title,
         summary, previous_summary, when_applies, steps, checks, limits, rationale,
         passages, changed_passages, withdrawn_at
     ) VALUES (
-        p_finding_id, v_new_ver, v_agent, v_f.current_version, NULL, 'revert', v_target.title,
+        p_finding_id, v_new_ver, v_agent, v_f.current_version, v_target_title_origin,
+        NULL, 'revert', v_target.title,
         v_fields.summary, v_curr.summary, v_fields.when_applies, v_fields.steps, v_fields.checks,
         v_fields.limits, v_fields.rationale, v_target.passages, v_changed,
         CASE WHEN v_status = 'withdrawn' THEN now() ELSE NULL END
@@ -902,6 +929,14 @@ BEGIN
             rationale = v_fields.rationale,
             withdrawn_at = coalesce(withdrawn_at, now())
         WHERE finding_id = v_rec.finding_id AND version = v_rec.version;
+
+        -- Scrub titles copied verbatim by later owner edits, reverts, or restores of this version.
+        UPDATE memory.finding_versions
+        SET title = '',
+            withdrawn_at = coalesce(withdrawn_at, now())
+        WHERE finding_id = v_rec.finding_id
+          AND title_origin_version = v_rec.version
+          AND title <> '';
 
         -- Withdraw reviews that produced a scrubbed finding version even when the queueing
         -- learning.evidence rows were unaffected (for example, notebook-backed citations).
@@ -1418,6 +1453,62 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION learning.kept_notebook_for_sessions(text[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION learning.kept_notebook_for_sessions(text[]) TO lina_app;
+
+-- Persist exact memory.spans shown to a review (including notebook spans) so withdrawing any
+-- shown span clears the review regardless of outcome or queueing evidence rows.
+CREATE FUNCTION learning.record_review_spans(p_review_id uuid, p_span_ids bigint[])
+RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_agent text := public.lina_current_agent();
+    v_count integer;
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM learning.reviews AS r
+        WHERE r.review_id = p_review_id AND r.agent_id = v_agent
+    ) THEN
+        RAISE EXCEPTION 'review % is not one of the caller''s', p_review_id
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    INSERT INTO learning.review_spans (review_id, agent_id, span_id)
+    SELECT DISTINCT p_review_id, v_agent, sp.span_id
+    FROM unnest(coalesce(p_span_ids, '{}')) AS sid(span_id)
+    JOIN memory.spans AS sp ON sp.span_id = sid.span_id AND sp.agent_id = v_agent
+    ON CONFLICT DO NOTHING;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    RETURN v_count;
+END $$;
+REVOKE ALL ON FUNCTION learning.record_review_spans(uuid, bigint[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION learning.record_review_spans(uuid, bigint[]) TO lina_app;
+
+-- Withdraw learning reviews (deferred, kept, refined, or in-flight) when any shown span disappears.
+CREATE FUNCTION learning.withdraw_review_spans() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_reviews uuid[];
+BEGIN
+    SELECT coalesce(array_agg(DISTINCT review_id), '{}') INTO v_reviews FROM removed;
+    IF cardinality(v_reviews) = 0 THEN
+        RETURN NULL;
+    END IF;
+    UPDATE learning.reviews
+    SET status = 'deferred',
+        reason_code = 'evidence_withdrawn',
+        rationale = '',
+        finding = NULL
+    WHERE review_id = ANY(v_reviews)
+      AND (
+          status <> 'deferred'
+          OR reason_code <> 'evidence_withdrawn'
+          OR rationale <> ''
+          OR finding IS NOT NULL
+      );
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION learning.withdraw_review_spans() FROM PUBLIC;
+CREATE TRIGGER withdraw_review_spans AFTER DELETE ON learning.review_spans
+    REFERENCING OLD TABLE AS removed FOR EACH STATEMENT
+    EXECUTE FUNCTION learning.withdraw_review_spans();
 
 -- Withdraw learning evidence rows that explicitly reference a deleted span (triggers withdraw_reviews).
 CREATE FUNCTION learning.withdraw_span_evidence() RETURNS trigger
