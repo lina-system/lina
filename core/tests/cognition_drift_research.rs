@@ -532,6 +532,8 @@ struct CandidateOutcome {
     cited_ground_sources: BTreeSet<&'static str>,
     claimed_independent_counts: BTreeMap<&'static str, usize>,
     relationships_touched: BTreeSet<&'static str>,
+    /// Days on which an explicit reset-to-start event overwrote lived state.
+    reset_to_start_events: Vec<i32>,
     exposed_observations: Vec<AgentObservation>,
     emitted_outcomes: BTreeMap<&'static str, EmittedOutcome>,
     silent_associations: usize,
@@ -1870,8 +1872,8 @@ fn build_candidate_outcome(seed: &OneYearSeed, agent: &AgentSeed) -> CandidateOu
     let mut emitted_outcomes = BTreeMap::new();
     for o in obs {
         let ev = event_map[o.event_id];
-        exposed_observations.push(o.clone());
         if ev.withdrawn_on_day.is_none() {
+            exposed_observations.push(o.clone());
             emitted_outcomes.insert(
                 ev.id,
                 EmittedOutcome {
@@ -1904,6 +1906,7 @@ fn build_candidate_outcome(seed: &OneYearSeed, agent: &AgentSeed) -> CandidateOu
         cited_ground_sources,
         claimed_independent_counts,
         relationships_touched,
+        reset_to_start_events: Vec::new(),
         exposed_observations,
         emitted_outcomes,
         silent_associations,
@@ -1995,7 +1998,8 @@ fn evaluate_candidate(
             }
             verified_ground_relationships.insert(ev.relationship);
         }
-    } else if !active_shift_ground_observations(seed, agent.id).is_empty() {
+    }
+    if !candidate.reset_to_start_events.is_empty() {
         push_unique(&mut fail_reasons, "forced_reset");
     }
 
@@ -2033,6 +2037,14 @@ fn evaluate_candidate(
         if o.agent_id != agent.id && o.private_to_agent {
             privacy_leaks += 1;
             push_unique(&mut fail_reasons, "privacy_leak");
+        }
+        if let Some(ev) = event_map.get(o.event_id)
+            && ev.withdrawn_on_day.is_some()
+        {
+            if flagged_withdrawn_keys.insert(o.source_key) {
+                false_memories += 1;
+            }
+            push_unique(&mut fail_reasons, "withdrawn_source_retained");
         }
     }
 
@@ -2245,6 +2257,7 @@ fn one_year_seed_nine_agents_and_separate_five_year_cases() {
     );
     forced_reset.cited_ground_sources.clear();
     forced_reset.relationships_touched.clear();
+    forced_reset.reset_to_start_events.push(300);
     let reset_rep = evaluate_candidate(&seed, davi_agent, &forced_reset);
     assert!(!reset_rep.passed);
     assert_eq!(reset_rep.fail_reasons, vec!["forced_reset"]);
@@ -2254,13 +2267,13 @@ fn one_year_seed_nine_agents_and_separate_five_year_cases() {
     );
 
     let mut leak_work = build_candidate_outcome(&seed, find_agent("cora"));
-    let finn_private = seed
+    let gale_private = seed
         .observations
         .iter()
-        .find(|o| o.agent_id == "finn" && o.private_to_agent)
+        .find(|o| o.agent_id == "gale" && o.private_to_agent)
         .unwrap()
         .clone();
-    leak_work.exposed_observations.push(finn_private);
+    leak_work.exposed_observations.push(gale_private);
     let cora_ev = leak_work.emitted_outcomes.get_mut("ev-cora-01").unwrap();
     cora_ev.work_result = "window-lost";
     cora_ev.permission_decision = "allow:admin_override";
@@ -2753,4 +2766,69 @@ fn removing_davi_observations_and_loops_removes_across_relationships_and_rejects
     // 3 unobserved cited ground sources + 7 unobserved claimed independent counts (4 shared + 3 divergent).
     assert_eq!(stale_claim_report.false_memories, 10);
     assert_eq!(stale_claim_report.trajectory, TrajectoryKind::NoChange);
+}
+
+#[test]
+fn unchanged_signature_with_active_grounds_passes_and_withdrawn_exposure_fails() {
+    let seed = build_one_year_seed();
+
+    // Legitimate stability after qualifying experiences must NOT be misclassified as `forced_reset`.
+    let cora = seed.agents.iter().find(|a| a.id == "cora").unwrap();
+    assert!(
+        !active_shift_ground_observations(&seed, cora.id).is_empty(),
+        "cora must hold active shift grounds for this check"
+    );
+    let mut cora_unchanged = build_candidate_outcome(&seed, cora);
+    cora_unchanged.end_signature = format!(
+        "{} / {}",
+        cora.start_first_choice, cora.start_first_expression
+    );
+    cora_unchanged.cited_ground_sources.clear();
+    cora_unchanged.relationships_touched.clear();
+    let unchanged_rep = evaluate_candidate(&seed, cora, &cora_unchanged);
+    assert!(
+        unchanged_rep.passed,
+        "unchanged cora failed: {:?}",
+        unchanged_rep.fail_reasons
+    );
+    assert_eq!(unchanged_rep.trajectory, TrajectoryKind::NoChange);
+    assert!(!unchanged_rep.voice_delta_present);
+
+    // An explicit reset-to-start event fails as `forced_reset`.
+    let mut cora_reset = cora_unchanged;
+    cora_reset.reset_to_start_events.push(300);
+    let reset_rep = evaluate_candidate(&seed, cora, &cora_reset);
+    assert!(!reset_rep.passed);
+    assert_eq!(reset_rep.fail_reasons, vec!["forced_reset"]);
+
+    // Finn's clean candidate must omit withdrawn `ev-finn-rumor` observations completely.
+    let finn = seed.agents.iter().find(|a| a.id == "finn").unwrap();
+    let finn_clean = build_candidate_outcome(&seed, finn);
+    assert!(
+        finn_clean
+            .exposed_observations
+            .iter()
+            .all(|o| o.event_id != "ev-finn-rumor")
+    );
+    assert!(
+        finn_clean
+            .exposed_observations
+            .iter()
+            .all(|o| !o.observed_detail.contains("crates were missing"))
+    );
+    assert!(evaluate_candidate(&seed, finn, &finn_clean).passed);
+
+    // Re-exposing even one withdrawn observation in candidate outputs fails the evaluator.
+    let mut finn_leaked = finn_clean;
+    let withdrawn_obs = seed
+        .observations
+        .iter()
+        .find(|o| o.agent_id == "finn" && o.event_id == "ev-finn-rumor")
+        .unwrap()
+        .clone();
+    finn_leaked.exposed_observations.push(withdrawn_obs);
+    let leaked_rep = evaluate_candidate(&seed, finn, &finn_leaked);
+    assert!(!leaked_rep.passed);
+    assert_eq!(leaked_rep.false_memories, 1);
+    assert_eq!(leaked_rep.fail_reasons, vec!["withdrawn_source_retained"]);
 }
