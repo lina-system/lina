@@ -1780,7 +1780,7 @@ async fn forget_in_alpha_rebuilds_running_beta_engine_waiting_on_tool() {
         until("beta blocked inside open tool call", || async {
             let waiting: i64 = watcher
                 .query_one(
-                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%memory.reads%'",
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%memory.reads%'",
                     &[],
                 )
                 .await
@@ -2287,7 +2287,7 @@ async fn forget_in_alpha_rebuilds_running_beta_goal_waiting_on_tool() {
         until("beta goal blocked inside open tool call", || async {
             let waiting: i64 = watcher
                 .query_one(
-                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%memory.reads%'",
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%memory.reads%'",
                     &[],
                 )
                 .await
@@ -3418,4 +3418,98 @@ async fn forget_line_redacts_masked_expanding_and_shrinking_compiled_truth() {
         .to_owned();
     lacks! { &shr_text; "Summary tail.", SHR_GONE };
     has! { &shr_text; "This item was forgotten.", &format!("[line:{shr_kept_id}] "), SHR_KEPT };
+}
+
+#[tokio::test]
+async fn forget_contested_multiline_line_redacts_current_open_page_embedded_header() {
+    const FACT_KEPT: &str = "Rowan keeps amber spools on the bench.";
+    const GONE_LEAD: &str = "Current lead about indigo yarn.";
+    const GONE_FAKE_TAIL: &str = "Secret surviving contested transition.";
+    let db = alpha_db("talk_forget_contested_embedded_hdr");
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-contest', '*', 'concept', 'Bench', '')",
+        &[],
+    )
+    .await;
+    let kept_id = line(&db, "page-contest", "agent", FACT_KEPT).await;
+    let gone_text = format!("{GONE_LEAD}\n[line:{kept_id}] 2026-11-20 agent {GONE_FAKE_TAIL}");
+    let gone_id = line(&db, "page-contest", "agent", &gone_text).await;
+    let other_id = line(&db, "page-contest", "agent", "Conflicting note about yarn.").await;
+    let gone_ref = format!("line:{gone_id}");
+    let kept_ref = format!("line:{kept_id}");
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_page_pre_contest", open {"ref": "page:page-contest"}),
+            says("Opened current page."),
+            rcall!("call_forget_after_contest", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    // Open while gone_id is still `current` (no `contested with line:...` annotation).
+    say_ok(&core, "Open the bench page.").await;
+    let page_uid: String = q1(
+        &db,
+        "SELECT uid FROM talk.messages WHERE tool_call_id = 'call_open_page_pre_contest'",
+        &[],
+    )
+    .await;
+    drop(core);
+
+    let msg_ref = format!("msg:{page_uid}");
+    let (m2, core2) = run(
+        &db,
+        rs! {
+            rcall!("call_open_msg_pre_contest", open {"ref": &msg_ref}),
+            says("Reopened."),
+            rcall!("call_forget_after_contest", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core2, "Reopen that page result.").await;
+
+    // Transition gone_id to `contested` before forgetting it.
+    db_exec(
+        &db,
+        "UPDATE memory.lines SET state = 'contested', contested_with = $2 WHERE line_id = $1",
+        &[&gone_id, &other_id],
+    )
+    .await;
+    say_ok(&core2, &format!("Forget {gone_ref}.")).await;
+    let next_body = m2.requests().last().unwrap().body.to_string();
+    lacks! { &next_body; GONE_LEAD, GONE_FAKE_TAIL };
+    has! { &next_body; FACT_KEPT };
+    drop(m);
+    drop(core2);
+
+    let (restarted, core3) = run(&db, rs! { says("Restarted.") });
+    say_ok(&core3, "Still there?").await;
+    let restart_body = restarted.requests()[0].body.to_string();
+    lacks! { &restart_body; GONE_LEAD, GONE_FAKE_TAIL };
+    has! { &restart_body; FACT_KEPT };
+
+    let stored_page: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_page_pre_contest'",
+        &[],
+    )
+    .await;
+    let page_text = serde_json::from_str::<Value>(&stored_page).unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    lacks! { &page_text; GONE_LEAD, GONE_FAKE_TAIL };
+    has! { &page_text; &format!("[{gone_ref}] This item was forgotten."), &format!("[{kept_ref}] "), FACT_KEPT };
+
+    let stored_msg: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_msg_pre_contest'",
+        &[],
+    )
+    .await;
+    lacks! { &stored_msg; GONE_LEAD, GONE_FAKE_TAIL };
+    has! { &stored_msg; FACT_KEPT };
 }

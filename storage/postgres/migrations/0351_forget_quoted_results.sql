@@ -153,6 +153,7 @@ DECLARE
     prefix text := '[' || line_ref || '] ';
     g text;
     g_body text;
+    norm_plain text;
     pos integer;
     hit integer;
     m_start integer;
@@ -162,12 +163,19 @@ BEGIN
     IF body_plain IS NULL THEN
         RETURN rems;
     END IF;
+    -- Strip mutable `contested with line:<id>` annotations so entries opened before or after
+    -- a state transition still match their immutable line body across embedded line headers.
+    norm_plain := regexp_replace(body_plain, '^([0-9]{4}-[0-9]{2}-[0-9]{2} [a-z]+) contested with line:[0-9]+ ', '\1 ');
     FOREACH g IN ARRAY coalesce(gone_entries, '{}') LOOP
         IF NOT starts_with(g, prefix) THEN
             CONTINUE;
         END IF;
-        g_body := substr(g, length(prefix) + 1);
-        IF body_plain = '' THEN
+        g_body := regexp_replace(
+            substr(g, length(prefix) + 1),
+            '^([0-9]{4}-[0-9]{2}-[0-9]{2} [a-z]+) contested with line:[0-9]+ ',
+            '\1 '
+        );
+        IF norm_plain = '' THEN
             pos := 1;
             LOOP
                 hit := strpos(substr(g_body, pos), E'\n');
@@ -183,10 +191,10 @@ BEGIN
         END IF;
         pos := 1;
         LOOP
-            hit := strpos(substr(g_body, pos), body_plain);
+            hit := strpos(substr(g_body, pos), norm_plain);
             EXIT WHEN hit = 0;
             m_start := pos + hit - 1;
-            m_end := m_start + length(body_plain);
+            m_end := m_start + length(norm_plain);
             IF m_end > length(g_body) THEN
                 rems := array_append(rems, '');
             ELSIF substr(g_body, m_end, 1) = E'\n' THEN
