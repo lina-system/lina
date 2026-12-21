@@ -259,6 +259,41 @@ struct ReclaimingHold {
     _workspace: Option<Arc<disk::Lease>>,
     charge: Option<capacity::Charge>,
     gpu: Option<u32>,
+    /// True for holds restored from unresolved `ledger.jsonl` entries on restart whose original
+    /// CPU/memory/GPU allocation is unknown; closes admission until cleanup succeeds.
+    blocks_admission: bool,
+}
+
+fn seed_reclaiming_holds(folder: &Path) -> HashMap<(Uuid, i64), ReclaimingHold> {
+    let mut holds = HashMap::new();
+    match owner::Ledger::in_folder(folder).read_all() {
+        Ok(entries) => {
+            for entry in entries {
+                holds
+                    .entry((entry.owner.run, entry.owner.claim_generation))
+                    .or_insert(ReclaimingHold {
+                        _workspace: None,
+                        charge: None,
+                        gpu: None,
+                        blocks_admission: true,
+                    });
+            }
+        }
+        Err(err) => {
+            eprintln!("lina-node: could not read ledger while restoring reclaiming holds: {err}");
+        }
+    }
+    holds
+}
+
+fn has_blocking_reclaim_hold(
+    reclaiming_holds: &Mutex<HashMap<(Uuid, i64), ReclaimingHold>>,
+) -> bool {
+    reclaiming_holds
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .values()
+        .any(|h| h.blocks_admission)
 }
 
 struct Holding {
@@ -505,13 +540,15 @@ impl Runner {
 
     fn free_gpus(&mut self) -> Vec<u32> {
         let held: Vec<u32> = self.held.values().filter_map(|h| h.gpu).collect();
-        let reclaiming: Vec<u32> = self
+        let holds = self
             .reclaiming_holds
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .values()
-            .filter_map(|h| h.gpu)
-            .collect();
+            .unwrap_or_else(PoisonError::into_inner);
+        if holds.values().any(|h| h.blocks_admission) {
+            return Vec::new();
+        }
+        let reclaiming: Vec<u32> = holds.values().filter_map(|h| h.gpu).collect();
+        drop(holds);
         let proofs = self.tools.iter().filter_map(|k| k.gpu.map(|g| g.index));
         free_gpus(
             &self.facts.gpus,
@@ -573,6 +610,7 @@ impl Runner {
                     _workspace: holding._workspace,
                     charge: holding.charge,
                     gpu: holding.gpu,
+                    blocks_admission: false,
                 },
             );
     }
@@ -985,9 +1023,20 @@ impl PollDriver for Runner {
                 }
             })
             .into();
+            if has_blocking_reclaim_hold(&self.reclaiming_holds) {
+                if let Some(live) = &mut self.live {
+                    live.pressure = Pressure::Backpressure;
+                    live.avail_cpus = 0.0;
+                    live.free_gpus.clear();
+                }
+                return 0;
+            }
             return u32::from(self.live.as_ref().is_some_and(|l| {
                 l.pressure == Pressure::Ok && (l.avail_cpus > 0.0 || !self.facts.gpus.is_empty())
             }));
+        }
+        if has_blocking_reclaim_hold(&self.reclaiming_holds) {
+            return 0;
         }
         let reclaiming_gpus: Vec<Option<u32>> = self
             .reclaiming_holds
@@ -1687,7 +1736,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         build_cache,
         active_runs: Arc::new(Mutex::new(HashSet::new())),
         active_assignments: Arc::new(Mutex::new(HashSet::new())),
-        reclaiming_holds: Arc::new(Mutex::new(HashMap::new())),
+        reclaiming_holds: Arc::new(Mutex::new(seed_reclaiming_holds(folder))),
         pending_reclaims: Arc::new(Mutex::new(Vec::new())),
         sweep_gate: Arc::new(tokio::sync::Mutex::new(())),
         tools,
@@ -2089,5 +2138,34 @@ mod tests {
         assert_eq!(driver.seen_avail, vec![6, 5]);
         assert_eq!(driver.responses.len(), 1);
         assert_eq!(wait, (PAUSE, None));
+    }
+
+    #[test]
+    fn startup_unresolved_ledger_entry_holds_capacity_until_cleared() {
+        let dir = std::env::temp_dir().join(format!("lina-node-seed-hold-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let run = Uuid::new_v4();
+        let owner = owner::Owner::for_run(run, Some(Uuid::new_v4()), Duration::from_secs(300))
+            .unwrap()
+            .with_claim_generation(2);
+        let ledger = owner::Ledger::in_folder(&dir);
+        ledger
+            .record_with_size(owner::ObjectKind::Volume, "busy-after-restart", &owner, 1024)
+            .unwrap();
+
+        let holds = Mutex::new(seed_reclaiming_holds(&dir));
+        let active = Mutex::new(HashSet::new());
+        assert!(has_blocking_reclaim_hold(&holds));
+
+        // While the unresolved entry remains on disk, release_confirmed_holds keeps the hold.
+        release_confirmed_holds(&dir, &active, &holds, &[]);
+        assert!(has_blocking_reclaim_hold(&holds));
+
+        // Once cleanup empties ledger.jsonl, the next sweep releases the hold.
+        ledger.retain(|_| false).unwrap();
+        release_confirmed_holds(&dir, &active, &holds, &[]);
+        assert!(!has_blocking_reclaim_hold(&holds));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
