@@ -326,6 +326,8 @@ struct Setup {
     notes: String,
     /// Redacted World slot currently loaded into the running engine, if any.
     world_slot_sent: Option<String>,
+    /// Redacted scoped Korean term slot currently loaded into the running engine, if any.
+    term_slot_sent: Option<String>,
     presend_attempt: u32,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
@@ -1261,6 +1263,36 @@ pub(super) async fn assemble_open_prompt(
     reset_reply: bool,
     final_record: bool,
 ) -> Result<(String, Option<String>), Failure> {
+    let (prompt, redacted_slot, _) = assemble_open_prompt_with_slots(
+        store,
+        world_state,
+        turn,
+        stored_prompt,
+        kind,
+        talk,
+        awaiting,
+        reset_reply,
+        final_record,
+    )
+    .await?;
+    Ok((prompt, redacted_slot))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "turn prompt assembly takes the frozen prompt and independent eligibility flags"
+)]
+async fn assemble_open_prompt_with_slots(
+    store: &crate::store::Store,
+    world_state: &dyn crate::world::context::Provider,
+    turn: &Turn,
+    stored_prompt: &str,
+    kind: Kind,
+    talk: bool,
+    awaiting: bool,
+    reset_reply: bool,
+    final_record: bool,
+) -> Result<(String, Option<String>, Option<String>), Failure> {
     let base = crate::permissions::redact::stored(stored_prompt);
     let slot = world_slot(
         store,
@@ -1275,14 +1307,26 @@ pub(super) async fn assemble_open_prompt(
     .await?;
     let redacted_slot = slot.as_deref().map(crate::permissions::redact::stored);
     let prompt = crate::world::context::append_slot(&base, redacted_slot.as_deref());
-    let prompt = match term_slot(store, turn, kind, final_record).await? {
-        Some(terms) => {
-            let redacted_terms = crate::permissions::redact::stored(&terms);
-            crate::world::context::append_slot(&prompt, Some(&redacted_terms))
-        }
-        None => prompt,
-    };
-    Ok((prompt, redacted_slot))
+    let redacted_terms = term_slot(store, turn, kind, final_record)
+        .await?
+        .as_deref()
+        .map(crate::permissions::redact::stored);
+    let prompt = crate::world::context::append_slot(&prompt, redacted_terms.as_deref());
+    Ok((prompt, redacted_slot, redacted_terms))
+}
+
+async fn term_slot_changed(
+    store: &crate::store::Store,
+    turn: &Turn,
+    sent: Option<&str>,
+    kind: Kind,
+    final_record: bool,
+) -> Result<bool, Failure> {
+    let current = term_slot(store, turn, kind, final_record)
+        .await?
+        .as_deref()
+        .map(crate::permissions::redact::stored);
+    Ok(current.as_deref() != sent)
 }
 
 async fn term_slot(
@@ -1516,7 +1560,7 @@ async fn launch(
     }
     refresh_setup_prompt(services, turn, setup).await?;
     record_prompt_reads(services, turn, setup).await?;
-    let (prompt, slot_sent) = assemble_open_prompt(
+    let (prompt, slot_sent, term_sent) = assemble_open_prompt_with_slots(
         &services.store,
         &*services.world_state,
         turn,
@@ -1529,6 +1573,7 @@ async fn launch(
     )
     .await?;
     setup.world_slot_sent = slot_sent;
+    setup.term_slot_sent = term_sent;
     open.system_prompt = prompt;
     let started = match setup.kind {
         Kind::App => {
@@ -1687,6 +1732,7 @@ async fn setup(
         digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
         world_slot_sent: None,
+        term_slot_sent: None,
         presend_attempt: 0,
         mcp: row.get(10),
         servers: Vec::new(),
@@ -2172,21 +2218,31 @@ impl<'a> Conversing<'a, '_> {
     /// which would cancel the engine's wait for it, and the engine may start its next model request once it has
     /// the refusal, before it reads the stop: the hold is what that request waits at.
     async fn recheck_world_for_answer(&mut self, answer: &mut Answer) -> Result<bool, Failure> {
-        if self.setup.world_slot_sent.is_none() {
-            return Ok(false);
-        }
-        let changed = world_slot_changed(
-            &self.services.store,
-            &*self.services.world_state,
-            self.turn,
-            self.setup.world_slot_sent.as_deref(),
-            self.setup.kind,
-            self.setup.talk,
-            self.setup.awaiting,
-            self.setup.reset_reply,
-            self.setup.final_record,
-        )
-        .await?;
+        let world_changed = if self.setup.world_slot_sent.is_some() {
+            world_slot_changed(
+                &self.services.store,
+                &*self.services.world_state,
+                self.turn,
+                self.setup.world_slot_sent.as_deref(),
+                self.setup.kind,
+                self.setup.talk,
+                self.setup.awaiting,
+                self.setup.reset_reply,
+                self.setup.final_record,
+            )
+            .await?
+        } else {
+            false
+        };
+        let changed = world_changed
+            || term_slot_changed(
+                &self.services.store,
+                self.turn,
+                self.setup.term_slot_sent.as_deref(),
+                self.setup.kind,
+                self.setup.final_record,
+            )
+            .await?;
         if changed {
             match answer {
                 Answer::Result { hold, .. } | Answer::Verdict { hold, .. } => *hold = true,
@@ -2453,6 +2509,14 @@ impl<'a> Conversing<'a, '_> {
                 self.setup.final_record,
             )
             .await?
+            || term_slot_changed(
+                &self.services.store,
+                self.turn,
+                self.setup.term_slot_sent.as_deref(),
+                self.setup.kind,
+                self.setup.final_record,
+            )
+            .await?
         {
             self.handle.ender().end(End::Reopened);
             while let Some(kept) = self.reports.recv().await {
@@ -2656,8 +2720,9 @@ impl<'a> Conversing<'a, '_> {
                 reopened: false,
             });
         }
-        // A steer can turn a social turn into protected work (`ref`/`answers`/`kind`) or arrive
-        // after World is disabled or a source changes, so reopen without the stale slot before delivery.
+        // A steer can turn a social turn into protected work (`ref`/`answers`/`kind`), change the
+        // subject into or out of a scoped term correction, or arrive after World is disabled or a
+        // source changes, so reopen without the stale slot before delivery.
         if world_slot_changed(
             &self.services.store,
             &*self.services.world_state,
@@ -2670,6 +2735,14 @@ impl<'a> Conversing<'a, '_> {
             self.setup.final_record,
         )
         .await?
+            || term_slot_changed(
+                &self.services.store,
+                self.turn,
+                self.setup.term_slot_sent.as_deref(),
+                self.setup.kind,
+                self.setup.final_record,
+            )
+            .await?
         {
             self.steered.extend(stored);
             // Never replace the runtime while tool/approval futures still hold its `c`/`a` IDs.

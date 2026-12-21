@@ -194,6 +194,78 @@ async fn term_slot_respects_person_subject_withdrawal_and_forget_without_changin
     .unwrap();
     assert_eq!(p_other, "BASE");
 
+    // 2b. Steering the same turn from an unaffected subject to `결제 일정` loads the term slot,
+    // and steering back away drops it again.
+    own.execute(
+        "INSERT INTO talk.messages (
+            uid, source, agent_id, conversation_id, turn_id, role, speaker, speaker_ref,
+            grade, scope, content, content_sha256, native, ts
+         ) VALUES (
+            'alice:steer-in', 'agent', 'alpha', $1::text, $2, 'user', 'owner', 'owner:alice',
+            'owner', 'agent', '이제 결제 일정 슬롯도 봐 줘.', 'sha-steer-in',
+            jsonb_build_object('input', jsonb_build_object('parts', jsonb_build_array(
+                jsonb_build_object('type', 'text', 'text', '이제 결제 일정 슬롯도 봐 줘.')
+            ))),
+            now()
+         )",
+        &[&c_other.to_string(), &t_other],
+    )
+    .await
+    .unwrap();
+    let p_steered_in = test_assemble_open_prompt(
+        &store,
+        &Disabled,
+        &alpha,
+        c_other,
+        t_other,
+        "alice:other",
+        false,
+        "BASE",
+        false,
+        true,
+        false,
+        false,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(p_steered_in.contains("use \"시간대\" instead of \"슬롯\""));
+
+    own.execute(
+        "INSERT INTO talk.messages (
+            uid, source, agent_id, conversation_id, turn_id, role, speaker, speaker_ref,
+            grade, scope, content, content_sha256, native, ts
+         ) VALUES (
+            'alice:steer-out', 'agent', 'alpha', $1::text, $2, 'user', 'owner', 'owner:alice',
+            'owner', 'agent', '다시 서버 장비 슬롯만 봐 줘.', 'sha-steer-out',
+            jsonb_build_object('input', jsonb_build_object('parts', jsonb_build_array(
+                jsonb_build_object('type', 'text', 'text', '다시 서버 장비 슬롯만 봐 줘.')
+            ))),
+            now()
+         )",
+        &[&c_other.to_string(), &t_other],
+    )
+    .await
+    .unwrap();
+    let p_steered_out = test_assemble_open_prompt(
+        &store,
+        &Disabled,
+        &alpha,
+        c_other,
+        t_other,
+        "alice:other",
+        false,
+        "BASE",
+        false,
+        true,
+        false,
+        false,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(p_steered_out, "BASE");
+
     // 3. Another person, same subject -> unchanged BASE.
     let (c_bob, t_bob) = setup_turn(
         &own,
