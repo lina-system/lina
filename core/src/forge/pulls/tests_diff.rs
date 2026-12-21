@@ -109,7 +109,7 @@ fn normalize_ws(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn normalize_statement(text: &str) -> String {
+fn normalize_statement(text: &str, rust_lifetimes: bool) -> String {
     let mut out = String::new();
     let mut prev_space = false;
     let mut quote: Option<u8> = None;
@@ -141,21 +141,28 @@ fn normalize_statement(text: &str) -> String {
             continue;
         }
         if ch == '\'' {
-            let rest = &raw[idx..];
-            let is_char_literal = rest.len() >= 3 && (rest[1] == b'\\' || rest[2] == b'\'');
-            if is_char_literal {
+            let is_string_or_char = if rust_lifetimes {
+                let rest = &raw[idx..];
+                rest.len() >= 3 && (rest[1] == b'\\' || rest[2] == b'\'')
+            } else {
+                true
+            };
+            if is_string_or_char {
                 if prev_space {
                     out.push(' ');
                 }
                 quote = Some(b'\'');
-            } else if prev_space && !out.ends_with(['(', '[']) {
+            } else if prev_space && !out.ends_with(['(', '[', '.']) {
                 out.push(' ');
             }
             prev_space = false;
             out.push(ch);
             continue;
         }
-        if prev_space && !matches!(ch, ')' | ']' | ',' | ';') && !out.ends_with(['(', '[']) {
+        if prev_space
+            && !matches!(ch, ')' | ']' | ',' | ';' | '.')
+            && !out.ends_with(['(', '[', '.'])
+        {
             out.push(' ');
         }
         prev_space = false;
@@ -184,18 +191,17 @@ fn mentions_word(line: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return false;
     }
-    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let bytes = line.as_bytes();
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let mut start = 0;
     while let Some(rel) = line[start..].find(needle) {
         let pos = start + rel;
         let end = pos + needle.len();
-        let before_ok = pos == 0 || !is_word(bytes[pos - 1]);
-        let after_ok = end == bytes.len() || !is_word(bytes[end]);
+        let before_ok = line[..pos].chars().next_back().is_none_or(|c| !is_word(c));
+        let after_ok = line[end..].chars().next().is_none_or(|c| !is_word(c));
         if before_ok && after_ok {
             return true;
         }
-        start = pos + 1;
+        start = pos + line[pos..].chars().next().map_or(1, char::len_utf8);
     }
     false
 }
@@ -366,16 +372,21 @@ fn strip_line_comment(line: &str) -> &str {
     line
 }
 
-fn collect_statements(body: &str, is_assertion: impl Fn(&str) -> bool) -> Vec<String> {
+fn collect_statements(
+    body: &str,
+    rust_lifetimes: bool,
+    is_assertion: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let lines: Vec<&str> = body
+        .lines()
+        .map(|raw| strip_line_comment(raw).trim())
+        .filter(|clean| !clean.is_empty())
+        .collect();
     let mut statements = Vec::new();
     let mut current = String::new();
     let mut paren_depth = 0i32;
     let mut active = false;
-    for raw in body.lines() {
-        let clean = strip_line_comment(raw).trim();
-        if clean.is_empty() {
-            continue;
-        }
+    for (idx, clean) in lines.iter().enumerate() {
         if !active {
             if !is_assertion(clean) {
                 continue;
@@ -388,22 +399,18 @@ fn collect_statements(body: &str, is_assertion: impl Fn(&str) -> bool) -> Vec<St
             current.push(' ');
         }
         current.push_str(clean);
-        for b in clean.bytes() {
-            match b {
-                b'(' | b'[' => paren_depth += 1,
-                b')' | b']' => paren_depth -= 1,
-                _ => {}
-            }
-        }
-        if paren_depth <= 0 && (clean.ends_with(';') || paren_depth == 0) {
-            statements.push(normalize_statement(&current));
+        paren_depth += paren_delta(clean);
+        let next_chains = lines.get(idx + 1).is_some_and(|next| next.starts_with('.'));
+        let continues_dot = clean.ends_with('.') || next_chains;
+        if paren_depth <= 0 && !continues_dot {
+            statements.push(normalize_statement(&current, rust_lifetimes));
             active = false;
             current.clear();
             paren_depth = 0;
         }
     }
     if active && !current.is_empty() {
-        statements.push(normalize_statement(&current));
+        statements.push(normalize_statement(&current, rust_lifetimes));
     }
     statements
 }
@@ -540,13 +547,13 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
                 let mut expectations: Vec<String> = attrs
                     .iter()
                     .filter(|a| is_rust_should_panic_attr(a))
-                    .map(|a| normalize_statement(a))
+                    .map(|a| normalize_statement(a, true))
                     .collect();
                 if let Some(rel_brace) = source[line_start..].find('{')
                     && let Some(end) = matching_brace(source, line_start + rel_brace, true)
                 {
                     let body = &source[line_start + rel_brace + 1..end - 1];
-                    expectations.extend(collect_statements(body, is_rust_assertion));
+                    expectations.extend(collect_statements(body, true, is_rust_assertion));
                 }
                 let key = if mods.is_empty() {
                     name.to_owned()
@@ -741,7 +748,7 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
         {
             let body = &source[brace_pos + 1..end - 1];
             body_skip = body.contains("t.skip(") || body.contains("this.skip(");
-            expectations = collect_statements(body, is_js_assertion);
+            expectations = collect_statements(body, false, is_js_assertion);
         }
         let key = if suites.is_empty() {
             name.clone()
@@ -894,14 +901,14 @@ fn collect_python_expectations(body_lines: &[&str]) -> Vec<String> {
         current.push_str(piece);
         depth += paren_delta(piece);
         if depth <= 0 && !continued {
-            statements.push(normalize_statement(&current));
+            statements.push(normalize_statement(&current, false));
             active = false;
             current.clear();
             depth = 0;
         }
     }
     if active && !current.is_empty() {
-        statements.push(normalize_statement(&current));
+        statements.push(normalize_statement(&current, false));
     }
     statements
 }
@@ -987,7 +994,7 @@ fn is_go_assertion(line: &str) -> bool {
 }
 
 fn push_go_expectation(out: &mut Vec<String>, guards: &[(String, usize)], raw_stmt: &str) {
-    let stmt = normalize_statement(raw_stmt);
+    let stmt = normalize_statement(raw_stmt, false);
     if guards.is_empty() {
         out.push(stmt);
     } else {
@@ -1050,7 +1057,7 @@ fn collect_go_expectations(body: &str) -> Vec<String> {
             let head = after_close.strip_prefix("else ").unwrap_or(after_close);
             if let Some(brace_pos) = head.find('{') {
                 combined.push_str(head[..brace_pos].trim());
-                let cond = normalize_statement(&combined);
+                let cond = normalize_statement(&combined, false);
                 let after_brace = head[brace_pos + 1..].trim();
                 let is_single_line = after_brace.ends_with('}');
                 if is_single_line {
@@ -1061,7 +1068,7 @@ fn collect_go_expectations(body: &str) -> Vec<String> {
                         expectations.push(format!(
                             "{} => {}",
                             parts.join(" && "),
-                            normalize_statement(inner)
+                            normalize_statement(inner, false)
                         ));
                     }
                 } else if let Some(rel_brace) = raw.find('{')
@@ -1294,5 +1301,27 @@ mod tests {
         assert_eq!(py.len(), 1);
         assert_eq!(py[0].change, TestChangeKind::Skipped);
         assert_eq!(py[0].test, "TestSuite::test_one");
+    }
+
+    #[test]
+    fn utf8_reasons_chained_js_matchers_and_single_quoted_whitespace_are_safe() {
+        let base = "test('é', () => {\n  expect(actual).toBe('hello  world');\n});\n";
+        let head = "test('é', () => {\n  expect(actual).toBe('hello world');\n});\n";
+        let got = diff_file("utf8.test.ts", base, head, Some("café changed"));
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].change, TestChangeKind::ExpectationChanged);
+        assert_eq!(got[0].reason, None);
+
+        let chain_base = "test('chain', () => {\n  expect(actual)\n    .toBe(1);\n});\n";
+        let chain_head = "test('chain', () => {\n  expect(actual)\n    .toBe(2);\n});\n";
+        let chained = diff_file("chain.test.ts", chain_base, chain_head, None);
+        assert_eq!(chained.len(), 1);
+        assert_eq!(chained[0].change, TestChangeKind::ExpectationChanged);
+
+        let py_base = "def test_ws():\n    assert actual == 'hello  world'\n";
+        let py_head = "def test_ws():\n    assert actual == 'hello world'\n";
+        let py = diff_file("test_ws.py", py_base, py_head, None);
+        assert_eq!(py.len(), 1);
+        assert_eq!(py[0].change, TestChangeKind::ExpectationChanged);
     }
 }
