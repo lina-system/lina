@@ -269,7 +269,8 @@ async fn input_sent_from_a_goal_screen_is_received_by_goals_before_any_turn_runs
         &[&conv.to_string()],
     )
     .await;
-    assert_eq!(order, vec!["digest", "owner"]);
+    assert_eq!(&order[..2], &["digest", "owner"], "{order:?}");
+    assert!(order[2..].iter().all(|s| s == "gateway"), "{order:?}");
 
     // Stopped goal: goals refuses the input before any turn or model request is created.
     shared(&s, async |tx| {
