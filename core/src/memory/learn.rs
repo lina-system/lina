@@ -1551,9 +1551,8 @@ async fn persist_finding_outcome(
         None => None,
     };
 
-    let stored_ver = findings::read_version(tx, finding_id, version).await?;
-    let previous_summary = stored_ver.as_ref().and_then(|v| v.previous_summary.clone());
-
+    // Keep previous_summary only in memory.finding_versions so withdrawing an earlier version's
+    // source never leaves a copied summary inside a later review record.
     let mut summary_obj = json!({
         "finding_id": finding_id,
         "finding_key": finding_key,
@@ -1566,9 +1565,6 @@ async fn persist_finding_outcome(
         "limits": parsed.limits,
         "spans": all_spans,
     });
-    if let Some(prev) = previous_summary {
-        summary_obj["previous_summary"] = json!(prev);
-    }
     if let Some(prop) = proposal_summary {
         summary_obj["proposal"] = prop;
     }

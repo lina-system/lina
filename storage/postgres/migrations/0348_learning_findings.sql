@@ -115,13 +115,14 @@ CREATE TABLE learning.custom_skill_offers (
     finding_id uuid NOT NULL,
     finding_version integer NOT NULL,
     review_id uuid REFERENCES learning.reviews (review_id) ON DELETE RESTRICT,
-    name text NOT NULL CHECK (btrim(name) <> ''),
+    name text NOT NULL,
     summary text NOT NULL,
     state text NOT NULL DEFAULT 'offered' CHECK (state IN ('offered', 'withdrawn')),
     evidence_span_ids bigint[] NOT NULL DEFAULT '{}',
     created_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (agent_id, finding_id),
-    FOREIGN KEY (finding_id, agent_id) REFERENCES memory.findings (finding_id, agent_id) ON DELETE RESTRICT
+    FOREIGN KEY (finding_id, agent_id) REFERENCES memory.findings (finding_id, agent_id) ON DELETE RESTRICT,
+    CHECK (state = 'withdrawn' OR btrim(name) <> '')
 );
 
 SELECT public.lina_apply_agent_rls('learning.custom_skill_offers');
@@ -897,7 +898,7 @@ BEGIN
             PERFORM learning.retract_proposal_cards(v_retracted_todos);
 
             UPDATE learning.custom_skill_offers
-            SET state = 'withdrawn', summary = '', evidence_span_ids = '{}'
+            SET state = 'withdrawn', name = '', summary = '', evidence_span_ids = '{}'
             WHERE finding_id = v_fid;
         ELSE
             -- Withdraw and scrub any proposal or custom-skill offer citing a deleted span even
@@ -920,9 +921,15 @@ BEGIN
             PERFORM learning.retract_proposal_cards(v_retracted_todos);
 
             UPDATE learning.custom_skill_offers
-            SET state = 'withdrawn', summary = '', evidence_span_ids = '{}'
+            SET state = 'withdrawn', name = '', summary = '', evidence_span_ids = '{}'
             WHERE finding_id = v_fid AND evidence_span_ids && v_deleted_spans;
         END IF;
+
+        -- Strip any legacy copied previous_summary from review rows referencing this finding.
+        UPDATE learning.reviews
+        SET finding = finding - 'previous_summary'
+        WHERE finding->>'finding_id' = v_fid::text
+          AND finding ? 'previous_summary';
     END LOOP;
 
     RETURN NULL;

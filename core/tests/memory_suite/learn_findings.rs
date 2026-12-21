@@ -1126,7 +1126,7 @@ async fn withdraw_source_scrubs_diff_previous_summary_and_restore() {
             &[&fid, &rev_id, &vec![sp1, sp2]],
         ).await?;
         tx.execute(
-            "SELECT learning.offer_custom_skill($1, 2, $2, 'wd-skill', 'Offer SECRET-PASSAGE-S1')",
+            "SELECT learning.offer_custom_skill($1, 2, $2, 'wd-SECRET-PASSAGE-S1', 'Offer SECRET-PASSAGE-S1')",
             &[&fid, &rev_id],
         ).await?;
         Ok(fid)
@@ -1208,17 +1208,18 @@ async fn withdraw_source_scrubs_diff_previous_summary_and_restore() {
     eq!(p_state, "withdrawn");
     eq!(p_title, "");
     eq!(p_body, "");
-    let (o_state, o_sum): (String, String) = {
+    let (o_state, o_name, o_sum): (String, String, String) = {
         let row = o
             .query_one(
-                "SELECT state, summary FROM learning.custom_skill_offers WHERE finding_id = $1",
+                "SELECT state, name, summary FROM learning.custom_skill_offers WHERE finding_id = $1",
                 &[&fid],
             )
             .await
             .unwrap();
-        (row.get(0), row.get(1))
+        (row.get(0), row.get(1), row.get(2))
     };
     eq!(o_state, "withdrawn");
+    eq!(o_name, "");
     eq!(o_sum, "");
 }
 
@@ -1692,7 +1693,7 @@ async fn three_source_finding_withdraws_when_all_passages_are_scrubbed_and_keeps
             &[&fid_partial, &rev_id, &vec![sp1, sp2, sp3]],
         ).await?;
         tx.execute(
-            "SELECT learning.offer_custom_skill($1, 1, $2, 'partial-skill', 'Offer citing Dropped step using source one')",
+            "SELECT learning.offer_custom_skill($1, 1, $2, 'partial-source-one-secret', 'Offer citing Dropped step using source one')",
             &[&fid_partial, &rev_id],
         ).await?;
         let fid_clean: Uuid = tx.query_one(
@@ -1804,17 +1805,18 @@ async fn three_source_finding_withdraws_when_all_passages_are_scrubbed_and_keeps
     eq!(pp_title, "");
     eq!(pp_body, "");
     assert!(pp_spans.is_empty());
-    let (po_state, po_sum, po_spans): (String, String, Vec<i64>) = {
+    let (po_state, po_name, po_sum, po_spans): (String, String, String, Vec<i64>) = {
         let r = o
             .query_one(
-                "SELECT state, summary, evidence_span_ids FROM learning.custom_skill_offers WHERE finding_id = $1",
+                "SELECT state, name, summary, evidence_span_ids FROM learning.custom_skill_offers WHERE finding_id = $1",
                 &[&fid_partial],
             )
             .await
             .unwrap();
-        (r.get(0), r.get(1), r.get(2))
+        (r.get(0), r.get(1), r.get(2), r.get(3))
     };
     eq!(po_state, "withdrawn");
+    eq!(po_name, "");
     eq!(po_sum, "");
     assert!(po_spans.is_empty());
 
@@ -1855,10 +1857,215 @@ async fn three_source_finding_withdraws_when_all_passages_are_scrubbed_and_keeps
     };
     eq!(pc_state, "open");
     eq!(pc_spans, vec![sp2, sp3]);
-    let oc_state: String = q1!(
-        o,
-        "SELECT state FROM learning.custom_skill_offers WHERE finding_id = $1",
-        fid_clean
-    );
+    let (oc_state, oc_name): (String, String) = {
+        let r = o
+            .query_one(
+                "SELECT state, name FROM learning.custom_skill_offers WHERE finding_id = $1",
+                &[&fid_clean],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1))
+    };
     eq!(oc_state, "offered");
+    eq!(oc_name, "clean-skill");
+}
+
+#[tokio::test]
+async fn refinement_review_omits_copied_previous_summary_and_withdrawal_strips_legacy_copy() {
+    let db = db_init("learn_prev_sum_review", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+    let conv3 = open_conv(&o, "alpha", "goal").await;
+    let conv4 = open_conv(&o, "alpha", "goal").await;
+
+    let (_, src1, sp1, key1) =
+        seed_source_span(&o, &s, "alpha", conv1, "ps-1", "Source A text", 0, 13).await;
+    let (_, _, sp2, key2) =
+        seed_source_span(&o, &s, "alpha", conv2, "ps-2", "Source B text", 0, 13).await;
+    let (_, _, sp3, key3) =
+        seed_source_span(&o, &s, "alpha", conv3, "ps-3", "Source C text", 0, 13).await;
+    let (_, _, sp4, key4) =
+        seed_source_span(&o, &s, "alpha", conv4, "ps-4", "Source D text", 0, 13).await;
+
+    let magpie1 = Magpie::start(vec![reply(
+        "kept",
+        "pattern_kept",
+        "Initial finding from A and B.",
+        Some(json!({
+            "finding_key": "prev-sum-rule",
+            "title": "Prev sum rule",
+            "summary": "SOURCE-A-SUMMARY-SECRET",
+            "spans": [sp1, sp2]
+        })),
+    )]);
+    let gw1 = lina_core::model::Magpie::new(&magpie1.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let mut t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_785_000_000);
+
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "ps-a",
+        &conv1.to_string(),
+        &key1,
+        "sub:ps:a",
+        "A",
+        &[sp1],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "ps-b",
+            &conv2.to_string(),
+            &key2,
+            "sub:ps:b",
+            "B",
+            &[sp2],
+        )
+        .await
+    );
+    let StepOutcome::Settled(r1) = learn::step_at(&s, &gw1, &agent, t).await.unwrap() else {
+        panic!("expected v1 review");
+    };
+    eq!(r1.status, ReviewStatus::Kept);
+    let fid: Uuid = q1!(
+        o,
+        "SELECT finding_id FROM memory.findings WHERE finding_key = 'prev-sum-rule'"
+    );
+
+    let magpie2 = Magpie::start(vec![reply(
+        "refined",
+        "pattern_refined",
+        "Refined finding from C and D only.",
+        Some(json!({
+            "title": "Prev sum rule",
+            "summary": "CLEAN-CD-SUMMARY",
+            "spans": [sp3, sp4],
+            "refines": {"finding_id": fid, "base_version": 1}
+        })),
+    )]);
+    let gw2 = lina_core::model::Magpie::new(&magpie2.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    t += COOLDOWN;
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "ps-c",
+        &conv3.to_string(),
+        &key3,
+        "sub:ps:c",
+        "C",
+        &[sp3],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "ps-d",
+            &conv4.to_string(),
+            &key4,
+            "sub:ps:d",
+            "D",
+            &[sp4],
+        )
+        .await
+    );
+    let StepOutcome::Settled(r2) = learn::step_at(&s, &gw2, &agent, t).await.unwrap() else {
+        panic!("expected v2 review");
+    };
+    eq!(r2.status, ReviewStatus::Refined);
+
+    // v2 review record must never copy previous_summary; memory.finding_versions keeps it.
+    let v2_review_finding: Value = q1!(
+        o,
+        "SELECT finding FROM learning.reviews WHERE review_id = $1",
+        r2.review_id
+    );
+    assert!(v2_review_finding.get("previous_summary").is_none());
+    assert!(
+        !v2_review_finding
+            .to_string()
+            .contains("SOURCE-A-SUMMARY-SECRET")
+    );
+    let v2_before = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 2).await }.unwrap();
+    eq!(
+        v2_before.previous_summary.as_deref(),
+        Some("SOURCE-A-SUMMARY-SECRET")
+    );
+
+    // Seed a legacy-shaped review row holding a copied previous_summary for defense in depth.
+    let legacy_finding = json!({
+        "finding_id": fid,
+        "version": 2,
+        "summary": "CLEAN-CD-SUMMARY",
+        "previous_summary": "SOURCE-A-SUMMARY-SECRET"
+    });
+    let legacy_rev: Uuid = q1!(
+        o,
+        "INSERT INTO learning.reviews (agent_id, status, reason_code, evidence, rationale, finding, reached_model)
+         VALUES ('alpha', 'refined', 'pattern_refined', '[]'::jsonb, 'legacy', $1, true)
+         RETURNING review_id",
+        legacy_finding
+    );
+
+    crate::forget::insert_turn_msg(
+        &o,
+        conv1,
+        "alpha",
+        "running",
+        "alpha:ps-order",
+        Some("person:owner"),
+        &format!("Forget source:{src1}."),
+    )
+    .await;
+    let order_turn: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:ps-order'"
+    );
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("alpha"),
+        order_turn,
+        &[TargetRef::Source(src1)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    // Finding v2 stays active on C and D, while previous_summary is scrubbed in version history
+    // and stripped from the legacy review row.
+    let f_status: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid
+    );
+    eq!(f_status, "active");
+    let v2_after = sc! { &s, "alpha", |tx| findings::read_version(tx, fid, 2).await }.unwrap();
+    eq!(v2_after.summary, "CLEAN-CD-SUMMARY");
+    assert!(
+        !v2_after
+            .previous_summary
+            .as_deref()
+            .unwrap_or("")
+            .contains("SOURCE-A-SUMMARY-SECRET")
+    );
+    for rev_id in [r2.review_id, legacy_rev] {
+        let finding_json: Value = q1!(
+            o,
+            "SELECT finding FROM learning.reviews WHERE review_id = $1",
+            rev_id
+        );
+        assert!(finding_json.get("previous_summary").is_none());
+        assert!(!finding_json.to_string().contains("SOURCE-A-SUMMARY-SECRET"));
+    }
 }
