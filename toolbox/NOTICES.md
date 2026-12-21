@@ -1,6 +1,6 @@
 # MIT notices of the inherited skill sources
 
-`library/skills/` adapts work-instruction skills from [LilMGenius/paperthin](https://github.com/LilMGenius/paperthin) (`1306ea4a`, v1.0.0) and [cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack) (`eb55343a`, v0.15.50), and `library/workflows/` translates parts of them for conversation turns. Each inherited source keeps its MIT licence below; LINA's own additions and adaptations are under the Sustainable Use License 1.0 ([LICENSE](../LICENSE), [docs/licenses.md](../docs/licenses.md)).
+`toolbox/skills/` adapts work-instruction skills from [LilMGenius/paperthin](https://github.com/LilMGenius/paperthin) (`1306ea4a`, v1.0.0) and [cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack) (`eb55343a`, v0.15.50), and `toolbox/workflows/` translates parts of them for conversation turns. Each inherited source keeps its MIT licence below; LINA's own additions and adaptations are under the Sustainable Use License 1.0 ([LICENSE](../LICENSE), [docs/licenses.md](../docs/licenses.md)).
 
 ## paperthin (`1306ea4a`, v1.0.0)
 

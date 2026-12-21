@@ -10,14 +10,14 @@
 #   lina-node.apparmor
 #   lina-server.service
 #   app/                                            the web app's build
-#   skills/                                         library/skills
+#   skills/                                         toolbox/skills
 #   store/compose.yaml store/initdb/                from storage/postgres
 #   licenses/                                       LICENSES/release-notices.txt for lina-server, and both notice files
 #
 # BINARIES is a folder with lina-core, lina-node and lina-telegram. ENGINE is the lina-agent-runtime binary. APP is the
 # web app's build folder. Fails when a part is missing, so an archive never ships short.
 #
-# PACK_SERVER_SOURCE names the tree that holds services/ and library/skills (default: this repository). Only the
+# PACK_SERVER_SOURCE names the tree that holds services/ and toolbox/skills (default: this repository). Only the
 # tests set it, to pack a small fake tree.
 set -euo pipefail
 umask 022
@@ -42,7 +42,7 @@ for file in "$engine" "$app/index.html" "$crate_notices" "$npm_notices" \
     "$source/storage/postgres/compose.yaml"; do
     [[ -f "$file" ]] || missing+=("$file")
 done
-for dir in "$source/storage/postgres/initdb" "$source/library/skills"; do
+for dir in "$source/storage/postgres/initdb" "$source/toolbox/skills"; do
     [[ -d "$dir" ]] || missing+=("$dir")
 done
 if ((${#missing[@]} > 0)); then
@@ -62,7 +62,7 @@ cp "$source/deploy/server/install.sh" "$source/deploy/server/lina-server.service
 install -m 755 "$source/deploy/server/install-node.sh" "$root/"
 install -m 644 "$source/deploy/server/lina-node.apparmor" "$root/"
 cp -R "$app" "$root/app"
-cp -R "$source/library/skills" "$root/skills"
+cp -R "$source/toolbox/skills" "$root/skills"
 cp "$source/storage/postgres/compose.yaml" "$root/store/"
 cp -R "$source/storage/postgres/initdb" "$root/store/"
 cp "$crate_notices" "$npm_notices" "$root/licenses/"

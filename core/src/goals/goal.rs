@@ -521,6 +521,7 @@ async fn end(
         return Ok(false);
     }
     exec(tx, RETRO, &[&goal.0, &worked, &failed]).await?;
+    super::lessons::record_from_retro(tx, goal, worked, failed).await?;
     event(tx, Kind::Goal, goal.0).await?;
     for row in tx.query(HAND_BACK, &[&goal.0]).await? {
         emit(tx, Kind::Task, row.get(0), Some(row.get(1))).await?;

@@ -53,7 +53,7 @@ The [documentation map](docs/README.md) connects the product design to implement
 | `apps/` | [Owner clients](apps/README.md): shared client (`client/`), web app (`web/`), Even Realities G2 glasses client (`glasses/`), and [native skeleton](apps/native/README.md) (`native/`) |
 | `services/` | [Runtime services and device hosts](services/README.md): `node/` (`lina-node`), `telegram/` (`lina-telegram`), [`helper/macos/`](services/helper/macos/README.md) (`lina-helper`), and `browser/` (`lina-browser-host`) |
 | `contracts/` | [Shared contracts](contracts/README.md): OpenAPI HTTP/WebSocket schemas (`openapi/`), `module-graph.json` DAG, and model effort constants (`models/`) |
-| `library/` | [Built-in library](library/README.md): workflows (`workflows/`), skills (`skills/`), and work kit manifests (`kits/`) |
+| `toolbox/` | [Larnax](toolbox/README.md): workflows (`workflows/`), skills (`skills/`), and work kit manifests (`kits/`) |
 | `deploy/` | Server and node install scripts, systemd unit, AppArmor profile (`server/`), and slot container image (`slot/`) |
 | `docs/` | [Documentation map](docs/README.md), [Core docs](docs/core/README.md), [module map](docs/development/modules.md), [install and upgrade guide](docs/operations/install.md), and [delivery rules](docs/development/delivery.md) |
 | `scripts/` | CI, release, and tooling scripts |
@@ -73,10 +73,10 @@ To change things from the app, register your own device: set `LINA_SERVE_FLAGS=-
 ## Repository
 
 `main` is the default branch and the one trunk; a release is a `v*` tag on it. Every component of `lina-server` and its clients lives in this
-repository: the Rust core (`core/`), storage crate and PostgreSQL migrations (`storage/`), cognition engine (`cognition-engine/`), agent runtime (`agent-runtime/`), shared prompts (`agents/`), shared contracts (`contracts/`), web, glasses, and native clients (`apps/`), runtime services and macOS helper (`services/`), deploy recipes (`deploy/`), built-in library (`library/`), docs (`docs/`), and test suites (`tests/`).
+repository: the Rust core (`core/`), storage crate and PostgreSQL migrations (`storage/`), cognition engine (`cognition-engine/`), agent runtime (`agent-runtime/`), shared prompts (`agents/`), shared contracts (`contracts/`), web, glasses, and native clients (`apps/`), runtime services and macOS helper (`services/`), deploy recipes (`deploy/`), Larnax (`toolbox/`), docs (`docs/`), and test suites (`tests/`).
 
 ## License and contributions
 
-LINA is licensed under the Sustainable Use License 1.0 ([LICENSE](LICENSE)). You may use and modify it for your own internal business, non-commercial or personal use; you may not sell it or offer it as a service to others. Inherited sources (`Hermes Agent`, `paperthin`, `pstack`, `oh-my-pi`), their pinned commits, licences, notice files, and the release archives that carry them are listed in [docs/licenses.md](docs/licenses.md) and [library/NOTICES.md](library/NOTICES.md).
+LINA is licensed under the Sustainable Use License 1.0 ([LICENSE](LICENSE)). You may use and modify it for your own internal business, non-commercial or personal use; you may not sell it or offer it as a service to others. Inherited sources (`Hermes Agent`, `paperthin`, `pstack`, `oh-my-pi`), their pinned commits, licences, notice files, and the release archives that carry them are listed in [docs/licenses.md](docs/licenses.md) and [toolbox/NOTICES.md](toolbox/NOTICES.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report a problem or an idea in this repository's Issues.

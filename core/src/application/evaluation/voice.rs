@@ -1,5 +1,6 @@
 //! `lina-core voice check`: scores an agent's answers against its persona (docs/core/voice.md).
 
+pub mod blind;
 pub(crate) mod checks;
 mod variety;
 
@@ -312,9 +313,9 @@ enum Kind {
     Variety,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Opened {
+pub enum Opened {
     Goal,
     Todo,
 }
@@ -668,6 +669,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         } else {
             AppTools::Cards
         },
+        background: crate::talk::background::Background::default(),
         embed: model.embedding(),
         forge: None,
         home: run.home,
@@ -681,6 +683,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         shells: Shells::default(),
         steers: Steers::default(),
         store,
+        summary_claims: crate::memory::refine::summary::Claims::default(),
         tool_limit: run.tool_limit,
         world_state: Arc::new(crate::world::context::Disabled),
     };

@@ -327,6 +327,7 @@ pub async fn serve_with_routine_clock(
         revoked: watch::Sender::new(HashSet::new()),
         services: Services {
             app_tools: AppTools::All,
+            background: crate::talk::background::Background::default(),
             embed: model.embedding(),
             forge: core.forge.map(Arc::new),
             home: core.home,
@@ -339,6 +340,7 @@ pub async fn serve_with_routine_clock(
             shells: Shells::default(),
             steers: Steers::default(),
             store: core.store,
+            summary_claims: crate::memory::refine::summary::Claims::default(),
             tool_limit: core.tool_limit,
             world_state: Arc::new(crate::world::context::Disabled),
         },
@@ -411,10 +413,16 @@ pub async fn serve_with_routine_clock(
             talk::push_quiet(&app, &mut waiting, turn);
         }
     }
+    match crate::talk::background::recover(&app.services.store).await {
+        Ok(ready) if !ready.is_empty() => app.services.background.notify(),
+        Ok(_) => {}
+        Err(error) => crate::store::report(&error),
+    }
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
     }
     tokio::spawn(push::dispatcher(Arc::clone(&app)));
+    tokio::spawn(talk::background_wakes(Arc::clone(&app)));
     if goal_driver {
         tokio::spawn(talk::goals(Arc::clone(&app)));
     } else {

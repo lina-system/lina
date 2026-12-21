@@ -33,6 +33,29 @@ pub enum IndexError {
     Store(#[from] StoreError),
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum AreaPageError {
+    #[error("{0}")]
+    Mismatch(String),
+    #[error("the area page changed while writing; try again")]
+    Stale,
+    #[error("the area page is not valid UTF-8")]
+    NotUtf8,
+    #[error(transparent)]
+    Index(#[from] IndexError),
+}
+
+pub struct AreaPageWrite {
+    pub path: String,
+    pub commit: Option<String>,
+    pub already_recorded: bool,
+}
+
+/// Shared Brain path for an area, matching `area_records!` and `goals::drift`.
+pub(crate) fn area_path(area: &str) -> String {
+    format!("areas/area-{}.md", page::hex(area.as_bytes()))
+}
+
 pub(crate) fn line_digest(text: &str) -> String {
     page::line_digest(text)
 }
@@ -284,4 +307,65 @@ pub async fn forget_in_file_line(
         .await?;
     index(store, forge, &head).await?;
     Ok(())
+}
+
+/// Appends one owner-grade line citing `msg:<uid>` to the area's shared Brain page and indexes the
+/// resulting commit immediately. Retries once if a concurrent Desk edit moves the file first.
+pub async fn append_area_line(
+    store: &Store,
+    forge: &Git,
+    area: &str,
+    date: &str,
+    uid: &str,
+    text: &str,
+) -> Result<AreaPageWrite, AreaPageError> {
+    let path = area_path(area);
+    for attempt in 0..2 {
+        let (existing, was) = match forge.read_version(BRAIN, None, &path).await {
+            Ok((bytes, oid)) => {
+                let body = String::from_utf8(bytes).map_err(|_| AreaPageError::NotUtf8)?;
+                (Some(body), Some(oid))
+            }
+            Err(ForgeError::Missing) => (None, None),
+            Err(error) if crate::forge::repository_absent(&error) => (None, None),
+            Err(error) => return Err(IndexError::from(error).into()),
+        };
+        let Some(updated) = page::append_area_line(existing.as_deref(), area, date, uid, text)
+            .map_err(AreaPageError::Mismatch)?
+        else {
+            let head = forge.head(BRAIN).await.map_err(IndexError::from)?;
+            if let Some(head) = &head {
+                index(store, forge, head).await?;
+            }
+            return Ok(AreaPageWrite {
+                path,
+                commit: head,
+                already_recorded: true,
+            });
+        };
+        match forge
+            .replace(
+                BRAIN,
+                &path,
+                updated.into_bytes(),
+                was.as_deref(),
+                &Author::core(),
+                &format!("Record owner intent for {area}"),
+            )
+            .await
+        {
+            Ok((head, _)) => {
+                index(store, forge, &head).await?;
+                return Ok(AreaPageWrite {
+                    path,
+                    commit: Some(head),
+                    already_recorded: false,
+                });
+            }
+            Err(ForgeError::Stale(_)) if attempt == 0 => continue,
+            Err(ForgeError::Stale(_)) => return Err(AreaPageError::Stale),
+            Err(error) => return Err(IndexError::from(error).into()),
+        }
+    }
+    Err(AreaPageError::Stale)
 }

@@ -4,10 +4,89 @@
 use std::collections::HashMap;
 
 use tokio_postgres::Row;
+use uuid::Uuid;
 
-use crate::store::{StoreError, Transaction};
+use crate::goals::handoff;
+use crate::store::{AgentId, StoreError, Transaction};
 
 pub(crate) use super::{Turn, agent, words};
+
+pub(crate) struct EndedHandoff {
+    pub task_id: Uuid,
+    pub n: i32,
+    pub title: String,
+    pub doer: String,
+    pub brief: String,
+    pub done_when: String,
+    pub linked_state: String,
+    pub why_line: String,
+    pub task_line: String,
+    pub parent_conversation: Uuid,
+    pub message_id: i64,
+    pub date: String,
+    pub outcome_text: String,
+    pub end_line: String,
+}
+
+const HANDOFF_ROW: &str = "SELECT m.message_id, coalesce(m.content, ''),
+        to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $3::text, 'YYYY-MM-DD')
+    FROM talk.messages AS m
+    WHERE m.agent_id = $1
+      AND m.conversation_id = $2
+      AND m.role = 'user'
+      AND m.speaker = 'gateway'
+      AND m.forgotten_at IS NULL
+      AND m.native ? 'digest'
+      AND strpos(coalesce(m.content, ''), $4) > 0
+    ORDER BY m.message_id ASC";
+
+/// Returns the first unmarked ended handed part for `agent` that has a live goal-digest row
+/// telling `agent` how it ended, citing the earliest such row.
+pub(crate) async fn next_ended_handoff(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    timezone: &str,
+    marked: impl Fn(Uuid, &str, &str, &str) -> bool,
+) -> Result<Option<EndedHandoff>, StoreError> {
+    for part in handoff::ended_parts(tx, agent).await? {
+        if marked(
+            part.task_id,
+            &part.linked_state,
+            &part.why_line,
+            &part.task_line,
+        ) {
+            continue;
+        }
+        let conv = part.parent_conversation.to_string();
+        let needle = part.end_line();
+        let rows = tx
+            .query(HANDOFF_ROW, &[&agent.as_str(), &conv, &timezone, &needle])
+            .await?;
+        for row in rows {
+            let content: String = row.get(1);
+            if let Some(end_line) = part.matches_row(&content) {
+                let outcome_text = part.outcome_text();
+                return Ok(Some(EndedHandoff {
+                    task_id: part.task_id,
+                    n: part.n,
+                    title: part.title,
+                    doer: part.doer,
+                    brief: part.brief,
+                    done_when: part.done_when,
+                    linked_state: part.linked_state,
+                    why_line: part.why_line,
+                    task_line: part.task_line,
+                    parent_conversation: part.parent_conversation,
+                    message_id: row.get(0),
+                    date: row.get(2),
+                    outcome_text,
+                    end_line,
+                }));
+            }
+        }
+    }
+    Ok(None)
+}
 
 /// Returns the current `message_id:xmin` revision for each non-forgotten message visible to the caller's scope.
 pub(crate) async fn live_revisions(
@@ -95,6 +174,62 @@ pub(crate) const KEPT: &str =
     "SELECT message_id, uid, content, ts, observed_at, author, conversation_id
     FROM talk.messages WHERE source = 'messages' AND forgotten_at IS NULL";
 
+pub(crate) struct OwnerMessage {
+    pub uid: String,
+    pub conversation_id: String,
+    pub words: Option<String>,
+    pub date: String,
+    pub ref_item: Option<String>,
+}
+
+// In a goal session, a message told from the app conversation carries `native->>'told'`.
+const TURN_OWNER_MESSAGE: &str = "SELECT m.uid, m.conversation_id,
+        (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
+         FROM jsonb_array_elements(m.native #> '{input,parts}') WITH ORDINALITY AS p(part, n)
+         WHERE part->>'type' = 'text'),
+        to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $4::text, 'YYYY-MM-DD'),
+        CASE WHEN m.native #>> '{ref,kind}' = 'item' THEN m.native #>> '{ref,id}' END
+    FROM talk.messages AS m
+    WHERE m.agent_id = $2
+      AND (m.turn_id = $1 OR ($3::text IS NOT NULL AND m.native ->> 'told' = $1::text AND m.native #>> '{ref,id}' = $3))
+      AND m.role = 'user' AND m.speaker = 'owner' AND m.grade = 'owner' AND m.forgotten_at IS NULL
+      AND NOT m.native ? 'answers'
+    ORDER BY (m.turn_id = $1) DESC, m.message_id DESC
+    LIMIT 1
+    FOR UPDATE OF m";
+
+const MESSAGE_LIVE: &str = "SELECT EXISTS (
+    SELECT FROM talk.messages
+    WHERE agent_id = $1 AND uid = $2 AND forgotten_at IS NULL
+)";
+
+pub(crate) async fn turn_owner_message(
+    tx: &Transaction<'_>,
+    turn: uuid::Uuid,
+    agent: &str,
+    told_goal: Option<&str>,
+    timezone: &str,
+) -> Result<Option<OwnerMessage>, StoreError> {
+    Ok(tx
+        .query_opt(TURN_OWNER_MESSAGE, &[&turn, &agent, &told_goal, &timezone])
+        .await?
+        .map(|row| OwnerMessage {
+            uid: row.get(0),
+            conversation_id: row.get(1),
+            words: row.get(2),
+            date: row.get(3),
+            ref_item: row.get(4),
+        }))
+}
+
+pub(crate) async fn message_live(
+    tx: &Transaction<'_>,
+    agent: &str,
+    uid: &str,
+) -> Result<bool, StoreError> {
+    Ok(tx.query_one(MESSAGE_LIVE, &[&agent, &uid]).await?.get(0))
+}
+
 pub(crate) const MESSAGE_TEXT: &str = "SELECT message_id, content FROM talk.messages";
 
 /// Pick the newest revision before filtering forgotten messages so an old revision cannot return.
@@ -126,6 +261,18 @@ pub(crate) const EMBEDDABLE: &str =
      FROM talk.messages WHERE role IN ('user', 'assistant') AND content <> '' AND forgotten_at IS NULL";
 
 pub(crate) const TURNS: &str = "SELECT turn_id, conversation_id, seq, state FROM talk.turns";
+pub(crate) const LIVE_TURNS: &str = "SELECT t.conversation_id, t.seq
+    FROM talk.turns AS t
+    WHERE EXISTS (SELECT FROM talk.messages AS m
+                  WHERE m.turn_id = t.turn_id AND m.forgotten_at IS NULL)";
+pub(crate) const LAST_PROMPT_TOKENS: &str = "SELECT c.conversation_id,
+        (SELECT (last.usage ->> 'prompt_tokens')::numeric::bigint
+         FROM talk.turns AS last
+         WHERE last.conversation_id = c.conversation_id
+             AND jsonb_typeof(last.usage -> 'prompt_tokens') = 'number'
+         ORDER BY last.seq DESC LIMIT 1)
+    FROM talk.conversations AS c
+    WHERE c.kind = 'app'";
 pub(crate) const TURN_SIZE: &str = "SELECT coalesce(sum(coalesce(length(m.content), 0) + coalesce(length(m.tool_calls::text), 0)), 0)::bigint
          FROM talk.messages AS m WHERE m.turn_id = p.turn_id";
 pub(crate) const GAP: &str = "SELECT FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id

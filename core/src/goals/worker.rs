@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn a_task_naming_the_research_entry_skill_gets_the_research_kit() {
         let folder =
-            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills")).unwrap();
+            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills")).unwrap();
         let research = kit(&folder, Task::Other, &["research-report".into()]).unwrap();
         let mut names: Vec<&str> = research
             .skills
@@ -346,7 +346,7 @@ mod tests {
     #[test]
     fn a_task_naming_the_operations_entry_skill_gets_the_operations_kit_and_never_two_kits() {
         let folder =
-            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills")).unwrap();
+            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills")).unwrap();
         let operations = kit(&folder, Task::Other, &["operations-change".into()]).unwrap();
         let mut names: Vec<&str> = operations
             .skills
@@ -390,7 +390,7 @@ mod tests {
 
     #[test]
     fn the_library_supplies_different_kits_at_one_version() {
-        let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills");
+        let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
         let folder = Folder::read(&library).unwrap();
         let code = kit(&folder, Task::Code, &[]).unwrap();
         let other = kit(&folder, Task::Other, &[]).unwrap();

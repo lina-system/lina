@@ -332,7 +332,14 @@ async fn give(
     folder: Option<&Folder>,
     files: Option<String>,
     mut claimed: Claimed,
-) -> Result<Option<(Given, Vec<secrets::Entry>)>, StoreError> {
+) -> Result<
+    Option<(
+        Given,
+        Vec<secrets::Entry>,
+        Vec<goals::lessons::LessonReceipt>,
+    )>,
+    StoreError,
+> {
     let entries = std::mem::take(&mut claimed.secrets);
     // Before any vault read: no value is resolved for a run that cannot be given it.
     if let Some(entry) = entries.iter().find(|e| e.file) {
@@ -373,8 +380,9 @@ async fn give(
     } else {
         None
     };
-    let (brief, rule_receipts, requires_proof) = if let Some(script) = shell_script {
-        (script.to_owned(), Vec::new(), false)
+    let (brief, rule_receipts, lesson_receipts, requires_proof) = if let Some(script) = shell_script
+    {
+        (script.to_owned(), Vec::new(), Vec::new(), false)
     } else {
         let handoff = Handoff::of(tx, claimed.task).await?;
         let agent_id = AgentId::new(agent.clone());
@@ -389,6 +397,12 @@ async fn give(
         } else {
             format!("\n\n{rules_section}")
         };
+        let (lessons_section, lesson_receipts) = goals::lessons::for_run(tx, claimed.task).await?;
+        let lessons_block = if lessons_section.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n{lessons_section}")
+        };
         // Only a worker engine run keeps and sends a progress file and declares its acts, so only it reads them back.
         let resumed = if engine {
             goals::progress::resume_note(tx, claimed.task, claimed.run).await?
@@ -401,6 +415,7 @@ async fn give(
             + "\n\n"
             + &claimed.brief
             + &rules_block
+            + &lessons_block
             + &guidance::rules(task, engine)
             + &after_note(&after_rows);
         if let Some(diff) = &review {
@@ -415,7 +430,12 @@ async fn give(
                 diff.head
             );
         }
-        (brief, rule_receipts, handoff.requires_proof())
+        (
+            brief,
+            rule_receipts,
+            lesson_receipts,
+            handoff.requires_proof(),
+        )
     };
     let (skills, worker) = if shell || (!engine && claimed.skills.is_empty()) {
         (None, None)
@@ -558,7 +578,7 @@ async fn give(
             hosts,
         },
     };
-    Ok(Some((given, entries)))
+    Ok(Some((given, entries, lesson_receipts)))
 }
 
 /// Reads secrets outside any transaction so slow vaults hold no lock, then records usage under the claim.
@@ -1397,14 +1417,16 @@ async fn poll(
     if !supports_device && let Some(selected) = selection.take() {
         app.prompts.remove(selected.id);
     }
-    let run = match run {
-        Some((given, entries)) => match fill(&app, given).await? {
-            Some(given) => handed(&app, given, &entries).await?,
-            None => None,
-        },
-        None => None,
+    let (mut run, lesson_receipts) = match run {
+        Some((given, entries, receipts)) => {
+            let given = match fill(&app, given).await? {
+                Some(given) => handed(&app, given, &entries).await?,
+                None => None,
+            };
+            (given, receipts)
+        }
+        None => (None, Vec::new()),
     };
-    let mut run = run;
     // Older nodes treat a host alone as permission for every write.
     if headers.get("x-lina-write-policy").is_none_or(|v| v != "1")
         && let Some(given) = &mut run
@@ -1476,7 +1498,11 @@ async fn poll(
     if let Some(given) = &run
         && !app
             .shared(async |tx| {
-                goals::runtime::authorized(tx, machine.0, given.run, given.claim).await
+                if !goals::runtime::authorized(tx, machine.0, given.run, given.claim).await? {
+                    return Ok(false);
+                }
+                goals::lessons::record_run(tx, RunId(given.run), &lesson_receipts).await?;
+                Ok(true)
             })
             .await?
     {

@@ -235,3 +235,95 @@ async fn rows_at_the_same_2048_distance_come_back_in_one_order_and_a_nearly_as_n
     assert_eq!(first.len(), 24);
     assert!(seen.iter().all(|found| found == first));
 }
+
+#[tokio::test]
+async fn a_line_leaving_current_or_contested_loses_its_vectors_at_both_widths() {
+    let (db, owner) = open_owner("vectors_inactive_lines").await;
+    db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    let alpha = agent(&db, "alpha").await;
+    let page: String = one(&alpha, "SELECT memory.page_of('person:owner', false)", &[]).await;
+    let source: i64 = one(
+        &owner,
+        "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256)
+            VALUES ('alpha:src', 'agent', 'alpha', 'agent', 'user', 'owner', 'fact source', 'x')
+            RETURNING message_id",
+        &[],
+    )
+    .await;
+    let remember = "SELECT line_id FROM memory.remember_line($1, current_date, $2, $3, $4, NULL)";
+    let first: i64 = one(
+        &alpha,
+        remember,
+        &[&page, &"the kayak is in the shed", &source, &None::<i64>],
+    )
+    .await;
+    let east: i64 = one(
+        &alpha,
+        "SELECT memory.add_line($1, NULL, current_date, 'the den is east', ARRAY[$2::bigint])",
+        &[&page, &source],
+    )
+    .await;
+    let west: i64 = one(
+        &alpha,
+        "SELECT memory.add_line($1, NULL, current_date, 'the den is west', ARRAY[$2::bigint])",
+        &[&page, &source],
+    )
+    .await;
+    run(
+        &alpha,
+        "SELECT memory.contest_lines($1, $2, ARRAY[$3::bigint])",
+        &[&east, &west, &source],
+    )
+    .await;
+    let put = |width: i32| {
+        format!(
+            "SELECT memory.put_vector('line', $1, 'm',
+                (SELECT array_agg((n = 1)::int::real ORDER BY n)::vector FROM generate_series(1, {width}) AS n),
+                md5((SELECT text FROM memory.lines WHERE line_id = $1)))"
+        )
+    };
+    for line in [first, east, west] {
+        run(&alpha, &put(1024), &[&line]).await;
+        run(&alpha, &put(2048), &[&line]).await;
+    }
+    let count_both = async |line: i64| -> (i64, i64) {
+        (
+            one(
+                &owner,
+                "SELECT count(*) FROM memory.embeddings WHERE kind = 'line' AND item_id = $1",
+                &[&line],
+            )
+            .await,
+            one(
+                &owner,
+                "SELECT count(*) FROM memory.embeddings_2048 WHERE kind = 'line' AND item_id = $1",
+                &[&line],
+            )
+            .await,
+        )
+    };
+    for line in [first, east, west] {
+        assert_eq!(count_both(line).await, (1, 1), "before change for {line}");
+    }
+    let _replacement: i64 = one(
+        &alpha,
+        remember,
+        &[&page, &"the kayak is on the trailer", &source, &Some(first)],
+    )
+    .await;
+    assert!(
+        one::<bool>(
+            &alpha,
+            "SELECT memory.end_line($1, 'cancelled', ARRAY[$2::bigint])",
+            &[&east, &source],
+        )
+        .await
+    );
+    assert_eq!(count_both(first).await, (0, 0), "replaced line vectors");
+    assert_eq!(count_both(east).await, (0, 0), "ended line vectors");
+    assert_eq!(
+        count_both(west).await,
+        (1, 1),
+        "partner returned to current keeps vectors"
+    );
+}
