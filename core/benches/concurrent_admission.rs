@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::{self, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -120,8 +120,8 @@ impl Options {
         let max_turns_per_agent = o
             .cold_waves
             .saturating_add(o.warm_waves)
-            .saturating_mul(6)
-            .saturating_add(16);
+            .saturating_mul(4)
+            .saturating_add(4);
         o.rounds_reserved = max_turns_per_agent;
         if o.corpus > i32::MAX as usize {
             usage("--corpus may be at most 2147483647");
@@ -1079,13 +1079,57 @@ fn merge_pool(dst: &mut PoolSampleStats, src: PoolSampleStats) {
     }
 }
 
+#[derive(Default)]
+struct RoundCounter(Mutex<HashMap<String, usize>>);
+
+impl RoundCounter {
+    fn next(&self, agent: &str) -> usize {
+        let mut map = self.0.lock().unwrap();
+        let slot = map.entry(agent.to_owned()).or_insert(0);
+        let value = *slot;
+        *slot += 1;
+        value
+    }
+}
+
+async fn wait_for_first_arrivals(
+    gw_state: &Arc<Mutex<GatewayState>>,
+    want: usize,
+    prefix: Option<&str>,
+) -> Result<(), String> {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    loop {
+        let count = {
+            let st = gw_state.lock().unwrap();
+            match prefix {
+                Some(p) => st
+                    .first_arrival_order
+                    .iter()
+                    .filter(|t| t.starts_with(p))
+                    .count(),
+                None => st.first_arrival_order.len(),
+            }
+        };
+        if count >= want {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            let seen = gw_state.lock().unwrap().first_arrival_order.clone();
+            return Err(format!(
+                "timed out waiting for {want} gated model arrivals (prefix={prefix:?}); seen={seen:?}"
+            ));
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 struct BurstCtx<'a> {
     core: &'a BenchCore,
     store: &'a Store,
     gw: &'a Magpie,
     gw_state: &'a Arc<Mutex<GatewayState>>,
     owner_dsn: &'a str,
-    round_seq: &'a AtomicUsize,
+    rounds: &'a RoundCounter,
     options: &'a Options,
 }
 
@@ -1106,7 +1150,7 @@ async fn run_burst_wave(
         gw,
         gw_state,
         owner_dsn,
-        round_seq,
+        rounds,
         options,
     } = ctx;
     let engine_limit = options.engine_limit;
@@ -1132,7 +1176,12 @@ async fn run_burst_wave(
     {
         let mut st = gw_state.lock().unwrap();
         for &agent in agents {
-            let r = round_seq.fetch_add(1, Ordering::Relaxed);
+            let r = rounds.next(agent);
+            assert!(
+                r < options.rounds_reserved,
+                "agent {agent} exceeded reserved rounds ({})",
+                options.rounds_reserved
+            );
             let word = format!("plot{r:04}");
             let tag = format!("{label}:{agent}:{r}");
             if plain {
@@ -1170,7 +1219,10 @@ async fn run_burst_wave(
     let gate_err = if !plain && n >= engine_limit {
         let want_run = engine_limit.min(n);
         let want_wait = n.saturating_sub(engine_limit);
-        let res = wait_counts(&core.api, want_run, want_wait).await;
+        let res = match wait_counts(&core.api, want_run, want_wait).await {
+            Ok(()) => wait_for_first_arrivals(gw_state, want_run, None).await,
+            Err(err) => Err(err),
+        };
         if hold_ms > 0 {
             tokio::time::sleep(Duration::from_millis(hold_ms)).await;
         }
@@ -1261,7 +1313,6 @@ struct PhaseEnv<'a> {
     script_dir: &'a Path,
     real_runtime: &'a Path,
     options: &'a Options,
-    round_seq: &'a AtomicUsize,
 }
 
 async fn verify_turn_reply(store: &Store, agent: &str, expected: &str) -> Result<(), String> {
@@ -1308,11 +1359,12 @@ async fn run_mixed_phase(
     let gw_state = Arc::new(Mutex::new(GatewayState::default()));
     let gw = make_gateway(Arc::clone(&gw_state));
 
+    let rounds = RoundCounter::default();
     let mut routine_specs = Vec::new();
     {
         let mut st = gw_state.lock().unwrap();
         for &agent in &ROUTINE_AGENTS {
-            let r = env.round_seq.fetch_add(1, Ordering::Relaxed);
+            let r = rounds.next(agent);
             let word = format!("plot{r:04}");
             let tag = format!("mixed:routine:{agent}:{r}");
             st.word_by_tag.insert(tag.clone(), word.clone());
@@ -1336,11 +1388,7 @@ async fn run_mixed_phase(
             .unwrap();
     }
 
-    let home = tmp().join(format!(
-        "concurrent-bench-mixed-{}-{}",
-        process::id(),
-        env.round_seq.load(Ordering::Relaxed)
-    ));
+    let home = tmp().join(format!("concurrent-bench-mixed-{}", process::id()));
     let _ = fs::remove_dir_all(&home);
     let timing_dir = home.join("engine/bench-timing");
     fs::create_dir_all(&timing_dir).unwrap();
@@ -1361,10 +1409,18 @@ async fn run_mixed_phase(
     let mut person_won_next = false;
     let mut queued_routine_completed = false;
 
-    if let Err(err) = wait_counts(&core.api, env.options.engine_limit, 1).await {
+    let occupying_ready = match wait_counts(&core.api, env.options.engine_limit, 1).await {
+        Ok(()) => {
+            wait_for_first_arrivals(&gw_state, env.options.engine_limit, Some("mixed:routine:"))
+                .await
+        }
+        Err(err) => Err(err),
+    };
+    if let Err(err) = occupying_ready {
         person_samples.errors.push(err);
+        gw_state.lock().unwrap().release_everything();
     } else {
-        let pr = env.round_seq.fetch_add(1, Ordering::Relaxed);
+        let pr = rounds.next(MIXED_PERSON);
         let pword = format!("plot{pr:04}");
         let ptag = format!("mixed:person:{MIXED_PERSON}:{pr}");
         {
@@ -1380,17 +1436,19 @@ async fn run_mixed_phase(
         });
         if let Err(err) = wait_counts(&core.api, env.options.engine_limit, 2).await {
             person_samples.errors.push(err);
+            gw_state.lock().unwrap().release_everything();
+            let _ = person_task.await;
         } else {
             if env.options.hold_ms > 0 {
                 tokio::time::sleep(Duration::from_millis(env.options.hold_ms)).await;
             }
-            let first_arrived = gw_state
-                .lock()
-                .unwrap()
-                .first_arrival_order
-                .first()
-                .cloned();
-            let before_release = gw_state.lock().unwrap().first_arrival_order.len();
+            let (first_arrived, before_release) = {
+                let st = gw_state.lock().unwrap();
+                (
+                    st.first_arrival_order.first().cloned(),
+                    st.first_arrival_order.len(),
+                )
+            };
             if let Some(tag) = first_arrived {
                 gw_state.lock().unwrap().release_one(&tag);
             }
@@ -1526,8 +1584,8 @@ async fn verify_invariants(
     engine_limit: usize,
     corpus: usize,
     rounds_reserved: usize,
-    round_seq: &AtomicUsize,
 ) -> Value {
+    let rounds = RoundCounter::default();
     let mut errors = Vec::new();
     let agents: Vec<&str> = BURST_AGENTS
         .iter()
@@ -1546,10 +1604,7 @@ async fn verify_invariants(
     let mut core = BenchCore::start(db, &gw, home.clone(), &proxy, engine_limit, false);
 
     // 1. One conversation still runs one turn (after_this: true).
-    let (r1, r2) = (
-        round_seq.fetch_add(1, Ordering::Relaxed),
-        round_seq.fetch_add(1, Ordering::Relaxed),
-    );
+    let (r1, r2) = (rounds.next(SERIAL_AGENT), rounds.next(SERIAL_AGENT));
     let (t1, t2) = (format!("inv:serial:1:{r1}"), format!("inv:serial:2:{r2}"));
     {
         let mut st = gw_state.lock().unwrap();
@@ -1570,6 +1625,7 @@ async fn verify_invariants(
         .await
     });
     let _ = wait_counts(&core.api, 1, 0).await;
+    let _ = wait_for_first_arrivals(&gw_state, 1, None).await;
     let a2 = core.agents.clone();
     let t2c = t2.clone();
     let h2 = tokio::spawn(async move {
@@ -1612,7 +1668,7 @@ async fn verify_invariants(
     gw_state.lock().unwrap().reset_wave();
     let mut fill_handles = Vec::new();
     for (i, &agent) in BURST_AGENTS.iter().enumerate().take(engine_limit) {
-        let r = round_seq.fetch_add(1, Ordering::Relaxed);
+        let r = rounds.next(agent);
         let tag = format!("inv:cancel:fill:{i}:{r}");
         {
             let mut st = gw_state.lock().unwrap();
@@ -1631,9 +1687,13 @@ async fn verify_invariants(
         }));
     }
     let cancel_agent = BURST_AGENTS[engine_limit];
-    let rc = round_seq.fetch_add(1, Ordering::Relaxed);
+    let rc = rounds.next(cancel_agent);
     let ctag = format!("inv:cancel:wait:{rc}");
-    let c_ok = if wait_counts(&core.api, engine_limit, 0).await.is_ok() {
+    let holders_ready = match wait_counts(&core.api, engine_limit, 0).await {
+        Ok(()) => wait_for_first_arrivals(&gw_state, engine_limit, None).await,
+        Err(err) => Err(err),
+    };
+    let c_ok = if holders_ready.is_ok() {
         let a_url = core.agents.clone();
         let ctag_c = ctag.clone();
         let ca = cancel_agent.to_owned();
@@ -1698,7 +1758,7 @@ async fn verify_invariants(
     bad_core.terminate();
 
     let mut rec_core = BenchCore::start(db, &gw, home.clone(), &proxy, engine_limit, false);
-    let rr = round_seq.fetch_add(1, Ordering::Relaxed);
+    let rr = rounds.next(SERIAL_AGENT);
     let rtag = format!("inv:recover:{rr}");
     gw_state.lock().unwrap().reset_wave();
     gw_state
@@ -1804,10 +1864,10 @@ fn compare(before: &Value, after: &Value) -> String {
 }
 
 async fn run(o: Options, real_runtime: PathBuf) -> Value {
-    let round_seq = AtomicUsize::new(0);
+    let rounds = RoundCounter::default();
     let mut classes: BTreeMap<String, StageSamples> = BTreeMap::new();
     let mut pool_by_class: BTreeMap<String, PoolSampleStats> = BTreeMap::new();
-    let mut natives_after_cold = 0usize;
+    let mut natives_after_cold: BTreeMap<String, usize> = BTreeMap::new();
 
     let db_main = database("concurrent_admission");
     let main_store = Store::connect(&db_main.app_dsn(), 2).await.unwrap();
@@ -1828,24 +1888,28 @@ async fn run(o: Options, real_runtime: PathBuf) -> Value {
     ];
 
     for wave in 0..o.cold_waves {
-        let home = tmp().join(format!("concurrent-bench-cold-{}-{wave}", process::id()));
-        let _ = fs::remove_dir_all(&home);
-        let timing_dir = home.join("engine/bench-timing");
-        fs::create_dir_all(&timing_dir).unwrap();
-        let proxy = write_proxy_script(&script_dir, &real_runtime, &timing_dir);
-        let mut core = BenchCore::start(&db_main, &gw, home.clone(), &proxy, o.engine_limit, true);
-        let owner_dsn = db_main.owner_dsn();
-        let ctx = BurstCtx {
-            core: &core,
-            store: &main_store,
-            gw: &gw,
-            gw_state: &gw_state,
-            owner_dsn: &owner_dsn,
-            round_seq: &round_seq,
-            options: &o,
-        };
         for &(name, count, plain) in &scenarios {
             let class = format!("cold_{name}");
+            let home = tmp().join(format!(
+                "concurrent-bench-cold-{name}-{}-{wave}",
+                process::id()
+            ));
+            let _ = fs::remove_dir_all(&home);
+            let timing_dir = home.join("engine/bench-timing");
+            fs::create_dir_all(&timing_dir).unwrap();
+            let proxy = write_proxy_script(&script_dir, &real_runtime, &timing_dir);
+            let mut core =
+                BenchCore::start(&db_main, &gw, home.clone(), &proxy, o.engine_limit, true);
+            let owner_dsn = db_main.owner_dsn();
+            let ctx = BurstCtx {
+                core: &core,
+                store: &main_store,
+                gw: &gw,
+                gw_state: &gw_state,
+                owner_dsn: &owner_dsn,
+                rounds: &rounds,
+                options: &o,
+            };
             let (s, p) = run_burst_wave(
                 &ctx,
                 BurstSpec {
@@ -1857,11 +1921,11 @@ async fn run(o: Options, real_runtime: PathBuf) -> Value {
             )
             .await;
             merge_stage(classes.entry(class.clone()).or_default(), s);
-            merge_pool(pool_by_class.entry(class).or_default(), p);
+            merge_pool(pool_by_class.entry(class.clone()).or_default(), p);
+            natives_after_cold.insert(class, file_count(&home.join("engine/natives")));
+            core.terminate();
+            let _ = fs::remove_dir_all(&home);
         }
-        natives_after_cold = file_count(&home.join("engine/natives"));
-        core.terminate();
-        let _ = fs::remove_dir_all(&home);
     }
 
     let warm_home = tmp().join(format!("concurrent-bench-warm-{}", process::id()));
@@ -1885,7 +1949,7 @@ async fn run(o: Options, real_runtime: PathBuf) -> Value {
             gw: &gw,
             gw_state: &gw_state,
             owner_dsn: &owner_dsn,
-            round_seq: &round_seq,
+            rounds: &rounds,
             options: &o,
         };
         // Untimed warmup wave fills engine/natives and caches.
@@ -1924,7 +1988,6 @@ async fn run(o: Options, real_runtime: PathBuf) -> Value {
         script_dir: &script_dir,
         real_runtime: &real_runtime,
         options: &o,
-        round_seq: &round_seq,
     };
     let (mixed_p, mixed_r, mixed_pool, person_won_next, queued_routine_completed) =
         run_mixed_phase(&db_mixed, &phase_env).await;
@@ -1944,7 +2007,6 @@ async fn run(o: Options, real_runtime: PathBuf) -> Value {
             o.engine_limit,
             o.corpus,
             o.rounds_reserved,
-            &round_seq,
         )
         .await;
         inv["person_took_next_place"] = json!(person_won_next);

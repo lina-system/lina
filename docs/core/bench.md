@@ -72,7 +72,7 @@ Pass `--compare concurrent.json` on a later run to print p50 and p95 deltas per 
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--cold-waves N` | 1 | Cold waves run on a fresh `LINA_HOME` with an unshared empty `engine/natives` directory. |
+| `--cold-waves N` | 1 | Cold waves; each cold scenario runs on its own fresh `LINA_HOME` with an unshared empty `engine/natives` directory. |
 | `--warm-waves N` | 3 | Warm waves run after one untimed warmup wave on a reused `LINA_HOME`. |
 | `--corpus N` | 5000 | Memory lines seeded for each agent before its wave runs. |
 | `--engine-limit N` | 4 | Concurrent engine places passed to `lina-core serve` (`DEFAULT_ENGINE_LIMIT`). |
