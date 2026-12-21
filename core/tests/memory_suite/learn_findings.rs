@@ -1666,7 +1666,10 @@ async fn three_source_finding_withdraws_when_all_passages_are_scrubbed_and_keeps
         {"id":"step:1","field":"step","text":"Dropped step using source one","by":"review","span_ids":[sp1, sp2]},
         {"id":"step:2","field":"step","text":"Surviving step using two and three","by":"review","span_ids":[sp2, sp3]},
     ]);
-    let (fid_all, fid_partial): (Uuid, Uuid) = sc! { &s, "alpha", |tx| {
+    let clean = json!([
+        {"id":"summary","field":"summary","text":"Clean two-source summary","by":"review","span_ids":[sp2, sp3]},
+    ]);
+    let (fid_all, fid_partial, fid_clean): (Uuid, Uuid, Uuid) = sc! { &s, "alpha", |tx| {
         let rev_id: Uuid = tx.query_one(
             "INSERT INTO learning.reviews (status, reason_code, evidence, rationale, reached_model)
              VALUES ('kept', 'pattern_kept', '[]'::jsonb, 'ok', true) RETURNING review_id",
@@ -1677,7 +1680,7 @@ async fn three_source_finding_withdraws_when_all_passages_are_scrubbed_and_keeps
             &[&all_three, &rev_id],
         ).await?.get(0);
         tx.execute(
-            "SELECT * FROM learning.upsert_proposal($1, 'branch_pr', 'org/repo', 'library/skills/all/SKILL.md', false, 'All proposal', 'Body', $2, $3)",
+            "SELECT * FROM learning.upsert_proposal($1, 'public_issue', 'lina-system/lina', NULL, true, 'All public proposal', 'Source one secret in body', $2, $3)",
             &[&fid_all, &rev_id, &vec![sp1, sp2, sp3]],
         ).await?;
         let fid_partial: Uuid = tx.query_one(
@@ -1685,11 +1688,40 @@ async fn three_source_finding_withdraws_when_all_passages_are_scrubbed_and_keeps
             &[&partial, &rev_id],
         ).await?.get(0);
         tx.execute(
-            "SELECT * FROM learning.upsert_proposal($1, 'branch_pr', 'org/repo', 'library/skills/part/SKILL.md', false, 'Partial proposal', 'Body', $2, $3)",
+            "SELECT * FROM learning.upsert_proposal($1, 'public_issue', 'lina-system/lina', NULL, true, 'Partial proposal title', 'Dropped step using source one', $2, $3)",
             &[&fid_partial, &rev_id, &vec![sp1, sp2, sp3]],
         ).await?;
-        Ok((fid_all, fid_partial))
+        tx.execute(
+            "SELECT learning.offer_custom_skill($1, 1, $2, 'partial-skill', 'Offer citing Dropped step using source one')",
+            &[&fid_partial, &rev_id],
+        ).await?;
+        let fid_clean: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('two-clean', $2, 'Two clean', $1, NULL)",
+            &[&clean, &rev_id],
+        ).await?.get(0);
+        tx.execute(
+            "SELECT * FROM learning.upsert_proposal($1, 'branch_pr', 'org/repo', 'library/skills/clean/SKILL.md', false, 'Clean proposal', 'Clean body', $2, $3)",
+            &[&fid_clean, &rev_id, &vec![sp2, sp3]],
+        ).await?;
+        tx.execute(
+            "SELECT learning.offer_custom_skill($1, 1, $2, 'clean-skill', 'Clean offer')",
+            &[&fid_clean, &rev_id],
+        ).await?;
+        Ok((fid_all, fid_partial, fid_clean))
     }};
+
+    // Open approval-floor cards for both public-issue proposals before withdrawal.
+    eq!(goals::open_proposal_cards(&s).await.unwrap(), 2);
+    let todo_all: Uuid = q1!(
+        o,
+        "SELECT approval_todo_id FROM learning.proposals WHERE finding_id = $1",
+        fid_all
+    );
+    let todo_partial: Uuid = q1!(
+        o,
+        "SELECT approval_todo_id FROM learning.proposals WHERE finding_id = $1",
+        fid_partial
+    );
 
     crate::forget::insert_turn_msg(
         &o,
@@ -1716,7 +1748,8 @@ async fn three_source_finding_withdraws_when_all_passages_are_scrubbed_and_keeps
     .await
     .unwrap();
 
-    // Finding A lost every passage, so stale provenance links are removed and both finding & proposal withdraw.
+    // Finding A lost every passage, so stale provenance links are removed, finding/proposal withdraw,
+    // and its linked approval card is cancelled and scrubbed.
     let all_status: String = q1!(
         o,
         "SELECT status FROM memory.findings WHERE finding_id = $1",
@@ -1746,7 +1779,8 @@ async fn three_source_finding_withdraws_when_all_passages_are_scrubbed_and_keeps
     eq!(pa_body, "");
     assert!(pa_spans.is_empty());
 
-    // Finding B drops only step:1; summary and step:2 (sharing sp2 with step:1) stay intact and active.
+    // Finding B drops only step:1; summary and step:2 (sharing sp2 with step:1) stay active,
+    // while its proposal, custom-skill offer, and approval card citing sp1 are withdrawn and scrubbed.
     let part_status: String = q1!(
         o,
         "SELECT status FROM memory.findings WHERE finding_id = $1",
@@ -1756,16 +1790,75 @@ async fn three_source_finding_withdraws_when_all_passages_are_scrubbed_and_keeps
     let pv = sc! { &s, "alpha", |tx| findings::read_version(tx, fid_partial, 1).await }.unwrap();
     eq!(pv.summary, "Partial surviving summary");
     eq!(pv.steps, vec!["Surviving step using two and three"]);
-    let (pp_state, pp_spans): (String, Vec<i64>) = {
+    let (pp_state, pp_title, pp_body, pp_spans): (String, String, String, Vec<i64>) = {
+        let r = o
+            .query_one(
+                "SELECT state, title, body, evidence_span_ids FROM learning.proposals WHERE finding_id = $1",
+                &[&fid_partial],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1), r.get(2), r.get(3))
+    };
+    eq!(pp_state, "withdrawn");
+    eq!(pp_title, "");
+    eq!(pp_body, "");
+    assert!(pp_spans.is_empty());
+    let (po_state, po_sum, po_spans): (String, String, Vec<i64>) = {
+        let r = o
+            .query_one(
+                "SELECT state, summary, evidence_span_ids FROM learning.custom_skill_offers WHERE finding_id = $1",
+                &[&fid_partial],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1), r.get(2))
+    };
+    eq!(po_state, "withdrawn");
+    eq!(po_sum, "");
+    assert!(po_spans.is_empty());
+
+    // Both linked approval cards are retracted and scrubbed of copied proposal text.
+    for (tid, secret) in [
+        (todo_all, "Source one secret"),
+        (todo_partial, "Dropped step using source one"),
+    ] {
+        let (st, ended_by, ans, mat, approval): (String, String, String, String, Value) = {
+            let r = o
+                .query_one(
+                    "SELECT state, ended_by, answer, material, approval FROM goals.todos WHERE todo_id = $1",
+                    &[&tid],
+                )
+                .await
+                .unwrap();
+            (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+        };
+        eq!(st, "done");
+        eq!(ended_by, "core");
+        eq!(ans, "withdrawn");
+        eq!(mat, "");
+        eq!(approval["data"]["draft"], json!({}));
+        eq!(approval["data"]["digest"], json!(""));
+        assert!(!approval.to_string().contains(secret));
+    }
+
+    // Unrelated finding C citing only sp2 and sp3 keeps its open proposal and offer intact.
+    let (pc_state, pc_spans): (String, Vec<i64>) = {
         let r = o
             .query_one(
                 "SELECT state, evidence_span_ids FROM learning.proposals WHERE finding_id = $1",
-                &[&fid_partial],
+                &[&fid_clean],
             )
             .await
             .unwrap();
         (r.get(0), r.get(1))
     };
-    eq!(pp_state, "open");
-    eq!(pp_spans, vec![sp2, sp3]);
+    eq!(pc_state, "open");
+    eq!(pc_spans, vec![sp2, sp3]);
+    let oc_state: String = q1!(
+        o,
+        "SELECT state FROM learning.custom_skill_offers WHERE finding_id = $1",
+        fid_clean
+    );
+    eq!(oc_state, "offered");
 }

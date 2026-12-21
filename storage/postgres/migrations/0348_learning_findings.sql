@@ -118,6 +118,7 @@ CREATE TABLE learning.custom_skill_offers (
     name text NOT NULL CHECK (btrim(name) <> ''),
     summary text NOT NULL,
     state text NOT NULL DEFAULT 'offered' CHECK (state IN ('offered', 'withdrawn')),
+    evidence_span_ids bigint[] NOT NULL DEFAULT '{}',
     created_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (agent_id, finding_id),
     FOREIGN KEY (finding_id, agent_id) REFERENCES memory.findings (finding_id, agent_id) ON DELETE RESTRICT
@@ -760,6 +761,31 @@ END $$;
 REVOKE ALL ON FUNCTION memory.restore_finding_version(uuid, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.restore_finding_version(uuid, integer) TO lina_app;
 
+-- Retract and scrub approval-floor cards linked to withdrawn proposals without letting the
+-- memory schema write goals.todos directly.
+CREATE FUNCTION learning.retract_proposal_cards(p_todo_ids uuid[]) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF coalesce(cardinality(p_todo_ids), 0) = 0 THEN
+        RETURN;
+    END IF;
+    UPDATE goals.todos
+    SET state = 'done',
+        ended_by = CASE WHEN state = 'open' THEN 'core' ELSE ended_by END,
+        answer = CASE WHEN state = 'open' THEN 'withdrawn' ELSE answer END,
+        state_at = CASE WHEN state = 'open' THEN now() ELSE state_at END,
+        material = '',
+        approval = CASE
+            WHEN approval IS NULL THEN NULL
+            ELSE jsonb_set(
+                jsonb_set(approval, '{data,draft}', '{}'::jsonb, false),
+                '{data,digest}', '""'::jsonb, false
+            )
+        END
+    WHERE todo_id = ANY(p_todo_ids);
+END $$;
+REVOKE ALL ON FUNCTION learning.retract_proposal_cards(uuid[]) FROM PUBLIC;
+
 -- Scrub withdrawn passages from finding versions, rebuild derived summary/previous_summary,
 -- withdraw findings that drop below 2 distinct sources, and clear affected proposals/offers.
 CREATE FUNCTION memory.withdraw_finding_spans() RETURNS trigger
@@ -772,6 +798,7 @@ DECLARE
     v_deleted_spans bigint[];
     v_fid uuid;
     v_live_sources integer;
+    v_retracted_todos uuid[];
 BEGIN
     -- Ignore cleanup deletes of provenance links whose backing memory.spans row still exists.
     SELECT coalesce(array_agg(DISTINCT r.finding_id), '{}'),
@@ -853,28 +880,48 @@ BEGIN
             SET status = 'withdrawn', updated_at = now()
             WHERE finding_id = v_fid;
 
-            UPDATE learning.proposals
-            SET state = 'withdrawn',
-                title = '',
-                body = '',
-                evidence_span_ids = '{}',
-                updated_at = now()
-            WHERE finding_id = v_fid;
+            WITH retracted AS (
+                UPDATE learning.proposals
+                SET state = 'withdrawn',
+                    title = '',
+                    body = '',
+                    evidence_span_ids = '{}',
+                    updated_at = now()
+                WHERE finding_id = v_fid
+                RETURNING approval_todo_id
+            )
+            SELECT coalesce(array_agg(approval_todo_id) FILTER (WHERE approval_todo_id IS NOT NULL), '{}')
+            INTO v_retracted_todos
+            FROM retracted;
+
+            PERFORM learning.retract_proposal_cards(v_retracted_todos);
 
             UPDATE learning.custom_skill_offers
-            SET state = 'withdrawn', summary = ''
+            SET state = 'withdrawn', summary = '', evidence_span_ids = '{}'
             WHERE finding_id = v_fid;
         ELSE
-            UPDATE learning.proposals AS lp
-            SET evidence_span_ids = coalesce((
-                    SELECT array_agg(DISTINCT fvs.span_id ORDER BY fvs.span_id)
-                    FROM memory.findings AS f
-                    JOIN memory.finding_version_spans AS fvs
-                      ON fvs.finding_id = f.finding_id AND fvs.version = f.current_version
-                    WHERE f.finding_id = v_fid
-                ), '{}'),
-                updated_at = now()
-            WHERE lp.finding_id = v_fid AND lp.evidence_span_ids && v_deleted_spans;
+            -- Withdraw and scrub any proposal or custom-skill offer citing a deleted span even
+            -- when the finding itself keeps two other sources, because free text may carry the
+            -- removed passage.
+            WITH retracted AS (
+                UPDATE learning.proposals AS lp
+                SET state = 'withdrawn',
+                    title = '',
+                    body = '',
+                    evidence_span_ids = '{}',
+                    updated_at = now()
+                WHERE lp.finding_id = v_fid AND lp.evidence_span_ids && v_deleted_spans
+                RETURNING lp.approval_todo_id
+            )
+            SELECT coalesce(array_agg(approval_todo_id) FILTER (WHERE approval_todo_id IS NOT NULL), '{}')
+            INTO v_retracted_todos
+            FROM retracted;
+
+            PERFORM learning.retract_proposal_cards(v_retracted_todos);
+
+            UPDATE learning.custom_skill_offers
+            SET state = 'withdrawn', summary = '', evidence_span_ids = '{}'
+            WHERE finding_id = v_fid AND evidence_span_ids && v_deleted_spans;
         END IF;
     END LOOP;
 
@@ -1170,20 +1217,28 @@ CREATE FUNCTION learning.offer_custom_skill(
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_agent text := public.lina_current_agent();
+    v_spans bigint[];
     v_id uuid;
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM memory.findings AS f WHERE f.finding_id = p_finding_id AND f.agent_id = v_agent) THEN
         RAISE EXCEPTION 'finding % is not one of the caller''s', p_finding_id
             USING ERRCODE = 'insufficient_privilege';
     END IF;
-    INSERT INTO learning.custom_skill_offers (agent_id, finding_id, finding_version, review_id, name, summary, state)
-    VALUES (v_agent, p_finding_id, p_finding_version, p_review_id, btrim(p_name), p_summary, 'offered')
+    SELECT coalesce(array_agg(DISTINCT fvs.span_id ORDER BY fvs.span_id), '{}')
+    INTO v_spans
+    FROM memory.finding_version_spans AS fvs
+    WHERE fvs.finding_id = p_finding_id
+      AND fvs.version = p_finding_version
+      AND fvs.agent_id = v_agent;
+    INSERT INTO learning.custom_skill_offers (agent_id, finding_id, finding_version, review_id, name, summary, state, evidence_span_ids)
+    VALUES (v_agent, p_finding_id, p_finding_version, p_review_id, btrim(p_name), p_summary, 'offered', v_spans)
     ON CONFLICT (agent_id, finding_id) DO UPDATE
     SET finding_version = excluded.finding_version,
         review_id = excluded.review_id,
         name = excluded.name,
         summary = excluded.summary,
-        state = 'offered'
+        state = 'offered',
+        evidence_span_ids = excluded.evidence_span_ids
     RETURNING offer_id INTO v_id;
     RETURN v_id;
 END $$;
