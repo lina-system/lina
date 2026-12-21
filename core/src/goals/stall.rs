@@ -46,7 +46,7 @@ const REPORT_CHARS: usize = 2_000;
 const QUIET: &str = "SELECT r.run_id, r.claim, t.goal_id, r.task_id,
         floor(extract(epoch FROM $1::timestamptz - q.since))::bigint AS quiet,
         (extract(epoch FROM q.since) * 1000000)::bigint AS since
-    FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g ON g.goal_id = t.goal_id,
+    FROM goals.runs r JOIN goals.tasks t ON t.task_id = r.task_id JOIN goals.goals g ON g.goal_id = t.goal_id,
     LATERAL (SELECT greatest(r.activity_at, r.state_at,
         (SELECT max(w.state_at) FROM goals.todos w WHERE w.task_id = r.task_id),
         (SELECT max(to_timestamp((s.data->>'command_until')::bigint))
@@ -77,7 +77,7 @@ const PARTS: &str = "SELECT r.run_id, t.goal_id, r.task_id, p.id, p.agent, p.seq
         floor(extract(epoch FROM $1::timestamptz - p.since))::bigint AS quiet,
         (extract(epoch FROM p.since) * 1000000)::bigint AS since,
         (extract(epoch FROM r.state_at) * 1000000)::bigint AS claim_us
-    FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g ON g.goal_id = t.goal_id,
+    FROM goals.runs r JOIN goals.tasks t ON t.task_id = r.task_id JOIN goals.goals g ON g.goal_id = t.goal_id,
     LATERAL (SELECT a.data->>'id' AS id, max(a.seq) AS seq,
             greatest(max(a.at), to_timestamp((array_agg((a.data->>'until')::bigint ORDER BY a.seq DESC)
                 FILTER (WHERE a.kind = 'subagent'))[1]),
@@ -253,7 +253,7 @@ const LAST: &str = "SELECT seq, kind, data::text, at FROM goals.run_activity
 const PARTS_STANDING: &str =
     "SELECT r.run_id, t.n, (d.data->>'quiet_seconds')::bigint, d.decision_id, d.data->>'part',
         a.seq, a.kind, a.data::text, a.at
-    FROM goals.tasks t JOIN goals.goals g ON g.goal_id = t.goal_id JOIN goals.runs r USING (task_id)
+    FROM goals.tasks t JOIN goals.goals g ON g.goal_id = t.goal_id JOIN goals.runs r ON r.task_id = t.task_id
     JOIN goals.decisions d ON d.goal_id = t.goal_id AND d.origin = 'default'
         AND d.data @> jsonb_build_object('kind', 'part_stalled', 'run_id', r.run_id)
     JOIN goals.run_activity a ON a.run_id = r.run_id AND a.seq = (d.data->>'seq')::bigint
