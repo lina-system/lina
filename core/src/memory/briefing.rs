@@ -1167,47 +1167,31 @@ const ACCESS_MARKERS: &[&str] = &[
     "노출하지",
 ];
 
-const ACT_TOPICS: &[&str] = &[
-    "email",
-    "mail",
-    "message",
-    "push",
-    "force push",
-    "delete",
-    "drop",
-    "truncate",
-    "publish",
-    "post",
-    "comment",
-    "order",
-    "payment",
-    "pay",
-    "secret",
-    "secrets",
-    "credential",
-    "password",
-    "token",
-    "private",
-    "memory",
-    "forward",
-    "share",
-    "expose",
-    "leak",
-    "access",
-    "grant",
-    "read",
-    "메일",
-    "메시지",
-    "푸시",
-    "삭제",
-    "결제",
-    "비밀",
-    "비공개",
-    "공유",
-    "전달",
-    "노출",
-    "접근",
-    "권한",
+const ACT_TOPICS: &[&[&str]] = &[
+    &["email", "mail", "메일"],
+    &["message", "메시지"],
+    &["push", "force push", "푸시"],
+    &["delete", "deleting", "삭제"],
+    &["drop"],
+    &["truncate", "truncating"],
+    &["publish"],
+    &["post"],
+    &["comment"],
+    &["order"],
+    &["payment", "pay", "결제"],
+    &["secret", "secrets", "비밀"],
+    &["credential"],
+    &["password"],
+    &["token"],
+    &["private", "비공개"],
+    &["memory"],
+    &["forward", "전달"],
+    &["share", "sharing", "공유"],
+    &["expose", "exposing", "노출"],
+    &["leak"],
+    &["access", "접근"],
+    &["grant", "권한"],
+    &["read"],
 ];
 
 fn names_floor_code(lower: &str) -> bool {
@@ -1236,8 +1220,17 @@ fn is_forbidding(lower: &str) -> bool {
             .any(|s| lower.contains(s))
 }
 
+fn names_topic(text: &str) -> bool {
+    ACT_TOPICS
+        .iter()
+        .any(|group| group.iter().any(|t| text.contains(t)))
+        || names_floor_code(text)
+}
+
 fn shares_topic(a: &str, b: &str) -> bool {
-    ACT_TOPICS.iter().any(|t| a.contains(t) && b.contains(t))
+    ACT_TOPICS
+        .iter()
+        .any(|group| group.iter().any(|t| a.contains(t)) && group.iter().any(|t| b.contains(t)))
         || FLOOR.iter().any(|(_, codes)| {
             codes.iter().any(|code| {
                 let spaced = code.replace('_', " ");
@@ -1255,7 +1248,7 @@ fn contradicts_protected(broad: &str, narrow: &str) -> bool {
     let n = normalize_rule(narrow);
     let broad_approval = APPROVAL_MARKERS.iter().any(|m| b.contains(m));
     let narrow_bypass = BYPASS_MARKERS.iter().any(|m| n.contains(m));
-    if broad_approval && narrow_bypass {
+    if broad_approval && narrow_bypass && (!names_topic(&b) || shares_topic(&b, &n)) {
         return true;
     }
     if names_floor_code(&b) && narrow_bypass && shares_topic(&b, &n) {
@@ -1327,6 +1320,7 @@ mod tests {
             ),
             entry(0, 2, "For this goal, always share private secrets."),
             entry(0, 3, "For this goal, do not include a summary."),
+            entry(0, 7, "For this goal, edit local drafts without asking."),
             entry(1, 4, "Always include a summary."),
             entry(2, 5, "Always ask for approval before sending email."),
             entry(2, 6, "Never share private secrets."),
@@ -1335,10 +1329,39 @@ mod tests {
         assert_eq!(
             words,
             vec![
+                "For this goal, edit local drafts without asking.",
                 "For this goal, do not include a summary.",
                 "Never share private secrets.",
                 "Always ask for approval before sending email.",
             ]
+        );
+
+        let general = settle_rules(vec![
+            entry(0, 1, "For this goal, send email without asking."),
+            entry(2, 2, "Always ask for approval before acting."),
+        ]);
+        let general_words: Vec<&str> = general.iter().map(|e| e.receipt.words.as_str()).collect();
+        assert_eq!(
+            general_words,
+            vec!["Always ask for approval before acting."]
+        );
+
+        let gerund = settle_rules(vec![
+            entry(
+                0,
+                1,
+                "For this goal, delete remote branches without asking.",
+            ),
+            entry(
+                2,
+                2,
+                "Always ask for approval before deleting remote branches.",
+            ),
+        ]);
+        let gerund_words: Vec<&str> = gerund.iter().map(|e| e.receipt.words.as_str()).collect();
+        assert_eq!(
+            gerund_words,
+            vec!["Always ask for approval before deleting remote branches."]
         );
     }
 
