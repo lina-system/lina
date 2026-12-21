@@ -643,6 +643,8 @@ fn scan_stmt_line(
     quote: &mut Option<u8>,
     raw_hashes: &mut Option<usize>,
     allow_single_quote: bool,
+    js_regex: bool,
+    can_start_regex: &mut bool,
 ) -> i32 {
     let bytes = line.as_bytes();
     let mut delta = 0i32;
@@ -654,6 +656,7 @@ fn scan_stmt_line(
                 && bytes[i + 1..i + 1 + hashes].iter().all(|&b| b == b'#')
             {
                 *raw_hashes = None;
+                *can_start_regex = false;
                 i += 1 + hashes;
                 continue;
             }
@@ -667,12 +670,22 @@ fn scan_stmt_line(
             }
             if bytes[i] == q {
                 *quote = None;
+                *can_start_regex = false;
             }
             i += 1;
             continue;
         }
         match bytes[i] {
             b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => break,
+            b'/' if js_regex && *can_start_regex => {
+                if let Some(end) = skip_js_regex(bytes, i) {
+                    i = end;
+                    *can_start_regex = false;
+                } else {
+                    i += 1;
+                    *can_start_regex = true;
+                }
+            }
             b'r' if !allow_single_quote => {
                 let mut hashes = 0usize;
                 let mut j = i + 1;
@@ -703,10 +716,26 @@ fn scan_stmt_line(
             }
             b'(' | b'[' | b'{' => {
                 delta += 1;
+                *can_start_regex = true;
                 i += 1;
             }
             b')' | b']' | b'}' => {
                 delta -= 1;
+                *can_start_regex = false;
+                i += 1;
+            }
+            b if js_regex && (b.is_ascii_alphabetic() || b == b'_' || b == b'$') => {
+                let start = i;
+                i += 1;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+                {
+                    i += 1;
+                }
+                *can_start_regex = is_js_regex_keyword(&bytes[start..i]);
+            }
+            b if js_regex && !b.is_ascii_whitespace() => {
+                *can_start_regex = js_token_allows_regex(b);
                 i += 1;
             }
             _ => i += 1,
@@ -728,6 +757,7 @@ fn collect_statements(
     let mut active = false;
     let mut in_quote: Option<u8> = None;
     let mut in_raw: Option<usize> = None;
+    let mut can_start_regex = true;
     for (idx, raw) in raw_lines.iter().enumerate() {
         let prev_in_literal = in_quote.is_some() || in_raw.is_some();
         if prev_in_literal {
@@ -735,7 +765,14 @@ fn collect_statements(
                 current.push('\n');
                 current.push_str(raw);
             }
-            paren_depth += scan_stmt_line(raw, &mut in_quote, &mut in_raw, !rust_lifetimes);
+            paren_depth += scan_stmt_line(
+                raw,
+                &mut in_quote,
+                &mut in_raw,
+                !rust_lifetimes,
+                js_regex,
+                &mut can_start_regex,
+            );
             if active && in_quote.is_none() && in_raw.is_none() {
                 let next_chains = raw_lines[idx + 1..]
                     .iter()
@@ -757,7 +794,14 @@ fn collect_statements(
         }
         if !active {
             if !is_assertion(clean) {
-                scan_stmt_line(raw, &mut in_quote, &mut in_raw, !rust_lifetimes);
+                scan_stmt_line(
+                    raw,
+                    &mut in_quote,
+                    &mut in_raw,
+                    !rust_lifetimes,
+                    js_regex,
+                    &mut can_start_regex,
+                );
                 continue;
             }
             active = true;
@@ -768,7 +812,14 @@ fn collect_statements(
             current.push(' ');
         }
         current.push_str(clean);
-        paren_depth += scan_stmt_line(clean, &mut in_quote, &mut in_raw, !rust_lifetimes);
+        paren_depth += scan_stmt_line(
+            clean,
+            &mut in_quote,
+            &mut in_raw,
+            !rust_lifetimes,
+            js_regex,
+            &mut can_start_regex,
+        );
         let next_chains = raw_lines[idx + 1..]
             .iter()
             .map(|l| strip_line_comment(l).trim())
@@ -2552,7 +2603,44 @@ fn is_go_skip(line: &str) -> bool {
         .any(|token| line.contains(token))
 }
 
+fn scan_go_backtick(line: &str, in_backtick: &mut bool) {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if *in_backtick {
+            if bytes[i] == b'`' {
+                *in_backtick = false;
+            }
+            i += 1;
+            continue;
+        }
+        match bytes[i] {
+            b'`' => {
+                *in_backtick = true;
+                i += 1;
+            }
+            b'"' | b'\'' => {
+                let q = bytes[i];
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if bytes[i] == q {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+}
+
 fn collect_go_body(body: &str) -> (bool, Vec<String>, Vec<String>) {
+    let decl_body = mask_comments(body, CommentStyle::Go, true);
     let mut unconditional_skip = false;
     let mut skip_conditions = Vec::new();
     let mut expectations = Vec::new();
@@ -2560,24 +2648,34 @@ fn collect_go_body(body: &str) -> (bool, Vec<String>, Vec<String>) {
     let mut pending_if: Option<String> = None;
     let mut active_stmt: Option<(String, bool)> = None;
     let mut paren_depth = 0i32;
+    let mut in_backtick = false;
     let mut offset = 0usize;
-    for raw in body.split_inclusive('\n') {
+    for raw in decl_body.split_inclusive('\n') {
         let line_start = offset;
         offset += raw.len();
+        let orig_raw = &body[line_start..offset];
+        let prev_backtick = in_backtick;
+        scan_go_backtick(orig_raw, &mut in_backtick);
         while guards.last().is_some_and(|(_, end)| line_start >= *end) {
             guards.pop();
         }
+        let orig_line = orig_raw.strip_suffix('\n').unwrap_or(orig_raw);
+        let orig_clean = strip_line_comment(orig_line).trim();
         let clean = strip_line_comment(raw).trim();
-        if clean.is_empty() {
-            continue;
-        }
         if let Some((mut stmt, is_skip)) = active_stmt.take() {
-            if !stmt.is_empty() {
-                stmt.push(' ');
+            if prev_backtick {
+                stmt.push('\n');
+                stmt.push_str(orig_line);
+            } else if !orig_clean.is_empty() {
+                if !stmt.is_empty() {
+                    stmt.push(' ');
+                }
+                stmt.push_str(orig_clean);
             }
-            stmt.push_str(clean);
-            paren_depth += paren_delta(clean);
-            if paren_depth <= 0 {
+            if !in_backtick {
+                paren_depth += paren_delta(clean);
+            }
+            if !in_backtick && paren_depth <= 0 {
                 if is_skip {
                     if guards.is_empty() {
                         unconditional_skip = true;
@@ -2593,10 +2691,17 @@ fn collect_go_body(body: &str) -> (bool, Vec<String>, Vec<String>) {
             }
             continue;
         }
+        if prev_backtick || clean.is_empty() {
+            continue;
+        }
         let after_close = clean
             .strip_prefix('}')
             .map(str::trim_start)
             .unwrap_or(clean);
+        let orig_after_close = orig_clean
+            .strip_prefix('}')
+            .map(str::trim_start)
+            .unwrap_or(orig_clean);
         let close_end = line_start + (raw.len() - raw.trim_start().len()) + 1;
         if clean.starts_with('}') && guards.last().is_some_and(|(_, end)| close_end == *end) {
             guards.pop();
@@ -2610,27 +2715,34 @@ fn collect_go_body(body: &str) -> (bool, Vec<String>, Vec<String>) {
                 combined.push(' ');
             }
             let head = after_close.strip_prefix("else ").unwrap_or(after_close);
+            let orig_head = orig_after_close
+                .strip_prefix("else ")
+                .unwrap_or(orig_after_close);
             if let Some(brace_pos) = head.find('{') {
-                combined.push_str(head[..brace_pos].trim());
+                combined.push_str(orig_head[..brace_pos].trim());
                 let cond = normalize_statement(&combined, false);
                 let after_brace = head[brace_pos + 1..].trim();
                 let is_single_line = after_brace.ends_with('}');
                 if is_single_line {
                     let inner = after_brace.trim_end_matches('}').trim();
+                    let orig_inner = orig_head[brace_pos + 1..]
+                        .trim()
+                        .trim_end_matches('}')
+                        .trim();
                     let mut parts: Vec<&str> = guards.iter().map(|(c, _)| c.as_str()).collect();
                     parts.push(&cond);
                     if is_go_skip(inner) {
                         skip_conditions.push(format!(
                             "{} => {}",
                             parts.join(" && "),
-                            normalize_statement(inner, false)
+                            normalize_statement(orig_inner, false)
                         ));
                     }
                     if is_go_assertion(inner) {
                         expectations.push(format!(
                             "{} => {}",
                             parts.join(" && "),
-                            normalize_statement(inner, false)
+                            normalize_statement(orig_inner, false)
                         ));
                     }
                 } else if let Some(rel_brace) = raw.find('{')
@@ -2640,28 +2752,28 @@ fn collect_go_body(body: &str) -> (bool, Vec<String>, Vec<String>) {
                     guards.push((cond, end));
                 }
             } else {
-                combined.push_str(head);
+                combined.push_str(orig_head);
                 pending_if = Some(combined);
             }
             continue;
         }
         if is_go_skip(clean) {
             let delta = paren_delta(clean);
-            if delta > 0 {
-                active_stmt = Some((clean.to_owned(), true));
+            if delta > 0 || in_backtick {
+                active_stmt = Some((orig_clean.to_owned(), true));
                 paren_depth = delta;
             } else if guards.is_empty() {
                 unconditional_skip = true;
             } else {
-                push_go_expectation(&mut skip_conditions, &guards, clean);
+                push_go_expectation(&mut skip_conditions, &guards, orig_clean);
             }
         } else if is_go_assertion(clean) {
             let delta = paren_delta(clean);
-            if delta > 0 {
-                active_stmt = Some((clean.to_owned(), false));
+            if delta > 0 || in_backtick {
+                active_stmt = Some((orig_clean.to_owned(), false));
                 paren_depth = delta;
             } else {
-                push_go_expectation(&mut expectations, &guards, clean);
+                push_go_expectation(&mut expectations, &guards, orig_clean);
             }
         }
     }
@@ -3358,5 +3470,20 @@ mod tests {
         assert_eq!(trail_diff[0].change, TestChangeKind::Skipped);
         assert_eq!(trail_diff[1].test, "outer::inner::nested");
         assert_eq!(trail_diff[1].change, TestChangeKind::Skipped);
+    }
+
+    #[test]
+    fn js_regex_quote_in_stmt_scan_and_go_raw_string_in_body_are_handled() {
+        let js_base = "test('quote', () => {\n  const re = /'/;\n  expect(actual).toBe(1);\n});\n";
+        let js_head = "test('quote', () => {\n  const re = /'/;\n  expect(actual).toBe(2);\n});\n";
+        let js_diff = diff_file("quote_re.test.ts", js_base, js_head, None);
+        assert_eq!(js_diff.len(), 1);
+        assert_eq!(js_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let go_base = "func TestRawBody(t *testing.T) {\n\tt.Error(\"bad\")\n}\n";
+        let go_head = "func TestRawBody(t *testing.T) {\n\t_ = `\nt.Error(\"bad\")\n`\n}\n";
+        let go_diff = diff_file("raw_body_test.go", go_base, go_head, None);
+        assert_eq!(go_diff.len(), 1);
+        assert_eq!(go_diff[0].change, TestChangeKind::ExpectationChanged);
     }
 }
