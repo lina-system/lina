@@ -2889,3 +2889,152 @@ async fn forget_line_redacts_compiled_truth_containing_embedded_line_header() {
     lacks! { &stored_msg; COMPILE_LEAD, COMPILE_FAKE, FACT_GONE };
     has! { &stored_msg; FACT_KEPT };
 }
+
+#[tokio::test]
+async fn forget_source_in_alpha_revalidates_inflight_beta_open_page_before_delivery() {
+    const COMPILED_GONE: &str = "Shared compiled secret about topaz.";
+    const FACT_KEPT: &str = "Rowan keeps willow baskets on the porch.";
+    const FACT_EXT: &str = "Topaz ring left at the dock.";
+    let (db, _, _) = start_agents("talk_forget_src_inflight_page", &["alpha", "beta"], vec![]);
+    page(&db, PAGE, "*", COMPILED_GONE).await;
+    let _kept_id = line(&db, PAGE, "agent", FACT_KEPT).await;
+    let ext_line_id = line(&db, PAGE, "external", FACT_EXT).await;
+
+    let page_ref = format!("page:{PAGE}");
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_inflight_src", open {"ref": &page_ref}),
+            says("Checked the page."),
+        },
+    );
+
+    let setup = owner(&db).await;
+    setup
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'alpha', 'app', 'sys')
+             ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING",
+            &[&uuid::Uuid::new_v4()],
+        )
+        .await
+        .unwrap();
+    let alpha_conv: uuid::Uuid = setup
+        .query_one(
+            "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let alpha_turn = uuid::Uuid::new_v4();
+    setup
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, 'alpha', $2, 'running', 'test-model', 'medium')",
+            &[&alpha_turn, &alpha_conv],
+        )
+        .await
+        .unwrap();
+    let alpha_order: i64 = setup
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+             VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'owner', 'owner', 'agent', 'Forget that source.', encode(sha256(convert_to('Forget that source.', 'UTF8')), 'hex'), now())
+             RETURNING message_id",
+            &[&format!("owner:alpha:src:{ext_line_id}"), &alpha_conv.to_string(), &alpha_turn],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let (source_id, span_id) = insert_source_span(
+        &db,
+        "alpha",
+        alpha_turn,
+        alpha_order,
+        "https://example.test/topaz",
+        FACT_EXT,
+        (0, FACT_EXT.chars().count() as i32),
+    )
+    .await;
+    db_exec(
+        &db,
+        "INSERT INTO memory.line_sources (line_id, message_id, span_id, agent_id) VALUES ($1, $2, $3, '*')",
+        &[&ext_line_id, &alpha_order, &span_id],
+    )
+    .await;
+
+    setup
+        .batch_execute(
+            "CREATE FUNCTION talk.hold_inflight_src_done() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.call_id = 'call_open_inflight_src' AND NEW.state = 'done' THEN
+                     PERFORM pg_advisory_xact_lock(177303);
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER hold_inflight_src_done BEFORE UPDATE ON talk.tool_calls
+                 FOR EACH ROW EXECUTE FUNCTION talk.hold_inflight_src_done();",
+        )
+        .await
+        .unwrap();
+
+    let blocker = owner(&db).await;
+    blocker
+        .batch_execute("SELECT pg_advisory_lock(177303);")
+        .await
+        .unwrap();
+    let watcher = owner(&db).await;
+    let alpha_conn = owner(&db).await;
+
+    let beta_turn = post(&core, "beta", "Open the shared page.");
+    let alpha_forget = async {
+        until("beta blocked inside DONE write after open(page)", || async {
+            let waiting: i64 = watcher
+                .query_one(
+                    "SELECT count(*) FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+                     WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            (waiting >= 1).then_some(())
+        })
+        .await;
+        // Alpha forgets its own private source, which clears the shared page's compiled_truth.
+        alpha_conn
+            .batch_execute(
+                "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+            )
+            .await
+            .unwrap();
+        let outcome: String = alpha_conn
+            .query_one(
+                "SELECT outcome FROM memory.forget_source($1, $2, 'owner')",
+                &[&source_id, &alpha_order],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        alpha_conn.batch_execute("COMMIT").await.unwrap();
+        assert_eq!(outcome, "forgotten");
+        blocker
+            .batch_execute("SELECT pg_advisory_unlock(177303);")
+            .await
+            .unwrap();
+    };
+    let (beta_frames, ()) = tokio::join!(beta_turn, alpha_forget);
+    done(&beta_frames);
+
+    let next_body = m.requests().last().unwrap().body.to_string();
+    lacks! { &next_body; COMPILED_GONE };
+    has! { &next_body; FACT_KEPT };
+    let stored: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_inflight_src'",
+        &[],
+    )
+    .await;
+    lacks! { &stored; COMPILED_GONE };
+    has! { &stored; FACT_KEPT };
+}

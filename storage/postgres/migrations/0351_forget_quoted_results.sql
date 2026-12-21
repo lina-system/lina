@@ -24,7 +24,31 @@
 --     talk.advance_entry_continuations(text[], text, boolean),
 --     talk.redact_page_text(text, text[], boolean, text[], integer),
 --     talk.redact_external_block(text, text[], text[], text[]),
+--     memory.forget_mark(),
+--     TABLE memory.shared_forget_marks,
 --     TABLE talk.page_open_bounds.
+
+-- MVCC append-only watermark bumped whenever any forget touches shared data (including private
+-- source/span forgets that clear a shared page's compilation), so in-flight reads revalidate
+-- atomically on commit without exposing another agent's private forget ledger rows.
+CREATE TABLE memory.shared_forget_marks (
+    mark_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY
+);
+ALTER TABLE memory.shared_forget_marks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE memory.shared_forget_marks FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON memory.shared_forget_marks FROM lina_app, PUBLIC;
+
+CREATE FUNCTION memory.forget_mark()
+    RETURNS TABLE (forget_count bigint, max_forget_id bigint, shared_mark bigint)
+    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT (SELECT count(*)::bigint FROM memory.forgotten
+            WHERE agent_id IN ('*', public.lina_current_agent())),
+           (SELECT coalesce(max(forget_id), 0)::bigint FROM memory.forgotten
+            WHERE agent_id IN ('*', public.lina_current_agent())),
+           (SELECT coalesce(max(mark_id), 0)::bigint FROM memory.shared_forget_marks);
+$$;
+REVOKE ALL ON FUNCTION memory.forget_mark() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.forget_mark() TO lina_app;
 
 -- Record the exact compilation prefix length of each open(page:...) result so header-shaped
 -- text inside compiled_truth (even after set_compiled/stale_compiled) cannot spoof entry start.
@@ -2330,6 +2354,12 @@ BEGIN
         PERFORM memory.clear_compiled_history(row_line.page_slug,
             (SELECT min(event_id) FROM memory.line_events WHERE line_id = row_line.line_id));
     END IF;
+    IF row_line.agent_id = '*' OR (
+        row_line.page_slug IS NOT NULL
+        AND EXISTS (SELECT 1 FROM memory.pages AS p WHERE p.slug = row_line.page_slug AND p.agent_id = '*')
+    ) THEN
+        INSERT INTO memory.shared_forget_marks DEFAULT VALUES;
+    END IF;
     DELETE FROM memory.lines WHERE line_id = row_line.line_id;
 
     IF row_line.page_slug IS NOT NULL THEN
@@ -2447,6 +2477,12 @@ BEGIN
     SET outcome = 'withdrawn', claim = NULL
     WHERE ej.kind = 'source' AND ej.item = row_src.source_id AND ej.outcome IS NULL;
 
+    IF row_src.agent_id = '*'
+        OR EXISTS (SELECT 1 FROM memory.pages AS p WHERE p.slug = ANY(touched_pages) AND p.agent_id = '*')
+        OR EXISTS (SELECT 1 FROM memory.lines AS l WHERE l.line_id = ANY(affected_lines) AND l.agent_id = '*')
+    THEN
+        INSERT INTO memory.shared_forget_marks DEFAULT VALUES;
+    END IF;
     DELETE FROM memory.sources WHERE source_id = row_src.source_id;
 
     UPDATE memory.refinement_heads SET generation = generation + 1 WHERE page_id = ANY(pages);
@@ -2551,6 +2587,12 @@ BEGIN
     VALUES ('span', 'span:' || row_span.span_id, row_span.message_id, row_span.source_id, row_span.start_char, row_span.end_char, row_span.sha256, row_span.agent_id, actor_person, order_message)
     ON CONFLICT DO NOTHING;
 
+    IF row_span.agent_id = '*'
+        OR EXISTS (SELECT 1 FROM memory.pages AS p WHERE p.slug = ANY(touched_pages) AND p.agent_id = '*')
+        OR EXISTS (SELECT 1 FROM memory.lines AS l WHERE l.line_id = ANY(affected_lines) AND l.agent_id = '*')
+    THEN
+        INSERT INTO memory.shared_forget_marks DEFAULT VALUES;
+    END IF;
     DELETE FROM memory.spans WHERE span_id = ANY(overlapping_ids);
 
     UPDATE memory.refinement_heads SET generation = generation + 1 WHERE page_id = ANY(pages);
@@ -2629,6 +2671,10 @@ BEGIN
             ON CONFLICT DO NOTHING;
         END IF;
 
+        IF prev_tomb.agent_id = '*' THEN
+            INSERT INTO memory.shared_forget_marks DEFAULT VALUES;
+        END IF;
+
         PERFORM talk.forget_quoted_results('{}'::bigint[], '{}'::bigint[], ARRAY[upgrade_slug], '{}'::text[]);
 
         RETURN QUERY SELECT 'forgotten'::text, prev_tomb.page_id, prev_tomb.page_path;
@@ -2678,6 +2724,9 @@ BEGIN
         DELETE FROM memory.refine_marks WHERE refiner = 'index' AND subject = '*';
     END IF;
     DELETE FROM memory.refine_marks WHERE refiner = 'consolidate' AND subject = row_page.slug;
+    IF row_page.agent_id = '*' THEN
+        INSERT INTO memory.shared_forget_marks DEFAULT VALUES;
+    END IF;
     DELETE FROM memory.pages WHERE memory.pages.page_id = row_page.page_id;
 
     PERFORM talk.forget_quoted_results(affected_lines, '{}'::bigint[], ARRAY[row_page.slug], '{}'::text[]);

@@ -1633,7 +1633,10 @@ fn folder(services: &Services, turn: &Turn, workdir: Option<String>) -> PathBuf 
         })
 }
 
-async fn load_forget_mark(store: &crate::store::Store, turn: &Turn) -> Result<(i64, i64), Failure> {
+async fn load_forget_mark(
+    store: &crate::store::Store,
+    turn: &Turn,
+) -> Result<(i64, i64, i64), Failure> {
     turn.scoped(store, async |tx| crate::memory::forget::mark(tx).await)
         .await
         .map_err(Failure::store)
