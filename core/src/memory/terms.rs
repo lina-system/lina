@@ -308,73 +308,105 @@ pub fn strip_particle(token: &str) -> &str {
     token
 }
 
-fn tokens(text: &str) -> Vec<String> {
+fn raw_tokens(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
-        .map(|s| strip_particle(&s.to_lowercase()).to_owned())
-        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
         .collect()
 }
 
-fn subject_tokens(subject: &str) -> Vec<String> {
-    tokens(subject)
+fn subject_tokens(subject: &str) -> Vec<(String, String)> {
+    raw_tokens(subject)
         .into_iter()
-        .filter(|tok| !SUBJECT_STOPWORDS.contains(&tok.as_str()))
+        .filter(|raw| !SUBJECT_STOPWORDS.contains(&raw.as_str()))
+        .map(|raw| {
+            let stem = strip_particle(&raw).to_owned();
+            (raw, stem)
+        })
         .collect()
 }
 
-fn spaceless_stem(text: &str) -> String {
-    tokens(text).concat()
-}
-
-/// Returns true when every non-stopword token of `subject` appears in `text`
-/// (with Korean particle stripping), or when the spaceless compound stem matches.
+/// Returns true when every non-stopword token of `subject` matches `text` without stripping
+/// Korean noun endings like `의` in `회의` or `가` in `휴가`, or when the spaceless compound matches.
 pub fn subject_matches(subject: &str, text: &str) -> bool {
     let want = subject_tokens(subject);
     if want.is_empty() {
         return false;
     }
-    let have: HashSet<String> = tokens(text).into_iter().collect();
-    if want.iter().all(|w| have.contains(w)) {
+    let text_raw = raw_tokens(text);
+    let text_raw_set: HashSet<&str> = text_raw.iter().map(String::as_str).collect();
+    let mut text_forms: HashSet<String> = HashSet::with_capacity(text_raw.len() * 2);
+    let mut text_stems = Vec::with_capacity(text_raw.len());
+    for raw in &text_raw {
+        text_forms.insert(raw.clone());
+        let stem = strip_particle(raw).to_owned();
+        text_forms.insert(stem.clone());
+        text_stems.push(stem);
+    }
+    // Preserve the literal subject token first so nouns ending in `의`/`가` (`회의`, `휴가`)
+    // match `회의에서는`/`휴가에서는` without collapsing to `회`/`휴`. Only fall back to the
+    // subject's stripped stem against a literal text token when the subject itself carried a particle.
+    let all_tokens_match = want.iter().all(|(raw, stem)| {
+        text_forms.contains(raw) || (raw != stem && text_raw_set.contains(stem.as_str()))
+    });
+    if all_tokens_match {
         return true;
     }
-    let compact_want = want.concat();
-    let compact_have = spaceless_stem(text);
-    compact_want.chars().count() >= 2 && compact_have.contains(&compact_want)
+    let compact_want: String = want.iter().map(|(raw, _)| raw.as_str()).collect();
+    let compact_have_raw = text_raw.concat();
+    let compact_have_stem = text_stems.concat();
+    compact_want.chars().count() >= 2
+        && (compact_have_raw.contains(&compact_want) || compact_have_stem.contains(&compact_want))
 }
 
-/// Selects the active term corrections that apply to `person` and `message_text`.
-/// Expects `entries` sorted newest-first so later corrections supersede older ones
-/// sharing the same `(normalized subject, normalized avoid/use)`.
-pub fn select_for_turn<'a>(
-    entries: &'a [TermEntry],
-    person: &str,
-    message_text: &str,
-) -> Vec<&'a TermEntry> {
-    let mut seen: HashSet<(String, String)> = HashSet::new();
-    let mut selected = Vec::new();
-    for entry in entries {
+/// Selects and reconciles active term corrections for `person` and `message_text`.
+/// Expects `entries` sorted newest-first; redirects or cancels earlier entries when a newer
+/// correction supersedes their accepted term (e.g. `슬롯 -> 시간대` then `시간대 -> 구간`
+/// yields `슬롯 -> 구간` and `시간대 -> 구간`, never instructing the rejected term `시간대`).
+pub fn select_for_turn(entries: &[TermEntry], person: &str, message_text: &str) -> Vec<TermEntry> {
+    let mut kept: Vec<TermEntry> = Vec::new();
+    for entry in entries.iter().rev() {
         if entry.status != TermStatus::Active || entry.person != person {
             continue;
         }
         if !subject_matches(&entry.subject, message_text) {
             continue;
         }
-        let target_key = entry
-            .avoid
-            .as_deref()
-            .map(normalize_term)
-            .unwrap_or_else(|| format!("use:{}", normalize_term(&entry.use_term)));
-        let key = (normalize_term(&entry.subject), target_key);
-        if seen.insert(key) {
-            selected.push(entry);
+        let subj = normalize_term(&entry.subject);
+        let cur_use = normalize_term(&entry.use_term);
+        let cur_avoid = entry.avoid.as_deref().map(normalize_term);
+        let mut next_kept = Vec::with_capacity(kept.len() + 1);
+        for mut prev in kept {
+            if normalize_term(&prev.subject) != subj {
+                next_kept.push(prev);
+                continue;
+            }
+            let prev_use = normalize_term(&prev.use_term);
+            let prev_avoid = prev.avoid.as_deref().map(normalize_term);
+            if let Some(ref avoid) = cur_avoid {
+                if prev_avoid.as_deref() == Some(avoid.as_str()) {
+                    continue;
+                }
+                if prev_use == *avoid {
+                    if prev_avoid.is_none() || prev_avoid.as_deref() == Some(cur_use.as_str()) {
+                        continue;
+                    }
+                    prev.use_term = entry.use_term.clone();
+                }
+            } else if prev_use == cur_use && prev_avoid.is_none() {
+                continue;
+            }
+            next_kept.push(prev);
         }
+        next_kept.push(entry.clone());
+        kept = next_kept;
     }
-    selected
+    kept.reverse();
+    kept
 }
 
 /// Renders the ephemeral per-request terminology slot, keeping terminology separate from voice.
-pub fn render_slot(entries: &[&TermEntry]) -> Option<String> {
+pub fn render_slot(entries: &[TermEntry]) -> Option<String> {
     if entries.is_empty() {
         return None;
     }
@@ -643,6 +675,62 @@ mod tests {
         assert!(
             select_for_turn(&[entry], "owner:bob", "이번 주 결제 일정 슬롯 확인해 줘").is_empty()
         );
+    }
+
+    #[test]
+    fn preserves_noun_endings_like_ui_and_ga_when_matching_korean_subjects() {
+        assert!(
+            validate_owner_correction(
+                "회의에서는 '슬롯' 대신 '시간대'라고 불러 줘.",
+                &input(Some("슬롯"), "시간대", "회의"),
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_owner_correction(
+                "휴가에서는 '슬롯' 대신 '기간'이라고 불러 줘.",
+                &input(Some("슬롯"), "기간", "휴가"),
+            )
+            .is_ok()
+        );
+        assert!(subject_matches("회의", "회의에서는 슬롯이 몇 개야?"));
+        assert!(subject_matches("휴가", "휴가에서는 일정 바꿔 줘."));
+        assert!(!subject_matches("회의", "회에서는 슬롯이 몇 개야?"));
+        assert!(!subject_matches("휴가", "휴식 시간 알려 줘."));
+    }
+
+    #[test]
+    fn reconciles_replacement_chains_and_reverts_without_contradicting_terms() {
+        let mk = |avoid: &str, use_term: &str, uid: &str| TermEntry {
+            id: Uuid::new_v4(),
+            avoid: Some(avoid.into()),
+            use_term: use_term.into(),
+            subject: "결제 일정".into(),
+            person: "owner:alice".into(),
+            status: TermStatus::Active,
+            source_uid: uid.into(),
+            ended_at: None,
+            ended_by_uid: None,
+        };
+        // Newest-first: 시간대->구간 supersedes 슬롯->시간대's accepted term.
+        let chain = [mk("시간대", "구간", "u2"), mk("슬롯", "시간대", "u1")];
+        let got = select_for_turn(&chain, "owner:alice", "결제 일정 확인해 줘.");
+        let pairs: Vec<(&str, &str)> = got
+            .iter()
+            .map(|e| (e.avoid.as_deref().unwrap(), e.use_term.as_str()))
+            .collect();
+        assert_eq!(pairs, vec![("시간대", "구간"), ("슬롯", "구간")]);
+        let rendered = render_slot(&got).unwrap();
+        assert!(rendered.contains("use \"구간\" instead of \"시간대\""));
+        assert!(rendered.contains("use \"구간\" instead of \"슬롯\""));
+        assert!(!rendered.contains("use \"시간대\""));
+
+        // Revert: 슬롯->시간대 followed by 시간대->슬롯 cancels the earlier rule.
+        let revert = [mk("시간대", "슬롯", "u2"), mk("슬롯", "시간대", "u1")];
+        let got_revert = select_for_turn(&revert, "owner:alice", "결제 일정 확인해 줘.");
+        assert_eq!(got_revert.len(), 1);
+        assert_eq!(got_revert[0].avoid.as_deref(), Some("시간대"));
+        assert_eq!(got_revert[0].use_term, "슬롯");
     }
 
     #[test]
