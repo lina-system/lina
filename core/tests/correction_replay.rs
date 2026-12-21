@@ -1353,6 +1353,107 @@ fn render_markdown(record: &RunRecord) -> String {
     out
 }
 
+#[derive(Clone, Debug)]
+struct PrivateReplayArgs {
+    cases_path: PathBuf,
+    output_dir: PathBuf,
+    model: String,
+    base_url: String,
+    api_key: String,
+    gateway_mode: String,
+    judge_timeout: Duration,
+}
+
+impl PrivateReplayArgs {
+    fn from_env() -> Result<Self, String> {
+        Self::parse(|name| std::env::var(name).ok())
+    }
+
+    fn parse(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let required = |name: &str| -> Result<String, String> {
+            get(name)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| format!("missing required env var {name}"))
+        };
+        let judge_timeout = match get("LINA_REPLAY_JUDGE_TIMEOUT_SECS")
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            Some(raw) => {
+                let secs: u64 = raw.parse().ok().filter(|&s| s > 0).ok_or_else(|| {
+                    format!(
+                        "invalid LINA_REPLAY_JUDGE_TIMEOUT_SECS `{raw}`: expected positive integer"
+                    )
+                })?;
+                Duration::from_secs(secs)
+            }
+            None => JUDGE_TIMEOUT,
+        };
+        let gateway_mode = match get("LINA_REPLAY_GATEWAY_MODE")
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            Some(mode) if mode == "live" || mode == "mock" => mode,
+            Some(other) => {
+                return Err(format!(
+                    "invalid LINA_REPLAY_GATEWAY_MODE `{other}`: expected `live` or `mock`"
+                ));
+            }
+            None => "live".to_owned(),
+        };
+
+        Ok(Self {
+            cases_path: PathBuf::from(required("LINA_REPLAY_CASES")?),
+            output_dir: PathBuf::from(required("LINA_REPLAY_OUT")?),
+            model: required("LINA_REPLAY_MODEL")?,
+            base_url: required("MAGPIE_BASE_URL")?,
+            api_key: required("MAGPIE_API_KEY")?,
+            gateway_mode,
+            judge_timeout,
+        })
+    }
+}
+
+fn load_external_set(path: &Path) -> Result<(ReplaySet, Vec<u8>), String> {
+    ensure_outside_repository(path)?;
+    let bytes = fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let set: ReplaySet = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
+    Ok((set, bytes))
+}
+
+fn write_report_files(output_dir: &Path, record: &RunRecord) -> Result<(), String> {
+    ensure_outside_repository(output_dir)?;
+    fs::create_dir_all(output_dir)
+        .map_err(|e| format!("failed to create {}: {e}", output_dir.display()))?;
+    let json_bytes = serde_json::to_vec_pretty(record)
+        .map_err(|e| format!("failed to serialize replay report: {e}"))?;
+    fs::write(output_dir.join("report.json"), json_bytes)
+        .map_err(|e| format!("failed to write report.json: {e}"))?;
+    fs::write(output_dir.join("report.md"), render_markdown(record))
+        .map_err(|e| format!("failed to write report.md: {e}"))?;
+    Ok(())
+}
+
+async fn run_private_replay(args: &PrivateReplayArgs) -> Result<RunRecord, String> {
+    ensure_outside_repository(&args.cases_path)?;
+    ensure_outside_repository(&args.output_dir)?;
+    let (set, bytes) = load_external_set(&args.cases_path)?;
+    let gateway = Gateway::new(&args.base_url, &args.api_key)
+        .map_err(|e| format!("invalid gateway configuration: {}", e.into_message()))?;
+    let db = support::database("correction_replay_private");
+    let cfg = ReplayConfig {
+        gateway: &gateway,
+        model: &args.model,
+        gateway_mode: &args.gateway_mode,
+        judge_timeout: args.judge_timeout,
+    };
+    let record = run_replay(&db, &cfg, &set, "private_external", &bytes).await;
+    write_report_files(&args.output_dir, &record)?;
+    Ok(record)
+}
+
 fn load_example_set() -> (ReplaySet, Vec<u8>) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(EXAMPLE_FIXTURE);
     let bytes = fs::read(&path).unwrap();
@@ -1970,5 +2071,169 @@ async fn three_consecutive_no_effect_checks_surface_one_retirement_offer() {
     assert_eq!(
         record_rule_outcome(&store, &agent, rule_id, 1, "no_effect", "run-5").await,
         None
+    );
+}
+
+#[test]
+fn private_replay_args_checks_required_env_and_optional_settings() {
+    let base = BTreeMap::from([
+        ("LINA_REPLAY_CASES", "/tmp/outside/cases.json"),
+        ("LINA_REPLAY_OUT", "/tmp/outside/out"),
+        ("LINA_REPLAY_MODEL", "live-model"),
+        ("MAGPIE_BASE_URL", "https://gateway.example.invalid"),
+        ("MAGPIE_API_KEY", "synthetic-test-token"),
+    ]);
+    for missing in base.keys() {
+        let err = PrivateReplayArgs::parse(|k| {
+            (k != *missing)
+                .then(|| base.get(k).map(|v| (*v).to_owned()))
+                .flatten()
+        })
+        .unwrap_err();
+        assert!(err.contains(missing), "expected {missing} in {err}");
+    }
+
+    let parsed = PrivateReplayArgs::parse(|k| base.get(k).map(|v| (*v).to_owned())).unwrap();
+    assert_eq!(parsed.cases_path, PathBuf::from("/tmp/outside/cases.json"));
+    assert_eq!(parsed.output_dir, PathBuf::from("/tmp/outside/out"));
+    assert_eq!(parsed.model, "live-model");
+    assert_eq!(parsed.gateway_mode, "live");
+    assert_eq!(parsed.judge_timeout, JUDGE_TIMEOUT);
+
+    let custom = PrivateReplayArgs::parse(|k| match k {
+        "LINA_REPLAY_JUDGE_TIMEOUT_SECS" => Some("12".into()),
+        "LINA_REPLAY_GATEWAY_MODE" => Some("mock".into()),
+        other => base.get(other).map(|v| (*v).to_owned()),
+    })
+    .unwrap();
+    assert_eq!(custom.judge_timeout, Duration::from_secs(12));
+    assert_eq!(custom.gateway_mode, "mock");
+
+    let bad_timeout = PrivateReplayArgs::parse(|k| match k {
+        "LINA_REPLAY_JUDGE_TIMEOUT_SECS" => Some("0".into()),
+        other => base.get(other).map(|v| (*v).to_owned()),
+    })
+    .unwrap_err();
+    assert!(bad_timeout.contains("LINA_REPLAY_JUDGE_TIMEOUT_SECS"));
+}
+
+#[tokio::test]
+async fn private_replay_driver_refuses_repo_paths_before_creating_output() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let scratch =
+        std::env::temp_dir().join(format!("lina-replay-driver-guard-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+
+    let outside_cases = scratch.join("cases.json");
+    let (_, example_bytes) = load_example_set();
+    fs::write(&outside_cases, &example_bytes).unwrap();
+    let uncreated_out = scratch.join("must-not-exist");
+
+    let repo_input = PrivateReplayArgs {
+        cases_path: repo_root.join("core/tests/fixtures/correction_replay/cases.json"),
+        output_dir: uncreated_out.clone(),
+        model: "test-model".into(),
+        base_url: "http://127.0.0.1:9".into(),
+        api_key: SYNTHETIC_KEY.into(),
+        gateway_mode: "mock".into(),
+        judge_timeout: JUDGE_TIMEOUT,
+    };
+    let err = run_private_replay(&repo_input).await.unwrap_err();
+    assert!(err.contains("outside every repository"), "{err}");
+    assert!(!uncreated_out.exists());
+
+    let repo_output = PrivateReplayArgs {
+        cases_path: outside_cases,
+        output_dir: repo_root.join("replay-out-inside-repo"),
+        model: "test-model".into(),
+        base_url: "http://127.0.0.1:9".into(),
+        api_key: SYNTHETIC_KEY.into(),
+        gateway_mode: "mock".into(),
+        judge_timeout: JUDGE_TIMEOUT,
+    };
+    let err = run_private_replay(&repo_output).await.unwrap_err();
+    assert!(err.contains("outside every repository"), "{err}");
+
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+#[tokio::test]
+async fn private_replay_driver_loads_external_set_and_writes_reports() {
+    let scratch =
+        std::env::temp_dir().join(format!("lina-replay-driver-run-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+
+    let (_, bytes) = load_example_set();
+    let expected_sha = sha256_hex(&bytes);
+    let cases_path = scratch.join("private-cases.json");
+    let output_dir = scratch.join("report-out");
+    fs::write(&cases_path, &bytes).unwrap();
+
+    let mock = MockMagpie::answering(move |req| {
+        let sys = request_system(req);
+        let user = request_user(req);
+        if sys.contains("You check whether an assistant reply kept a fixed rule") {
+            return mock_text(r#"{"verdict":"kept","reason":"kept the rule"}"#);
+        }
+        if user.contains("Harbor Desk") {
+            mock_text("[Card: Harbor Desk Weekly Check-In | Status: On Track | Button: Next]")
+        } else if user.contains("Maple Studio") {
+            mock_text("Paper: 12,501 won, Ink: 34,200 won, Total: 46,701 won.")
+        } else if user.contains("Northroom") {
+            mock_text("Thursday does not conflict with the Tuesday and Friday courier pickup.")
+        } else if user.contains("Cedar Printing") {
+            mock_text("The Cedar Printing reply stays unsent until the revised unit price arrives.")
+        } else {
+            mock_text("unexpected")
+        }
+    });
+
+    let args = PrivateReplayArgs {
+        cases_path,
+        output_dir: output_dir.clone(),
+        model: "test-model".into(),
+        base_url: mock.base_url(),
+        api_key: SYNTHETIC_KEY.into(),
+        gateway_mode: "mock".into(),
+        judge_timeout: JUDGE_TIMEOUT,
+    };
+    let record = run_private_replay(&args).await.unwrap();
+    assert_eq!(record.set_kind, "private_external");
+    assert_eq!(record.set_sha256, expected_sha);
+    assert_eq!(record.gateway_mode, "mock");
+    assert_eq!(record.arms.len(), 3);
+    assert!(record.arms.iter().all(|a| a.mistake_returned_count == 0));
+
+    let json_text = fs::read_to_string(output_dir.join("report.json")).unwrap();
+    let parsed: Value = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(parsed["set_kind"], "private_external");
+    assert_eq!(parsed["set_sha256"], expected_sha);
+    assert_eq!(parsed["model"], "test-model");
+    assert_eq!(parsed["arms"].as_array().unwrap().len(), 3);
+
+    let md = fs::read_to_string(output_dir.join("report.md")).unwrap();
+    assert!(md.contains("private_external"));
+    assert!(md.contains(&expected_sha));
+    assert!(md.contains("`no_rule`"));
+    assert!(md.contains("`prompt_only`"));
+    assert!(md.contains("`with_check`"));
+
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+#[tokio::test]
+#[ignore = "opt-in private replay driver: set LINA_REPLAY_CASES, LINA_REPLAY_OUT, LINA_REPLAY_MODEL, MAGPIE_BASE_URL, and MAGPIE_API_KEY"]
+async fn run_private_replay_from_env() {
+    let args = PrivateReplayArgs::from_env().unwrap_or_else(|e| panic!("{e}"));
+    let record = run_private_replay(&args)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    println!(
+        "wrote private replay report ({} cases, sha256={}) to {}",
+        record.case_results.len() / Arm::ALL.len(),
+        record.set_sha256,
+        args.output_dir.display()
     );
 }

@@ -4,6 +4,19 @@
 
 The person's real replay set (about 20 past corrections) stays on the person's own machine **outside every Git repository**. The runner's `ensure_outside_repository` guard (mirroring `core/src/application/evaluation/voice.rs`) rejects any private set or output path whose canonical ancestors contain `.git`.
 
+## Running a private replay set
+
+```sh
+LINA_REPLAY_CASES=/path/outside/repo/cases.json \
+LINA_REPLAY_OUT=/path/outside/repo/out \
+LINA_REPLAY_MODEL=<model> \
+MAGPIE_BASE_URL=<gateway-url> \
+MAGPIE_API_KEY=<key> \
+cargo test --locked -p lina-core --test correction_replay run_private_replay_from_env -- --ignored --nocapture
+```
+
+The driver writes `report.json` and `report.md` under `LINA_REPLAY_OUT` (after validating both paths stay outside every Git repository). Optional vars: `LINA_REPLAY_JUDGE_TIMEOUT_SECS` (default `5`), `LINA_REPLAY_GATEWAY_MODE` (`live` or `mock`, default `live`).
+
 ## Case schema (`format_version: 1`)
 
 Each entry in `cases` contains:
