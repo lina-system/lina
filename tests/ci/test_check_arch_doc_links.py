@@ -17,7 +17,7 @@ def _write(base: Path, rel: str, text: str) -> None:
 
 def _make_valid_repo(tmp: Path) -> None:
     components = []
-    for folder in ("agents", "apps", "apps/native", "cognition-engine", "contracts", "core", "agent-runtime", "library", "services", "services/helper/macos", "storage"):
+    for folder in ("agents", "apps", "apps/native", "cognition-engine", "contracts", "core", "agent-runtime", "toolbox", "services", "services/helper/macos", "storage"):
         doc = f"{folder}/README.md"
         root = "../" * len(Path(folder).parts)
         _write(tmp, doc, f"# Component\n\n> Architecture: [Core domains]({root}docs/ARCHITECTURE.md#core-domains)\n")
@@ -122,7 +122,7 @@ def test_map_reaches_both_editions_and_the_delivery_process() -> None:
     for entry in (ROOT / "AGENTS.md", ROOT / "README.md"):
         assert "docs/README.md" in mod.relative_links(entry.read_text(encoding="utf-8").splitlines())
     targets = mod.relative_links(index.read_text(encoding="utf-8").splitlines())
-    guides = ("MANIFESTO", "ARCHITECTURE", "AGENT-ROLES", "WORKFLOWS", "design/agent-roles-guide", "../library/LIBRARY-GUIDE")
+    guides = ("MANIFESTO", "ARCHITECTURE", "AGENT-ROLES", "WORKFLOWS", "design/agent-roles-guide", "../toolbox/LIBRARY-GUIDE")
     for guide in guides:
         assert f"{guide}.md" in targets
         assert f"{guide}.ko.md" in targets
@@ -131,10 +131,10 @@ def test_map_reaches_both_editions_and_the_delivery_process() -> None:
 
 def test_workflow_links_resolve_from_their_own_directory(tmp_path: Path) -> None:
     _make_valid_repo(tmp_path)
-    _write(tmp_path, "library/LIBRARY-GUIDE.ko.md", "# Guide\n")
-    _write(tmp_path, "docs/WORKFLOWS.ko.md", "[Guide](../library/LIBRARY-GUIDE.ko.md)\n")
+    _write(tmp_path, "toolbox/LIBRARY-GUIDE.ko.md", "# Guide\n")
+    _write(tmp_path, "docs/WORKFLOWS.ko.md", "[Guide](../toolbox/LIBRARY-GUIDE.ko.md)\n")
     assert mod.check_repo(tmp_path) == []
-    _write(tmp_path, "docs/WORKFLOWS.ko.md", "[Guide](library/LIBRARY-GUIDE.ko.md)\n")
+    _write(tmp_path, "docs/WORKFLOWS.ko.md", "[Guide](toolbox/LIBRARY-GUIDE.ko.md)\n")
     assert any("docs/WORKFLOWS.ko.md" in err and "LIBRARY-GUIDE.ko.md" in err for err in mod.check_repo(tmp_path))
 
 

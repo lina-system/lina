@@ -18,6 +18,7 @@ macro_rules! obj {
     ({ $($p:tt)* }, $($r:literal),+) => { serde_json::json!({"type": "object", "properties": { $($p)* }, "required": [$($r),+]}) };
 }
 
+mod area_page;
 mod budget;
 mod cache_breaks;
 mod calculate;
@@ -338,11 +339,11 @@ impl Tools {
         }
         match (needs.kind, needs.services.app_tools) {
             (Kind::Goal, _) => {
-                reg!(t, needs; goal_set, notebook, notice, plan, report, run_note, todo_close, todo_prepare, verify, work_list)
+                reg!(t, needs; area_page, goal_set, notebook, notice, plan, report, run_note, todo_close, todo_prepare, verify, work_list)
             }
             (Kind::App, app) => {
                 clarify::register(&mut t);
-                reg!(t, needs; forget, goal_open, kind, remember, rule);
+                reg!(t, needs; area_page, forget, goal_open, kind, remember, rule);
                 if needs.turn.routine {
                     routine_outcome::register(&mut t, needs);
                 }
@@ -554,7 +555,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         let services = Services {
-            app_tools: AppTools::All, embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
+            app_tools: AppTools::All, background: crate::talk::background::Background::default(), embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),
             refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(), tool_limit: LIMIT,
@@ -580,7 +581,7 @@ mod tests {
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
-        let pairs = "cache_breaks=other calculate=other clarify=asking_the_person day_start=other forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
+        let pairs = "area_page=memory cache_breaks=other calculate=other clarify=asking_the_person day_start=other forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
         assert_eq!(found.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "), pairs);
         assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open", "todo_prepare"]);
         assert!(found.values().all(|s| contract.contains(s)));
@@ -593,5 +594,37 @@ mod tests {
             validator.validate(&json!({"event": ev, "data": d})).is_ok()
         };
         assert!(contract.iter().all(|s| ok("tool.completed", Some(s))) && !ok("tool.started", None) && !ok("tool.started", Some("searching the web")));
+    }
+
+    #[test]
+    fn search_description_marks_own_words_and_summaries_unconfirmed_and_keeps_work_records() {
+        let home = tmp();
+        std::fs::create_dir_all(&home).unwrap();
+        let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
+        let services = Services {
+            app_tools: AppTools::All, background: crate::talk::background::Background::default(), embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
+            presend: std::sync::Arc::new(crate::talk::presend::Disabled),
+            refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
+            steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(), tool_limit: LIMIT,
+            world_state: std::sync::Arc::new(crate::world::context::Disabled),
+        };
+        let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());
+        let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true };
+        let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
+        for (label, kind) in [("app", Kind::App), ("goal", Kind::Goal)] {
+            let needs = Needs { agent: &agent, conversation: conv, frames: &frames, kind, role: "", services: &services, turn: &turn, held_outputs: None };
+            let tools = Tools::host(&needs);
+            let desc = tools.engine_tools(kind).into_iter().find(|t| t.name == "search").unwrap().description;
+            for phrase in [
+                "shows what you said, not that it is true",
+                "a summary (sum) is a pointer to what it stands for",
+                "Open the original before you rely on either for a fact, a date or an amount",
+                "if only your earlier answer exists, say you could not confirm it",
+                "A goal, to-do or decision remains a record of work.",
+            ] {
+                assert!(desc.contains(phrase), "{label} search description missing {phrase:?}: {desc}");
+            }
+            assert_eq!(desc.matches("A line is on the page every agent shares or on your own page, and the hit names which.").count(), 1);
+        }
     }
 }

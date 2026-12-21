@@ -102,10 +102,10 @@ fn build_version() -> String {
     }
 }
 
-/// An array of `(key, file text)` for the parts under `library/workflows/<folder>`, sorted by key (the file name without
+/// An array of `(key, file text)` for the parts under `toolbox/workflows/<folder>`, sorted by key (the file name without
 /// `.md`). The files are compiled in, so nothing under the home can change what the agent is told (lina#537).
 fn parts(manifest: &Path, folder: &str) -> String {
-    let directory = fs::canonicalize(manifest.join("../library/workflows").join(folder)).unwrap();
+    let directory = fs::canonicalize(manifest.join("../toolbox/workflows").join(folder)).unwrap();
     println!("cargo:rerun-if-changed={}", directory.display());
     let mut files: Vec<(String, PathBuf)> = fs::read_dir(&directory)
         .unwrap()

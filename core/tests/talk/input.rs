@@ -14,7 +14,7 @@ use crate::support::s3::{DAY, Fake, KEY_ID, SECRET, unix_now};
 pub(crate) const GOLDEN: &str = include_str!("golden/plain_request.json");
 pub(crate) const PLAIN: &str = "  Plan the week.\n\n한국어도 그대로, let x = 1; PATH=/usr/bin  ";
 
-/// Strips fields that vary outside input handling (`library/` system prompt, tools, and wall-clock date/time) before
+/// Strips fields that vary outside input handling (`toolbox/` system prompt, tools, and wall-clock date/time) before
 /// comparing with the golden request.
 pub(crate) fn plain_request(body: &Value) -> Value {
     let day = Regex::new(r"\d{4}-\d{2}-\d{2}").unwrap();

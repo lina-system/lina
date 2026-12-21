@@ -209,6 +209,9 @@ describe("AsyncJobManager", () => {
 					label: "agent task",
 					schema: STRUCTURED,
 					durationMs: expect.any(Number),
+					observedAt: expect.any(Number),
+					queuedAt: expect.any(Number),
+					deliveredAt: expect.any(Number),
 				},
 			},
 		]);

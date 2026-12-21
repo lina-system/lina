@@ -54,6 +54,8 @@ export interface AsyncResultEntry {
 	 * the manager's per-id suppression marker.
 	 */
 	epoch: number;
+	observedAt?: number;
+	queuedAt?: number;
 }
 
 type AsyncResultJobDetails = {
@@ -67,6 +69,9 @@ type AsyncResultJobDetails = {
 	/** A command's exit code. */
 	exitCode?: number;
 	durationMs?: number;
+	observedAt?: number;
+	queuedAt?: number;
+	deliveredAt?: number;
 	/** Source capture metadata belongs to this job, not to the enclosing delivery report. */
 	meta?: OutputMeta;
 	/** Full structured payload (source/mode/status/data/error), when the job used an output schema. */
@@ -181,6 +186,7 @@ export function buildTanResultMessages(
 
 export function buildAsyncResultBatchMessage(entries: AsyncResultEntry[]): CustomMessage<AsyncResultDetails> | null {
 	if (entries.length === 0) return null;
+	const deliveredAt = Date.now();
 	const jobs = entries.map(entry => {
 		const structured = entry.job?.structured;
 		const hasStructuredData = structured ? Object.hasOwn(structured, "data") : false;
@@ -217,6 +223,9 @@ export function buildAsyncResultBatchMessage(entries: AsyncResultEntry[]): Custo
 			headerLabel: headerLabel ? escapeHarnessTags(headerLabel) : undefined,
 			namedByCommand: command !== undefined,
 			durationMs: entry.durationMs,
+			observedAt: entry.observedAt ?? entry.job?.endTime ?? deliveredAt,
+			queuedAt: entry.queuedAt ?? deliveredAt,
+			deliveredAt,
 			meta: entry.job?.latestDetails?.meta,
 			structured,
 			structuredJson: structuredJson === undefined ? undefined : escapeHarnessTags(structuredJson),
@@ -238,6 +247,9 @@ export function buildAsyncResultBatchMessage(entries: AsyncResultEntry[]): Custo
 			...(job.intent ? { intent: job.intent } : {}),
 			...(job.exitCode !== undefined ? { exitCode: job.exitCode } : {}),
 			durationMs: job.durationMs,
+			observedAt: job.observedAt,
+			queuedAt: job.queuedAt,
+			deliveredAt: job.deliveredAt,
 			...(job.meta ? { meta: job.meta } : {}),
 			...(job.structured ? { schema: job.structured } : {}),
 		})),
@@ -254,6 +266,6 @@ export function buildAsyncResultBatchMessage(entries: AsyncResultEntry[]): Custo
 		display: true,
 		attribution: "agent",
 		details,
-		timestamp: Date.now(),
+		timestamp: deliveredAt,
 	};
 }

@@ -35,6 +35,7 @@ mod grounds;
 pub(crate) mod guidance;
 pub mod handoff;
 pub mod kit;
+pub mod lessons;
 pub mod node_tools;
 mod outward;
 mod plan;

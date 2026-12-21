@@ -275,8 +275,69 @@ pub(super) fn remove_timeline_entry(body: &str, target_digest: &str) -> String {
 fn nfc(text: &str) -> String {
     text.nfc().collect()
 }
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     base16ct::lower::encode_string(&Sha256::digest(bytes))
+}
+
+/// Appends one owner-grade timeline bullet citing `msg:<uid>` to an area page, creating the page
+/// when absent. Returns `Ok(None)` when an owner line already cites `msg:<uid>`. Refuses to modify
+/// an existing file whose frontmatter does not declare `type: concept` and NFC title `area`.
+pub(super) fn append_area_line(
+    existing: Option<&str>,
+    area: &str,
+    date: &str,
+    uid: &str,
+    text: &str,
+) -> Result<Option<String>, String> {
+    let title = nfc(area);
+    let source = format!("msg:{uid}");
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let body = normalized.trim().replace('\n', "\n  ");
+    let bullet = format!("- {date} | owner | {source} | {body}\n");
+
+    let Some(content) = existing else {
+        let mut front = Mapping::new();
+        front.insert(
+            Value::String("type".into()),
+            Value::String("concept".into()),
+        );
+        front.insert(Value::String("title".into()), Value::String(title));
+        let yaml = serde_norway::to_string(&front).expect("area frontmatter serializes");
+        let yaml = yaml.trim_end_matches('\n');
+        return Ok(Some(format!(
+            "---\n{yaml}\n---\n\n---\n\n## Timeline\n\n{bullet}"
+        )));
+    };
+
+    let raw_lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let (front, body_start) = frontmatter(&raw_lines);
+    let fs = |k| front.get(k).and_then(Value::as_str);
+    if fs("type") != Some("concept") || fs("title").map(nfc).as_deref() != Some(title.as_str()) {
+        return Err(format!(
+            "the existing area page does not have type: concept and title: {title}; update or move it on the Desk"
+        ));
+    }
+    let has_timeline = timeline(&raw_lines, body_start);
+    if let Some((_, after)) = has_timeline
+        && entries(&raw_lines[after..])
+            .iter()
+            .any(|line| line.grade == "owner" && line.source.as_deref() == Some(source.as_str()))
+    {
+        return Ok(None);
+    }
+
+    let mut out = content.to_owned();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if has_timeline.is_none() {
+        if !out.is_empty() && !out.ends_with("\n\n") {
+            out.push('\n');
+        }
+        out.push_str("---\n\n## Timeline\n\n");
+    }
+    out.push_str(&bullet);
+    Ok(Some(out))
 }
 
 #[cfg(test)]
@@ -296,5 +357,65 @@ mod tests {
         ]);
         let paths: Vec<&str> = pages.iter().map(|p| p.path.as_str()).collect();
         assert_eq!(paths, ["page.md"]);
+    }
+
+    #[test]
+    fn area_page_appends_owner_lines_without_losing_existing_text_or_duplicating_sources() {
+        for area in ["Print", "123", "true", "foo: bar"] {
+            let created = append_area_line(
+                None,
+                area,
+                "2026-12-21",
+                "beta:1",
+                "The only output format is PDF.",
+            )
+            .unwrap()
+            .unwrap();
+            let parsed = pages(vec![(
+                "areas/area-x.md".to_owned(),
+                created.clone().into_bytes(),
+            )]);
+            assert_eq!(parsed.len(), 1);
+            assert_eq!(parsed[0].kind.as_deref(), Some("concept"));
+            assert_eq!(parsed[0].title, area);
+            assert_eq!(parsed[0].lines.len(), 1);
+            assert_eq!(parsed[0].lines[0].grade, "owner");
+            assert_eq!(parsed[0].lines[0].source.as_deref(), Some("msg:beta:1"));
+            assert_eq!(parsed[0].lines[0].text, "The only output format is PDF.");
+            assert_eq!(
+                append_area_line(
+                    Some(&created),
+                    area,
+                    "2026-12-21",
+                    "beta:1",
+                    "The only output format is PDF.",
+                )
+                .unwrap(),
+                None
+            );
+        }
+
+        let prose = "---\ntype: concept\ntitle: Print\n---\nOwner notes.";
+        let added = append_area_line(
+            Some(prose),
+            "Print",
+            "2026-12-21",
+            "beta:2",
+            "Line one.\n- Not a second bullet.",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(added.starts_with(prose));
+        let parsed = pages(vec![("areas/area-x.md".to_owned(), added.into_bytes())]);
+        assert_eq!(parsed[0].lines.len(), 1);
+        assert_eq!(parsed[0].lines[0].source.as_deref(), Some("msg:beta:2"));
+        assert_eq!(parsed[0].lines[0].text, "Line one. - Not a second bullet.");
+
+        let mismatched = "---\ntype: project\ntitle: Print\n---\nOwned elsewhere.\n";
+        assert!(append_area_line(Some(mismatched), "Print", "2026-12-21", "beta:3", "X.").is_err());
+        let wrong_title = "---\ntype: concept\ntitle: Other\n---\nOwned elsewhere.\n";
+        assert!(
+            append_area_line(Some(wrong_title), "Print", "2026-12-21", "beta:3", "X.").is_err()
+        );
     }
 }

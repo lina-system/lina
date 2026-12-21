@@ -14,8 +14,8 @@
       "path": "contracts",
       "allowed_dependencies": []
     },
-    "library": {
-      "path": "library",
+    "toolbox": {
+      "path": "toolbox",
       "allowed_dependencies": [
         "contracts"
       ]
@@ -61,7 +61,7 @@
         "agent-runtime",
         "agents",
         "cognition-engine",
-        "library"
+        "toolbox"
       ]
     },
     "services": {

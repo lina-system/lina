@@ -73,6 +73,8 @@ mod migrate;
 mod milestones;
 #[path = "memory_suite/pages.rs"]
 mod pages;
+#[path = "memory_suite/peer_learn.rs"]
+mod peer_learn;
 #[path = "memory_suite/person_grounding.rs"]
 mod person_grounding;
 #[path = "memory_suite/routine_outputs.rs"]

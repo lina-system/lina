@@ -1,9 +1,10 @@
-//! remember: stores one declarative line about the person on a memory page via `memory.remember_line`.
+//! remember: stores one declarative line about the person or another agent on a memory page via `memory.remember_line`.
 
-use super::{Ctx, Needs, Step, ToolErr, Tools, arg_str, err, parse_args, refuse};
+use super::{Ctx, Needs, Step, ToolErr, Tools, arg_str, err, parse_args, refuse, refuse_unserved};
+use crate::goals;
 use crate::memory::admission;
 use crate::permissions::redact;
-use crate::store::Transaction;
+use crate::store::{AgentId, Transaction};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -18,7 +19,7 @@ const SOURCE: &str = "SELECT m.message_id,
         AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\" && @.type != \"pasted\")'))
         AND a.agent_id = $2
     ORDER BY m.message_id DESC LIMIT 1";
-const PAGE: &str = "SELECT memory.page_of('person:owner', $1)";
+const PAGE: &str = "SELECT memory.page_of($1, $2)";
 const REMEMBER: &str =
     "SELECT outcome, line_id FROM memory.remember_line($1, $2::text::date, $3, $4, $5, $6, $7)";
 const LINE: &str = "SELECT l.at::text, l.grade, l.text FROM memory.lines AS l WHERE l.line_id = $1";
@@ -32,13 +33,19 @@ struct Arguments {
     subject_key: Option<String>,
 }
 
+enum About<'a> {
+    Person,
+    Us,
+    Agent(&'a str),
+}
+
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "remember",
-        "Keep one line of what the person told you about themselves or their world, where a search in any later conversation finds it. It keeps what they said, never something they asked you to make, build or write: that is work for a goal or the tool that does it. The text is one plain declarative sentence of at most 300 characters, in the person's language; about: us is for what holds only between you and the person. Set replaces to the line: ref of a line a search or open showed that the new text supersedes. A line close to one already kept comes back unwritten: call again with replaces set to it if the new text supersedes it, or with keeps set to it if both hold. Nothing is shown to the person.",
+        "Keep one line of what the person told you about themselves or their world, where a search in any later conversation finds it. It keeps what they said, never something they asked you to make, build or write: that is work for a goal or the tool that does it. The text is one plain declarative sentence of at most 300 characters, in the person's language; about: us is for what holds only between you and the person, and about set to another agent's id keeps the line on that agent's shared page. Set replaces to the line: ref of a line a search or open showed that the new text supersedes. A line close to one already kept comes back unwritten: call again with replaces set to it if the new text supersedes it, or with keeps set to it if both hold. Nothing is shown to the person.",
         obj!({
             "text": {"type": "string", "description": "The sentence to keep"},
-            "about": {"type": "string", "enum": ["person", "us"], "description": "person (default) or us"},
+            "about": {"type": "string", "description": "person (default), us, or another agent's id"},
             "replaces": {"type": "string", "description": "A line: ref"},
             "keeps": {"type": "string", "description": "A line: ref"},
             "subject_key": {"type": "string", "description": "Optional short key for the fact's topic so updates reconcile by date"}
@@ -53,14 +60,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             ensure!(!text.is_empty(), "text is empty: give the sentence to keep");
             ensure!(text.chars().count() <= MAX_CHARS, format!("text is longer than {MAX_CHARS} characters: keep one shorter sentence"));
             ensure!(!redact::would_mask(text), "text holds what looks like a secret, and a line reaches every agent's prompt, so nothing was kept. A secret goes in the vault: use the secrets tool.");
-            let own = match arguments.about.as_deref() {
-                None | Some("person") => false,
-                Some("us") => true,
-                Some(other) => {
-                    return Err(err(format!(
-                        "about {other:?} is not a page that exists: pages about agents do not exist yet. Use person, or us for what holds only between you and the person."
-                    )));
-                }
+            let about = match arguments.about.as_deref().map(str::trim) {
+                None | Some("person") => About::Person,
+                Some("us") => About::Us,
+                Some(other) => About::Agent(other),
             };
             let replaces = line_ref("replaces", arguments.replaces.as_deref())?;
             let keeps = line_ref("keeps", arguments.keeps.as_deref())?;
@@ -79,7 +82,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "subject_key holds what looks like a secret, so nothing was kept."
                 );
             }
-            Ok(ctx.tx(async |tx| remember(tx, &ctx, text, own, replaces, keeps, subject_key).await).await)
+            Ok(ctx.tx(async |tx| remember(tx, &ctx, text, about, replaces, keeps, subject_key).await).await)
         },
     );
 }
@@ -100,11 +103,33 @@ async fn remember(
     tx: &Transaction<'_>,
     ctx: &Ctx,
     text: &str,
-    own: bool,
+    about: About<'_>,
     replaces: Option<i64>,
     keeps: Option<i64>,
     subject_key: Option<&str>,
 ) -> Result<Value, ToolErr> {
+    let (subject, own) = match about {
+        About::Person => ("person:owner".to_owned(), false),
+        About::Us => ("person:owner".to_owned(), true),
+        About::Agent(id) => {
+            if id == ctx.agent.as_str() {
+                let served = goals::agents(tx)
+                    .await?
+                    .into_iter()
+                    .filter_map(|a| a.model.map(|_| a.id))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return refuse(format!(
+                    "about {id:?} names you, not another agent; use person, us, or another served agent ({served})."
+                ));
+            }
+            let target = AgentId::new(id);
+            if !goals::agent_served(tx, &target).await? {
+                return refuse_unserved(tx, &target).await;
+            }
+            (format!("agent:{id}"), false)
+        }
+    };
     let source = tx
         .query_opt(SOURCE, &[&ctx.turn, &ctx.agent.as_str()])
         .await?
@@ -121,7 +146,7 @@ async fn remember(
         return Ok(reason);
     }
     tx.batch_execute("SAVEPOINT candidate").await?;
-    let page: String = tx.query_one(PAGE, &[&own]).await?.get(0);
+    let page: String = tx.query_one(PAGE, &[&subject, &own]).await?.get(0);
     if let Some(reason) = admission::review(tx, &page, &date, text, words, subject_key).await? {
         tx.batch_execute("ROLLBACK TO candidate").await?;
         return Ok(reason);

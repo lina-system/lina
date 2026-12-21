@@ -185,7 +185,7 @@ async fn remember_shared_own_replaces_and_similarity() {
 
 #[tokio::test]
 async fn remember_refusals_and_page_scope() {
-    // 1. Secret, empty, long, bad ref, schema-disallowed about, and missing person message.
+    // 1. Secret, empty, long, bad ref, unserved about, and missing person message.
     {
         let token = format!("ghp_{}", "a1B2c3".repeat(6));
         let cs = rcalls! {
@@ -208,7 +208,7 @@ async fn remember_refusals_and_page_scope() {
         for c in ["call_empty", "call_long", "call_ref"] {
             assert!(res(&sent[1], c)["error"].is_string());
         }
-        has! { &str_in(&sent[1..=1], "call_agent"); "Validation failed for tool \"remember\":", "about" };
+        has! { vs(&res(&sent[1], "call_agent"), "error"); "the core serves no agent 'beta'", "it serves: alpha" };
         assert!(db_cnt(&db, "memory.lines").await == 0);
     }
     {
@@ -564,4 +564,317 @@ with a non-refundable deposit. Shall I email the studio and note that pottery is
     assert_eq!(stored[2], CORRECTION);
     stored[..2].sort();
     assert_eq!(&stored[..2], [CHOSEN, CONSTRAINT]);
+}
+
+#[tokio::test]
+async fn remember_about_another_agent_shares_page_protects_sources_and_withdraws() {
+    const AWAY: &str = "Agent b is away until 2026-12-25.";
+    const AWAY_NEAR: &str = "Agent b is away until 2026-12-25 noon.";
+    const BACK: &str = "Agent b returns on 2026-12-28.";
+    const INVOICE: &str = "Agent b handles invoices in room 4.";
+    const FORWARDED: &str = "Agent b moved to the annex.";
+    const PRIVATE: &str = "Agent b prefers harbor briefings.";
+    const OWNER_FACT: &str = "Rowan drinks chamomile tea.";
+
+    let fwd = json!({"type": "forwarded", "text": FORWARDED, "from": "telegram user Ann Lee (@ann)", "date": "2026-12-21T05:00:00Z"});
+    let mixed = json!({"parts": [{"type": "text", "text": "I heard about the schedule."}, fwd.clone()]});
+    let alone = json!({"parts": [fwd]});
+
+    // 1. Write on agent:b, read from c, reject b/c reading a's private source, refuse self/unknown/case-mismatch.
+    let (db, _, _) = start_agents("talk_remember_agent", &["a", "b", "c"], vec![]);
+    let r1 = rs! {
+        rcall!("call_away", remember {"text": AWAY, "about": "b"}), says("Noted."),
+        rcall!("call_owner", remember {"text": OWNER_FACT}), says("Tea."),
+        rcall!("call_self", remember {"text": "Agent a is away until 2026-12-25.", "about": "a"}), says("No."),
+        rcall!("call_unknown", remember {"text": "Agent ghost is away until 2026-12-25.", "about": "ghost"}), says("No."),
+        rcall!("call_case", remember {"text": "Agent B is away until 2026-12-25.", "about": "B"}), says("No."),
+        rcall!("call_fwd_mixed", remember {"text": FORWARDED, "about": "b"}), says("No."),
+        rcall!("call_fwd_alone", remember {"text": FORWARDED, "about": "b"}), says("No."),
+    };
+    let (m1, core1) = run(&db, r1);
+    post(
+        &core1,
+        "a",
+        "By the way, agent b is away until Friday.",
+    )
+    .await;
+    post(&core1, "a", "I drink chamomile tea.").await;
+    post(&core1, "a", "Agent a is away until 2026-12-25.").await;
+    post(&core1, "a", "Agent ghost is away until 2026-12-25.").await;
+    post(&core1, "a", "Agent B is away until 2026-12-25.").await;
+    done(&frames(&whole(talk(&core1, "a", mixed).await).await));
+    done(&frames(&whole(talk(&core1, "a", alone).await).await));
+    drop(core1);
+
+    let sent1 = m1.requests();
+    let away_ref = kept(&res(&sent1[1], "call_away"));
+    let away_id: i64 = away_ref.strip_prefix("line:").unwrap().parse().unwrap();
+    let owner_ref = kept(&res(&sent1[3], "call_owner"));
+    for (idx, call, bad) in [
+        (5, "call_self", "a"),
+        (7, "call_unknown", "ghost"),
+        (9, "call_case", "B"),
+    ] {
+        let msg = vs(&res(&sent1[idx], call), "error").to_owned();
+        has! { &msg; bad, "a, b, c" };
+    }
+    let fwd_mixed = res(&sent1[11], "call_fwd_mixed");
+    assert!(
+        fwd_mixed.get("kept").is_none()
+            && fwd_mixed["status"] == "refused"
+            && fwd_mixed["reason"] == "forwarded",
+        "{fwd_mixed}"
+    );
+    has! { vs(&res(&sent1[13], "call_fwd_alone"), "error"); "no message of the person's" };
+
+    let source_uid: String = q1(
+        &db,
+        "SELECT m.uid FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id) WHERE s.line_id = $1",
+        &[&away_id],
+    )
+    .await;
+    let source_id: i64 = q1(
+        &db,
+        "SELECT s.message_id FROM memory.line_sources AS s WHERE s.line_id = $1",
+        &[&away_id],
+    )
+    .await;
+    let row = qrow(
+        &db,
+        "SELECT page_slug, agent_id, grade, text FROM memory.lines WHERE line_id = $1",
+        &[&away_id],
+    )
+    .await;
+    assert_eq!(
+        (
+            row.get::<_, String>(0),
+            row.get::<_, String>(1),
+            row.get::<_, String>(2),
+            row.get::<_, String>(3),
+        ),
+        ("agent:b".into(), "*".into(), "agent".into(), AWAY.into())
+    );
+    assert_eq!(
+        db_cnt(&db, "memory.lines WHERE page_slug = 'agent:b'").await,
+        1
+    );
+
+    // Seed a private agent:b@a line sourced from a's private message to verify subject alone grants no access.
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('agent:b@a', 'a', 'agent', 'b', '')",
+        &[],
+    )
+    .await;
+    let priv_id: i64 = q1(
+        &db,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text) VALUES ('a', 'agent:b@a', '2026-12-21', 'agent', $1) RETURNING line_id",
+        &[&PRIVATE],
+    )
+    .await;
+    db_exec(
+        &db,
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id, seen) VALUES ($1, $2, 'a', '2026-12-21')",
+        &[&priv_id, &source_id],
+    )
+    .await;
+    let priv_ref = format!("line:{priv_id}");
+
+    // 2. c reads agent:b; neither b nor c can read a's source message or private agent:b@a line.
+    let c_read = rcalls! {
+        "c_search_away" => search {"query": "away"};
+        "c_open_away" => open {"ref": away_ref.clone()};
+        "c_open_src" => open {"ref": format!("msg:{source_uid}")};
+        "c_search_priv" => search {"query": "harbor"};
+        "c_open_priv" => open {"ref": priv_ref.clone()};
+        "c_open_priv_page" => open {"ref": "page:agent:b@a"};
+    };
+    let b_read = rcalls! {
+        "b_open_src" => open {"ref": format!("msg:{source_uid}")};
+        "b_search_priv" => search {"query": "harbor"};
+        "b_open_priv" => open {"ref": priv_ref.clone()};
+        "b_open_priv_page" => open {"ref": "page:agent:b@a"};
+    };
+    let (m2, core2) = run(&db, rs! { c_read, says("Seen."), b_read, says("Checked.") });
+    post(&core2, "c", "When is agent b away?").await;
+    post(&core2, "b", "Can I read agent a's note?").await;
+    drop(core2);
+
+    let sent2 = m2.requests();
+    let away_search = res(&sent2[1], "c_search_away");
+    let away_lines: Vec<_> = arr(&away_search["hits"])
+        .iter()
+        .filter(|h| h["kind"] == "line")
+        .collect();
+    let [hit] = away_lines.as_slice() else {
+        panic!("expected one shared line hit: {away_search}");
+    };
+    assert!(
+        hit["ref"] == away_ref
+            && hit["page"] == "page:agent:b"
+            && hit["whose"] == "shared"
+            && hit["excerpt"] == AWAY,
+        "{hit}"
+    );
+    let opened_away = res(&sent2[1], "c_open_away");
+    assert!(
+        opened_away["page"] == "page:agent:b"
+            && opened_away["text"] == AWAY
+            && opened_away["sources"] == json!([]),
+        "{opened_away}"
+    );
+    has! { vs(&res(&sent2[1], "c_open_src"), "error"); "not readable" };
+    assert!(arr(&res(&sent2[1], "c_search_priv")["hits"]).is_empty());
+    has! { vs(&res(&sent2[1], "c_open_priv"), "error"); "not readable" };
+    has! { vs(&res(&sent2[1], "c_open_priv_page"), "error"); "not readable" };
+
+    has! { vs(&res(&sent2[3], "b_open_src"), "error"); "not readable" };
+    assert!(arr(&res(&sent2[3], "b_search_priv")["hits"]).is_empty());
+    has! { vs(&res(&sent2[3], "b_open_priv"), "error"); "not readable" };
+    has! { vs(&res(&sent2[3], "b_open_priv_page"), "error"); "not readable" };
+
+    // 3. Duplicate check, similar refusal, keeps, cross-page replaces refusal, and replaces on agent:b.
+    let r3 = rs! {
+        rcall!("call_dup", remember {"text": AWAY, "about": "b"}), says("Known."),
+        rcall!("call_near", remember {"text": AWAY_NEAR, "about": "b"}), says("Close."),
+        rcall!("call_keeps", remember {"text": AWAY_NEAR, "about": "b", "keeps": away_ref.clone()}), says("Both."),
+        rcall!("call_cross", remember {"text": BACK, "about": "b", "replaces": owner_ref.clone()}), says("Wrong page."),
+        rcall!("call_replace", remember {"text": BACK, "about": "b", "replaces": away_ref.clone()}), says("Updated."),
+        rcall!("call_invoice", remember {"text": INVOICE, "about": "b"}), says("Invoices."),
+    };
+    let (m3, core3) = run(&db, r3);
+    post(&core3, "a", "Agent b is away until 2026-12-25.").await;
+    post(&core3, "a", "Agent b is away until 2026-12-25 noon.").await;
+    post(&core3, "a", "Keep both notes for agent b.").await;
+    post(&core3, "a", "Agent b returns on 2026-12-28.").await;
+    post(&core3, "a", "Actually agent b returns on 2026-12-28.").await;
+    post(&core3, "a", "Agent b handles invoices in room 4.").await;
+    drop(core3);
+
+    let sent3 = m3.requests();
+    assert_eq!(
+        res(&sent3[1], "call_dup"),
+        json!({"kept": away_ref, "known": true, "status": "held", "reason": "duplicate"})
+    );
+    let near = res(&sent3[3], "call_near");
+    assert!(
+        near["similar"]["ref"] == away_ref && near["similar"]["text"] == AWAY && near.get("kept").is_none(),
+        "{near}"
+    );
+    let beside_ref = kept(&res(&sent3[5], "call_keeps"));
+    assert_ne!(beside_ref, away_ref);
+    has! { vs(&res(&sent3[7], "call_cross"), "error"); "not a line of that page" };
+    let replaced = res(&sent3[9], "call_replace");
+    let back_ref = kept(&replaced);
+    let back_id: i64 = back_ref.strip_prefix("line:").unwrap().parse().unwrap();
+    assert_eq!(replaced["replaced"], away_ref);
+    let invoice_ref = kept(&res(&sent3[11], "call_invoice"));
+    let invoice_id: i64 = invoice_ref.strip_prefix("line:").unwrap().parse().unwrap();
+    let invoice_uid: String = q1(
+        &db,
+        "SELECT m.uid FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id) WHERE s.line_id = $1",
+        &[&invoice_id],
+    )
+    .await;
+
+    // 4. Correction reaches c's views; forget line: and forget msg: withdraw from every permitted derived view.
+    let c_corrected = rcalls! {
+        "c_search_back" => search {"query": "returns"};
+        "c_open_old" => open {"ref": away_ref.clone()};
+        "c_open_page" => open {"ref": "page:agent:b"};
+        "c_search_invoice" => search {"query": "invoices"};
+    };
+    let c_after_forget = rcalls! {
+        "c_after_back" => search {"query": "returns"};
+        "c_after_invoice" => search {"query": "invoices"};
+        "c_open_back" => open {"ref": back_ref.clone()};
+        "c_open_invoice" => open {"ref": invoice_ref.clone()};
+        "c_page_after" => open {"ref": "page:agent:b"};
+    };
+    let r4 = rs! {
+        c_corrected, says("Updated view."),
+        rcall!("forget_back", forget {"refs": [back_ref.clone()]}), says("Forgotten line."),
+        rcall!("forget_invoice_msg", forget {"refs": [format!("msg:{invoice_uid}")]}), says("Forgotten message."),
+        c_after_forget, says("Gone."),
+    };
+    let (m4, core4) = run(&db, r4);
+    post(&core4, "c", "Check agent b status.").await;
+    post(&core4, "a", &format!("Forget {back_ref}.")).await;
+    post(&core4, "a", &format!("Forget msg:{invoice_uid}.")).await;
+    post(&core4, "c", "Check agent b again.").await;
+    drop(core4);
+
+    let sent4 = m4.requests();
+    let back_search = res(&sent4[1], "c_search_back");
+    let back_hits = arr(&back_search["hits"]);
+    assert!(
+        back_hits.iter().any(|h| h["ref"] == back_ref && h["page"] == "page:agent:b")
+            && back_hits.iter().all(|h| h["ref"] != away_ref),
+        "{back_hits:?}"
+    );
+    let old_opened = res(&sent4[1], "c_open_old");
+    assert!(
+        old_opened["state"] == "replaced"
+            && old_opened["replaced_by"] == back_ref
+            && old_opened["now"] == BACK,
+        "{old_opened}"
+    );
+    let page_before_val = res(&sent4[1], "c_open_page");
+    let page_before = vs(&page_before_val, "text");
+    has! { page_before; BACK, AWAY_NEAR, &format!("[{away_ref}]") };
+    lacks! { page_before; AWAY };
+    assert!(
+        arr(&res(&sent4[1], "c_search_invoice")["hits"])
+            .iter()
+            .any(|h| h["ref"] == invoice_ref && h["page"] == "page:agent:b")
+    );
+
+    assert_eq!(res(&sent4[3], "forget_back")["forgotten"], json!([back_ref]));
+    assert_eq!(
+        res(&sent4[5], "forget_invoice_msg")["forgotten"],
+        json!([format!("msg:{invoice_uid}")])
+    );
+
+    assert!(arr(&res(&sent4[7], "c_after_back")["hits"]).is_empty());
+    assert!(arr(&res(&sent4[7], "c_after_invoice")["hits"]).is_empty());
+    has! { vs(&res(&sent4[7], "c_open_back"), "error"); "not readable" };
+    has! { vs(&res(&sent4[7], "c_open_invoice"), "error"); "not readable" };
+    let page_after_val = res(&sent4[7], "c_page_after");
+    let page_after = vs(&page_after_val, "text");
+    lacks! { page_after; BACK, INVOICE };
+
+    assert_eq!(
+        q1::<i64>(
+            &db,
+            "SELECT count(*) FROM memory.lines WHERE line_id = ANY($1)",
+            &[&vec![back_id, invoice_id]],
+        )
+        .await,
+        0
+    );
+    assert!(
+        q1::<bool>(
+            &db,
+            "SELECT forgotten_at IS NOT NULL FROM talk.messages WHERE uid = $1",
+            &[&invoice_uid],
+        )
+        .await
+    );
+    assert_eq!(
+        q1::<i64>(
+            &db,
+            "SELECT count(*) FROM memory.reads WHERE line_id = $1",
+            &[&invoice_id],
+        )
+        .await,
+        0
+    );
+    assert!(
+        q1::<bool>(
+            &db,
+            "SELECT bool_and(stale) FROM talk.conversations WHERE agent_id = 'a'",
+            &[],
+        )
+        .await
+    );
 }

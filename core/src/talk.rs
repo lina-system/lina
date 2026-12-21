@@ -5,6 +5,7 @@ pub(crate) mod approval;
 pub use approval::{interrupted as interrupt_approval, take as take_approval};
 pub(crate) mod attempts;
 pub(crate) mod awaiting;
+pub mod background;
 pub mod before;
 pub mod calculate;
 pub(crate) mod cold;
@@ -1378,6 +1379,7 @@ impl TestServices {
         let magpie = model::Magpie::new("http://127.0.0.1:9", "synthetic-key").unwrap();
         Self(std::sync::Arc::new(crate::services::Services {
             app_tools: crate::services::AppTools::All,
+            background: background::Background::default(),
             embed: magpie.embedding(),
             forge: None,
             home,

@@ -42,7 +42,7 @@ _MODULE_READMES = frozenset({
     "cognition-engine/README.md",
     "contracts/README.md",
     "core/README.md",
-    "library/README.md",
+    "toolbox/README.md",
     "services/README.md",
     "services/helper/macos/README.md",
     "services/helper/macos/unlock/README.md",
@@ -52,7 +52,7 @@ _MODULE_READMES = frozenset({
 # The talk routes of the core and what the real-core browser test starts them with (apps/web/tests/core-talk.spec.ts).
 _TALK_PATHS = ("core/src/talk", "core/src/adapters/serve/talk", "tests/mock-gateway/", "scripts/mock-core.sh")
 _ENGINE_PATHS = (_ENGINE, "tests/mock-gateway/", *_WIDE_PATHS)
-_LIBRARY_PATHS = ("library/", "scripts/ci/check_library_tests.py", *_WIDE_PATHS)
+_LIBRARY_PATHS = ("toolbox/", "scripts/ci/check_library_tests.py", *_WIDE_PATHS)
 _CORE_DOCS = frozenset({"docs/core/engine.md"})
 RED_FIX_LABELS = frozenset({"dev-red-fix", "main-red-fix"})
 _PLATFORM_PREFIXES = (

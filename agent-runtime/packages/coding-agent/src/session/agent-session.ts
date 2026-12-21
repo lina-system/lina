@@ -3816,13 +3816,17 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (this.#isDisposed) return;
 		if (epoch !== this.#asyncDeliveryEpoch) return;
 		if (manager.isDeliverySuppressed(jobId)) return;
-		const durationMs = job ? Math.max(0, (job.endTime ?? Date.now()) - job.startTime) : undefined;
+		const observedAt = job?.endTime ?? Date.now();
+		const queuedAt = Date.now();
+		const durationMs = job ? Math.max(0, observedAt - job.startTime) : undefined;
 		await this.yieldQueue.enqueueWithReceipt<AsyncResultEntry>("async-result", {
 			jobId,
 			result: formatted,
 			job,
 			durationMs,
 			epoch,
+			observedAt,
+			queuedAt,
 		});
 	}
 

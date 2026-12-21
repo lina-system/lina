@@ -24,13 +24,18 @@ const REMOVE_PREVIOUS: &str =
     "DELETE FROM memory.embeddings WHERE kind IN ('msg', 'sum', 'line', 'page')";
 
 /// The rows indexed at either width that have no vector in `target`, and an agent that reads one of them.
+/// Lines outside `current`/`contested` are excluded to match the embed refiner.
 fn missing(target: Width) -> String {
     format!(
         "WITH indexed AS (
             SELECT kind, item_id, agent_id FROM memory.embeddings WHERE kind IN ('msg', 'sum', 'line', 'page')
             UNION SELECT kind, item_id, agent_id FROM memory.embeddings_2048
         ) SELECT count(DISTINCT (i.kind, i.item_id)), min(i.agent_id) FROM indexed AS i
-        WHERE NOT EXISTS (SELECT FROM {} AS n WHERE (n.kind, n.item_id, n.model) = (i.kind, i.item_id, $1))",
+        WHERE (i.kind <> 'line' OR EXISTS (
+            SELECT FROM memory.lines AS l
+            WHERE l.line_id = i.item_id AND l.state IN ('current', 'contested')
+        ))
+        AND NOT EXISTS (SELECT FROM {} AS n WHERE (n.kind, n.item_id, n.model) = (i.kind, i.item_id, $1))",
         target.table()
     )
 }

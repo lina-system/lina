@@ -1,6 +1,6 @@
 //! The image kit's paid steps behind the spend gate (#1163): `gpu.rent` rents a GPU, runs the owner's generation
 //! command on it and releases it, and `image.judge` makes one paid judge call. Every command comes from the owner's
-//! config (`library/kits/image/config.sample.yaml`), so no vendor or account is named here. The rental commands keep
+//! config (`toolbox/kits/image/config.sample.yaml`), so no vendor or account is named here. The rental commands keep
 //! the contract of `image-rent-gpu/scripts/lease.mjs`.
 
 use std::path::PathBuf;
@@ -100,7 +100,7 @@ impl Adapter {
         let manifest = kits::bundled()
             .iter()
             .find(|kit| kit.kind.as_str() == "image")
-            .expect("library/kits/image is compiled in and checked by the kit tests")
+            .expect("toolbox/kits/image is compiled in and checked by the kit tests")
             .paid_tools
             .clone();
         Self {

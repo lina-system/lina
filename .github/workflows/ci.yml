@@ -74,7 +74,7 @@ jobs:
       contract: ${{ steps.classify.outputs.contract }}
       # The Engine build, check and test jobs: agent-runtime/ and tests/mock-gateway/.
       engine: ${{ steps.classify.outputs.engine }}
-      # Library script tests: library/ and the check of its tests.
+      # Library script tests: toolbox/ and the check of its tests.
       library: ${{ steps.classify.outputs.library }}
       # The browser task suite and its Chromium setup.
       browser: ${{ steps.classify.outputs.browser }}
@@ -155,7 +155,7 @@ jobs:
       - name: Every inherited source has a row and a notice
         run: python3 scripts/ci/check_ported_notices.py
 
-      - name: Coding skills stay in library/skills once
+      - name: Coding skills stay in toolbox/skills once
         run: python3 scripts/ci/check_skill_homes.py
 
       - name: No old name comes back
@@ -563,8 +563,8 @@ jobs:
         uses: ./.github/actions/check-clean-worktree
 
   library:
-    # The tests of the scripts the skills in library/skills ship, and the check that every such script
-    # has one (scripts/ci/check_library_tests.py). Runs when library/ or .github/ change, and when
+    # The tests of the scripts the skills in toolbox/skills ship, and the check that every such script
+    # has one (scripts/ci/check_library_tests.py). Runs when toolbox/ or .github/ change, and when
     # detect failed (fail open); skipped otherwise.
     name: Library script tests
     needs: detect
@@ -590,10 +590,10 @@ jobs:
         run: python3 scripts/ci/check_library_tests.py
 
       - name: Scripts with their test beside them
-        run: node --test "library/skills/*/scripts/**/*.test.mjs"
+        run: node --test "toolbox/skills/*/scripts/**/*.test.mjs"
 
       - name: follow-playbook
-        working-directory: library/skills/follow-playbook/scripts
+        working-directory: toolbox/skills/follow-playbook/scripts
         run: bun test watch-pr
 
       - name: Restore pinned TLC and Lean for statechart
@@ -601,7 +601,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/statechart-tools
-          key: statechart-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('library/skills/statechart/scripts/run.ts', 'library/skills/statechart/scripts/lean/toolchain.ts') }}
+          key: statechart-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolbox/skills/statechart/scripts/run.ts', 'toolbox/skills/statechart/scripts/lean/toolchain.ts') }}
 
       - name: Fetch the TLC that statechart pins
         if: steps.statechart-tools.outputs.cache-hit != 'true'
@@ -610,7 +610,7 @@ jobs:
         with:
           command: >-
             mkdir -p "$RUNNER_TEMP/statechart-tools" &&
-            pin="$(grep -o 'url=[^,]*,checksum=sha256:[0-9a-f]*' library/skills/statechart/scripts/run.ts)" &&
+            pin="$(grep -o 'url=[^,]*,checksum=sha256:[0-9a-f]*' toolbox/skills/statechart/scripts/run.ts)" &&
             url="${pin#url=}" && curl -fsSL -o "$RUNNER_TEMP/statechart-tools/tla2tools.jar" "${url%%,*}" &&
             echo "${pin##*sha256:}  $RUNNER_TEMP/statechart-tools/tla2tools.jar" | sha256sum -c -
 
@@ -621,7 +621,7 @@ jobs:
         with:
           command: >-
             mkdir -p "$RUNNER_TEMP/statechart-tools" &&
-            pin="$(node --input-type=module -e 'const t = await import("./library/skills/statechart/scripts/lean/toolchain.ts");
+            pin="$(node --input-type=module -e 'const t = await import("./toolbox/skills/statechart/scripts/lean/toolchain.ts");
             console.log(t.miseLeanTool({ version: Object.keys(t.SUPPORTED_RELEASES)[0], platform: t.platformKeyOf(process) }))')" &&
             url="${pin#*url=}" && curl -fsSL -o "$RUNNER_TEMP/lean.zip" "${url%%,*}" &&
             sum="${pin##*sha256:}" && echo "${sum%%]*}  $RUNNER_TEMP/lean.zip" | sha256sum -c -
@@ -636,7 +636,7 @@ jobs:
           echo "LEAN_SYSROOT=$(echo "$RUNNER_TEMP"/statechart-tools/lean/*)" >> "$GITHUB_ENV"
 
       - name: statechart
-        working-directory: library/skills/statechart/scripts
+        working-directory: toolbox/skills/statechart/scripts
         run: npm install --no-audit --no-fund --no-package-lock && npm test
 
       - name: Check the checkout is clean
