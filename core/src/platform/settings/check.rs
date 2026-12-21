@@ -159,6 +159,29 @@ const INTAKE: Object = obj!(true, [], [
 const CACHE_BREAK_ALERT: Object = obj!(true, [], [
     "enabled" => Shape::Bool, "threshold_micro_usd" => Shape::Whole(Some(0)),
 ]);
+const RESEARCH_SOURCES: Object = obj!(true, ["preferred"], [
+    "preferred" => Shape::List(&Shape::Filled, None),
+]);
+const RESEARCH_KIT: Object = obj!(true, ["sources"], [
+    "sources" => Shape::Fields(&RESEARCH_SOURCES),
+]);
+const OPERATIONS_SERVICE: Object = obj!(true, ["name", "machine", "check"], [
+    "name" => Shape::Filled,
+    "machine" => Shape::Filled,
+    "check" => Shape::Filled,
+]);
+const OPERATIONS_THRESHOLDS: Object = obj!(true, ["recover_within_seconds"], [
+    "recover_within_seconds" => Shape::Whole(Some(1)),
+]);
+const OPERATIONS_KIT: Object = obj!(true, ["machines", "services", "thresholds"], [
+    "machines" => Shape::List(&Shape::Filled, None),
+    "services" => Shape::List(&Shape::Fields(&OPERATIONS_SERVICE), None),
+    "thresholds" => Shape::Fields(&OPERATIONS_THRESHOLDS),
+]);
+const KITS: Object = obj!(true, [], [
+    "research" => Shape::Fields(&RESEARCH_KIT),
+    "operations" => Shape::Fields(&OPERATIONS_KIT),
+]);
 const SETTINGS: Object = obj!(true, [], [
     "model_uses" => Shape::Fields(&MODEL_USES),
     "cache_break_alert" => Shape::Fields(&CACHE_BREAK_ALERT),
@@ -169,6 +192,7 @@ const SETTINGS: Object = obj!(true, [], [
     "day_start_hours" => Shape::Names(&Shape::Whole(Some(0)), Some(256)),
     "dnd" => Shape::Fields(&DND),
     "intake" => Shape::Fields(&INTAKE),
+    "kits" => Shape::Fields(&KITS),
     "todos" => Shape::Fields(&TODOS), "worker" => Shape::Fields(&WORKER),
 ]);
 
@@ -179,6 +203,7 @@ pub(super) fn check(settings: &Value) -> Vec<(String, String)> {
     times_named(settings, &mut faults);
     dnd_named(settings, &mut faults);
     day_start_named(settings, &mut faults);
+    kits_named(settings, &mut faults);
     faults
 }
 
@@ -376,6 +401,28 @@ fn day_start_named(settings: &Value, faults: &mut Vec<(String, String)>) {
             }
             check_hour(child("day_start_hours", person), v, faults);
         }
+    }
+}
+
+fn kits_named(settings: &Value, faults: &mut Vec<(String, String)>) {
+    let has_fault = |faults: &[(String, String)], path: &str| {
+        faults.iter().any(|(p, _)| {
+            p == path
+                || p.strip_prefix(path)
+                    .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
+        })
+    };
+    if settings.pointer("/kits/research").is_some()
+        && !has_fault(faults, "kits.research")
+        && let Err(err) = crate::goals::kit::research::Config::from_settings(settings)
+    {
+        faults.push(("kits.research".to_owned(), err.to_string()));
+    }
+    if settings.pointer("/kits/operations").is_some()
+        && !has_fault(faults, "kits.operations")
+        && let Err(err) = crate::goals::kit::operations::Config::from_settings(settings)
+    {
+        faults.push(("kits.operations".to_owned(), err.to_string()));
     }
 }
 

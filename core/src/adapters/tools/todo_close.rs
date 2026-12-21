@@ -19,9 +19,6 @@ const KEEPER: &str = "SELECT judgement AND state = 'open',
 const ENDED: &str = "SELECT answer, ended_by FROM goals.todos
     WHERE todo_id = $1 AND keeper = $2 AND state = 'done'";
 const NOT_KEPT: &str = "no open to-do you keep has that id";
-const WORD: &str = "SELECT message_id, content FROM talk.messages
-    WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
-    ORDER BY message_id DESC LIMIT 1";
 const GATE: &str = "this card is at the gate: only the person's own answer on it ends it, never a message or your reading \
 of one (lina#134). Leave it open; it stays on their list";
 const PERSONS: &str = "this to-do is the person's to check off: only their own check on it ends it, never a message, \
@@ -66,9 +63,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 let (source, stored) = match source {
                     Some(s) => (s, None),
                     None => {
-                        let row = tx.query_opt(WORD, &[&ctx.turn]).await?.ok_or_else(|| err(NO_WORD))?;
-                        let words = row.get::<_, Option<&str>>(1).map(|c| talk::words(c).to_owned());
-                        (Source::ThisTurn(row.get(0)), words)
+                        let (message_id, content) =
+                            talk::queries::latest_owner_message(tx, ctx.turn)
+                                .await?
+                                .ok_or_else(|| err(NO_WORD))?;
+                        let words = content.map(|c| talk::words(&c).to_owned());
+                        (Source::ThisTurn(message_id), words)
                     }
                 };
                 if !kept || !goals::todo_close(tx, TodoId(todo), stored.as_deref(), EndedBy::Agent(source), Some(answer)).await? {

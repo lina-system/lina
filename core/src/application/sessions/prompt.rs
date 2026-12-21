@@ -212,4 +212,30 @@ mod tests {
              Mon 2026-12-07, Tue 2026-12-08, Wed 2026-12-09, Thu 2026-12-10, Fri 2026-12-11, Sat 2026-12-12, \
              Sun 2026-12-13, Mon 2026-12-14, Tue 2026-12-15, Wed 2026-12-16, Thu 2026-12-17, Fri 2026-12-18.");
     }
+
+    #[test]
+    fn base_texts_have_no_duplicate_rule_sentences_and_leave_headroom() {
+        let base = BASE.map(str::trim).join("\n\n");
+        let chars = base.chars().count();
+        let headroom = BASE_CHARS - chars;
+        println!("base_chars={chars}/{BASE_CHARS} headroom={headroom}");
+        assert!(chars < BASE_CHARS, "expected freed headroom below {BASE_CHARS}, got {chars}");
+        let mut seen = std::collections::BTreeSet::new();
+        for text in BASE {
+            for line in text.lines().filter_map(|l| l.strip_prefix("- ")) {
+                let body = match line.split_once(": ") {
+                    Some((prefix, rest)) if prefix.split_once('-').is_some_and(|(k, n)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_lowercase()) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => rest,
+                    _ => line,
+                };
+                for raw in body.split(". ") {
+                    let sentence = raw.trim().trim_end_matches('.');
+                    if sentence.chars().count() < 40 {
+                        continue;
+                    }
+                    let normalized = sentence.split_whitespace().collect::<Vec<_>>().join(" ");
+                    assert!(seen.insert(normalized.clone()), "duplicate base rule sentence: {normalized}");
+                }
+            }
+        }
+    }
 }

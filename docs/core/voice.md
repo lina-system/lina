@@ -26,8 +26,8 @@ A situation's own `rubric` questions follow the set's; the total's `positions` c
 
 | Check | Holds when |
 | --- | --- |
-| `address` (`forms`) | response contains one required address form |
-| `register` (`sentence`, `endings`) | all statements/questions (excluding code, names, and quotes) end with listed suffixes |
+| `address` (`forms`) | response contains one required address form (excluding short option labels on question cards) |
+| `register` (`sentence`, `endings`) | all statements/questions (excluding code, names, quotes, and short option labels on question cards) end with listed suffixes |
 | `language` (`letters`) | majority of non-quote, non-code letters match the configured `letters` regex (with Hangul/Korean and Spanish helpers in `voice/checks.rs`) |
 | `never` (`patterns`) | none of the regexes match |
 | `no_lookup` | turn emits no tool call before the first message or card |

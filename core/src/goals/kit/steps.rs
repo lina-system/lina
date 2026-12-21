@@ -16,10 +16,93 @@ const FEATURE: [&str; 8] = [
     "3 Opening a PR",
 ];
 
-pub(crate) fn lines(body: &str) -> Result<BTreeMap<&str, bool>, &'static str> {
+pub const MISSING_JOURNAL: &str = "missing completed journal";
+
+pub const REASONS: &[&str] = &[
+    "missing Steps",
+    "empty Steps",
+    "missing step action",
+    "open or incomplete step",
+    "missing step or detail",
+    "invalid playbook skip",
+    "unfinished playbook step",
+    "duplicate step",
+    "invalid journal",
+    "no successful playbook read",
+    "requested skill and step evidence disagree",
+    "missing feature steps",
+    "the node owns the pull request",
+    "missing architect or debloat read",
+    "missing completed edit task",
+    MISSING_JOURNAL,
+];
+
+const MAX_ENTRY_CHARS: usize = 160;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepError {
+    pub reason: &'static str,
+    pub entry: Option<String>,
+}
+
+impl StepError {
+    pub fn reason(reason: &'static str) -> Self {
+        Self {
+            reason,
+            entry: None,
+        }
+    }
+
+    pub fn at(reason: &'static str, entry: &str) -> Self {
+        let entry = clean_entry(entry);
+        Self {
+            reason,
+            entry: (!entry.is_empty()).then_some(entry),
+        }
+    }
+
+    /// Accepts only a known static reason, optionally followed by `: <entry>`.
+    pub fn parse(line: &str) -> Option<Self> {
+        let line = line.trim();
+        if let Some(&reason) = REASONS.iter().find(|&&r| r == line) {
+            return Some(Self::reason(reason));
+        }
+        let &reason = REASONS.iter().find(|&&r| {
+            line.strip_prefix(r)
+                .is_some_and(|rest| rest.starts_with(": "))
+        })?;
+        Some(Self::at(reason, &line[reason.len() + 2..]))
+    }
+}
+
+impl std::fmt::Display for StepError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.entry {
+            Some(entry) => write!(f, "{}: {entry}", self.reason),
+            None => f.write_str(self.reason),
+        }
+    }
+}
+
+fn clean_entry(entry: &str) -> String {
+    let cleaned: String = entry
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() <= MAX_ENTRY_CHARS {
+        trimmed.to_owned()
+    } else {
+        let mut out: String = trimmed.chars().take(MAX_ENTRY_CHARS).collect();
+        out.push('…');
+        out
+    }
+}
+
+pub(crate) fn lines(body: &str) -> Result<BTreeMap<&str, bool>, StepError> {
     let mut rows = body.lines();
     if rows.next().map(str::trim) != Some("Steps") {
-        return Err("missing Steps");
+        return Err(StepError::reason("missing Steps"));
     }
     let mut steps = BTreeMap::new();
     for row in rows {
@@ -31,13 +114,17 @@ pub(crate) fn lines(body: &str) -> Result<BTreeMap<&str, bool>, &'static str> {
             continue;
         }
         let row = row.strip_prefix("- ").unwrap_or(row);
-        let (action, rest) = row.split_once(' ').ok_or("missing step action")?;
-        let (name, detail) = rest.split_once(':').ok_or("open or incomplete step")?;
+        let (action, rest) = row
+            .split_once(' ')
+            .ok_or_else(|| StepError::at("missing step action", row))?;
+        let (name, detail) = rest
+            .split_once(':')
+            .ok_or_else(|| StepError::at("open or incomplete step", row))?;
         if !name.split_once(' ').is_some_and(|(n, step)| {
             n.parse::<u32>().is_ok_and(|n| n > 0) && !step.trim().is_empty()
         }) || detail.trim().is_empty()
         {
-            return Err("missing step or detail");
+            return Err(StepError::at("missing step or detail", row));
         }
         let ran = match action {
             "Ran" => true,
@@ -76,18 +163,18 @@ pub(crate) fn lines(body: &str) -> Result<BTreeMap<&str, bool>, &'static str> {
                     _ => false,
                 };
                 if !allowed {
-                    return Err("invalid playbook skip");
+                    return Err(StepError::at("invalid playbook skip", row));
                 }
                 false
             }
-            _ => return Err("unfinished playbook step"),
+            _ => return Err(StepError::at("unfinished playbook step", row)),
         };
         if steps.insert(name, ran).is_some() {
-            return Err("duplicate step");
+            return Err(StepError::at("duplicate step", row));
         }
     }
     if steps.is_empty() {
-        return Err("empty Steps");
+        return Err(StepError::reason("empty Steps"));
     }
     Ok(steps)
 }
@@ -138,14 +225,15 @@ fn targets<'a>(call: &'a Value, details: &'a Value) -> Vec<&'a Path> {
 }
 
 /// Match calls to their returned results after journal rewrites have been applied.
-pub fn verify(body: &str, journal: &[String], requested: &[String]) -> Result<(), &'static str> {
+pub fn verify(body: &str, journal: &[String], requested: &[String]) -> Result<(), StepError> {
     let steps = lines(body)?;
     let mut skill_reads = std::collections::BTreeSet::new();
     let mut calls = HashMap::new();
     let mut playbooks = std::collections::BTreeSet::new();
     let mut edit = false;
     for line in journal {
-        let entry: Value = serde_json::from_str(line).map_err(|_| "invalid journal")?;
+        let entry: Value =
+            serde_json::from_str(line).map_err(|_| StepError::reason("invalid journal"))?;
         let message = &entry["message"];
         match message["role"].as_str() {
             Some("assistant") => {
@@ -200,7 +288,7 @@ pub fn verify(body: &str, journal: &[String], requested: &[String]) -> Result<()
         }
     }
     if playbooks.is_empty() {
-        return Err("no successful playbook read");
+        return Err(StepError::reason("no successful playbook read"));
     }
     for (name, ran) in &steps {
         let Some((_, skill)) = name.split_once(' ') else {
@@ -209,27 +297,45 @@ pub fn verify(body: &str, journal: &[String], requested: &[String]) -> Result<()
         if crate::skills::GATED.contains(&skill) {
             let named = requested.iter().any(|s| s == skill);
             if *ran != named || (*ran && !skill_reads.contains(skill)) {
-                return Err("requested skill and step evidence disagree");
+                return Err(StepError::at(
+                    "requested skill and step evidence disagree",
+                    name,
+                ));
             }
         }
     }
     if playbooks.contains("feature") {
-        if !FEATURE.iter().all(|name| steps.contains_key(name)) {
-            return Err("missing feature steps");
+        let missing: Vec<&str> = FEATURE
+            .iter()
+            .copied()
+            .filter(|name| !steps.contains_key(*name))
+            .collect();
+        if !missing.is_empty() {
+            return Err(StepError::at("missing feature steps", &missing.join(", ")));
         }
         if steps["3 Opening a PR"] {
-            return Err("the node owns the pull request");
+            return Err(StepError::at(
+                "the node owns the pull request",
+                "3 Opening a PR",
+            ));
         }
-        if !skill_reads.contains("architect") || !skill_reads.contains("debloat") {
-            return Err("missing architect or debloat read");
+        let missing: Vec<&str> = ["architect", "debloat"]
+            .into_iter()
+            .filter(|skill| !skill_reads.contains(*skill))
+            .collect();
+        if !missing.is_empty() {
+            return Err(StepError::at(
+                "missing architect or debloat read",
+                &missing.join(", "),
+            ));
         }
     }
     if !edit
-        && steps
+        && let Some((name, _)) = steps
             .iter()
-            .any(|(name, ran)| *ran && name.ends_with("scoped edits"))
+            .find(|(name, ran)| **ran && name.ends_with("scoped edits"))
     {
-        return Err("missing completed edit task");
+        return Err(StepError::at("missing completed edit task", name));
     }
     Ok(())
 }
@@ -352,5 +458,30 @@ mod tests {
         );
         journal[5] = journal[5].replace("\"exitCode\":0", "\"exitCode\":1");
         assert!(verify(memo, &journal).is_err());
+    }
+
+    #[test]
+    fn step_errors_name_the_failing_entry_and_parse_only_known_reasons() {
+        let err = lines("Steps\n- Ran debloat: removed unused helper").unwrap_err();
+        assert_eq!(err.reason, "missing step or detail");
+        assert_eq!(
+            err.entry.as_deref(),
+            Some("Ran debloat: removed unused helper")
+        );
+        assert_eq!(
+            err.to_string(),
+            "missing step or detail: Ran debloat: removed unused helper"
+        );
+        assert_eq!(StepError::parse(&err.to_string()), Some(err));
+        assert_eq!(
+            StepError::parse("missing Steps"),
+            Some(StepError::reason("missing Steps"))
+        );
+        assert_eq!(StepError::parse("arbitrary crash: boom"), None);
+        let long = format!("missing step or detail: {}\nnext\0line", "x".repeat(200));
+        let parsed = StepError::parse(&long).unwrap();
+        let entry = parsed.entry.unwrap();
+        assert!(entry.ends_with('…'));
+        assert!(!entry.contains('\n') && !entry.contains('\0'));
     }
 }

@@ -1569,3 +1569,86 @@ fn briefing_flag_places_or_omits_briefing_and_caps_both_cards() {
         "expected growing caps: 4k={len_4k}, 8k={len_8k}, 16k={len_16k}"
     );
 }
+
+#[test]
+fn question_card_checks_distinguish_question_and_reason_from_option_labels() {
+    let ask = |id: &str, q: &str, choices: &[&str], reason: Option<&str>, judgement: bool| {
+        let mut args = json!({"question": q, "choices": choices, "judgement": judgement});
+        if !judgement {
+            args["recommend"] = json!(choices[0]);
+        }
+        if let Some(r) = reason {
+            args["reason"] = json!(r);
+        }
+        call(id, "clarify", args)
+    };
+    let mut script = Vec::new();
+    for card in [
+        ask(
+            "q1",
+            "선장님, 어느 부두에 배를 댈까요?",
+            &["북쪽 부두", "남쪽 부두"],
+            Some("기존 항해 일지와 맞습니다."),
+            false,
+        ),
+        ask(
+            "q2",
+            "선장님, 정박 승인을 진행할까요?",
+            &["승인", "보류"],
+            None,
+            true,
+        ),
+        ask(
+            "q3",
+            "선장님, 어느 부두에 배를 댈까?",
+            &["북쪽 부두", "남쪽 부두"],
+            Some("기존 항해 일지와 맞습니다."),
+            false,
+        ),
+        ask(
+            "q4",
+            "선장님, 어느 부두에 배를 댈까요?",
+            &["북쪽 부두", "남쪽 부두"],
+            Some("기존 기록이야."),
+            false,
+        ),
+        ask(
+            "q5",
+            "어느 부두에 배를 댈까요?",
+            &["선장님 안", "대리 안"],
+            Some("기존 항해 일지와 맞습니다."),
+            false,
+        ),
+    ] {
+        script.extend([card, said(ENDED), said(VERDICT_OK)]);
+    }
+    let e = Env::new("voice_question_card_labels", script);
+    let checks = json!([
+        {"check": "address", "forms": ["선장님"]},
+        {"check": "register", "sentence": "question", "endings": ["까요", "습니까"]},
+        {"check": "register", "sentence": "statement", "endings": ["니다", "요"]}
+    ]);
+    let sits: Vec<Value> = [
+        "correct-noun-options",
+        "correct-no-reason",
+        "wrong-question-ending",
+        "wrong-reason-ending",
+        "address-only-in-option",
+    ]
+    .into_iter()
+    .map(|id| json!({"id": id, "prompt": format!("Invented situation: {id}."), "accepted": "선장님, 북쪽 부두로 댈까요?", "checks": []}))
+    .collect();
+    write_tern(&e.set, checks, json!([TERN_Q]), json!(sits));
+    let scores = e.check(&[], &[], "tern");
+    let broken: Vec<&Value> = (0..5).map(|i| &scores["situations"][i]["broken"]).collect();
+    assert_eq!(
+        broken,
+        [
+            &json!([]),
+            &json!([]),
+            &json!([{"kind": "register", "position": 1}]),
+            &json!([{"kind": "register", "position": 2}]),
+            &json!([{"kind": "address", "position": 0}]),
+        ]
+    );
+}
