@@ -24,7 +24,7 @@ pub(crate) struct EndedHandoff {
     pub parent_conversation: Uuid,
     pub message_id: i64,
     pub date: String,
-    pub row_text: String,
+    pub outcome_text: String,
     pub end_line: String,
 }
 
@@ -65,6 +65,7 @@ pub(crate) async fn next_ended_handoff(
         for row in rows {
             let content: String = row.get(1);
             if let Some(end_line) = part.matches_row(&content) {
+                let outcome_text = part.outcome_text();
                 return Ok(Some(EndedHandoff {
                     task_id: part.task_id,
                     n: part.n,
@@ -78,7 +79,7 @@ pub(crate) async fn next_ended_handoff(
                     parent_conversation: part.parent_conversation,
                     message_id: row.get(0),
                     date: row.get(2),
-                    row_text: content,
+                    outcome_text,
                     end_line,
                 }));
             }

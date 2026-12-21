@@ -389,3 +389,101 @@ async fn peer_drops_secrets_enforces_script_and_tracks_new_end_state() {
     assert_eq!(saved[0].get::<_, String>(0), "b가 다섯 곳 목록을 마쳤다.");
     assert_eq!(saved[0].get::<_, i64>(1), done_msg);
 }
+
+#[tokio::test]
+async fn multitask_korean_digest_keeps_only_english_peer_outcome_as_evidence_and_script_ref() {
+    let db = db_init("peer_multitask_mixed_script", &["a", "b", "c"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+
+    let part = seed_handed_part(
+        &o,
+        Seed {
+            n: 1,
+            title: "Check shipping",
+            brief: "Verify island freight carriers.",
+            done_when: "freight.md lists three carriers",
+            task_state: "planned",
+            task_line: "",
+            linked_state: "stopped",
+            linked_why: "No carrier serves the island.",
+        },
+    )
+    .await;
+    let msg_id = insert_digest_row(
+        &o,
+        part.parent_conv,
+        "[LINA goal] 2026-12-21 12:20 UTC\n\n\
+         Goal: 의자 배송 확인\n\
+         Direction: 베타와 감마에게 각각 조사를 맡깁니다.\n\
+         Tasks:\n\
+         1. Check shipping [not_started] done when: freight.md lists three carriers; handed to b, whose goal stopped: No carrier serves the island.\n\
+         2. 창고 확인 [not_started] done when: 창고 주소 확정; handed to c, whose goal stopped: 감마가 창고를 찾지 못했습니다.",
+    )
+    .await;
+
+    let batch = sc!(&s, "a", |tx| Peer.next(tx).await).expect("mixed-script batch");
+    let mock = Magpie::start(vec![
+        Reply::Stream(
+            vec![json!({"conclusions": [{"text": "Beta stopped Check shipping: no carrier serves the island."}]}).to_string()],
+            None,
+        ),
+        Reply::Stream(vec![json!({"supported": [1]}).to_string()], None),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let out = Peer
+        .refine(&gateway, &AgentId::new("a"), &batch)
+        .await
+        .expect("outcome");
+    sc!(&s, "a", |tx| Peer.store(tx, batch, out).await);
+
+    let reqs = mock.requests();
+    assert_eq!(
+        reqs.len(),
+        2,
+        "English outcome must pass script check without retry"
+    );
+    for req in &reqs {
+        let content = req.body["messages"][1]["content"].as_str().unwrap();
+        let (ended_block, rest) = content
+            .split_once("</ended_row>")
+            .expect("missing </ended_row>");
+        assert!(ended_block.contains("Agent: b"), "{ended_block}");
+        assert!(ended_block.contains("Status: stopped"), "{ended_block}");
+        assert!(
+            ended_block.contains("Outcome: No carrier serves the island."),
+            "{ended_block}"
+        );
+        assert!(
+            !ended_block.contains("freight.md lists three carriers"),
+            "done_when must stay out of <ended_row>: {ended_block}"
+        );
+        assert!(
+            !ended_block.contains("의자 배송 확인")
+                && !ended_block.contains("감마가 창고를 찾지 못했습니다."),
+            "unrelated digest content must stay out of <ended_row>: {ended_block}"
+        );
+        assert!(
+            rest.contains("Brief: Verify island freight carriers.")
+                && rest.contains("Done when: freight.md lists three carriers"),
+            "{rest}"
+        );
+    }
+
+    let saved = o
+        .query(
+            "SELECT l.page_slug, l.text, s.message_id
+             FROM memory.lines l JOIN memory.line_sources s USING (line_id)
+             ORDER BY l.line_id",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].get::<_, String>(0), "agent:b@a");
+    assert_eq!(
+        saved[0].get::<_, String>(1),
+        "Beta stopped Check shipping: no carrier serves the island."
+    );
+    assert_eq!(saved[0].get::<_, i64>(2), msg_id);
+}

@@ -29,10 +29,10 @@ fn agent(db: &Database, id: &str, name: &str, domain: &str) {
 
 fn route(r: &Request) -> &'static str {
     let s = sys(r);
-    if s.contains("You read the goal-digest row that told an agent how a part it handed") {
+    if s.contains("You read the outcome that told an agent how a part it handed") {
         return "peer_extract";
     }
-    if s.contains("You check conclusions drawn from the goal-digest row") {
+    if s.contains("You check conclusions drawn from the outcome that told an agent") {
         return "peer_verify";
     }
     let is_goal = r.body["tools"]
@@ -203,7 +203,12 @@ async fn stopped_handed_part_is_learned_privately_on_peer_page_and_shown_on_next
     assert_eq!(extract_reqs.len(), 1);
     assert_eq!(verify_reqs.len(), 1);
     let extract_input = vs(&extract_reqs[0].body["messages"][1], "content");
-    has! { extract_input; "<ended_row", "<context>", &format!("Brief: {BRIEF}"), &format!("Done when: {DONE_WHEN}") };
+    let (ended_block, context_block) = extract_input
+        .split_once("</ended_row>")
+        .expect("missing </ended_row>");
+    has! { ended_block; "<ended_row", "Agent: b", "Status: stopped", &format!("Outcome: {STOP_WHY}") };
+    lacks! { ended_block; BRIEF, DONE_WHEN };
+    has! { context_block; "<context>", &format!("Brief: {BRIEF}"), &format!("Done when: {DONE_WHEN}") };
 
     // 2. a's next hand to b holds the line in agent_card of the plan result.
     done(&post(&core, "a", "Try handing chair vendors to Beta again.").await);

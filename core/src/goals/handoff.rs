@@ -61,6 +61,18 @@ pub struct EndedPart {
 }
 
 impl EndedPart {
+    pub fn outcome_text(&self) -> String {
+        if self.linked_state == "stopped" {
+            if self.task_line.is_empty() {
+                self.why_line.clone()
+            } else {
+                format!("{}: {}", self.why_line, self.task_line)
+            }
+        } else {
+            self.task_line.clone()
+        }
+    }
+
     pub fn end_line(&self) -> String {
         let stopped_why = (self.linked_state == "stopped").then_some(self.why_line.as_str());
         part_line(
