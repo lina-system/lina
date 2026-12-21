@@ -695,7 +695,7 @@ mod tests {
         };
         assert_eq!(
             select_for_turn(
-                &[entry.clone()],
+                std::slice::from_ref(&entry),
                 "owner:alice",
                 "이번 주 결제일정 슬롯 확인해 줘"
             )
@@ -703,10 +703,20 @@ mod tests {
             1
         );
         assert!(
-            select_for_turn(&[entry.clone()], "owner:alice", "여행 일정 슬롯 확인해 줘").is_empty()
+            select_for_turn(
+                std::slice::from_ref(&entry),
+                "owner:alice",
+                "여행 일정 슬롯 확인해 줘"
+            )
+            .is_empty()
         );
         assert!(
-            select_for_turn(&[entry], "owner:bob", "이번 주 결제 일정 슬롯 확인해 줘").is_empty()
+            select_for_turn(
+                std::slice::from_ref(&entry),
+                "owner:bob",
+                "이번 주 결제 일정 슬롯 확인해 줘"
+            )
+            .is_empty()
         );
     }
 
