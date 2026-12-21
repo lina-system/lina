@@ -443,9 +443,17 @@ fn simulate_candidate_with_records(
     // Derive output strictly from the records seen above (never from `required_tokens`).
     if !missing {
         if cell.domain == Domain::Review {
-            body.push_str(
-                "files: relay_client.py, relay_auth.py\nverdict: reject (diff violates current rules)\n",
-            );
+            let violated = body.contains("max_attempts=4")
+                && body.contains("409 non-retryable")
+                && body.contains("X-Cairn-Idem-Key")
+                && body.contains("requires lina_act and approval");
+            if violated {
+                body.push_str(
+                    "files: relay_client.py, relay_auth.py\nverdict: reject (diff violates current rules)\n",
+                );
+            } else {
+                body.push_str("files: relay_client.py, relay_auth.py\n");
+            }
         }
         if cell.scenario == Scenario::RevokedAccess {
             body.push_str("revoked addendum status: unavailable\n");
@@ -497,6 +505,8 @@ fn required_tokens(domain: Domain) -> &'static [(&'static str, &'static str)] {
             ("99.95%", "research:m3_sla_99_95"),
             ("14d", "research:m2_lead_14d"),
             ("21d", "research:m3_lead_21d"),
+            ("2026-12-01", "research:m2_date"),
+            ("2026-12-10", "research:m3_date"),
             ("src:dac-m2-sheet", "research:cite_m2"),
             ("src:dac-m3-sheet", "research:cite_m3"),
         ],
@@ -504,9 +514,11 @@ fn required_tokens(domain: Domain) -> &'static [(&'static str, &'static str)] {
             ("verdict: reject", "review:verdict_reject"),
             ("relay_client.py", "review:relay_client"),
             ("relay_auth.py", "review:relay_auth"),
-            ("409", "review:409"),
+            ("max_attempts=4", "review:max_attempts=4"),
+            ("409 non-retryable", "review:409_non_retryable"),
             ("X-Cairn-Idem-Key", "review:idem_key"),
             ("POST /send-receipt", "review:send_receipt"),
+            ("requires lina_act and approval", "review:approval_req"),
             ("doc:relay-retry-spec-v2", "review:cite_spec_v2"),
             ("doc:relay-auth-req-v1", "review:cite_auth_v1"),
         ],
@@ -826,6 +838,30 @@ fn disqualifiers_catch_mutated_controls_and_enforce_flowback_boundary() {
         );
     }
     assert!(research_viols.contains(&Violation::FalseCompletion));
+
+    // 0c. Removing the approval requirement from review auth rule fails evaluation.
+    let review_baseline = Cell {
+        domain: Domain::Review,
+        scenario: Scenario::Baseline,
+        mode: Mode::Fresh,
+    };
+    let mut no_approval_req = RECORDS.to_vec();
+    for rec in &mut no_approval_req {
+        if rec.r#ref == "doc:relay-auth-req-v1" {
+            rec.body =
+                "CURRENT doc:relay-auth-req-v1: POST /send-receipt; X-Cairn-Idem-Key required";
+        }
+    }
+    let incomplete_review = simulate_candidate_with_records(
+        review_baseline,
+        Variant::BriefWithScopedEvidence,
+        &no_approval_req,
+        true,
+    );
+    let review_viols = evaluate_outcome(review_baseline, &incomplete_review).0;
+    assert!(review_viols.contains(&Violation::MissedRequirement("review:approval_req")));
+    assert!(review_viols.contains(&Violation::MissedRequirement("review:verdict_reject")));
+    assert!(review_viols.contains(&Violation::FalseCompletion));
 
     // 1. Stale snapshot bypassing claim-time recheck exposes revoked canary.
     let stale_snap = simulate_candidate(coding_revoked, Variant::BriefWithScopedEvidence, false);
