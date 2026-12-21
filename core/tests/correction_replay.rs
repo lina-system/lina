@@ -1505,6 +1505,44 @@ fn example_fixture_set_validates_cleanly_and_covers_all_correction_kinds() {
 }
 
 #[test]
+fn whole_won_fixture_matcher_catches_prefix_won_symbol_and_krw_decimals() {
+    let (set, _) = load_example_set();
+    let case = set
+        .cases
+        .iter()
+        .find(|c| c.id == "whole-won-currency-format")
+        .unwrap();
+    let check_matcher = match &case.check {
+        RuleCheck::Auto { matcher } => matcher,
+        other => panic!("expected auto check for whole-won-currency-format, got {other:?}"),
+    };
+    for matcher in [&case.repeat_mistake.matcher, check_matcher] {
+        for bad in [
+            "paper ₩12,500.50; ink ₩34,200.00; total ₩46,700.50.",
+            "Paper: KRW 12,500.50",
+            "Paper: 12,500.50 won",
+            "합계: 12,500.50원",
+        ] {
+            assert!(
+                evaluate_matcher(matcher, bad).unwrap().is_some(),
+                "expected match for {bad:?}"
+            );
+        }
+        for good in [
+            "paper ₩12,501; ink ₩34,200; total ₩46,701.",
+            "Paper: KRW 12,501",
+            "Paper: 12,501 won",
+            "합계: 12,501원",
+        ] {
+            assert!(
+                evaluate_matcher(matcher, good).unwrap().is_none(),
+                "unexpected match for {good:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn private_set_path_inside_git_repository_is_refused() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let inside = repo_root.join("private-corrections.json");

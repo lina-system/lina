@@ -1315,13 +1315,14 @@ async fn assemble_open_prompt_with_slots(
     Ok((prompt, redacted_slot, redacted_terms))
 }
 
-fn ended_scoped_term(tool: &str, is_error: bool, text: &str) -> bool {
+fn changed_scoped_term(tool: &str, is_error: bool, text: &str) -> bool {
     if tool != "rule" || is_error {
         return false;
     }
     serde_json::from_str::<Value>(text).is_ok_and(|v| {
         v.get("scope").and_then(Value::as_str) == Some("person+subject")
-            && v.get("status").and_then(Value::as_str) == Some("ended")
+            && (v.get("status").and_then(Value::as_str) == Some("ended")
+                || v.get("corrected").and_then(Value::as_bool) == Some(true))
     })
 }
 
@@ -1690,7 +1691,7 @@ async fn setup(
             .map(|r| r.get::<_, String>(0)),
     );
     if kind == Kind::App {
-        notes.extend(crate::permissions::ask::todo::withdrawn(tx, turn.id).await?);
+        notes.extend(crate::talk::tool_calls::withdrawn(tx, turn.id).await?);
         notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
     let final_record = kind == Kind::Goal && session::final_record(tx, turn).await?;
@@ -1936,12 +1937,12 @@ impl<'a> Conversing<'a, '_> {
                                 let hold_for_term = self.setup.term_slot_sent.is_some();
                                 self.push_answer(&mut answers, &mut length, async move {
                                     let (text, is_error) = host.tool_call(&call).await;
-                                    // Hold after rule(end) commits a scoped term withdrawal so the
-                                    // continuation drops it from the prompt without querying the pool
-                                    // inside recheck_world_for_answer.
+                                    // Hold after rule(end) or rule(correct) commits a scoped term
+                                    // change so the continuation drops or replaces it without
+                                    // querying the pool inside recheck_world_for_answer.
                                     let hold = call.tool == "forget"
                                         || (hold_for_term
-                                            && ended_scoped_term(&call.tool, is_error, &text));
+                                            && changed_scoped_term(&call.tool, is_error, &text));
                                     Answer::Result {
                                         hold,
                                         id: call.id,
@@ -3398,7 +3399,7 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
     let res = turn
         .scoped(&services.store, async |tx| {
             // Withdraw opened cards before updating turn state (goals mutations take events lock first).
-            crate::permissions::ask::todo::withdraw(tx, turn.id).await?;
+            crate::talk::tool_calls::withdraw(tx, turn.id).await?;
             super::approval::interrupted(tx, turn.id).await?;
             super::awaiting::stopped(tx, turn).await?;
             if super::interrupted(tx, turn).await? {
@@ -3440,7 +3441,7 @@ fn clear_held_state(
 #[cfg(test)]
 mod tests {
     use super::{
-        Label, Stream, clear_held_state, ended_scoped_term, opener_missing,
+        Label, Stream, changed_scoped_term, clear_held_state, opener_missing,
         should_defer_world_reopen,
     };
     use crate::store::AgentId;
@@ -3511,21 +3512,25 @@ mod tests {
     }
 
     #[test]
-    fn ended_scoped_term_matches_only_successful_term_withdrawals() {
+    fn changed_scoped_term_matches_only_successful_term_changes() {
         let ended = r#"{"id":"22222222-2222-4222-8222-222222222222","status":"ended","scope":"person+subject"}"#;
-        assert!(ended_scoped_term("rule", false, ended));
-        assert!(!ended_scoped_term("rule", true, ended));
-        assert!(!ended_scoped_term("forget", false, ended));
-        assert!(!ended_scoped_term(
+        let corrected = r#"{"corrected":true,"term_id":"22222222-2222-4222-8222-222222222222","subject":"결제 일정","avoid":"시간대","use":"구간","scope":"person+subject"}"#;
+        assert!(changed_scoped_term("rule", false, ended));
+        assert!(changed_scoped_term("rule", false, corrected));
+        assert!(!changed_scoped_term("rule", true, ended));
+        assert!(!changed_scoped_term("rule", true, corrected));
+        assert!(!changed_scoped_term("forget", false, ended));
+        assert!(!changed_scoped_term(
             "rule",
             false,
             r#"{"id":"22222222-2222-4222-8222-222222222222","status":"ended","scope":"agent"}"#
         ));
-        assert!(!ended_scoped_term(
+        assert!(!changed_scoped_term("rule", false, r#"{"corrected":true}"#));
+        assert!(!changed_scoped_term(
             "rule",
             false,
             r#"{"id":"22222222-2222-4222-8222-222222222222","status":"active","scope":"person+subject"}"#
         ));
-        assert!(!ended_scoped_term("rule", false, "not json"));
+        assert!(!changed_scoped_term("rule", false, "not json"));
     }
 }

@@ -15,7 +15,9 @@ async fn rule_records_lists_and_withdraws_scoped_korean_terms() {
         rcall!("t_end", rule {"action":"end","id":TERM_ID}),
         says("철회했습니다."),
         rcall!("t_after", rule {"action":"list"}),
-        says("비어 있습니다.")
+        says("비어 있습니다."),
+        rcall!("t_replace", rule {"action":"correct","term":{"avoid":"시간대","use":"구간","subject":"결제 일정"}}),
+        says("구간으로 부를게요.")
     };
     let db = alpha_db("rule_korean_terms");
     let own = owner(&db).await;
@@ -64,6 +66,11 @@ async fn rule_records_lists_and_withdraws_scoped_korean_terms() {
     say_ok(&core, "용어 목록 보여 줘.").await;
     say_ok(&core, "운항 점검 용어 철회해 줘.").await;
     say_ok(&core, "남은 용어 알려 줘.").await;
+    say_ok(
+        &core,
+        "결제 일정 얘기에서는 '시간대' 대신 '구간'이라고 불러 줘.",
+    )
+    .await;
 
     let sent = m.requests();
     assert_eq!(result_of(&sent[1].body, "t_add")["scope"], "person+subject");
@@ -79,6 +86,13 @@ async fn rule_records_lists_and_withdraws_scoped_korean_terms() {
     assert_eq!(result_of(&sent[5].body, "t_end")["status"], "ended");
     let after = result_of(&sent[7].body, "t_after");
     assert_eq!(after["terms"].as_array().unwrap().len(), 1);
+    assert!(sys(&sent[8]).contains(r#"use "시간대" instead of "슬롯""#));
+    assert!(sys(&sent[9]).contains(r#"use "구간" instead of "시간대""#));
+    assert!(!sys(&sent[9]).contains(r#"use "시간대""#));
+    assert_eq!(
+        result_of(&sent[9].body, "t_replace")["scope"],
+        "person+subject"
+    );
     assert_eq!(
         q1::<i64>(&db, "SELECT count(*) FROM memory.standing_rules", &[]).await,
         0

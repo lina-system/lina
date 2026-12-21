@@ -17,9 +17,8 @@ use crate::goals::run_skills::Folder;
 use crate::goals::{kit, worker};
 use crate::skills::frontmatter_yaml;
 
-/// The kind of a run no kit claims, and the skills `goals::worker::kit` gives it besides those its task names.
+/// The kind of a run no kit claims; its default skills are [`worker::OTHER_SKILLS`].
 pub const OTHER: &str = "other";
-const PLAIN: [&str; 2] = ["technical-writing", "principle-prove-it-works"];
 
 /// What one page names.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -58,11 +57,16 @@ pub fn named<'a>(text: &str, known: impl Fn(&str) -> bool + 'a) -> Named {
                     .extend([name, principle].into_iter().filter(|name| known(name)));
             }
         }
-        if let Some((_, listed)) = line.split_once("related_skills:") {
-            let names = listed.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'));
-            named
-                .skills
-                .extend(names.filter(|name| known(name)).map(str::to_owned));
+    }
+    if let Some(yaml) = frontmatter_yaml(text) {
+        match serde_norway::from_str::<serde_norway::Value>(&yaml) {
+            Ok(front) => named.skills.extend(
+                crate::skills::related_skills_in(&front)
+                    .into_iter()
+                    .filter(|name| known(name)),
+            ),
+            Err(_) if yaml.contains("related_skills") => named.any = true,
+            Err(_) => {}
         }
     }
     named
@@ -195,7 +199,7 @@ impl Library {
             }
         }
         if kit.is_none() {
-            names.extend(PLAIN.map(str::to_owned));
+            names.extend(worker::OTHER_SKILLS.map(str::to_owned));
         }
         let (named, mut withheld): (BTreeSet<String>, BTreeSet<String>) =
             names.into_iter().partition(|name| given.contains(name));
@@ -361,7 +365,10 @@ impl Library {
                 impact.kits.insert(kit.kind.as_str().to_owned());
             }
         }
-        if direct.iter().any(|name| PLAIN.contains(&name.as_str())) {
+        if direct
+            .iter()
+            .any(|name| worker::OTHER_SKILLS.contains(&name.as_str()))
+        {
             impact.kits.insert(OTHER.to_owned());
         }
         if !impact.everything.is_empty() {
@@ -436,7 +443,39 @@ fn resolve(page: &str, link: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::goals::run_skills::GatherError;
     use crate::kits;
+    use crate::kits::evidence::{Evidence, Ran};
+
+    struct TempLibrary(PathBuf);
+
+    impl TempLibrary {
+        fn new(caller_frontmatter: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("lina-kits-refs-{}", uuid::Uuid::new_v4().simple()));
+            let temp = Self(root);
+            temp.write("follow-playbook", "# Follow a playbook\n");
+            temp.write("caller", &format!("{caller_frontmatter}# Caller\n"));
+            temp.write(
+                "review",
+                "---\ndescription: Check the work.\n---\n# Review\n",
+            );
+            temp.write("unrelated", "# Unrelated\n");
+            temp
+        }
+
+        fn write(&self, skill: &str, text: &str) {
+            let dir = self.0.join("skills").join(skill);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("SKILL.md"), text).unwrap();
+        }
+    }
+
+    impl Drop for TempLibrary {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn the_offer_holds_the_skills_a_worker_of_that_kind_is_given() {
@@ -459,6 +498,126 @@ mod tests {
             let kit = worker::kit(&folder, task, &named).unwrap();
             let given: BTreeSet<String> = kit.skills.skills.into_iter().map(|s| s.name).collect();
             assert_eq!(offered, given, "{kind} {named:?}");
+        }
+    }
+
+    #[test]
+    fn block_and_inline_related_skills_drive_worker_preview_impact_and_recheck() {
+        let forms = [
+            (
+                "block",
+                "---\nmetadata:\n  hermes:\n    related_skills:\n      - review\n---\n",
+            ),
+            (
+                "inline",
+                "---\nmetadata:\n  hermes:\n    related_skills: [review]\n---\n",
+            ),
+        ];
+        for (form, front) in forms {
+            let temp = TempLibrary::new(front);
+            let skills_dir = temp.0.join("skills");
+            let before = Library::read(&temp.0).unwrap();
+            let folder = Folder::read(&skills_dir).unwrap();
+            let asked = ["caller".to_owned()];
+
+            for (kind, task) in [(OTHER, Task::Other), ("code", Task::Code)] {
+                let packaged: BTreeSet<String> = worker::kit(&folder, task, &asked)
+                    .unwrap()
+                    .skills
+                    .skills
+                    .into_iter()
+                    .map(|skill| skill.name)
+                    .collect();
+                assert!(packaged.contains("review"), "{form} {kind}: {packaged:?}");
+                let offer = before.offer(kind, &asked, kits::bundled()).unwrap();
+                assert_eq!(
+                    offer.offered.get("review").map(String::as_str),
+                    Some("Check the work."),
+                    "{form} {kind}: {offer:?}"
+                );
+            }
+
+            let impact = before.impact(&["toolbox/skills/review/SKILL.md"], kits::bundled());
+            assert!(impact.skills.contains("caller"), "{form}: {impact:?}");
+            assert!(!impact.skills.contains("unrelated"), "{form}: {impact:?}");
+
+            let evidence = Evidence::of(
+                vec![
+                    Ran {
+                        check: "caller-check".to_owned(),
+                        passed: true,
+                        skills: BTreeSet::from(["caller".to_owned()]),
+                        kits: BTreeSet::new(),
+                        conditions: BTreeMap::new(),
+                    },
+                    Ran {
+                        check: "unrelated-check".to_owned(),
+                        passed: true,
+                        skills: BTreeSet::from(["unrelated".to_owned()]),
+                        kits: BTreeSet::new(),
+                        conditions: BTreeMap::new(),
+                    },
+                ],
+                &before,
+            );
+            temp.write(
+                "review",
+                "---\ndescription: Check the work carefully.\n---\n# Review\nChanged.\n",
+            );
+            let after = Library::read(&temp.0).unwrap();
+            let standing = evidence.against(&after, &BTreeMap::new(), kits::bundled());
+            let again: Vec<&str> = standing.again.iter().map(|a| a.check.as_str()).collect();
+            assert_eq!(again, ["caller-check"], "{form}: {standing:?}");
+            assert_eq!(standing.stands, ["unrelated-check"], "{form}: {standing:?}");
+
+            fs::remove_dir_all(skills_dir.join("review")).unwrap();
+            let missing_folder = Folder::read(&skills_dir).unwrap();
+            let missing_library = Library::read(&temp.0).unwrap();
+            for (kind, task) in [(OTHER, Task::Other), ("code", Task::Code)] {
+                assert!(
+                    matches!(
+                        worker::kit(&missing_folder, task, &asked),
+                        Err(GatherError::Missing(name)) if name == "review"
+                    ),
+                    "{form} {kind}"
+                );
+            }
+            assert_eq!(
+                missing_library.offer(OTHER, &asked, kits::bundled()),
+                None,
+                "{form}"
+            );
+            let removed =
+                missing_library.impact(&["toolbox/skills/review/SKILL.md"], kits::bundled());
+            assert!(removed.skills.contains("caller"), "{form}: {removed:?}");
+        }
+    }
+
+    #[test]
+    fn other_defaults_match_between_worker_preview_and_impact() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox");
+        let library = Library::read(&root).unwrap();
+        let folder = Folder::read(&root.join("skills")).unwrap();
+        let packaged: BTreeSet<String> = worker::kit(&folder, Task::Other, &[])
+            .unwrap()
+            .skills
+            .skills
+            .into_iter()
+            .map(|skill| skill.name)
+            .collect();
+        let offer = library.offer(OTHER, &[], kits::bundled()).unwrap();
+        for default in worker::OTHER_SKILLS {
+            assert!(packaged.contains(default), "worker missing {default}");
+            assert!(
+                offer.offered.contains_key(default),
+                "offer missing {default}"
+            );
+            let path = format!("toolbox/skills/{default}/SKILL.md");
+            let impact = library.impact(&[&path], kits::bundled());
+            assert!(
+                impact.kits.contains(OTHER),
+                "impact for {default} missed {OTHER}: {impact:?}"
+            );
         }
     }
 }

@@ -60,6 +60,9 @@ pub(crate) fn kit_entries(kind: &str) -> impl Iterator<Item = &'static str> {
         .flat_map(|k| k.skills.entry.iter().map(crate::kits::Name::as_str))
 }
 
+/// Default skills given to an `other` run beside those its task names.
+pub(crate) const OTHER_SKILLS: [&str; 2] = ["technical-writing", "principle-prove-it-works"];
+
 pub(crate) fn kit(folder: &Folder, task: Task, requested: &[String]) -> Result<Kit, GatherError> {
     if task == Task::Code {
         return kit::code(folder, requested);
@@ -72,7 +75,7 @@ pub(crate) fn kit(folder: &Folder, task: Task, requested: &[String]) -> Result<K
     }
     let mut selected: Vec<_> = folder
         .names()
-        .filter(|name| matches!(*name, "technical-writing" | "principle-prove-it-works"))
+        .filter(|name| OTHER_SKILLS.contains(name))
         .map(str::to_owned)
         .collect();
     selected.extend_from_slice(requested);

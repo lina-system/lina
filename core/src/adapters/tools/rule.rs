@@ -56,17 +56,6 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
 }
 
-// A steer shares the original turn. As in talk::kinds, cite the person's newest message.
-const SOURCE: &str = "SELECT uid, (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
-    FROM jsonb_array_elements(native #> '{input,parts}') WITH ORDINALITY AS p(part,n)
-    WHERE part->>'type'='text'),
-    coalesce(nullif(btrim(speaker_ref), ''), speaker)
-    FROM talk.messages
-    WHERE turn_id=$1 AND role='user' AND speaker='owner' AND grade='owner' AND forgotten_at IS NULL
-      AND NOT native ? 'answers'
-      AND (native ?| array['skills','machines','hook','ended','kinds','awaiting','note']) IS NOT TRUE
-    ORDER BY message_id DESC LIMIT 1 FOR UPDATE";
-
 async fn explain(tx: &Transaction<'_>, args: &Args, uid: &str) -> Result<(), ToolErr> {
     ensure!(
         !args.reason.trim().is_empty(),
@@ -85,16 +74,13 @@ async fn explain(tx: &Transaction<'_>, args: &Args, uid: &str) -> Result<(), Too
 
 async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value, ToolErr> {
     let missing = || err("This turn has no message from the person.");
-    let source = tx
-        .query_opt(SOURCE, &[&ctx.turn])
+    let (uid, raw_words, person) = crate::talk::queries::rule_source_message(tx, ctx.turn)
         .await?
         .ok_or_else(missing)?;
-    let uid: &str = source.get(0);
-    let words = source
-        .get::<_, Option<&str>>(1)
+    let words = raw_words
+        .as_deref()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(missing)?;
-    let person: &str = source.get(2);
     ensure!(
         words.contains(&args.reason),
         "Quote the person's reason exactly."
@@ -139,13 +125,13 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
                 avoid: valid.avoid.clone(),
                 use_term: valid.use_term.clone(),
                 subject: valid.subject.clone(),
-                person: person.to_owned(),
+                person: person.clone(),
                 status: TermStatus::Active,
-                source_uid: uid.to_owned(),
+                source_uid: uid.clone(),
                 ended_at: None,
                 ended_by_uid: None,
             };
-            let id = corrections::add_term(tx, ctx.conv, uid, words, &args.reason, &entry).await?;
+            let id = corrections::add_term(tx, ctx.conv, &uid, words, &args.reason, &entry).await?;
             return Ok(json!({
                 "corrected": true,
                 "term_id": id,
@@ -166,7 +152,7 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
         ));
     }
     if matches!(args.action, Action::Explain) {
-        explain(tx, &args, uid).await?;
+        explain(tx, &args, &uid).await?;
         return Ok(json!({"explained":args.card}));
     }
     let ending = matches!(args.action, Action::End);
@@ -206,7 +192,7 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
             )
             .await?;
         let Some(prior) = prior else {
-            if ending && corrections::end_term(tx, id, person, uid).await? {
+            if ending && corrections::end_term(tx, id, &person, &uid).await? {
                 return Ok(json!({"id":id,"status":"ended","scope":"person+subject"}));
             }
             return Ok(err("No such active rule."));
@@ -233,7 +219,7 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
         );
     }
     if !ending && args.card.is_some() && !args.reason.is_empty() {
-        explain(tx, &args, uid).await?;
+        explain(tx, &args, &uid).await?;
     }
     let scope = scope.unwrap_or_else(|| "agent".into());
     let target = if scope == "all" {
