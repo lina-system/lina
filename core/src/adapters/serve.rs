@@ -9,11 +9,11 @@ mod desk;
 mod device_sign_in;
 mod devices;
 mod forge;
-mod gate;
-mod goal_sources;
-mod intake;
-mod items;
-mod large_files;
+pub(crate) mod gate;
+pub(crate) mod goal_sources;
+pub(crate) mod intake;
+pub(crate) mod items;
+pub(crate) mod large_files;
 mod magpie;
 mod mail_period;
 mod mail_recovery;
@@ -25,7 +25,7 @@ mod preview;
 mod push;
 mod receipt;
 mod settings;
-mod talk;
+pub(crate) mod talk;
 mod views;
 mod work_search;
 
@@ -82,9 +82,9 @@ pub use receipt::goal_receipt;
 pub const DEFAULT_ENGINE_LIMIT: std::num::NonZeroU16 = std::num::NonZeroU16::new(4).unwrap();
 
 const VERSION: u32 = 1;
-type AppState = State<Arc<App>>;
-type Res<T = Response> = Result<T, Refusal>;
-type JsonRes<T = Value> = Result<Json<T>, Refusal>;
+pub(crate) type AppState = State<Arc<App>>;
+pub(crate) type Res<T = Response> = Result<T, Refusal>;
+pub(crate) type JsonRes<T = Value> = Result<Json<T>, Refusal>;
 
 /// What `main` starts the core with. Fields are in name order, as [`App`]'s are.
 pub struct Core {
@@ -117,13 +117,13 @@ pub struct Core {
     pub token: String,
 }
 
-struct App {
+pub(crate) struct App {
     prompts: device_sign_in::Prompts,
     engine: Engine,
     /// Random id made in memory at each core start so event cursors from before a restart resync.
     events_boot: String,
     hold: Duration,
-    large_files: LargeFiles,
+    pub(crate) large_files: LargeFiles,
     lease: Duration,
     activity: Arc<Notify>,
     night: Notify,
@@ -136,23 +136,23 @@ struct App {
     push_key: Option<String>,
     /// Pairings removed during this core process; open streams watch it and close immediately.
     revoked: watch::Sender<HashSet<PairingId>>,
-    services: Services,
+    pub(crate) services: Services,
     spool: Option<PathBuf>,
     stall: crate::goals::Stall,
     /// When this core started. No silent run is taken before one lease after it.
     started: Instant,
     reports: Mutex<node::live::Reports>,
     /// Agents the owner stopped; subscribed before reference expansion so stops never block on locks.
-    stops: broadcast::Sender<AgentId>,
-    replies: talk::Replies,
+    pub(crate) stops: broadcast::Sender<AgentId>,
+    pub(crate) replies: talk::Replies,
     tickets: Tickets,
     token: String,
     driving: Mutex<()>,
-    waiting: Mutex<talk::Queues>,
+    pub(crate) waiting: Mutex<talk::Queues>,
 }
 
 impl App {
-    async fn shared<R>(
+    pub(crate) async fn shared<R>(
         &self,
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
     ) -> Result<R, Refusal> {
@@ -162,7 +162,7 @@ impl App {
             .await
             .map_err(Refusal::store)
     }
-    async fn scoped<R>(
+    pub(crate) async fn scoped<R>(
         &self,
         agent: &AgentId,
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
@@ -188,7 +188,7 @@ impl App {
         })
         .await
     }
-    fn revocation(&self, caller: Caller) -> Option<events::Revocation> {
+    pub(crate) fn revocation(&self, caller: Caller) -> Option<events::Revocation> {
         match caller {
             Caller::App => None,
             Caller::Paired(id) => Some(events::Revocation::new(id, self.revoked.subscribe())),
@@ -202,7 +202,7 @@ impl App {
     }
 }
 
-struct Refusal {
+pub(crate) struct Refusal {
     status: StatusCode,
     code: &'static str,
     message: String,
@@ -210,12 +210,12 @@ struct Refusal {
 
 macro_rules! refusal_ctors {
     ($($name:ident => $status:ident),* $(,)?) => {
-        $(fn $name(code: &'static str, message: impl Into<String>) -> Self { Self::new(StatusCode::$status, code, message) })*
+        $(pub(crate) fn $name(code: &'static str, message: impl Into<String>) -> Self { Self::new(StatusCode::$status, code, message) })*
     };
 }
 
 impl Refusal {
-    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status,
             code,
@@ -223,7 +223,7 @@ impl Refusal {
         }
     }
     refusal_ctors!(bad_request => BAD_REQUEST, not_found => NOT_FOUND, conflict => CONFLICT, unprocessable => UNPROCESSABLE_ENTITY, too_large => PAYLOAD_TOO_LARGE, unavailable => SERVICE_UNAVAILABLE);
-    fn store(error: StoreError) -> Self {
+    pub(crate) fn store(error: StoreError) -> Self {
         store::report(&error);
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -238,7 +238,7 @@ impl Refusal {
             "the session token is missing or wrong",
         )
     }
-    fn unknown_agent(agent: &AgentId) -> Self {
+    pub(crate) fn unknown_agent(agent: &AgentId) -> Self {
         Self::not_found("unknown_agent", format!("no agent {}", agent.as_str()))
     }
 }
@@ -340,6 +340,7 @@ pub async fn serve_with_routine_clock(
             shells: Shells::default(),
             steers: Steers::default(),
             store: core.store,
+            summary_claims: crate::memory::refine::summary::Claims::default(),
             tool_limit: core.tool_limit,
             world_state: Arc::new(crate::world::context::Disabled),
         },
@@ -378,6 +379,7 @@ pub async fn serve_with_routine_clock(
         .merge(push::routes())
         .merge(settings::routes())
         .merge(talk::routes())
+        .merge(crate::talk::routes::routes())
         .layer(DefaultBodyLimit::max(talk::MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&app),
@@ -495,7 +497,7 @@ pub async fn serve_with_routine_clock(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Caller {
+pub(crate) enum Caller {
     App,
     Paired(PairingId),
 }
@@ -516,7 +518,7 @@ async fn admits(app: &App, token: Option<&[u8]>) -> Result<Option<Caller>, Store
         .map(Caller::Paired))
 }
 
-fn query(uri: &Uri, name: &str) -> Option<String> {
+pub(crate) fn query(uri: &Uri, name: &str) -> Option<String> {
     form_urlencoded::parse(uri.query()?.as_bytes())
         .find(|(key, _)| key == name)
         .map(|(_, value)| value.into_owned())
@@ -546,13 +548,13 @@ async fn require_token(State(app): AppState, mut request: Request, next: Next) -
     }
 }
 
-fn parse_uuid(id: &str, err: fn() -> Refusal) -> Result<Uuid, Refusal> {
+pub(crate) fn parse_uuid(id: &str, err: fn() -> Refusal) -> Result<Uuid, Refusal> {
     Uuid::parse_str(id).map_err(|_| err())
 }
 fn json_body<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Option<T> {
     Json::from_bytes(&body.ok()?).ok().map(|Json(v)| v)
 }
-fn json_field(body: Result<Bytes, BytesRejection>, name: &str) -> Option<String> {
+pub(crate) fn json_field(body: Result<Bytes, BytesRejection>, name: &str) -> Option<String> {
     json_body::<Map<String, Value>>(body)?
         .get(name)?
         .as_str()
@@ -586,7 +588,7 @@ fn stamped(fields: Value) -> Value {
     view
 }
 
-fn etag_hash<T: Hash + ?Sized>(value: &T) -> String {
+pub(crate) fn etag_hash<T: Hash + ?Sized>(value: &T) -> String {
     let mut hasher = DefaultHasher::new();
     value.hash(&mut hasher);
     format!("\"{:016x}\"", hasher.finish())
@@ -598,7 +600,7 @@ fn holds(headers: &HeaderMap, etag: &str) -> bool {
         .is_some_and(|held| held.as_bytes() == etag.as_bytes())
 }
 
-fn tagged_bytes(
+pub(crate) fn tagged_bytes(
     headers: &HeaderMap,
     etag: String,
     media: &'static str,

@@ -73,6 +73,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core secrets check --secrets <vault>
        lina-core goal receipt <goal-id>
        lina-core intake file <agent> [--source owner|agent|outside] [--from-conversation <uuid>] [--key <request-key>] [--sender <sender>] [--text <text>] [--file <path>] [--thread <thread-key>] [--reply-to <uuid>] [--channel <channel>] [--when <rfc3339>] [--source-id <id>]
+       lina-core intake eval --sample <file> [--model <name>]... [--reasoning-effort <effort>] [--config <file>] [--output <dir>] [--agent <id>]
        lina-core turn failure <turn-id>
        lina-core reembed
        lina-core serve --listen <addr> --engine <lina-agent-runtime> [--cors-origin <origin>]
@@ -559,7 +560,7 @@ async fn serve_until_stop(
     }
 }
 
-/// Checks of the checkout's `library/`. The kits are the ones this build holds, so run it from the checkout it was
+/// Checks of the checkout's `toolbox/`. The kits are the ones this build holds, so run it from the checkout it was
 /// built in. It prints what it found and changes nothing.
 fn library(args: &[&str]) -> Result<(), Error> {
     fn print(found: &impl serde::Serialize) {
@@ -569,7 +570,7 @@ fn library(args: &[&str]) -> Result<(), Error> {
     fn read<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, Error> {
         Ok(serde_json::from_slice(&std::fs::read(path)?).map_err(std::io::Error::from)?)
     }
-    let (library, kits) = (Library::read(Path::new("library"))?, kits::bundled());
+    let (library, kits) = (Library::read(Path::new("toolbox"))?, kits::bundled());
     match args {
         ["impact", changed @ ..] if !changed.is_empty() => print(&library.impact(changed, kits)),
         ["offer", kind, opened @ ..] => {
@@ -1071,12 +1072,89 @@ async fn intake_file(agent: &str, flags: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+async fn intake_eval(flags: &[&str]) -> Result<(), Error> {
+    use lina_core::intake::{IntakeConfig, eval};
+
+    let mut sample: Option<PathBuf> = None;
+    let mut models: Vec<String> = Vec::new();
+    let mut reasoning_effort = "low".to_owned();
+    let mut config_path: Option<PathBuf> = None;
+    let mut output_dir: Option<PathBuf> = None;
+    let mut eval_agent = eval::DEFAULT_EVAL_AGENT.to_owned();
+
+    parse_pairs(flags, |flag, value| match flag {
+        "--sample" => {
+            sample = Some(PathBuf::from(value));
+            Ok(())
+        }
+        "--model" => {
+            if value.trim().is_empty() {
+                return Err(Error::Usage);
+            }
+            models.push(value.trim().to_owned());
+            Ok(())
+        }
+        "--reasoning-effort" => {
+            reasoning_effort = value.to_owned();
+            Ok(())
+        }
+        "--config" => {
+            config_path = Some(PathBuf::from(value));
+            Ok(())
+        }
+        "--output" => {
+            output_dir = Some(PathBuf::from(value));
+            Ok(())
+        }
+        "--agent" => {
+            if value.trim().is_empty() {
+                return Err(Error::Usage);
+            }
+            eval_agent = value.trim().to_owned();
+            Ok(())
+        }
+        _ => Err(Error::Usage),
+    })?;
+
+    let sample_path = sample.ok_or(Error::Usage)?;
+    let items = eval::load_sample(&sample_path).map_err(|e| Error::Storage(e.to_string()))?;
+    let config: IntakeConfig = match config_path {
+        Some(path) => {
+            let raw = std::fs::read_to_string(&path)
+                .map_err(|e| Error::Storage(format!("could not read {}: {e}", path.display())))?;
+            serde_json::from_str(&raw)
+                .map_err(|e| Error::Storage(format!("invalid intake config JSON: {e}")))?
+        }
+        None => IntakeConfig::default(),
+    };
+    let gateway = if models.is_empty() {
+        None
+    } else {
+        Some(recording_magpie().await?)
+    };
+    let agent = AgentId::new(eval_agent);
+    let sample_label = sample_path.display().to_string();
+    let opts = eval::EvaluateOptions {
+        sample_path: Some(&sample_label),
+        config: &config,
+        reasoning_effort: &reasoning_effort,
+        eval_agent: &agent,
+    };
+    let output = eval::evaluate(&items, gateway.as_ref(), &models, &opts).await;
+    if let Some(dir) = output_dir {
+        eval::write_outputs(&dir, &output).map_err(|e| Error::Storage(e.to_string()))?;
+    }
+    print!("{}", eval::format_markdown(&output.report));
+    Ok(())
+}
+
 async fn turn_failure(client: &Client, id: &str) -> Result<(), Error> {
     let missing = || Error::NoFailedTurn(id.to_owned());
     let turn = Uuid::parse_str(id).map_err(|_| missing())?;
-    let sql = "SELECT coalesce(cause, 'unknown'), coalesce(error, '') FROM talk.turns WHERE turn_id = $1 AND state = 'failed'";
-    let row = client.query_opt(sql, &[&turn]).await?.ok_or_else(missing)?;
-    println!("{}: {}", row.get::<_, &str>(0), row.get::<_, &str>(1));
+    let (cause, error) = lina_core::talk::queries::turn_failure(client, turn)
+        .await?
+        .ok_or_else(missing)?;
+    println!("{cause}: {error}");
     Ok(())
 }
 
@@ -1173,6 +1251,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(())
         }
         ["intake", "file", agent, flags @ ..] => intake_file(agent, flags).await,
+        ["intake", "eval", flags @ ..] => intake_eval(flags).await,
         ["turn", "failure", id] => turn_failure(&owner_client().await?, id).await,
         ["voice", "blind", "prepare", args @ ..] => voice_blind_prepare(args).await,
         ["voice", "blind", "score", args @ ..] => voice_blind_score(args).await,

@@ -13,14 +13,18 @@ pub(crate) async fn settings_view(
     agent: &AgentId,
 ) -> Result<Option<Value>, StoreError> {
     let sql = "SELECT timezone, reasoning_effort FROM world.agents WHERE agent_id = $1 AND deleted_at IS NULL";
-    let row = tx.query_opt(sql, &[&agent.as_str()]).await?;
-    Ok(row.map(|row| {
-        serde_json::json!({
-            "timezone": row.get::<_, String>(0),
-            "reasoning_effort": row.get::<_, String>(1),
-            "relationship": "아직 관계 기록이 없어요."
-        })
-    }))
+    let Some(row) = tx.query_opt(sql, &[&agent.as_str()]).await? else {
+        return Ok(None);
+    };
+    let mut view = serde_json::json!({
+        "timezone": row.get::<_, String>(0),
+        "reasoning_effort": row.get::<_, String>(1),
+        "relationship": "아직 관계 기록이 없어요."
+    });
+    if let Some(summary) = crate::world::tastes::summary(tx).await? {
+        view["taste_summary"] = Value::String(summary);
+    }
+    Ok(Some(view))
 }
 
 #[derive(Default)]

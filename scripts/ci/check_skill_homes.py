@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when a coding skill is missing from library/skills or has a second place in the tree.
+"""Fail when a coding skill is missing from toolbox/skills or has a second place in the tree.
 
     python3 scripts/ci/check_skill_homes.py [--root <checkout>]
 """
@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-HOMES = "library/skills"
+HOMES = "toolbox/skills"
 CODING_SKILLS = (
     "follow-playbook",
     "which-skill",

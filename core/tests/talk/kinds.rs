@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use crate::server::{OWNER_ADDRESS, owner_args};
 
-const INDEX: &str = include_str!("../../../library/workflows/index.yaml");
+const INDEX: &str = include_str!("../../../toolbox/workflows/index.yaml");
 
 /// A request in each language the cases speak. None of these is anyone's real message.
 const KO: &str = "장보기 목록을 정리해 줘.";
@@ -38,7 +38,7 @@ fn row(side: &str, key: &str) -> Value {
 /// The text of a part file after its front matter.
 fn part(side: &str, key: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../library/workflows")
+        .join("../toolbox/workflows")
         .join(side)
         .join(format!("{key}.md"));
     let file = fs::read_to_string(path).unwrap();
@@ -1244,7 +1244,7 @@ async fn what_is_written_into_the_home_never_changes_the_methods_or_the_targets(
     for place in [
         "index.yaml",
         "workflows/index.yaml",
-        "library/workflows/index.yaml",
+        "toolbox/workflows/index.yaml",
         "skills/index.yaml",
     ] {
         let file = core.home.join(place);
@@ -1252,7 +1252,7 @@ async fn what_is_written_into_the_home_never_changes_the_methods_or_the_targets(
         fs::write(file, extra).unwrap();
     }
     for (side, key) in [("how", &h[0]), ("what", &w[0])] {
-        for base in ["workflows", "library/workflows"] {
+        for base in ["workflows", "toolbox/workflows"] {
             let folder = core.home.join(base).join(side);
             fs::create_dir_all(&folder).unwrap();
             fs::write(

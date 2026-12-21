@@ -15,9 +15,11 @@ const TOO_LONG: &str = "too long for the model";
 const DUE: &str = "WITH raw AS (
         {records}
         UNION ALL SELECT 'sum', summary_id, text, made_at FROM memory.summaries
+            WHERE holder = public.lina_current_person()
         UNION ALL SELECT 'line', l.line_id, l.text, l.made_at FROM memory.lines AS l
-            WHERE l.state IN ('current', 'contested')
+            WHERE l.state IN ('current', 'contested') AND l.holder = public.lina_current_person()
         UNION ALL SELECT 'page', p.page_id, p.title || ' ' || p.compiled_truth, p.compiled_at FROM memory.pages AS p
+            WHERE p.holder = public.lina_current_person()
     ), newest AS (
         SELECT raw.kind, raw.item_id, left(raw.body, $2) AS body, md5(raw.body) AS digest,
             row_number() OVER (ORDER BY raw.at DESC, raw.kind, raw.item_id DESC) AS n
@@ -127,7 +129,7 @@ impl Batch {
                 // for callers that seed inactive lines directly.
                 let active = tx
                     .query_opt(
-                        "SELECT 1 FROM memory.lines WHERE line_id = $1 AND state IN ('current', 'contested')",
+                        "SELECT 1 FROM memory.lines WHERE line_id = $1 AND state IN ('current', 'contested') AND holder = public.lina_current_person()",
                         &[&row.item],
                     )
                     .await?;

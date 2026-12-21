@@ -1247,7 +1247,7 @@ async fn forget_concurrent_lines_on_different_pages_keep_both_redactions() {
             .execute(
                 "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
                  VALUES ($1, $2, 'app', 'sys')
-                 ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING",
+                 ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
                 &[&uuid::Uuid::new_v4(), &agent],
             )
             .await
@@ -1723,7 +1723,7 @@ async fn forget_in_alpha_rebuilds_running_beta_engine_waiting_on_tool() {
         .execute(
             "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
              VALUES ($1, 'alpha', 'app', 'sys')
-             ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING",
+             ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
             &[&uuid::Uuid::new_v4()],
         )
         .await
@@ -2224,7 +2224,7 @@ async fn forget_in_alpha_rebuilds_running_beta_goal_waiting_on_tool() {
         .execute(
             "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
              VALUES ($1, 'alpha', 'app', 'sys')
-             ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING",
+             ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
             &[&uuid::Uuid::new_v4()],
         )
         .await
@@ -2381,7 +2381,7 @@ async fn forget_in_alpha_revalidates_inflight_beta_search_before_delivery() {
         .execute(
             "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
              VALUES ($1, 'alpha', 'app', 'sys')
-             ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING",
+             ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
             &[&uuid::Uuid::new_v4()],
         )
         .await
@@ -2667,7 +2667,7 @@ async fn forget_in_alpha_revalidates_inflight_beta_goal_search_before_delivery()
         .execute(
             "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
              VALUES ($1, 'alpha', 'app', 'sys')
-             ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING",
+             ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
             &[&uuid::Uuid::new_v4()],
         )
         .await
@@ -2914,7 +2914,7 @@ async fn forget_source_in_alpha_revalidates_inflight_beta_open_page_before_deliv
         .execute(
             "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
              VALUES ($1, 'alpha', 'app', 'sys')
-             ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING",
+             ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
             &[&uuid::Uuid::new_v4()],
         )
         .await

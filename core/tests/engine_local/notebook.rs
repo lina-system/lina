@@ -266,6 +266,7 @@ async fn notebook_requires_a_fresh_match_after_a_drop_and_forgets_the_try_with_i
     );
     assert_eq!(c.scalar::<i64>("SELECT (SELECT count(*) FROM memory.standing_rules) + (SELECT count(*) FROM memory.lines)", &[]).await, 0);
     assert!(!c.core.home.join("library").exists());
+    assert!(!c.core.home.join("toolbox").exists());
     assert_eq!(fs::read(&skill).unwrap(), original);
     assert_eq!(fs::read_dir(c.core.home.join("skills")).unwrap().count(), 1);
     c.owner
