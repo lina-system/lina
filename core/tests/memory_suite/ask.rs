@@ -1151,3 +1151,168 @@ async fn ask_tracks_live_work_record_revisions_and_rejects_stale_concurrent_upda
     );
     eq!(cnt!(o, "memory.ask_cache"), 0);
 }
+
+#[tokio::test]
+async fn ask_preserves_question_case_in_cache_key() {
+    let db = db_init("ask_question_case_cache", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv_a = open_conv(&o, "alpha", "app").await;
+    let turn_a = make_turn(&o, conv_a, "alpha").await;
+
+    let line_id: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, who, at, grade, text)
+         VALUES ('*', 'owner', '2026-12-01', 'owner', 'US means United States; us means our team.')
+         RETURNING line_id"
+    );
+    let cands = vec![SearchCandidate {
+        reference: format!("line:{line_id}"),
+        kind: "line".to_owned(),
+        date: "2026-12-01".to_owned(),
+        grade: "owner".to_owned(),
+        text: "US means United States; us means our team.".to_owned(),
+    }];
+    let magpie = Magpie::start(vec![
+        reply_json("United States.", &[format!("line:{line_id}")], None),
+        reply_json("Our team.", &[format!("line:{line_id}")], None),
+    ]);
+    let model = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-key")
+        .unwrap()
+        .recording(s.clone());
+    let agent = AgentId::new("alpha");
+
+    let upper = ask::answer(
+        &s,
+        &model,
+        &agent,
+        conv_a,
+        turn_a,
+        "What does US mean here?",
+        None,
+        cands.clone(),
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    let lower = ask::answer(
+        &s,
+        &model,
+        &agent,
+        conv_a,
+        turn_a,
+        "What does us mean here?",
+        None,
+        cands,
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    eq!(upper["answer"], "United States.");
+    eq!(lower["answer"], "Our team.");
+    eq!(lower["cached"], false);
+    eq!(magpie.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn ask_rejects_stale_trust_verdict_when_line_sources_change_during_synthesis() {
+    let db = db_init("ask_trust_source_race", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv_a = open_conv(&o, "alpha", "app").await;
+    let turn_a = make_turn(&o, conv_a, "alpha").await;
+
+    ex!(
+        o,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('person:owner', '*', 'person', 'owner', '')"
+    );
+    let line_a: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, subject_key)
+         VALUES ('*', 'person:owner', '2026-12-01', 'external', 'Release day is Monday.', 'release_day')
+         RETURNING line_id"
+    );
+    let line_b: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, subject_key, state, contested_with)
+         VALUES ('*', 'person:owner', '2026-12-01', 'external', 'Release day is Friday.', 'release_day', 'contested', $1)
+         RETURNING line_id",
+        line_a
+    );
+    ex!(
+        o,
+        "UPDATE memory.lines SET state = 'contested', contested_with = $2 WHERE line_id = $1",
+        line_a,
+        line_b
+    );
+
+    let (gate_tx, gate_rx) = std::sync::mpsc::channel();
+    let body = json!({
+        "answer": "Conflicting external dates; tied.",
+        "citations": [format!("line:{line_a}"), format!("line:{line_b}")],
+        "unknown": null,
+    })
+    .to_string();
+    let magpie = Magpie::start(vec![Reply::Gated(vec![body], gate_rx)]);
+    let model = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-key")
+        .unwrap()
+        .recording(s.clone());
+    let cands = vec![SearchCandidate {
+        reference: format!("line:{line_a}"),
+        kind: "line".to_owned(),
+        date: "2026-12-01".to_owned(),
+        grade: "external".to_owned(),
+        text: "Release day is Monday.".to_owned(),
+    }];
+
+    let s2 = s.clone();
+    let handle = tokio::spawn(async move {
+        ask::answer(
+            &s2,
+            &model,
+            &AgentId::new("alpha"),
+            conv_a,
+            turn_a,
+            "When is release day?",
+            None,
+            cands,
+            None,
+            true,
+            None,
+        )
+        .await
+    });
+
+    while magpie.requests().is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    // Add an independent source backing line_a without changing memory.lines.xmin.
+    let msg_id: i64 = q1!(
+        o,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, grade, scope, content, content_sha256, ts)
+         VALUES ('ext:src1', 'messages', 'alpha', 'user', 'outside', 'external', 'agent', 'Release day is Monday.', 'hs1', '2026-12-01T10:00:00Z')
+         RETURNING message_id"
+    );
+    ex!(
+        o,
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, 'alpha')",
+        line_a,
+        msg_id
+    );
+    gate_tx.send(()).unwrap();
+
+    let err = handle.await.unwrap().unwrap_err();
+    ok!(
+        err["error"]
+            .as_str()
+            .unwrap()
+            .contains("changed while answering"),
+        "expected stale trust verdict error, got {err}"
+    );
+    eq!(cnt!(o, "memory.ask_cache"), 0);
+}

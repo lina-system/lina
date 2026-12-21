@@ -332,6 +332,8 @@ impl EvidenceItem {
     }
 }
 
+type TrustSnapshot = (String, String, Option<String>, Option<String>, i64);
+
 #[derive(Default)]
 struct Dependencies {
     lines: Vec<(i64, String)>,
@@ -339,6 +341,8 @@ struct Dependencies {
     sums: Vec<(i64, String)>,
     msgs: Vec<(i64, String)>,
     work: Vec<(String, String)>,
+    contested_lines: Vec<i64>,
+    trust_evidence: BTreeMap<i64, TrustSnapshot>,
     sources: BTreeSet<i64>,
     spans: BTreeSet<i64>,
     extra_msg_ids: BTreeSet<i64>,
@@ -394,6 +398,24 @@ impl Dependencies {
                 .collect();
             if self.lines.iter().any(|(id, rev)| live.get(id) != Some(rev)) {
                 return Ok(false);
+            }
+            if !self.contested_lines.is_empty() {
+                let known: HashSet<i64> = ids.iter().copied().collect();
+                let peers: Vec<i64> = tx
+                    .query(CONTESTED_PEERS_SQL, &[&self.contested_lines])
+                    .await?
+                    .into_iter()
+                    .map(|r| r.get(0))
+                    .collect();
+                if peers.iter().any(|id| !known.contains(id)) {
+                    return Ok(false);
+                }
+                if !self.trust_evidence.is_empty() {
+                    let trust_ids: Vec<i64> = self.trust_evidence.keys().copied().collect();
+                    if query_trust_evidence(tx, &trust_ids).await? != self.trust_evidence {
+                        return Ok(false);
+                    }
+                }
             }
         }
         if !self.pages.is_empty() {
@@ -520,11 +542,7 @@ fn clean_token(token: &str) -> String {
 }
 
 fn hash_str(text: &str) -> String {
-    let normalized = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
     base16ct::lower::encode_string(&Sha256::digest(normalized.as_bytes()))
 }
 
@@ -1266,7 +1284,7 @@ async fn hydrate(
     }
 
     let visible_lines: HashSet<i64> = line_rows.keys().copied().collect();
-    let verdicts = compute_visible_verdicts(tx, &line_rows).await?;
+    let (verdicts, trust_evidence) = compute_visible_verdicts(tx, &line_rows).await?;
 
     let page_rows: HashMap<String, tokio_postgres::Row> = if page_slugs.is_empty() {
         HashMap::new()
@@ -1597,6 +1615,16 @@ async fn hydrate(
         .intersection(&kept_lines)
         .copied()
         .collect::<HashSet<_>>();
+    deps.contested_lines = items
+        .iter()
+        .filter(|it| it.state.as_deref() == Some("contested"))
+        .filter_map(|it| it.reference.strip_prefix("line:")?.parse().ok())
+        .collect();
+    for &id in &deps.contested_lines {
+        if let Some(ev) = trust_evidence.get(&id) {
+            deps.trust_evidence.insert(id, ev.clone());
+        }
+    }
     let by_ref: HashMap<String, usize> = items
         .iter()
         .enumerate()
@@ -1655,19 +1683,36 @@ async fn hydrate(
     })
 }
 
+async fn query_trust_evidence(
+    tx: &Transaction<'_>,
+    ids: &[i64],
+) -> Result<BTreeMap<i64, TrustSnapshot>, StoreError> {
+    Ok(tx
+        .query(TRUST_EVIDENCE_SQL, &[&ids])
+        .await?
+        .into_iter()
+        .map(|row| {
+            (
+                row.get(0),
+                (row.get(1), row.get(2), row.get(3), row.get(4), row.get(5)),
+            )
+        })
+        .collect())
+}
+
 /// Computes trust verdicts strictly among loaded readable contested lines so unreadable partners
 /// never influence which side is named trusted.
 async fn compute_visible_verdicts(
     tx: &Transaction<'_>,
     line_rows: &HashMap<i64, tokio_postgres::Row>,
-) -> Result<HashMap<i64, trust::Verdict>, StoreError> {
+) -> Result<(HashMap<i64, trust::Verdict>, BTreeMap<i64, TrustSnapshot>), StoreError> {
     let contested_ids: Vec<i64> = line_rows
         .iter()
         .filter(|(_, r)| r.get::<_, &str>(8) == "contested")
         .map(|(&id, _)| id)
         .collect();
     if contested_ids.len() < 2 {
-        return Ok(HashMap::new());
+        return Ok((HashMap::new(), BTreeMap::new()));
     }
     let allowed: HashSet<i64> = contested_ids.iter().copied().collect();
     let mut adj: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -1697,27 +1742,27 @@ async fn compute_visible_verdicts(
         }
     }
     if adj.is_empty() {
-        return Ok(HashMap::new());
+        return Ok((HashMap::new(), BTreeMap::new()));
     }
     let ids: Vec<i64> = adj.keys().copied().collect();
-    let evidence: HashMap<i64, trust::Evidence> = tx
-        .query(TRUST_EVIDENCE_SQL, &[&ids])
-        .await?
-        .into_iter()
-        .map(|row| {
-            let id: i64 = row.get(0);
-            (
-                id,
-                trust::Evidence {
-                    line_id: id,
-                    grade: row.get(1),
-                    at: row.get(2),
-                    standing: row.get(3),
-                    published_on: row.get(4),
-                    independent_sources: row.get(5),
-                },
-            )
-        })
+    let snapshot = query_trust_evidence(tx, &ids).await?;
+    let evidence: HashMap<i64, trust::Evidence> = snapshot
+        .iter()
+        .map(
+            |(&id, (grade, at, standing, published_on, independent_sources))| {
+                (
+                    id,
+                    trust::Evidence {
+                        line_id: id,
+                        grade: grade.clone(),
+                        at: at.clone(),
+                        standing: standing.clone(),
+                        published_on: published_on.clone(),
+                        independent_sources: *independent_sources,
+                    },
+                )
+            },
+        )
         .collect();
 
     let mut out = HashMap::new();
@@ -1745,7 +1790,7 @@ async fn compute_visible_verdicts(
             }
         }
     }
-    Ok(out)
+    Ok((out, snapshot))
 }
 
 fn store_err(error: StoreError) -> Value {
