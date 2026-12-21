@@ -926,53 +926,67 @@ fn match_unique_area(text: &str, areas: &[MatchArea<'_>]) -> Option<(String, Str
     let lower = text.to_lowercase();
     let mut hits: Vec<(&MatchArea<'_>, usize, usize)> = Vec::new();
     for area in areas {
-        let mut best: Option<(usize, usize)> = None;
         let label_lower = area.label.to_lowercase();
         for term in [area.area, label_lower.as_str()]
             .into_iter()
             .chain(area.keywords.iter().map(String::as_str))
         {
-            if let Some(span) = find_term_span(&lower, term)
-                && best.is_none_or(|b| span.1 - span.0 > b.1 - b.0)
-            {
-                best = Some(span);
+            for (start, end) in find_term_spans(&lower, term) {
+                hits.push((area, start, end));
             }
-        }
-        if let Some((start, end)) = best {
-            hits.push((area, start, end));
         }
     }
     if hits.is_empty() {
         return None;
     }
-    // Keep only maximal matches (discard a shorter hit wholly contained inside a longer hit).
-    let maximal: Vec<(&MatchArea<'_>, usize, usize)> = hits
-        .iter()
-        .copied()
-        .filter(|&(area, start, end)| {
-            !hits.iter().any(|&(other, ostart, oend)| {
-                other.area != area.area
-                    && ostart <= start
-                    && end <= oend
-                    && (oend - ostart) > (end - start)
-            })
-        })
-        .collect();
-    if maximal.len() == 1 {
-        Some((maximal[0].0.area.to_owned(), maximal[0].0.scope.to_owned()))
-    } else {
-        None
+    // Discard any occurrence wholly contained inside a strictly longer hit from another area,
+    // preserving separate occurrences of the same shorter term elsewhere in the text.
+    let mut unique: Option<(&str, &str)> = None;
+    for &(area, start, end) in &hits {
+        let contained = hits.iter().any(|&(other, ostart, oend)| {
+            other.area != area.area
+                && ostart <= start
+                && end <= oend
+                && (oend - ostart) > (end - start)
+        });
+        if contained {
+            continue;
+        }
+        let key = (area.area, area.scope);
+        match unique {
+            None => unique = Some(key),
+            Some(existing) if existing == key => {}
+            Some(_) => return None,
+        }
     }
+    unique.map(|(area, scope)| (area.to_owned(), scope.to_owned()))
+}
+
+fn next_char_offset(text: &str, start: usize) -> usize {
+    text[start..]
+        .chars()
+        .next()
+        .map_or(text.len(), |ch| start + ch.len_utf8())
 }
 
 fn find_term_span(text: &str, raw_term: &str) -> Option<(usize, usize)> {
+    find_term_spans(text, raw_term).into_iter().next()
+}
+
+fn find_term_spans(text: &str, raw_term: &str) -> Vec<(usize, usize)> {
     let term = raw_term.trim().to_lowercase();
     if term.is_empty() {
-        return None;
+        return Vec::new();
     }
+    let mut spans = Vec::new();
     if !term.is_ascii() {
-        let start = text.find(&term)?;
-        return Some((start, start + term.len()));
+        let mut offset = 0;
+        while let Some(rel) = text[offset..].find(&term) {
+            let start = offset + rel;
+            spans.push((start, start + term.len()));
+            offset = next_char_offset(text, start);
+        }
+        return spans;
     }
     let bytes = text.as_bytes();
     let mut offset = 0;
@@ -986,12 +1000,12 @@ fn find_term_span(text: &str, raw_term: &str) -> Option<(usize, usize)> {
             }
             let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
             if after_ok {
-                return Some((start, end));
+                spans.push((start, end));
             }
         }
-        offset = start + 1;
+        offset = next_char_offset(text, start);
     }
-    None
+    spans
 }
 
 #[cfg(test)]
@@ -1246,6 +1260,66 @@ mod tests {
         assert_eq!(
             match_unique_area("Check last month's bank statement", &c),
             Some(("accounts".into(), "default".into()))
+        );
+        let calendar_areas = [
+            area(
+                "scheduling",
+                "Scheduling",
+                &["calendar"],
+                Some("muse"),
+                &["muse"],
+            ),
+            area(
+                "office",
+                "Office",
+                &["work calendar"],
+                Some("beta"),
+                &["beta"],
+            ),
+        ];
+        let cc: Vec<MatchArea<'_>> = calendar_areas
+            .iter()
+            .map(|a| MatchArea {
+                area: &a.area,
+                scope: &a.scope,
+                label: &a.label,
+                keywords: &a.keywords,
+            })
+            .collect();
+        assert_eq!(
+            match_unique_area("Update my work calendar.", &cc),
+            Some(("office".into(), "default".into()))
+        );
+        assert_eq!(
+            match_unique_area("Update my work calendar and personal calendar.", &cc),
+            None
+        );
+        assert_eq!(
+            match_unique_area("Update my personal calendar and work calendar.", &cc),
+            None
+        );
+        assert_eq!(
+            match_unique_area("Check my calendar and another calendar.", &cc),
+            Some(("scheduling".into(), "default".into()))
+        );
+        let agents = [
+            ServedAgent {
+                id: "muse".into(),
+                name: "Muse".into(),
+            },
+            ServedAgent {
+                id: "beta".into(),
+                name: "Beta".into(),
+            },
+        ];
+        assert_eq!(
+            classify_standing_request(
+                "From now on, handle my work calendar and personal calendar.",
+                &calendar_areas,
+                "beta",
+                &agents,
+            ),
+            OwnerIntent::Unclear
         );
     }
 }
