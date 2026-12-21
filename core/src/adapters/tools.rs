@@ -21,6 +21,7 @@ macro_rules! obj {
 pub(crate) use {ensure, obj};
 
 mod area_page;
+mod ask;
 mod budget;
 mod cache_breaks;
 mod day_start;
@@ -331,7 +332,7 @@ impl Tools {
 
     pub(crate) fn host(needs: &Needs<'_>) -> Self {
         let mut t = Self::new(needs.services.home.clone(), needs.services.tool_limit);
-        reg!(t, needs; calculate, open, search, todo_open);
+        reg!(t, needs; ask, calculate, open, search, todo_open);
         if needs.kind == Kind::Goal
             || needs.services.app_tools == AppTools::All
             || needs.services.secrets.is_some()
@@ -584,7 +585,7 @@ mod tests {
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
-        let pairs = "area_page=memory cache_breaks=other calculate=other clarify=asking_the_person day_start=other forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
+        let pairs = "area_page=memory ask=memory cache_breaks=other calculate=other clarify=asking_the_person day_start=other forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
         assert_eq!(found.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "), pairs);
         assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open", "todo_prepare"]);
         assert!(found.values().all(|s| contract.contains(s)));

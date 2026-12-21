@@ -179,7 +179,110 @@ pub(super) async fn search(
         "search requires a query with at least one word."
     );
     let search = session.begin();
-    let (hits, lines, mut origins, missing) = loop {
+    let (hits, lines, mut origins, missing) =
+        retrieve_rows(store, embed, agent, source, &terms, query).await?;
+    origins.extend(hits.iter().filter_map(|r| {
+        if !quoted::external(r.get(1), r.get(3)) {
+            return None;
+        }
+        let id = line_id(r)?;
+        Some((format!("line:{id}"), lines.get(&id)?.origin()))
+    }));
+    let records = hits.iter().map(|row| {
+        if quoted::external(row.get(1), row.get(3)) {
+            return Hit::Outside(Quoted {
+                source: row.get(0),
+                date: row.get(2),
+                origin: origins
+                    .get(row.get::<_, &str>(0))
+                    .map_or("", String::as_str),
+                text: row.get(4),
+            });
+        }
+        let mut hit = json!({
+            "ref": row.get::<_, &str>(0), "kind": row.get::<_, &str>(1),
+            "date": row.get::<_, &str>(2), "grade": row.get::<_, &str>(3),
+            "excerpt": row.get::<_, &str>(4),
+        });
+        if let Some(line) = line_id(row).and_then(|id| lines.get(&id)) {
+            line.mark(&mut hit);
+        }
+        Hit::Plain(hit)
+    });
+    let (answer, refs) = search.pack_with_refs(records, limit, missing, super::RESULT_MAX);
+    let line_ids: Vec<i64> = refs
+        .iter()
+        .filter_map(|r| r.strip_prefix("line:")?.parse().ok())
+        .collect();
+    if !line_ids.is_empty() {
+        let target = match source {
+            SearchSource::Turn(id) => reads::Target::Turn(id),
+            SearchSource::Run(id) => reads::Target::Run(id),
+        };
+        store
+            .scoped(agent, async |tx| {
+                reads::record_lines(tx, target, "search", &line_ids).await
+            })
+            .await
+            .map_err(store_err)?;
+    }
+    Ok(crate::permissions::redact::stored_json(&answer))
+}
+
+fn line_id(row: &Row) -> Option<i64> {
+    (row.get::<_, String>(1) == "line")
+        .then(|| row.get::<_, String>(0).strip_prefix("line:")?.parse().ok())
+        .flatten()
+}
+
+pub(super) async fn retrieve_raw(
+    store: &Store,
+    embed: &Embedding,
+    agent: &AgentId,
+    source: SearchSource,
+    terms: &[&str],
+    embed_query: &str,
+) -> Result<
+    (
+        Vec<crate::memory::ask::SearchCandidate>,
+        Option<String>,
+        bool,
+    ),
+    Value,
+> {
+    let (hits, _, _, missing) =
+        retrieve_rows(store, embed, agent, source, terms, embed_query).await?;
+    let can_cache =
+        missing.is_none() || missing.as_deref() == Some("LINA_EMBEDDING_MODEL is not set");
+    let candidates = hits
+        .into_iter()
+        .map(|row| crate::memory::ask::SearchCandidate {
+            reference: row.get(0),
+            kind: row.get(1),
+            date: row.get(2),
+            grade: row.get(3),
+            text: row.get(4),
+        })
+        .collect();
+    Ok((candidates, missing, can_cache))
+}
+
+type Retrieved = (
+    Vec<Row>,
+    HashMap<i64, Line>,
+    HashMap<String, String>,
+    Option<String>,
+);
+
+async fn retrieve_rows(
+    store: &Store,
+    embed: &Embedding,
+    agent: &AgentId,
+    source: SearchSource,
+    terms: &[&str],
+    embed_query: &str,
+) -> Result<Retrieved, Value> {
+    let (hits, lines, origins, missing) = loop {
         let index = store
             .shared(async |tx| reembed::active(tx, embed.index()).await)
             .await
@@ -192,7 +295,7 @@ pub(super) async fn search(
             .replace("{column}", width.column());
         let (vector, missing) = match embedding
             .embed(
-                &[query.to_owned()],
+                &[embed_query.to_owned()],
                 EmbedFor::Search {
                     agent: agent.clone(),
                     source,
@@ -226,8 +329,10 @@ pub(super) async fn search(
                                 .await?
                                 .into_iter()
                                 .collect();
-                        let (mut msg_ids, mut msg_texts): (Vec<Option<i64>>, Vec<&str>) =
-                            (Vec::with_capacity(msg_uids.len()), Vec::with_capacity(msg_uids.len()));
+                        let (mut msg_ids, mut msg_texts): (Vec<Option<i64>>, Vec<&str>) = (
+                            Vec::with_capacity(msg_uids.len()),
+                            Vec::with_capacity(msg_uids.len()),
+                        );
                         let mut kept_refs = Vec::with_capacity(msg_uids.len());
                         for r in hits.iter().filter(|r| r.get::<_, &str>(1) == "msg") {
                             let full_ref = r.get::<_, &str>(0);
@@ -305,58 +410,7 @@ pub(super) async fn search(
             break (hits, lines, origins, missing);
         }
     };
-    origins.extend(hits.iter().filter_map(|r| {
-        if !quoted::external(r.get(1), r.get(3)) {
-            return None;
-        }
-        let id = line_id(r)?;
-        Some((format!("line:{id}"), lines.get(&id)?.origin()))
-    }));
-    let records = hits.iter().map(|row| {
-        if quoted::external(row.get(1), row.get(3)) {
-            return Hit::Outside(Quoted {
-                source: row.get(0),
-                date: row.get(2),
-                origin: origins
-                    .get(row.get::<_, &str>(0))
-                    .map_or("", String::as_str),
-                text: row.get(4),
-            });
-        }
-        let mut hit = json!({
-            "ref": row.get::<_, &str>(0), "kind": row.get::<_, &str>(1),
-            "date": row.get::<_, &str>(2), "grade": row.get::<_, &str>(3),
-            "excerpt": row.get::<_, &str>(4),
-        });
-        if let Some(line) = line_id(row).and_then(|id| lines.get(&id)) {
-            line.mark(&mut hit);
-        }
-        Hit::Plain(hit)
-    });
-    let (answer, refs) = search.pack_with_refs(records, limit, missing, super::RESULT_MAX);
-    let line_ids: Vec<i64> = refs
-        .iter()
-        .filter_map(|r| r.strip_prefix("line:")?.parse().ok())
-        .collect();
-    if !line_ids.is_empty() {
-        let target = match source {
-            SearchSource::Turn(id) => reads::Target::Turn(id),
-            SearchSource::Run(id) => reads::Target::Run(id),
-        };
-        store
-            .scoped(agent, async |tx| {
-                reads::record_lines(tx, target, "search", &line_ids).await
-            })
-            .await
-            .map_err(store_err)?;
-    }
-    Ok(crate::permissions::redact::stored_json(&answer))
-}
-
-fn line_id(row: &Row) -> Option<i64> {
-    (row.get::<_, String>(1) == "line")
-        .then(|| row.get::<_, String>(0).strip_prefix("line:")?.parse().ok())
-        .flatten()
+    Ok((hits, lines, origins, missing))
 }
 
 fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {

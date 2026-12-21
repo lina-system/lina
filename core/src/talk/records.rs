@@ -107,6 +107,55 @@ pub(crate) async fn live_revisions(
     Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
 }
 
+pub(crate) struct AskMessage {
+    pub message_id: i64,
+    pub uid: String,
+    pub revision: String,
+    pub date: String,
+    pub grade: String,
+    pub content: String,
+    pub origin: String,
+}
+
+/// Reads non-forgotten, non-tool messages matching `uids` under the same agent and holder scope as `memory.search`.
+pub(crate) async fn ask_messages(
+    tx: &Transaction<'_>,
+    uids: &[&str],
+) -> Result<Vec<AskMessage>, StoreError> {
+    if uids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = tx
+        .query(
+            "SELECT m.message_id, m.uid, m.message_id::text || ':' || m.xmin::text,
+                    to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                    coalesce(m.grade, 'external'),
+                    m.content,
+                    concat(coalesce(m.author, m.speaker_ref, m.speaker),
+                           CASE WHEN m.source = 'messages' THEN ' in ' || m.conversation_id END)
+             FROM talk.messages AS m
+             WHERE m.uid = ANY($1)
+                 AND m.role IS DISTINCT FROM 'tool'
+                 AND m.forgotten_at IS NULL
+                 AND (m.agent_id = public.lina_current_agent() OR m.scope = 'agents')
+                 AND m.holder = ANY (public.lina_current_holders())",
+            &[&uids],
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| AskMessage {
+            message_id: r.get(0),
+            uid: r.get(1),
+            revision: r.get(2),
+            date: r.get(3),
+            grade: r.get(4),
+            content: r.get(5),
+            origin: r.get(6),
+        })
+        .collect())
+}
+
 pub(crate) async fn forget(
     tx: &Transaction<'_>,
     uid: &str,
