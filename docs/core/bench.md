@@ -96,3 +96,33 @@ Boundary notes (without modifying `core/src/talk/run.rs`, `core/src/adapters/wir
 - `pg_stat_activity` samples Postgres backend waits and active `lina_app` connections; client-side `deadpool-postgres` checkout wait duration is not instrumented without storage changes.
 
 When `LINA_AGENT_RUNTIME` is not built locally, `core/tests/engine_local/admission.rs` verifies the deterministic priority, single-conversation serialization, cancellation/failed-start place return, queued routine completion, reply, 6-hit `search` result, and persisted `usage` invariants at the default limit of 4 against the stand-in engine.
+
+## Hybrid recall and index cutover benchmark
+
+`core/benches/hybrid_recall.rs` is an opt-in workload using only synthetic text and deterministic orthogonal mock vectors. It runs `lina-core serve` with a self-hosted timing stand-in engine (`--stand-in-engine`) and `Magpie::concurrent`, so it needs no built `lina-agent-runtime` and reaches no live service.
+
+```sh
+cargo bench --locked -p lina-core --bench hybrid_recall -- --json hybrid_recall.json
+```
+
+Pass `--compare hybrid_recall.json` on a later run to print p50 and p95 changes per dataset and mode.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--small-corpus N` | 200 | Synthetic filler lines/messages seeded for the fixed dataset alongside the canonical fixtures. |
+| `--large-corpus N` | 5000 | Synthetic filler lines/messages seeded for the larger dataset. |
+| `--rounds N` | 20 | Timed rounds per mode (`text_only`, `vec_1024`, `vec_2048`), each issuing a fresh query word and orthogonal axis. |
+| `--warmup N` | 2 | Untimed warmup rounds run before timed rounds. |
+| `--delay-ms N` | 40 | Synthetic `/embeddings` delay for a separate delayed phase; reported apart from local overhead. |
+| `--json PATH` | none | Writes the full report (versions, PG probe, plans, rows, timings, parity, cutover, refusal, offline comparison, errors) as JSON. |
+| `--compare PATH` | none | Prints p50 and p95 changes against an earlier JSON report. |
+
+Each report covers:
+
+- `text_only`, `vec_1024` (`memory.embeddings`), and `vec_2048` (`memory.embeddings_2048` / `halfvec`) on both dataset sizes, including Korean variants (particle, compound, NFD, short term, spaced control), overlap, term-only, vector-only, empty search, forgotten messages and forgotten-source lines, private/tool exclusions vs shared rows, `COLLATE "C"` tie groups, source `page`/`spans` metadata, recall at 6, and `memory.reads` receipts.
+- Held `/embeddings` response across a `lina-core reembed` cutover from 1,024-d to 2,048-d, counting attempts and checking that no request mixes models or dimensions, plus refused-embedding text-only fallback and `vector_leg` notice.
+- Per-mode `gateway_wait`, `store_wait`, `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` plan summary and actual rows, `result_packing`, `whole_search`, and `next_request` (`stand_in_followup_ms`, excluding Bun/JS runtime work) p50/p95, `public.model_calls` counts by purpose, and all errors.
+- An offline-only correction comparison (`offline_comparison_only: true`) with a correction buried past the lexical top-50 window, reporting `lost_corrections`, `false_certainty`, and `unnecessary_abstentions` separately without altering production search or access checks.
+- Speed-claim gating: `valid_for_speed_claim` is `false` (and `speed_claim_status` is `WITHHELD`) whenever any error occurred or coverage is reduced (such as PostgreSQL 15 not run locally).
+
+`core/tests/engine_local/hybrid_recall.rs` runs the deterministic parity, Korean, tie-group, source-ref, receipt, cutover, refused-embedding, and offline-comparison checks on every CI store lane (PostgreSQL 15 in Linux Docker and PostgreSQL 18 on macOS).
