@@ -112,6 +112,10 @@ fn normalize_ws(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn needs_space(out: &str, next: char) -> bool {
+    !matches!(next, ')' | ']' | ',' | ';' | '.') && !out.ends_with(['(', '[', '.', ',', ';'])
+}
+
 fn normalize_statement(text: &str, rust_lifetimes: bool) -> String {
     let mut out = String::new();
     let mut prev_space = false;
@@ -136,10 +140,10 @@ fn normalize_statement(text: &str, rust_lifetimes: bool) -> String {
             continue;
         }
         if matches!(ch, '"' | '`') {
-            if prev_space {
+            if prev_space && needs_space(&out, ch) {
                 out.push(' ');
-                prev_space = false;
             }
+            prev_space = false;
             quote = Some(ch as u8);
             out.push(ch);
             continue;
@@ -152,21 +156,18 @@ fn normalize_statement(text: &str, rust_lifetimes: bool) -> String {
                 true
             };
             if is_string_or_char {
-                if prev_space {
+                if prev_space && needs_space(&out, ch) {
                     out.push(' ');
                 }
                 quote = Some(b'\'');
-            } else if prev_space && !out.ends_with(['(', '[', '.']) {
+            } else if prev_space && needs_space(&out, ch) {
                 out.push(' ');
             }
             prev_space = false;
             out.push(ch);
             continue;
         }
-        if prev_space
-            && !matches!(ch, ')' | ']' | ',' | ';' | '.')
-            && !out.ends_with(['(', '[', '.'])
-        {
+        if prev_space && needs_space(&out, ch) {
             out.push(' ');
         }
         prev_space = false;
@@ -660,26 +661,45 @@ fn mask_comments(source: &str, style: CommentStyle) -> String {
     String::from_utf8(out).expect("masking ASCII comment bytes preserves UTF-8")
 }
 
+fn is_rust_cfg_attr(attr: &str) -> bool {
+    let Some(inner) = attr
+        .trim()
+        .strip_prefix("#[")
+        .and_then(|s| s.trim_end().strip_suffix(']'))
+    else {
+        return false;
+    };
+    let inner = inner.trim();
+    inner.starts_with("cfg(") || inner.starts_with("cfg_attr(")
+}
+
 fn parse_rust(source: &str) -> Vec<ParsedTest> {
     let source = mask_comments(source, CommentStyle::Rust);
     let source = source.as_str();
     let mut tests = Vec::new();
     let mut attrs: Vec<String> = Vec::new();
-    let mut mods: Vec<(String, usize)> = Vec::new();
+    let mut mods: Vec<(String, usize, Vec<String>)> = Vec::new();
     let mut offset = 0usize;
     for (line_idx, raw) in source.split_inclusive('\n').enumerate() {
         let cur_line = line_idx + 1;
         let line_start = offset;
         offset += raw.len();
         let trimmed = raw.trim();
-        while mods.last().is_some_and(|(_, end)| line_start >= *end) {
+        while mods.last().is_some_and(|(_, end, _)| line_start >= *end) {
             mods.pop();
         }
         if let Some(mod_name) = parse_rust_mod_name(trimmed)
             && let Some(rel_brace) = raw.find('{')
             && let Some(end) = matching_brace(source, line_start + rel_brace, true)
         {
-            mods.push((mod_name.to_owned(), end));
+            let mod_cfgs = attrs
+                .iter()
+                .filter(|a| is_rust_cfg_attr(a))
+                .map(|a| normalize_statement(a, true))
+                .collect();
+            mods.push((mod_name.to_owned(), end, mod_cfgs));
+            attrs.clear();
+            continue;
         }
         if trimmed.starts_with("#[") {
             attrs.push(trimmed.to_owned());
@@ -691,6 +711,16 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
         if let Some(name) = parse_rust_fn_name(trimmed) {
             if attrs.iter().any(|a| is_rust_test_attr(a)) {
                 let skipped = attrs.iter().any(|a| is_rust_ignore_attr(a));
+                let mut skip_conditions: Vec<String> = mods
+                    .iter()
+                    .flat_map(|(_, _, cfgs)| cfgs.iter().cloned())
+                    .collect();
+                skip_conditions.extend(
+                    attrs
+                        .iter()
+                        .filter(|a| is_rust_cfg_attr(a))
+                        .map(|a| normalize_statement(a, true)),
+                );
                 let mut expectations: Vec<String> = attrs
                     .iter()
                     .filter(|a| is_rust_should_panic_attr(a))
@@ -707,7 +737,7 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
                 } else {
                     let prefix = mods
                         .iter()
-                        .map(|(m, _)| m.as_str())
+                        .map(|(m, _, _)| m.as_str())
                         .collect::<Vec<_>>()
                         .join("::");
                     format!("{prefix}::{name}")
@@ -717,7 +747,7 @@ fn parse_rust(source: &str) -> Vec<ParsedTest> {
                     name: name.to_owned(),
                     line: cur_line,
                     skipped,
-                    skip_conditions: Vec::new(),
+                    skip_conditions,
                     expectations,
                 });
             }
@@ -895,7 +925,16 @@ struct JsCall {
     name: String,
     skipped: bool,
     only: bool,
+    table: Option<String>,
     body: Option<JsBody>,
+}
+
+struct JsSuite {
+    name: String,
+    skipped: bool,
+    only: bool,
+    table: Option<String>,
+    end: usize,
 }
 
 fn parse_js_call(source: &str, line_start: usize, raw: &str) -> Option<JsCall> {
@@ -932,8 +971,11 @@ fn parse_js_call(source: &str, line_start: usize, raw: &str) -> Option<JsCall> {
         if trimmed.starts_with(prefix) {
             let prefix_pos = raw.find(prefix)?;
             let mut after_open = line_start + prefix_pos + prefix.len();
+            let mut table = None;
             if *is_each {
-                let table_end = matching_paren(source, after_open - 1)?;
+                let table_open = after_open - 1;
+                let table_end = matching_paren(source, table_open)?;
+                table = Some(normalize_statement(&source[table_open..table_end], false));
                 let call_open = skip_ws_and_comments(source, table_end);
                 if source.as_bytes().get(call_open).copied() != Some(b'(') {
                     return None;
@@ -967,6 +1009,7 @@ fn parse_js_call(source: &str, line_start: usize, raw: &str) -> Option<JsCall> {
                 name,
                 skipped: *skipped,
                 only: *only,
+                table,
                 body,
             });
         }
@@ -986,16 +1029,13 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
     let source = mask_comments(source, CommentStyle::Js);
     let source = source.as_str();
     let mut tests: Vec<(ParsedTest, bool)> = Vec::new();
-    let mut suites: Vec<(String, bool, bool, usize)> = Vec::new();
+    let mut suites: Vec<JsSuite> = Vec::new();
     let mut any_only = false;
     let mut offset = 0usize;
     for raw in source.split_inclusive('\n') {
         let line_start = offset;
         offset += raw.len();
-        while suites
-            .last()
-            .is_some_and(|(_, _, _, end)| line_start >= *end)
-        {
+        while suites.last().is_some_and(|s| line_start >= s.end) {
             suites.pop();
         }
         let Some(call) = parse_js_call(source, line_start, raw) else {
@@ -1004,35 +1044,39 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
         if call.only {
             any_only = true;
         }
-        let parent_skipped = suites.iter().any(|(_, s, _, _)| *s);
-        let parent_only = suites.iter().any(|(_, _, o, _)| *o);
+        let parent_skipped = suites.iter().any(|s| s.skipped);
+        let parent_only = suites.iter().any(|s| s.only);
         if call.kind == "describe" {
             if let Some(JsBody::Block(brace_pos)) = call.body
                 && let Some(end) = matching_brace(source, brace_pos, false)
             {
-                suites.push((
-                    call.name,
-                    parent_skipped || call.skipped,
-                    parent_only || call.only,
+                suites.push(JsSuite {
+                    name: call.name,
+                    skipped: parent_skipped || call.skipped,
+                    only: parent_only || call.only,
+                    table: call.table,
                     end,
-                ));
+                });
             }
             continue;
         }
-        let mut expectations = Vec::new();
+        let mut expectations: Vec<String> = suites.iter().filter_map(|s| s.table.clone()).collect();
+        if let Some(table) = call.table {
+            expectations.push(table);
+        }
         let mut body_skip = false;
         match call.body {
             Some(JsBody::Block(brace_pos)) => {
                 if let Some(end) = matching_brace(source, brace_pos, false) {
                     let body = &source[brace_pos + 1..end - 1];
                     body_skip = body.contains("t.skip(") || body.contains("this.skip(");
-                    expectations = collect_statements(body, false, is_js_assertion);
+                    expectations.extend(collect_statements(body, false, is_js_assertion));
                 }
             }
             Some(JsBody::Expr(expr_start, expr_end)) => {
                 let body = &source[expr_start..expr_end];
                 body_skip = body.contains("t.skip(") || body.contains("this.skip(");
-                expectations = collect_statements(body, false, is_js_assertion);
+                expectations.extend(collect_statements(body, false, is_js_assertion));
             }
             None => {}
         }
@@ -1041,7 +1085,7 @@ fn parse_js(source: &str) -> Vec<ParsedTest> {
         } else {
             let prefix = suites
                 .iter()
-                .map(|(s, _, _, _)| s.as_str())
+                .map(|s| s.name.as_str())
                 .collect::<Vec<_>>()
                 .join("::");
             format!("{prefix}::{}", call.name)
@@ -1218,12 +1262,62 @@ fn collect_python_expectations(body_lines: &[&str]) -> Vec<String> {
     statements
 }
 
+fn scan_triple_quote_delta(line: &str, state: &mut Option<u8>) {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if let Some(q) = *state {
+            if bytes[i] == b'\\' {
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            if bytes[i] == q && i + 2 < bytes.len() && bytes[i + 1] == q && bytes[i + 2] == q {
+                *state = None;
+                i += 3;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        match bytes[i] {
+            b'#' => break,
+            b'"' | b'\'' => {
+                let q = bytes[i];
+                if i + 2 < bytes.len() && bytes[i + 1] == q && bytes[i + 2] == q {
+                    *state = Some(q);
+                    i += 3;
+                } else {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'\\' {
+                            i = (i + 2).min(bytes.len());
+                            continue;
+                        }
+                        if bytes[i] == q {
+                            i += 1;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+}
+
 fn parse_python(source: &str) -> Vec<ParsedTest> {
     let lines: Vec<&str> = source.lines().collect();
     let mut tests = Vec::new();
     let mut decorators: Vec<&str> = Vec::new();
     let mut classes: Vec<(usize, String, bool, Vec<String>)> = Vec::new();
+    let mut in_triple: Option<u8> = None;
     for (idx, raw) in lines.iter().enumerate() {
+        let prev_triple = in_triple;
+        scan_triple_quote_delta(raw, &mut in_triple);
+        if prev_triple.is_some() {
+            continue;
+        }
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
@@ -1755,5 +1849,62 @@ mod tests {
         let tuple_diff = diff_file("test_tuple.py", tuple_base, tuple_head, None);
         assert_eq!(tuple_diff.len(), 1);
         assert_eq!(tuple_diff[0].change, TestChangeKind::ExpectationChanged);
+    }
+
+    #[test]
+    fn js_each_tables_rust_cfg_python_docstrings_and_separator_ws() {
+        let each_base =
+            "test.each([1, 2])('case %s', (n) => {\n  expect(n).toBeGreaterThan(0);\n});\n";
+        let each_reduced =
+            "test.each([1])('case %s', (n) => {\n  expect(n).toBeGreaterThan(0);\n});\n";
+        let each_diff = diff_file("each_table.test.ts", each_base, each_reduced, None);
+        assert_eq!(each_diff.len(), 1);
+        assert_eq!(each_diff[0].change, TestChangeKind::ExpectationChanged);
+        let each_reformatted =
+            "test.each([1,2])('case %s', (n) => {\n  expect(n).toBeGreaterThan(0);\n});\n";
+        assert!(diff_file("each_table.test.ts", each_base, each_reformatted, None).is_empty());
+
+        let describe_each_base = "describe.each([1, 2])('suite %s', (n) => {\n  it('checks', () => {\n    expect(n).toBeGreaterThan(0);\n  });\n});\n";
+        let describe_each_head = "describe.each([1])('suite %s', (n) => {\n  it('checks', () => {\n    expect(n).toBeGreaterThan(0);\n  });\n});\n";
+        let describe_diff = diff_file(
+            "suite_each.test.ts",
+            describe_each_base,
+            describe_each_head,
+            None,
+        );
+        assert_eq!(describe_diff.len(), 1);
+        assert_eq!(describe_diff[0].change, TestChangeKind::ExpectationChanged);
+
+        let cfg_base = "#[test]\nfn gated() {\n    assert_eq!(1, 1);\n}\n";
+        let cfg_head = "#[cfg(any())]\n#[test]\nfn gated() {\n    assert_eq!(1, 1);\n}\n";
+        let cfg_diff = diff_file("cfg.rs", cfg_base, cfg_head, None);
+        assert_eq!(cfg_diff.len(), 1);
+        assert_eq!(cfg_diff[0].change, TestChangeKind::Skipped);
+        assert_eq!(cfg_diff[0].test, "gated");
+
+        let mod_cfg_base = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn inside() {\n        assert_eq!(1, 1);\n    }\n}\n";
+        let mod_cfg_head = "#[cfg(any())]\nmod tests {\n    #[test]\n    fn inside() {\n        assert_eq!(1, 1);\n    }\n}\n";
+        let mod_cfg_diff = diff_file("mod_cfg.rs", mod_cfg_base, mod_cfg_head, None);
+        assert_eq!(mod_cfg_diff.len(), 1);
+        assert_eq!(mod_cfg_diff[0].change, TestChangeKind::Skipped);
+        assert_eq!(mod_cfg_diff[0].test, "tests::inside");
+
+        let py_base = "def test_doc():\n    assert 1 == 1\n";
+        let py_doc = "\"\"\"\ndef test_doc():\n    assert 1 == 1\n\"\"\"\n";
+        let py_diff = diff_file("test_doc.py", py_base, py_doc, None);
+        assert_eq!(py_diff.len(), 1);
+        assert_eq!(py_diff[0].change, TestChangeKind::Removed);
+        assert_eq!(py_diff[0].test, "test_doc");
+
+        let sep_base =
+            "#[test]\nfn sep() {\n    assert_eq!(a,b);\n    assert_eq!(a,\"x, y\");\n}\n";
+        let sep_head =
+            "#[test]\nfn sep() {\n    assert_eq!(a, b);\n    assert_eq!(a, \"x, y\");\n}\n";
+        assert!(diff_file("sep.rs", sep_base, sep_head, None).is_empty());
+        let sep_changed =
+            "#[test]\nfn sep() {\n    assert_eq!(a, b);\n    assert_eq!(a, \"x,y\");\n}\n";
+        let sep_diff = diff_file("sep.rs", sep_base, sep_changed, None);
+        assert_eq!(sep_diff.len(), 1);
+        assert_eq!(sep_diff[0].change, TestChangeKind::ExpectationChanged);
     }
 }
