@@ -696,3 +696,84 @@ async fn two_people_create_and_remember_same_subject_independently() {
     assert!(seen_by_owner.iter().all(|t| t.starts_with("owner fact")));
     exec(&app, "COMMIT").await;
 }
+
+#[tokio::test]
+async fn roster_briefing_and_consolidation_use_active_person_and_skip_group_pages() {
+    use lina_core::memory::{Consolidate, Refiner, briefing};
+    use lina_core::store::{AgentId, Store};
+
+    let (db, o) = open_owner("holder_briefing_consolidate").await;
+    let s = seed_world(&o).await;
+
+    // Give other_holder a personal shared page created via memory.page_of('person:owner', false)
+    // and ensure a member group's stale/live/marked pages never break or suppress consolidation.
+    let app = agent(&db, "alpha").await;
+    exec(&app, "BEGIN").await;
+    as_holder(&app, Some(&s.other_holder), None).await;
+    let roster_shared_slug: String =
+        one(&app, "SELECT memory.page_of('person:owner', false)", &[]).await;
+    assert_eq!(
+        roster_shared_slug,
+        format!("person:owner~{}", s.other_holder)
+    );
+    let outcome: String = one(
+        &app,
+        "SELECT outcome FROM memory.remember_line($1, current_date, 'other roster shared fact', $2, NULL, NULL)",
+        &[&roster_shared_slug, &s.other_msg_id],
+    )
+    .await;
+    assert_eq!(outcome, "added");
+    exec(&app, "COMMIT").await;
+
+    run(
+        &o,
+        "INSERT INTO memory.pages (slug, agent_id, holder, type, title, compiled_truth)
+         VALUES ('group-stale', '*', $1, 'concept', 'Group Stale', 'group stale compiled')",
+        &[&s.shared_group],
+    )
+    .await;
+    run(
+        &o,
+        "INSERT INTO memory.pages (slug, agent_id, holder, path, person, marked_person, type, title, compiled_truth, content_sha256, compiled_at)
+         VALUES ('people/group-marked', '*', $1, 'people/group-marked.md', NULL, 'owner', 'person', 'groupmarked', 'group marked compiled', 'x', now())",
+        &[&s.shared_group],
+    )
+    .await;
+
+    let store = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let (joined, next_ok) = store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "SELECT set_config('lina.holder', $1, true)",
+                &[&s.other_holder],
+            )
+            .await?;
+            let rendered = briefing::render(tx, &alpha).await?;
+            let joined = rendered.sections().join("\n\n");
+            let next = Consolidate::default().next(tx).await?;
+            Ok((joined, next.is_some()))
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        joined.contains("other roster shared fact"),
+        "roster briefing missed active holder shared page: {joined}"
+    );
+    assert!(
+        !joined.contains("group marked compiled"),
+        "roster briefing leaked member group marked page: {joined}"
+    );
+    assert!(
+        next_ok,
+        "consolidation skipped or was suppressed for active holder's own page"
+    );
+    let group_compiled: String = one(
+        &o,
+        "SELECT compiled_truth FROM memory.pages WHERE slug = 'group-stale'",
+        &[],
+    )
+    .await;
+    assert_eq!(group_compiled, "group stale compiled");
+}

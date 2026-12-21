@@ -51,7 +51,7 @@ const FRESH_LINES: &str = "SELECT count(*)::bigint
         AND l.state IN ('current', 'contested')
         AND (l.grade IN ('owner', 'agent') OR (l.grade = 'external' AND l.confirmed))
         AND memory.line_readable(l.line_id)";
-const SHARED_PAGE: &str = "person:owner";
+const SHARED_PAGE: &str = "SELECT slug FROM memory.pages WHERE person = 'owner' AND agent_id = '*' AND holder = public.lina_current_person()";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleReceipt {
@@ -374,7 +374,10 @@ async fn person_compiled(
             )
         }
     };
-    let mut pages = vec![SHARED_PAGE.to_owned()];
+    let mut pages = Vec::new();
+    if let Some(shared) = tx.query_opt(SHARED_PAGE, &[]).await? {
+        pages.push(shared.get(0));
+    }
     pages.extend(marked.iter().map(|f| f.get::<_, String>(0)));
     Ok((top, pages))
 }
