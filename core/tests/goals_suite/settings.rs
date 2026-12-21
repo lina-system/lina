@@ -604,6 +604,7 @@ async fn responsibilities_routes_gate_writes_update_settings_etag_and_route_unad
     eq! { missing.status(), 400 };
 
     // Owner assigns Accounts to muse (first assignment becomes default).
+    let before_put1 = events_after(&app.s, 0).await;
     let put1 = api_req(
         Method::PUT,
         &app.core,
@@ -619,6 +620,10 @@ async fn responsibilities_routes_gate_writes_update_settings_etag_and_route_unad
     let put1_body: Value = put1.json().await.unwrap();
     conforms_world("PUT /responsibilities", 200, &put1_body);
     eq! { put1_body["default_agent"], "muse" };
+    eq! {
+        events_after(&app.s, 0).await[before_put1.len()..],
+        [("agents".into(), "responsibilities".into(), "muse".into())]
+    };
 
     // Adding beta with default omitted leaves muse as default.
     let put2 = api_req(
@@ -683,11 +688,16 @@ async fn responsibilities_routes_gate_writes_update_settings_etag_and_route_unad
 
     // Explicit owner-device standing reassignment in beta's chat updates settings, leaves original words intact,
     // and routes the next unaddressed statement to beta.
+    let before_chat = events_after(&app.s, 0).await;
     let reassign = "Handle future statements from now on.";
     talk_send(OWNER_ADDRESS, reassign).await;
     let after_chat_reassign = app.read().await;
     ne! { with_resp.etag, after_chat_reassign.etag };
     eq! { after_chat_reassign.body["responsibilities"][0]["default_agent"], "beta" };
+    ok! {
+        events_after(&app.s, 0).await[before_chat.len()..]
+            .contains(&("agents".into(), "responsibilities".into(), "beta".into()))
+    };
     let beta_saved = app
         .s
         .scoped(&lina_core::store::AgentId::new("beta"), async |tx| {
@@ -827,6 +837,7 @@ async fn responsibilities_routes_gate_writes_update_settings_etag_and_route_unad
     .await
     .unwrap();
     eq! { del_denied.status(), 403 };
+    let before_del = events_after(&app.s, 0).await;
     let del_ok = api_req(
         Method::DELETE,
         &app.core,
@@ -841,4 +852,8 @@ async fn responsibilities_routes_gate_writes_update_settings_etag_and_route_unad
     let del_body: Value = del_ok.json().await.unwrap();
     conforms_world("DELETE /responsibilities", 200, &del_body);
     eq! { del_body, json!({"ok": true, "removed": true}) };
+    eq! {
+        events_after(&app.s, 0).await[before_del.len()..],
+        [("agents".into(), "responsibilities".into(), "beta".into())]
+    };
 }

@@ -1340,7 +1340,7 @@ pub(crate) async fn commit_prepared(
                 && let Some((owner_tx, changed_agent)) = pending_owner_tx
             {
                 tx.execute(
-                    "INSERT INTO public.events (source, kind, id) VALUES ('agents', 'agents', $1)",
+                    "INSERT INTO public.events (source, kind, id) VALUES ('agents', 'responsibilities', $1)",
                     &[&changed_agent],
                 )
                 .await?;

@@ -299,7 +299,7 @@ pub async fn assign(client: &mut Client, req: &SetRequest<'_>) -> Result<AreaVie
     tx.execute(events::LOCK, &[]).await?;
     apply_set_rows(&tx, &prepared).await?;
     tx.execute(
-        "INSERT INTO public.events (source, kind, id) VALUES ('agents', 'agents', $1)",
+        "INSERT INTO public.events (source, kind, id) VALUES ('agents', 'responsibilities', $1)",
         &[&prepared.agent],
     )
     .await?;
@@ -332,7 +332,7 @@ pub async fn remove(
         > 0;
     if deleted {
         tx.execute(
-            "INSERT INTO public.events (source, kind, id) VALUES ('agents', 'agents', $1)",
+            "INSERT INTO public.events (source, kind, id) VALUES ('agents', 'responsibilities', $1)",
             &[&agent],
         )
         .await?;
