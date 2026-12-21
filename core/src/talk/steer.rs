@@ -355,6 +355,7 @@ mod tests {
             shells: Shells::default(),
             steers: Steers::default(),
             store: Store::unconnected(),
+            summary_claims: crate::memory::refine::summary::Claims::default(),
             tool_limit: Duration::from_secs(1),
             world_state: std::sync::Arc::new(crate::world::context::Disabled),
         }

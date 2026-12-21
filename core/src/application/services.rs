@@ -37,6 +37,7 @@ pub struct Services {
     pub shells: Shells,
     pub steers: Steers,
     pub store: Store,
+    pub summary_claims: crate::memory::refine::summary::Claims,
     pub tool_limit: Duration,
     pub world_state: Arc<dyn WorldStateProvider>,
 }

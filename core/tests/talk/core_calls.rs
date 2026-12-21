@@ -99,24 +99,23 @@ async fn a_slow_background_summary_holds_no_turn_and_each_request_leaves_one_row
         vec![
             summary(1),
             summary(2),
-            summary(3),
             ("chat", says("여섯 번째 답이에요.")),
         ],
     )
     .await;
-    // The background request is still unanswered: the turn compacts with requests of its own and answers.
-    ev_end(
-        &say(&core, "6번째 이야기를 해 주세요.").await,
-        "run.completed done",
+    // The background request holds a live claim for the first range: the turn waits instead of sending a duplicate.
+    let (mut sixth, mut body) = (
+        send(&core, "alpha", "6번째 이야기를 해 주세요.").await,
+        String::new(),
     );
-    let sent = summary_requests(&m);
-    let [background, compacting, ..] = &sent[..] else {
-        panic!("{} summary requests", sent.len())
-    };
-    // The same text asked twice is two requests that went out, each its own row, not one request counted twice.
-    assert!(background.body["messages"] == compacting.body["messages"]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(summary_requests(&m).len(), 1);
     release.send(()).unwrap();
-    let rows = one_row_each(&db, &m, 4).await;
+    read(&mut sixth, &mut body, None).await;
+    ev_end(&frames(&body), "run.completed done");
+    let sent = summary_requests(&m);
+    let background = &sent[0];
+    let rows = one_row_each(&db, &m, 3).await;
     assert!(rows.iter().all(|(failed, _)| !failed), "{rows:?}");
     let ranges: Vec<(i64, i64)> = db_rows(
         &db,

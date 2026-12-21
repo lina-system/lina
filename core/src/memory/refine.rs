@@ -68,6 +68,7 @@ pub(super) struct ModelSpec {
     pub(super) name: String,
     pub(super) effort: String,
     pub(super) timezone: String,
+    pub(super) context_window: i32,
 }
 
 impl ModelSpec {
@@ -76,6 +77,7 @@ impl ModelSpec {
             name: row.get("model"),
             effort: row.get("reasoning_effort"),
             timezone: row.get("timezone"),
+            context_window: row.get("context_window"),
         }
     }
 }
@@ -147,7 +149,7 @@ async fn pass(services: &Services) {
         drain(services, agent, &extract::Extract::Cited).await;
     }
     for agent in &agents {
-        drain(services, agent, &summary::Summary::LOOP).await;
+        summary::drain(services, agent, &summary::Summary::LOOP).await;
         drain(services, agent, &person::Person::LOOP).await;
         drain(services, agent, &extract::Extract::Remaining).await;
         // Vectors run last so newly refined rows are embedded in the same pass.
@@ -162,7 +164,7 @@ async fn batch(services: &Services) {
         drain(services, agent, &extract::Extract::Cited).await;
     }
     for agent in &agents {
-        drain(services, agent, &summary::Summary::NIGHT).await;
+        summary::drain(services, agent, &summary::Summary::NIGHT).await;
         drain(services, agent, &person::Person::NIGHT).await;
         drain(services, agent, &extract::Extract::Remaining).await;
     }

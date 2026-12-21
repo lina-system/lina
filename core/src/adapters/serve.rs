@@ -339,6 +339,7 @@ pub async fn serve_with_routine_clock(
             shells: Shells::default(),
             steers: Steers::default(),
             store: core.store,
+            summary_claims: crate::memory::refine::summary::Claims::default(),
             tool_limit: core.tool_limit,
             world_state: Arc::new(crate::world::context::Disabled),
         },

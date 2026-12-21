@@ -1321,6 +1321,7 @@ impl TestServices {
             shells: shells::Shells::default(),
             steers: steer::Steers::default(),
             store,
+            summary_claims: crate::memory::refine::summary::Claims::default(),
             tool_limit: std::time::Duration::from_secs(5),
             world_state: std::sync::Arc::new(crate::world::context::Disabled),
         }))
