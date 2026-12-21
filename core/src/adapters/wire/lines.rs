@@ -187,11 +187,20 @@ const TOOL: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id
     VALUES ($1, 'agent', $2, $3, $3, $7, 'tool', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5, $6, $8)
     ON CONFLICT (uid) DO NOTHING";
 
-/// Returns true when `line` carries non-empty assistant text visible to history or clients.
-pub(crate) fn has_assistant_text(line: &str) -> bool {
-    derive(line, None)
-        .iter()
-        .any(|row| matches!(row, Derived::Assistant { content, .. } if !content.is_empty()))
+const HELD_TOOLS: &[&str] = &["report", "view", "notice"];
+
+/// Returns true when `line` carries non-empty assistant text or a delivery tool call
+/// (`report`, `view`, `notice`) whose arguments may contain user-visible reply text (lina#1953).
+pub(crate) fn triggers_hold(line: &str) -> bool {
+    derive(line, None).iter().any(|row| match row {
+        Derived::Assistant { content, calls, .. } => {
+            !content.is_empty()
+                || calls
+                    .iter()
+                    .any(|call| HELD_TOOLS.contains(&call.name.as_str()))
+        }
+        Derived::Tool { .. } => false,
+    })
 }
 
 /// The engine's id of the answer a line ends: its message's `timestamp`, which its `piece` frames carry.

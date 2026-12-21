@@ -18,7 +18,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::point::{self, Pointer, PointerKind};
-use super::presend::{CheckOutcome, DraftReply, HeldReports, PendingReport, SafePath, TurnContext};
+use super::presend::{CheckOutcome, DraftReply, HeldOutputs, SafePath, TakenOutputs, TurnContext};
 use super::repeats::{self, Repeats};
 use super::{Kind, Turn, cold, compact, end_frames, send, steer, subagent};
 use crate::events;
@@ -158,7 +158,7 @@ enum HeldAction {
 
 struct HeldCommit {
     held: Option<kept::Held>,
-    reports: Vec<PendingReport>,
+    outputs: TakenOutputs,
     rows: Rows,
     fresh: bool,
     model: String,
@@ -802,7 +802,7 @@ pub async fn run(
     let (mut usage, mut stderr, mut said, mut kept) = (None, String::new(), None, None);
     let (
         mut held,
-        mut held_reports,
+        mut held_outputs,
         mut held_commit,
         mut deferred_reads,
         mut reads,
@@ -830,7 +830,7 @@ pub async fn run(
             mut reports,
             base,
             initial_held,
-            initial_reports,
+            initial_outputs,
         ))) => {
             if (setup.awaiting && !setup.reset_reply) || turn.routine {
                 handle.may_end_empty();
@@ -871,7 +871,7 @@ pub async fn run(
                 repeats: Repeats::default(),
                 repeated: None,
                 held: initial_held,
-                held_reports: initial_reports,
+                held_outputs: initial_outputs,
                 deferred_read_lines: Vec::new(),
                 replacement: None,
             };
@@ -899,16 +899,16 @@ pub async fn run(
                 kept = Some((rows, c.setup.model.clone()));
             }
             held = c.held.clone();
-            held_reports = c.held_reports.clone();
+            held_outputs = c.held_outputs.clone();
             if matches!(ended, Ended::Completed | Ended::RoundLimit)
-                && (c.held.is_some() || c.held_reports.is_some() || c.replacement.is_some())
+                && (c.held.is_some() || c.held_outputs.is_some() || c.replacement.is_some())
             {
-                let pending_reports = if c.replacement.is_some() {
-                    Vec::new()
+                let outputs = if c.replacement.is_some() {
+                    TakenOutputs::default()
                 } else {
-                    c.held_reports
+                    c.held_outputs
                         .as_ref()
-                        .map_or_else(Vec::new, HeldReports::take_all)
+                        .map_or_else(TakenOutputs::default, HeldOutputs::take_all)
                 };
                 held_commit = Some(HeldCommit {
                     held: if c.replacement.is_some() {
@@ -916,7 +916,7 @@ pub async fn run(
                     } else {
                         c.held.clone()
                     },
-                    reports: pending_reports,
+                    outputs,
                     rows: Rows {
                         turn: turn.id,
                         cut: c.setup.cut,
@@ -987,8 +987,8 @@ pub async fn run(
                 if let Some(held) = &held {
                     held.discard();
                 }
-                if let Some(reports) = &held_reports {
-                    reports.discard();
+                if let Some(outputs) = &held_outputs {
+                    outputs.discard();
                 }
             }
             let commit_ok = completed(
@@ -1013,8 +1013,8 @@ pub async fn run(
             if let Some(held) = &held {
                 held.discard();
             }
-            if let Some(reports) = &held_reports {
-                reports.discard();
+            if let Some(outputs) = &held_outputs {
+                outputs.discard();
             }
             carry(services, &turn, said, false).await;
             let tail = if stderr.is_empty() {
@@ -1035,8 +1035,8 @@ pub async fn run(
             if let Some(held) = &held {
                 held.discard();
             }
-            if let Some(reports) = &held_reports {
-                reports.discard();
+            if let Some(outputs) = &held_outputs {
+                outputs.discard();
             }
             if !hold_reply && let (Some((rows, model)), Some(late)) = (kept, stream.late) {
                 // Bounded like the engine's own lines after a stop, so a stalled store never holds up a stop (lina#477).
@@ -1077,7 +1077,7 @@ async fn start(
         UnboundedReceiver<Report>,
         usize,
         Option<kept::Held>,
-        Option<HeldReports>,
+        Option<HeldOutputs>,
     )>,
     Failure,
 > {
@@ -1123,7 +1123,7 @@ async fn start(
     }
     let needs_check = services.presend.needs_check(&setup.turn_context(turn));
     let held = needs_check.then(kept::Held::new);
-    let held_reports = needs_check.then(|| HeldReports::new(true));
+    let held_outputs = needs_check.then(|| HeldOutputs::new(true));
     let tools = if setup.final_record || setup.reset_reply || super::transfer_show::review(turn) {
         Tools::new(services.home.clone(), services.tool_limit)
     } else {
@@ -1135,7 +1135,7 @@ async fn start(
             role: &setup.role,
             services,
             turn,
-            held_reports: held_reports.clone(),
+            held_outputs: held_outputs.clone(),
         })
     };
     let granted = match setup.kind {
@@ -1162,7 +1162,7 @@ async fn start(
         reports,
         base,
         held,
-        held_reports,
+        held_outputs,
     )))
 }
 
@@ -1649,7 +1649,7 @@ struct Conversing<'a, 's> {
     /// Set when the count of repeats stopped the engine, so the stop ends the turn as failed.
     repeated: Option<Failure>,
     held: Option<kept::Held>,
-    held_reports: Option<HeldReports>,
+    held_outputs: Option<HeldOutputs>,
     deferred_read_lines: Vec<String>,
     replacement: Option<String>,
 }
@@ -2153,15 +2153,15 @@ impl<'a> Conversing<'a, '_> {
     fn has_held_output(&self) -> bool {
         self.held.as_ref().is_some_and(kept::Held::is_holding)
             || self
-                .held_reports
+                .held_outputs
                 .as_ref()
-                .is_some_and(HeldReports::has_pending)
+                .is_some_and(HeldOutputs::has_pending)
     }
 
     fn discard_held_attempt(&mut self) {
         clear_held_state(
             self.held.as_ref(),
-            self.held_reports.as_ref(),
+            self.held_outputs.as_ref(),
             &mut self.deferred_read_lines,
             self.stream,
         );
@@ -2177,8 +2177,8 @@ impl<'a> Conversing<'a, '_> {
             .held
             .as_ref()
             .map_or_else(Vec::new, |held| held.assistant_texts(self.setup.cut));
-        if let Some(reports) = &self.held_reports {
-            messages.extend(reports.draft_texts());
+        if let Some(outputs) = &self.held_outputs {
+            messages.extend(outputs.draft_texts());
         }
         if messages.is_empty() {
             return HeldAction::Finish(end);
@@ -2329,8 +2329,8 @@ impl<'a> Conversing<'a, '_> {
             .presend
             .needs_check(&self.setup.turn_context(self.turn));
         self.stream.hold = needs_check;
-        if let Some(reports) = &self.held_reports {
-            reports.set_active(needs_check);
+        if let Some(outputs) = &self.held_outputs {
+            outputs.set_active(needs_check);
         }
         let held = if needs_check {
             Some(self.held.get_or_insert_with(kept::Held::new).clone())
@@ -2711,7 +2711,7 @@ async fn completed(
             let replaced = held_commit
                 .as_ref()
                 .is_some_and(|commit| commit.replacement.is_some());
-            let mut saved_reports = Vec::new();
+            let mut saved_pointers = Vec::new();
             if let Some(commit) = &held_commit {
                 let running = tx
                     .query_opt(
@@ -2736,11 +2736,14 @@ async fn completed(
                             tx.execute("RELEASE SAVEPOINT presend_commit", &[]).await?;
                             return Ok(Err(ended_early(&End::Size)));
                         }
-                        if !commit.reports.is_empty() {
+                        if !commit.outputs.reports.is_empty()
+                            || !commit.outputs.view_cards.is_empty()
+                            || !commit.outputs.notices.is_empty()
+                        {
                             let item = session::of_conversation(tx, turn.conversation)
                                 .await?
                                 .map(|g| g.id.0);
-                            for report in &commit.reports {
+                            for report in &commit.outputs.reports {
                                 let report_images: Vec<crate::goals::ReportImage<'_>> = report
                                     .images
                                     .iter()
@@ -2770,12 +2773,38 @@ async fn completed(
                                     &report.line,
                                 )
                                 .await?;
-                                saved_reports.push((
+                                saved_pointers.push((
                                     message,
-                                    report_id,
+                                    Pointer::to(PointerKind::Report, report_id),
                                     report.line.clone(),
                                     report.call_id.clone(),
                                 ));
+                            }
+                            for card in &commit.outputs.view_cards {
+                                let (message, pointer) = point::view_card(
+                                    tx,
+                                    turn.conversation,
+                                    &card.view,
+                                    &card.title,
+                                    &card.line,
+                                )
+                                .await?;
+                                saved_pointers.push((
+                                    message,
+                                    pointer,
+                                    card.line.clone(),
+                                    card.call_id.clone(),
+                                ));
+                            }
+                            for notice in &commit.outputs.notices {
+                                super::notice_add_with_id(
+                                    tx,
+                                    &turn.agent,
+                                    notice.id,
+                                    super::Notice::Word(&notice.line),
+                                    item,
+                                )
+                                .await?;
                             }
                         }
                     }
@@ -2818,11 +2847,11 @@ async fn completed(
                 said,
                 super::last(tx, turn).await?,
                 resolved_label,
-                saved_reports,
+                saved_pointers,
             )))
         })
         .await;
-    let (said, last, resolved_label, saved_reports) = match committed {
+    let (said, last, resolved_label, saved_pointers) = match committed {
         Ok(Ok(c)) => c,
         Ok(Err(failure)) => {
             super::fail(&services.store, turn, &failure, false).await;
@@ -2836,15 +2865,8 @@ async fn completed(
             return false;
         }
     };
-    for (message, report, line, call_id) in saved_reports {
-        super::pointed(
-            frames,
-            message,
-            Pointer::to(PointerKind::Report, report),
-            &line,
-            Some(call_id),
-            None,
-        );
+    for (message, pointer, line, call_id) in saved_pointers {
+        super::pointed(frames, message, pointer, &line, Some(call_id), None);
     }
     for (uid, content) in said {
         if !started.contains(&uid) {
@@ -3041,18 +3063,18 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
 
 fn clear_held_state(
     held: Option<&kept::Held>,
-    held_reports: Option<&HeldReports>,
+    held_outputs: Option<&HeldOutputs>,
     deferred_read_lines: &mut Vec<String>,
     stream: &mut Stream<'_>,
 ) {
-    if held.is_none() && held_reports.is_none() {
+    if held.is_none() && held_outputs.is_none() {
         return;
     }
     if let Some(held) = held {
         held.discard();
     }
-    if let Some(reports) = held_reports {
-        reports.discard();
+    if let Some(outputs) = held_outputs {
+        outputs.discard();
     }
     deferred_read_lines.clear();
     stream.discard_held();

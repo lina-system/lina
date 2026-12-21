@@ -114,10 +114,8 @@ fn buffer_if_held(held: Option<&Held>, event: &Event) -> bool {
     let mut state = held.state();
     if !state.holding {
         let triggers = match event {
-            Event::Line(line) => lines::has_assistant_text(line),
-            Event::Rewrite { lines, .. } => {
-                lines.iter().any(|line| lines::has_assistant_text(line))
-            }
+            Event::Line(line) => lines::triggers_hold(line),
+            Event::Rewrite { lines, .. } => lines.iter().any(|line| lines::triggers_hold(line)),
             _ => false,
         };
         if !triggers {
@@ -382,5 +380,32 @@ mod tests {
             held.assistant_texts(Cut::default()),
             vec!["first held line".to_owned(), "rewritten suffix".to_owned()]
         );
+    }
+
+    #[test]
+    fn textless_delivery_tool_calls_trigger_hold() {
+        for tool in ["report", "view", "notice"] {
+            let line = json!({
+                "type": "message",
+                "id": format!("a-{tool}"),
+                "message": {
+                    "role": "assistant",
+                    "timestamp": 300,
+                    "content": [{
+                        "type": "toolCall",
+                        "id": "c1",
+                        "name": tool,
+                        "arguments": {"title": "Private title", "line": "Private line"}
+                    }]
+                }
+            })
+            .to_string();
+            let held = Held::new();
+            assert!(
+                buffer_if_held(Some(&held), &Event::Line(line)),
+                "{tool} toolCall line must be held even with no text part"
+            );
+            assert!(held.is_holding());
+        }
     }
 }

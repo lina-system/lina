@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use uuid::Uuid;
 
+use super::NoticeId;
 use super::picture::Picture;
 use crate::store::AgentId;
 
@@ -99,25 +100,57 @@ impl PendingReport {
     }
 }
 
-struct HeldReportsState {
-    active: bool,
-    reports: Vec<PendingReport>,
+/// A view pointing card created by `view make`/`reuse` during a checked turn, held until approval.
+pub struct PendingViewCard {
+    pub call_id: String,
+    pub view: String,
+    pub title: String,
+    pub line: String,
 }
 
-/// Buffers `report` tool publications so neither the report row, pointing message, nor outgoing
-/// receipt is persisted or emitted before a pre-send check passes (lina#1953).
-#[derive(Clone)]
-pub struct HeldReports(Arc<Mutex<HeldReportsState>>);
+impl PendingViewCard {
+    pub fn draft_text(&self) -> String {
+        format!("{}\n\n{}", self.title, self.line)
+    }
+}
 
-impl HeldReports {
+/// A word notice created by the `notice` tool during a checked turn, held until approval.
+pub struct PendingNotice {
+    pub id: NoticeId,
+    pub line: String,
+}
+
+#[derive(Default)]
+pub struct TakenOutputs {
+    pub reports: Vec<PendingReport>,
+    pub view_cards: Vec<PendingViewCard>,
+    pub notices: Vec<PendingNotice>,
+}
+
+struct HeldOutputsState {
+    active: bool,
+    reports: Vec<PendingReport>,
+    view_cards: Vec<PendingViewCard>,
+    notices: Vec<PendingNotice>,
+}
+
+/// Buffers `report`, `view` pointing cards, and `notice` tool publications so no row, pointing
+/// message, event, or outgoing receipt is persisted or emitted before a pre-send check passes
+/// (lina#1953).
+#[derive(Clone)]
+pub struct HeldOutputs(Arc<Mutex<HeldOutputsState>>);
+
+impl HeldOutputs {
     pub fn new(active: bool) -> Self {
-        Self(Arc::new(Mutex::new(HeldReportsState {
+        Self(Arc::new(Mutex::new(HeldOutputsState {
             active,
             reports: Vec::new(),
+            view_cards: Vec::new(),
+            notices: Vec::new(),
         })))
     }
 
-    fn state(&self) -> MutexGuard<'_, HeldReportsState> {
+    fn state(&self) -> MutexGuard<'_, HeldOutputsState> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -129,7 +162,7 @@ impl HeldReports {
         self.state().active = active;
     }
 
-    pub fn push_if_active(&self, report: PendingReport) -> bool {
+    pub fn push_report_if_active(&self, report: PendingReport) -> bool {
         let mut state = self.state();
         if !state.active {
             return false;
@@ -138,24 +171,54 @@ impl HeldReports {
         true
     }
 
+    pub fn push_view_card_if_active(&self, card: PendingViewCard) -> bool {
+        let mut state = self.state();
+        if !state.active {
+            return false;
+        }
+        state.view_cards.push(card);
+        true
+    }
+
+    pub fn push_notice_if_active(&self, notice: PendingNotice) -> bool {
+        let mut state = self.state();
+        if !state.active {
+            return false;
+        }
+        state.notices.push(notice);
+        true
+    }
+
     pub fn has_pending(&self) -> bool {
-        !self.state().reports.is_empty()
+        let state = self.state();
+        !state.reports.is_empty() || !state.view_cards.is_empty() || !state.notices.is_empty()
     }
 
     pub fn draft_texts(&self) -> Vec<String> {
-        self.state()
+        let state = self.state();
+        state
             .reports
             .iter()
             .map(PendingReport::draft_text)
+            .chain(state.view_cards.iter().map(PendingViewCard::draft_text))
+            .chain(state.notices.iter().map(|n| n.line.clone()))
             .collect()
     }
 
-    pub fn take_all(&self) -> Vec<PendingReport> {
-        std::mem::take(&mut self.state().reports)
+    pub fn take_all(&self) -> TakenOutputs {
+        let mut state = self.state();
+        TakenOutputs {
+            reports: std::mem::take(&mut state.reports),
+            view_cards: std::mem::take(&mut state.view_cards),
+            notices: std::mem::take(&mut state.notices),
+        }
     }
 
     pub fn discard(&self) {
-        self.state().reports.clear();
+        let mut state = self.state();
+        state.reports.clear();
+        state.view_cards.clear();
+        state.notices.clear();
     }
 }
 
@@ -173,5 +236,38 @@ impl Boundary for Disabled {
         _draft: &'a DraftReply,
     ) -> Pin<Box<dyn Future<Output = CheckOutcome> + Send + 'a>> {
         Box::pin(async { CheckOutcome::Unavailable })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_outputs_buffers_view_cards_in_draft_and_discards_cleanly() {
+        let outputs = HeldOutputs::new(true);
+        assert!(outputs.push_view_card_if_active(PendingViewCard {
+            call_id: "v1".to_owned(),
+            view: "view_1".to_owned(),
+            title: "Harbor board".to_owned(),
+            line: "Open the harbor board.".to_owned(),
+        }));
+        assert!(outputs.has_pending());
+        assert_eq!(
+            outputs.draft_texts(),
+            vec!["Harbor board\n\nOpen the harbor board.".to_owned()]
+        );
+        outputs.discard();
+        assert!(!outputs.has_pending());
+        assert!(outputs.draft_texts().is_empty());
+
+        outputs.set_active(false);
+        assert!(!outputs.push_view_card_if_active(PendingViewCard {
+            call_id: "v2".to_owned(),
+            view: "view_2".to_owned(),
+            title: "Second board".to_owned(),
+            line: "Open it.".to_owned(),
+        }));
+        assert!(!outputs.has_pending());
     }
 }

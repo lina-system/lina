@@ -30,9 +30,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         (
             Ctx::new(needs),
             needs.services.home.clone(),
-            needs.held_reports.clone(),
+            needs.held_outputs.clone(),
         ),
-        |(ctx, home, held_reports), args, call| async move {
+        |(ctx, home, held_outputs), args, call| async move {
             let (title, summary) = (one_line(arg_str(&args, "title")), one_line(arg_str(&args, "summary")));
             let (body, line) = (arg_str(&args, "body").trim(), arg_str(&args, "line").trim());
             ensure!(!title.is_empty(), "a report needs a title");
@@ -50,11 +50,11 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             } else {
                 (body.to_owned(), Vec::new())
             };
-            if let Some(held_reports) = &held_reports
-                && held_reports.is_active()
+            if let Some(held_outputs) = &held_outputs
+                && held_outputs.is_active()
             {
                 let id = goals::new_report_id();
-                if held_reports.push_if_active(PendingReport {
+                if held_outputs.push_report_if_active(PendingReport {
                     id: id.clone(),
                     call_id: call.clone(),
                     title: title.clone(),

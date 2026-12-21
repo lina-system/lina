@@ -1176,6 +1176,25 @@ async fn report_tool_holds_row_pointer_and_receipt_until_check_passes() {
             .assistant_messages,
         0
     );
+    // Neither talk.session_lines nor talk.messages.tool_calls retains the held textless report args.
+    let stored_report_lines: i64 = own_hold
+        .query_one(
+            "SELECT count(*) FROM talk.session_lines WHERE conversation_id = $1 AND line LIKE '%Harbor review%'",
+            &[&turn_hold.conversation],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let stored_tool_calls: i64 = own_hold
+        .query_one(
+            "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND role = 'assistant' AND tool_calls IS NOT NULL",
+            &[&turn_hold.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored_report_lines, 0);
+    assert_eq!(stored_tool_calls, 0);
 
     // 2. Pass: report row, pointing message, and outgoing receipt commit together after approval.
     let db_pass = support::database("presend_report_pass");
@@ -1378,4 +1397,145 @@ async fn goal_turn_at_round_limit_follows_safe_path_instead_of_uncapped_retry() 
         .unwrap()
         .get(0);
     assert_eq!(msgs, 0);
+}
+
+#[tokio::test]
+async fn notice_tool_holds_row_and_outgoing_until_check_passes() {
+    for (name, outcome, want_count) in [
+        (
+            "notice_hold",
+            CheckOutcome::SafePath(SafePath::HoldBack),
+            0_i64,
+        ),
+        ("notice_pass", CheckOutcome::Pass, 1_i64),
+    ] {
+        let db = support::database(&format!("presend_{name}"));
+        let own = owner(&db).await;
+        own.execute(
+            "INSERT INTO world.agents (agent_id, display_name, specialty, persona, model, reasoning_effort, timezone, context_window)
+             VALUES ($1, 'Alpha', 'General', 'Alpha speaks plainly.', 'test-model', 'medium', 'UTC', 4000)
+             ON CONFLICT (agent_id) DO NOTHING",
+            &[&AGENT],
+        )
+        .await
+        .unwrap();
+        let conversation = Uuid::new_v4();
+        let goal_id = Uuid::new_v4();
+        own.execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
+             VALUES ($1, $2, 'goal', 'You are Alpha.', '[]'::jsonb)",
+            &[&conversation, &AGENT],
+        )
+        .await
+        .unwrap();
+        own.execute(
+            "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state)
+             VALUES ($1, $2, $3, 'Goal', 'Check', 'open')",
+            &[&goal_id, &AGENT, &conversation],
+        )
+        .await
+        .unwrap();
+        let turn_id = Uuid::new_v4();
+        own.execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, $2, $3, 'queued', 'test-model', 'medium')",
+            &[&turn_id, &AGENT, &conversation],
+        )
+        .await
+        .unwrap();
+        let message = format!("agent:{AGENT}:{}", turn_id.simple());
+        let content = "[LINA goal] 2026-12-21 00:00 UTC\n\ncheck goal";
+        own.execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+                 role, speaker, scope, content, content_sha256, ts)
+             VALUES ($1, 'agent', $2, $3, $3, $4, 'user', 'gateway', 'agent', $5,
+                 encode(sha256(convert_to($5, 'UTF8')), 'hex'), now())",
+            &[&message, &AGENT, &conversation.to_string(), &turn_id, &content],
+        )
+        .await
+        .unwrap();
+        let turn = Turn::test_new(
+            AgentId::new(AGENT),
+            conversation,
+            turn_id,
+            message,
+            content.to_owned(),
+            false,
+        );
+        let notice_line = "The harbor note arrived.";
+        let eng = ScriptedEngine::new(
+            name,
+            json!([[
+                {"type": "line", "line": json!({
+                    "type": "message",
+                    "id": "a-notice",
+                    "message": {
+                        "role": "assistant",
+                        "timestamp": 100,
+                        "content": [{
+                            "type": "toolCall",
+                            "id": "n1",
+                            "name": "notice",
+                            "arguments": {"line": notice_line}
+                        }]
+                    }
+                }).to_string()},
+                {"type": "tool_call", "id": "n1", "call": "n1", "tool": "notice", "arguments": {"line": notice_line}},
+                {"type": "wait_tool_result"},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ]]),
+        );
+        struct NoticeCheck {
+            outcome: CheckOutcome,
+            seen: Mutex<Vec<Vec<String>>>,
+        }
+        impl Boundary for NoticeCheck {
+            fn needs_check(&self, _turn: &TurnContext) -> bool {
+                true
+            }
+            fn check<'a>(
+                &'a self,
+                _turn: &'a TurnContext,
+                draft: &'a DraftReply,
+            ) -> Pin<Box<dyn Future<Output = CheckOutcome> + Send + 'a>> {
+                self.seen.lock().unwrap().push(draft.messages.clone());
+                let out = self.outcome.clone();
+                Box::pin(async move { out })
+            }
+        }
+        let boundary = Arc::new(NoticeCheck {
+            outcome,
+            seen: Mutex::new(Vec::new()),
+        });
+        let svc = services(
+            Store::connect(&db.app_dsn(), 8).await.unwrap(),
+            eng.dir.join("home"),
+            boundary.clone(),
+        );
+        let (tx, _rx) = mpsc::unbounded_channel();
+        talk::test_run_turn(
+            &svc,
+            &talk::test_engine(eng.script.clone(), eng.dir.join("home")),
+            turn,
+            tx,
+            std::future::pending(),
+        )
+        .await;
+        assert_eq!(
+            *boundary.seen.lock().unwrap(),
+            vec![vec![notice_line.to_owned()]]
+        );
+        let notices: i64 = own
+            .query_one("SELECT count(*) FROM talk.notices", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let outgoing: i64 = own
+            .query_one("SELECT count(*) FROM public.outgoing", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(notices, want_count, "{name}");
+        assert_eq!(outgoing, want_count, "{name}");
+    }
 }

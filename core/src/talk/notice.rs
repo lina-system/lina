@@ -134,9 +134,18 @@ pub async fn notice_add(
     notice: Notice<'_>,
     item: Option<Uuid>,
 ) -> Result<NoticeId, StoreError> {
+    notice_add_with_id(transaction, agent, NoticeId(Uuid::new_v4()), notice, item).await
+}
+
+pub async fn notice_add_with_id(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    id: NoticeId,
+    notice: Notice<'_>,
+    item: Option<Uuid>,
+) -> Result<NoticeId, StoreError> {
     let (kind, data, sentence) = notice.row();
     lock(transaction).await?;
-    let id = NoticeId(Uuid::new_v4());
     transaction
         .execute(
             ADD,
