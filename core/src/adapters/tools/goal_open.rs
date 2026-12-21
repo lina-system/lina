@@ -3,7 +3,6 @@
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::kind::pair;
 use super::{Ctx, Needs, Step, Tools, arg_str, err, refuse};
 use crate::goals;
 use crate::goals::handoff::{self, Handed};
@@ -12,14 +11,9 @@ use crate::playbook;
 use crate::talk;
 use crate::talk::kinds;
 use crate::talk::point::{self, Pointer, PointerKind};
+use crate::talk::tools::kind::pair;
 
 const BUDGET: usize = 1_000;
-
-const OPENED: &str = "UPDATE talk.messages SET native = coalesce(native, '{}')
-        || jsonb_build_object('opened', coalesce(native -> 'opened', '[]') || to_jsonb($2::text))
-    WHERE message_id = (SELECT message_id FROM talk.messages
-                        WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
-                        ORDER BY message_id DESC LIMIT 1)";
 
 const AREAS_SHOWN: usize = 20;
 
@@ -95,7 +89,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     goals::goal_follow(tx, id, closed).await?;
                 }
                 let label = pair.label(kinds::spoken(tx, ctx.turn).await?);
-                tx.execute(OPENED, &[&ctx.turn, &id.0.to_string()]).await?;
+                talk::queries::append_opened_goal(tx, ctx.turn, &id.0.to_string()).await?;
                 let card = point::card(tx, ctx.conv, id.0, Some(&label)).await?;
                 let next = "The goal's own session plans it now; its card in this conversation shows where it stands.";
                 Ok(json!({"goal": id.0, "title": title, "next": next, "card": card, "label": label}))

@@ -34,7 +34,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 
 ### Agents
 
-- **Primary:** [Agent roles](AGENT-ROLES.md) · [에이전트 역할](AGENT-ROLES.ko.md) · [Agents module](../agents/README.md) · [Assignments](design/agent-roles-guide.md) · [역할 배정](design/agent-roles-guide.ko.md) · [Request routing](core/kinds.md) · [Routines](core/routines.md)
+- **Primary:** [Agent roles](AGENT-ROLES.md) · [에이전트 역할](AGENT-ROLES.ko.md) · [Agents module](../agents/README.md) · [Assignments](design/agent-roles-guide.md) · [역할 배정](design/agent-roles-guide.ko.md) · [Request routing](core/kinds.md) · [Multi-agent routing](design/multi-agent-routing.md) · [Routines](core/routines.md)
 - [Architecture](ARCHITECTURE.md#agents) · [Workflows](WORKFLOWS.md) · [워크플로](WORKFLOWS.ko.md)
 
 ### Agent runtime (Icarus)

@@ -1287,6 +1287,19 @@ export interface components {
         } | {
             os_only: boolean;
         };
+        OperationsKitConfig: {
+            machines: string[];
+            services: components["schemas"]["OperationsService"][];
+            thresholds: components["schemas"]["OperationsThresholds"];
+        };
+        OperationsService: {
+            check: string;
+            machine: string;
+            name: string;
+        };
+        OperationsThresholds: {
+            recover_within_seconds: number;
+        };
         OutgoingAttention: {
             options: string[];
             question: string;
@@ -1450,6 +1463,11 @@ export interface components {
             ok: true;
             removed: boolean;
         };
+        ResearchKitConfig: {
+            sources: {
+                preferred: string[];
+            };
+        };
         Revision: {
             at: number | null;
             base: string | null;
@@ -1533,6 +1551,11 @@ export interface components {
             };
             dnd?: components["schemas"]["DndState"];
             intake?: components["schemas"]["IntakeSettings"];
+            /** @description Owner preferences for built-in work kits, constrained to each kit's manifest ceiling. Unset kits use their sample config. */
+            kits?: {
+                operations?: components["schemas"]["OperationsKitConfig"];
+                research?: components["schemas"]["ResearchKitConfig"];
+            };
             /** @description Saved overrides. Use PATCH /settings/models/uses to change these entries. */
             model_uses?: {
                 goal?: components["schemas"]["ModelChoice"];
