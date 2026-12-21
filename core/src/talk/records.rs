@@ -95,6 +95,62 @@ pub(crate) const KEPT: &str =
     "SELECT message_id, uid, content, ts, observed_at, author, conversation_id
     FROM talk.messages WHERE source = 'messages' AND forgotten_at IS NULL";
 
+pub(crate) struct OwnerMessage {
+    pub uid: String,
+    pub conversation_id: String,
+    pub words: Option<String>,
+    pub date: String,
+    pub ref_item: Option<String>,
+}
+
+// In a goal session, a message told from the app conversation carries `native->>'told'`.
+const TURN_OWNER_MESSAGE: &str = "SELECT m.uid, m.conversation_id,
+        (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
+         FROM jsonb_array_elements(m.native #> '{input,parts}') WITH ORDINALITY AS p(part, n)
+         WHERE part->>'type' = 'text'),
+        to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $4::text, 'YYYY-MM-DD'),
+        CASE WHEN m.native #>> '{ref,kind}' = 'item' THEN m.native #>> '{ref,id}' END
+    FROM talk.messages AS m
+    WHERE m.agent_id = $2
+      AND (m.turn_id = $1 OR ($3::text IS NOT NULL AND m.native ->> 'told' = $1::text AND m.native #>> '{ref,id}' = $3))
+      AND m.role = 'user' AND m.speaker = 'owner' AND m.grade = 'owner' AND m.forgotten_at IS NULL
+      AND NOT m.native ? 'answers'
+    ORDER BY (m.turn_id = $1) DESC, m.message_id DESC
+    LIMIT 1
+    FOR UPDATE OF m";
+
+const MESSAGE_LIVE: &str = "SELECT EXISTS (
+    SELECT FROM talk.messages
+    WHERE agent_id = $1 AND uid = $2 AND forgotten_at IS NULL
+)";
+
+pub(crate) async fn turn_owner_message(
+    tx: &Transaction<'_>,
+    turn: uuid::Uuid,
+    agent: &str,
+    told_goal: Option<&str>,
+    timezone: &str,
+) -> Result<Option<OwnerMessage>, StoreError> {
+    Ok(tx
+        .query_opt(TURN_OWNER_MESSAGE, &[&turn, &agent, &told_goal, &timezone])
+        .await?
+        .map(|row| OwnerMessage {
+            uid: row.get(0),
+            conversation_id: row.get(1),
+            words: row.get(2),
+            date: row.get(3),
+            ref_item: row.get(4),
+        }))
+}
+
+pub(crate) async fn message_live(
+    tx: &Transaction<'_>,
+    agent: &str,
+    uid: &str,
+) -> Result<bool, StoreError> {
+    Ok(tx.query_one(MESSAGE_LIVE, &[&agent, &uid]).await?.get(0))
+}
+
 pub(crate) const MESSAGE_TEXT: &str = "SELECT message_id, content FROM talk.messages";
 
 /// Pick the newest revision before filtering forgotten messages so an old revision cannot return.

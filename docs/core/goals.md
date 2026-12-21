@@ -21,7 +21,7 @@ The receipt sums `public.model_calls` for every run of the goal and every turn i
 
 ## Goal sessions and the driver loop
 
-A goal owns a dedicated `goal` session (`core/src/goals/{goal,drive}.rs`) that plans tasks, reviews outcomes, and writes reports without executing work directly. Each goal wake opens an empty `lina-agent-runtime` session with a fresh `[LINA goal]` status digest (`goal_stand`, decisions, tasks/runs, proven node tools, open/answered to-dos, recent owner chat context, and `Why you are woken`).
+A goal owns a dedicated `goal` session (`core/src/goals/{goal,drive}.rs`) that plans tasks, reviews outcomes, and writes reports without executing work directly. Each goal wake opens an empty `lina-agent-runtime` session with a fresh `[LINA goal]` status digest (`goal_stand`, decisions, tasks/runs, proven node tools, open/answered to-dos, recent owner chat context, and `Why you are woken`). For a part handed by another agent (`goals.goals.task_id`), every digest names the handing agent (`Handed by:`) and includes that agent's card (`briefing::agent_card`: `agent:<id>` up to 800 chars plus the taking agent's private `agent:<id>@<taker>`, at most 2,000 chars total), so re-rendering the stored system prompt when fixed rules change keeps it.
 
 A goal carries its expected line (lina#1080): one concrete example of what done looks like, with real figures or names from the request. The goal session sets it with `plan`'s `expected` when it first plans, and replaces it the same way when the person corrects what done looks like; the line it replaces stays as a row of `goals.goal_expected`, and the same line again writes nothing. The line is `goals.goals.expected` and appears in the item's `goal.expected` and in every digest of the goal session, as `Expected: <line>` under the direction. A goal whose session has not set it and a part handed to another agent have none.
 
@@ -159,7 +159,7 @@ A goal item (`GET /goals/items`, `core/src/goals/read.rs`) keeps its own `since`
 
 ## How the watcher checks area decisions
 
-When the configured watcher reads the goals, it checks open goals with a valid area. It uses the shared `concept` page at `areas/area-<hash>.md`. The hash is the lowercase SHA-256 of the exact area name in UTF-8. The title must match the area. Only current `owner` lines from the file with a message reference in `memory.line_sources` count. The watcher reads no source messages.
+When the configured watcher reads the goals, it checks open goals with a valid area. It uses the shared `concept` page at `areas/area-<hash>.md`. The hash is the lowercase SHA-256 of the exact area name in UTF-8. The title must match the area. Only current `owner` lines from the file with a message reference in `memory.line_sources` count. The watcher reads no source messages. The `area_page` tool writes these owner lines verbatim from the person's message and logs a matching `memory.corrections` row ([pages.md](pages.md#shared-refinements-and-protected-text)).
 
 The check runs locally. It recognizes a single required value for the same subject, a command and its direct prohibition, or an explicit replacement for the same use. For example, "The only output format is PDF" rules out "The only output format is PNG". A preference or a different subject does not establish a conflict. The check handles a limited set of English and Korean forms. It skips ambiguous evidence and does not infer paraphrases.
 

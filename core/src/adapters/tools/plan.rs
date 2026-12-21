@@ -1,5 +1,6 @@
 //! plan: adds/drops tasks, records decisions, and sets the goal's status line in one commit.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -23,6 +24,7 @@ use crate::goals::{
     self, Content, Decision, GoalId, GoalTitle, NewTask, NewTodo, OpenedBy, Origin, Outward, Proof,
     TaskKind, TodoId,
 };
+use crate::memory::briefing;
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
 use crate::playbook::{self, Pair};
 use crate::skills;
@@ -31,6 +33,7 @@ use crate::talk::attempts;
 use crate::talk::{self, Notice, point};
 
 const BUDGET: usize = 4_000;
+const RESULT_BUDGET: usize = 16_000;
 // A control character can take six characters in the JSON result.
 const PAGE_CHARS: usize = (BUDGET - 100) / 6;
 const MAX_HANDOFFS: usize = 3;
@@ -50,7 +53,7 @@ const DUPLICATE_TITLE: &str = "SELECT lower(btrim(title)) FROM unnest($1::text[]
           SELECT FROM talk.messages WHERE role = 'user' AND speaker = 'owner'
               AND (turn_id = $5 OR native ->> 'told' = $5::text)))
     LIMIT 1";
-const ADDED: &str = "SELECT t.n, t.title, g.goal_id
+const ADDED: &str = "SELECT t.n, t.title, g.goal_id, t.task_id
     FROM goals.tasks t LEFT JOIN goals.goals g ON g.task_id = t.task_id
     WHERE t.task_id = ANY($1) ORDER BY t.n";
 const PROVEN: &str = "SELECT DISTINCT k FROM public.nodes m,
@@ -262,7 +265,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "playbook": playbook
         }),
         Step::Goal,
-        Some(BUDGET),
+        Some(RESULT_BUDGET),
         |args| format!("+{} -{}", args["add"].as_array().map_or(0, Vec::len), args["drop"].as_array().map_or(0, Vec::len)),
         ctx,
         |(ctx, home, role, vault, forge), args, _| async move {
@@ -506,6 +509,7 @@ async fn change(
     };
     recheck.retain(|n| !revised.contains(n));
     let added = goals::plan_change_in(tx, goal.id, add, &dropped, Some(ctx.turn)).await?;
+    let mut cards = HashMap::new();
     for ((task, taker), id) in add.iter().zip(&takers).zip(&added) {
         if let Some((taker, title, chat)) = taker {
             store::scope(tx, taker.agent()).await?;
@@ -529,6 +533,10 @@ async fn change(
             goals::decision_add(tx, linked, dec).await?;
             store::scope(tx, &goal.agent).await?;
             point::card(tx, *chat, linked.0, None).await?;
+            let card = briefing::agent_card(tx, &goal.agent, taker.agent()).await?;
+            if !card.is_empty() {
+                cards.insert(id.0, card);
+            }
         }
     }
     let mut kept_decided = Vec::new();
@@ -621,6 +629,9 @@ async fn change(
         let mut t = json!({"n": r.get::<_, i32>(0), "title": r.get::<_, &str>(1)});
         if let Some(linked) = r.get::<_, Option<Uuid>>(2) {
             t["goal"] = json!(linked);
+        }
+        if let Some(card) = cards.remove(&r.get::<_, Uuid>(3)) {
+            t["agent_card"] = json!(card);
         }
         tasks.push(t);
     }

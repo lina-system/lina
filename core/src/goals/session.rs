@@ -37,6 +37,12 @@ const TASK: &str = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND n = $
 /// A goal that follows another was opened by the person's correction, whose pictures and forwarded or pasted text its
 /// first turns read.
 const FOLLOWS: &str = "SELECT follows IS NOT NULL FROM goals.goals WHERE goal_id = $1";
+/// For a linked goal, the agent that handed the part down.
+const HANDED_BY: &str = "SELECT p.agent
+    FROM goals.goals g
+    JOIN goals.tasks t ON t.task_id = g.task_id
+    JOIN goals.goals p ON p.goal_id = t.goal_id
+    WHERE g.goal_id = $1";
 /// The person's decisions on the goal said in a message.
 const DECIDED_IN_WORDS: &str = "SELECT decision_id, message_id FROM goals.decisions
     WHERE goal_id = $1 AND origin = 'person' AND message_id IS NOT NULL";
@@ -489,6 +495,27 @@ async fn digest(
     let mut lines = vec![format!("Goal: {}", goal.title), dir];
     if let Some(expected) = record.get::<_, Option<&str>>("expected") {
         lines.push(format!("Expected: {expected}"));
+    }
+    if let Some(row) = tx.query_opt(HANDED_BY, &[g]).await? {
+        let from_id: &str = row.get(0);
+        let from_name = crate::world::others::others(tx, &goal.agent)
+            .await?
+            .into_iter()
+            .find(|o| o.id == from_id)
+            .map(|o| o.name)
+            .unwrap_or_default();
+        let who = if from_name.is_empty() || from_name == from_id {
+            format!("Handed by: {from_id}")
+        } else {
+            format!("Handed by: {from_name}, id {from_id}")
+        };
+        lines.push(who);
+        let card = briefing::agent_card(tx, &goal.agent, &AgentId::new(from_id)).await?;
+        if !card.is_empty() {
+            lines.push(String::new());
+            lines.push(card);
+            lines.push(String::new());
+        }
     }
     super::transfer::outstanding(tx, goal.conversation, &mut lines).await?;
     lines.push(format!("Stand: {reading}"));
