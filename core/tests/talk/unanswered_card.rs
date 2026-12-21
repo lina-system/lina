@@ -453,7 +453,10 @@ async fn approval_cards_for_commands_and_secrets_mask_sensitive_data() {
         let app = &item["todo"]["approval"];
         assert!(
             app["code"] == "world_writable"
-                && app.as_object().unwrap().len() == 3
+                && app["action"] == "world_writable"
+                && app["revision"]
+                    == lina_core::permissions::content_version("bash", &json!({"command": cmd}))
+                && app.as_object().unwrap().len() == 5
                 && vs(app, "target").starts_with("chmod 777 no-such-file; echo ")
                 && app["words"]["text"] == format!("모두에게 쓰기 권한 · {}", vs(app, "target"))
         );
@@ -491,22 +494,18 @@ async fn approval_cards_for_commands_and_secrets_mask_sensitive_data() {
         assert!(listed == exp);
     }
     // 3. Secret delete and share approval cards carry code/target/data, the core's words for them (lina#323), and no password.
-    let share_app = json!({"target": "mail", "code": "secret_share", "data": {"title": "mail", "vault": VAULT, "addresses": ["friend@example.com"], "expires_in": 604_800, "once": true},
+    let share_args = json!({"action": "share", "title": "mail", "addresses": ["friend@example.com"], "once": true});
+    let share_rev = lina_core::permissions::content_version("secrets", &share_args);
+    let share_app = json!({"action": "secret_share", "target": "mail", "revision": share_rev, "code": "secret_share", "data": {"title": "mail", "vault": VAULT, "addresses": ["friend@example.com"], "expires_in": 604_800, "once": true},
         "words": {"action": "비밀 정보 공유", "about": "mail", "command": false, "beside": [VAULT, "friend@example.com", "7일 유효", "한 번만 열림"],
             "text": format!("비밀 정보 공유 · mail · {VAULT} · friend@example.com · 7일 유효 · 한 번만 열림")}});
-    let del_app = json!({"target": "mail", "code": "secret_delete", "data": {"title": "mail", "vault": VAULT},
+    let del_args = json!({"action": "delete", "title": "mail"});
+    let del_rev = lina_core::permissions::content_version("secrets", &del_args);
+    let del_app = json!({"action": "secret_delete", "target": "mail", "revision": del_rev, "code": "secret_delete", "data": {"title": "mail", "vault": VAULT},
         "words": {"action": "비밀 정보 삭제", "about": "mail", "command": false, "beside": [VAULT], "text": format!("비밀 정보 삭제 · mail · {VAULT}")}});
     for (db, call_args, exp_approval) in [
-        (
-            "engine_approval_card_secret",
-            json!({"action": "delete", "title": "mail"}),
-            del_app,
-        ),
-        (
-            "engine_approval_card_share",
-            json!({"action": "share", "title": "mail", "addresses": ["friend@example.com"], "once": true}),
-            share_app,
-        ),
+        ("engine_approval_card_secret", del_args, del_app),
+        ("engine_approval_card_share", share_args, share_app),
     ] {
         let (_db, _m, core) = core_with_vault(
             db,
