@@ -88,7 +88,20 @@ const PAGE: &str = "WITH entries AS (
             WHERE $2 > off.base_off + s.rel_start
                 AND $2 < off.base_off + s.rel_start + s.len
         ) END AS leading_line,
-        coalesce(length(pb.compiled), 0)::int AS compiled_len
+        coalesce(length(pb.compiled), 0)::int AS compiled_len,
+        (SELECT coalesce(array_agg(
+            (CASE WHEN $2 > off.base_off + s.rel_start THEN 0
+                  ELSE off.base_off + s.rel_start - $2
+             END)::int
+            ORDER BY s.rel_start
+         ), '{}'::int[])
+         FROM spanned AS s
+         CROSS JOIN LATERAL (
+             SELECT CASE WHEN pb.compiled IS NULL THEN 0 ELSE length(pb.compiled) + 2 END AS base_off
+         ) AS off
+         WHERE off.base_off + s.rel_start + s.len > $2
+           AND off.base_off + s.rel_start < $2 + $3
+        ) AS entry_starts
     FROM page_body AS pb";
 
 const GOAL: &str = "SELECT to_char(g.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
@@ -262,7 +275,7 @@ pub(super) async fn open(
         let text: String = row.get("text");
         let end = at + text.chars().count() as i32;
         let next = (end < row.get::<_, i32>("length")).then_some(end);
-        let mut page_bound: Option<(&str, String, i32)> = None;
+        let mut page_bound: Option<(&str, String, i32, Vec<i32>)> = None;
         let mut answer = match target {
             Target::Message(_) => json!({"ref": reference, "kind": "msg", "role": row.get::<_, Option<String>>(0), "date": row.get::<_, String>(1), "grade": row.get::<_, String>(2), "text": text, "next": next}),
             Target::Channel(_) => json!({"ref": reference, "kind": "chan", "date": row.get::<_, String>(0), "grade": "external", "text": text, "next": next}),
@@ -281,6 +294,9 @@ pub(super) async fn open(
             Target::Page(slug) => {
                 // Repeat the originating [line:<id>] header on mid-line continuation slices so forget can identify it without touching kept lines.
                 let leading_line: Option<String> = row.get("leading_line");
+                let leading_len = leading_line
+                    .as_ref()
+                    .map_or(0, |prefix| prefix.chars().count() as i32);
                 let compiled_len: i32 = row.get("compiled_len");
                 let shown = leading_line.as_ref().map(|prefix| format!("{prefix}{text}"));
                 let shown_text = shown.as_deref().unwrap_or(&text);
@@ -290,7 +306,12 @@ pub(super) async fn open(
                 } else {
                     (compiled_len - at).clamp(0, shown_len)
                 };
-                page_bound = Some((slug, shown_text.to_owned(), raw_compiled));
+                let raw_entry_starts: Vec<i32> = row
+                    .get::<_, Vec<i32>>("entry_starts")
+                    .into_iter()
+                    .map(|off| if off == 0 { 0 } else { off + leading_len })
+                    .collect();
+                page_bound = Some((slug, shown_text.to_owned(), raw_compiled, raw_entry_starts));
                 let mut p = json!({"ref": reference, "kind": "page", "title": row.get::<_, String>(0), "text": shown_text, "next": next});
                 if let Some(other) = row.get::<_, Option<String>>("other") {
                     p[if row.get::<_, bool>("is_shared") { "own" } else { "shared" }] = json!(other);
@@ -314,15 +335,12 @@ pub(super) async fn open(
         if let (
             Some((conv, call_id)),
             reads::Target::Turn(turn_id),
-            Some((slug, raw_text, raw_compiled)),
+            Some((slug, raw_text, raw_compiled, raw_entry_starts)),
         ) = (call, receipt, page_bound)
         {
-            let compiled_chars = if raw_compiled == 0 {
-                0
-            } else {
-                let delivered = masked["text"].as_str().unwrap_or_default();
-                masked_compiled_chars(&raw_text, raw_compiled, delivered)
-            };
+            let delivered = masked["text"].as_str().unwrap_or_default();
+            let (compiled_chars, entry_starts) =
+                masked_page_bounds(&raw_text, raw_compiled, &raw_entry_starts, delivered);
             crate::talk::record_page_open_bound(
                 tx,
                 conv,
@@ -331,11 +349,79 @@ pub(super) async fn open(
                 agent,
                 slug,
                 compiled_chars,
+                &entry_starts,
             )
             .await?;
         }
         Ok(masked)
     }).await)
+}
+
+/// Maps a page's unmasked compilation prefix and entry start offsets into the masked text delivered and stored.
+fn masked_page_bounds(
+    raw: &str,
+    raw_compiled: i32,
+    raw_entry_starts: &[i32],
+    delivered: &str,
+) -> (i32, Vec<i32>) {
+    if delivered == raw {
+        return (raw_compiled, raw_entry_starts.to_vec());
+    }
+    let compiled_chars = if raw_compiled == 0 {
+        0
+    } else {
+        masked_compiled_chars(raw, raw_compiled, delivered)
+    };
+    if raw_entry_starts.is_empty() {
+        return (compiled_chars, Vec::new());
+    }
+    let byte_at = |chars: i32| -> usize {
+        raw.char_indices()
+            .nth(chars.max(0) as usize)
+            .map_or(raw.len(), |(i, _)| i)
+    };
+    let mut mapped = Vec::with_capacity(raw_entry_starts.len());
+    let mut rebuilt = String::with_capacity(delivered.len());
+    let mut prev_byte = 0;
+    let mut rebuilt_chars = 0i32;
+    for &off in raw_entry_starts {
+        let next_byte = byte_at(off);
+        if next_byte > prev_byte {
+            let piece = crate::permissions::redact::stored(&raw[prev_byte..next_byte]);
+            rebuilt_chars += piece.chars().count() as i32;
+            rebuilt.push_str(&piece);
+            prev_byte = next_byte;
+        }
+        mapped.push(rebuilt_chars);
+    }
+    if prev_byte < raw.len() {
+        rebuilt.push_str(&crate::permissions::redact::stored(&raw[prev_byte..]));
+    }
+    if rebuilt == delivered {
+        mapped.retain(|&off| off >= compiled_chars);
+        return (compiled_chars, mapped);
+    }
+    // If a mask spanned across an entry boundary, drop that boundary so the masked block stays merged conservatively.
+    let mut kept = Vec::with_capacity(raw_entry_starts.len());
+    for &off in raw_entry_starts {
+        if off == 0 && raw_compiled == 0 {
+            kept.push(0);
+            continue;
+        }
+        let split = byte_at(off);
+        let masked_prefix = crate::permissions::redact::stored(&raw[..split]);
+        let masked_rest = crate::permissions::redact::stored(&raw[split..]);
+        if delivered.len() == masked_prefix.len() + masked_rest.len()
+            && delivered.starts_with(&masked_prefix)
+            && delivered.ends_with(&masked_rest)
+        {
+            let m_off = masked_prefix.chars().count() as i32;
+            if m_off >= compiled_chars {
+                kept.push(m_off);
+            }
+        }
+    }
+    (compiled_chars, kept)
 }
 
 /// Maps a page's unmasked compilation prefix length into the masked text actually delivered and stored.

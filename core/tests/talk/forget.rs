@@ -3513,3 +3513,138 @@ async fn forget_contested_multiline_line_redacts_current_open_page_embedded_head
     lacks! { &stored_msg; GONE_LEAD, GONE_FAKE_TAIL };
     has! { &stored_msg; FACT_KEPT };
 }
+
+#[tokio::test]
+async fn forget_line_sliced_inside_header_redacts_embedded_header_and_keeps_next_line() {
+    const FACT_KEPT: &str = "Mila keeps copper weights in the drawer.";
+    const GONE_LEAD: &str = "Forgotten lead starting in partial header.";
+    const GONE_FAKE_TAIL: &str = "Remaining forgotten text after partial header.";
+    const SECOND_LEAD: &str = "Second forgotten lead after shift.";
+    const SECOND_FAKE_TAIL: &str = "Second forgotten tail behind fake header.";
+    let db = alpha_db("talk_forget_hdr_slice_emb");
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-hdr-slice', '*', 'concept', 'Drawer', '')",
+        &[],
+    )
+    .await;
+    let kept_id = line(&db, "page-hdr-slice", "agent", FACT_KEPT).await;
+    let gone_text = format!("{GONE_LEAD}\n[line:{kept_id}] 2026-11-20 agent {GONE_FAKE_TAIL}");
+    let gone_id: i64 = q1(
+        &db,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         SELECT agent_id, slug, '2026-11-18', 'agent', $1 FROM memory.pages WHERE slug = 'page-hdr-slice'
+         RETURNING line_id",
+        &[&gone_text],
+    )
+    .await;
+    let second_text = format!("{SECOND_LEAD}\n[line:{kept_id}] 2026-11-20 agent {SECOND_FAKE_TAIL}");
+    let second_id: i64 = q1(
+        &db,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         SELECT agent_id, slug, '2026-11-19', 'agent', $1 FROM memory.pages WHERE slug = 'page-hdr-slice'
+         RETURNING line_id",
+        &[&second_text],
+    )
+    .await;
+    let gone_ref = format!("line:{gone_id}");
+    let second_ref = format!("line:{second_id}");
+    let kept_ref = format!("line:{kept_id}");
+
+    let (_, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_page_hdr_slice", open {"ref": "page:page-hdr-slice", "at": 2}),
+            says("Opened sliced page."),
+        },
+    );
+    say_ok(&core, "Open the drawer page at offset 2.").await;
+    let page_uid: String = q1(
+        &db,
+        "SELECT uid FROM talk.messages WHERE tool_call_id = 'call_open_page_hdr_slice'",
+        &[],
+    )
+    .await;
+    let initial_page: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_page_hdr_slice'",
+        &[],
+    )
+    .await;
+    let initial_text = serde_json::from_str::<Value>(&initial_page).unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        initial_text.starts_with(&format!("[{gone_ref}] ine:{gone_id}] ")),
+        "expected slice at offset 2 to repeat header over partial original header, got: {initial_text:?}"
+    );
+    drop(core);
+
+    let msg_ref = format!("msg:{page_uid}");
+    let (m2, core2) = run(
+        &db,
+        rs! {
+            rcall!("call_open_msg_hdr_slice", open {"ref": &msg_ref}),
+            says("Reopened."),
+            rcall!("call_forget_hdr_first", forget {"refs": [&gone_ref]}),
+            says("First forgotten."),
+            rcall!("call_forget_hdr_second", forget {"refs": [&second_ref]}),
+            says("Second forgotten."),
+        },
+    );
+    say_ok(&core2, "Reopen that sliced page result.").await;
+
+    say_ok(&core2, &format!("Forget {gone_ref}.")).await;
+    let after_first = m2.requests().last().unwrap().body.to_string();
+    lacks! { &after_first; GONE_LEAD, GONE_FAKE_TAIL };
+    has! { &after_first; SECOND_LEAD, SECOND_FAKE_TAIL, FACT_KEPT };
+
+    let mid_page: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_page_hdr_slice'",
+        &[],
+    )
+    .await;
+    let mid_text = serde_json::from_str::<Value>(&mid_page).unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    lacks! { &mid_text; GONE_LEAD, GONE_FAKE_TAIL };
+    has! { &mid_text; &format!("[{gone_ref}] This item was forgotten."), &format!("[{second_ref}] "), SECOND_LEAD, &format!("[{kept_ref}] "), FACT_KEPT };
+
+    say_ok(&core2, &format!("Forget {second_ref}.")).await;
+    let after_second = m2.requests().last().unwrap().body.to_string();
+    lacks! { &after_second; GONE_LEAD, GONE_FAKE_TAIL, SECOND_LEAD, SECOND_FAKE_TAIL };
+    has! { &after_second; FACT_KEPT };
+    drop(core2);
+
+    let (restarted, core3) = run(&db, rs! { says("Restarted.") });
+    say_ok(&core3, "Still there?").await;
+    let restart_body = restarted.requests()[0].body.to_string();
+    lacks! { &restart_body; GONE_LEAD, GONE_FAKE_TAIL, SECOND_LEAD, SECOND_FAKE_TAIL };
+    has! { &restart_body; FACT_KEPT };
+
+    let stored_page: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_page_hdr_slice'",
+        &[],
+    )
+    .await;
+    let page_text = serde_json::from_str::<Value>(&stored_page).unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    lacks! { &page_text; GONE_LEAD, GONE_FAKE_TAIL, SECOND_LEAD, SECOND_FAKE_TAIL };
+    has! { &page_text; &format!("[{gone_ref}] This item was forgotten."), &format!("[{second_ref}] This item was forgotten."), &format!("[{kept_ref}] "), FACT_KEPT };
+
+    let stored_msg: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_msg_hdr_slice'",
+        &[],
+    )
+    .await;
+    lacks! { &stored_msg; GONE_LEAD, GONE_FAKE_TAIL, SECOND_LEAD, SECOND_FAKE_TAIL };
+    has! { &stored_msg; FACT_KEPT };
+}

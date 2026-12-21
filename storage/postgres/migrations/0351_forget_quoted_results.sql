@@ -6,8 +6,8 @@
 --     memory.forget_page from 0321_forget_source.sql, then DROP FUNCTION
 --     talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[]),
 --     memory.withdraw_summaries_returning(uuid),
---     talk.collect_redaction_spans(text, text[], text[], text[], text[], text[], text[], text[], text[], jsonb, integer),
---     talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], text[], integer),
+--     talk.collect_redaction_spans(text, text[], text[], text[], text[], text[], text[], text[], text[], jsonb, integer, integer[]),
+--     talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], text[], integer, integer[]),
 --     talk.redact_external_tool_msg(text, text[], text[], text[], text[], text[], text[], text[], text[]),
 --     talk.redact_tool_payload(text, text[], text[], text[], text[], text[], text[], text[], text[]),
 --     talk.redact_tool_slice(text, text[], text[], text[], text[], text[], text[], text[], text[]),
@@ -16,13 +16,14 @@
 --     talk.clip_spans_to_slice(text, jsonb, text, integer),
 --     talk.escape_external_with_spans(text, jsonb),
 --     talk.json_encode_span_map(text, jsonb, integer),
+--     talk.shift_page_bounds(text, jsonb, integer, integer[]),
 --     talk.apply_text_spans(text, jsonb),
 --     talk.json_string_val_span(text, integer, text),
 --     talk.try_jsonb(text),
 --     talk.split_json_newlines(text),
 --     talk.start_entry_continuations(text[], text, text, boolean),
 --     talk.advance_entry_continuations(text[], text, boolean),
---     talk.redact_page_text(text, text[], boolean, text[], integer),
+--     talk.redact_page_text(text, text[], boolean, text[], integer, integer[]),
 --     talk.redact_external_block(text, text[], text[], text[]),
 --     memory.forget_mark(),
 --     TABLE memory.shared_forget_marks,
@@ -51,8 +52,9 @@ $$;
 REVOKE ALL ON FUNCTION memory.forget_mark() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.forget_mark() TO lina_app;
 
--- Record the exact compilation prefix length of each open(page:...) result so header-shaped
--- text inside compiled_truth (even after set_compiled/stale_compiled) cannot spoof entry start.
+-- Record the compilation prefix length and real entry start offsets of each open(page:...) result
+-- so header-shaped text inside compiled_truth or a line body (including slices starting mid-header
+-- or after state transitions/masking) cannot spoof an entry boundary.
 CREATE TABLE talk.page_open_bounds (
     conversation_id text NOT NULL,
     turn_id uuid NOT NULL,
@@ -60,6 +62,7 @@ CREATE TABLE talk.page_open_bounds (
     agent_id text NOT NULL DEFAULT public.lina_current_agent(),
     page_slug text NOT NULL,
     compiled_chars integer NOT NULL CHECK (compiled_chars >= 0),
+    entry_starts integer[],
     PRIMARY KEY (conversation_id, turn_id, call_id)
 );
 ALTER TABLE talk.page_open_bounds ENABLE ROW LEVEL SECURITY;
@@ -154,6 +157,10 @@ DECLARE
     g text;
     g_body text;
     norm_plain text;
+    candidates text[] := '{}';
+    cand text;
+    k integer;
+    suf text;
     pos integer;
     hit integer;
     m_start integer;
@@ -166,6 +173,23 @@ BEGIN
     -- Strip mutable `contested with line:<id>` annotations so entries opened before or after
     -- a state transition still match their immutable line body across embedded line headers.
     norm_plain := regexp_replace(body_plain, '^([0-9]{4}-[0-9]{2}-[0-9]{2} [a-z]+) contested with line:[0-9]+ ', '\1 ');
+    candidates := ARRAY[norm_plain];
+    -- Account for slices starting inside `[line:<id>] `, where open.rs prepends a full header
+    -- over the remaining partial header (e.g. `[line:20] ine:20] 2026-11-20 ...`).
+    FOR k IN 2..length(prefix) LOOP
+        suf := substr(prefix, k);
+        IF starts_with(body_plain, suf) THEN
+            cand := regexp_replace(
+                substr(body_plain, length(suf) + 1),
+                '^([0-9]{4}-[0-9]{2}-[0-9]{2} [a-z]+) contested with line:[0-9]+ ',
+                '\1 '
+            );
+            IF cand <> norm_plain THEN
+                candidates := array_append(candidates, cand);
+            END IF;
+            EXIT;
+        END IF;
+    END LOOP;
     FOREACH g IN ARRAY coalesce(gone_entries, '{}') LOOP
         IF NOT starts_with(g, prefix) THEN
             CONTINUE;
@@ -175,34 +199,36 @@ BEGIN
             '^([0-9]{4}-[0-9]{2}-[0-9]{2} [a-z]+) contested with line:[0-9]+ ',
             '\1 '
         );
-        IF norm_plain = '' THEN
+        FOREACH cand IN ARRAY candidates LOOP
+            IF cand = '' THEN
+                pos := 1;
+                LOOP
+                    hit := strpos(substr(g_body, pos), E'\n');
+                    EXIT WHEN hit = 0;
+                    m_start := pos + hit - 1;
+                    rems := array_append(rems, substr(g_body, m_start + 1));
+                    pos := m_start + 1;
+                END LOOP;
+                IF is_last THEN
+                    rems := array_append(rems, '');
+                END IF;
+                CONTINUE;
+            END IF;
             pos := 1;
             LOOP
-                hit := strpos(substr(g_body, pos), E'\n');
+                hit := strpos(substr(g_body, pos), cand);
                 EXIT WHEN hit = 0;
                 m_start := pos + hit - 1;
-                rems := array_append(rems, substr(g_body, m_start + 1));
+                m_end := m_start + length(cand);
+                IF m_end > length(g_body) THEN
+                    rems := array_append(rems, '');
+                ELSIF substr(g_body, m_end, 1) = E'\n' THEN
+                    rems := array_append(rems, substr(g_body, m_end + 1));
+                ELSIF is_last THEN
+                    rems := array_append(rems, '');
+                END IF;
                 pos := m_start + 1;
             END LOOP;
-            IF is_last THEN
-                rems := array_append(rems, '');
-            END IF;
-            CONTINUE;
-        END IF;
-        pos := 1;
-        LOOP
-            hit := strpos(substr(g_body, pos), norm_plain);
-            EXIT WHEN hit = 0;
-            m_start := pos + hit - 1;
-            m_end := m_start + length(norm_plain);
-            IF m_end > length(g_body) THEN
-                rems := array_append(rems, '');
-            ELSIF substr(g_body, m_end, 1) = E'\n' THEN
-                rems := array_append(rems, substr(g_body, m_end + 1));
-            ELSIF is_last THEN
-                rems := array_append(rems, '');
-            END IF;
-            pos := m_start + 1;
         END LOOP;
     END LOOP;
     RETURN rems;
@@ -293,7 +319,8 @@ CREATE FUNCTION talk.redact_page_text(
     gone_lines text[],
     compiled_cleared boolean,
     gone_entries text[] DEFAULT '{}',
-    p_compiled_chars integer DEFAULT NULL
+    p_compiled_chars integer DEFAULT NULL,
+    p_entry_starts integer[] DEFAULT NULL
 ) RETURNS text
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -307,6 +334,8 @@ DECLARE
     comp_chars integer;
     comp_text text;
     rest_body text;
+    dec_pos integer := 0;
+    is_real_entry boolean := true;
     ln text;
     ref text;
     body_plain text;
@@ -337,6 +366,7 @@ BEGIN
                 head_text := comp_text;
             END IF;
             rest_body := substr(body, comp_chars + 1);
+            dec_pos := comp_chars;
             IF rest_body = '' THEN
                 RETURN CASE WHEN changed THEN head_text ELSE body END;
             END IF;
@@ -347,8 +377,14 @@ BEGIN
     FOR line_idx IN 1..cardinality(lines) LOOP
         ln := lines[line_idx];
         is_last := (line_idx = cardinality(lines));
+        IF p_entry_starts IS NOT NULL THEN
+            is_real_entry := (dec_pos = ANY(p_entry_starts));
+            dec_pos := dec_pos + length(ln) + 1;
+        ELSE
+            is_real_entry := true;
+        END IF;
         IF NOT in_lines THEN
-            IF ln ~ '^\[line:[0-9]+\] ' THEN
+            IF is_real_entry AND ln ~ '^\[line:[0-9]+\] ' THEN
                 in_lines := true;
                 IF cardinality(prefix) > 0 THEN
                     prefix_text := array_to_string(prefix, E'\n');
@@ -388,7 +424,7 @@ BEGIN
             gone_rems := '{}';
         END IF;
 
-        IF ln ~ '^\[line:[0-9]+\] ' THEN
+        IF is_real_entry AND ln ~ '^\[line:[0-9]+\] ' THEN
             ref := substring(ln FROM '^\[(line:[0-9]+)\] ');
             IF ref = ANY(gone_lines) THEN
                 IF ln <> '[' || ref || '] This item was forgotten.' THEN
@@ -396,8 +432,12 @@ BEGIN
                 END IF;
                 out_lines := array_append(out_lines, '[' || ref || '] This item was forgotten.');
                 skip_line := true;
-                body_plain := substr(ln, length('[' || ref || '] ') + 1);
-                gone_rems := talk.start_entry_continuations(gone_entries, ref, body_plain, is_last);
+                IF p_entry_starts IS NULL THEN
+                    body_plain := substr(ln, length('[' || ref || '] ') + 1);
+                    gone_rems := talk.start_entry_continuations(gone_entries, ref, body_plain, is_last);
+                ELSE
+                    gone_rems := '{}';
+                END IF;
             ELSE
                 out_lines := array_append(out_lines, ln);
                 skip_line := false;
@@ -427,7 +467,7 @@ BEGIN
     END IF;
     RETURN head_text || array_to_string(out_lines, E'\n');
 END $$;
-REVOKE ALL ON FUNCTION talk.redact_page_text(text, text[], boolean, text[], integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.redact_page_text(text, text[], boolean, text[], integer, integer[]) FROM PUBLIC;
 
 -- Return 1-based [val_start, val_end) bounds of a JSON string property's raw value content
 -- at the object depth starting at search_from, skipping nested values and string literals.
@@ -603,6 +643,100 @@ BEGIN
     RETURN out_spans;
 END $$;
 REVOKE ALL ON FUNCTION talk.json_encode_span_map(text, jsonb, integer) FROM PUBLIC;
+
+-- Shift compiled_chars and entry_starts from base raw JSON text into post-span decoded coordinates.
+CREATE FUNCTION talk.shift_page_bounds(
+    raw text,
+    spans jsonb,
+    p_compiled_chars integer,
+    p_entry_starts integer[]
+) RETURNS jsonb
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    val_span integer[];
+    elem jsonb;
+    merged jsonb := '[]'::jsonb;
+    cur_s integer := NULL;
+    cur_e integer := NULL;
+    cur_r text := '';
+    s integer;
+    e integer;
+    r text;
+    ds integer;
+    de integer;
+    dr integer;
+    delta integer;
+    new_comp integer := p_compiled_chars;
+    new_starts integer[] := p_entry_starts;
+    idx integer;
+BEGIN
+    IF raw IS NULL OR spans IS NULL OR jsonb_typeof(spans) <> 'array' OR jsonb_array_length(spans) = 0 THEN
+        RETURN jsonb_build_object(
+            'compiled_chars', p_compiled_chars,
+            'entry_starts', CASE WHEN p_entry_starts IS NULL THEN NULL::jsonb ELSE to_jsonb(p_entry_starts) END
+        );
+    END IF;
+    val_span := talk.json_string_val_span(raw, 1, 'text');
+    IF val_span IS NULL THEN
+        RETURN jsonb_build_object(
+            'compiled_chars', p_compiled_chars,
+            'entry_starts', CASE WHEN p_entry_starts IS NULL THEN NULL::jsonb ELSE to_jsonb(p_entry_starts) END
+        );
+    END IF;
+    FOR elem IN
+        SELECT value FROM jsonb_array_elements(spans) AS t(value)
+        ORDER BY (value ->> 0)::integer ASC, (value ->> 1)::integer ASC
+    LOOP
+        s := (elem ->> 0)::integer;
+        e := (elem ->> 1)::integer;
+        r := elem ->> 2;
+        CONTINUE WHEN e <= s OR s < val_span[1] OR e > val_span[2] OR substr(raw, s, e - s) = r;
+        IF cur_s IS NULL THEN
+            cur_s := s; cur_e := e; cur_r := r;
+        ELSIF s < cur_e THEN
+            cur_e := greatest(cur_e, e);
+            IF cur_r = '' AND r <> '' THEN
+                cur_r := r;
+            END IF;
+        ELSE
+            merged := merged || jsonb_build_array(jsonb_build_array(cur_s, cur_e, cur_r));
+            cur_s := s; cur_e := e; cur_r := r;
+        END IF;
+    END LOOP;
+    IF cur_s IS NOT NULL THEN
+        merged := merged || jsonb_build_array(jsonb_build_array(cur_s, cur_e, cur_r));
+    END IF;
+    FOR elem IN SELECT value FROM jsonb_array_elements(merged) LOOP
+        s := (elem ->> 0)::integer;
+        e := (elem ->> 1)::integer;
+        r := elem ->> 2;
+        ds := length(coalesce(
+            talk.try_jsonb('"' || substr(raw, val_span[1], s - val_span[1]) || '"') #>> '{}',
+            substr(raw, val_span[1], s - val_span[1])
+        ));
+        de := length(coalesce(
+            talk.try_jsonb('"' || substr(raw, val_span[1], e - val_span[1]) || '"') #>> '{}',
+            substr(raw, val_span[1], e - val_span[1])
+        ));
+        dr := length(coalesce(talk.try_jsonb('"' || r || '"') #>> '{}', r));
+        delta := dr - (de - ds);
+        IF new_comp IS NOT NULL AND new_comp > 0 AND ds = 0 AND de <= p_compiled_chars THEN
+            new_comp := dr + (p_compiled_chars - de);
+        END IF;
+        IF p_entry_starts IS NOT NULL THEN
+            FOR idx IN 1..cardinality(p_entry_starts) LOOP
+                IF de <= p_entry_starts[idx] THEN
+                    new_starts[idx] := new_starts[idx] + delta;
+                END IF;
+            END LOOP;
+        END IF;
+    END LOOP;
+    RETURN jsonb_build_object(
+        'compiled_chars', new_comp,
+        'entry_starts', CASE WHEN p_entry_starts IS NULL THEN NULL::jsonb ELSE to_jsonb(new_starts) END
+    );
+END $$;
+REVOKE ALL ON FUNCTION talk.shift_page_bounds(text, jsonb, integer, integer[]) FROM PUBLIC;
 
 -- Mirror quoted::block's <external-data> fence escaping and Unicode line-break normalization
 -- (core/src/platform/quoted.rs) while shifting 1-based span offsets accordingly.
@@ -1373,7 +1507,8 @@ CREATE FUNCTION talk.redact_tool_json(
     gone_entries text[],
     gone_sums text[],
     gone_msgs text[],
-    p_compiled_chars integer DEFAULT NULL
+    p_compiled_chars integer DEFAULT NULL,
+    p_entry_starts integer[] DEFAULT NULL
 ) RETURNS text
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -1464,7 +1599,8 @@ BEGIN
                     gone_lines,
                     ref = ANY(cleared_pages),
                     CASE WHEN ref = ANY(touched_pages) THEN gone_entries ELSE '{}'::text[] END,
-                    p_compiled_chars
+                    p_compiled_chars,
+                    p_entry_starts
                 );
                 IF new_body IS DISTINCT FROM (doc ->> 'text') THEN
                     doc := jsonb_set(doc, '{text}', to_jsonb(new_body), false);
@@ -1515,7 +1651,7 @@ BEGIN
     END IF;
     RETURN doc::text;
 END $$;
-REVOKE ALL ON FUNCTION talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], text[], integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], text[], integer, integer[]) FROM PUBLIC;
 
 -- Compute exact 1-based [start, end, repl] spans inside raw JSON tool content so edits keep
 -- compact formatting/key order intact and reopened open msg: slices clip strictly by provenance.
@@ -1530,7 +1666,8 @@ CREATE FUNCTION talk.collect_redaction_spans(
     gone_sums text[],
     gone_msgs text[],
     orig_map jsonb,
-    p_compiled_chars integer DEFAULT NULL
+    p_compiled_chars integer DEFAULT NULL,
+    p_entry_starts integer[] DEFAULT NULL
 ) RETURNS jsonb
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -1570,6 +1707,8 @@ DECLARE
     entry_base_off integer;
     comp_chars integer;
     enc_comp text;
+    dec_pos integer := 0;
+    is_real_entry boolean := true;
     seg_row record;
     seg text;
     seg_off integer;
@@ -1826,6 +1965,7 @@ BEGIN
                     END IF;
                     raw_body := substr(raw_body, length(enc_comp) + 1);
                     entry_base_off := val_span[1] + length(enc_comp);
+                    dec_pos := comp_chars;
                 ELSE
                     entry_base_off := val_span[1];
                 END IF;
@@ -1838,8 +1978,15 @@ BEGIN
             FOR seg_row IN SELECT s.seg, s.seg_start, s.sep FROM talk.split_json_newlines(raw_body) AS s LOOP
                 seg := seg_row.seg;
                 seg_off := entry_base_off + seg_row.seg_start - 1;
+                IF p_entry_starts IS NOT NULL THEN
+                    seg_plain := coalesce(talk.try_jsonb('"' || seg || '"') #>> '{}', seg);
+                    is_real_entry := (dec_pos = ANY(p_entry_starts));
+                    dec_pos := dec_pos + length(seg_plain) + CASE WHEN seg_row.sep <> '' THEN 1 ELSE 0 END;
+                ELSE
+                    is_real_entry := true;
+                END IF;
                 IF NOT in_lines THEN
-                    IF seg ~ '^\[line:[0-9]+\] ' THEN
+                    IF is_real_entry AND seg ~ '^\[line:[0-9]+\] ' THEN
                         in_lines := true;
                         IF seg_off > val_span[1] THEN
                             prefix_end := seg_off - prev_sep_len;
@@ -1876,7 +2023,7 @@ BEGIN
                     END IF;
                     gone_rems := '{}';
                 END IF;
-                IF seg ~ '^\[line:[0-9]+\] ' THEN
+                IF is_real_entry AND seg ~ '^\[line:[0-9]+\] ' THEN
                     IF in_gone THEN
                         spans := spans || jsonb_build_array(
                             jsonb_build_array(entry_start, entry_end, 'This item was forgotten.')
@@ -1888,9 +2035,13 @@ BEGIN
                         entry_start := seg_off + length('[' || line_ref || '] ');
                         entry_end := seg_off + length(seg);
                         in_gone := true;
-                        seg_plain := coalesce(talk.try_jsonb('"' || seg || '"') #>> '{}', seg);
-                        body_plain := substr(seg_plain, length('[' || line_ref || '] ') + 1);
-                        gone_rems := talk.start_entry_continuations(gone_entries, line_ref, body_plain, seg_row.sep = '');
+                        IF p_entry_starts IS NULL THEN
+                            seg_plain := coalesce(talk.try_jsonb('"' || seg || '"') #>> '{}', seg);
+                            body_plain := substr(seg_plain, length('[' || line_ref || '] ') + 1);
+                            gone_rems := talk.start_entry_continuations(gone_entries, line_ref, body_plain, seg_row.sep = '');
+                        ELSE
+                            gone_rems := '{}';
+                        END IF;
                     END IF;
                 ELSIF in_gone THEN
                     entry_end := seg_off + length(seg);
@@ -1969,7 +2120,7 @@ BEGIN
     END IF;
     RETURN spans;
 END $$;
-REVOKE ALL ON FUNCTION talk.collect_redaction_spans(text, text[], text[], text[], text[], text[], text[], text[], text[], jsonb, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.collect_redaction_spans(text, text[], text[], text[], text[], text[], text[], text[], text[], jsonb, integer, integer[]) FROM PUBLIC;
 
 -- Owned by memory so talk.forget_quoted_results never mutates memory.summaries directly.
 CREATE FUNCTION memory.withdraw_summaries_returning(source_turn uuid) RETURNS bigint[]
@@ -2006,9 +2157,13 @@ DECLARE
     orig_map jsonb := '{}'::jsonb;
     orig_contents jsonb := '{}'::jsonb;
     orig_bounds jsonb := '{}'::jsonb;
-    reset_bounds jsonb := '[]'::jsonb;
+    update_bounds jsonb := '{}'::jsonb;
+    bound_obj jsonb;
     bound_compiled_chars integer;
-    base_text_span integer[];
+    bound_entry_starts integer[];
+    shifted_bounds jsonb;
+    new_comp_chars integer;
+    bound_val jsonb;
     orig_sl jsonb := '{}'::jsonb;
     msg_id_key text;
     base_content text;
@@ -2076,25 +2231,40 @@ BEGIN
             msg_id_key := msg_row.message_id::text;
             base_content := CASE WHEN orig_contents ? msg_id_key THEN orig_contents ->> msg_id_key ELSE msg_row.content END;
             IF orig_bounds ? msg_id_key THEN
-                bound_compiled_chars := (orig_bounds ->> msg_id_key)::integer;
+                bound_obj := orig_bounds -> msg_id_key;
+                bound_compiled_chars := CASE WHEN jsonb_typeof(bound_obj -> 'compiled_chars') = 'number'
+                                             THEN (bound_obj ->> 'compiled_chars')::integer ELSE NULL END;
+                bound_entry_starts := CASE WHEN jsonb_typeof(bound_obj -> 'entry_starts') = 'array'
+                                           THEN ARRAY(SELECT x::integer FROM jsonb_array_elements_text(bound_obj -> 'entry_starts') AS x)
+                                           ELSE NULL END;
             ELSIF msg_row.tool_name = 'open' AND msg_row.msg_turn_id IS NOT NULL AND msg_row.tool_call_id IS NOT NULL THEN
-                SELECT b.compiled_chars INTO bound_compiled_chars
+                SELECT b.compiled_chars, b.entry_starts INTO bound_compiled_chars, bound_entry_starts
                 FROM talk.page_open_bounds AS b
                 WHERE b.conversation_id = msg_row.msg_conversation_id
                     AND b.turn_id = msg_row.msg_turn_id
                     AND b.call_id = msg_row.tool_call_id;
                 IF NOT FOUND THEN
                     bound_compiled_chars := NULL;
+                    bound_entry_starts := NULL;
                 END IF;
-                orig_bounds := jsonb_set(orig_bounds, ARRAY[msg_id_key], to_jsonb(bound_compiled_chars), true);
+                orig_bounds := jsonb_set(
+                    orig_bounds,
+                    ARRAY[msg_id_key],
+                    jsonb_build_object(
+                        'compiled_chars', bound_compiled_chars,
+                        'entry_starts', CASE WHEN bound_entry_starts IS NULL THEN NULL::jsonb ELSE to_jsonb(bound_entry_starts) END
+                    ),
+                    true
+                );
             ELSE
                 bound_compiled_chars := NULL;
+                bound_entry_starts := NULL;
             END IF;
 
             msg_spans := talk.collect_redaction_spans(
                 base_content, gone_lines, gone_spans, gone_pages,
                 cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, orig_map,
-                bound_compiled_chars
+                bound_compiled_chars, bound_entry_starts
             );
             IF msg_spans IS NOT NULL THEN
                 new_content := talk.apply_text_spans(base_content, msg_spans);
@@ -2102,28 +2272,49 @@ BEGIN
                 new_content := talk.redact_tool_json(
                     base_content, gone_lines, gone_spans, gone_pages,
                     cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs,
-                    bound_compiled_chars
+                    bound_compiled_chars, bound_entry_starts
                 );
             END IF;
             IF new_content IS NOT DISTINCT FROM msg_row.content THEN
                 CONTINUE;
             END IF;
 
-            IF bound_compiled_chars IS NOT NULL AND bound_compiled_chars > 0
-                AND starts_with(coalesce(talk.try_jsonb(new_content) ->> 'text', ''), 'This item was forgotten.')
-                AND substr(coalesce(talk.try_jsonb(base_content) ->> 'text', ''), 1, bound_compiled_chars) <> 'This item was forgotten.'
-            THEN
-                base_text_span := CASE WHEN msg_spans IS NOT NULL THEN talk.json_string_val_span(base_content, 1, 'text') ELSE NULL END;
-                IF msg_spans IS NULL OR (base_text_span IS NOT NULL AND EXISTS (
-                    SELECT 1 FROM jsonb_array_elements(msg_spans) AS sp
-                    WHERE (sp ->> 0)::integer = base_text_span[1]
-                )) THEN
-                    reset_bounds := reset_bounds || jsonb_build_array(
+            IF bound_compiled_chars IS NOT NULL THEN
+                IF msg_spans IS NOT NULL THEN
+                    shifted_bounds := talk.shift_page_bounds(
+                        base_content, msg_spans, bound_compiled_chars, bound_entry_starts
+                    );
+                    update_bounds := jsonb_set(
+                        update_bounds,
+                        ARRAY[msg_id_key],
                         jsonb_build_object(
                             'conv', msg_row.msg_conversation_id,
                             'turn', msg_row.msg_turn_id::text,
-                            'call', msg_row.tool_call_id
-                        )
+                            'call', msg_row.tool_call_id,
+                            'compiled_chars', shifted_bounds -> 'compiled_chars',
+                            'entry_starts', shifted_bounds -> 'entry_starts'
+                        ),
+                        true
+                    );
+                ELSE
+                    new_comp_chars := bound_compiled_chars;
+                    IF bound_compiled_chars > 0
+                        AND starts_with(coalesce(talk.try_jsonb(new_content) ->> 'text', ''), 'This item was forgotten.')
+                        AND substr(coalesce(talk.try_jsonb(base_content) ->> 'text', ''), 1, bound_compiled_chars) <> 'This item was forgotten.'
+                    THEN
+                        new_comp_chars := length('This item was forgotten.');
+                    END IF;
+                    update_bounds := jsonb_set(
+                        update_bounds,
+                        ARRAY[msg_id_key],
+                        jsonb_build_object(
+                            'conv', msg_row.msg_conversation_id,
+                            'turn', msg_row.msg_turn_id::text,
+                            'call', msg_row.tool_call_id,
+                            'compiled_chars', new_comp_chars,
+                            'entry_starts', NULL::jsonb
+                        ),
+                        true
                     );
                 END IF;
             END IF;
@@ -2207,7 +2398,7 @@ BEGIN
                             sl_spans := talk.collect_redaction_spans(
                                 base_sl, gone_lines, gone_spans, gone_pages,
                                 cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, orig_map,
-                                bound_compiled_chars
+                                bound_compiled_chars, bound_entry_starts
                             );
                             IF sl_spans IS NOT NULL THEN
                                 sl_redacted := talk.apply_text_spans(base_sl, sl_spans);
@@ -2215,7 +2406,7 @@ BEGIN
                                 sl_redacted := talk.redact_tool_json(
                                     base_sl, gone_lines, gone_spans, gone_pages,
                                     cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs,
-                                    bound_compiled_chars
+                                    bound_compiled_chars, bound_entry_starts
                                 );
                             END IF;
                         END IF;
@@ -2261,15 +2452,15 @@ BEGIN
         needles := new_sums || new_msgs;
     END LOOP;
 
-    FOR msg_row IN
-        SELECT value ->> 'conv' AS conv, value ->> 'turn' AS turn_id, value ->> 'call' AS call
-        FROM jsonb_array_elements(reset_bounds)
-    LOOP
+    FOR bound_val IN SELECT value FROM jsonb_each(update_bounds) LOOP
         UPDATE talk.page_open_bounds
-        SET compiled_chars = length('This item was forgotten.')
-        WHERE conversation_id = msg_row.conv
-            AND turn_id = msg_row.turn_id::uuid
-            AND call_id = msg_row.call;
+        SET compiled_chars = (bound_val ->> 'compiled_chars')::integer,
+            entry_starts = CASE WHEN jsonb_typeof(bound_val -> 'entry_starts') = 'array'
+                                THEN ARRAY(SELECT x::integer FROM jsonb_array_elements_text(bound_val -> 'entry_starts') AS x)
+                                ELSE NULL END
+        WHERE conversation_id = bound_val ->> 'conv'
+            AND turn_id = (bound_val ->> 'turn')::uuid
+            AND call_id = bound_val ->> 'call';
     END LOOP;
 END $$;
 REVOKE ALL ON FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[]) FROM PUBLIC;

@@ -974,11 +974,15 @@ pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, Sto
 }
 
 const PAGE_OPEN_BOUND: &str = "INSERT INTO talk.page_open_bounds
-        (conversation_id, turn_id, call_id, agent_id, page_slug, compiled_chars)
-    VALUES ($1, $2, $3, $4, $5, $6)
+        (conversation_id, turn_id, call_id, agent_id, page_slug, compiled_chars, entry_starts)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
     ON CONFLICT (conversation_id, turn_id, call_id)
-    DO UPDATE SET page_slug = EXCLUDED.page_slug, compiled_chars = EXCLUDED.compiled_chars";
+    DO UPDATE SET page_slug = EXCLUDED.page_slug, compiled_chars = EXCLUDED.compiled_chars, entry_starts = EXCLUDED.entry_starts";
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "maps straight onto the columns of talk.page_open_bounds"
+)]
 pub(crate) async fn record_page_open_bound(
     tx: &Transaction<'_>,
     conversation: &str,
@@ -987,6 +991,7 @@ pub(crate) async fn record_page_open_bound(
     agent: &AgentId,
     page_slug: &str,
     compiled_chars: i32,
+    entry_starts: &[i32],
 ) -> Result<(), StoreError> {
     tx.execute(
         PAGE_OPEN_BOUND,
@@ -997,6 +1002,7 @@ pub(crate) async fn record_page_open_bound(
             &agent.as_str(),
             &page_slug,
             &compiled_chars,
+            &entry_starts,
         ],
     )
     .await?;
