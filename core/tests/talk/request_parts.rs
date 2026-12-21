@@ -535,4 +535,55 @@ async fn stop_failed_turn_cancel_all_and_destination_isolation() {
         done(&say(&core, "Next ordinary turn.").await);
         lacks! { &last_user(&m, 4); "req:s@", "Carried startup part" };
     }
+    // 7. If a turn carrying an open part is interrupted by a restart and the retry turn then
+    //    fails, the part stays eligible for the next ordinary turn.
+    {
+        let db = alpha_db("talk_rp_restart_retry_fail");
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = std::sync::Mutex::new(Some(gate));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = std::sync::Arc::clone(&calls);
+        let refused = || {
+            Reply::Status(
+                400,
+                json!({"error": {"message": "bad request (HTTP 400)"}}).to_string(),
+            )
+        };
+        let m = Magpie::answering(move |_| {
+            match calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => rp_call(
+                    "c_r",
+                    json!({"action": "add", "key": "r", "label": "Survive restart retry failure"}),
+                ),
+                1 => refused(),
+                2 => {
+                    if let Some(rx) = gate.lock().unwrap().take() {
+                        let _ = rx.recv();
+                    }
+                    says("Interrupted before finish.")
+                }
+                3 => refused(),
+                _ => says("Recovered after retry failure."),
+            }
+        });
+        let core = Core::start(&db, &m);
+        ev_is(
+            &say(&core, "Open part R.").await,
+            "talk.started run.started tool.started tool.completed error done",
+        );
+        let _inflight = send(&core, "alpha", "Carry R then restart.").await;
+        until_requests(&m, 3).await;
+        has! { &last_user(&m, 2); OPEN_LABEL, "req:r@r1" };
+        drop(_inflight);
+        drop(core);
+        let _ = release.send(());
+        let core2 = Core::start(&db, &m);
+        ev_is(
+            &say(&core2, "Retry R then fail.").await,
+            "talk.started run.started error done",
+        );
+        has! { &last_user(&m, 3); OPEN_LABEL, "req:r@r1" };
+        done(&say(&core2, "Carry R on next turn.").await);
+        has! { &last_user(&m, 4); OPEN_LABEL, "req:r@r1", "Survive restart retry failure" };
+    }
 }

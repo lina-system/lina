@@ -121,8 +121,15 @@ const ACTIVE_HELD: &str = concat!(
     " ORDER BY p.created_at, p.part_id"
 );
 
+// A post-restart retry saves prev_carried_revision == revision; resetting it to NULL keeps the
+// part eligible when the retry fails without a completed carry.
 const UNCARRY: &str = "UPDATE talk.request_parts \
-    SET carried_revision = prev_carried_revision, carried_turn_id = NULL, prev_carried_revision = NULL \
+    SET carried_revision = CASE \
+            WHEN prev_carried_revision = revision THEN NULL \
+            ELSE prev_carried_revision \
+        END, \
+        carried_turn_id = NULL, \
+        prev_carried_revision = NULL \
     WHERE carried_turn_id = $1 AND agent_id = public.lina_current_agent() AND stopped_at IS NULL";
 
 const STOPPED: &str = "UPDATE talk.request_parts \
