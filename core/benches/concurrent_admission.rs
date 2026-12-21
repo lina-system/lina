@@ -1279,17 +1279,27 @@ async fn run_burst_wave(
 }
 
 async fn verify_turn_usage(store: &Store, agent: &str) -> Result<(), String> {
-    let row = store
-        .scoped(&AgentId::new(agent), async |tx| {
-            Ok(tx
-                .query_opt(
-                    "SELECT state, usage FROM talk.turns ORDER BY seq DESC LIMIT 1",
-                    &[],
-                )
-                .await?)
-        })
-        .await
-        .map_err(|e| format!("{agent}: store error reading turn: {e}"))?;
+    let deadline = Instant::now() + WAIT_LIMIT;
+    let row = loop {
+        let row = store
+            .scoped(&AgentId::new(agent), async |tx| {
+                Ok(tx
+                    .query_opt(
+                        "SELECT state, usage FROM talk.turns ORDER BY seq DESC LIMIT 1",
+                        &[],
+                    )
+                    .await?)
+            })
+            .await
+            .map_err(|e| format!("{agent}: store error reading turn: {e}"))?;
+        let terminal = row
+            .as_ref()
+            .is_some_and(|r| !matches!(r.get::<_, String>(0).as_str(), "queued" | "running"));
+        if terminal || Instant::now() >= deadline {
+            break row;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
     let Some(row) = row else {
         return Err(format!("{agent}: no turn row"));
     };
