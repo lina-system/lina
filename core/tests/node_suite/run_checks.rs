@@ -500,6 +500,162 @@ async fn container_slot_reports_the_inner_command_and_usage_to_the_core() {
     assert!(usage["wall_secs"].as_f64().unwrap() > 0.0);
 }
 
+#[tokio::test]
+async fn container_slot_runs_command_checks_in_the_pinned_image_without_node_state() {
+    use std::fs;
+
+    let h = Harness::new("slot_command_check").await;
+    let origin = super::lina_node::origin(&h.scratch.0);
+    let state = h.dir("runtime");
+    let log = h.dir("runtime.log");
+    let image_bin = h.dir("image-bin");
+    fs::create_dir_all(&image_bin).unwrap();
+    super::write_executable(
+        &image_bin.join("cargo"),
+        "#!/bin/sh\nset -eu\ntest \"$1\" = test\ntest -f src/lib.rs\ntest -d \"$TMPDIR\"\ntest -d \"$HOME\"\nprintf '%s\\n' \"$TMPDIR\" > check-tmpdir\nprintf '%s\\n' \"$HOME\" > check-home\nprintf 'test result: ok. 2 passed; 0 failed; image-only-toolchain\\n'\n",
+    );
+    let base_rt = super::container_slot::fake_container_runtime(&state, &state, &log);
+    let runtime = h.dir("image-container-rt");
+    super::write_executable(
+        &runtime,
+        &format!(
+            "#!/bin/sh\nset -eu\nif [ \"${{1:-}}\" = start ]; then\n  PATH=\"{image_bin}:$PATH\"\n  export PATH\nfi\nexec \"{base_rt}\" \"$@\"\n",
+            image_bin = image_bin.display(),
+            base_rt = base_rt.display(),
+        ),
+    );
+
+    let (machine, token) = h.join("worker").await;
+    let (goal, task, run) = h
+        .queue_one(
+            "Build and test in slot image",
+            TaskOpts {
+                kind: goals::TaskKind::Code {
+                    repo: origin.to_str().unwrap().into(),
+                    base: None,
+                },
+                tool: Some("shell"),
+                done_when: r#"{"command":{"argv":["cargo","test"],"timeout_secs":30,"stdout":"image-only-toolchain"}}"#,
+                proof: vec![Proof {
+                    kind: ProofKind::Test,
+                    what: "cargo test passes in the run image".into(),
+                }],
+                brief: "mkdir -p src\nprintf 'pub fn ok() -> bool { true }\\n' > src/lib.rs\ngit add src/lib.rs\ngit commit -qm add-lib\nprintf 'result: done\\nstands: Tests pass.\\nnext: Review it.\\nproof 1: passed 2, failed 0, by cargo test\\n' > RESULT.md\n",
+                ..Default::default()
+            },
+        )
+        .await;
+    let _runner = h.runner(
+        "machine",
+        &token,
+        1,
+        &[
+            "--container-image",
+            "lina-slot:test",
+            "--container-runtime",
+            runtime.to_str().unwrap(),
+        ],
+    );
+    let (run_state, cause, ..) = super::eventually("check terminal state", async || {
+        let (state, cause, exit_code, result, head) = super::run_info(&h.store, run).await;
+        matches!(state.as_str(), "proven" | "unverified" | "rejected")
+            .then_some((state, cause, exit_code, result, head))
+    })
+    .await;
+    let node_dir = h.dir("machine");
+    let task_root = h.task_dir("machine", task);
+    let obs: Option<Value> = h
+        .shared(async |tx| {
+            Ok(tx
+                .query_opt(
+                    "SELECT observation FROM goals.run_checks WHERE run_id = $1",
+                    &[&run.0],
+                )
+                .await?
+                .map(|row| row.get(0)))
+        })
+        .await;
+    assert_eq!(run_state, "unverified", "cause={cause} obs={obs:?}");
+    assert_eq!(cause, "exit: the pushed branch needs review");
+    assert_eq!(obs, Some(passed()));
+    assert!(missing(&h, run).await.is_empty());
+    let reviewer = super::AgentId::new("alpha");
+    assert!(
+        h.shared(async |tx| {
+            goals::run_verdict(tx, run, &reviewer, goals::Verdict::Accepted, "review").await
+        })
+        .await,
+        "code task with cargo test check must be accepted after container check passes"
+    );
+    let run_log = fs::read_to_string(&log).unwrap();
+    let check_prefix = format!("create --name lina-check-{}-", run.0);
+    let create_line = run_log
+        .lines()
+        .find(|line| line.starts_with(&check_prefix))
+        .unwrap_or_else(|| panic!("expected check container create in log:\n{run_log}"));
+    let node_id = super::owner::node_id_for_folder(&node_dir);
+    for expected in [
+        format!("--label lina.run={}", run.0),
+        format!("--label lina.goal={}", goal.0),
+        format!("--label lina.node={node_id}"),
+        "--network none".to_owned(),
+        "--cap-drop ALL".to_owned(),
+        "--security-opt no-new-privileges".to_owned(),
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+        format!(
+            "target={}",
+            fs::canonicalize(task_root.join("work")).unwrap().display()
+        ),
+        "cargo test".to_owned(),
+    ] {
+        assert!(
+            create_line.contains(&expected),
+            "missing `{expected}` in `{create_line}`"
+        );
+    }
+    assert!(
+        !create_line.contains("-e PATH="),
+        "check container must inherit image PATH: {create_line}"
+    );
+    for forbidden in [
+        "state.json".to_owned(),
+        "brief.md".to_owned(),
+        "secrets".to_owned(),
+        "outbound".to_owned(),
+        "fetch.sock".to_owned(),
+        "answers".to_owned(),
+        format!(
+            "source={},",
+            fs::canonicalize(&task_root).unwrap().display()
+        ),
+        format!(
+            "target={},",
+            fs::canonicalize(&task_root).unwrap().display()
+        ),
+    ] {
+        assert!(
+            !create_line.contains(&forbidden),
+            "check container must not mount `{forbidden}`: {create_line}"
+        );
+    }
+    let work = task_root.join("work");
+    let check_tmpdir = fs::read_to_string(work.join("check-tmpdir")).unwrap();
+    let check_home = fs::read_to_string(work.join("check-home")).unwrap();
+    let check_tmpdir = std::path::Path::new(check_tmpdir.trim());
+    let check_home = std::path::Path::new(check_home.trim());
+    assert!(!check_tmpdir.exists(), "private TMPDIR must be removed");
+    assert!(!check_home.exists(), "private HOME must be removed");
+    assert_eq!(check_tmpdir.parent(), check_home.parent());
+    assert!(
+        !fs::read_dir(&state)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("lina-check-")),
+        "check container must be removed after the check finishes"
+    );
+    let _ = machine;
+}
+
 fn resources() -> Value {
     json!({"class_key": "cargo test", "peak_anon_mib": 1732, "cpu_secs": 4.25, "wall_secs": 2.5})
 }

@@ -18,7 +18,7 @@ async fn check(work: &Path, spec: Value) -> Reading {
 
 async fn check_kept(work: &Path, kept: &[PathBuf], spec: Value) -> Reading {
     let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
-    observe(work, kept, &Runtimes::default(), &condition)
+    observe(work, kept, &Runtimes::default(), &condition, &Target::Host)
         .await
         .0
 }
@@ -324,6 +324,7 @@ async fn a_command_starts_an_installed_runtime_by_name_and_reads_nothing_beside_
             &kept,
             &Runtimes::on(OsStr::new(""), path.as_os_str(), &kept),
             &condition,
+            &Target::Host,
         )
         .await
         .0
@@ -379,7 +380,8 @@ async fn assert_listener_check(work: &Path, probe: &str, stdout: &str) {
         "argv": ["python3", "-c", probe], "timeout_secs": 5, "stdout": stdout
     }});
     let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
-    let (reading, failure) = observe(work, &[], &Runtimes::default(), &condition).await;
+    let (reading, failure) =
+        observe(work, &[], &Runtimes::default(), &condition, &Target::Host).await;
     let required = std::env::var("LINA_REQUIRE_NETNS").as_deref() == Ok("1");
     if unsealed() {
         assert_eq!(
@@ -516,7 +518,14 @@ except PermissionError as error:
         "timeout_secs": 12, "stdout": "ok"
     }});
     let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
-    let (reading, failure) = observe(work.path(), &[], &Runtimes::default(), &condition).await;
+    let (reading, failure) = observe(
+        work.path(),
+        &[],
+        &Runtimes::default(),
+        &condition,
+        &Target::Host,
+    )
+    .await;
     println!("make: {reading:?}, network: {failure:?}");
     assert_eq!(
         reading,
@@ -551,7 +560,14 @@ async fn refused_unshare_denies_all_sockets_and_explains_the_verdict() {
     let spec = json!({"command": {"argv": ["python3", "-c", DENIED_SOCKETS], "timeout_secs": 5}});
     let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
     refuse_unshare();
-    let (reading, failure) = observe(work.path(), &[], &Runtimes::default(), &condition).await;
+    let (reading, failure) = observe(
+        work.path(),
+        &[],
+        &Runtimes::default(),
+        &condition,
+        &Target::Host,
+    )
+    .await;
     let submitted = reading.with_network_failure(failure);
     assert_eq!(
         evaluate(&condition, &Observation::Node(&submitted)),
@@ -640,7 +656,14 @@ with open('results', 'w') as out:
     }});
     let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
     refuse_unshare();
-    let (reading, failure) = observe(work.path(), &[], &Runtimes::default(), &condition).await;
+    let (reading, failure) = observe(
+        work.path(),
+        &[],
+        &Runtimes::default(),
+        &condition,
+        &Target::Host,
+    )
+    .await;
     assert!(peer.try_wait().unwrap().is_none());
     peer.kill().await.unwrap();
     let results = fs::read_to_string(work.path().join("results"));
@@ -740,4 +763,342 @@ async fn a_node_folder_the_command_could_read_refuses_the_command() {
         check_kept(work.path(), &[PathBuf::from("/etc")], spec).await,
         Reading::Unavailable { .. }
     ));
+}
+
+fn fake_check_runtime(dir: &Path, node_root: &Path, run: uuid::Uuid) -> PathBuf {
+    let state = dir.join("state");
+    let image_bin = dir.join("image-bin");
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(&image_bin).unwrap();
+    let ledger = node_root.join("ledger.jsonl");
+    let log = dir.join("rt.log");
+    let body = format!(
+        r#"#!/bin/sh
+set -eu
+STATE="{state}"
+LOG="{log}"
+LEDGER="{ledger}"
+IMAGE_BIN="{image_bin}"
+for arg in "$@"; do
+  if [ "$arg" = "--help" ]; then
+    echo "  --label list"
+    exit 0
+  fi
+done
+if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  printf 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n{{}}\n'
+  exit 0
+fi
+if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "inspect" ]; then
+  printf '{run}\n'
+  exit 0
+fi
+printf '%s\n' "$*" >> "$LOG"
+cmd="${{1:-}}"
+shift || true
+case "$cmd" in
+  create)
+    test -s "$LEDGER"
+    name=""
+    workdir=""
+    env_file="$STATE/.env.$$"
+    : > "$env_file"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --name) name="$2"; shift 2 ;;
+        --workdir) workdir="$2"; shift 2 ;;
+        -e) printf '%s\n' "$2" >> "$env_file"; shift 2 ;;
+        --label|--memory|--cpus|--user|--network|--cap-drop|--security-opt|--mount) shift 2 ;;
+        --pull=*|--init|--interactive|-i) shift ;;
+        *) shift; break ;;
+      esac
+    done
+    printf '%s\n' "$workdir" > "$STATE/$name.workdir"
+    mv "$env_file" "$STATE/$name.env"
+    : > "$STATE/$name.cmd"
+    for arg in "$@"; do
+      printf '%s\n' "$arg" >> "$STATE/$name.cmd"
+    done
+    ;;
+  start)
+    name=""
+    for arg in "$@"; do
+      case "$arg" in
+        -*) ;;
+        *) name="$arg" ;;
+      esac
+    done
+    workdir=$(cat "$STATE/$name.workdir")
+    if [ -d "$workdir" ]; then cd "$workdir"; fi
+    while IFS= read -r kv; do
+      [ -n "$kv" ] || continue
+      export "$kv"
+    done < "$STATE/$name.env"
+    PATH="$IMAGE_BIN:$PATH"
+    export PATH
+    set --
+    while IFS= read -r arg; do
+      set -- "$@" "$arg"
+    done < "$STATE/$name.cmd"
+    exec "$@"
+    ;;
+  rm)
+    [ "${{1:-}}" = "-f" ] && shift
+    name="$1"
+    printf 'removed %s\n' "$name" >> "$STATE/removed"
+    rm -f "$STATE/$name.workdir" "$STATE/$name.env" "$STATE/$name.cmd"
+    ;;
+esac
+"#,
+        state = state.display(),
+        log = log.display(),
+        ledger = ledger.display(),
+        image_bin = image_bin.display(),
+        run = run,
+    );
+    let bin = dir.join("fake-rt");
+    script(dir, "fake-rt", &body);
+    bin
+}
+
+fn container_target(
+    node_root: &Path,
+    runtime: PathBuf,
+    image: &str,
+    owner: Owner,
+    volume: Option<String>,
+) -> Target {
+    Target::Container(ContainerTarget {
+        node_root: node_root.to_path_buf(),
+        config: ContainerConfig {
+            image: image.to_owned(),
+            runtime: Some(runtime),
+            memory_mib: 512,
+            cpus: 1.0,
+        },
+        owner,
+        volume,
+    })
+}
+
+async fn check_with(work: &Path, target: &Target, spec: Value) -> Reading {
+    let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
+    observe(work, &[], &Runtimes::default(), &condition, target)
+        .await
+        .0
+}
+
+#[tokio::test]
+async fn container_command_runs_in_the_pinned_image_with_check_limits() {
+    let root = TempDir::new("check-container");
+    let node_root = root.path().join("node");
+    let work = node_root.join("tasks/task/work");
+    fs::create_dir_all(&work).unwrap();
+    write(&node_root.join("state.json"), r#"{"token":"secret"}"#);
+    let run = uuid::Uuid::new_v4();
+    let goal = uuid::Uuid::new_v4();
+    let near_expiry = slot::unix_now() + 1;
+    let owner = Owner::new(run, Some(goal), near_expiry).unwrap();
+    let rt = fake_check_runtime(root.path(), &node_root, run);
+    script(
+        &root.path().join("image-bin"),
+        "cargo",
+        "#!/bin/sh\nset -eu\nprintf '%s' \"$TMPDIR\" > check-tmp\nprintf '%s' \"$HOME\" > check-home\nprintf 'test result: ok'\n",
+    );
+    script(&work, "fail-second", "#!/bin/sh\ntouch second\nexit 2\n");
+    let target = container_target(
+        &node_root,
+        rt,
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        owner,
+        None,
+    );
+    let spec = json!({"command": {
+        "argv": ["cargo", "test"],
+        "then": [["./fail-second"], ["touch", "third"]],
+        "timeout_secs": 10,
+        "stdout": "test result: ok"
+    }});
+    let reading = check_with(&work, &target, spec).await;
+    assert_eq!(
+        reading,
+        Reading::Command {
+            exit_code: Some(2),
+            stdout_matches: true,
+        }
+    );
+    assert!(work.join("second").exists());
+    assert!(!work.join("third").exists());
+
+    let tmp_path = PathBuf::from(fs::read_to_string(work.join("check-tmp")).unwrap());
+    let home_path = PathBuf::from(fs::read_to_string(work.join("check-home")).unwrap());
+    assert!(!tmp_path.exists() && !home_path.exists());
+    assert_eq!(tmp_path.parent(), home_path.parent());
+
+    let rt_log = fs::read_to_string(root.path().join("rt.log")).unwrap();
+    let creates: Vec<_> = rt_log
+        .lines()
+        .filter(|l| l.starts_with("create "))
+        .collect();
+    assert_eq!(creates.len(), 2, "{rt_log}");
+    let first = creates[0];
+    for expected in [
+        format!("--label lina.run={run}"),
+        format!("--label lina.goal={goal}"),
+        format!(
+            "--label lina.node={}",
+            crate::owner::node_id_for_folder(&node_root)
+        ),
+        "--network none".to_owned(),
+        "--cap-drop ALL".to_owned(),
+        "--security-opt no-new-privileges".to_owned(),
+        "--pull=never".to_owned(),
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+    ] {
+        assert!(
+            first.contains(&expected),
+            "missing `{expected}` in `{first}`"
+        );
+    }
+    assert!(!first.contains("-e PATH="), "{first}");
+    assert!(!first.contains("state.json"), "{first}");
+    let expires: i64 = first
+        .split("--label lina.expires=")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        expires >= near_expiry + 150,
+        "expires={expires} near_expiry={near_expiry}"
+    );
+
+    let removed = fs::read_to_string(root.path().join("state/removed")).unwrap();
+    assert_eq!(removed.lines().count(), 2, "{removed}");
+
+    let missing = json!({"command": {"argv": ["missing-tool"], "timeout_secs": 5}});
+    assert_eq!(
+        check_with(&work, &target, missing).await,
+        Reading::Unavailable {
+            reason: "the command program is unavailable".into(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn container_command_mounts_warm_cache_volume_when_the_run_used_one() {
+    let root = TempDir::new("check-container-warm");
+    let node_root = root.path().join("node");
+    let work = node_root.join("tasks/task/work");
+    fs::create_dir_all(&work).unwrap();
+    let run = uuid::Uuid::new_v4();
+    let goal = uuid::Uuid::new_v4();
+    let owner = Owner::new(run, Some(goal), slot::unix_now() + 300).unwrap();
+    let rt = fake_check_runtime(root.path(), &node_root, run);
+    let target = container_target(
+        &node_root,
+        rt,
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        owner,
+        Some("lina-warm-test".into()),
+    );
+    let spec = json!({"command": {
+        "argv": ["printenv", "CARGO_HOME"],
+        "timeout_secs": 5,
+        "stdout": "^/lina-cache/cargo\n$"
+    }});
+    assert_eq!(
+        check_with(&work, &target, spec).await,
+        Reading::Command {
+            exit_code: Some(0),
+            stdout_matches: true,
+        }
+    );
+    let rt_log = fs::read_to_string(root.path().join("rt.log")).unwrap();
+    let create = rt_log.lines().find(|l| l.starts_with("create ")).unwrap();
+    for expected in [
+        "--mount type=volume,source=lina-warm-test,target=/lina-cache,volume-nocopy",
+        "--workdir /lina-work",
+        "target=/lina-work",
+        "-e CARGO_HOME=/lina-cache/cargo",
+        "-e CARGO_TARGET_DIR=/lina-cache/target",
+    ] {
+        assert!(
+            create.contains(expected),
+            "missing `{expected}` in `{create}`"
+        );
+    }
+}
+
+#[tokio::test]
+async fn container_command_refuses_symlinks_unavailable_target_timeout_and_excess_output() {
+    let root = TempDir::new("check-container-limits");
+    let node_root = root.path().join("node");
+    let work = node_root.join("tasks/task/work");
+    let linked = node_root.join("tasks/task/linked");
+    fs::create_dir_all(&work).unwrap();
+    symlink(&work, &linked).unwrap();
+    let run = uuid::Uuid::new_v4();
+    let goal = uuid::Uuid::new_v4();
+    let owner = Owner::new(run, Some(goal), slot::unix_now() + 300).unwrap();
+    let rt = fake_check_runtime(root.path(), &node_root, run);
+    let target = container_target(
+        &node_root,
+        rt,
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        owner,
+        None,
+    );
+    assert!(matches!(
+        check_with(
+            &linked,
+            &target,
+            json!({"command": {"argv": ["touch", "never"], "timeout_secs": 5}})
+        )
+        .await,
+        Reading::Unavailable { .. }
+    ));
+    assert!(!root.path().join("rt.log").exists());
+
+    assert_eq!(
+        check_with(
+            &work,
+            &Target::ContainerUnavailable,
+            json!({"command": {"argv": ["echo", "ok"], "timeout_secs": 5, "stdout": "ok"}})
+        )
+        .await,
+        Reading::Unavailable {
+            reason: "the run's container image is unavailable after restart".into(),
+        }
+    );
+
+    let excess = check_with(
+        &work,
+        &target,
+        json!({"command": {"argv": ["head", "-c", "65537", "/dev/zero"], "timeout_secs": 5}}),
+    )
+    .await;
+    assert_eq!(
+        excess,
+        Reading::Unavailable {
+            reason: "the command output exceeded 64 KiB".into(),
+        }
+    );
+    let timed_out = check_with(
+        &work,
+        &target,
+        json!({"command": {"argv": ["sleep", "10"], "timeout_secs": 1}}),
+    )
+    .await;
+    assert_eq!(
+        timed_out,
+        Reading::Unavailable {
+            reason: "the command timed out".into(),
+        }
+    );
+    let removed = fs::read_to_string(root.path().join("state/removed")).unwrap();
+    assert_eq!(removed.lines().count(), 2, "{removed}");
 }

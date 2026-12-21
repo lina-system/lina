@@ -24,8 +24,10 @@ use tokio::time::{self, Instant, timeout};
 use crate::drive::{Group, child_group};
 use crate::folder::{Folder, note};
 use crate::outbox::{self, Check, Phase};
+use crate::owner::Owner;
 use crate::protocol::Core;
 use crate::runtimes::{self, Runtimes};
+use crate::slot::{self, ContainerConfig, SlotContainer, SlotError, SlotMount, SlotSpec};
 use crate::{PAUSE, seal};
 
 #[cfg(target_os = "linux")]
@@ -73,12 +75,30 @@ const DEVICES: [&str; 5] = [
     "/dev/pts",
 ];
 
+#[derive(Clone)]
+pub struct ContainerTarget {
+    pub node_root: PathBuf,
+    pub config: ContainerConfig,
+    pub owner: Owner,
+    pub volume: Option<String>,
+}
+
+#[derive(Clone)]
+pub enum Target {
+    Host,
+    Container(ContainerTarget),
+    ContainerUnavailable,
+}
+
+const CHECK_OWNER_MIN_TTL_SECS: i64 = 180;
+
 pub async fn finish(
     core: &Core,
     run: uuid::Uuid,
     folder: &Folder,
     mut check: Check,
     file: Option<&Path>,
+    target: &Target,
 ) -> std::io::Result<()> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -95,7 +115,7 @@ pub async fn finish(
         },
         Phase::Ready => {
             check.advance(file, Phase::Started)?;
-            let Some(reading) = collect(folder, &check.request, until).await else {
+            let Some(reading) = collect(folder, &check.request, until, target).await else {
                 return outbox::clear(file);
             };
             check.advance(file, Phase::Observed(reading.clone()))?;
@@ -119,7 +139,12 @@ pub async fn finish(
     outbox::clear(file)
 }
 
-async fn collect(folder: &Folder, request: &Request, until: Instant) -> Option<Reading> {
+async fn collect(
+    folder: &Folder,
+    request: &Request,
+    until: Instant,
+    target: &Target,
+) -> Option<Reading> {
     let same_head = || {
         request
             .head
@@ -131,8 +156,11 @@ async fn collect(folder: &Folder, request: &Request, until: Instant) -> Option<R
     let installed = Runtimes::installed(&kept);
     let observation = match parse_condition(&request.spec) {
         Ok(Some(condition)) if fingerprint(&request.spec) == request.fingerprint && same_head() => {
-            match time::timeout_at(until, observe(&folder.work, &kept, &installed, &condition))
-                .await
+            match time::timeout_at(
+                until,
+                observe(&folder.work, &kept, &installed, &condition, target),
+            )
+            .await
             {
                 Ok((reading, failure)) if same_head() => reading.with_network_failure(failure),
                 Ok(_) => Reading::Unavailable {
@@ -153,6 +181,7 @@ async fn observe(
     kept: &[PathBuf],
     installed: &Runtimes,
     condition: &Condition,
+    target: &Target,
 ) -> (Reading, Option<String>) {
     let mut failure = None;
     let result = match condition {
@@ -164,12 +193,15 @@ async fn observe(
         } => {
             let limit = Duration::from_secs(timeout_secs.get().into()).min(COMMAND_LIMIT);
             timeout(limit, async {
-                let (mut code, stdout) = command(work, kept, installed, argv, &mut failure).await?;
+                let (mut code, stdout) =
+                    command(work, kept, installed, argv, target, &mut failure).await?;
                 for args in then {
                     if code != Some(0) {
                         break;
                     }
-                    code = command(work, kept, installed, args, &mut failure).await?.0;
+                    code = command(work, kept, installed, args, target, &mut failure)
+                        .await?
+                        .0;
                 }
                 Ok((code, stdout))
             })
@@ -438,6 +470,134 @@ fn sealed_command(
 }
 
 async fn command(
+    work: &Path,
+    kept: &[PathBuf],
+    installed: &Runtimes,
+    argv: &[String],
+    target: &Target,
+    failure: &mut Option<String>,
+) -> Result<(Option<i32>, String), &'static str> {
+    match target {
+        Target::Host => host_command(work, kept, installed, argv, failure).await,
+        Target::Container(target) => container_command(work, target, argv).await,
+        Target::ContainerUnavailable => {
+            Err("the run's container image is unavailable after restart")
+        }
+    }
+}
+
+async fn container_command(
+    work: &Path,
+    target: &ContainerTarget,
+    argv: &[String],
+) -> Result<(Option<i32>, String), &'static str> {
+    if argv.is_empty() {
+        return Err("the command has no program");
+    }
+    let _dir = work_dir(work)?;
+    let abs_work = slot::absolute_mount_path(work);
+    // Keep `temp` declared before `slot` so the container is removed before its bind-mounted folder.
+    let temp = Temp::new()?;
+    let tmp = temp.0.join("tmp");
+    let home = temp.0.join("home");
+    for dir in [&tmp, &home] {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(dir)
+            .map_err(|_| "the node could not make a temp folder for the command")?;
+    }
+    let (workdir, warm_env) = if target.volume.is_some() {
+        (PathBuf::from(crate::warm::WORK), crate::warm::env())
+    } else {
+        (abs_work.clone(), Vec::new())
+    };
+    let mounts = vec![
+        SlotMount {
+            source: abs_work,
+            target: workdir.clone(),
+            readonly: false,
+        },
+        SlotMount {
+            source: temp.0.clone(),
+            target: temp.0.clone(),
+            readonly: false,
+        },
+    ];
+    let tmp_str = tmp.to_string_lossy().into_owned();
+    let mut env = vec![
+        ("HOME".to_owned(), home.to_string_lossy().into_owned()),
+        ("TMPDIR".to_owned(), tmp_str.clone()),
+        ("TEMP".to_owned(), tmp_str.clone()),
+        ("TMP".to_owned(), tmp_str),
+    ];
+    env.extend(warm_env);
+    let mut owner = target.owner.clone();
+    // Keep the container from expiring mid-check when the run finished close to its wall limit.
+    owner.expires = owner
+        .expires
+        .max(slot::unix_now().saturating_add(CHECK_OWNER_MIN_TTL_SECS));
+    let spec = SlotSpec {
+        reservation: None,
+        name: format!("lina-check-{}-{}", owner.run, uuid::Uuid::new_v4()),
+        image: target.config.image.clone(),
+        memory_mib: target.config.memory_mib,
+        cpus: target.config.cpus,
+        workdir,
+        mounts,
+        env,
+        secret_env: Vec::new(),
+        gpu: None,
+        user: Some(slot::current_uid_gid()),
+        command: argv.to_vec(),
+    };
+    let node_root = target.node_root.clone();
+    let config = target.config.clone();
+    let volume = target.volume.clone();
+    let slot = tokio::task::spawn_blocking(move || {
+        SlotContainer::create_check(&node_root, &config, &owner, &spec, volume.as_deref())
+    })
+    .await
+    .map_err(|_| "the command container could not start")?
+    .map_err(|err| match err {
+        SlotError::NoRuntime => "the container runtime is unavailable",
+        _ => "the command container could not start",
+    })?;
+    let mut child = slot
+        .start_command()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| "the command could not start")?;
+    let mut bytes = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .expect("piped stdout")
+        .take(OUTPUT_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await;
+    if read.is_err() {
+        drop(child);
+        slot.remove_async().await;
+        return Err("the command output could not be read");
+    }
+    if bytes.len() > OUTPUT_LIMIT {
+        drop(child);
+        slot.remove_async().await;
+        return Err("the command output exceeded 64 KiB");
+    }
+    let status = child.wait().await;
+    slot.remove_async().await;
+    let status = status.map_err(|_| "the command exit status was unavailable")?;
+    if status.code() == Some(127) && bytes.is_empty() {
+        return Err("the command program is unavailable");
+    }
+    Ok((status.code(), String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+async fn host_command(
     work: &Path,
     kept: &[PathBuf],
     installed: &Runtimes,

@@ -2021,6 +2021,7 @@ pub async fn drive(
     } else {
         None
     };
+    let check_volume = volume.clone();
     let led = ties.led;
     let samples = container.and_then(|_| Samples::for_run(&run_temp.tmp, &given));
     let wall = Instant::now() + limits.wall;
@@ -2177,15 +2178,30 @@ pub async fn drive(
         return prepare(stop, false, report).await;
     }
     let pending = prepare(stop, true, report).await?;
+    let check_target = match pinned_container.as_ref() {
+        Some(config) => check::Target::Container(check::ContainerTarget {
+            node_root: node_root.clone(),
+            config: config.clone(),
+            owner: owner.clone(),
+            volume: check_volume.clone(),
+        }),
+        None => check::Target::Host,
+    };
     let mut last_attempt = false;
     loop {
         match pending.deliver(core).await {
             Ok(request) => {
                 // Poll drops the old claim on entry to checking. Only the check deadline applies now.
                 if let Some(request) = request
-                    && let Err(e) =
-                        check::finish(core, held.run, &folder, request, pending.file.as_deref())
-                            .await
+                    && let Err(e) = check::finish(
+                        core,
+                        held.run,
+                        &folder,
+                        request,
+                        pending.file.as_deref(),
+                        &check_target,
+                    )
+                    .await
                 {
                     note(&folder.log, e);
                 }
@@ -2195,7 +2211,7 @@ pub async fn drive(
         }
         if last_attempt {
             if let Some(file) = pending.file {
-                crate::outbox::retry(&node_root, core, file);
+                crate::outbox::retry(&node_root, core, file, check_target);
             }
             return None;
         }
