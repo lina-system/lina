@@ -1142,8 +1142,10 @@ async fn reembed_coverage_ignores_ended_and_replaced_lines_and_switches_index() 
 }
 
 #[tokio::test]
-async fn reembed_skips_read_only_group_rows_across_all_source_kinds() {
-    let db = support::database("reembed_group_rows");
+async fn reembed_preserves_serving_model_for_unmigrated_group_rows_and_migrates_roster_rows() {
+    // 1. Indexed group rows cannot be written via lina_current_person(), so reembed must keep
+    //    the serving model and every stored vector intact instead of switching globally.
+    let db = support::database("reembed_group_preserve");
     let owner = orchard(&db).await;
     let owner_pid: i64 = owner
         .query_one("SELECT person_id FROM memory.people WHERE owner", &[])
@@ -1172,13 +1174,13 @@ async fn reembed_skips_read_only_group_rows_across_all_source_kinds() {
              INSERT INTO talk.conversations (conversation_id, agent_id, holder, kind, system_prompt)
                  VALUES ('00000000-0000-0000-0000-000000000145', 'alpha', '{group_holder}', 'app', 'x');
              INSERT INTO talk.messages (uid, source, agent_id, holder, scope, role, speaker, grade, content, content_sha256, ts)
-                 VALUES ('alpha:group-msg', 'agent', 'alpha', '{group_holder}', 'agent', 'user', 'owner', 'owner', 'SKIP_GROUP_MSG', 'x', now());
+                 VALUES ('alpha:group-msg', 'agent', 'alpha', '{group_holder}', 'agent', 'user', 'owner', 'owner', 'GROUP_MSG', 'x', now());
              INSERT INTO memory.summaries (agent_id, holder, conversation_id, depth, from_turn, to_turn, text)
-                 VALUES ('alpha', '{group_holder}', '00000000-0000-0000-0000-000000000145', 0, 1, 1, 'SKIP_GROUP_SUM');
+                 VALUES ('alpha', '{group_holder}', '00000000-0000-0000-0000-000000000145', 0, 1, 1, 'GROUP_SUM');
              INSERT INTO memory.pages (slug, agent_id, holder, type, title, compiled_truth)
-                 VALUES ('group-embed-page', '*', '{group_holder}', 'concept', 'SKIP_GROUP_PAGE', 'SKIP_GROUP_PAGE');
+                 VALUES ('group-embed-page', '*', '{group_holder}', 'concept', 'GROUP_PAGE', 'GROUP_PAGE');
              INSERT INTO memory.lines (agent_id, holder, page_slug, at, grade, text)
-                 VALUES ('*', '{group_holder}', 'group-embed-page', current_date, 'owner', 'SKIP_GROUP_LINE');
+                 VALUES ('*', '{group_holder}', 'group-embed-page', current_date, 'owner', 'GROUP_LINE');
              INSERT INTO memory.embeddings (kind, item_id, agent_id, holder, model, dim, embedding)
                  SELECT 'msg', message_id, agent_id, holder, 'previous', 1024,
                      (SELECT array_agg((n = 1)::int::real ORDER BY n)::vector FROM generate_series(1, 1024) AS n)
@@ -1203,29 +1205,70 @@ async fn reembed_skips_read_only_group_rows_across_all_source_kinds() {
     gateway.embeddings(|_| Some(vec![1.0; 2048]));
     let output = reembed(&db, &gateway);
     assert!(
-        output.status.success(),
+        !output.status.success(),
+        "reembed unexpectedly succeeded with unmigrated group vectors"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("group holder") && stderr.contains("unchanged"),
+        "unexpected stderr: {stderr}"
+    );
+    let (_, _, model, width) = indexes(&owner).await;
+    assert_eq!((model.as_str(), width), ("previous", 1024));
+    let group_vecs: i64 = owner
+        .query_one(
+            "SELECT count(*) FROM memory.embeddings WHERE holder = $1 AND model = 'previous'",
+            &[&group_holder],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(group_vecs, 4);
+
+    // 2. Indexed roster rows migrate cleanly alongside owner rows under their own holder.
+    let db_r = support::database("reembed_roster_holders");
+    let owner_r = orchard(&db_r).await;
+    let roster_pid: i64 = owner_r
+        .query_one(
+            "INSERT INTO memory.people (name, owner) VALUES ('Second Person', false) RETURNING person_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let roster_holder = format!("roster:{roster_pid}");
+    owner_r
+        .batch_execute(&format!(
+            "{}
+             INSERT INTO talk.messages (uid, source, agent_id, holder, scope, role, speaker, grade, content, content_sha256, ts)
+                 VALUES ('alpha:roster-msg', 'agent', 'alpha', '{roster_holder}', 'agent', 'user', 'owner', 'owner', 'ROSTER_MSG', 'x', now());
+             INSERT INTO memory.embeddings (kind, item_id, agent_id, holder, model, dim, embedding)
+                 SELECT 'msg', message_id, agent_id, holder, 'previous', 1024,
+                     (SELECT array_agg((n = 1)::int::real ORDER BY n)::vector FROM generate_series(1, 1024) AS n)
+                 FROM talk.messages WHERE holder = '{roster_holder}';",
+            index(PREVIOUS, "previous", 1, "true")
+        ))
+        .await
+        .unwrap();
+    let gw_r = Magpie::start(vec![]);
+    gw_r.embeddings(|_| Some(vec![1.0; 2048]));
+    let out_r = reembed(&db_r, &gw_r);
+    assert!(
+        out_r.status.success(),
         "{}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&out_r.stderr)
     );
-    let sent: Vec<String> = gateway
-        .embedding_requests()
+    let (_, _, model_r, width_r) = indexes(&owner_r).await;
+    assert_eq!((model_r.as_str(), width_r), ("next", 2048));
+    let by_holder: Vec<(String, i64)> = owner_r
+        .query(
+            "SELECT holder, count(*) FROM memory.embeddings_2048 WHERE model = 'next' GROUP BY holder ORDER BY holder",
+            &[],
+        )
+        .await
+        .unwrap()
         .into_iter()
-        .map(|r| r.body["input"].to_string())
+        .map(|r| (r.get(0), r.get(1)))
         .collect();
-    for needle in [
-        "SKIP_GROUP_MSG",
-        "SKIP_GROUP_SUM",
-        "SKIP_GROUP_LINE",
-        "SKIP_GROUP_PAGE",
-    ] {
-        assert!(
-            sent.iter().all(|s| !s.contains(needle)),
-            "read-only group row {needle} sent during reembed: {sent:?}"
-        );
-    }
-    let (_, current_msgs, model, width) = indexes(&owner).await;
-    assert_eq!(
-        (current_msgs, model.as_str(), width),
-        (fruit(&[1, 2, 3, 4]), "next", 2048)
-    );
+    assert_eq!(by_holder, vec![("owner".to_owned(), 4), (roster_holder, 1)]);
 }

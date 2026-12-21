@@ -699,7 +699,7 @@ async fn two_people_create_and_remember_same_subject_independently() {
 
 #[tokio::test]
 async fn roster_briefing_and_consolidation_use_active_person_and_skip_group_pages() {
-    use lina_core::memory::{Consolidate, Promote, Refiner, briefing};
+    use lina_core::memory::{Consolidate, Person, Promote, Refiner, Summary, briefing};
     use lina_core::store::{AgentId, Store};
 
     let (db, o) = open_owner("holder_briefing_consolidate").await;
@@ -747,10 +747,53 @@ async fn roster_briefing_and_consolidation_use_active_person_and_skip_group_page
         &[&s.shared_group],
     )
     .await;
+    // Give shared_group a completed conversation with an owner message and 4 contiguous summaries
+    // so Summary::NIGHT and Person must skip read-only group conversations instead of looping.
+    let group_conv: Uuid = one(
+        &o,
+        "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND holder = $1 AND kind = 'app'",
+        &[&s.shared_group],
+    )
+    .await;
+    for i in 1..=5_i64 {
+        let row = o
+            .query_one(
+                "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, ended_at)
+                 VALUES (gen_random_uuid(), 'alpha', $1, 'complete', 'test-model', 'medium', now() - interval '2 hours')
+                 RETURNING turn_id, seq",
+                &[&group_conv],
+            )
+            .await
+            .unwrap();
+        let tid: Uuid = row.get(0);
+        let seq: i64 = row.get(1);
+        run(
+            &o,
+            "INSERT INTO talk.messages (uid, source, agent_id, holder, conversation_id, session_id, turn_id, scope, role, speaker, grade, content, content_sha256, ts)
+             VALUES ($1, 'agent', 'alpha', $2, $3::text, $3::text, $4, 'agent', 'user', 'owner', 'owner', $5, 'x', now() - interval '2 hours')",
+            &[
+                &format!("alpha:grp-turn-{i}"),
+                &s.shared_group,
+                &group_conv.to_string(),
+                &tid,
+                &format!("group conversation message {i} with enough text for person refinement"),
+            ],
+        )
+        .await;
+        if (2..=4).contains(&i) {
+            run(
+                &o,
+                "INSERT INTO memory.summaries (agent_id, holder, conversation_id, depth, from_turn, to_turn, text)
+                 VALUES ('alpha', $1, $2, 0, $3, $3, $4)",
+                &[&s.shared_group, &group_conv, &seq, &format!("group summary {i}")],
+            )
+            .await;
+        }
+    }
 
     let store = Store::connect(&db.app_dsn(), 1).await.unwrap();
     let alpha = AgentId::new("alpha");
-    let (joined, next_ok, promote_none) = store
+    let (joined, next_ok, promote_none, summary_none, person_none) = store
         .scoped(&alpha, async |tx| {
             tx.execute(
                 "SELECT set_config('lina.holder', $1, true)",
@@ -761,7 +804,15 @@ async fn roster_briefing_and_consolidation_use_active_person_and_skip_group_page
             let joined = rendered.sections().join("\n\n");
             let next = Consolidate::default().next(tx).await?;
             let promote = Promote::default().next(tx).await?;
-            Ok((joined, next.is_some(), promote.is_none()))
+            let summary = Summary::NIGHT.next(tx).await?;
+            let person = Person::NIGHT.next(tx).await?;
+            Ok((
+                joined,
+                next.is_some(),
+                promote.is_none(),
+                summary.is_none(),
+                person.is_none(),
+            ))
         })
         .await
         .unwrap();
@@ -781,6 +832,14 @@ async fn roster_briefing_and_consolidation_use_active_person_and_skip_group_page
     assert!(
         promote_none,
         "promote selected read-only group external line"
+    );
+    assert!(
+        summary_none,
+        "summary selected read-only group conversation"
+    );
+    assert!(
+        person_none,
+        "person refiner selected read-only group conversation"
     );
     let group_compiled: String = one(
         &o,
