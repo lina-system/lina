@@ -1058,6 +1058,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		} catch {
 			return undefined;
 		}
+		if (this.session.hostedSubagents?.detachTask) return undefined;
 		const detached =
 			cfgAsyncEnabled.get(this.session.settings) && this.session.asyncJobManager !== undefined && !blocking;
 		const agentId = await this.#outputManager().allocate(spawn.name?.trim() || generateTaskName());
@@ -1343,46 +1344,111 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			};
 		};
 
-		const started: Array<{ agentId: string; jobId: string }> = [];
 		const failedSchedules: string[] = [];
-		for (const spawn of asyncSpawns) {
-			try {
-				const jobId = this.#registerSpawnJob({
-					manager,
-					toolCallId,
-					spawnParams: spawnParamsFor(params, spawn.item, defaultAgent),
-					agentId: spawn.agentId,
-					run: spawn.run,
-					progress: spawn.progress,
-					ircEnabled,
-					buildDetails: buildAsyncDetails,
-					onUpdate,
-				});
-				if (started.length === 0) primaryJobId = jobId;
-				started.push({ agentId: spawn.agentId, jobId });
-				this.#setWakeJobSink(manager, jobId, spawn.agentId, update => {
-					wakeRuns.set(spawn.agentId, update);
-					onUpdate?.({ content: [{ type: "text", text: update.text }], details: buildAsyncDetails(update.jobId) });
-				});
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				// An adopted run already executes; without its job nothing would own it.
-				spawn.run?.discard(`background job registration failed: ${message}`);
-				failedSchedules.push(`${spawn.agentId}: ${message}`);
-				spawn.progress.status = "failed";
+		const detachTask = this.session.hostedSubagents?.detachTask;
+		if (detachTask) {
+			const detached: string[] = [];
+			const sharedContext = this.#isBatchEnabled() ? params.context?.trim() || "" : "";
+			for (const spawn of asyncSpawns) {
+				spawn.run?.discard("detached task delegated to host");
+				const spawnParams = spawnParamsFor(params, spawn.item, defaultAgent);
+				const label = spawn.item.name?.trim() || spawn.progress.agent;
+				try {
+					const reply = await detachTask(
+						{
+							call: toolCallId,
+							label,
+							task: spawnAssignment(spawn.item),
+							context: sharedContext,
+							...(spawnParams.agent ? { agent: spawnParams.agent } : {}),
+							...(spawnParams.size ? { size: spawnParams.size } : {}),
+						},
+						signal,
+					);
+					if (reply.error !== undefined) {
+						spawn.run?.discard(`detached task refused: ${reply.error}`);
+						failedSchedules.push(`${label}: ${reply.error}`);
+						spawn.progress.status = "failed";
+					} else {
+						spawn.progress.status = "running";
+						detached.push(label);
+					}
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					spawn.run?.discard(`detached task failed: ${message}`);
+					failedSchedules.push(`${label}: ${message}`);
+					spawn.progress.status = "failed";
+				}
+			}
+			if (syncSpawns.length === 0) {
+				if (detached.length === 0) {
+					return {
+						content: [
+							{
+								type: "text",
+								text: `Failed to start detached work: ${failedSchedules.join("; ")}`,
+							},
+						],
+						details: { projectAgentsDir: null, results: [], totalDurationMs: 0 },
+					};
+				}
+				const refusal = failedSchedules.length > 0 ? ` Could not start: ${failedSchedules.join("; ")}.` : "";
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Started background work. Continue answering the person now; relevant results will arrive automatically when ready.${refusal}`,
+						},
+					],
+					details: { projectAgentsDir: null, results: [], totalDurationMs: 0 },
+				};
 			}
 		}
 
-		if (started.length === 0 && syncSpawns.length === 0) {
-			return {
-				content: [
-					{
-						type: "text",
-						text: `Failed to start background task job${failedSchedules.length === 1 ? "" : "s"}: ${failedSchedules.join("; ")}`,
-					},
-				],
-				details: { projectAgentsDir: null, results: [], totalDurationMs: 0 },
-			};
+		const started: Array<{ agentId: string; jobId: string }> = [];
+		if (!detachTask) {
+			for (const spawn of asyncSpawns) {
+				try {
+					const jobId = this.#registerSpawnJob({
+						manager,
+						toolCallId,
+						spawnParams: spawnParamsFor(params, spawn.item, defaultAgent),
+						agentId: spawn.agentId,
+						run: spawn.run,
+						progress: spawn.progress,
+						ircEnabled,
+						buildDetails: buildAsyncDetails,
+						onUpdate,
+					});
+					if (started.length === 0) primaryJobId = jobId;
+					started.push({ agentId: spawn.agentId, jobId });
+					this.#setWakeJobSink(manager, jobId, spawn.agentId, update => {
+						wakeRuns.set(spawn.agentId, update);
+						onUpdate?.({
+							content: [{ type: "text", text: update.text }],
+							details: buildAsyncDetails(update.jobId),
+						});
+					});
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					// An adopted run already executes; without its job nothing would own it.
+					spawn.run?.discard(`background job registration failed: ${message}`);
+					failedSchedules.push(`${spawn.agentId}: ${message}`);
+					spawn.progress.status = "failed";
+				}
+			}
+
+			if (started.length === 0 && syncSpawns.length === 0) {
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Failed to start background task job${failedSchedules.length === 1 ? "" : "s"}: ${failedSchedules.join("; ")}`,
+						},
+					],
+					details: { projectAgentsDir: null, results: [], totalDurationMs: 0 },
+				};
+			}
 		}
 
 		const scheduleFailureSummary =

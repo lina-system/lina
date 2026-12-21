@@ -343,6 +343,7 @@ mod tests {
         let magpie = Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         Services {
             app_tools: AppTools::All,
+            background: crate::talk::background::Background::default(),
             embed: magpie.embedding(),
             forge: None,
             home: PathBuf::new(),

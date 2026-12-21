@@ -329,6 +329,8 @@ struct Setup {
     presend_attempt: u32,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
+    /// Detached background notifications carried by this wake turn's opening message.
+    background_ids: Vec<Uuid>,
 }
 
 impl Setup {
@@ -874,6 +876,9 @@ pub async fn run(
                 held_outputs: initial_outputs,
                 deferred_read_lines: Vec::new(),
                 replacement: None,
+                sent_background: HashSet::new(),
+                wake_delivered: false,
+                server_access: host.servers.clone(),
             };
             let ended = match (c.converse(&host, stop).await, c.repeated.take()) {
                 (Ended::Stopped, Some(failure)) => Ended::Failed(failure),
@@ -1379,6 +1384,11 @@ async fn launch(
         worker_commands: false,
         browser: None,
         request_ids: false,
+        async_jobs: setup.kind == Kind::App
+            && !setup.reset_reply
+            && !setup.final_record
+            && !super::transfer_show::review(turn)
+            && setup.background_ids.is_empty(),
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {
         eprintln!("lina-core: making {}: {e}", setup.folder.display());
@@ -1577,6 +1587,11 @@ async fn setup(
         )
     };
     let talk = kind == Kind::App && row.get::<_, bool>(9);
+    let background_ids = if kind == Kind::App {
+        super::background::wake_ids(tx, turn.id).await?
+    } else {
+        Vec::new()
+    };
     // Expanded references and attachments belong in the prompt, not the language sample.
     let typed: Option<String> = row.get(13);
     Ok(Setup {
@@ -1608,6 +1623,7 @@ async fn setup(
         presend_attempt: 0,
         mcp: row.get(10),
         servers: Vec::new(),
+        background_ids,
     })
 }
 
@@ -1652,6 +1668,21 @@ struct Conversing<'a, 's> {
     held_outputs: Option<HeldOutputs>,
     deferred_read_lines: Vec<String>,
     replacement: Option<String>,
+    sent_background: HashSet<Uuid>,
+    wake_delivered: bool,
+    server_access: BTreeMap<String, Access>,
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn line_is_user_message(line: &str) -> bool {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .is_some_and(|v| v["type"] == "message" && v["message"]["role"] == "user")
 }
 
 impl<'a> Conversing<'a, '_> {
@@ -1662,6 +1693,11 @@ impl<'a> Conversing<'a, '_> {
     ) -> Ended {
         let (mut course, mut pending) = (Course::Running, 1u32);
         let mut pushes = self.services.steers.pushes();
+        let mut bg_pushes = self.services.background.subscribe();
+        if !self.setup.background_ids.is_empty() {
+            self.sent_background
+                .extend(self.setup.background_ids.iter().copied());
+        }
         let mut answers: FuturesUnordered<BoxFuture<'_, (Answer, Heard)>> = FuturesUnordered::new();
         let mut init_length = Length::Idle;
         match self.steers(&host.tools, false, &mut init_length).await {
@@ -1670,6 +1706,7 @@ impl<'a> Conversing<'a, '_> {
             }
             Err(failure) => return Ended::Failed(failure),
         }
+        self.push_background().await;
         let mut retries = Retries::default();
         let (mut again, mut length, mut held_waiting_for_answers) =
             (None::<Instant>, init_length, false);
@@ -1694,6 +1731,9 @@ impl<'a> Conversing<'a, '_> {
                     Ok(_) => {}
                     Err(failure) => return Ended::Failed(failure),
                 },
+                Ok(()) = bg_pushes.changed(), if course == Course::Running && self.setup.kind == Kind::App && self.setup.background_ids.is_empty() => {
+                    self.push_background().await;
+                }
                 () = tokio::time::sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => {
                     again = None;
                     match self.retry_or_relaunch(&host.tools, false).await {
@@ -1815,6 +1855,24 @@ impl<'a> Conversing<'a, '_> {
                         self.stream.piece(answer, &text);
                     }
                     Some(Report::Event(Event::Line(line))) => {
+                        if !self.setup.background_ids.is_empty()
+                            && !self.wake_delivered
+                            && line_is_user_message(&line)
+                        {
+                            self.wake_delivered = true;
+                            if let Err(err) = super::background::mark_delivered(
+                                &self.services.store,
+                                &self.turn.agent,
+                                self.turn.conversation,
+                                self.turn.id,
+                                &self.setup.background_ids,
+                                now_millis(),
+                            )
+                            .await
+                            {
+                                crate::store::report(&err);
+                            }
+                        }
                         self.stream.line(&line, &host.tools);
                         host.ended(&line).await;
                         if line_held {
@@ -1944,6 +2002,23 @@ impl<'a> Conversing<'a, '_> {
                         if let Some(id) = call.id { self.handle.counted(id); }
                     }
                     Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(read),
+                    Some(Report::Event(Event::DetachTask(req))) => {
+                        self.handle_detach(req).await;
+                    }
+                    Some(Report::Event(Event::BackgroundDelivered(delivered))) => {
+                        if let Err(err) = super::background::mark_delivered(
+                            &self.services.store,
+                            &self.turn.agent,
+                            self.turn.conversation,
+                            self.turn.id,
+                            &delivered.ids,
+                            delivered.delivered_at,
+                        )
+                        .await
+                        {
+                            crate::store::report(&err);
+                        }
+                    }
                     // A turn opens without `worker_activity`: the node is what keeps a part's moves (lina#166).
                     Some(Report::Event(Event::Noted { .. } | Event::Subagent(_) | Event::SubagentProgress(_) | Event::Retry(_) | Event::CommandDeclared { .. } | Event::CommandStarted { .. })) => {}
                     Some(Report::Event(Event::Held)) => {
@@ -2320,6 +2395,101 @@ impl<'a> Conversing<'a, '_> {
         Ok(1)
     }
 
+    async fn push_background(&mut self) {
+        if self.setup.kind != Kind::App || !self.setup.background_ids.is_empty() {
+            return;
+        }
+        let items = match super::background::pending_for_conversation(
+            &self.services.store,
+            &self.turn.agent,
+            self.turn.conversation,
+        )
+        .await
+        {
+            Ok(items) => items,
+            Err(err) => {
+                crate::store::report(&err);
+                return;
+            }
+        };
+        let fresh: Vec<frame::BackgroundItem> = items
+            .into_iter()
+            .filter(|item| self.sent_background.insert(item.id))
+            .collect();
+        if !fresh.is_empty() {
+            self.handle.background_result(fresh);
+        }
+    }
+
+    async fn handle_detach(&mut self, req: frame::DetachTask) {
+        let eligible = self.setup.kind == Kind::App
+            && !self.setup.reset_reply
+            && !self.setup.final_record
+            && !super::transfer_show::review(self.turn)
+            && self.setup.background_ids.is_empty();
+        if !eligible {
+            self.handle.detach_accepted(
+                req.id,
+                None,
+                Some("Detached subagents are not available in this turn.".to_owned()),
+            );
+            return;
+        }
+        if req.task.trim().is_empty() {
+            self.handle
+                .detach_accepted(req.id, None, Some("Detached task is empty.".to_owned()));
+            return;
+        }
+        let job_id = match super::background::start_job(
+            &self.services.store,
+            &self.turn.agent,
+            self.turn.conversation,
+            self.turn.id,
+            Some(&self.turn.message),
+            &req.call,
+            &req.label,
+        )
+        .await
+        {
+            Ok(id) => id,
+            Err(err) => {
+                crate::store::report(&err);
+                self.handle.detach_accepted(
+                    req.id,
+                    None,
+                    Some("Could not start detached work right now.".to_owned()),
+                );
+                return;
+            }
+        };
+        let env = super::background::DetachedEnv {
+            agent: self.turn.agent.clone(),
+            conversation_id: self.turn.conversation,
+            origin_turn_id: self.turn.id,
+            job_id,
+            system_prompt: self.setup.prompt.clone(),
+            model: self.setup.model.clone(),
+            effort: self.setup.effort.clone(),
+            window: self.setup.window,
+            subagent_models: self.setup.subagent_models.clone(),
+            folder: self.setup.folder.clone(),
+            role: self.setup.role.clone(),
+            servers: self.setup.servers.clone(),
+            access: self.server_access.clone(),
+            request: super::background::StartRequest {
+                call_id: req.call,
+                label: req.label,
+                task: req.task,
+                context: req.context,
+                agent: req.agent,
+                size: req.size,
+            },
+        };
+        let host_env = super::background::DetachedHost::capture(self.services, self.engine);
+        super::background::spawn_detached(host_env, env);
+        self.handle.detach_accepted(req.id, Some(job_id), None);
+    }
+
     async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
         let mut heard = if self.setup.kind == Kind::Goal {
             compact::user_texts(&compact::parsed_entries(&self.setup.goal_lines, 0))
@@ -2372,6 +2542,13 @@ impl<'a> Conversing<'a, '_> {
                 self.handle.say(steer.clone(), When::Now, None);
                 said += 1;
             }
+        }
+        self.sent_background.clear();
+        if !self.setup.background_ids.is_empty() {
+            self.sent_background
+                .extend(self.setup.background_ids.iter().copied());
+        } else if self.setup.kind == Kind::App {
+            self.push_background().await;
         }
         Ok(said)
     }

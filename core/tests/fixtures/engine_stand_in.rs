@@ -122,10 +122,19 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
             _ => said,
         }
         .to_owned();
-        let next = record
+        let is_bg = serde_json::from_str::<Value>(&open)
+            .ok()
+            .and_then(|v| v["session"].as_str().map(|s| s.starts_with("bg-")))
+            .unwrap_or(false);
+        let next = (!is_bg)
+            .then_some(record)
+            .flatten()
             .map(|record| format!("{record}.next"))
             .and_then(|next| Some((fs::read_to_string(&next).ok()?, next)));
-        let every = record.and_then(|record| fs::read_to_string(format!("{record}.every")).ok());
+        let every = (!is_bg)
+            .then_some(record)
+            .flatten()
+            .and_then(|record| fs::read_to_string(format!("{record}.every")).ok());
         let text = match next {
             Some((frames, next)) => {
                 fs::remove_file(next).unwrap();
@@ -282,6 +291,25 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                                 }
                                 says += u32::from(read["type"] == "say");
                                 if read["type"] == kind {
+                                    if kind == "background_result"
+                                        && let Some(items) = read["items"].as_array()
+                                    {
+                                        let ids: Vec<Value> = items
+                                            .iter()
+                                            .filter_map(|i| i.get("id").cloned())
+                                            .collect();
+                                        let at = std::time::SystemTime::now()
+                                            .duration_since(std::time::UNIX_EPOCH)
+                                            .map_or(0, |d| d.as_millis() as u64);
+                                        send(
+                                            &json!({
+                                                "type": "background_delivered",
+                                                "ids": ids,
+                                                "delivered_at": at,
+                                            })
+                                            .to_string(),
+                                        );
+                                    }
                                     break;
                                 }
                             }

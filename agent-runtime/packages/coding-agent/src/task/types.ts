@@ -337,6 +337,17 @@ export interface HostedSubagents {
 	/** The session's last word on each tool result, a subagent's too (`CreateAgentSessionOptions.boundToolResult`). */
 	boundToolResult?(result: AgentToolResult<unknown>): AgentToolResult<unknown>;
 	readonly parts?: HostedParts;
+	/** Hand a non-blocking `task` spawn to the host so it outlives the turn and restarts. */
+	detachTask?(request: DetachTaskRequest, signal?: AbortSignal): Promise<{ jobId?: string; error?: string }>;
+}
+
+export interface DetachTaskRequest {
+	call: string;
+	label: string;
+	task: string;
+	context: string;
+	agent?: string;
+	size?: TaskSize;
 }
 
 export interface PartSpot {

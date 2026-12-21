@@ -8,8 +8,9 @@ use crate::permissions::redact;
 use crate::quoted::{self, Quoted};
 
 use super::frame::{
-    Ask, Body, Broken, Call, FromEngine, Open, Outcome, Read, ReportCard, Retry, Settled, Subagent,
-    SubagentProgress, ToEngine, Unasked, Usage, VERSION, Verdict, When, Words,
+    Ask, BackgroundDelivered, BackgroundItem, Body, Broken, Call, DetachTask, FromEngine, Open,
+    Outcome, Read, ReportCard, Retry, Settled, Subagent, SubagentProgress, ToEngine, Unasked,
+    Usage, VERSION, Verdict, When, Words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub enum Event {
     Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
     Subagent(Subagent), SubagentProgress(SubagentProgress), Retry(Retry), CommandDeclared { call: String },
     CommandStarted { call: String, until: Option<i64> },
+    DetachTask(DetachTask),
+    BackgroundDelivered(BackgroundDelivered),
     /// Placed by `talk::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
     /// and the ones after it after.
     Stopped,
@@ -155,6 +158,7 @@ pub struct Session {
     unsettled: Unsettled,
     calls: BTreeSet<String>,
     asks: BTreeSet<String>,
+    detaches: BTreeSet<String>,
     secrets: Vec<String>,
     /// The next say or retry may end its turn with no words ([`Self::may_end_empty`]).
     empty_ok: bool,
@@ -167,7 +171,7 @@ impl Session {
         given.extend(super::servers::connector_secrets(&open.mcp_servers));
         given.sort_by_key(|v| Reverse(v.len()));
         let phase = Phase::Starting { open: Box::new(open), lines, said: Vec::new() };
-        let s = Self { phase, unsettled: Unsettled::default(), calls: BTreeSet::new(), asks: BTreeSet::new(), secrets: given, empty_ok: false };
+        let s = Self { phase, unsettled: Unsettled::default(), calls: BTreeSet::new(), asks: BTreeSet::new(), detaches: BTreeSet::new(), secrets: given, empty_ok: false };
         (s, vec![Act::Arm(Timer::Start)])
     }
 
@@ -175,6 +179,7 @@ impl Session {
         self.phase = Phase::Ended;
         self.calls.clear();
         self.asks.clear();
+        self.detaches.clear();
         vec![Act::End(end)]
     }
 
@@ -209,6 +214,8 @@ impl Session {
             }
             FromEngine::ToolCall(call) => { self.calls.insert(call.id.clone()); emit(Event::ToolCall(call)) }
             FromEngine::Ask(ask) => { self.asks.insert(ask.id.clone()); emit(Event::Ask(ask)) }
+            FromEngine::DetachTask(req) => { self.detaches.insert(req.id.clone()); emit(Event::DetachTask(req)) }
+            FromEngine::BackgroundDelivered(delivered) => emit(Event::BackgroundDelivered(delivered)),
             FromEngine::Unasked(unasked) => emit(Event::Unasked(unasked)),
             // Masked inside Session so no engine session runs without redaction.
             FromEngine::Mask { id, texts, quote, held, .. } => {
@@ -225,6 +232,7 @@ impl Session {
             FromEngine::Settled(Settled { says, outcome }) => {
                 self.calls.clear();
                 self.asks.clear();
+                self.detaches.clear();
                 let mut acts = Vec::new();
                 if self.unsettled.settle(says) {
                     acts.push(if self.unsettled.stops.is_empty() { Act::Disarm } else { Act::Arm(Timer::Stop) });
@@ -323,6 +331,20 @@ impl Session {
         self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note })).into_iter().collect()
     }
 
+    #[rustfmt::skip]
+    pub fn detach_accepted(&mut self, id: String, job_id: Option<uuid::Uuid>, error: Option<String>) -> Vec<Act> {
+        self.detaches.remove(&id).then(|| Act::Send(ToEngine::DetachAccepted { id, job_id, error })).into_iter().collect()
+    }
+
+    #[rustfmt::skip]
+    pub fn background_result(&mut self, items: Vec<BackgroundItem>) -> Vec<Act> {
+        if matches!(self.phase, Phase::Open) && !items.is_empty() {
+            vec![Act::Send(ToEngine::BackgroundResult { items })]
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn output_closed(&mut self) -> Vec<Act> {
         match self.phase {
             Phase::Ended => Vec::new(),
@@ -358,7 +380,7 @@ mod tests {
     use super::*;
     use crate::wire::frame::{CommandEnv, Effort, Subagents};
 
-    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false } }
+    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false } }
     fn started(env: CommandEnv) -> Session {
         let (mut s, _) = Session::start(Open { env, ..open() }, vec![]);
         s.frame(FromEngine::Hello { version: VERSION, build: None });

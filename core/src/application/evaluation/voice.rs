@@ -668,6 +668,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         } else {
             AppTools::Cards
         },
+        background: crate::talk::background::Background::default(),
         embed: model.embedding(),
         forge: None,
         home: run.home,

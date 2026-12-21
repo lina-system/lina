@@ -1039,6 +1039,42 @@ fn keep(app: &Arc<App>) {
     });
 }
 
+pub(super) async fn background_wakes(app: Arc<App>) {
+    let mut bg = app.services.background.subscribe();
+    let mut commits = app.services.store.subscribe();
+    let mut looked = Instant::now();
+    let mut first = true;
+    loop {
+        if !first {
+            tokio::select! {
+                res = bg.changed() => if res.is_err() { return; },
+                res = commits.changed() => if res.is_err() { return; },
+            }
+            tokio::time::sleep_until(looked + GAP).await;
+        }
+        first = false;
+        looked = Instant::now();
+        let ready = match talk::background::pending_conversations(&app.services.store).await {
+            Ok(ready) => ready,
+            Err(error) => {
+                crate::store::report(&error);
+                continue;
+            }
+        };
+        for (agent, conversation) in ready {
+            let mut waiting = app.waiting.lock().await;
+            if waiting.contains_key(&conversation) {
+                continue;
+            }
+            match talk::background::wake_turn(&app.services, &agent, conversation).await {
+                Ok(Some(turn)) => push_quiet(&app, &mut waiting, turn),
+                Ok(None) => {}
+                Err(error) => crate::store::report(&error),
+            }
+        }
+    }
+}
+
 pub(super) async fn goals(app: Arc<App>) {
     let store = &app.services.store;
     let mut commits = store.subscribe();
@@ -1256,6 +1292,8 @@ async fn turn(app: &Arc<App>, (turn, frames, stops): Waiting) -> Ended {
         app.replies.end(conversation);
     })
     .await;
+    // A notification that arrived as the turn settled could not hit a tool boundary; re-check for an idle wake.
+    app.services.background.notify();
     if change {
         match talk::transfer_show::dispatch(&app.services.store, &ended.agent, ended.turn).await {
             Ok(Some(next)) => {

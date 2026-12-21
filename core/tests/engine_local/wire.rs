@@ -107,7 +107,7 @@ fn core_frame(kind: &str) -> ToEngine {
                 edit: Default::default(),
                 compaction: false,
                 worker_activity: false,
-                worker_commands: false, browser: None, request_ids: false,
+                worker_commands: false, browser: None, request_ids: false, async_jobs: false,
             }),
         },
         "note" => ToEngine::Note {
@@ -180,6 +180,8 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::Retry(_) => "retry",
         FromEngine::CommandDeclared { .. } => "command_declared",
         FromEngine::CommandStarted { .. } => "command_started",
+        FromEngine::DetachTask(_) => "detach_task",
+        FromEngine::BackgroundDelivered(_) => "background_delivered",
         FromEngine::Error { .. } => "error",
     }
 }
