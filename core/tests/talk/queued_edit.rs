@@ -98,3 +98,54 @@ async fn held_front_of_queue_message_blocks_dispatch_until_saved_or_cancelled() 
     assert_eq!(reply_text(&frames(&fourth_body)), "Original fourth.");
     assert!(last_body(&m)["messages"].to_string().contains("Keep original"));
 }
+
+#[tokio::test]
+async fn stopping_a_held_message_marks_it_carried_so_the_next_turn_ignores_it() {
+    let (release_first, gate_first) = mpsc::channel();
+    let replies = rs! {
+        Reply::Gated(vec!["First answer.".into()], gate_first),
+        says("Fresh answer.")
+    };
+    let (_db, m, core) = start_alpha("talk_queued_edit_stop_carried", replies);
+
+    let (mut first, mut first_body) = (send(&core, "alpha", "First.").await, String::new());
+    read(&mut first, &mut first_body, Some("First answer.")).await;
+
+    let (mut held, mut held_body) = (
+        talk(&core, "alpha", typed_after("Abandoned draft")).await,
+        String::new(),
+    );
+    read(&mut held, &mut held_body, Some("event: talk.started")).await;
+    let held_id = vs(&frames(&held_body)[0].data, "message_id").to_owned();
+    let hold_res: Value = post_edit(&core, &held_id, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(hold_res["state"], "held");
+
+    release_first.send(()).unwrap();
+    read(&mut first, &mut first_body, None).await;
+    done(&frames(&first_body));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(m.requests().len(), 1);
+
+    let stopped = client()
+        .post(format!(
+            "{}/alpha/talk/stop?message_id={held_id}",
+            core.agents
+        ))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stopped.status(), 204);
+    read(&mut held, &mut held_body, None).await;
+
+    let (mut next, mut next_body) = (send(&core, "alpha", "Fresh message.").await, String::new());
+    read(&mut next, &mut next_body, None).await;
+    assert_eq!(reply_text(&frames(&next_body)), "Fresh answer.");
+    let sent = last_body(&m)["messages"].to_string();
+    assert!(sent.contains("Fresh message."), "{sent}");
+    assert!(!sent.contains("Abandoned draft"), "{sent}");
+}
