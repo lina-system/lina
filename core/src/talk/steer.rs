@@ -344,6 +344,7 @@ mod tests {
         Services {
             app_tools: AppTools::All,
             background: crate::talk::background::Background::default(),
+            briefing: crate::memory::briefing::Options::default(),
             embed: magpie.embedding(),
             forge: None,
             home: PathBuf::new(),

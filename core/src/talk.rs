@@ -433,10 +433,19 @@ pub(crate) async fn app_conversation(
     agent: &AgentId,
     row: &Row,
 ) -> Result<Uuid, StoreError> {
+    app_conversation_with(tx, agent, row, briefing::Options::default()).await
+}
+
+pub(crate) async fn app_conversation_with(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+    briefing: briefing::Options,
+) -> Result<Uuid, StoreError> {
     if let Some(found) = tx.query_opt(CONVERSATION, &[&agent.as_str()]).await? {
         return Ok(found.get(0));
     }
-    let (system, rules) = system(tx, agent, row).await?;
+    let (system, rules) = system_with(tx, agent, row, briefing).await?;
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     tx.execute(
         CREATE_CONVERSATION,
@@ -446,20 +455,26 @@ pub(crate) async fn app_conversation(
     Ok(tx.query_one(CONVERSATION, &[&agent.as_str()]).await?.get(0))
 }
 
-pub(crate) async fn system(
+pub(crate) async fn system_with(
     tx: &Transaction<'_>,
     agent: &AgentId,
     row: &Row,
+    options: briefing::Options,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
-    let rendered = briefing::render(tx, agent).await?;
+    let rendered = if options.place == briefing::Place::None {
+        briefing::Briefing::default()
+    } else {
+        briefing::render_with(tx, agent, options.caps).await?
+    };
     let others = others(tx, agent).await?;
-    let text = prompt::system(
+    let text = prompt::system_with_briefing(
         agent.as_str(),
         row.get("display_name"),
         row.get("specialty"),
         row.get("persona"),
         &rendered,
         &others,
+        options.place,
     );
     Ok((text, rendered.rule_receipts().to_vec()))
 }
@@ -817,6 +832,27 @@ pub(crate) async fn admit(
     input: &Input,
     retry_of: Option<Uuid>,
 ) -> Result<Admission, StoreError> {
+    admit_with(
+        store,
+        agent,
+        target,
+        id,
+        input,
+        retry_of,
+        briefing::Options::default(),
+    )
+    .await
+}
+
+pub(crate) async fn admit_with(
+    store: &Store,
+    agent: &AgentId,
+    target: Target,
+    id: Uuid,
+    input: &Input,
+    retry_of: Option<Uuid>,
+    briefing: briefing::Options,
+) -> Result<Admission, StoreError> {
     store
         .scoped(agent, async |tx| {
             let Some(row) = self::agent(tx, agent).await? else {
@@ -824,7 +860,7 @@ pub(crate) async fn admit(
             };
             let conversation = match target.conversation {
                 Some(c) => c,
-                None => app_conversation(tx, agent, &row).await?,
+                None => app_conversation_with(tx, agent, &row, briefing).await?,
             };
             let retried = match retry_of {
                 Some(earlier) => {
@@ -986,14 +1022,19 @@ pub(crate) async fn set_prompt_rules(
 
 /// Refreshes the stored system prompt if the conversation has been idle longer than the prompt cache life
 /// or if any card line, compiled section, or rule in the stored briefing is no longer fresh (lina#95).
-pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
+pub(crate) async fn keep_prompt_with(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    options: briefing::Options,
+) -> Result<(), StoreError> {
     let life = model::CACHE_LIFE.as_secs_f64();
     let Some(stored) = tx.query_opt(PAUSED, &[&turn.conversation, &life]).await? else {
         if let Some(row) = tx.query_opt(STORED_PROMPT, &[&turn.conversation]).await? {
             let prompt: String = row.get(0);
-            if !briefing::fresh(tx, &turn.agent, &prompt).await? {
+            if !briefing::fresh_with(tx, &turn.agent, &prompt, options).await? {
                 if let Some(agent_row) = agent(tx, &turn.agent).await? {
-                    let (new_system, rules) = system(tx, &turn.agent, &agent_row).await?;
+                    let (new_system, rules) =
+                        system_with(tx, &turn.agent, &agent_row, options).await?;
                     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
                     tx.execute(RENDERED, &[&turn.conversation, &new_system, &rules_json])
                         .await?;
@@ -1001,9 +1042,10 @@ pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(),
                 return Ok(());
             }
         }
-        if let Some(row) = tx
-            .query_opt(WARM_EMPTY_RULES, &[&turn.conversation])
-            .await?
+        if options.place != briefing::Place::None
+            && let Some(row) = tx
+                .query_opt(WARM_EMPTY_RULES, &[&turn.conversation])
+                .await?
         {
             let prompt: &str = row.get(0);
             let receipts = briefing::prompt_rule_receipts(tx, &turn.agent, prompt).await?;
@@ -1016,7 +1058,7 @@ pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(),
     let Some(row) = agent(tx, &turn.agent).await? else {
         return Ok(());
     };
-    let (system, rules) = system(tx, &turn.agent, &row).await?;
+    let (system, rules) = system_with(tx, &turn.agent, &row, options).await?;
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     if system != stored.get::<_, &str>(0) || rules_json != stored.get::<_, Value>(1) {
         tx.execute(RENDERED, &[&turn.conversation, &system, &rules_json])
@@ -1027,16 +1069,17 @@ pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(),
 
 /// Rechecks `stored` against live memory policy right before dispatch; on stale briefing, re-renders and
 /// stores the new system prompt in the same transaction.
-pub(crate) async fn refresh_prompt_if_stale(
+pub(crate) async fn refresh_prompt_if_stale_with(
     tx: &Transaction<'_>,
     turn: &Turn,
     stored: &str,
+    options: briefing::Options,
 ) -> Result<Option<(String, Vec<briefing::RuleReceipt>)>, StoreError> {
-    if briefing::fresh(tx, &turn.agent, stored).await? {
+    if briefing::fresh_with(tx, &turn.agent, stored, options).await? {
         return Ok(None);
     }
     let agent_row = required_agent(tx, &turn.agent).await?;
-    let (new_system, rules) = system(tx, &turn.agent, &agent_row).await?;
+    let (new_system, rules) = system_with(tx, &turn.agent, &agent_row, options).await?;
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     tx.execute(RENDERED, &[&turn.conversation, &new_system, &rules_json])
         .await?;
@@ -1269,9 +1312,11 @@ pub async fn test_compact_place(
         content: String::new(),
         routine: false,
     };
-    Ok(compact::place(tx, &turn, false)
-        .await?
-        .map(|(system, _, _)| system))
+    Ok(
+        compact::place(tx, &turn, false, briefing::Options::default())
+            .await?
+            .map(|(system, _, _)| system),
+    )
 }
 
 /// Test seam rendering a goal session prompt through `goals::session` for `agent`.
@@ -1311,6 +1356,7 @@ impl TestServices {
         Self(std::sync::Arc::new(crate::services::Services {
             app_tools: crate::services::AppTools::All,
             background: background::Background::default(),
+            briefing: briefing::Options::default(),
             embed: magpie.embedding(),
             forge: None,
             home,

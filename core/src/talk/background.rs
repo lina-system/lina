@@ -856,6 +856,7 @@ impl DetachedHost {
         Services {
             app_tools: self.app_tools,
             background: self.background.clone(),
+            briefing: crate::memory::briefing::Options::default(),
             embed: self.embed.clone(),
             forge: self.forge.clone(),
             home: self.home.clone(),
