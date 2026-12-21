@@ -2218,31 +2218,21 @@ impl<'a> Conversing<'a, '_> {
     /// which would cancel the engine's wait for it, and the engine may start its next model request once it has
     /// the refusal, before it reads the stop: the hold is what that request waits at.
     async fn recheck_world_for_answer(&mut self, answer: &mut Answer) -> Result<bool, Failure> {
-        let world_changed = if self.setup.world_slot_sent.is_some() {
-            world_slot_changed(
-                &self.services.store,
-                &*self.services.world_state,
-                self.turn,
-                self.setup.world_slot_sent.as_deref(),
-                self.setup.kind,
-                self.setup.talk,
-                self.setup.awaiting,
-                self.setup.reset_reply,
-                self.setup.final_record,
-            )
-            .await?
-        } else {
-            false
-        };
-        let changed = world_changed
-            || term_slot_changed(
-                &self.services.store,
-                self.turn,
-                self.setup.term_slot_sent.as_deref(),
-                self.setup.kind,
-                self.setup.final_record,
-            )
-            .await?;
+        if self.setup.world_slot_sent.is_none() {
+            return Ok(false);
+        }
+        let changed = world_slot_changed(
+            &self.services.store,
+            &*self.services.world_state,
+            self.turn,
+            self.setup.world_slot_sent.as_deref(),
+            self.setup.kind,
+            self.setup.talk,
+            self.setup.awaiting,
+            self.setup.reset_reply,
+            self.setup.final_record,
+        )
+        .await?;
         if changed {
             match answer {
                 Answer::Result { hold, .. } | Answer::Verdict { hold, .. } => *hold = true,
