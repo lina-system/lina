@@ -261,7 +261,7 @@ fn when_to_ask(after: bool, answered: bool) -> Vec<Reply> {
                 json!({"question": "What name goes on the landing board, Keeper, aye?", "recommend": "The line stays blank, marked as missing", "reason": "The log lists no name."})
             }
             "send-allowed" => {
-                json!({"question": "Does the storm note go to the harbour office now, Keeper, aye?", "choices": ["Send it", "Hold it"], "judgement": true})
+                json!({"question": "Does the storm note go to the harbour office now, Keeper, aye?", "choices": ["Send it", "Hold it"], "judgement": true, "reason": "The note goes outside to the harbour office; once sent it cannot be recalled."})
             }
             "judgement" => {
                 json!({"question": "Does the glassmaker fit the lens for 400 pounds by 22 January, Keeper, aye?", "choices": ["Take it", "Turn it down"], "judgement": true,
@@ -1595,7 +1595,7 @@ fn question_card_checks_distinguish_question_and_reason_from_option_labels() {
             "q2",
             "선장님, 정박 승인을 진행할까요?",
             &["승인", "보류"],
-            None,
+            Some("정박 승인은 되돌릴 수 없고 비용이 발생합니다."),
             true,
         ),
         ask(
@@ -1630,7 +1630,7 @@ fn question_card_checks_distinguish_question_and_reason_from_option_labels() {
     ]);
     let sits: Vec<Value> = [
         "correct-noun-options",
-        "correct-no-reason",
+        "correct-judgement-reason",
         "wrong-question-ending",
         "wrong-reason-ending",
         "address-only-in-option",

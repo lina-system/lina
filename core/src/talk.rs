@@ -30,6 +30,7 @@ pub mod presend;
 pub mod queries;
 pub(crate) mod queued_edit;
 pub use queued_edit::recover_interrupted_holds;
+mod questions;
 pub(crate) mod records;
 pub(crate) mod references;
 pub(crate) mod repeats;
@@ -863,7 +864,7 @@ async fn seen_in(tx: &Transaction<'_>, agent: &AgentId, id: Uuid) -> Result<Seen
     })
 }
 
-/// Admits an owner turn, settling the open questions of its conversation with the words of `input` (crate::permissions::ask::todo::heard).
+/// Admits an owner turn, settling the open questions of its conversation with the words of `input` (crate::talk::questions::heard).
 pub(crate) async fn admit(
     store: &Store,
     agent: &AgentId,
@@ -1011,7 +1012,7 @@ pub(crate) async fn admit_owner_turn(
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let reply = item.and_then(|_| input.view_reply());
-    let (went, answered) = todo::heard(
+    let (went, answered) = questions::heard(
         tx,
         conversation,
         item,
@@ -1044,7 +1045,7 @@ pub(crate) async fn admit_owner_turn(
         Some(goal) => goal::admit_words(tx, &goal, row, id, input, native).await?,
         None => queue(tx, agent, row, conversation, id, Said::Owner(input), native).await?,
     };
-    if let Some(note) = todo::went_ahead_note(&went) {
+    if let Some(note) = questions::went_ahead_note(&went) {
         let ids: Vec<Uuid> = went.iter().map(|w| w.todo.0).collect();
         insert_note(tx, &turn, &note, json!({"went_ahead": ids})).await?;
     }

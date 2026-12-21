@@ -19,6 +19,7 @@ pub(crate) use super::history::{
 pub(crate) use super::input::Input;
 pub(crate) use super::point::card as point_card;
 pub(crate) use super::speech::speech;
+pub(crate) use super::tool_calls::answered as question_answered;
 pub(crate) use super::{
     Carried, Kind, Mode, NoticeOwed, Opener, Reference, Said, Turn, agent, app_conversation,
     carried, insert_carried, insert_message, insert_note, last_limited, last_past_limits,

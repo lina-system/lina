@@ -252,7 +252,7 @@ async fn input_sent_from_a_goal_screen_is_received_by_goals_before_any_turn_runs
     let (goal, conv, _) =
         open_goal(&s, "alpha", "Check suppliers", "List Berlin suppliers", &[]).await;
     let m = keyed(vec![("goal", text("Received by goals."))]);
-    let core = driver(&db, &m);
+    let core = Core::start(&db, &m);
 
     talk_item(&core, goal.0, "Check Berlin suppliers.").await;
     wait_asked(&m, "goal", 1).await;
