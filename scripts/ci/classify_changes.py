@@ -22,6 +22,7 @@ _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
 _CI_SCRIPT_PATHS = (
     "tests/ci/", "scripts/ci/", ".github/", "core/tests/", "core/Cargo.toml",
+    "toolbox/skills/", "scripts/dev/skill_reach.py", "scripts/dev/skill_reach_cases.json",
     "storage/Cargo.toml", "cognition-engine/Cargo.toml", "services/node/Cargo.toml", "services/telegram/Cargo.toml",
 )
 # Standalone gate/maintenance scripts that core and engine tests never run.
