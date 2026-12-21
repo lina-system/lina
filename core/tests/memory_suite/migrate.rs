@@ -786,8 +786,24 @@ const PLATFORM_ROWS: &str = "
         SELECT routine_id, next_due, '00000000-0000-4000-8000-000000000005' FROM goals.routines WHERE name = 'tea';";
 
 const MOVED: [&str; 4] = ["fires", "node_asks", "nodes", "routines"];
-/// The constraint and index a later migration adds to a moved table (lina#672), left out of the comparison like a later column.
-const ADDED_AFTER_MOVE: [&str; 3] = ["fire_outcome", "fire_quiet", "fires_turn"];
+/// The constraints and indexes later migrations add to moved tables (lina#672, lina#148), left out of the comparison like later columns.
+const ADDED_AFTER_MOVE: [&str; 15] = [
+    "fire_outcome",
+    "fire_quiet",
+    "fires_gap",
+    "fires_reading",
+    "fires_reading_value_check",
+    "fires_turn",
+    "routines_follow_up_decision_check",
+    "routines_follow_up_due",
+    "routines_follow_up_target_kind_check",
+    "routines_kind_check",
+    "routines_kind_shape",
+    "routines_monitor_crossed_value_check",
+    "routines_monitor_deadline",
+    "routines_monitor_direction_check",
+    "routines_monitor_threshold_check",
+];
 
 /// Each scheduler and node table in `schema`: its rows, the digest of its rows over `columns` (one comma-separated list
 /// per table, as the tables had them before the move; a later migration may add one), its table constraints (excluding
@@ -865,6 +881,7 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
             "| fires_pkey |",
             "| fires_check_id_key, fires_checking, fires_pkey, fires_queued |",
         );
+    expected[3] = expected[3].replace("cron:true", "cron:false");
     eq! { platform_tables(&c, "public", &columns).await, expected };
     let legacy: i64 = q1! { c, "SELECT count(*) FROM public.fires f JOIN public.routines r USING (routine_id)
         WHERE f.turn_id = '00000000-0000-4000-8000-000000000005' AND f.dispatch IS NULL

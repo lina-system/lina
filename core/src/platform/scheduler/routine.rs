@@ -922,8 +922,19 @@ pub async fn end_expired_monitors(
     tx: &Transaction<'_>,
     now: DateTime<Utc>,
 ) -> Result<Vec<RoutineId>, StoreError> {
+    let at = SystemTime::from(now);
+    let has_expired: bool = tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM public.routines WHERE kind = 'monitor' AND state = 'watching' AND monitor_deadline <= $1)",
+            &[&at],
+        )
+        .await?
+        .get(0);
+    if !has_expired {
+        return Ok(Vec::new());
+    }
     lock(tx).await?;
-    let rows = tx.query(EXPIRE_MONITORS, &[&SystemTime::from(now)]).await?;
+    let rows = tx.query(EXPIRE_MONITORS, &[&at]).await?;
     let mut ended = Vec::with_capacity(rows.len());
     for row in rows {
         let id: Uuid = row.get(0);
