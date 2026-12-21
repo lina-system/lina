@@ -25,7 +25,7 @@ pub enum Event {
     Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
     Subagent(Subagent), SubagentProgress(SubagentProgress), Retry(Retry), CommandDeclared { call: String },
     CommandStarted { call: String, until: Option<i64> },
-    /// Placed by `wire::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
+    /// Placed by `talk::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
     /// and the ones after it after.
     Stopped,
 }
@@ -356,9 +356,9 @@ impl Session {
 #[rustfmt::skip]
 mod tests {
     use super::*;
-    use crate::wire::frame::{CommandEnv, Effort};
+    use crate::wire::frame::{CommandEnv, Effort, Subagents};
 
-    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: crate::talk::subagent::LIMITS, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false } }
+    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false } }
     fn started(env: CommandEnv) -> Session {
         let (mut s, _) = Session::start(Open { env, ..open() }, vec![]);
         s.frame(FromEngine::Hello { version: VERSION, build: None });

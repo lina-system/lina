@@ -9,14 +9,14 @@ use std::time::{Duration, Instant};
 use std::{fs, path::PathBuf};
 
 use lina_core::store::{AgentId, Store};
+use lina_core::talk::lines::{self, Conversation, Derived};
+use lina_core::talk::{before, kept};
 use lina_core::wire::frame::{
     Call, CommandEnv, Effort, McpServer, Model, Open, Outcome, Tool, ToolLoadMode, ToolPackage,
     Transport, When,
 };
-use lina_core::wire::lines::{self, Conversation, Derived};
 use lina_core::wire::pump::{Handle, Launch, Report, start};
 use lina_core::wire::session::{End, Event};
-use lina_core::wire::{before, kept};
 use magpie::{Magpie, Reply, Request};
 use reqwest::Client as Http;
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};

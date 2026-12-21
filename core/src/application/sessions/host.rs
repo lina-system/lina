@@ -33,11 +33,11 @@ use crate::permissions::policy::{self, Roots, Rule, command, write};
 use crate::permissions::redact;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::talk::kinds;
+use crate::talk::lines::{self, Derived};
 use crate::talk::subagent;
 use crate::tools::Tools;
 use crate::wire::frame::{Ask, Call, Verdict};
 use crate::wire::landlock;
-use crate::wire::lines::{self, Derived};
 use crate::wire::servers::Access;
 
 pub const CARD: &str = "This call did not run: it needs the person's yes. A card now asks them, and their answer \

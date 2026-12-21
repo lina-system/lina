@@ -17,7 +17,6 @@ const CONVERSATION: &str =
         to_char(coalesce(({latest}),
                          c.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
     FROM talk.conversations AS c WHERE c.conversation_id = $1";
-const HITS: &str = "SELECT ref FROM memory.search($1, NULL, NULL, 50)";
 const SUMMARY_ID: &str = "00000000";
 const API: &str = "openai-completions";
 const PROVIDER: &str = "lina-0";
@@ -188,8 +187,7 @@ pub fn terms(text: &str) -> Vec<&str> {
 
 pub async fn found(tx: &Transaction<'_>, uid: &str, text: &str) -> Result<bool, StoreError> {
     let wanted = format!("msg:{uid}");
-    let hits = tx.query(HITS, &[&terms(text)]).await?;
-    Ok(hits.iter().any(|hit| hit.get::<_, &str>(0) == wanted))
+    crate::memory::recall::search_finds(tx, &terms(text), &wanted).await
 }
 
 /// User rows and complete/interrupted turns (or running turn `$2`) up to `$2`'s seq, after cut `$4` (or `$2` alone if `$3`).
