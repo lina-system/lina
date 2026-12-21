@@ -383,6 +383,7 @@ impl Tools {
             reset_for: None,
             content: String::new(),
             routine: true,
+            mode: crate::talk::Mode::App,
         };
         let needs = |kind| Needs {
             agent,
@@ -634,7 +635,7 @@ mod tests {
             world_state: std::sync::Arc::new(crate::world::context::Disabled),
         };
         let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());
-        let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true };
+        let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true, mode: crate::talk::Mode::App };
         let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut found = BTreeMap::new();
         for kind in [Kind::App, Kind::Goal] {
@@ -682,7 +683,7 @@ mod tests {
             world_state: std::sync::Arc::new(crate::world::context::Disabled),
         };
         let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());
-        let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true };
+        let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true, mode: crate::talk::Mode::App };
         let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
         for (label, kind) in [("app", Kind::App), ("goal", Kind::Goal)] {
             let needs = Needs { agent: &agent, conversation: conv, frames: &frames, kind, role: "", services: &services, turn: &turn, held_outputs: None };

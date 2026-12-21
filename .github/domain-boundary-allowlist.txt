@@ -2,36 +2,11 @@
 # One crossing per line: <path> <use|read|write|call> <target> [<count>], as the script's docstring defines.
 # The list only shrinks: when code stops crossing, run the script with --shrink, so the crossing cannot come back.
 # An added line accepts a new crossing; the pull request says why the owning domain's code cannot serve it.
-core/src/goals/drive.rs read talk.notices
-core/src/goals/drive.rs read talk.turns 3
 core/src/goals/drive.rs read world.agents
-core/src/goals/drive.rs use crate::talk
-core/src/goals/drive.rs use crate::talk::Opener
-core/src/goals/drive.rs use crate::talk::Said
-core/src/goals/drive.rs use crate::talk::Turn
-core/src/goals/drive.rs use crate::talk::point
-core/src/goals/drive.rs use crate::talk::speech::speech
-core/src/goals/end.rs read talk.messages
-core/src/goals/end.rs read talk.turns 2
-core/src/goals/end.rs use crate::talk
-core/src/goals/end.rs use crate::talk::Opener
-core/src/goals/end.rs use crate::talk::Said
-core/src/goals/end.rs use crate::talk::Turn
 core/src/goals/read.rs read world.agent_list 2
 core/src/goals/read.rs read world.person
-core/src/goals/session.rs read talk.conversations
-core/src/goals/session.rs read talk.messages 5
-core/src/goals/session.rs read talk.turns 4
 core/src/goals/session.rs read world.agent_list
 core/src/goals/session.rs read world.person
-core/src/goals/session.rs use crate::talk
-core/src/goals/session.rs use crate::talk::Kind
-core/src/goals/session.rs use crate::talk::Opener
-core/src/goals/session.rs use crate::talk::Said
-core/src/goals/session.rs use crate::talk::Turn
-core/src/goals/session.rs use crate::talk::input::Input
-core/src/goals/session.rs write talk.conversations 2
-core/src/goals/session.rs write talk.messages
 core/src/memory/briefing.rs read world.agents 2
 core/src/memory/channel_notice.rs use crate::goals::cards
 core/src/memory/channel_notice.rs use crate::goals::cards::keeper
@@ -121,49 +96,6 @@ core/src/forge/pulls/required.rs read goals.pull_request_checks
 core/src/forge/pulls/required.rs read goals.runs
 core/src/forge/pulls/required.rs read goals.tasks
 core/src/forge/pulls/required.rs write goals.forge_jobs 4
-core/src/goals/drive.rs use crate::talk::NoticeOwed
-core/src/goals/drive.rs use crate::talk::Opener::Note
-core/src/goals/drive.rs use crate::talk::Reference::Title
-core/src/goals/drive.rs use crate::talk::Reference::Words
-core/src/goals/drive.rs use crate::talk::Said::Core
-core/src/goals/drive.rs use crate::talk::agent
-core/src/goals/drive.rs use crate::talk::app_conversation
-core/src/goals/drive.rs use crate::talk::at_known_limit
-core/src/goals/drive.rs use crate::talk::last_limited
-core/src/goals/drive.rs use crate::talk::last_past_limits
-core/src/goals/drive.rs use crate::talk::notice_say
-core/src/goals/drive.rs use crate::talk::notices_owed
-core/src/goals/drive.rs use crate::talk::pending_owner_references
-core/src/goals/drive.rs use crate::talk::point::card
-core/src/goals/drive.rs use crate::talk::queue
-core/src/goals/drive.rs use crate::talk::turn_of_message_complete
-core/src/goals/end.rs use crate::talk::Opener::Goal
-core/src/goals/end.rs use crate::talk::Said::Core
-core/src/goals/end.rs use crate::talk::agent
-core/src/goals/end.rs use crate::talk::app_conversation
-core/src/goals/end.rs use crate::talk::insert_message
-core/src/goals/end.rs use crate::talk::queue_turn
-core/src/goals/session.rs use crate::talk::Carried::default
-core/src/goals/session.rs use crate::talk::Kind::Goal
-core/src/goals/session.rs use crate::talk::Opener::Goal
-core/src/goals/session.rs use crate::talk::Opener::Note
-core/src/goals/session.rs use crate::talk::Said::Core
-core/src/goals/session.rs use crate::talk::Said::Owner
-core/src/goals/session.rs use crate::talk::Said::Relayed
-core/src/goals/session.rs use crate::talk::agent
-core/src/goals/session.rs use crate::talk::app_conversation
-core/src/goals/session.rs use crate::talk::at_known_limit
-core/src/goals/session.rs use crate::talk::carried
-core/src/goals/session.rs use crate::talk::history::entries
-core/src/goals/session.rs use crate::talk::insert_carried
-core/src/goals/session.rs use crate::talk::insert_message
-core/src/goals/session.rs use crate::talk::owner_words
-core/src/goals/session.rs use crate::talk::queue_turn_with_model
-core/src/goals/session.rs use crate::talk::required_agent
-core/src/goals/session.rs use crate::talk::set_prompt_rules
-core/src/goals/session.rs use crate::talk::stalls_quoted
-core/src/goals/session.rs use crate::talk::uid
-core/src/goals/session.rs use crate::talk::words
 core/src/application/intake/exchange.rs read goals.goals
 core/src/application/intake/store.rs read goals.goals 5
 core/src/application/intake/store.rs read goals.runs
