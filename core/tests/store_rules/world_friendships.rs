@@ -1519,3 +1519,125 @@ async fn concurrent_world_writers_serialize_without_engine_state_deadlock() {
         final_state.last_processed_at.as_deref() => Some("2026-12-01T09:15:00Z");
     }
 }
+
+#[tokio::test]
+async fn concurrent_withdrawal_and_signal_never_restore_withdrawn_cause() {
+    let (db, observer) = open_owner("world_friendships_concurrent_withdraw").await;
+    seed_agents(&observer, &["alpha", "beta", "gamma"]).await;
+    let (owner_store, app_store) = stores(&db).await;
+
+    let mut setup_conn = owner_store.client().await.unwrap();
+    let setup_tx = setup_conn.transaction().await.unwrap();
+    let state = friendships::set_enabled(&setup_tx, true, Some("2026-12-01T08:00:00Z"))
+        .await
+        .unwrap();
+    let e1 = friendships::record_private_exchange(
+        &setup_tx,
+        Some(state.generation),
+        &exchange(
+            "2026-12-01T08:10:00Z",
+            &["alpha", "beta"],
+            "event_one",
+            "First event to be withdrawn.",
+            None,
+            &[("alpha", "Alpha saw E1."), ("beta", "Beta saw E1.")],
+        ),
+        &[],
+    )
+    .await
+    .unwrap();
+    let e2 = friendships::record_private_exchange(
+        &setup_tx,
+        Some(state.generation),
+        &exchange(
+            "2026-12-01T08:20:00Z",
+            &["alpha", "beta"],
+            "event_two",
+            "Independent surviving event.",
+            None,
+            &[("alpha", "Alpha saw E2."), ("beta", "Beta saw E2.")],
+        ),
+        &[],
+    )
+    .await
+    .unwrap();
+    // E1 is heard later than E2 so a stale aggregate would even overwrite the note with E1's note.
+    friendships::record_heard_signal(
+        &setup_tx,
+        Some(state.generation),
+        &HeardSignal {
+            listener_agent: "gamma",
+            peer_agent: "alpha",
+            source_observation_id: e1.event.observation_ids[0],
+            allowed_detail: "Alpha mentioned E1.",
+            effect: Effect::Closer,
+            note: "E1 withdrawn note.",
+            observed_at_rfc3339: Some("2026-12-01T09:20:00Z"),
+        },
+    )
+    .await
+    .unwrap();
+    setup_tx.commit().await.unwrap();
+    drop(setup_conn);
+
+    // tx1 withdraws E1 (holding the friendship row lock uncommitted while E1 is withdrawn).
+    let mut c1 = owner_store.client().await.unwrap();
+    let mut c2 = owner_store.client().await.unwrap();
+    let c2_pid: i32 = c2
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+
+    let tx1 = c1.transaction().await.unwrap();
+    events::withdraw_event(
+        &tx1,
+        e1.event.event_id,
+        Some(1),
+        Some("2026-12-01T09:30:00Z"),
+    )
+    .await
+    .unwrap();
+
+    // tx2 concurrently records a heard signal for independent E2 on the same (gamma, alpha) pair.
+    let generation = state.generation;
+    let e2_obs_alpha = e2.event.observation_ids[0];
+    let signal_writer = tokio::spawn(async move {
+        let tx2 = c2.transaction().await.unwrap();
+        friendships::record_heard_signal(
+            &tx2,
+            Some(generation),
+            &HeardSignal {
+                listener_agent: "gamma",
+                peer_agent: "alpha",
+                source_observation_id: e2_obs_alpha,
+                allowed_detail: "Alpha mentioned E2.",
+                effect: Effect::Closer,
+                note: "E2 surviving note.",
+                observed_at_rfc3339: Some("2026-12-01T09:05:00Z"),
+            },
+        )
+        .await
+        .unwrap();
+        tx2.commit().await.unwrap();
+    });
+
+    wait_until_lock_waiting(&observer, c2_pid).await;
+    tx1.commit().await.unwrap();
+    signal_writer.await.unwrap();
+
+    let gamma_row = app_store
+        .scoped(&AgentId::new("gamma"), async |tx| {
+            friendships::list_for_agent(tx).await
+        })
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    check! {
+        gamma_row.shared_cause_keys => vec![format!("world:event:{}", e2.event.event_id)];
+        gamma_row.indirect_event_count => 1;
+        gamma_row.stance => Stance::Familiar;
+        gamma_row.note => "E2 surviving note.";
+    }
+}

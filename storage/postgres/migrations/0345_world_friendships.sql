@@ -229,7 +229,21 @@ DECLARE
     v_last_note text;
     v_last_at timestamptz;
     v_existing_rev integer;
+    v_has_row boolean;
 BEGIN
+    -- Serialize recomputations per directional pair before reading provenance rows so a concurrent
+    -- withdrawal cannot commit between aggregation and write-back (restoring a withdrawn cause).
+    PERFORM pg_advisory_xact_lock(
+        hashtextextended('world.friendships:' || p_agent_id || E'\x1f' || p_peer_agent_id, 0)
+    );
+
+    SELECT f.revision INTO v_existing_rev
+    FROM world.friendships AS f
+    WHERE f.agent_id = p_agent_id
+      AND f.peer_agent_id = p_peer_agent_id
+    FOR UPDATE;
+    v_has_row := FOUND;
+
     WITH active AS (
         SELECT fe.entry_id, fe.event_id, fe.observation_id, fe.source_kind,
                fe.root_source_keys, fe.effect, fe.note, fe.occurred_at
@@ -286,13 +300,7 @@ BEGIN
         ELSE 'acquaintance'
     END;
 
-    SELECT f.revision INTO v_existing_rev
-    FROM world.friendships AS f
-    WHERE f.agent_id = p_agent_id
-      AND f.peer_agent_id = p_peer_agent_id
-    FOR UPDATE;
-
-    IF NOT FOUND THEN
+    IF NOT v_has_row THEN
         IF cardinality(v_shared_keys) = 0 THEN
             RETURN;
         END IF;
