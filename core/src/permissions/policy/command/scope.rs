@@ -49,6 +49,64 @@ pub fn read_only(text: &str) -> bool {
         })
 }
 
+/// Output redirection targets (excluding stream duplications and standard sink devices), recursing into
+/// `sh -c`/`bash -c` and `eval` payloads.
+pub(crate) fn output_redirects(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    collect_output_redirects(text, 4, &mut out);
+    out
+}
+
+fn collect_output_redirects(text: &str, depth: usize, out: &mut Vec<String>) {
+    let cleaned = DUPS.replace_all(text, " ");
+    let runs: Vec<usize> = command_words(&cleaned)
+        .into_iter()
+        .map(|(s, _)| s)
+        .collect();
+    for start in command_starts(&cleaned) {
+        let (mut pos, mut is_eval) = (start, false);
+        while pos < cleaned.len() {
+            let at = skip_space(&cleaned, pos);
+            let len = match cleaned[at..].strip_prefix("&>") {
+                Some(rest) => Some(2 + usize::from(rest.starts_with('>'))),
+                None => redirection_len(&cleaned[at..]),
+            };
+            if let Some(len) = len {
+                let (ws, we) = read_word(&cleaned, at + len);
+                pos = we;
+                let op = cleaned[at..at + len].trim_start_matches(|c: char| c.is_ascii_digit());
+                let target = strip_word_syntax(&cleaned[ws..we]);
+                let duplicates =
+                    op == ">&" && (target == "-" || target.chars().all(|c| c.is_ascii_digit()));
+                if op.contains('>')
+                    && !duplicates
+                    && !target.is_empty()
+                    && !matches!(target.as_str(), "/dev/null" | "/dev/stdout" | "/dev/stderr")
+                {
+                    out.push(target);
+                }
+                continue;
+            }
+            let (ws, we) = read_word(&cleaned, at);
+            if ws == we || cleaned[ws..].starts_with('#') {
+                break;
+            }
+            pos = we;
+            let word = strip_word_syntax(&cleaned[ws..we]);
+            if runs.contains(&ws) {
+                is_eval = word == "eval";
+            } else if is_eval && depth > 0 {
+                collect_output_redirects(&word, depth - 1, out);
+            }
+        }
+    }
+    if depth > 0 {
+        for payload in shell_payloads(&cleaned) {
+            collect_output_redirects(&payload, depth - 1, out);
+        }
+    }
+}
+
 /// The words of the simple command at `start`, from its program on, and whether a redirection of it writes a file.
 fn simple(text: &str, start: usize, runs: &[usize]) -> Option<(Vec<String>, bool)> {
     let (mut words, mut pos, mut writes) = (Vec::new(), start, false);
