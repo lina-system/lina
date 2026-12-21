@@ -747,11 +747,18 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         .filter(|(table, _)| !table.starts_with("ctx.") && !DROPPED.contains(&table.as_str()))
         .map(|(table, rows)| (moved(&table), rows))
         .collect();
-    // A table made by a migration after alpha.1 has nothing to carry: it starts empty.
+    // A table made by a migration after alpha.1 has nothing to carry: it starts empty, except
+    // world.engine_state which seeds its single disabled control row (0345).
     let (after, made): (BTreeMap<String, i64>, BTreeMap<String, i64>) = rest(after)
         .into_iter()
         .partition(|(table, _)| stays.contains_key(table));
-    ok! { made.values().all(|&rows| rows == 0), "{made:?}" };
+    ok! {
+        made.get("world.engine_state") == Some(&1)
+            && made
+                .iter()
+                .all(|(table, &rows)| table == "world.engine_state" || rows == 0),
+        "{made:?}"
+    };
     eq! { after, stays };
     eq! { (after["talk.messages"], after["memory.pages"], after["public.settings"], after["talk.conversations"], after["public.nodes"]), (2, 2, 2, 2, 1) };
     eq! { (after["goals.reports"], after["memory.chunks"], after["memory.people"], after["memory.channel_accounts"], after["world.agents"]), (1, 1, 2, 1, 2) };
@@ -1521,5 +1528,41 @@ async fn the_world_events_migration_keeps_existing_world_rows_and_protects_new_t
         ("world.observations".to_owned(), true),
         ("world.posts".to_owned(), true),
         ("world.shared_events".to_owned(), true),
+    ] };
+}
+
+#[tokio::test]
+async fn the_world_friendships_migration_keeps_existing_world_rows_and_protects_new_tables() {
+    let (store, c) = store_below(&number_of("_world_friendships.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha'), ('beta', 'test-model', 'Beta');
+    SELECT event_id FROM world.commit_event(NULL, 'event', '2026-12-01T09:00:00Z', ARRAY['alpha', 'beta'], 'rain', NULL, 'Met under awning.', NULL, '{}', 'external', '{\"alpha\":\"Saw beta.\",\"beta\":\"Saw alpha.\"}');" };
+    let agents_before: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(a) ORDER BY agent_id) FROM world.agents AS a" };
+    let events_before: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(e) ORDER BY event_id) FROM world.shared_events AS e" };
+
+    store.migrate("lina");
+
+    let agents_after: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(a) ORDER BY agent_id) FROM world.agents AS a" };
+    let events_after: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(e) ORDER BY event_id) FROM world.shared_events AS e" };
+    eq! { agents_after, agents_before };
+    eq! { events_after, events_before };
+
+    let enabled: bool = q1! { c, "SELECT enabled FROM world.engine_state WHERE singleton = 1" };
+    eq! { enabled, false };
+
+    let rls_tables: Vec<(String, bool)> = rows! { c, "SELECT n.nspname || '.' || c.relname, c.relrowsecurity
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname || '.' || c.relname IN (
+            'world.engine_state', 'world.friendship_events', 'world.friendships'
+        )
+        ORDER BY 1" => |r| (r.get(0), r.get(1)) };
+    eq! { rls_tables, [
+        ("world.engine_state".to_owned(), true),
+        ("world.friendship_events".to_owned(), true),
+        ("world.friendships".to_owned(), true),
     ] };
 }
