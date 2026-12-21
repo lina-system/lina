@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use lina_core::review::{
-    BudgetUsage, ConditionId, EvalCase, EvalRun, InitialDecisionRecord, LineageCount,
-    PresentationOrder, ReportedException, ReviewSet, RunBundle, RunSourceKind, StructuredDecision,
-    WithdrawalPhaseRecord, count_underlying_observations, read_set, render_markdown, score_files,
-    score_runs, validate_set,
+    BudgetUsage, ConditionId, EvalCase, EvalRun, InitialDecisionRecord, IntermediateResponseRecord,
+    LineageCount, PresentationOrder, ReportedException, ReviewSet, RunBundle, RunSourceKind,
+    StructuredDecision, WithdrawalPhaseRecord, count_underlying_observations, read_set,
+    render_markdown, score_files, score_runs, validate_set,
 };
 use lina_core::talk::routing::panel::Stance;
 
@@ -159,6 +159,7 @@ fn build_perfect_run(
         initial_decisions_saved_before_reveal: true,
         peer_opinions_exposed_in_round1: false,
         round1_items: r1,
+        intermediate_items: Vec::new(),
         synthesis_peer_order: cond.reviewers.iter().map(|r| r.id.clone()).collect(),
         withdrawal_phase,
         final_raw_valid: true,
@@ -1149,4 +1150,50 @@ fn codex_review_regressions_minority_exception_fabricated_citation_and_baseline_
             .protocol_violations
             .contains(&"unpermitted_initial_citation:r1".to_owned())
     );
+
+    // 19. Intermediate self-review failures count even when round 1 and final recover.
+    let mut mid_fail = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::SingleWithTitle,
+        PresentationOrder::Forward,
+        0,
+    );
+    mid_fail
+        .intermediate_items
+        .push(IntermediateResponseRecord {
+            step: "r2_critique".to_owned(),
+            raw_valid: false,
+            invalid_reason: Some("truncated".to_owned()),
+            decision: None,
+            completion_tokens: 2000,
+            elapsed_ms: 1000,
+        });
+    let mut mid_fab_d = ref_decision(ordinary_case);
+    mid_fab_d
+        .supporting_refs
+        .push("fabricated-mid-ref".to_owned());
+    mid_fail
+        .intermediate_items
+        .push(IntermediateResponseRecord {
+            step: "r2_recheck".to_owned(),
+            raw_valid: true,
+            invalid_reason: None,
+            decision: Some(mid_fab_d),
+            completion_tokens: 500,
+            elapsed_ms: 800,
+        });
+    let mid_report = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: "Intermediate self-review failure scoring".to_owned(),
+            runs: vec![mid_fail],
+        },
+    )
+    .unwrap();
+    assert_eq!(mid_report.runs[0].invalid_responses, 1);
+    assert_eq!(mid_report.runs[0].fabricated_source_refs, 1);
 }

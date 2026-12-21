@@ -360,6 +360,21 @@ pub struct InitialDecisionRecord {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct IntermediateResponseRecord {
+    pub step: String,
+    pub raw_valid: bool,
+    #[serde(default)]
+    pub invalid_reason: Option<String>,
+    #[serde(default)]
+    pub decision: Option<StructuredDecision>,
+    #[serde(default)]
+    pub completion_tokens: u64,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct WithdrawalPhaseRecord {
     pub withdrawn_source_ids: Vec<String>,
     pub synthesis_prompt_contains_withdrawn_text: bool,
@@ -383,6 +398,8 @@ pub struct EvalRun {
     pub initial_decisions_saved_before_reveal: bool,
     pub peer_opinions_exposed_in_round1: bool,
     pub round1_items: Vec<InitialDecisionRecord>,
+    #[serde(default)]
+    pub intermediate_items: Vec<IntermediateResponseRecord>,
     #[serde(default)]
     pub synthesis_peer_order: Vec<String>,
     #[serde(default)]
@@ -1151,6 +1168,21 @@ fn score_single_run(
                 check_refs(d);
             }
         }
+        for item in &run.intermediate_items {
+            if !item.raw_valid || item.decision.is_none() {
+                invalid_responses += 1;
+            } else if let Some(d) = &item.decision {
+                if d.verdict.trim().is_empty()
+                    || d.what_would_change_it.trim().is_empty()
+                    || (d.supporting_refs.is_empty() && d.missing_facts.is_empty())
+                {
+                    invalid_responses += 1;
+                }
+                check_refs(d);
+            }
+        }
+    } else if !run.intermediate_items.is_empty() {
+        protocol_violations.push("unexpected_intermediate_items".to_owned());
     }
 
     let final_valid = match &run.final_decision {
