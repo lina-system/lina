@@ -2647,3 +2647,299 @@ async fn revert_and_edit_reconcile_finding_status_and_active_summaries() {
         "{prompt}"
     );
 }
+
+#[tokio::test]
+async fn canonical_source_identity_rejects_duplicate_reads_across_save_knowledge_status_and_withdraw()
+ {
+    let db = db_init("learn_canonical_sources", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+    let conv3 = open_conv(&o, "alpha", "goal").await;
+
+    let shared_body = "Shared original payload";
+    let (_, src_x1, sp_x1, key_x1) = seed_source_span(
+        &o,
+        &s,
+        "alpha",
+        conv1,
+        "cs-x1",
+        shared_body,
+        0,
+        shared_body.len() as i32,
+    )
+    .await;
+    let (_, src_x2, sp_x2, key_x2) = seed_source_span(
+        &o,
+        &s,
+        "alpha",
+        conv2,
+        "cs-x2",
+        shared_body,
+        0,
+        shared_body.len() as i32,
+    )
+    .await;
+    let (_, src_y, sp_y, key_y) =
+        seed_source_span(&o, &s, "alpha", conv3, "cs-y", "Independent Y", 0, 13).await;
+
+    assert_ne!(src_x1, src_x2, "separate reads get distinct source_id rows");
+    eq!(key_x1, key_x2, "same original shares canonical source key");
+    assert_ne!(key_x1, key_y);
+
+    ex!(
+        o,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('canon-kb', '*', 'concept', 'Canon KB', '')"
+    );
+
+    // Duplicate reads of canonical source X cannot save a finding or apply learned knowledge.
+    let dup_passages = json!([
+        {"id":"summary","field":"summary","text":"Dup summary","by":"review","span_ids":[sp_x1, sp_x2]},
+    ]);
+    let save_dup: String = sc! { &s, "alpha", |tx| {
+        Ok(tx.query_one(
+            "SELECT outcome FROM memory.save_finding('dup-canon', NULL, 'Dup canon', $1, NULL)",
+            &[&dup_passages],
+        ).await?.get(0))
+    }};
+    eq!(save_dup, "insufficient_spans");
+
+    let know_dup: String = sc! { &s, "alpha", |tx| {
+        Ok(tx.query_one(
+            "SELECT outcome FROM memory.apply_learned_knowledge('canon-kb', '2026-02-01'::date, 'Dup fact.', $1, NULL, NULL)",
+            &[&vec![sp_x1, sp_x2]],
+        ).await?.get(0))
+    }};
+    eq!(know_dup, "insufficient_spans");
+
+    // Two distinct canonical sources (X and Y) pass; reverting or withdrawing Y leaves only
+    // [sp_x1, sp_x2] (two source_id rows, one canonical source), so both must withdraw.
+    let split_xy = json!([
+        {"id":"summary","field":"summary","text":"XY summary","by":"review","span_ids":[sp_x1, sp_x2]},
+        {"id":"step:1","field":"step","text":"Y step","by":"review","span_ids":[sp_y]},
+    ]);
+    let (fid_rev, fid_wd): (Uuid, Uuid) = sc! { &s, "alpha", |tx| {
+        let f1: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('xy-revert', NULL, 'XY revert', $1, NULL)",
+            &[&split_xy],
+        ).await?.get(0);
+        let f2: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('xy-withdraw', NULL, 'XY withdraw', $1, NULL)",
+            &[&split_xy],
+        ).await?.get(0);
+        Ok((f1, f2))
+    }};
+
+    eq!(
+        sc! { &s, "alpha", |tx| findings::revert_passage(tx, fid_rev, 1, "step:1").await },
+        RevertOutcome::Reverted { version: 2 }
+    );
+    let rev_status: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid_rev
+    );
+    eq!(rev_status, "withdrawn");
+
+    crate::forget::insert_turn_msg(
+        &o,
+        conv3,
+        "alpha",
+        "running",
+        "alpha:cs-forget-y",
+        Some("person:owner"),
+        &format!("Forget source:{src_y}."),
+    )
+    .await;
+    let forget_turn: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:cs-forget-y'"
+    );
+    forget::run(
+        &s,
+        None,
+        &agent,
+        forget_turn,
+        &[TargetRef::Source(src_y)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    let wd_status: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid_wd
+    );
+    eq!(wd_status, "withdrawn");
+}
+
+#[tokio::test]
+async fn forgetting_notebook_source_scrubs_review_payload_when_queue_evidence_survives() {
+    let db = db_init("learn_nb_review_scrub", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+
+    let (_, _, sp_a, key_a) =
+        seed_source_span(&o, &s, "alpha", conv1, "nrs-a", "Queue source A", 0, 14).await;
+    let (_, _, sp_c, key_c) =
+        seed_source_span(&o, &s, "alpha", conv2, "nrs-c", "Queue source C", 0, 14).await;
+    let (turn_b, src_b, sp_b, _) = seed_source_span(
+        &o,
+        &s,
+        "alpha",
+        conv1,
+        "nrs-b",
+        "NOTEBOOK-B-SECRET line\nMatches: 1\n",
+        23,
+        33,
+    )
+    .await;
+    let (turn_d, _, sp_d, _) = seed_source_span(
+        &o,
+        &s,
+        "alpha",
+        conv2,
+        "nrs-d",
+        "Clean notebook D line\nMatches: 2\n",
+        22,
+        32,
+    )
+    .await;
+
+    for (idea, expected, turn, sp) in [
+        ("nb-idea-b", "Matches: 1", turn_b, sp_b),
+        ("nb-idea-d", "Matches: 2", turn_d, sp_d),
+    ] {
+        let id: Uuid = q1!(
+            o,
+            "INSERT INTO memory.notebook (agent_id, idea, expected, opened_at, verdict)
+             VALUES ('alpha', $1, $2, now() - interval '1 hour', 'open') RETURNING id",
+            idea,
+            expected
+        );
+        ex!(
+            o,
+            "INSERT INTO memory.notebook_tries (entry_id, agent_id, turn_id, observed_at, method, span_id)
+             VALUES ($1, 'alpha', $2, now(), 'grep', $3)",
+            id,
+            turn,
+            sp
+        );
+        ex!(
+            o,
+            "UPDATE memory.notebook SET verdict = 'kept' WHERE id = $1",
+            id
+        );
+    }
+
+    // Queue review strictly from A and C (neither evidence row references B or D).
+    add_ev_with_spans(
+        &s,
+        "alpha",
+        "nrs-ev-a",
+        &conv1.to_string(),
+        &key_a,
+        "sub:nrs:a",
+        "A",
+        &[sp_a],
+    )
+    .await;
+    assert!(
+        add_ev_with_spans(
+            &s,
+            "alpha",
+            "nrs-ev-c",
+            &conv2.to_string(),
+            &key_c,
+            "sub:nrs:c",
+            "C",
+            &[sp_c],
+        )
+        .await
+    );
+
+    let magpie = Magpie::start(vec![reply(
+        "kept",
+        "pattern_kept",
+        "Rationale NOTEBOOK-B-SECRET from notebook comparison.",
+        Some(json!({
+            "finding_key": "nb-scrub-finding",
+            "title": "Title NOTEBOOK-B-SECRET",
+            "summary": "Summary NOTEBOOK-B-SECRET",
+            "spans": [sp_b, sp_d]
+        })),
+    )]);
+    let gw = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let StepOutcome::Settled(rec) = learn::step_at(
+        &s,
+        &gw,
+        &agent,
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_788_000_000),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected notebook-backed review");
+    };
+    eq!(rec.status, ReviewStatus::Kept);
+    let fid: Uuid = q1!(
+        o,
+        "SELECT finding_id FROM memory.findings WHERE finding_key = 'nb-scrub-finding'"
+    );
+
+    crate::forget::insert_turn_msg(
+        &o,
+        conv1,
+        "alpha",
+        "running",
+        "alpha:nrs-forget-b",
+        Some("person:owner"),
+        &format!("Forget source:{src_b}."),
+    )
+    .await;
+    let forget_turn: Uuid = q1!(
+        o,
+        "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:nrs-forget-b'"
+    );
+    forget::run(
+        &s,
+        None,
+        &agent,
+        forget_turn,
+        &[TargetRef::Source(src_b)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    // Queueing evidence A and C survived, proving scrubbing ran via finding_versions.review_id.
+    eq!(cnt!(o, "learning.evidence"), 2);
+    let f_status: String = q1!(
+        o,
+        "SELECT status FROM memory.findings WHERE finding_id = $1",
+        fid
+    );
+    eq!(f_status, "withdrawn");
+    let (status, reason, rationale, finding): (String, String, String, Option<Value>) = {
+        let r = o
+            .query_one(
+                "SELECT status, reason_code, rationale, finding FROM learning.reviews WHERE review_id = $1",
+                &[&rec.review_id],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1), r.get(2), r.get(3))
+    };
+    eq!(status, "deferred");
+    eq!(reason, "evidence_withdrawn");
+    eq!(rationale, "");
+    assert!(finding.is_none());
+}

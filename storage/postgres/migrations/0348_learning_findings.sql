@@ -181,7 +181,7 @@ $$;
 REVOKE ALL ON FUNCTION memory.finding_live_passages(jsonb) FROM PUBLIC;
 
 -- Compute whether a finding version still meets the active invariants: at least 2 distinct live
--- spans from at least 2 distinct sources, not withdrawn, and non-blank title and summary.
+-- spans from at least 2 distinct canonical sources, not withdrawn, and non-blank title and summary.
 CREATE FUNCTION memory.finding_version_status(
     p_agent_id text,
     p_passages jsonb,
@@ -195,16 +195,17 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
              AND btrim(coalesce(p_title, '')) <> ''
              AND btrim(coalesce(p_summary, '')) <> ''
              AND count(DISTINCT sp.span_id) >= 2
-             AND count(DISTINCT sp.source_id) >= 2
+             AND count(DISTINCT sp.source_key) >= 2
         THEN 'active'
         ELSE 'withdrawn'
     END
     FROM (SELECT 1) AS _
     LEFT JOIN LATERAL (
-        SELECT sp.span_id, sp.source_id
+        SELECT sp.span_id, 'source:' || s.kind || ':' || s.sha256 AS source_key
         FROM jsonb_array_elements(coalesce(p_passages, '[]'::jsonb)) AS item
         CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(item->'span_ids', '[]'::jsonb)) AS sid(raw)
         JOIN memory.spans AS sp ON sp.span_id = sid.raw::bigint AND sp.agent_id = p_agent_id
+        JOIN memory.sources AS s ON s.source_id = sp.source_id AND s.agent_id = p_agent_id
         WHERE jsonb_typeof(item) = 'object'
           AND jsonb_typeof(item->'span_ids') = 'array'
     ) AS sp ON true;
@@ -308,10 +309,12 @@ BEGIN
         RETURN;
     END IF;
 
-    SELECT count(DISTINCT sp.span_id)::integer, count(DISTINCT sp.source_id)::integer
+    SELECT count(DISTINCT sp.span_id)::integer,
+           count(DISTINCT ('source:' || s.kind || ':' || s.sha256))::integer
     INTO v_live_spans, v_live_sources
     FROM unnest(v_span_ids) AS sid
-    JOIN memory.spans AS sp ON sp.span_id = sid AND sp.agent_id = v_agent;
+    JOIN memory.spans AS sp ON sp.span_id = sid AND sp.agent_id = v_agent
+    JOIN memory.sources AS s ON s.source_id = sp.source_id AND s.agent_id = v_agent;
 
     SELECT * INTO v_existing
     FROM memory.findings AS f
@@ -859,14 +862,14 @@ BEGIN
     END IF;
 
     FOR v_rec IN
-        SELECT fv.finding_id, fv.version, fv.title, fv.passages,
+        SELECT fv.finding_id, fv.version, fv.review_id, fv.title, fv.passages,
                array_agg(DISTINCT r.span_id) AS lost_spans,
                array_agg(DISTINCT r.passage_key) AS lost_keys
         FROM removed AS r
         JOIN memory.finding_versions AS fv
           ON fv.finding_id = r.finding_id AND fv.version = r.version
         WHERE NOT EXISTS (SELECT 1 FROM memory.spans AS sp WHERE sp.span_id = r.span_id)
-        GROUP BY fv.finding_id, fv.version, fv.title, fv.passages
+        GROUP BY fv.finding_id, fv.version, fv.review_id, fv.title, fv.passages
         ORDER BY fv.finding_id, fv.version
     LOOP
         SELECT coalesce(jsonb_agg(item ORDER BY pos), '[]'::jsonb)
@@ -898,6 +901,27 @@ BEGIN
             withdrawn_at = coalesce(withdrawn_at, now())
         WHERE finding_id = v_rec.finding_id AND version = v_rec.version;
 
+        -- Withdraw reviews that produced a scrubbed finding version even when the queueing
+        -- learning.evidence rows were unaffected (for example, notebook-backed citations).
+        UPDATE learning.reviews
+        SET status = 'deferred',
+            reason_code = 'evidence_withdrawn',
+            rationale = '',
+            finding = NULL
+        WHERE (
+                (v_rec.review_id IS NOT NULL AND review_id = v_rec.review_id)
+                OR (
+                    finding->>'finding_id' = v_rec.finding_id::text
+                    AND finding->>'version' = v_rec.version::text
+                )
+              )
+          AND (
+                status <> 'deferred'
+                OR reason_code <> 'evidence_withdrawn'
+                OR rationale <> ''
+                OR finding IS NOT NULL
+              );
+
         -- Drop provenance rows belonging to scrubbed passages so surviving links to other
         -- sources cannot keep an emptied finding active or its proposal open.
         DELETE FROM memory.finding_version_spans AS fvs
@@ -915,11 +939,13 @@ BEGIN
     END LOOP;
 
     FOREACH v_fid IN ARRAY v_affected_findings LOOP
-        SELECT count(DISTINCT fvs.source_id)::integer
+        SELECT count(DISTINCT ('source:' || s.kind || ':' || s.sha256))::integer
         INTO v_live_sources
         FROM memory.findings AS f
         JOIN memory.finding_version_spans AS fvs
           ON fvs.finding_id = f.finding_id AND fvs.version = f.current_version
+        JOIN memory.sources AS s
+          ON s.source_id = fvs.source_id AND s.agent_id = fvs.agent_id
         WHERE f.finding_id = v_fid;
 
         IF coalesce(v_live_sources, 0) < 2 THEN
@@ -1041,10 +1067,12 @@ BEGIN
         RETURN;
     END IF;
 
-    SELECT count(DISTINCT sp.span_id)::integer, count(DISTINCT sp.source_id)::integer
+    SELECT count(DISTINCT sp.span_id)::integer,
+           count(DISTINCT ('source:' || s.kind || ':' || s.sha256))::integer
     INTO v_live_spans, v_live_sources
     FROM unnest(coalesce(p_spans, '{}')) AS sid
-    JOIN memory.spans AS sp ON sp.span_id = sid AND sp.agent_id = v_agent;
+    JOIN memory.spans AS sp ON sp.span_id = sid AND sp.agent_id = v_agent
+    JOIN memory.sources AS s ON s.source_id = sp.source_id AND s.agent_id = v_agent;
     IF v_live_spans < 2 OR v_live_sources < 2 THEN
         RETURN QUERY SELECT 'insufficient_spans'::text, NULL::bigint;
         RETURN;
