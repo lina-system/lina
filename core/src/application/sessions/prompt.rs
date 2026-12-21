@@ -177,4 +177,27 @@ mod tests {
              Mon 2026-12-07, Tue 2026-12-08, Wed 2026-12-09, Thu 2026-12-10, Fri 2026-12-11, Sat 2026-12-12, \
              Sun 2026-12-13, Mon 2026-12-14, Tue 2026-12-15, Wed 2026-12-16, Thu 2026-12-17, Fri 2026-12-18.");
     }
+
+    #[test]
+    fn deduplicated_priority_rule_appears_once_below_base_limit() {
+        let base = BASE.map(str::trim).join("\n\n");
+        let chars = base.chars().count();
+        let headroom = BASE_CHARS - chars;
+        println!("base_chars={chars}/{BASE_CHARS} headroom={headroom}");
+        assert!(chars < BASE_CHARS, "expected freed headroom below {BASE_CHARS}, got {chars}");
+        let prompt = system("a", "Alpha", "", "", &Briefing::default(), &[]);
+        let rule = "When a new request goes against a decision the person made earlier, say so in one line, name that decision and carry out the new request";
+        assert_eq!(prompt.matches(rule).count(), 1, "priority rule should appear once");
+        assert!(!prompt.contains("- plan-9:"), "duplicate plan-9 should be removed");
+    }
+
+    #[test]
+    fn reply_and_unasked_line_rules_exempt_self_opened_social_turns() {
+        let others = [other("b", "Beta", "Handles harbour logistics.")];
+        let prompt = system("a", "Alpha", "Keeps the lighthouse log.", "", &Briefing::default(), &others);
+        assert!(!prompt.contains("Reply only when the person addressed you."));
+        assert!(prompt.contains("Do not interrupt what was said to someone else; reply only when addressed, except on a turn you open yourself."));
+        assert!(prompt.contains("- say-7: A work notice or interruption the person did not ask about: one line, only when it needs them now"));
+        assert!(prompt.contains("It does not apply to a social first message, and small talk is never dressed up as an urgent notice."));
+    }
 }
