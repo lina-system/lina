@@ -656,6 +656,166 @@ async fn recovered_reused_approval_call_matches_original_wire_id() {
 }
 
 #[tokio::test]
+async fn cutoff_provenance_from_lines_derive_keeps_outcome_unknown_without_session_lines() {
+    let db = support::database("crash_cutoff_provenance");
+    alpha(&db);
+    let owner = owner_client(&db).await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let agent = AgentId::new("alpha");
+    let conv = Uuid::new_v4();
+    let turn = Uuid::new_v4();
+    seed_turn(&owner, "alpha", conv, turn, "goal", "running").await;
+
+    let session = lina_core::talk::lines::Conversation {
+        agent: agent.clone(),
+        id: conv,
+    };
+    let rows = Some(lina_core::talk::lines::Rows {
+        turn,
+        cut: Default::default(),
+        fresh: true,
+    });
+    let interrupted_line = json!({
+        "type": "message",
+        "id": "cut_int",
+        "message": {
+            "role": "toolResult",
+            "toolCallId": "c_int",
+            "toolName": "edit",
+            "content": [{"type": "text", "text": "interrupted"}],
+            "details": {"__interrupted": true, "source": "interrupt_skipped", "execution": "started"},
+            "isError": true,
+            "timestamp": 1600
+        }
+    })
+    .to_string();
+    let aborted_line = json!({
+        "type": "message",
+        "id": "cut_abort",
+        "message": {
+            "role": "toolResult",
+            "toolCallId": "c_abort",
+            "toolName": "edit",
+            "content": [{"type": "text", "text": "aborted"}],
+            "details": {"__synthetic": true, "source": "assistant_stop_aborted", "executed": false},
+            "isError": true,
+            "timestamp": 1601
+        }
+    })
+    .to_string();
+    store
+        .scoped(&agent, async |tx| {
+            lina_core::talk::lines::append(tx, &session, rows, &interrupted_line).await?;
+            lina_core::talk::lines::append(tx, &session, rows, &aborted_line).await
+        })
+        .await
+        .unwrap();
+    // Simulate a fresh goal session that stores talk.messages without talk.session_lines.
+    owner
+        .execute(
+            "DELETE FROM talk.session_lines WHERE conversation_id = $1",
+            &[&conv],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes, dispatch)
+             VALUES ($1, 'c_int', 'alpha', $2, 'staged', 'edit', true, 'sent'),
+                    ($1, 'c_abort', 'alpha', $2, 'staged', 'edit', true, 'sent')",
+            &[&conv, &turn],
+        )
+        .await
+        .unwrap();
+
+    drop(CoreLock::take(&db.app_dsn()).await.unwrap());
+
+    for call_id in ["c_int", "c_abort"] {
+        assert_eq!(
+            scalar::<String>(
+                &owner,
+                "SELECT state FROM talk.tool_calls WHERE call_id = $1",
+                &[&call_id]
+            )
+            .await,
+            "unknown"
+        );
+        assert_eq!(
+            scalar::<i64>(
+                &owner,
+                "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 AND native->>'outcome_unknown' = 'true'",
+                &[&turn, &call_id]
+            )
+            .await,
+            1,
+            "{call_id} must still record outcome_unknown when cutoff provenance came from lines::derive"
+        );
+    }
+}
+
+#[tokio::test]
+async fn subagent_allowed_mutation_does_not_stage_row_and_respects_turn_halt() {
+    let db = support::database("crash_subagent_mutation");
+    alpha(&db);
+    let owner = owner_client(&db).await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let agent = AgentId::new("alpha");
+    let conv = Uuid::new_v4();
+    let turn = Uuid::new_v4();
+    seed_turn(&owner, "alpha", conv, turn, "app", "running").await;
+
+    let tmp = std::env::temp_dir().join(format!("lina-crash-subagent-{}", Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let target = tmp.join("note.txt");
+    fs::write(&target, "before").unwrap();
+    let host = new_host(
+        &store,
+        &agent,
+        conv,
+        turn,
+        Tools::new(tmp.clone(), std::time::Duration::from_secs(10)),
+        tmp.clone(),
+        tmp.clone(),
+    );
+    let sub_ask = Ask {
+        id: "a_sub_edit".into(),
+        call: "call_sub_1".into(),
+        tool: "edit".into(),
+        arguments: serde_json::from_value(json!({"path": target.to_str().unwrap()})).unwrap(),
+        tier: Tier::Write,
+        targets: Some(vec![target.to_str().unwrap().to_owned()]),
+        server: None,
+        subagent: true,
+        search: false,
+    };
+
+    assert!(matches!(host.ask(&sub_ask).await, Verdict::Allow));
+    assert_eq!(
+        scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM talk.tool_calls WHERE conversation_id = $1",
+            &[&conv]
+        )
+        .await,
+        0
+    );
+    host.close().await;
+    assert_eq!(
+        scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND native->>'outcome_unknown' = 'true'",
+            &[&turn]
+        )
+        .await,
+        0
+    );
+
+    host.mutations_blocked.store(true, Ordering::SeqCst);
+    assert!(matches!(host.ask(&sub_ask).await, Verdict::Block { .. }));
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
 async fn goal_turn_crash_and_mid_call_core_kill_leave_one_outcome_unknown() {
     let db = support::database("crash_goal_and_kill");
     alpha(&db);

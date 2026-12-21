@@ -56,7 +56,31 @@ pub enum Derived {
         content: String,
         failed: bool,
         found: Option<Found>,
+        cutoff: Option<Value>,
     },
+}
+
+fn cutoff_provenance(details: &Value) -> Option<Value> {
+    let mut map = serde_json::Map::new();
+    if let Some(source) = details["source"].as_str()
+        && matches!(
+            source,
+            "cutoff"
+                | "assistant_stop_error"
+                | "assistant_stop_aborted"
+                | "assistant_stop_skipped"
+                | "assistant_stop_length"
+                | "interrupt_skipped"
+        )
+    {
+        map.insert("source".into(), Value::String(source.to_owned()));
+    }
+    for key in ["synthetic", "__synthetic", "__interrupted"] {
+        if details[key] == true {
+            map.insert(key.into(), Value::Bool(true));
+        }
+    }
+    (!map.is_empty()).then_some(Value::Object(map))
 }
 
 /// The most pages a step keeps of what it found, and of each page's title and address.
@@ -158,7 +182,8 @@ pub fn derive(line: &str, cut: Option<Cut>) -> Vec<Derived> {
             let (Some(call_id), Some(name)) = (msg["toolCallId"].as_str(), msg["toolName"].as_str()) else { return Vec::new(); };
             let failed = msg["isError"].as_bool().unwrap_or(false);
             let found = if failed { None } else { found(name, &msg["details"]) };
-            vec![Derived::Tool { id: id.to_owned(), call_id: call_id.to_owned(), name: name.to_owned(), content, failed, found }]
+            let cutoff = cutoff_provenance(&msg["details"]);
+            vec![Derived::Tool { id: id.to_owned(), call_id: call_id.to_owned(), name: name.to_owned(), content, failed, found, cutoff }]
         }
         _ => Vec::new(),
     }
@@ -284,10 +309,13 @@ pub(crate) async fn derived(tx: &Transaction<'_>, session: &Conversation, rows: 
                     lists::sent(tx, &session.agent, session.id, turn, shown).await?;
                 }
             }
-            (Derived::Tool { id, call_id, name, content, failed, found }, _) => {
+            (Derived::Tool { id, call_id, name, content, failed, found, cutoff }, _) => {
                 let u = row_uid(&id, 0);
-                let native = (failed || found.is_some()).then(|| {
-                    let mut native = serde_json::Map::new();
+                let native = (failed || found.is_some() || cutoff.is_some()).then(|| {
+                    let mut native = match cutoff {
+                        Some(Value::Object(map)) => map,
+                        _ => serde_json::Map::new(),
+                    };
                     if failed { native.insert("failed".into(), Value::Bool(true)); }
                     if let Some(found) = found { native.insert("found".into(), serde_json::json!(found)); }
                     Json(Value::Object(native))

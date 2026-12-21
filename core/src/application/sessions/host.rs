@@ -700,6 +700,11 @@ impl Host<'_> {
                 reason: MUTATION_BLOCKED.to_owned(),
             };
         }
+        // A subagent's lines are not the conversation's and its call ids are not unique in it;
+        // the enclosing parent `task` call tracks the turn's staged mutation instead.
+        if ask.subagent {
+            return Verdict::Allow;
+        }
         let staged = self
             .scoped(async |tx| {
                 let row = tx
@@ -750,12 +755,13 @@ impl Host<'_> {
         }
         let args = Value::Object(ask.arguments.clone());
         let targets = ask.targets.as_deref().unwrap_or_default();
+        let track = mutating && !ask.subagent;
         match self
-            .stage_or_ask(&ask.call, &ask.tool, &args, targets, question, mutating)
+            .stage_or_ask(&ask.call, &ask.tool, &args, targets, question, track)
             .await
         {
             Ok(Staged::Ready(record)) => {
-                if mutating
+                if track
                     && let Err(error) = self.record_dispatch(&record, CallDispatch::Unknown).await
                 {
                     self.mutations_blocked.store(true, Ordering::SeqCst);
@@ -769,7 +775,7 @@ impl Host<'_> {
                     .expect("settling is never poisoned")
                     .push(Settling {
                         call: ask.call.clone(),
-                        pending: Pending::Granted(record, mutating),
+                        pending: Pending::Granted(record, track),
                     });
                 Verdict::Allow
             }
