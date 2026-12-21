@@ -460,6 +460,82 @@ async fn a_patch_of_any_subset_and_owner_gate_work_without_adding_agents() {
 }
 
 #[tokio::test]
+async fn owner_agent_settings_returns_taste_summary_after_adoption_only() {
+    use lina_core::world::tastes::{
+        self, EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind, TasteKind,
+        Valence,
+    };
+
+    let e = Env::owner("agent_settings_taste_summary", &[], Vec::new(), true);
+    let path = "/agents/alpha";
+    let (st, before) = e.ocall(Method::GET, path, None).await;
+    assert_eq!(st, 200);
+    assert!(before.get("taste_summary").is_none());
+
+    let store = Store::connect(&e.db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let taste_id = store
+        .scoped(&alpha, async |tx| {
+            let mut tid = 0;
+            for (ep, day, sref) in [
+                ("conv:1:2026-12-01", "2026-12-01", "msg:1"),
+                ("conv:2:2026-12-02", "2026-12-02", "msg:2"),
+                ("conv:3:2026-12-03", "2026-12-03", "msg:3"),
+            ] {
+                tid = tastes::record_evidence(
+                    tx,
+                    &EpisodeEvidenceInput {
+                        record_kind: RecordKind::Taste,
+                        target_kind: TasteKind::Media,
+                        label: "quiet jazz".to_owned(),
+                        valence: Valence::Like,
+                        reaction_valence: Valence::Like,
+                        episode_key: ep.to_owned(),
+                        episode_kind: EpisodeKind::Conversation,
+                        observed_on: day.to_owned(),
+                        source_kind: SourceKind::AgentReaction,
+                        source_ref: sref.to_owned(),
+                        source_revision: "rev:1".to_owned(),
+                        message_id: None,
+                        goal_id: None,
+                        world_event_id: None,
+                        observation_id: None,
+                        origin_kind: OriginKind::Real,
+                        person_asserted: false,
+                        made_from_keys: Vec::new(),
+                        whereabouts_time: None,
+                        whereabouts_days: Vec::new(),
+                        note: None,
+                        at_rfc3339: Some(format!("{day}T12:00:00Z")),
+                    },
+                )
+                .await?
+                .taste_id;
+            }
+            Ok(tid)
+        })
+        .await
+        .unwrap();
+
+    let (st, after) = e.ocall(Method::GET, path, None).await;
+    assert_eq!(st, 200);
+    assert_eq!(after["taste_summary"], "Tends to favor quiet jazz.");
+    assert!(
+        !after["taste_summary"]
+            .as_str()
+            .unwrap()
+            .contains(&taste_id.to_string())
+    );
+    assert_eq!(after.as_object().unwrap().len(), 4);
+
+    // Non-owner devices remain forbidden from reading agent settings.
+    assert_eq!(
+        e.call(Method::GET, path, Some(OTHER_ADDRESS), None).await.0,
+        403
+    );
+}
+
+#[tokio::test]
 async fn a_patch_without_a_model_keeps_the_stored_depth_on_the_owner_view_only() {
     let e = Env::owner("depth_without_model", &[], Vec::new(), false);
     e.db.lina_core(&["agent", "set", "alpha", "--reasoning-effort", "high"]);

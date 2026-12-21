@@ -211,20 +211,17 @@ impl<'a> Purpose<'a> {
         conversation: Uuid,
         to_turn: i64,
     ) -> Result<Option<Uuid>, StoreError> {
-        let rows = tx
-            .query(
-                "SELECT t.turn_id FROM talk.turns t
-             JOIN talk.conversations c USING (conversation_id, agent_id)
-             JOIN goals.goals g ON g.conversation_id = t.conversation_id AND g.agent = t.agent_id
-             WHERE c.kind = 'goal' AND t.agent_id = public.lina_current_agent()
-               AND t.conversation_id = $1 AND t.seq = $2 LIMIT 2",
-                &[&conversation, &to_turn],
+        let is_goal = tx
+            .query_opt(
+                "SELECT 1 FROM goals.goals WHERE conversation_id = $1 AND agent = public.lina_current_agent()",
+                &[&conversation],
             )
-            .await?;
-        Ok(match rows.as_slice() {
-            [turn] => Some(turn.get(0)),
-            _ => None,
-        })
+            .await?
+            .is_some();
+        if !is_goal {
+            return Ok(None);
+        }
+        crate::talk::queries::goal_turn_of_seq(tx, conversation, to_turn).await
     }
 
     pub fn name(&self) -> &'static str {

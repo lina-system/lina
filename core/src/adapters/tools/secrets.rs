@@ -244,9 +244,11 @@ async fn run(
     };
     let out = ctx
         .tx(async |tx| {
+            let call_agent = talk::tool_calls::agent_of(tx, ctx.conv, call).await?;
             let by = SecretBy::Call {
                 conversation: ctx.conv,
                 call,
+                agent: call_agent.as_deref(),
             };
             for action in uses {
                 let u = SecretUse {

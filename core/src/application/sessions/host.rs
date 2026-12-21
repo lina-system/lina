@@ -20,7 +20,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
-use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::permissions::ask::todo::{self, Todo, content_version};
@@ -75,40 +74,6 @@ const UNKEPT: &str = "This call did not run: the core could not store its record
 const CALL_CONFLICT: &str = "This call did not run: a call record for this call ID already exists.";
 const MUTATION_BLOCKED: &str =
     "This call did not run: an earlier mutating call's result could not be saved in this turn.";
-
-/// A call id comes from the model. For mutating calls, an insert conflict grants no execution right.
-const STAGE: &str = "INSERT INTO talk.tool_calls
-        (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes, dispatch, request_ref, act_id)
-    VALUES ($1, $2, $3, $4, 'staged', $5, $6, $7, $8, $9)
-    ON CONFLICT DO NOTHING
-    RETURNING call_id";
-
-const STAGE_APPROVED: &str = "INSERT INTO talk.tool_calls
-        (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes, dispatch, request_ref)
-    VALUES ($1, CASE WHEN EXISTS (
-        SELECT FROM talk.tool_calls WHERE conversation_id = $1 AND call_id = $2 AND turn_id <> $4
-            AND question ->> 'version' = $6 AND question ->> 'kind' = 'approval'
-        ) THEN $2 || ':' || $4::uuid::text ELSE $2 END, $3, $4, 'staged', $5, $7, 'not_sent', $2)
-    ON CONFLICT DO NOTHING
-    RETURNING call_id";
-
-/// What the call asked the person, with the content version its to-do is keyed by (crate::permissions::ask::todo::answered). A call
-/// of the engine's own tools has no row yet and gets one that is done: it did not run. The time is the statement's,
-/// never before the creation of the to-do that was open for it.
-const QUESTION: &str = "INSERT INTO talk.tool_calls AS calls
-        (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes, dispatch, question, asked_at)
-    VALUES ($1, $2, $3, $4, 'done', $5, $6, 'not_sent', $7, clock_timestamp())
-    ON CONFLICT (conversation_id, call_id)
-        DO UPDATE SET question = excluded.question, asked_at = excluded.asked_at
-        WHERE calls.turn_id = excluded.turn_id";
-
-const DONE: &str = "UPDATE talk.tool_calls SET state = 'done'
-    WHERE conversation_id = $1 AND call_id = $2 AND turn_id = $3 AND state = 'staged'";
-
-/// Monotonic dispatch transition: once `sent` is recorded, neither a refusal nor a lost reply downgrades it.
-const DISPATCH: &str = "UPDATE talk.tool_calls
-    SET dispatch = CASE WHEN dispatch = 'sent' THEN 'sent' ELSE $4 END
-    WHERE conversation_id = $1 AND call_id = $2 AND turn_id = $3 AND state = 'staged'";
 
 pub struct Host<'a> {
     pub store: &'a Store,
@@ -182,12 +147,14 @@ impl Host<'_> {
         dispatch: CallDispatch,
     ) -> Result<(), StoreError> {
         self.scoped(async |tx| {
-            tx.execute(
-                DISPATCH,
-                &[&self.conversation, &record, &self.turn, &dispatch.as_str()],
+            crate::talk::tool_calls::record_dispatch(
+                tx,
+                self.conversation,
+                record,
+                self.turn,
+                dispatch.as_str(),
             )
-            .await?;
-            Ok(())
+            .await
         })
         .await
     }
@@ -214,24 +181,21 @@ impl Host<'_> {
             }
             _ => {
                 self.scoped(async |tx| {
-                    let row = tx
-                        .query_opt(
-                            STAGE,
-                            &[
-                                &self.conversation,
-                                &call.call,
-                                &self.agent.as_str(),
-                                &self.turn,
-                                &call.tool,
-                                &mutating,
-                                &CallDispatch::NotSent.as_str(),
-                                &call.call,
-                                &None::<Uuid>,
-                            ],
-                        )
-                        .await?;
+                    let row = crate::talk::tool_calls::stage(
+                        tx,
+                        self.conversation,
+                        &call.call,
+                        self.agent.as_str(),
+                        self.turn,
+                        &call.tool,
+                        mutating,
+                        CallDispatch::NotSent.as_str(),
+                        &call.call,
+                        None,
+                    )
+                    .await?;
                     Ok(match row {
-                        Some(row) => Staged::Ready(row.get(0)),
+                        Some(record) => Staged::Ready(record),
                         None if mutating => Staged::Conflict,
                         // Read-only calls keep the first stored row when the model reuses a call id.
                         None => Staged::Ready(call.call.clone()),
@@ -707,23 +671,19 @@ impl Host<'_> {
         }
         let staged = self
             .scoped(async |tx| {
-                let row = tx
-                    .query_opt(
-                        STAGE,
-                        &[
-                            &self.conversation,
-                            &ask.call,
-                            &self.agent.as_str(),
-                            &self.turn,
-                            &ask.tool,
-                            &true,
-                            &CallDispatch::Unknown.as_str(),
-                            &ask.call,
-                            &None::<Uuid>,
-                        ],
-                    )
-                    .await?;
-                Ok(row.map(|r| r.get::<_, String>(0)))
+                crate::talk::tool_calls::stage(
+                    tx,
+                    self.conversation,
+                    &ask.call,
+                    self.agent.as_str(),
+                    self.turn,
+                    &ask.tool,
+                    true,
+                    CallDispatch::Unknown.as_str(),
+                    &ask.call,
+                    None,
+                )
+                .await
             })
             .await;
         match staged {
@@ -844,9 +804,7 @@ impl Host<'_> {
     async fn finish_call(&self, record: &str, mutating: bool) {
         let res = self
             .scoped(async |tx| {
-                tx.execute(DONE, &[&self.conversation, &record, &self.turn])
-                    .await
-                    .map_err(StoreError::from)
+                crate::talk::tool_calls::mark_done(tx, self.conversation, record, self.turn).await
             })
             .await;
         match res {
@@ -895,23 +853,20 @@ impl Host<'_> {
             for (key, what) in std::iter::once(&exact).chain(&acts) {
                 tx.batch_execute("SAVEPOINT stage_approved").await?;
                 if crate::talk::approval::take(tx, self.conversation, key, what, None).await? {
-                    let row = tx
-                        .query_opt(
-                            STAGE_APPROVED,
-                            &[
-                                &self.conversation,
-                                &call,
-                                &self.agent.as_str(),
-                                &self.turn,
-                                &name,
-                                &key,
-                                &mutating,
-                            ],
-                        )
-                        .await?;
-                    if let Some(row) = row {
+                    let row = crate::talk::tool_calls::stage_approved(
+                        tx,
+                        self.conversation,
+                        call,
+                        self.agent.as_str(),
+                        self.turn,
+                        name,
+                        key,
+                        mutating,
+                    )
+                    .await?;
+                    if let Some(record) = row {
                         tx.batch_execute("RELEASE SAVEPOINT stage_approved").await?;
-                        return Ok(Staged::Ready(row.get(0)));
+                        return Ok(Staged::Ready(record));
                     }
                     // Preserve the single-use grant when the call row could not be inserted.
                     tx.batch_execute("ROLLBACK TO SAVEPOINT stage_approved")
@@ -1030,17 +985,15 @@ async fn record_card_with_writes(
         .await?;
     let mut asked = json!(question.asked());
     asked["version"] = json!(content_version(name, arguments));
-    tx.execute(
-        QUESTION,
-        &[
-            &conversation,
-            &call,
-            &agent.as_str(),
-            &turn,
-            &name,
-            &mutating,
-            &Json(asked),
-        ],
+    crate::talk::tool_calls::record_question(
+        tx,
+        conversation,
+        call,
+        agent.as_str(),
+        turn,
+        name,
+        mutating,
+        &asked,
     )
     .await?;
     Ok(())

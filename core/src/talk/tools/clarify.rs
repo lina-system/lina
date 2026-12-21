@@ -4,8 +4,8 @@ use std::future;
 
 use serde_json::Value;
 
-use super::{Entry, Step, Tools, arg_str, err};
 use crate::permissions::ask::{Act, Question};
+use crate::tools::{Entry, Step, Tools, arg_str, err, obj};
 
 const MAX_CHOICES: usize = 4;
 const MAX_CHOICE_CHARS: usize = 8000;

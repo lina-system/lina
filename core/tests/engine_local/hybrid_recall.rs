@@ -764,12 +764,20 @@ async fn held_embedding_across_active_index_switch_retries_without_mixing_models
                 }
                 let _ = release_rx.recv_timeout(WAIT);
             }
+            Embed::Vector(basis(width, 0))
         } else {
             assert_eq!(model, "next");
             assert_eq!(width, 2048);
-            assert_eq!(body["extra"]["input_type"], json!("query"), "{body}");
+            if text == "unrelatedword" {
+                assert_eq!(body["extra"]["input_type"], json!("query"), "{body}");
+                Embed::Vector(basis(width, 0))
+            } else {
+                // `talk_task` inserts "Cutover search" before `reembed` runs, so `reembed` (or a
+                // post-cutover refiner pass) embeds it as a document; keep it orthogonal to axis 0.
+                assert_eq!(body["extra"]["input_type"], json!("document"), "{body}");
+                Embed::Vector(basis(width, 2))
+            }
         }
-        Embed::Vector(basis(width, 0))
     });
 
     let engine = StandIn::new("hybrid_recall", "cutover");
@@ -800,7 +808,8 @@ async fn held_embedding_across_active_index_switch_retries_without_mixing_models
         .await
         .expect("first embedding held")
         .unwrap();
-    // All rows already hold `next` 2,048-d vectors, so reembed flips memory.embedding_model immediately via finish().
+    // Seeded rows already hold `next` 2,048-d vectors; `reembed` may embed the new turn message
+    // first before flipping memory.embedding_model via finish().
     let reembed_out = Command::new(env!("CARGO_BIN_EXE_lina-core"))
         .arg("reembed")
         .env("LINA_STORE_OWNER_DSN", db.owner_dsn())

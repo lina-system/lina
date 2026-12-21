@@ -121,9 +121,28 @@ Rationale:
 
 ## 6. Verification Limits (`NOT RUN`)
 
-- `NOT RUN: live LLM summarization and Q&A accuracy (MAGPIE_BASE_URL and MAGPIE_API_KEY are unset; all retain-{35,55,80} and oracle rows are deterministic synthetic simulators)`
-- `NOT RUN: live agent tool-calling policy (whether a real model invokes search/open on missing figures, stops early on outdated values, or honors precedence between a keyed list and contradicting summary prose)`
+- `NOT RUN: live agent tool-calling policy in full lina-agent-runtime (live Q&A below used a standalone function-calling harness mirroring open's PAGE_CHARS = 8,000 paging)`
 - `NOT RUN: real subject_key extraction precision and recall on natural-language corrections and paraphrases`
+- `NOT RUN: natural-prose / non-boilerplate conversations (the synthetic fixture marks planted facts explicitly as user: recorded key = value (Kind) against repetitive filler)`
 - `NOT RUN: Korean and mixed-script tokenization cost (harness uses summary.rs's fixed 3 chars/token estimate)`
-- `NOT RUN: end-to-end PostgreSQL memory.summaries / memory.search / open tool latency and withdrawal integration (covered separately by memory_suite; this harness runs in-memory without a database)`
+- `NOT RUN: end-to-end PostgreSQL memory.summaries / memory.search / open tool latency and withdrawal integration (covered separately by memory_suite; live summarization ran in-memory without a database)`
 - **Tail caveat**: corrections within the newest `TAIL = 72,000` chars remain verbatim in context and are not yet summarized; both corrections here were placed inside summarized leaves specifically to exercise depth-1 and depth-2 merging.
+
+## 7. Live-Model Backfill (`experiential/deepseek-v4.1-flash-1214`, base `932505696`)
+
+An off-repo replay mirrored the exact 2-level (`4` leaves, `258,475` raw chars) and 3-level (`16` leaves, `1,031,779` raw chars) conversations above through LINA's `summary.rs` system prompt (`AIM = 6,000`) and `summarize()` acceptance check (`len(answer) < len(input)` else `slice_edges`), followed by Q&A with and without the paged `open` tool (`PAGE_CHARS = 8,000`). All `129` live calls routed to `deepseek-v4.1-flash-1214` with `usage.cost = 0.0` and `usage.is_byok = false` (`446,873` prompt tokens, `35,066` completion tokens, `0` fallbacks, `0` retries, `0` errors).
+
+| Level | Variant | Right/12 | Outdated/12 | Missing/12 | Open calls | Summary chars | Carried chars | Pre-forget `P8841209` in root |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 2-level (`depth 1`) | `baseline-tree` (string check) | 10 | 2 | 0 | — | 3,337 | 0 | yes (withdrawn by `turn_ids`) |
+| 2-level (`depth 1`) | `baseline-tree` (`no_open` Q&A) | 12 | 0 | 0 | 0 | 3,337 | 0 | — |
+| 2-level (`depth 1`) | `baseline-tree` (`with_open` Q&A) | 12 | 0 | 0 | 2 | 3,337 | 0 | — |
+| 2-level (`depth 1`) | `carried-keyed-list` (`no_open` / `with_open`) | 12 | 0 | 0 | 0 | 3,337 | 510 (+15.3%) | no (rebuilt post-forget) |
+| 3-level (`depth 2`) | `baseline-tree` (string check) | 10 | 2 | 0 | — | 4,414 | 0 | yes (withdrawn by `turn_ids`) |
+| 3-level (`depth 2`) | `baseline-tree` (`no_open` Q&A) | 12 | 0 | 0 | 0 | 4,414 | 0 | — |
+| 3-level (`depth 2`) | `baseline-tree` (`with_open` Q&A) | 12 | 0 | 0 | 5 | 4,414 | 0 | — |
+| 3-level (`depth 2`) | `carried-keyed-list` (`no_open` / `with_open`) | 12 | 0 | 0 | 0 | 4,414 | 511 (+11.6%) | no (rebuilt post-forget) |
+
+- The two string-check `outdated` hits reflect summaries that preserved **both** old and new values explicitly (`$82,000` -> `$96,400`, `2026-04-03` -> `2026-04-17`), so Q&A picked the current value in every run (`12/12` right, `0` outdated, `0` missing). With `open` allowed, the model proactively verified the two corrected facts (`2` calls at 2 levels; `5` calls at 3 levels including `audit_cutoff`).
+- DeepSeek 1214 also copied the forgotten `passport_ref = P8841209` all the way to the root summary at both depths prior to erasure, confirming that `memory.withdraw_summaries` (dropping nodes containing the forgotten turn) is load-bearing.
+- **Updated decision:** keep `core/src/memory/refine/summary.rs` unchanged and do **not** file a carried-list implementation issue yet. On this fixture, real DeepSeek 1214 stays well above the `< 80%` reopen trigger (`12/12` with or without `open`), so carrying a keyed list (`+11.6%–15.3%` chars) is not yet justified. Reopen only if a real-model natural-prose / Korean-conversation eval loses early figures or emits stale corrections with `open` enabled.
