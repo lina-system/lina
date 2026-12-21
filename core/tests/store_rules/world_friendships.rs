@@ -649,6 +649,42 @@ async fn retelling_counts_once_stays_distinct_from_direct_and_withdraws_atomical
         alpha_before.stance => Stance::Familiar;
     }
 
+    // Rendered recall keeps witnessed, relayed observation, and published post provenance distinct.
+    let gamma_snap = app_store
+        .scoped(&AgentId::new("gamma"), async |tx| {
+            friendships::load_context_snapshot(tx, &AgentId::new("gamma")).await
+        })
+        .await
+        .unwrap();
+    for req in [RequestKind::EligibleSocial, RequestKind::SameAgentGoal] {
+        let rendered = context::render_slot(&gamma_snap, "gamma", req, |_| true).unwrap();
+        assert!(
+            rendered.contains(&format!(
+                "[witnessed; source=world:event:{}@1] Discussed basil with alpha.",
+                e2.event.event_id
+            )),
+            "missing witnessed provenance in {req:?}:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!(
+                "[heard from alpha; source=obs:{alpha_obs_e1}] Alpha mentioned the owner likes simple maps."
+            )),
+            "missing relayed alpha provenance in {req:?}:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!(
+                "[heard from beta; source=obs:{beta_obs_e1}] Beta repeated the same map remark."
+            )),
+            "missing relayed beta provenance in {req:?}:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!(
+                "[heard from alpha's post; source=post:{p1}] Sketched a small harbor map today."
+            )),
+            "missing post-read provenance in {req:?}:\n{rendered}"
+        );
+    }
+
     // Withdrawing E1 atomically scrubs gamma's relayed entries (recomputing from E2 alone) and
     // resets alpha's friendship with beta (built only on E1).
     let otx = oc.transaction().await.unwrap();

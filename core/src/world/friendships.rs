@@ -475,12 +475,40 @@ pub async fn list_events_for_agent(
         .collect())
 }
 
+fn format_observation_recall(obs: &events::Observation) -> Option<String> {
+    let detail = obs.detail.trim();
+    if detail.is_empty() {
+        return None;
+    }
+    let source = obs.source_ref.trim();
+    let provenance = match obs.how.as_str() {
+        "witnessed" => format!("[witnessed; source={source}]"),
+        "heard" => {
+            let from = obs
+                .heard_from_agent
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("unknown");
+            if obs.heard_from_post_id.is_some() {
+                format!("[heard from {from}'s post; source={source}]")
+            } else {
+                format!("[heard from {from}; source={source}]")
+            }
+        }
+        other => format!("[{other}; source={source}]"),
+    };
+    Some(format!("{provenance} {detail}"))
+}
+
 /// Builds an ephemeral [`Snapshot`] from the calling agent's own active observations and
 /// directional friendships. Returns [`Snapshot::disabled`] whenever World is turned off.
 ///
 /// Peer stance notes live only in `private_feeling.held_lines` so eligible social requests
 /// reflect them while same-agent goals receive only labelled event recall (`events`), and
-/// protected work, workers, and other agents receive nothing.
+/// protected work, workers, and other agents receive nothing. Each recalled observation keeps its
+/// `how` (`witnessed` vs `heard`), `heard_from_agent`, and `source_ref` provenance so secondhand
+/// accounts and published posts never look like firsthand experience.
 pub async fn load_context_snapshot(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -493,12 +521,15 @@ pub async fn load_context_snapshot(
     let recall = observations
         .into_iter()
         .filter(|obs| obs.agent_id == agent.as_str())
-        .map(|obs| WorldEventRecall {
-            id: obs.event_id.to_string(),
-            revision: format!("r{}", obs.event_revision),
-            summary: obs.detail,
-            origin: obs.origin,
-            sources: Vec::new(),
+        .filter_map(|obs| {
+            let summary = format_observation_recall(&obs)?;
+            Some(WorldEventRecall {
+                id: obs.event_id.to_string(),
+                revision: format!("r{}", obs.event_revision),
+                summary,
+                origin: obs.origin,
+                sources: Vec::new(),
+            })
         })
         .collect();
     let held_lines: Vec<String> = friendships
@@ -547,5 +578,85 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<PeerUpdate>(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn recall_preserves_witnessed_relayed_and_post_provenance() {
+        let ev = Uuid::nil();
+        let src_obs = Uuid::from_u128(1);
+        let src_post = Uuid::from_u128(2);
+        let base = |how: &str,
+                    from: Option<&str>,
+                    post: Option<Uuid>,
+                    obs: Option<Uuid>,
+                    source_ref: &str,
+                    detail: &str| events::Observation {
+            observation_id: Uuid::from_u128(9),
+            event_id: ev,
+            event_revision: 1,
+            agent_id: "gamma".to_owned(),
+            how: how.to_owned(),
+            heard_from_agent: from.map(str::to_owned),
+            heard_from_post_id: post,
+            heard_from_observation_id: obs,
+            source_ref: source_ref.to_owned(),
+            detail: detail.to_owned(),
+            state: "active".to_owned(),
+            origin: FictionOrigin::World,
+            trust_grade: events::TrustGrade::External,
+        };
+        assert_eq!(
+            format_observation_recall(&base(
+                "witnessed",
+                None,
+                None,
+                None,
+                &format!("world:event:{ev}@1"),
+                "Walked past the shop.",
+            ))
+            .as_deref(),
+            Some(
+                "[witnessed; source=world:event:00000000-0000-0000-0000-000000000000@1] Walked past the shop."
+            )
+        );
+        assert_eq!(
+            format_observation_recall(&base(
+                "heard",
+                Some("alpha"),
+                None,
+                Some(src_obs),
+                &format!("obs:{src_obs}"),
+                "The shop sells cedar pencils.",
+            ))
+            .as_deref(),
+            Some(
+                "[heard from alpha; source=obs:00000000-0000-0000-0000-000000000001] The shop sells cedar pencils."
+            )
+        );
+        assert_eq!(
+            format_observation_recall(&base(
+                "heard",
+                Some("alpha"),
+                Some(src_post),
+                None,
+                &format!("post:{src_post}"),
+                "The shop sells cedar pencils.",
+            ))
+            .as_deref(),
+            Some(
+                "[heard from alpha's post; source=post:00000000-0000-0000-0000-000000000002] The shop sells cedar pencils."
+            )
+        );
+        assert_eq!(
+            format_observation_recall(&base(
+                "heard",
+                Some("alpha"),
+                None,
+                Some(src_obs),
+                "obs:1",
+                "   "
+            )),
+            None
+        );
     }
 }
