@@ -10,6 +10,14 @@ use lina_core::memory::style::{self, BehaviorCode, GoalContext, StateContext, St
 const RULES_HEADING: &str = "## The person's fixed rules\n";
 const PERSON_HEADING: &str = "## The person\n";
 
+fn ignore_background(req: &Request) -> Option<Reply> {
+    if let Some(reply) = source_facts(req) {
+        return Some(reply);
+    }
+    let has_tools = req.body["tools"].as_array().is_some_and(|t| !t.is_empty());
+    (!has_tools).then(|| says(r#"{"conclusions":[]}"#))
+}
+
 #[tokio::test]
 async fn rule_refuses_partial_and_reworded_sentences_and_accepts_verbatim_sentence() {
     let r = rs! {
@@ -54,7 +62,11 @@ async fn style_correction_captures_candidate_adopts_through_gate_places_after_ru
         says("Goal session ready."),
         says("Updated.")
     };
-    let (db, m, core) = start_alpha("style_capture_gate_place", r);
+    // Route background refiner calls away from the script so backdating turns to expire
+    // the prompt cache never lets the person refiner consume `call_open`.
+    let db = alpha_db("style_capture_gate_place");
+    let m = Magpie::start_with_background(r, ignore_background);
+    let core = Core::start(&db, &m);
     let own = owner(&db).await;
     // Plant one fixed rule so we can assert ordering (fixed rules before style block before person card).
     own.execute(
