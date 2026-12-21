@@ -1148,10 +1148,17 @@ async fn ask(
     let mut words = words;
     for _ in 0..=ANSWERS {
         let owner = Input::from_words(input::Client::Terminal, words);
-        let Admission::Admitted(admitted) =
-            talk::admit(&services.store, agent, target, Uuid::new_v4(), &owner, None)
-                .await
-                .map_err(store::stored)?
+        let Admission::Admitted(admitted) = talk::admit(
+            &services.store,
+            agent,
+            target,
+            Uuid::new_v4(),
+            &owner,
+            None,
+            None,
+        )
+        .await
+        .map_err(store::stored)?
         else {
             return Err("the store does not serve the agent the check made".to_owned());
         };

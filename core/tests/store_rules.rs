@@ -30,6 +30,8 @@ mod line_states;
 mod memory_pages;
 #[path = "store_rules/pages.rs"]
 mod pages;
+#[path = "store_rules/queued_edit.rs"]
+mod queued_edit;
 #[path = "store_rules/reads.rs"]
 mod reads;
 #[path = "store_rules/repeated.rs"]

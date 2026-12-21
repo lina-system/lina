@@ -234,6 +234,20 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let (garden, _) = seed::goal(&store, "alpha", "Water the plants").await;
     let picture = "msg_picture_000001";
     picture_message(&store, conv, picture).await;
+    let (queued_save, queued_cancel) = sh! { store, |tx| {
+        let mut ids = Vec::new();
+        for n in [1, 2] {
+            let tid = Uuid::new_v4();
+            let uid = format!("agent:alpha:{}", tid.simple());
+            tx.execute("INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES ($1, 'alpha', $2, 'queued', 'picky', 'medium')", &[&tid, &conv]).await?;
+            tx.execute("INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, scope, content, content_sha256, ts, native) VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'owner', 'agent', '[LINA app]\n\nqueued', 'sha', now(), '{\"input\":{\"client\":\"web\",\"parts\":[{\"type\":\"text\",\"text\":\"queued\"}]}}'::jsonb)", &[&uid, &conv.to_string(), &tid]).await?;
+            if n == 2 {
+                tx.execute("INSERT INTO talk.queued_edits (edit_id, agent_id, conversation_id, turn_id, message_uid, state) VALUES ('contract-cancel', 'alpha', $1, $2, $3, 'held')", &[&conv, &tid, &uid]).await?;
+            }
+            ids.push(uid);
+        }
+        Ok((ids.remove(0), ids.remove(0)))
+    } };
     let (note, foreign_note) = notebook_entries(&store).await;
     let water = plan(&store, garden, &[task("Water them", None)]).await[0];
     let (site, _) = seed::goal(&store, "alpha", "Show the site").await;
@@ -519,6 +533,9 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "POST /talk/search" => with("/talk/search", json!({"query": "train"})), with("/talk/search", json!({"query": " "}));
         "talk" "POST /agents/{agent}/talk/stop" => to("/agents/alpha/talk/stop");
         "talk" "GET /agents/{agent}/talk/messages/{message}/images/{position}" => to(format!("/agents/alpha/talk/messages/{picture}/images/0")), to(format!("/agents/alpha/talk/messages/{picture}/images/1"));
+        "talk" "POST /agents/{agent}/talk/messages/{message}/edit/hold" => with(format!("/agents/alpha/talk/messages/{queued_save}/edit/hold"), json!({"edit_id": "contract-save"})), with(format!("/agents/alpha/talk/messages/{queued_save}/edit/hold"), json!({"edit_id": "contract-conflict"}));
+        "talk" "POST /agents/{agent}/talk/messages/{message}/edit/save" => with(format!("/agents/alpha/talk/messages/{queued_save}/edit/save"), json!({"edit_id": "contract-save", "parts": [{"type": "text", "text": "Saved"}]})), with(format!("/agents/alpha/talk/messages/{queued_save}/edit/save"), json!({"edit_id": "wrong", "parts": [{"type": "text", "text": "No"}]}));
+        "talk" "POST /agents/{agent}/talk/messages/{message}/edit/cancel" => with(format!("/agents/alpha/talk/messages/{queued_cancel}/edit/cancel"), json!({"edit_id": "contract-cancel"})), with(format!("/agents/alpha/talk/messages/{queued_save}/edit/cancel"), json!({"edit_id": "contract-save"}));
         "talk" "GET /agents/{agent}/talk/sources" => to("/agents/alpha/talk/sources"), to("/agents/nobody/talk/sources");
         "talk" "GET /agents/{agent}/talk/references" => to("/agents/alpha/talk/references?q=notes"), to("/agents/nobody/talk/references");
         "talk" "GET /agents/{agent}/notebook" => to("/agents/alpha/notebook"), to("/agents/nobody/notebook");

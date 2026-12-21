@@ -792,10 +792,7 @@ pub async fn run(
     let started = tokio::select! {
         biased;
         () = &mut stop => None,
-        started = async {
-            send(&frames, Frame::RunStarted { content: turn.content.clone() });
-            start(services, engine, &turn, &frames).await
-        } => match started.transpose() {
+        started = start(services, engine, &turn, &frames) => match started.transpose() {
             Some(start) => Some(start),
             None => return finished(),
         },
@@ -1132,6 +1129,12 @@ async fn start(
     else {
         return Ok(None);
     };
+    send(
+        frames,
+        Frame::RunStarted {
+            content: turn.content.clone(),
+        },
+    );
     let mut base = 0;
     if super::transfer_show::review(turn) {
         setup.prompt.clear();

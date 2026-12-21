@@ -23,6 +23,7 @@ mod oauth;
 mod outgoing;
 mod preview;
 mod push;
+mod queued_edit;
 mod receipt;
 mod settings;
 mod talk;
@@ -120,6 +121,7 @@ pub struct Core {
 struct App {
     prompts: device_sign_in::Prompts,
     engine: Engine,
+    edit_released: watch::Sender<u64>,
     /// Random id made in memory at each core start so event cursors from before a restart resync.
     events_boot: String,
     hold: Duration,
@@ -311,6 +313,7 @@ pub async fn serve_with_routine_clock(
             program: core.engine,
             home,
         },
+        edit_released: watch::Sender::new(0),
         events_boot: Uuid::new_v4().simple().to_string(),
         hold: core.hold,
         large_files: core.large_files,
@@ -377,6 +380,7 @@ pub async fn serve_with_routine_clock(
         .merge(outgoing::routes())
         .merge(preview::routes())
         .merge(push::routes())
+        .merge(queued_edit::routes())
         .merge(settings::routes())
         .merge(talk::routes())
         .layer(DefaultBodyLimit::max(talk::MAX_BODY_BYTES))
