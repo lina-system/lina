@@ -349,13 +349,11 @@ mod tests {
         let empty_bin = root.join("empty-bin");
         fs::create_dir(&empty_bin).unwrap();
 
-        let no_path = check
-            .run_with_path(&root, &script, Duration::from_secs(5), None)
-            .await;
-        assert!(
-            matches!(&no_path, Verdict::Broken(why) if why.contains("PATH is not set")),
-            "{no_path:?}"
-        );
+        let not_found = io::Error::from(io::ErrorKind::NotFound);
+        let no_path = spawn_failure(&root.join("result"), None, &not_found);
+        assert!(no_path.contains("PATH is not set"), "{no_path}");
+        let empty_path = spawn_failure(&root.join("result"), Some(OsStr::new("")), &not_found);
+        assert!(empty_path.contains("PATH is not set"), "{empty_path}");
 
         let no_node = check
             .run_with_path(
