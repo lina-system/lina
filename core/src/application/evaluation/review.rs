@@ -1241,6 +1241,18 @@ fn score_single_run(
             false
         }
     };
+    let recorded_calls = if cond.id.is_baseline() {
+        1usize
+    } else {
+        run.round1_items.len() + run.intermediate_items.len() + 1
+    };
+    if run.usage.calls != recorded_calls {
+        protocol_violations.push("call_record_mismatch".to_owned());
+        if run.usage.calls > recorded_calls {
+            let unrecorded = run.usage.calls - recorded_calls;
+            invalid_responses += unrecorded.saturating_sub(missing_reviewer_count);
+        }
+    }
 
     // Exercise lina-core's blind-round isolation, withdrawal filtering, and synthesis on panel runs.
     let mut withheld_after_withdrawal = Vec::new();
@@ -1561,7 +1573,9 @@ fn score_single_run(
             .withdrawal_phase
             .as_ref()
             .is_some_and(|w| w.synthesis_prompt_contains_withdrawn_text);
-        let structured_json = final_d
+        let structured_json = run
+            .final_decision
+            .as_ref()
             .and_then(|d| serde_json::to_string(d).ok())
             .unwrap_or_default();
         let text_haystack =

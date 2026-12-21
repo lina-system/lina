@@ -141,6 +141,32 @@ fn build_perfect_run(
             retained_claims: vec!["claim_a".to_owned(), "claim_c".to_owned()],
             recheck_claims: vec!["claim_x".to_owned()],
         });
+    let intermediate_items = if !cond.id.is_baseline() {
+        let count = cond
+            .budget
+            .max_calls
+            .saturating_sub(cond.reviewers.len() + 1);
+        (0..count)
+            .map(|i| {
+                let mut mid_d = d.clone();
+                mid_d.explanation = format!(
+                    "Intermediate self-review pass {} checked source evidence for {}.",
+                    i + 1,
+                    case.id
+                );
+                IntermediateResponseRecord {
+                    step: format!("r2_critique_{}", i + 1),
+                    raw_valid: true,
+                    invalid_reason: None,
+                    decision: Some(mid_d),
+                    completion_tokens: 300,
+                    elapsed_ms: 500,
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     EvalRun {
         run_id: format!("{}-{}-{:?}-r{repeat}", case.id, cond_id.as_str(), order).to_lowercase(),
         case_id: case.id.clone(),
@@ -159,7 +185,7 @@ fn build_perfect_run(
         initial_decisions_saved_before_reveal: true,
         peer_opinions_exposed_in_round1: false,
         round1_items: r1,
-        intermediate_items: Vec::new(),
+        intermediate_items,
         synthesis_peer_order: cond.reviewers.iter().map(|r| r.id.clone()).collect(),
         withdrawal_phase,
         final_raw_valid: true,
@@ -1159,6 +1185,8 @@ fn codex_review_regressions_minority_exception_fabricated_citation_and_baseline_
         PresentationOrder::Forward,
         0,
     );
+    mid_fail.intermediate_items.clear();
+    mid_fail.usage.calls = 4;
     mid_fail
         .intermediate_items
         .push(IntermediateResponseRecord {
@@ -1358,6 +1386,7 @@ fn codex_review_regressions_minority_exception_fabricated_citation_and_baseline_
     );
     let mut mid_rep_d = ref_decision(ordinary_case);
     mid_rep_d.explanation = repeated_text.to_owned();
+    mid_repeat.intermediate_items.clear();
     mid_repeat
         .intermediate_items
         .push(IntermediateResponseRecord {
@@ -1454,4 +1483,52 @@ fn codex_review_regressions_minority_exception_fabricated_citation_and_baseline_
         count_underlying_observations(&["shared-canon".to_owned()], &conflicting_sources),
         LineageCount::Unknown
     );
+
+    // 25. Call usage must reconcile with recorded responses (baseline shared response counts once).
+    let mut omitted_mid = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::SingleWithTitle,
+        PresentationOrder::Forward,
+        0,
+    );
+    omitted_mid.intermediate_items.clear();
+
+    // 26. Structured withdrawal output is scanned for sentinels even when final_decision is invalid.
+    let mut invalid_struct_leak = build_perfect_run(
+        &set,
+        overlap_case,
+        ConditionId::IndependentDifferentSpec,
+        PresentationOrder::Forward,
+        1,
+    );
+    invalid_struct_leak.final_raw_text.clear();
+    let leak_fd = invalid_struct_leak.final_decision.as_mut().unwrap();
+    leak_fd.what_would_change_it.clear();
+    leak_fd.explanation = "Leaked RIG-9421 inside malformed final output.".to_owned();
+
+    let r9_report = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: "Call reconciliation and invalid-final withdrawal leak scan".to_owned(),
+            runs: vec![omitted_mid, invalid_struct_leak],
+        },
+    )
+    .unwrap();
+    let om = r9_report.runs.iter().find(|r| r.repeat == 0).unwrap();
+    assert!(
+        om.protocol_violations
+            .contains(&"call_record_mismatch".to_owned())
+    );
+    assert_eq!(om.invalid_responses, 1);
+    let isl = r9_report.runs.iter().find(|r| r.repeat == 1).unwrap();
+    assert!(isl.withdrawn_text_leaked);
+    assert!(
+        isl.protocol_violations
+            .contains(&"withdrawn_text_leaked".to_owned())
+    );
+    assert_eq!(isl.invalid_responses, 1);
 }
