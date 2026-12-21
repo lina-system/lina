@@ -4,8 +4,14 @@
 //! [`IntakeDecision`] keyed by `request_key`, writes a one-line timeline record, and routes
 //! work without changing any session's system prompt, toolset, or earlier context.
 
+pub mod delivery;
 pub mod eval;
 mod exchange;
+pub use delivery::{
+    AgentDelivery, DeliveryState, MAX_AGENT_ROUND_TRIPS, decision_label,
+    format_delivery_status_line, list_deliveries, mark_delivery_read, mark_delivery_read_by_id,
+    retarget_delivery_turn,
+};
 pub use exchange::send_from;
 mod model;
 mod rules;
@@ -152,10 +158,11 @@ pub async fn receive(
     receive_with_model(store, request, config, None).await
 }
 
-/// Result of running intake inside the HTTP server, carrying any queued turn to schedule.
+/// Result of running intake inside the HTTP server, carrying any queued turn or mid-run steer to schedule.
 pub(crate) struct Received {
     pub decision: IntakeDecision,
     pub queued_turn: Option<talk::Turn>,
+    pub mid_run_steer: Option<talk::steer::NoteSteer>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -253,6 +260,8 @@ struct PreparedWrite {
     work_kit: String,
     todo_agent: Option<String>,
     session_payload: Option<String>,
+    sender_owner_since_epoch: Option<SystemTime>,
+    reply_agent_origin: Option<Option<Uuid>>,
 }
 
 /// Receive one item through the unified intake pipeline, optionally calling `model` for
@@ -317,6 +326,17 @@ async fn prepare_inner(
     let speaker_kind = request.source.speaker_kind();
     let accept_mode = config.accept_mode_for(request.source);
 
+    let sender_owner_since_epoch = if let Some(exchange) = pass_delivery.exchange() {
+        let sender_id = AgentId::new(request.sender.trim());
+        store
+            .scoped(&sender_id, async |tx| {
+                delivery::latest_owner_ts_in_conversations(tx, &[exchange.from]).await
+            })
+            .await?
+    } else {
+        None
+    };
+
     // 1. Check idempotency and gather DB context in one scoped read.
     let pre = store
         .scoped(&agent, async |tx| {
@@ -346,6 +366,22 @@ async fn prepare_inner(
                 None => None,
             };
             let sender = effective_sender(request);
+            let reply_agent_origin = if request.source == Source::Agent
+                && !matches!(pass_delivery, PassDelivery::From(_))
+                && reply_target.is_none()
+                && let Some(reply_id) = request.reply_to
+            {
+                match store::find_agent_decision_context(tx, reply_id).await? {
+                    Some((prior_target, prior_sender, prior_conv))
+                        if prior_target == sender && prior_sender == agent.as_str() =>
+                    {
+                        Some(prior_conv)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
             let sender_on_roster = store::sender_on_roster(tx, request.source, &sender).await?;
             let text = effective_text(request);
             let explicit_valid = match rules::extract_explicit_target(&text) {
@@ -361,6 +397,7 @@ async fn prepare_inner(
                 thread_key,
                 open_thread_goal,
                 reply_target,
+                reply_agent_origin,
                 sender,
                 sender_on_roster,
                 explicit_valid,
@@ -419,27 +456,29 @@ async fn prepare_inner(
     let is_bot = request.is_bot || request.outside.as_ref().is_some_and(|n| n.is_bot);
 
     // 2. Evaluate deterministic rules first (zero model calls).
-    let mut rule_outcome =
-        if matches!(pass_delivery, PassDelivery::From(_)) && request.reply_to.is_some() {
-            RuleOutcome::Decided {
-                route: Route::Pass,
-                decided_by: "rule:agent_answer".into(),
-                target_id: None,
-                reason: "reply to an agent question".into(),
-                matched_outside_rule: None,
-                kind: None,
-                size: None,
-            }
-        } else {
-            rules::evaluate_rules(
-                request.source,
-                &text,
-                request.outside.as_ref(),
-                ctx.reply_target.map(|r| (r.target_id, r.target_kind)),
-                ctx.open_thread_goal,
-                config,
-            )
-        };
+    let mut rule_outcome = if (matches!(pass_delivery, PassDelivery::From(_))
+        && request.reply_to.is_some())
+        || ctx.reply_agent_origin.is_some()
+    {
+        RuleOutcome::Decided {
+            route: Route::Pass,
+            decided_by: "rule:agent_answer".into(),
+            target_id: None,
+            reason: "reply to an agent question".into(),
+            matched_outside_rule: None,
+            kind: None,
+            size: None,
+        }
+    } else {
+        rules::evaluate_rules(
+            request.source,
+            &text,
+            request.outside.as_ref(),
+            ctx.reply_target.map(|r| (r.target_id, r.target_kind)),
+            ctx.open_thread_goal,
+            config,
+        )
+    };
 
     // Verify explicit goal/todo IDs actually exist in the store; if not, do not falsely attach.
     if let RuleOutcome::Decided {
@@ -638,6 +677,8 @@ async fn prepare_inner(
             work_kit,
             todo_agent,
             session_payload,
+            sender_owner_since_epoch,
+            reply_agent_origin: ctx.reply_agent_origin,
         })),
     ))))
 }
@@ -647,6 +688,17 @@ async fn prepare_inner(
 pub(crate) async fn commit_prepared(
     store: &Store,
     pending: PendingCommit,
+) -> Result<Received, IntakeError> {
+    commit_prepared_with_steers(store, pending, false).await
+}
+
+/// Commit a prepared intake decision. When `defer_mid_run_steer` is true (HTTP server path),
+/// a `reply_to` joining a running turn returns `Received::mid_run_steer` for `app.services.steers`
+/// instead of inserting the note row without waking the live engine.
+pub(crate) async fn commit_prepared_with_steers(
+    store: &Store,
+    pending: PendingCommit,
+    defer_mid_run_steer: bool,
 ) -> Result<Received, IntakeError> {
     let write = match pending.0 {
         PendingCommitKind::Write(write) => *write,
@@ -676,6 +728,7 @@ pub(crate) async fn commit_prepared(
             return Ok(Received {
                 decision: stored.decision,
                 queued_turn,
+                mid_run_steer: None,
             });
         }
     };
@@ -695,26 +748,29 @@ pub(crate) async fn commit_prepared(
         outside_source_label,
         outside_date,
         source_id,
-        route,
-        decided_by,
+        mut route,
+        mut decided_by,
         mut target_id,
-        reason,
+        mut reason,
         matched_outside_rule,
-        would_route,
+        mut would_route,
         title,
         work_kind,
         work_size,
         work_kit,
         todo_agent,
-        session_payload,
+        mut session_payload,
+        sender_owner_since_epoch,
+        reply_agent_origin,
     } = write;
 
     // 5. Commit side effects and the intake decision record.
     let mut assigned_agent: Option<String> = None;
     let mut target_kind: Option<String> = None;
     let mut linked_goal_id: Option<Uuid> = None;
+    let mut delivered_to_owned_goal = false;
 
-    let (mut stored, mut queued_turn) = store
+    let (mut stored, mut queued_turn, mid_run_steer) = store
         .scoped(&agent, async |tx| {
             let key = request_key.as_str();
             store::lock_request_key(tx, key).await?;
@@ -724,11 +780,179 @@ pub(crate) async fn commit_prepared(
                     return Ok(Err(IntakeError::Invalid("message belongs to another exchange".into())));
                 }
                 existing.decision.deduplicated = true;
-                return Ok(Ok((existing, None)));
+                return Ok(Ok((existing, None, None)));
             }
             // The lock of the events comes before the conversation's row, the order the goal driver keeps: the other
             // way round deadlocks with a goal's end told in the same conversation (lina#1726).
             tx.execute(events::LOCK, &[]).await?;
+
+            // For agent replies on the exchange path, serialize against competing replies first
+            // so a losing reply never writes a second agent-chat message or delivery row.
+            let mut reply_dest_conv: Option<Uuid> = None;
+            if source == Source::Agent
+                && let Some(question) = pass_delivery.exchange().and_then(|e| e.answer_to)
+            {
+                match exchange::destination(tx, question, &agent, &sender).await? {
+                    exchange::Destination::Original(conv) => reply_dest_conv = Some(conv),
+                    exchange::Destination::Answered(existing) => {
+                        return Ok(Ok((*existing, None, None)));
+                    }
+                    exchange::Destination::Unknown => {
+                        return Ok(Err(IntakeError::Invalid("unknown agent question".into())));
+                    }
+                }
+            } else if source == Source::Agent
+                && let Some(origin_opt) = reply_agent_origin
+            {
+                if let Some(question) = reply_to
+                    && let Some(mut answer) = store::find_answer(tx, question).await?
+                {
+                    answer.decision.deduplicated = true;
+                    return Ok(Ok((answer, None, None)));
+                }
+                reply_dest_conv = origin_opt;
+            }
+
+            // For agent-to-agent messages, store once on the target's agent-to-agent chat and
+            // check the 3-round-trip thread loop limit before executing any route side effect.
+            let agent_meta = if source == Source::Agent {
+                let agent_chat_conv = talk::agent_chat_conversation(tx, &agent).await?;
+                let agent_chat_uid = delivery::agent_chat_message_uid(agent.as_str(), key);
+                let quoted_text = rules::quote_for_session(
+                    SpeakerKind::Agent,
+                    &outside_source_label,
+                    &outside_date,
+                    &sender,
+                    &text,
+                );
+                let chat_native = serde_json::json!({
+                    "a2a": {
+                        "message_id": key,
+                        "sender": sender,
+                        "from_conversation": pass_delivery.exchange().map(|e| e.from),
+                        "reply_to": reply_to,
+                        "thread_key": thread_key,
+                    }
+                });
+                talk::record_agent_chat_message(
+                    tx,
+                    &agent,
+                    agent_chat_conv,
+                    &agent_chat_uid,
+                    &quoted_text,
+                    &chat_native,
+                )
+                .await?;
+                let mut target_convs_for_reset = Vec::new();
+                if let Some(conv) = reply_dest_conv {
+                    target_convs_for_reset.push(conv);
+                } else if route == Route::Pass {
+                    if let Some(row) = talk::agent(tx, &agent).await? {
+                        target_convs_for_reset.push(talk::app_conversation(tx, &agent, &row).await?);
+                    }
+                } else if route == Route::AttachGoal
+                    && let Some(goal_uuid) = target_id
+                    && let Some((conv, goal_agent)) = store::goal_conversation(tx, goal_uuid).await?
+                    && goal_agent == agent.as_str()
+                {
+                    target_convs_for_reset.push(conv);
+                }
+                let thread = delivery::inspect_thread(
+                    tx,
+                    &sender,
+                    agent.as_str(),
+                    thread_key.as_deref(),
+                    reply_to,
+                    sender_owner_since_epoch,
+                    &target_convs_for_reset,
+                )
+                .await?;
+                Some((agent_chat_conv, agent_chat_uid, quoted_text, thread))
+            } else {
+                None
+            };
+
+            if let Some((agent_chat_conv, ref agent_chat_uid, _, ref thread)) = agent_meta
+                && thread.round_trip_count > delivery::MAX_AGENT_ROUND_TRIPS
+            {
+                let recorded_decision = delivery::decision_label(route, target_id);
+                let hold_why = delivery::hold_reason(&sender, agent.as_str());
+                would_route = Some(route);
+                route = Route::Aside;
+                decided_by = "rule:loop_limit".to_owned();
+                target_id = None;
+                reason = hold_why.clone();
+                let timeline_line = rules::format_timeline_line(
+                    source,
+                    route,
+                    &decided_by,
+                    None,
+                    None,
+                    would_route,
+                    &reason,
+                );
+                let sender_tl =
+                    delivery::sender_held_timeline_line(&sender, agent.as_str(), key, &hold_why);
+                let new = store::NewDecision {
+                    exchange: pass_delivery.exchange(),
+                    request_key: key,
+                    agent: &agent,
+                    source,
+                    speaker_kind,
+                    sender: &sender,
+                    source_id: source_id.as_deref(),
+                    thread_key: thread_key.as_deref(),
+                    route,
+                    decided_by: &decided_by,
+                    target_kind: None,
+                    target_id: None,
+                    linked_goal_id: None,
+                    assigned_agent: None,
+                    work_kind: Some(work_kind.as_str()),
+                    work_size: Some(work_size),
+                    work_kit: Some(work_kit.as_str()),
+                    placement: None,
+                    accept_mode,
+                    would_route,
+                    reason: &reason,
+                    timeline_line: &timeline_line,
+                    pending_cross_agent: None,
+                };
+                let (stored, _) = store::insert_decision(tx, &new).await?;
+                let root_id = thread
+                    .thread_root_decision_id
+                    .unwrap_or(stored.decision.decision_id);
+                let held = delivery::insert_delivery(
+                    tx,
+                    &delivery::NewDelivery {
+                        decision_id: stored.decision.decision_id,
+                        target_agent: agent.as_str(),
+                        sender_agent: &sender,
+                        message_id: key,
+                        sender_conversation: pass_delivery.exchange().map(|e| e.from),
+                        agent_chat_conversation: agent_chat_conv,
+                        agent_chat_message_uid: agent_chat_uid,
+                        target_conversation: None,
+                        target_turn_id: None,
+                        reply_to_decision_id: thread.reply_to_decision_id,
+                        reply_to_delivery_id: thread.reply_to_delivery_id,
+                        thread_root_decision_id: root_id,
+                        thread_key: thread_key.as_deref(),
+                        round_trip_count: thread.round_trip_count,
+                        decision: &recorded_decision,
+                        decided_by: &decided_by,
+                        state: delivery::DeliveryState::Held,
+                        filed_target_kind: None,
+                        filed_target_id: None,
+                        hold_reason: Some(&hold_why),
+                        target_timeline_line: &timeline_line,
+                        sender_timeline_line: Some(&sender_tl),
+                    },
+                )
+                .await?;
+                delivery::append_held_events(tx, held.delivery_id, &sender, agent.as_str()).await?;
+                return Ok(Ok((stored, None, None)));
+            }
 
             let (placement, pinned_node_id) =
                 if matches!(route, Route::NewGoal | Route::AttachGoal | Route::OwnerTodo) {
@@ -739,6 +963,12 @@ pub(crate) async fn commit_prepared(
                 };
             let mut pending_cross_agent: Option<store::PendingCrossAgent> = None;
             let mut queued_turn: Option<talk::Turn> = None;
+            let mut pending_mid_run: Option<talk::steer::NoteSteer> = None;
+            let mut delivery_state = delivery::DeliveryState::Filed;
+            let mut delivery_target_conv: Option<Uuid> = None;
+            let mut delivery_target_turn: Option<Uuid> = None;
+            let mut filed_target_kind: Option<String> = None;
+            let mut filed_target_id: Option<Uuid> = None;
 
             match route {
                 Route::NewGoal => {
@@ -818,10 +1048,89 @@ pub(crate) async fn commit_prepared(
                     } else {
                         "goal".to_owned()
                     });
-                    // For agent-to-agent messages, only Route::Pass delivers to a target session
-                    // (including deferred cross-agent delivery); non-pass decisions record only
-                    // the decision and timeline entry without waking the target session.
-                    if source != Source::Agent {
+                    if source == Source::Agent {
+                        // Agent messages may reach a goal session only when naming a goal the target
+                        // agent owns (never another agent's goal, never main session, never approvals).
+                        if target_kind.as_deref() == Some("goal")
+                            && let Some(goal_uuid) = target_id
+                            && let Some((conv, goal_agent)) =
+                                store::goal_conversation(tx, goal_uuid).await?
+                            && goal_agent == agent.as_str()
+                        {
+                            if let Some(key) = thread_key.as_deref() {
+                                store::link_thread_goal(tx, key, goal_uuid, &agent).await?;
+                            }
+                            let Some(row) = talk::agent(tx, &agent).await? else {
+                                return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
+                            };
+                            let payload = agent_meta
+                                .as_ref()
+                                .map(|(_, _, q, _)| q.as_str())
+                                .unwrap_or(text.as_str());
+                            let is_reply = agent_meta
+                                .as_ref()
+                                .is_some_and(|(_, _, _, th)| th.is_reply_to_target_question);
+                            delivered_to_owned_goal = true;
+                            delivery_target_conv = Some(conv);
+                            if is_reply
+                                && let Some(run_turn_id) = talk::running_turn(tx, conv).await?
+                            {
+                                let note_uid = delivery::agent_note_message_uid(agent.as_str(), key);
+                                let note_native = serde_json::json!({
+                                    "a2a": { "message_id": key, "sender": sender, "reply_to": reply_to }
+                                });
+                                if defer_mid_run_steer {
+                                    pending_mid_run = Some(talk::steer::NoteSteer {
+                                        agent: agent.clone(),
+                                        conversation: conv,
+                                        delivery_id: Uuid::nil(),
+                                        uid: note_uid,
+                                        content: payload.to_owned(),
+                                        native: note_native,
+                                    });
+                                } else {
+                                    talk::insert_agent_note_message(
+                                        tx,
+                                        &agent,
+                                        conv,
+                                        run_turn_id,
+                                        &note_uid,
+                                        payload,
+                                        &note_native,
+                                    )
+                                    .await?;
+                                }
+                                delivery_state = delivery::DeliveryState::DeliveredMidRun;
+                                delivery_target_turn = Some(run_turn_id);
+                            } else {
+                                let active = talk::has_active_turn(tx, conv).await?;
+                                let turn = deliver_to_conversation(
+                                    tx,
+                                    &agent,
+                                    &row,
+                                    conv,
+                                    Uuid::new_v4(),
+                                    speaker_kind,
+                                    &text,
+                                    payload,
+                                    question_item,
+                                    None,
+                                )
+                                .await?;
+                                delivery_state = if active {
+                                    delivery::DeliveryState::QueuedNextTurn
+                                } else {
+                                    delivery::DeliveryState::WokeSession
+                                };
+                                delivery_target_turn = Some(turn.id);
+                                queued_turn = Some(turn);
+                            }
+                        } else {
+                            delivery_state = delivery::DeliveryState::Filed;
+                            filed_target_kind = target_kind.clone();
+                            filed_target_id = target_id;
+                        }
+                    } else {
                         let Some(row) = talk::agent(tx, &agent).await? else {
                             return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
                         };
@@ -1086,21 +1395,54 @@ pub(crate) async fn commit_prepared(
                     let Some(row) = talk::agent(tx, &agent).await? else {
                         return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
                     };
-                    let conv = if let Some(question) = pass_delivery.exchange().and_then(|e| e.answer_to) {
-                        match exchange::destination(tx, question, &agent, &sender).await? {
-                            exchange::Destination::Original(conv) => conv,
-                            exchange::Destination::Answered(existing) => return Ok(Ok((*existing, None))),
-                            exchange::Destination::Unknown => {
-                                return Ok(Err(IntakeError::Invalid("unknown agent question".into())));
-                            }
-                        }
-                    } else {
-                        talk::app_conversation(tx, &agent, &row).await?
+                    let conv = match reply_dest_conv {
+                        Some(conv) => conv,
+                        None => talk::app_conversation(tx, &agent, &row).await?,
                     };
                     if pass_delivery != PassDelivery::CallerDelivers {
                         let payload = session_payload.as_deref().unwrap_or(text.as_str());
-                        queued_turn = Some(
-                            deliver_to_conversation(
+                        let is_reply = agent_meta
+                            .as_ref()
+                            .is_some_and(|(_, _, _, th)| th.is_reply_to_target_question);
+                        if source == Source::Agent
+                            && is_reply
+                            && let Some(run_turn_id) = talk::running_turn(tx, conv).await?
+                        {
+                            let note_uid = delivery::agent_note_message_uid(agent.as_str(), key);
+                            let note_native = serde_json::json!({
+                                "a2a": { "message_id": key, "sender": sender, "reply_to": reply_to }
+                            });
+                            if defer_mid_run_steer {
+                                pending_mid_run = Some(talk::steer::NoteSteer {
+                                    agent: agent.clone(),
+                                    conversation: conv,
+                                    delivery_id: Uuid::nil(),
+                                    uid: note_uid,
+                                    content: payload.to_owned(),
+                                    native: note_native,
+                                });
+                            } else {
+                                talk::insert_agent_note_message(
+                                    tx,
+                                    &agent,
+                                    conv,
+                                    run_turn_id,
+                                    &note_uid,
+                                    payload,
+                                    &note_native,
+                                )
+                                .await?;
+                            }
+                            delivery_state = delivery::DeliveryState::DeliveredMidRun;
+                            delivery_target_conv = Some(conv);
+                            delivery_target_turn = Some(run_turn_id);
+                        } else {
+                            let active = if source == Source::Agent {
+                                talk::has_active_turn(tx, conv).await?
+                            } else {
+                                false
+                            };
+                            let turn = deliver_to_conversation(
                                 tx,
                                 &agent,
                                 &row,
@@ -1112,13 +1454,37 @@ pub(crate) async fn commit_prepared(
                                 reply_to,
                                 None,
                             )
-                            .await?,
-                        );
+                            .await?;
+                            if source == Source::Agent {
+                                delivery_state = if active {
+                                    delivery::DeliveryState::QueuedNextTurn
+                                } else {
+                                    delivery::DeliveryState::WokeSession
+                                };
+                                delivery_target_conv = Some(conv);
+                                delivery_target_turn = Some(turn.id);
+                            }
+                            queued_turn = Some(turn);
+                        }
                     }
                     target_kind = Some("conversation".to_owned());
                     target_id = Some(conv);
                 }
-                Route::Aside | Route::Observe => {}
+                Route::Aside | Route::Observe => {
+                    if source == Source::Agent {
+                        delivery_state = delivery::DeliveryState::Filed;
+                        filed_target_kind = Some("aside".to_owned());
+                        filed_target_id = None;
+                    }
+                }
+            }
+
+            if source == Source::Agent
+                && delivery_state == delivery::DeliveryState::Filed
+                && filed_target_kind.is_none()
+            {
+                filed_target_kind = target_kind.clone();
+                filed_target_id = target_id;
             }
 
             let timeline_line = rules::format_timeline_line(
@@ -1156,7 +1522,56 @@ pub(crate) async fn commit_prepared(
                 pending_cross_agent: pending_cross_agent.as_ref(),
             };
             let (stored, _) = store::insert_decision(tx, &new).await?;
-            Ok(Ok((stored, queued_turn)))
+            if let Some((agent_chat_conv, agent_chat_uid, _, thread)) = agent_meta {
+                let recorded_decision = delivery::decision_label(route, target_id);
+                let root_id = thread
+                    .thread_root_decision_id
+                    .unwrap_or(stored.decision.decision_id);
+                let deliv = delivery::insert_delivery(
+                    tx,
+                    &delivery::NewDelivery {
+                        decision_id: stored.decision.decision_id,
+                        target_agent: agent.as_str(),
+                        sender_agent: &sender,
+                        message_id: key,
+                        sender_conversation: pass_delivery.exchange().map(|e| e.from),
+                        agent_chat_conversation: agent_chat_conv,
+                        agent_chat_message_uid: &agent_chat_uid,
+                        target_conversation: delivery_target_conv,
+                        target_turn_id: delivery_target_turn,
+                        reply_to_decision_id: thread.reply_to_decision_id,
+                        reply_to_delivery_id: thread.reply_to_delivery_id,
+                        thread_root_decision_id: root_id,
+                        thread_key: thread_key.as_deref(),
+                        round_trip_count: thread.round_trip_count,
+                        decision: &recorded_decision,
+                        decided_by: &decided_by,
+                        state: delivery_state,
+                        filed_target_kind: filed_target_kind.as_deref(),
+                        filed_target_id,
+                        hold_reason: None,
+                        target_timeline_line: &timeline_line,
+                        sender_timeline_line: None,
+                    },
+                )
+                .await?;
+                if let Some(ref mut steer) = pending_mid_run {
+                    steer.delivery_id = deliv.delivery_id;
+                }
+                if let Some(question_id) = reply_to
+                    && thread.is_reply_to_target_question
+                {
+                    delivery::mark_answered(
+                        tx,
+                        question_id,
+                        deliv.delivery_id,
+                        stored.decision.decision_id,
+                        &text,
+                    )
+                    .await?;
+                }
+            }
+            Ok(Ok((stored, queued_turn, pending_mid_run)))
         })
         .await??;
 
@@ -1170,18 +1585,32 @@ pub(crate) async fn commit_prepared(
 
     // 6. Populate session delivery payload only when the route delivers content to a session.
     // `aside` and `observe` never put message body into the main session's next turn.
-    stored.decision.session_payload = session_payload_for(
-        stored.decision.route,
-        speaker_kind,
-        &outside_source_label,
-        &outside_date,
-        &sender,
-        &text,
-    );
+    if delivered_to_owned_goal {
+        session_payload = Some(rules::quote_for_session(
+            speaker_kind,
+            &outside_source_label,
+            &outside_date,
+            &sender,
+            &text,
+        ));
+    }
+    stored.decision.session_payload = if delivered_to_owned_goal {
+        session_payload
+    } else {
+        session_payload_for(
+            stored.decision.route,
+            speaker_kind,
+            &outside_source_label,
+            &outside_date,
+            &sender,
+            &text,
+        )
+    };
 
     Ok(Received {
         decision: stored.decision,
         queued_turn,
+        mid_run_steer,
     })
 }
 
@@ -1466,6 +1895,23 @@ pub async fn goal_grounds(
     store::load_goal_grounds(tx, goal_id.0).await
 }
 
+/// Read an agent delivery receipt by `delivery_id` or `decision_id`.
+pub async fn delivery_status(
+    tx: &Transaction<'_>,
+    id: Uuid,
+) -> Result<Option<AgentDelivery>, StoreError> {
+    delivery::find_by_id(tx, id).await
+}
+
+/// Read an agent delivery receipt by `(target_agent, message_id)`.
+pub async fn delivery_status_by_message(
+    tx: &Transaction<'_>,
+    target_agent: &str,
+    message_id: &str,
+) -> Result<Option<AgentDelivery>, StoreError> {
+    delivery::find_by_message(tx, target_agent, message_id).await
+}
+
 fn validate_request(request: &IntakeRequest) -> Result<(), IntakeError> {
     if request.request_key.trim().is_empty() {
         return Err(IntakeError::Invalid("request_key must not be empty".into()));
@@ -1679,6 +2125,7 @@ struct PreContext {
     thread_key: Option<String>,
     open_thread_goal: Option<Uuid>,
     reply_target: Option<store::ResolvedReplyTarget>,
+    reply_agent_origin: Option<Option<Uuid>>,
     sender: String,
     sender_on_roster: bool,
     explicit_valid: Option<ExplicitTarget>,

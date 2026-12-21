@@ -525,3 +525,46 @@ pub(crate) async fn latest_owner_message(
         .await?
         .map(|r| (r.get(0), r.get(1))))
 }
+
+pub(crate) async fn has_owner_message_since(
+    tx: &Transaction<'_>,
+    conversations: &[Uuid],
+    since: std::time::SystemTime,
+) -> Result<bool, StoreError> {
+    if conversations.is_empty() {
+        return Ok(false);
+    }
+    let conv_strs: Vec<String> = conversations.iter().map(ToString::to_string).collect();
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (
+                 SELECT 1 FROM talk.messages
+                 WHERE conversation_id = ANY($1)
+                   AND role = 'user'
+                   AND speaker = 'owner'
+                   AND ts > $2
+             )",
+            &[&conv_strs, &since],
+        )
+        .await?
+        .get(0))
+}
+
+pub(crate) async fn latest_owner_ts_in_conversations(
+    tx: &Transaction<'_>,
+    conversations: &[Uuid],
+) -> Result<Option<std::time::SystemTime>, StoreError> {
+    if conversations.is_empty() {
+        return Ok(None);
+    }
+    let conv_strs: Vec<String> = conversations.iter().map(ToString::to_string).collect();
+    Ok(tx
+        .query_one(
+            "SELECT max(ts)
+             FROM talk.messages
+             WHERE conversation_id = ANY($1) AND role = 'user' AND speaker = 'owner'",
+            &[&conv_strs],
+        )
+        .await?
+        .get(0))
+}

@@ -489,6 +489,65 @@ async fn more(app: &App, conversation: Uuid, (agent, ended): (AgentId, Uuid)) ->
 }
 
 async fn open(app: &App, conversation: Uuid, candidate: Candidate) -> Option<Waiting> {
+    if let Some(note) = candidate.note {
+        let _ = app.services.steers.pop_note(conversation);
+        let admitted = app
+            .services
+            .store
+            .scoped(&note.agent, async |tx| {
+                let Some(row) = talk::agent(tx, &note.agent).await? else {
+                    return Ok(None);
+                };
+                let turn_id = Uuid::new_v4();
+                let turn = match goals::session::of_conversation(tx, conversation).await? {
+                    Some(goal) => {
+                        goals::session::admit_note(
+                            tx,
+                            &goal,
+                            &row,
+                            turn_id,
+                            &note.content,
+                            Some(note.native),
+                        )
+                        .await?
+                    }
+                    None => {
+                        talk::queue_agent_note_with_uid(
+                            tx,
+                            &note.agent,
+                            &row,
+                            conversation,
+                            turn_id,
+                            talk::AgentNote {
+                                uid: &note.uid,
+                                content: &note.content,
+                                native: &note.native,
+                            },
+                        )
+                        .await?
+                    }
+                };
+                crate::intake::retarget_delivery_turn(tx, note.delivery_id, turn_id).await?;
+                Ok(Some(turn))
+            })
+            .await;
+        return match admitted {
+            Ok(Some(turn)) => {
+                let (frames, _) = mpsc::unbounded_channel();
+                let stops = Stops {
+                    agent: app.stops.subscribe(),
+                    conversation: app.replies.subscribe(conversation),
+                };
+                app.replies.begin(&turn, &stops);
+                Some((turn, frames, stops))
+            }
+            Ok(None) => None,
+            Err(error) => {
+                crate::store::report(&error);
+                None
+            }
+        };
+    }
     let admitted = talk::admit(
         &app.services.store,
         &candidate.agent,

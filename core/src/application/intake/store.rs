@@ -214,6 +214,21 @@ pub(crate) async fn find_by_request_key(
         .map(stored_from_row))
 }
 
+pub(crate) async fn find_agent_decision_context(
+    tx: &Transaction<'_>,
+    decision_id: Uuid,
+) -> Result<Option<(String, String, Option<Uuid>)>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT agent, sender, source_conversation
+             FROM public.intake_decisions
+             WHERE decision_id = $1 AND source = 'agent'",
+            &[&decision_id],
+        )
+        .await?;
+    Ok(row.map(|r| (r.get(0), r.get(1), r.get(2))))
+}
+
 pub(crate) async fn complete_cross_agent(
     tx: &Transaction<'_>,
     decision_id: Uuid,

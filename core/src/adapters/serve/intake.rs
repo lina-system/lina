@@ -61,9 +61,13 @@ async fn receive_and_schedule(
             intake::PreparedIntake::Done(decision) => Ok(*decision),
             intake::PreparedIntake::PendingCommit(pending) => {
                 let mut waiting = app.waiting.lock().await;
-                let received = intake::commit_prepared(&app.services.store, *pending)
-                    .await
-                    .map_err(refusal)?;
+                let received =
+                    intake::commit_prepared_with_steers(&app.services.store, *pending, true)
+                        .await
+                        .map_err(refusal)?;
+                if let Some(note) = received.mid_run_steer {
+                    app.services.steers.push_note(note.conversation, note);
+                }
                 if let Some(turn) = received.queued_turn {
                     super::talk::push_quiet(&app, &mut waiting, turn);
                 }

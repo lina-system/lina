@@ -389,3 +389,72 @@ async fn ordinary_owner_chat_standalone_todo_returns_stored_message_id_in_histor
     assert_eq!(db_cnt(&db, "talk.turns").await, 1);
     assert_eq!(m.requests().len(), 1);
 }
+
+#[tokio::test]
+async fn agent_message_while_target_busy_and_open_on_client_acks_immediately_and_queues_next_turn() {
+    let r = rs! {
+        Reply::Hold(vec!["Busy ".into(), "turn...".into()]),
+        says("Handled agent message."),
+    };
+    let (db, m, core) = start_alpha("talk_intake_busy_target", r);
+    // Start alpha's turn and hold the SSE stream open on a client so alpha is busy a whole turn.
+    let (mut open_stream, mut body) = (send(&core, "alpha", "First owner question.").await, String::new());
+    read(&mut open_stream, &mut body, Some("event: assistant.delta")).await;
+    let first_msg_id = vs(&frames(&body)[0].data, "message_id").to_owned();
+
+    // Send an agent message via HTTP /intake while alpha is blocked mid-turn.
+    let resp = client()
+        .post(format!("{}/intake", api(&core)))
+        .header("x-lina-token", TOKEN)
+        .json(&json!({
+            "request_key": "busy-a2a-1",
+            "agent": "alpha",
+            "source": "agent",
+            "sender": "beta",
+            "text": "Status update for next turn"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let dec: Value = resp.json().await.unwrap();
+    assert_eq!(dec["route"], "pass");
+
+    // Verify delivery record says queued_next_turn with delivered_at set and read_at still null.
+    let row = db_row(
+        &db,
+        "SELECT state, delivered_at IS NOT NULL, read_at IS NOT NULL
+         FROM public.agent_deliveries
+         WHERE target_agent = 'alpha' AND message_id = 'busy-a2a-1'",
+    )
+    .await;
+    let state: String = row.get(0);
+    let delivered_set: bool = row.get(1);
+    let read_set: bool = row.get(2);
+    assert_eq!(state, "queued_next_turn");
+    assert!(delivered_set);
+    assert!(!read_set);
+
+    // Release the busy turn; the queued agent message runs next and stamps read_at.
+    let stop_resp = client()
+        .post(format!("{}/alpha/talk/stop", core.agents))
+        .query(&[("message_id", first_msg_id.as_str())])
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stop_resp.status(), 204);
+    read(&mut open_stream, &mut body, None).await;
+    ended_turns(&db, 2).await;
+
+    let read_after: bool = db_one(
+        &db,
+        "SELECT read_at IS NOT NULL FROM public.agent_deliveries
+         WHERE target_agent = 'alpha' AND message_id = 'busy-a2a-1'",
+    )
+    .await;
+    assert!(read_after);
+    let req1 = serde_json::to_string(&m.requests()[1].body).unwrap();
+    assert!(req1.contains("<external-data>"));
+    assert!(req1.contains("> Status update for next turn"));
+}

@@ -37,6 +37,23 @@ pub struct Candidate {
     pub target: Target,
     pub id: Uuid,
     pub input: Input,
+    pub note: Option<NoteSteer>,
+}
+
+/// Core-marked quoted agent note steered into a running turn (lina#30).
+#[derive(Clone)]
+pub struct NoteSteer {
+    pub agent: AgentId,
+    pub conversation: Uuid,
+    pub delivery_id: Uuid,
+    pub uid: String,
+    pub content: String,
+    pub native: serde_json::Value,
+}
+
+enum Entry {
+    Owner(Box<Steer>),
+    Note(NoteSteer),
 }
 
 pub struct Stops {
@@ -127,7 +144,7 @@ impl Steer {
 }
 
 pub struct Steers {
-    waiting: Mutex<HashMap<Uuid, VecDeque<Steer>>>,
+    waiting: Mutex<HashMap<Uuid, VecDeque<Entry>>>,
     pushed: watch::Sender<u64>,
 }
 
@@ -145,7 +162,15 @@ impl Steers {
         self.waiting()
             .entry(conversation)
             .or_default()
-            .push_back(steer);
+            .push_back(Entry::Owner(Box::new(steer)));
+        self.pushed.send_modify(|n| *n += 1);
+    }
+
+    pub fn push_note(&self, conversation: Uuid, note: NoteSteer) {
+        self.waiting()
+            .entry(conversation)
+            .or_default()
+            .push_back(Entry::Note(note));
         self.pushed.send_modify(|n| *n += 1);
     }
 
@@ -153,10 +178,10 @@ impl Steers {
     pub fn pending(&self, id: Uuid) -> Option<Pending> {
         let waiting = self.waiting();
         waiting.iter().find_map(|(&conversation, queue)| {
-            queue
-                .iter()
-                .find(|steer| steer.id == id)
-                .map(|steer| steer.pending(conversation))
+            queue.iter().find_map(|entry| match entry {
+                Entry::Owner(steer) if steer.id == id => Some(steer.pending(conversation)),
+                _ => None,
+            })
         })
     }
 
@@ -168,17 +193,36 @@ impl Steers {
             let mut waiting = self.waiting();
             let queue = waiting.get_mut(&conversation)?;
             while let Some(front) = queue.front_mut() {
-                if stopped(&mut front.stops, &front.agent) {
-                    discarded.push(queue.pop_front().expect("front exists"));
+                if let Entry::Owner(steer) = front
+                    && stopped(&mut steer.stops, &steer.agent)
+                {
+                    if let Some(Entry::Owner(steer)) = queue.pop_front() {
+                        discarded.push(*steer);
+                    }
                 } else {
                     break;
                 }
             }
-            let candidate = queue.front().map(|steer| Candidate {
-                agent: steer.agent.clone(),
-                target: steer.target,
-                id: steer.id,
-                input: steer.input.clone(),
+            let candidate = queue.front().map(|entry| match entry {
+                Entry::Owner(steer) => Candidate {
+                    agent: steer.agent.clone(),
+                    target: steer.target,
+                    id: steer.id,
+                    input: steer.input.clone(),
+                    note: None,
+                },
+                Entry::Note(note) => Candidate {
+                    agent: note.agent.clone(),
+                    target: Target {
+                        conversation: Some(note.conversation),
+                        item: None,
+                        direct_goal: None,
+                        clarification: false,
+                    },
+                    id: note.delivery_id,
+                    input: Input::from_words(crate::talk::input::Client::Terminal, &note.content),
+                    note: Some(note.clone()),
+                },
             });
             if queue.is_empty() {
                 waiting.remove(&conversation);
@@ -196,16 +240,30 @@ impl Steers {
     }
 
     pub fn pop(&self, conversation: Uuid) -> Option<Steer> {
+        match self.pop_entry(conversation) {
+            Some(Entry::Owner(steer)) => Some(*steer),
+            Some(Entry::Note(_)) | None => None,
+        }
+    }
+
+    pub fn pop_note(&self, conversation: Uuid) -> Option<NoteSteer> {
+        match self.pop_entry(conversation) {
+            Some(Entry::Note(note)) => Some(note),
+            Some(Entry::Owner(_)) | None => None,
+        }
+    }
+
+    fn pop_entry(&self, conversation: Uuid) -> Option<Entry> {
         let mut waiting = self.waiting();
         let queue = waiting.get_mut(&conversation)?;
-        let steer = queue.pop_front();
+        let entry = queue.pop_front();
         if queue.is_empty() {
             waiting.remove(&conversation);
         }
-        steer
+        entry
     }
 
-    fn waiting(&self) -> MutexGuard<'_, HashMap<Uuid, VecDeque<Steer>>> {
+    fn waiting(&self) -> MutexGuard<'_, HashMap<Uuid, VecDeque<Entry>>> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -228,23 +286,37 @@ fn stopped(stops: &mut Stops, agent: &AgentId) -> bool {
 
 /// Discards stopped steers (`RunCancelled` + `Done`), commits remaining steers to the turn, then pops and closes them.
 pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Vec<Words>, Failure> {
+    enum TakenItem {
+        Owner(String, Box<Input>, Target),
+        Note(NoteSteer),
+    }
     let mut discarded = Vec::new();
-    let taken: Vec<(String, Input, Target)> = {
+    let taken: Vec<TakenItem> = {
         let mut waiting = services.steers.waiting();
         let Some(queue) = waiting.get_mut(&turn.conversation) else {
             return Ok(Vec::new());
         };
         let mut kept = VecDeque::with_capacity(queue.len());
-        for mut steer in queue.drain(..) {
-            if stopped(&mut steer.stops, &steer.agent) {
-                discarded.push(steer);
-            } else {
-                kept.push_back(steer);
+        for entry in queue.drain(..) {
+            match entry {
+                Entry::Owner(mut steer) => {
+                    if stopped(&mut steer.stops, &steer.agent) {
+                        discarded.push(*steer);
+                    } else {
+                        kept.push_back(Entry::Owner(steer));
+                    }
+                }
+                Entry::Note(note) => kept.push_back(Entry::Note(note)),
             }
         }
         let taken = kept
             .iter()
-            .map(|s| (opening(&s.agent, s.id), s.input.clone(), s.target))
+            .map(|entry| match entry {
+                Entry::Owner(s) => {
+                    TakenItem::Owner(opening(&s.agent, s.id), Box::new(s.input.clone()), s.target)
+                }
+                Entry::Note(n) => TakenItem::Note(n.clone()),
+            })
             .collect();
         if kept.is_empty() {
             waiting.remove(&turn.conversation);
@@ -262,47 +334,68 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
     let stored = turn
         .scoped(&services.store, async |tx| {
             let mut stored = Vec::new();
-            for (message, input, target) in &taken {
-                let is_goal =
-                    target.direct_goal.is_some() || matches!(turn.mode, Mode::Goal { .. });
-                let content = if is_goal {
-                    match crate::goals::session::receive_steer(
-                        tx,
-                        turn,
-                        message,
-                        input,
-                        timezone,
-                        target.item,
-                        target.direct_goal,
-                    )
-                    .await?
-                    {
-                        Some(content) => content,
-                        None => {
-                            stored.push(None);
-                            continue;
-                        }
+            for item in &taken {
+                match item {
+                    TakenItem::Owner(message, input, target) => {
+                        let is_goal =
+                            target.direct_goal.is_some() || matches!(turn.mode, Mode::Goal { .. });
+                        let content = if is_goal {
+                            match crate::goals::session::receive_steer(
+                                tx,
+                                turn,
+                                message,
+                                input,
+                                timezone,
+                                target.item,
+                                target.direct_goal,
+                            )
+                            .await?
+                            {
+                                Some(content) => content,
+                                None => {
+                                    stored.push(None);
+                                    continue;
+                                }
+                            }
+                        } else {
+                            insert_message(
+                                tx,
+                                turn,
+                                message,
+                                timezone,
+                                Said::Owner(input),
+                                pointing(target.item),
+                            )
+                            .await?
+                        };
+                        let own = model::text(&content, input.images().len());
+                        let text = match input.outside() {
+                            Some(block) => format!("{own}\n\n{block}"),
+                            None => own.to_owned(),
+                        };
+                        stored.push(Some(Words {
+                            text,
+                            images: input.images().to_vec(),
+                        }));
                     }
-                } else {
-                    insert_message(
-                        tx,
-                        turn,
-                        message,
-                        timezone,
-                        Said::Owner(input),
-                        pointing(target.item),
-                    )
-                    .await?
-                };
-                let own = model::text(&content, input.images().len());
-                let text = match input.outside() {
-                    Some(block) => format!("{own}\n\n{block}"),
-                    None => own.to_owned(),
-                };
-                stored.push(Some(Words {
-                    text,
-                    images: input.images().to_vec(),
-                }));
+                    TakenItem::Note(note) => {
+                        crate::talk::insert_agent_note_message(
+                            tx,
+                            &note.agent,
+                            turn.conversation,
+                            turn.id,
+                            &note.uid,
+                            &note.content,
+                            &note.native,
+                        )
+                        .await?;
+                        crate::intake::mark_delivery_read_by_id(tx, note.delivery_id).await?;
+                        stored.push(Some(Words {
+                            text: note.content.clone(),
+                            images: Vec::new(),
+                        }));
+                    }
+                }
             }
             Ok(stored)
         })
@@ -310,14 +403,16 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
     match stored {
         Ok(stored) => {
             for words in &stored {
-                let steer = services
-                    .steers
-                    .pop(turn.conversation)
-                    .expect("only the conversation's task takes its steers");
-                if words.is_some() {
-                    steer.steered(turn.conversation);
-                } else {
-                    steer.unavailable();
+                match services.steers.pop_entry(turn.conversation) {
+                    Some(Entry::Owner(steer)) => {
+                        if words.is_some() {
+                            steer.steered(turn.conversation);
+                        } else {
+                            steer.unavailable();
+                        }
+                    }
+                    Some(Entry::Note(_)) => {}
+                    None => panic!("only the conversation's task takes its steers"),
                 }
             }
             Ok(stored.into_iter().flatten().collect())
@@ -325,11 +420,9 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
         Err(error) => {
             let failure = Failure::store(error);
             for _ in &taken {
-                let steer = services
-                    .steers
-                    .pop(turn.conversation)
-                    .expect("only the conversation's task takes its steers");
-                steer.fail(failure.clone());
+                if let Some(Entry::Owner(steer)) = services.steers.pop_entry(turn.conversation) {
+                    steer.fail(failure.clone());
+                }
             }
             Err(failure)
         }

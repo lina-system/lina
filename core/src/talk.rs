@@ -81,6 +81,28 @@ const CREATE_CONVERSATION: &str =
      VALUES ($1, $2, 'app', $3, $4) ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING";
 const CONVERSATION: &str = "SELECT conversation_id FROM talk.conversations
      WHERE agent_id = $1 AND kind = 'app' AND holder = public.lina_current_person()";
+const CREATE_AGENT_CONVERSATION: &str =
+    "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
+     VALUES ($1, $2, 'agent', '', '[]'::jsonb)
+     ON CONFLICT (agent_id, holder) WHERE kind = 'agent' DO NOTHING";
+const AGENT_CONVERSATION: &str = "SELECT conversation_id FROM talk.conversations
+     WHERE agent_id = $1 AND kind = 'agent' AND holder = public.lina_current_person()";
+const RECORD_AGENT_CHAT_MESSAGE: &str =
+    "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+                                role, speaker, scope, content, content_sha256, ts, native)
+     VALUES ($1, 'agent', $2, $3, $3, NULL, 'user', 'agent', 'agent', $4,
+             encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5)
+     ON CONFLICT (uid) DO NOTHING";
+const RUNNING_TURN: &str =
+    "SELECT turn_id FROM talk.turns WHERE conversation_id = $1 AND state = 'running' LIMIT 1";
+const HAS_ACTIVE_TURN: &str = "SELECT EXISTS (
+     SELECT 1 FROM talk.turns WHERE conversation_id = $1 AND state IN ('queued', 'running'))";
+const MID_RUN_NOTE: &str =
+    "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+                                role, speaker, scope, content, content_sha256, ts, native)
+     VALUES ($1, 'agent', $2, $3, $3, $4, 'user', 'gateway', 'agent', $5,
+             encode(sha256(convert_to($5, 'UTF8')), 'hex'), now(), $6)
+     ON CONFLICT (uid) DO NOTHING";
 /// Serializes turn `seq` order with commit order within a conversation.
 const LOCK_CONVERSATION: &str =
     "SELECT conversation_id FROM talk.conversations WHERE conversation_id = $1 FOR UPDATE";
@@ -459,6 +481,116 @@ pub(crate) async fn app_conversation(
     )
     .await?;
     Ok(tx.query_one(CONVERSATION, &[&agent.as_str()]).await?.get(0))
+}
+
+/// Returns the target agent's single agent-to-agent chat conversation (`kind = 'agent'`), creating it once.
+pub(crate) async fn agent_chat_conversation(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Uuid, StoreError> {
+    if let Some(found) = tx.query_opt(AGENT_CONVERSATION, &[&agent.as_str()]).await? {
+        return Ok(found.get(0));
+    }
+    tx.execute(
+        CREATE_AGENT_CONVERSATION,
+        &[&Uuid::new_v4(), &agent.as_str()],
+    )
+    .await?;
+    Ok(tx
+        .query_one(AGENT_CONVERSATION, &[&agent.as_str()])
+        .await?
+        .get(0))
+}
+
+/// Stores one incoming agent-to-agent message on `conversation` (`turn_id = NULL`), idempotent by `uid`.
+pub(crate) async fn record_agent_chat_message(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    uid: &str,
+    content: &str,
+    native: &Value,
+) -> Result<(), StoreError> {
+    let conv = conversation.to_string();
+    tx.execute(
+        RECORD_AGENT_CHAT_MESSAGE,
+        &[&uid, &agent.as_str(), &conv, &content, native],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Returns the running turn ID for `conversation`, if any.
+pub(crate) async fn running_turn(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+) -> Result<Option<Uuid>, StoreError> {
+    Ok(tx
+        .query_opt(RUNNING_TURN, &[&conversation])
+        .await?
+        .map(|row| row.get(0)))
+}
+
+/// True when `conversation` currently has a `queued` or `running` turn.
+pub(crate) async fn has_active_turn(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(HAS_ACTIVE_TURN, &[&conversation])
+        .await?
+        .get(0))
+}
+
+/// Records a quoted core-marked agent note directly onto a running or newly queued turn, idempotent by `uid`.
+pub(crate) async fn insert_agent_note_message(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    turn_id: Uuid,
+    uid: &str,
+    content: &str,
+    native: &Value,
+) -> Result<(), StoreError> {
+    let conv = conversation.to_string();
+    tx.execute(
+        MID_RUN_NOTE,
+        &[&uid, &agent.as_str(), &conv, &turn_id, &content, native],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Deterministic quoted core-marked agent note queued for a turn.
+pub(crate) struct AgentNote<'a> {
+    pub uid: &'a str,
+    pub content: &'a str,
+    pub native: &'a Value,
+}
+
+/// Queues a new turn carrying a quoted core-marked agent note with a deterministic `uid`.
+pub(crate) async fn queue_agent_note_with_uid(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+    conversation: Uuid,
+    turn_id: Uuid,
+    note: AgentNote<'_>,
+) -> Result<Turn, StoreError> {
+    let mut turn = queue_turn(tx, agent, row, conversation, turn_id).await?;
+    turn.message = note.uid.to_owned();
+    turn.content = note.content.to_owned();
+    insert_agent_note_message(
+        tx,
+        agent,
+        conversation,
+        turn_id,
+        note.uid,
+        note.content,
+        note.native,
+    )
+    .await?;
+    Ok(turn)
 }
 
 pub(crate) async fn system(
@@ -1023,7 +1155,11 @@ pub(crate) async fn pending_routines(
 }
 
 pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {
-    Ok(tx.execute(START_TURN, &[&turn.id]).await? == 1)
+    let started = tx.execute(START_TURN, &[&turn.id]).await? == 1;
+    if started {
+        crate::intake::mark_delivery_read(tx, turn.id).await?;
+    }
+    Ok(started)
 }
 
 pub(crate) async fn set_prompt_rules(

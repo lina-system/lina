@@ -1,5 +1,7 @@
 //! Integration and regression suite for unified intake (lina#58).
 
+#[path = "support/agent_delivery.rs"]
+mod agent_delivery;
 #[path = "support/exchange.rs"]
 mod exchange;
 #[allow(dead_code)]
@@ -2828,7 +2830,7 @@ async fn outgoing_reply_to_goal_todo_and_notice_routes_to_goal_conversation_and_
 }
 
 #[tokio::test]
-async fn agent_attach_goal_does_not_wake_goal_session_or_create_pending_delivery() {
+async fn agent_attach_goal_delivers_only_to_owned_goal_and_never_creates_pending_cross_agent() {
     let db = support::database(&support::store_name());
     let store = setup_agents(&db, &["alpha", "beta"]).await;
     let mut config = IntakeConfig::default();
@@ -2971,8 +2973,18 @@ async fn agent_attach_goal_does_not_wake_goal_session_or_create_pending_delivery
     let alpha_turns_before = turn_count(alpha.clone(), alpha_goal_conv).await;
     let beta_turns_before = turn_count(beta.clone(), beta_goal_conv).await;
 
-    // 1. Same-agent AttachGoal from Source::Agent records the decision and timeline only,
-    // without queueing a turn or exposing a session payload.
+    // 1. Same-agent AttachGoal from Source::Agent delivers a quoted note to alpha's owned goal
+    // session (lina#30), without waking alpha's main session.
+    let alpha_app_conv = intake::receive(
+        &store,
+        &owner_req("a2a-seed-alpha-app", "alpha", "Hello"),
+        &config,
+    )
+    .await
+    .unwrap()
+    .target_id
+    .unwrap();
+    let alpha_app_turns_before = turn_count(alpha.clone(), alpha_app_conv).await;
     let same_agent_attach = intake::receive(
         &store,
         &IntakeRequest {
@@ -2996,11 +3008,20 @@ async fn agent_attach_goal_does_not_wake_goal_session_or_create_pending_delivery
     assert_eq!(same_agent_attach.decided_by, "rule:explicit_goal_id");
     assert_eq!(same_agent_attach.target_kind.as_deref(), Some("goal"));
     assert_eq!(same_agent_attach.target_id, Some(alpha_goal_uuid));
-    assert!(same_agent_attach.session_payload.is_none());
+    let goal_payload = same_agent_attach
+        .session_payload
+        .as_deref()
+        .expect("owned goal attach carries quoted payload");
+    assert!(goal_payload.starts_with("<external-data>\n"));
+    assert!(goal_payload.contains("> FYI on goal:"));
     assert!(same_agent_attach.timeline_line.contains("attach_goal"));
     assert_eq!(
         turn_count(alpha.clone(), alpha_goal_conv).await,
-        alpha_turns_before
+        alpha_turns_before + 1
+    );
+    assert_eq!(
+        turn_count(alpha.clone(), alpha_app_conv).await,
+        alpha_app_turns_before
     );
     assert!(!has_pending_cross_agent(alpha.clone(), "a2a-attach-same-goal".into()).await);
 
