@@ -1,7 +1,7 @@
 //! Engine process I/O loop: starts the engine in its own process group, streams framed lines to/from [`Session`],
 //! and kills and reaps the entire process tree when the session or core shuts down ([`end_engines`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::future;
@@ -18,7 +18,7 @@ use tokio::io::{
 };
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::signal::unix::{Signal as UnixSignal, SignalKind, signal};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 
@@ -252,7 +252,7 @@ pub enum Stop {
 #[rustfmt::skip]
 enum Order {
     Note(uuid::Uuid, String),
-    Say(Words, When, Option<String>), MayEndEmpty, Stop, Retry(Option<bool>), Hold, Counted(String),
+    Say(Words, When, Option<String>), Steer(Words, uuid::Uuid, oneshot::Sender<()>), MayEndEmpty, Stop, Retry(Option<bool>), Hold, Counted(String),
     ToolResult(String, String, bool, Option<String>), Verdict(String, Verdict, Option<String>),
     DetachAccepted(String, Option<uuid::Uuid>, Option<String>), BackgroundResult(Vec<BackgroundItem>), End(End),
 }
@@ -271,6 +271,11 @@ impl Handle {
     }
     pub fn say(&self, words: impl Into<Words>, when: When, notes: Option<String>) {
         let _ = self.commands.send(Order::Say(words.into(), when, notes));
+    }
+    pub fn steer(&self, words: impl Into<Words>, ack: uuid::Uuid) -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.commands.send(Order::Steer(words.into(), ack, tx));
+        rx
     }
     /// The turn the next `say` opens may end with no words.
     pub fn may_end_empty(&self) { let _ = self.commands.send(Order::MayEndEmpty); }
@@ -640,6 +645,7 @@ async fn run_pump(
     let mut drained: Option<Instant> = None;
     let mut lines = Lines { reader: BufReader::new(stdout), limit: FRAME_LIMIT, line: Vec::new(), complete: false };
     let mut deadline: Option<(Timer, Instant)> = None;
+    let mut awaiting_steers: HashMap<uuid::Uuid, oneshot::Sender<()>> = HashMap::new();
     let end = 'session: loop {
         for act in acts {
             match act {
@@ -647,6 +653,13 @@ async fn run_pump(
                     let mut line = serde_json::to_vec(&frame).expect("frame serializes");
                     line.push(b'\n');
                     let _ = writes.send(line);
+                }
+                Act::Emit(Event::Steered { ack }) => {
+                    if let Some(tx) = awaiting_steers.remove(&ack) {
+                        let _ = tx.send(());
+                    } else {
+                        let _ = reports.send(Report::Event(Event::Steered { ack }));
+                    }
                 }
                 Act::Emit(event) => { let _ = reports.send(Report::Event(event)); }
                 Act::Arm(timer) => {
@@ -671,6 +684,10 @@ async fn run_pump(
             () = reports.closed() => session.hang_up(),
             cmd = commands.recv() => match cmd {
                 Some(Order::Say(w, when, notes)) => session.say(w, when, notes),
+                Some(Order::Steer(w, ack, tx)) => {
+                    awaiting_steers.insert(ack, tx);
+                    session.steer(w, ack)
+                }
                 Some(Order::Note(note_id, text)) => session.turn(super::frame::ToEngine::Note { note_id, text }),
                 Some(Order::MayEndEmpty) => session.may_end_empty(),
                 Some(Order::Stop) => session.stop(),
@@ -690,6 +707,7 @@ async fn run_pump(
             }
         };
     };
+    drop(awaiting_steers);
     reap(child, listed, writes, &end, stop_time, sigchld).await;
     drop(place);
     drain(&mut lines, &reports).await;

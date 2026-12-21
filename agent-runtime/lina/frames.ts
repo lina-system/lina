@@ -118,6 +118,7 @@ export interface SayFrame {
 	notes?: string;
 	images?: ImageContent[];
 	may_end_empty?: boolean;
+	ack?: string;
 }
 export interface RetryFrame {
 	type: "retry";
@@ -291,6 +292,7 @@ export type EngineFrame =
 	| { type: "held" }
 	| ({ type: "settled"; says: number } & Ending)
 	| { type: "noted"; note_id: string; outcome: "taken" | "queued" }
+	| { type: "steered"; ack: string }
 	| { type: "error"; name: ErrorName; message: string };
 
 type JsonObject = Record<string, unknown>;
@@ -570,6 +572,7 @@ export function parseCoreFrame(line: string): CoreFrame {
 				notes: opt(frame, "notes", isString, "a string"),
 				images: imagesField(frame),
 				may_end_empty: opt(frame, "may_end_empty", isBool, "a boolean"),
+				ack: opt(frame, "ack", isString, "a string"),
 			};
 		}
 		case "stop":

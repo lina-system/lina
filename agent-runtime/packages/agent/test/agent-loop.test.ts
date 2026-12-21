@@ -1434,6 +1434,41 @@ describe("agentLoop with AgentMessage", () => {
 			expect(mock.calls[1].context.messages.map(textOf)).toContain("interrupt");
 		});
 
+		it("skips a waiting non-interruptible call when steering arrives before the event-driven watch runs", async () => {
+			let queued = false;
+			const executed: string[] = [];
+			const mock = createMockModel({
+				responses: [
+					{ content: [call("echo", { value: "first" }, "tool-1"), call("echo", { value: "second" }, "tool-2")] },
+					DONE,
+				],
+			});
+			const run = await runLoop({
+				mock,
+				tools: [
+					afterEarlierCalls(
+						echoTool(executed, {
+							execute: async (_id, { value }) => {
+								executed.push(value);
+								if (value === "first") queued = true;
+								return { content: [{ type: "text", text: `ok:${value}` }], details: { value } };
+							},
+						}),
+					),
+				],
+				interruptMode: "immediate",
+				steerSkipsWaitingCalls: true,
+				getToolContext: withToolCall,
+				hasSteeringMessages: () => queued,
+				waitForSteeringMessages: () => Promise.withResolvers<void>().promise,
+				getSteeringMessages: async () => (queued ? ((queued = false), [createUserMessage("interrupt")]) : []),
+			});
+			expect(executed).toEqual(["first"]);
+			const ends = eventsOf(run.events, "tool_execution_end");
+			expect(ends.map(end => end.isError)).toEqual([false, true]);
+			expect(toolResultText(ends[1].result)).toContain("Skipped due to queued user message");
+		});
+
 		it("runs a non-interruptible call waiting on an earlier one after a steer by default", async () => {
 			const { executed } = await runSteeredBatch(false, executed => steerOnce(() => executed.length >= 1));
 

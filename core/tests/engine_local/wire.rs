@@ -120,6 +120,7 @@ fn core_frame(kind: &str) -> ToEngine {
             when: When::Now,
             notes: Some("Today: Thu 2026-01-01.".into()),
             may_end_empty: false,
+            ack: None,
         },
         "line" => ToEngine::Line {
             line: "{\"type\":\"message\"}".into(),
@@ -175,6 +176,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::Settled(_) => "settled",
         FromEngine::Held => "held",
         FromEngine::Noted { .. } => "noted",
+        FromEngine::Steered { .. } => "steered",
         FromEngine::Subagent(_) => "subagent",
         FromEngine::SubagentProgress(_) => "subagent_progress",
         FromEngine::Retry(_) => "retry",
@@ -189,7 +191,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
 #[test]
 fn the_doc_examples_are_the_frames() {
     let (engine, core) = doc_examples();
-    assert_eq!(engine.len(), 18);
+    assert_eq!(engine.len(), 19);
     for line in &engine {
         let kind = serde_json::from_str::<Value>(line).unwrap()["type"]
             .as_str()

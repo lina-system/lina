@@ -530,14 +530,24 @@ export class Engine {
 		}
 		const text = frame.notes === undefined ? frame.text : `${frame.notes}\n\n${frame.text}`;
 		if (this.#turn.phase === "running") {
-			if (this.#turn.hold === "reached" || this.#turn.hold === "sent") return;
+			if (this.#turn.hold === "reached" || this.#turn.hold === "sent") {
+				if (frame.ack !== undefined) this.#send({ type: "steered", ack: frame.ack });
+				return;
+			}
 			const id = this.#turn.id;
+			const ack = frame.ack;
 			const queued = (
 				frame.when === "now"
 					? this.#session.steer(text, frame.images, { keepBytes: true })
 					: this.#session.followUp(text, frame.images)
 			)
-				.catch(error => this.#failed(id, error))
+				.then(() => {
+					if (ack !== undefined) this.#send({ type: "steered", ack });
+				})
+				.catch(error => {
+					if (ack !== undefined) this.#send({ type: "steered", ack });
+					this.#failed(id, error);
+				})
 				.finally(() => {
 					this.#queuing.delete(queued);
 					void this.#settle.check();
@@ -545,6 +555,7 @@ export class Engine {
 			this.#queuing.add(queued);
 			return;
 		}
+		if (frame.ack !== undefined) this.#send({ type: "steered", ack: frame.ack });
 		this.#subagents.newTurn();
 		const id = this.#start();
 		this.#session
@@ -614,6 +625,9 @@ export class Engine {
 	#stop(): void {
 		if (this.#turn.phase === "idle") return;
 		if (this.#turn.phase === "stopping") {
+			for (const held of this.#turn.held) {
+				if (held.type === "say" && held.ack !== undefined) this.#send({ type: "steered", ack: held.ack });
+			}
 			this.#says += this.#turn.held.length;
 			this.#turn.held.length = 0;
 			return;

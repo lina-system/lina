@@ -21,6 +21,7 @@ pub enum Timer { Start, Stop }
 #[rustfmt::skip]
 pub enum Event {
     Noted { note_id: uuid::Uuid, outcome: super::frame::Admission },
+    Steered { ack: uuid::Uuid },
     Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask), Unasked(Unasked),
     ReportCard(ReportCard),
     Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
@@ -203,6 +204,7 @@ impl Session {
             FromEngine::Usage(usage) => emit(Event::Usage(usage)),
             FromEngine::Held => emit(Event::Held),
             FromEngine::Noted { note_id, outcome } => emit(Event::Noted { note_id, outcome }),
+            FromEngine::Steered { ack } => emit(Event::Steered { ack }),
             FromEngine::Subagent(part) => emit(Event::Subagent(part)),
             FromEngine::SubagentProgress(part) => emit(Event::SubagentProgress(part)),
             FromEngine::Retry(retry) => emit(Event::Retry(retry)),
@@ -271,7 +273,20 @@ impl Session {
     pub fn say(&mut self, words: impl Into<Words>, when: When, notes: Option<String>) -> Vec<Act> {
         let Words { text, images } = words.into();
         let may_end_empty = mem::take(&mut self.empty_ok);
-        self.turn(ToEngine::Say { text, images, when, notes, may_end_empty })
+        self.turn(ToEngine::Say { text, images, when, notes, may_end_empty, ack: None })
+    }
+
+    pub fn steer(&mut self, words: impl Into<Words>, ack: uuid::Uuid) -> Vec<Act> {
+        let Words { text, images } = words.into();
+        let may_end_empty = mem::take(&mut self.empty_ok);
+        self.turn(ToEngine::Say {
+            text,
+            images,
+            when: When::Now,
+            notes: None,
+            may_end_empty,
+            ack: Some(ack),
+        })
     }
 
     /// The turn the next say or retry opens may end with no words; any later one does not.

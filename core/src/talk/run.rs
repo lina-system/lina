@@ -2179,7 +2179,7 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     // A turn opens without `worker_activity`: the node is what keeps a part's moves (lina#166).
-                    Some(Report::Event(Event::Noted { .. } | Event::Subagent(_) | Event::SubagentProgress(_) | Event::Retry(_) | Event::CommandDeclared { .. } | Event::CommandStarted { .. })) => {}
+                    Some(Report::Event(Event::Noted { .. } | Event::Steered { .. } | Event::Subagent(_) | Event::SubagentProgress(_) | Event::Retry(_) | Event::CommandDeclared { .. } | Event::CommandStarted { .. })) => {}
                     Some(Report::Event(Event::Held)) => {
                         if course != Course::Running { return Ended::Stopped; }
                         length = Length::Idle;
@@ -2775,9 +2775,16 @@ impl<'a> Conversing<'a, '_> {
             )
             .await?
         {
-            self.steered.extend(stored);
+            let mut pending = Vec::with_capacity(stored.len());
+            for (steer, words) in stored {
+                self.steered.push(words);
+                pending.push(steer);
+            }
             // Never replace the runtime while tool/approval futures still hold its `c`/`a` IDs.
             if should_defer_world_reopen(answers_in_flight, matches!(*length, Length::Holding)) {
+                for steer in pending {
+                    steer.steered(self.turn.conversation);
+                }
                 self.handle.hold();
                 if let Length::Covering { kept, .. } = mem::replace(length, Length::Holding) {
                     self.flush_kept(kept);
@@ -2790,22 +2797,36 @@ impl<'a> Conversing<'a, '_> {
             self.handle.ender().end(End::Reopened);
             while let Some(kept) = self.reports.recv().await {
                 if let Report::End(end @ (End::Size | End::Store)) = kept.report {
+                    for steer in pending {
+                        steer.steered(self.turn.conversation);
+                    }
                     self.discard_held_attempt();
                     return Err(ended_early(&end));
                 }
             }
             self.discard_held_attempt();
-            let count = self.resume(tools, false).await?;
+            let count = self.resume(tools, false).await;
+            for steer in pending {
+                steer.steered(self.turn.conversation);
+            }
+            let count = count?;
             return Ok(Steered {
                 count,
                 reopened: true,
             });
         }
-        for words in &stored {
-            self.handle.say(words.clone(), When::Now, None);
-        }
         let count = u32::try_from(stored.len()).unwrap_or(u32::MAX);
-        self.steered.extend(stored);
+        for (steer, words) in stored {
+            let ack = steer.id;
+            let conversation = self.turn.conversation;
+            self.steered.push(words.clone());
+            // Acknowledge once the engine queues the steer, resolved in `pump` so held DB writes never stall it.
+            let ready = self.handle.steer(words, ack);
+            tokio::spawn(async move {
+                let _ = ready.await;
+                steer.steered(conversation);
+            });
+        }
         Ok(Steered {
             count,
             reopened: false,
