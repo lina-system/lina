@@ -526,4 +526,26 @@ mod tests {
         assert!(worker_prompt(&work, true, &worker("v2", vec![good()], "p")).is_err());
         assert!(!run.join("skills-v2").exists() && !manual.exists());
     }
+
+    #[test]
+    fn worker_prompt_keeps_fixed_prefix_and_handles_korean_and_supplementary_chars() {
+        let temp = TempDir::new("worker-prompt-contract");
+        let work = temp.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let body = "# 한글 𐐷\n".as_bytes();
+        let pkg = worker(
+            "v1",
+            vec![skill("korean-check", &[("SKILL.md", body)])],
+            "You are a LINA Worker.\nChoose the method for the task.",
+        );
+        let first = worker_prompt(&work, false, &pkg).unwrap();
+        let second = worker_prompt(&work, false, &pkg).unwrap();
+        assert_eq!(first, second, "worker_prompt must be byte-identical across runs");
+        assert!(first.starts_with("You are a LINA Worker.\nChoose the method for the task."));
+        assert!(first.contains("## Work\n\nYour work folder is "));
+        assert!(first.contains("## Skills\n\nThis run's skills, version v1"));
+        assert!(first.contains("korean-check/SKILL.md"));
+        let copied = temp.path().join("skills-v1/korean-check/SKILL.md");
+        assert_eq!(fs::read(copied).unwrap(), body);
+    }
 }

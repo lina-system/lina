@@ -63,6 +63,14 @@ pub mod spend;
 mod stall;
 mod todo;
 pub(crate) mod transfer;
+#[cfg(feature = "test-tools")]
+pub async fn test_transfer_finish(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    id: Uuid,
+) -> Result<(), StoreError> {
+    transfer::finish(tx, agent, id).await
+}
 pub mod verify;
 pub mod worker;
 
