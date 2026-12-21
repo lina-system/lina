@@ -346,38 +346,48 @@ pub(super) async fn search(
             )
         })
         .collect();
-    let records = hits
-        .iter()
-        .map(|row| {
+    let mut records = Vec::with_capacity(hits.len() + finding_quoted.len());
+    let mut plain_it = hits.iter();
+    let mut finding_it = finding_quoted.iter();
+    loop {
+        let next_plain = plain_it.next();
+        let next_finding = finding_it.next();
+        if next_plain.is_none() && next_finding.is_none() {
+            break;
+        }
+        if let Some(row) = next_plain {
             if quoted::external(row.get(1), row.get(3)) {
-                return Hit::Outside(Quoted {
+                records.push(Hit::Outside(Quoted {
                     source: row.get(0),
                     date: row.get(2),
                     origin: origins
                         .get(row.get::<_, &str>(0))
                         .map_or("", String::as_str),
                     text: row.get(4),
+                }));
+            } else {
+                let mut hit = json!({
+                    "ref": row.get::<_, &str>(0), "kind": row.get::<_, &str>(1),
+                    "date": row.get::<_, &str>(2), "grade": row.get::<_, &str>(3),
+                    "excerpt": row.get::<_, &str>(4),
                 });
+                if let Some(line) = line_id(row).and_then(|id| lines.get(&id)) {
+                    line.mark(&mut hit);
+                }
+                records.push(Hit::Plain(hit));
             }
-            let mut hit = json!({
-                "ref": row.get::<_, &str>(0), "kind": row.get::<_, &str>(1),
-                "date": row.get::<_, &str>(2), "grade": row.get::<_, &str>(3),
-                "excerpt": row.get::<_, &str>(4),
-            });
-            if let Some(line) = line_id(row).and_then(|id| lines.get(&id)) {
-                line.mark(&mut hit);
-            }
-            Hit::Plain(hit)
-        })
-        .chain(finding_quoted.iter().map(|(source, date, origin, text)| {
-            Hit::Outside(Quoted {
+        }
+        if let Some((source, date, origin, text)) = next_finding {
+            records.push(Hit::Outside(Quoted {
                 source,
                 date,
                 origin,
                 text,
-            })
-        }));
-    let (answer, refs) = search.pack_with_refs(records, limit, missing, super::RESULT_MAX);
+            }));
+        }
+    }
+    let (answer, refs) =
+        search.pack_with_refs(records.into_iter(), limit, missing, super::RESULT_MAX);
     let line_ids: Vec<i64> = refs
         .iter()
         .filter_map(|r| r.strip_prefix("line:")?.parse().ok())

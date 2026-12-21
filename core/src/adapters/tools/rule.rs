@@ -128,7 +128,6 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
                         "id": f.finding_id,
                         "version": f.version,
                         "key": f.finding_key,
-                        "summary": f.summary,
                     })
                 })
                 .collect();

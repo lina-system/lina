@@ -136,6 +136,19 @@ async fn switch_on_delivers_finding_as_marked_data_only_in_notes_records_reads_a
     )
     .await;
     let (fid, sp1, sp2) = seed_finding(&c).await;
+    // Seed 7 ordinary matching messages so search must interleave findings before applying the cap.
+    for i in 0..7 {
+        let uid = format!("alpha:noise-{i}");
+        let content = format!("Reconcile note {i}");
+        c.owner
+            .execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, grade, content, content_sha256, ts, native)
+                 VALUES ($1, 'agent', 'alpha', 'user', 'owner', 'owner', $2, $1, now(), '{\"carried\":\"seed\"}'::jsonb)",
+                &[&uid, &content],
+            )
+            .await
+            .unwrap();
+    }
     let finding_ref = format!("finding:{fid}@v1");
 
     c.stand_in.next(&[
@@ -198,7 +211,13 @@ async fn switch_on_delivers_finding_as_marked_data_only_in_notes_records_reads_a
 
     let list_ans: Value =
         serde_json::from_str(c.answer("q_list")["text"].as_str().unwrap()).unwrap();
-    assert_eq!(list_ans["findings"].as_array().unwrap().len(), 1);
+    let listed = list_ans["findings"].as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(
+        listed[0].get("summary").is_none(),
+        "rule list must not return unquoted finding summaries: {list_ans}"
+    );
+    assert_eq!(listed[0]["id"], fid.to_string());
 
     let vias: Vec<String> = c
         .col(
