@@ -301,15 +301,30 @@ struct Reservation {
 }
 
 impl Reservation {
-    async fn settle_now(mut self, settlement: Settlement) {
-        if let Some(gate) = self.gate.take() {
-            gate.reconcile(self.call_id, settlement).await;
+    /// Spawns reconciliation so it finishes even if the caller times out or stops while waiting.
+    /// Returns `false` if `stop` fired before waiting finished.
+    async fn settle_until(
+        mut self,
+        settlement: Settlement,
+        deadline: Instant,
+        stop: &mut std::pin::Pin<&mut impl Future<Output = ()>>,
+    ) -> bool {
+        let Some(gate) = self.gate.take() else {
+            return true;
+        };
+        let Some(handle) = spawn_reconcile(gate, self.call_id, settlement) else {
+            return true;
+        };
+        tokio::select! {
+            biased;
+            () = stop.as_mut() => false,
+            _ = tokio::time::timeout_at(deadline, handle) => true,
         }
     }
 
     fn detach(mut self, settlement: Settlement) {
         if let Some(gate) = self.gate.take() {
-            spawn_reconcile(gate, self.call_id, settlement);
+            let _ = spawn_reconcile(gate, self.call_id, settlement);
         }
     }
 }
@@ -317,17 +332,19 @@ impl Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         if let Some(gate) = self.gate.take() {
-            spawn_reconcile(gate, self.call_id, Settlement::Interrupted);
+            let _ = spawn_reconcile(gate, self.call_id, Settlement::Interrupted);
         }
     }
 }
 
-fn spawn_reconcile(gate: Arc<dyn SpendGate>, call_id: Uuid, settlement: Settlement) {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn(async move {
-            gate.reconcile(call_id, settlement).await;
-        });
-    }
+fn spawn_reconcile(
+    gate: Arc<dyn SpendGate>,
+    call_id: Uuid,
+    settlement: Settlement,
+) -> Option<tokio::task::JoinHandle<()>> {
+    tokio::runtime::Handle::try_current()
+        .ok()
+        .map(|handle| handle.spawn(async move { gate.reconcile(call_id, settlement).await }))
 }
 
 pub struct Judge {
@@ -385,6 +402,7 @@ impl Judge {
             let Some(model) = &self.model else {
                 return Err(Fallback::NoModel);
             };
+            let deadline = began + row.limit;
             let mut reservation = None;
             if let Some(gate) = &self.spend {
                 let call_id = Uuid::new_v4();
@@ -392,17 +410,27 @@ impl Judge {
                 let reserved = tokio::select! {
                     biased;
                     () = &mut stop => return Err(Fallback::Stopped),
-                    res = gate.reserve(call_id, case.point, asker, deadline_sys) => res,
+                    res = tokio::time::timeout_at(
+                        deadline,
+                        gate.reserve(call_id, case.point, asker, deadline_sys),
+                    ) => res,
+                };
+                let Ok(reserved) = reserved else {
+                    return Err(Fallback::CoverageUnknown);
                 };
                 reserved?;
                 let guard = Reservation {
                     gate: Some(Arc::clone(gate)),
                     call_id,
                 };
+                if Instant::now() > deadline {
+                    guard.detach(Settlement::NotSent);
+                    return Err(Fallback::Late);
+                }
                 tokio::select! {
                     biased;
                     () = &mut stop => {
-                        guard.settle_now(Settlement::NotSent).await;
+                        guard.detach(Settlement::NotSent);
                         return Err(Fallback::Stopped);
                     }
                     () = std::future::ready(()) => {}
@@ -423,7 +451,7 @@ impl Judge {
                     &self.session,
                     case,
                     asker,
-                    began + row.limit,
+                    deadline,
                 ) => asked,
             };
             if let Some(guard) = reservation.take() {
@@ -432,7 +460,9 @@ impl Judge {
                     None if matches!(asked.result, Err(Fallback::Late)) => Settlement::Interrupted,
                     None => Settlement::Unconfirmed,
                 };
-                guard.settle_now(settlement).await;
+                if !guard.settle_until(settlement, deadline, &mut stop).await {
+                    return Err(Fallback::Stopped);
+                }
             }
             asked.result
         }
