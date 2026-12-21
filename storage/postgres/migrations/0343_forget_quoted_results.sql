@@ -6,8 +6,8 @@
 --     memory.forget_page from 0321_forget_source.sql, then DROP FUNCTION
 --     talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[]),
 --     memory.withdraw_summaries_returning(uuid),
---     talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], text[], integer),
---     talk.redact_external_tool_msg(text, text[], text[], text[], text[], text[], text[], text[], text[], integer),
+--     talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], text[]),
+--     talk.redact_external_tool_msg(text, text[], text[], text[], text[], text[], text[], text[], text[]),
 --     talk.redact_page_text(text, text[], boolean, text[]),
 --     talk.redact_external_block(text, text[], text[], text[]).
 
@@ -165,8 +165,7 @@ CREATE FUNCTION talk.redact_external_tool_msg(
     touched_pages text[],
     gone_entries text[],
     gone_sums text[],
-    gone_msgs text[],
-    depth integer
+    gone_msgs text[]
 ) RETURNS text
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -196,7 +195,7 @@ BEGIN
                     THEN
                         redacted := talk.redact_tool_json(
                             quoted_raw, gone_lines, gone_spans, gone_pages,
-                            cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, depth
+                            cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
                         );
                     ELSE
                         redacted := 'This item was forgotten.';
@@ -228,7 +227,7 @@ BEGIN
                     THEN
                         redacted := talk.redact_tool_json(
                             quoted_raw, gone_lines, gone_spans, gone_pages,
-                            cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, depth
+                            cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
                         );
                     ELSE
                         redacted := 'This item was forgotten.';
@@ -256,7 +255,7 @@ BEGIN
             THEN
                 redacted := talk.redact_tool_json(
                     quoted_raw, gone_lines, gone_spans, gone_pages,
-                    cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, depth
+                    cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
                 );
             ELSE
                 redacted := 'This item was forgotten.';
@@ -275,7 +274,7 @@ BEGIN
     END IF;
     RETURN array_to_string(out_lines, E'\n');
 END $$;
-REVOKE ALL ON FUNCTION talk.redact_external_tool_msg(text, text[], text[], text[], text[], text[], text[], text[], text[], integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.redact_external_tool_msg(text, text[], text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
 
 CREATE FUNCTION talk.redact_tool_json(
     raw text,
@@ -286,8 +285,7 @@ CREATE FUNCTION talk.redact_tool_json(
     touched_pages text[],
     gone_entries text[],
     gone_sums text[],
-    gone_msgs text[],
-    depth integer DEFAULT 0
+    gone_msgs text[]
 ) RETURNS text
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -320,7 +318,8 @@ BEGIN
     IF doc ? 'ref' THEN
         ref := doc ->> 'ref';
         kind := doc ->> 'kind';
-        IF ref = ANY(gone_msgs) AND depth < 2 THEN
+        -- Every recursive unwrap strictly shrinks the outer JSON envelope, so nesting needs no fixed depth cap.
+        IF ref = ANY(gone_msgs) THEN
             IF jsonb_typeof(doc -> 'text') = 'string' THEN
                 inner_text := doc ->> 'text';
                 IF pg_input_is_valid(inner_text, 'jsonb') THEN
@@ -330,7 +329,7 @@ BEGIN
                     THEN
                         inner_redacted := talk.redact_tool_json(
                             inner_text, gone_lines, gone_spans, gone_pages,
-                            cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, depth + 1
+                            cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
                         );
                     ELSE
                         inner_redacted := 'This item was forgotten.';
@@ -346,7 +345,7 @@ BEGIN
             IF jsonb_typeof(doc -> 'external') = 'string' THEN
                 new_ext := talk.redact_external_tool_msg(
                     doc ->> 'external', gone_lines, gone_spans, gone_pages,
-                    cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, depth + 1
+                    cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
                 );
                 IF new_ext IS DISTINCT FROM (doc ->> 'external') THEN
                     doc := jsonb_set(doc, '{external}', to_jsonb(new_ext), false);
@@ -440,7 +439,7 @@ BEGIN
     END IF;
     RETURN doc::text;
 END $$;
-REVOKE ALL ON FUNCTION talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], text[], integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
 
 -- Owned by memory so talk.forget_quoted_results never mutates memory.summaries directly.
 CREATE FUNCTION memory.withdraw_summaries_returning(source_turn uuid) RETURNS bigint[]
@@ -484,7 +483,6 @@ DECLARE
     sl_doc jsonb;
     sl_text text;
     sl_redacted text;
-    round_no integer := 0;
 BEGIN
     gone_lines := coalesce((SELECT array_agg(DISTINCT 'line:' || id) FROM unnest(coalesce(p_line_ids, '{}')) AS id), '{}');
     gone_spans := coalesce((SELECT array_agg(DISTINCT 'span:' || id) FROM unnest(coalesce(p_span_ids, '{}')) AS id), '{}');
@@ -498,7 +496,6 @@ BEGIN
     END IF;
 
     LOOP
-        round_no := round_no + 1;
         new_sums := '{}';
         new_msgs := '{}';
 
@@ -518,7 +515,7 @@ BEGIN
         LOOP
             new_content := talk.redact_tool_json(
                 msg_row.content, gone_lines, gone_spans, gone_pages,
-                cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, 0
+                cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
             );
             IF new_content IS NOT DISTINCT FROM msg_row.content THEN
                 CONTINUE;
@@ -587,7 +584,7 @@ BEGIN
                         ), '');
                         sl_redacted := talk.redact_tool_json(
                             sl_text, gone_lines, gone_spans, gone_pages,
-                            cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, 0
+                            cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs
                         );
                         IF sl_redacted IS DISTINCT FROM sl_text THEN
                             UPDATE talk.session_lines
@@ -616,7 +613,7 @@ BEGIN
             END IF;
         END LOOP;
 
-        EXIT WHEN (cardinality(new_sums) = 0 AND cardinality(new_msgs) = 0) OR round_no >= 5;
+        EXIT WHEN cardinality(new_sums) = 0 AND cardinality(new_msgs) = 0;
         gone_sums := gone_sums || new_sums;
         gone_msgs := gone_msgs || new_msgs;
         needles := new_sums || new_msgs;

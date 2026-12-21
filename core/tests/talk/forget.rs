@@ -1055,3 +1055,67 @@ async fn forget_line_selectively_redacts_externally_wrapped_open_tool_message() 
     };
     lacks! { wrapped_after; PLAIN_GONE, EXT_GONE };
 }
+
+#[tokio::test]
+async fn forget_line_preserves_kept_hit_through_three_nested_open_tool_messages() {
+    const FACT_GONE: &str = "Rowan hides opal pins in the box.";
+    const FACT_KEPT: &str = "Rowan keeps brass pins in the box.";
+    let db = alpha_db("talk_forget_nested_open_3");
+    page(&db, PAGE, "*", "").await;
+    let gone_id = line(&db, PAGE, "agent", FACT_GONE).await;
+    let kept_id = line(&db, PAGE, "agent", FACT_KEPT).await;
+    let gone_ref = format!("line:{gone_id}");
+
+    // Produce search -> open1 -> open2 -> open3 chain so redaction must unwrap 3 nested envelopes.
+    let (_, core) = run(
+        &db,
+        rs! { rcall!("call_search_nest", search {"query": "pins"}), says("Searched.") },
+    );
+    say_ok(&core, "Search pins.").await;
+    drop(core);
+
+    let mut prev_ref = format!(
+        "msg:{}",
+        db_one::<String>(
+            &db,
+            "SELECT uid FROM talk.messages WHERE role = 'tool' AND tool_name = 'search' ORDER BY message_id DESC LIMIT 1",
+        )
+        .await
+    );
+    for step in 1..=3 {
+        let call_id = format!("call_open_nest_{step}");
+        let (_, core) = run(
+            &db,
+            rs! { rcall!(&call_id, open {"ref": &prev_ref}), says("Opened.") },
+        );
+        say_ok(&core, &format!("Open step {step}.")).await;
+        drop(core);
+        prev_ref = format!(
+            "msg:{}",
+            db_one::<String>(
+                &db,
+                "SELECT uid FROM talk.messages WHERE role = 'tool' AND tool_name = 'open' ORDER BY message_id DESC LIMIT 1",
+            )
+            .await
+        );
+    }
+
+    let (_, core) = run(
+        &db,
+        rs! { rcall!("call_forget_nest", forget {"refs": [&gone_ref]}), says("Forgotten.") },
+    );
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    drop(core);
+
+    for step in 1..=3 {
+        let call_id = format!("call_open_nest_{step}");
+        let content: String = q1(
+            &db,
+            "SELECT content FROM talk.messages WHERE tool_call_id = $1",
+            &[&call_id],
+        )
+        .await;
+        lacks! { &content; FACT_GONE };
+        has! { &content; "This item was forgotten.", FACT_KEPT, &format!("line:{kept_id}") };
+    }
+}
