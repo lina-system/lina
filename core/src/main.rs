@@ -23,6 +23,7 @@ use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
 use lina_core::nodes;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
+use lina_core::review::{self, ReviewError};
 use lina_core::scheduler::RoutineChange;
 use lina_core::scheduler::cron::{self as routine, RoutineError};
 use lina_core::serve::{Core, Origin, Owner};
@@ -90,7 +91,9 @@ const USAGE: &str = "usage: lina-core --version
                                [--large-files-region <name>] [--snapshot <name>]
        lina-core voice check --engine <lina-agent-runtime> [--briefing none|before|after] [--briefing-cap <chars>] [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]
        lina-core voice blind prepare [--comparison model|state] [--seed <u64>] <set folder> <replies folder> <output folder>
-       lina-core voice blind score <set folder> <replies folder> <key file> <scores file> <output folder>";
+       lina-core voice blind score <set folder> <replies folder> <key file> <scores file> <output folder>
+       lina-core review validate <set folder>
+       lina-core review score <set folder> <runs file> <output folder>";
 
 const DEFAULT_LARGE_FILES_REGION: &str = "us-east-1";
 const DEFAULT_TOOL_LIMIT: Duration = Duration::from_secs(60);
@@ -158,6 +161,8 @@ enum Error {
     Secrets(#[from] SecretsError),
     #[error(transparent)]
     Grade(#[from] GradeError),
+    #[error(transparent)]
+    Review(#[from] ReviewError),
     #[error(transparent)]
     Voice(#[from] VoiceError),
     #[error(transparent)]
@@ -616,6 +621,29 @@ async fn judge_check(args: &[&str]) -> Result<(), Error> {
         },
     };
     Ok(judge::check(run).await?)
+}
+
+async fn review_validate(args: &[&str]) -> Result<(), Error> {
+    let [set] = args else {
+        return Err(Error::Usage);
+    };
+    let loaded = review::read_set(Path::new(set))?;
+    println!(
+        "{}: valid ({} conditions, {} cases, matched budget {} tokens)",
+        loaded.id,
+        loaded.conditions.len(),
+        loaded.cases.len(),
+        loaded.matched_total_budget_tokens
+    );
+    Ok(())
+}
+
+async fn review_score(args: &[&str]) -> Result<(), Error> {
+    let [set, runs, output] = args else {
+        return Err(Error::Usage);
+    };
+    let _ = review::score_files(Path::new(set), Path::new(runs), Path::new(output))?;
+    Ok(())
 }
 
 async fn voice_blind_prepare(args: &[&str]) -> Result<(), Error> {
@@ -1274,6 +1302,8 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["intake", "file", agent, flags @ ..] => intake_file(agent, flags).await,
         ["intake", "eval", flags @ ..] => intake_eval(flags).await,
         ["turn", "failure", id] => turn_failure(&owner_client().await?, id).await,
+        ["review", "validate", args @ ..] => review_validate(args).await,
+        ["review", "score", args @ ..] => review_score(args).await,
         ["voice", "blind", "prepare", args @ ..] => voice_blind_prepare(args).await,
         ["voice", "blind", "score", args @ ..] => voice_blind_score(args).await,
         ["voice", "check", args @ ..] => voice_check(args).await,
