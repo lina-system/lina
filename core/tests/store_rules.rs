@@ -53,6 +53,8 @@ mod world_events;
 mod world_friendships;
 #[path = "store_rules/world_responsibilities.rs"]
 mod world_responsibilities;
+#[path = "store_rules/world_tastes.rs"]
+mod world_tastes;
 
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{FromSqlOwned, ToSql};

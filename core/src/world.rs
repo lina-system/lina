@@ -8,6 +8,7 @@ pub mod friendships;
 pub mod models;
 pub(crate) mod others;
 pub mod responsibilities;
+pub mod tastes;
 
 macro_rules! current_agent_watches {
     () => {

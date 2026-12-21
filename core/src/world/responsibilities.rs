@@ -600,9 +600,11 @@ pub fn apply_note(base: String, note: Option<&str>) -> String {
 /// Checks whether a stored system prompt already carries the exact current responsibility note
 /// (or neither has one).
 pub fn prompt_matches(stored: &str, note: Option<&str>) -> bool {
-    let existing = stored
-        .find(PROMPT_HEADING)
-        .map(|at| stored[at..].trim_end());
+    let existing = stored.find(PROMPT_HEADING).map(|at| {
+        let rest = &stored[at..];
+        let end = rest.find("\n\n").unwrap_or(rest.len());
+        rest[..end].trim_end()
+    });
     match (existing, note) {
         (None, None) => true,
         (Some(have), Some(want)) => have == want.trim_end(),
@@ -1081,6 +1083,9 @@ mod tests {
         assert!(beta_note.contains("Current defaults held by others: Accounts: muse."));
         let rendered = apply_note("You are Muse.".into(), Some(&muse_note));
         assert!(prompt_matches(&rendered, Some(&muse_note)));
+        let with_tastes = format!("{rendered}\n\nAdopted tastes:\n- loves vinyl");
+        assert!(prompt_matches(&with_tastes, Some(&muse_note)));
+        assert!(!prompt_matches(&with_tastes, Some(&beta_note)));
         assert!(!prompt_matches(&rendered, Some(&beta_note)));
         assert!(!prompt_matches(&rendered, None));
     }
