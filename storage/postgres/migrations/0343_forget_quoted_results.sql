@@ -9,8 +9,8 @@
 --     talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], text[], text[]),
 --     talk.redact_external_tool_msg(text, text[], text[], text[], text[], text[], text[], text[], text[], text[]),
 --     talk.redact_tool_payload(text, text[], text[], text[], text[], text[], text[], text[], text[], text[]),
---     talk.redact_tool_slice(text, text[], text[], text[], text[], text[], text[], text[]),
---     talk.forgotten_json_secrets(text, text[], text[], text[], text[], text[], text[]),
+--     talk.redact_tool_slice(text, text[], text[], text[], text[], text[], text[], text[], text[], text[]),
+--     talk.forgotten_json_secrets(text, text[], text[], text[], text[], text[], text[], text[], text[]),
 --     talk.try_jsonb(text),
 --     talk.redact_page_text(text, text[], boolean, text[]),
 --     talk.redact_external_block(text, text[], text[], text[]).
@@ -180,7 +180,9 @@ CREATE FUNCTION talk.forgotten_json_secrets(
     gone_pages text[],
     cleared_pages text[],
     gone_sums text[],
-    gone_msgs text[]
+    gone_msgs text[],
+    touched_pages text[] DEFAULT '{}',
+    gone_entries text[] DEFAULT '{}'
 ) RETURNS text[]
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -190,6 +192,11 @@ DECLARE
     secrets text[] := '{}';
     elem jsonb;
     lines text[];
+    prefix_lines text[];
+    prefix_text text;
+    line_buf text[];
+    in_lines boolean;
+    in_gone_line boolean;
     ln text;
     hdr text[];
     src text;
@@ -244,6 +251,77 @@ BEGIN
         THEN
             secrets := array_append(secrets, doc ->> 'now');
         END IF;
+        IF (doc ->> 'kind') = 'page' AND jsonb_typeof(doc -> 'text') = 'string' THEN
+            lines := string_to_array(doc ->> 'text', E'\n');
+            prefix_lines := '{}';
+            line_buf := '{}';
+            in_lines := false;
+            in_gone_line := false;
+            FOREACH ln IN ARRAY lines LOOP
+                IF NOT in_lines THEN
+                    IF ln ~ '^\[line:[0-9]+\] ' THEN
+                        in_lines := true;
+                        IF cardinality(prefix_lines) > 0 THEN
+                            prefix_text := array_to_string(prefix_lines, E'\n');
+                            IF btrim(prefix_text) <> ''
+                                AND prefix_text <> 'This item was forgotten.'
+                                AND prefix_text <> E'This item was forgotten.\n'
+                                AND (
+                                    (doc ->> 'ref') = ANY(cleared_pages)
+                                    OR ((doc ->> 'ref') = ANY(coalesce(touched_pages, '{}'))
+                                        AND EXISTS (
+                                            SELECT 1 FROM unnest(coalesce(gone_entries, '{}')) AS g
+                                            WHERE right(g, length(prefix_text)) = prefix_text
+                                        ))
+                                )
+                            THEN
+                                secrets := array_append(secrets, regexp_replace(prefix_text, E'\\n+$', ''));
+                            END IF;
+                        END IF;
+                    ELSE
+                        prefix_lines := array_append(prefix_lines, ln);
+                        CONTINUE;
+                    END IF;
+                END IF;
+                IF ln ~ '^\[line:[0-9]+\] ' THEN
+                    IF in_gone_line AND cardinality(line_buf) > 0 THEN
+                        val := array_to_string(line_buf, E'\n');
+                        IF val <> '' AND val <> 'This item was forgotten.' THEN
+                            secrets := array_append(secrets, val);
+                        END IF;
+                    END IF;
+                    IF substring(ln FROM '^\[(line:[0-9]+)\] ') = ANY(gone_lines) THEN
+                        in_gone_line := true;
+                        line_buf := ARRAY[regexp_replace(ln, '^\[line:[0-9]+\] ', '')];
+                    ELSE
+                        in_gone_line := false;
+                        line_buf := '{}';
+                    END IF;
+                ELSIF in_gone_line THEN
+                    line_buf := array_append(line_buf, ln);
+                END IF;
+            END LOOP;
+            IF in_gone_line AND cardinality(line_buf) > 0 THEN
+                val := array_to_string(line_buf, E'\n');
+                IF val <> '' AND val <> 'This item was forgotten.' THEN
+                    secrets := array_append(secrets, val);
+                END IF;
+            ELSIF NOT in_lines AND cardinality(prefix_lines) > 0 THEN
+                prefix_text := array_to_string(prefix_lines, E'\n');
+                IF btrim(prefix_text) <> '' AND prefix_text <> 'This item was forgotten.'
+                    AND (
+                        (doc ->> 'ref') = ANY(cleared_pages)
+                        OR ((doc ->> 'ref') = ANY(coalesce(touched_pages, '{}'))
+                            AND EXISTS (
+                                SELECT 1 FROM unnest(coalesce(gone_entries, '{}')) AS g
+                                WHERE strpos(g, prefix_text) > 0
+                            ))
+                    )
+                THEN
+                    secrets := array_append(secrets, prefix_text);
+                END IF;
+            END IF;
+        END IF;
     ELSE
         IF jsonb_typeof(doc -> 'hits') = 'array' THEN
             FOR elem IN SELECT value FROM jsonb_array_elements(doc -> 'hits') LOOP
@@ -289,10 +367,10 @@ BEGIN
     END IF;
     RETURN secrets;
 END $$;
-REVOKE ALL ON FUNCTION talk.forgotten_json_secrets(text, text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.forgotten_json_secrets(text, text[], text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
 
 -- Selectively redact a character slice of a >8000-char tool result so slices holding only
--- kept hits remain untouched while forgotten complete hits and split fragments are redacted.
+-- kept hits remain untouched while forgotten complete hits, page entries, and split fragments are redacted.
 CREATE FUNCTION talk.redact_tool_slice(
     slice text,
     gone_lines text[],
@@ -301,7 +379,9 @@ CREATE FUNCTION talk.redact_tool_slice(
     cleared_pages text[],
     gone_sums text[],
     gone_msgs text[],
-    gone_secrets text[]
+    gone_secrets text[],
+    touched_pages text[] DEFAULT '{}',
+    gone_entries text[] DEFAULT '{}'
 ) RETURNS text
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -314,6 +394,21 @@ DECLARE
     obj jsonb;
     segs text[];
     out_segs text[] := '{}';
+    page_prefix_segs text[] := '{}';
+    page_head text := '';
+    page_ref text;
+    page_compiled_cleared boolean := false;
+    page_touched boolean := false;
+    page_envelope boolean := false;
+    page_text_started boolean := false;
+    page_in_lines boolean := false;
+    skip_page_line boolean := false;
+    seg_parts text[];
+    seg_body text;
+    seg_tail text;
+    line_ref text;
+    prefix_json text;
+    prefix_plain text;
     seg text;
     hdr text[];
     src text;
@@ -374,12 +469,140 @@ BEGIN
     END LOOP;
     rebuilt := rebuilt || rest;
 
-    -- 2. Redact complete external items separated by literal JSON-escaped "\n".
-    IF strpos(rebuilt, '\n') > 0 THEN
+    -- 2. Redact complete page-line entries and external items separated by literal JSON-escaped "\n".
+    page_ref := substring(rebuilt FROM '"ref"\s*:\s*"(page:[^"]+)"');
+    page_envelope := page_ref IS NOT NULL
+        AND rebuilt ~ '"kind"\s*:\s*"page"'
+        AND rebuilt ~ '"text"\s*:\s*"';
+    IF page_envelope THEN
+        page_compiled_cleared := page_ref = ANY(cleared_pages);
+        page_touched := page_ref = ANY(coalesce(touched_pages, '{}'));
         segs := string_to_array(rebuilt, '\n');
         FOREACH seg IN ARRAY segs LOOP
+            IF NOT page_text_started THEN
+                seg_parts := regexp_match(seg, '^(\{.*?"text"\s*:\s*")((?:\\.|[^"\\])*)(.*)$');
+                IF seg_parts IS NOT NULL THEN
+                    page_head := seg_parts[1];
+                    page_text_started := true;
+                    seg_body := seg_parts[2];
+                    seg_tail := coalesce(seg_parts[3], '');
+                ELSE
+                    out_segs := array_append(out_segs, seg);
+                    CONTINUE;
+                END IF;
+            ELSE
+                seg_parts := regexp_match(seg, '^((?:\\.|[^"\\])*)(".*)?$');
+                seg_body := coalesce(seg_parts[1], seg);
+                seg_tail := coalesce(seg_parts[2], '');
+            END IF;
+
+            IF NOT page_in_lines THEN
+                IF seg_body ~ '^\[line:[0-9]+\] ' THEN
+                    page_in_lines := true;
+                    IF cardinality(page_prefix_segs) > 0 THEN
+                        prefix_json := array_to_string(page_prefix_segs, '\n');
+                        prefix_plain := coalesce(talk.try_jsonb('"' || prefix_json || '"') #>> '{}', prefix_json);
+                        IF btrim(prefix_plain) <> '' AND (
+                            page_compiled_cleared
+                            OR (page_touched AND EXISTS (
+                                SELECT 1 FROM unnest(coalesce(gone_entries, '{}')) AS g
+                                WHERE right(g, length(prefix_plain)) = prefix_plain
+                            ))
+                        ) THEN
+                            IF prefix_plain <> 'This item was forgotten.'
+                                AND prefix_plain <> E'This item was forgotten.\n'
+                            THEN
+                                changed := true;
+                            END IF;
+                            out_segs := array_append(out_segs, page_head || 'This item was forgotten.');
+                            IF page_prefix_segs[cardinality(page_prefix_segs)] = '' THEN
+                                out_segs := array_append(out_segs, '');
+                            END IF;
+                        ELSE
+                            page_prefix_segs[1] := page_head || page_prefix_segs[1];
+                            out_segs := out_segs || page_prefix_segs;
+                        END IF;
+                        page_head := '';
+                    END IF;
+                ELSE
+                    page_prefix_segs := array_append(page_prefix_segs, seg_body);
+                    IF seg_tail <> '' THEN
+                        prefix_json := array_to_string(page_prefix_segs, '\n');
+                        prefix_plain := coalesce(talk.try_jsonb('"' || prefix_json || '"') #>> '{}', prefix_json);
+                        IF btrim(prefix_plain) <> '' AND prefix_plain <> 'This item was forgotten.' AND (
+                            page_compiled_cleared
+                            OR (page_touched AND EXISTS (
+                                SELECT 1 FROM unnest(coalesce(gone_entries, '{}')) AS g
+                                WHERE strpos(g, prefix_plain) > 0
+                            ))
+                        ) THEN
+                            out_segs := array_append(out_segs, page_head || 'This item was forgotten.' || seg_tail);
+                            changed := true;
+                        ELSE
+                            page_prefix_segs[1] := page_head || page_prefix_segs[1];
+                            page_prefix_segs[cardinality(page_prefix_segs)] := page_prefix_segs[cardinality(page_prefix_segs)] || seg_tail;
+                            out_segs := out_segs || page_prefix_segs;
+                        END IF;
+                        page_prefix_segs := '{}';
+                        page_head := '';
+                        page_in_lines := true;
+                    END IF;
+                    CONTINUE;
+                END IF;
+            END IF;
+
+            IF seg_body ~ '^\[line:[0-9]+\] ' THEN
+                line_ref := substring(seg_body FROM '^\[(line:[0-9]+)\] ');
+                IF line_ref = ANY(gone_lines) THEN
+                    IF seg_body <> '[' || line_ref || '] This item was forgotten.' THEN
+                        changed := true;
+                    END IF;
+                    out_segs := array_append(out_segs, page_head || '[' || line_ref || '] This item was forgotten.' || seg_tail);
+                    skip_page_line := (seg_tail = '');
+                ELSE
+                    out_segs := array_append(out_segs, page_head || seg_body || seg_tail);
+                    skip_page_line := false;
+                END IF;
+                page_head := '';
+            ELSIF skip_page_line THEN
+                changed := true;
+                IF seg_tail <> '' THEN
+                    out_segs := array_append(out_segs, seg_tail);
+                    skip_page_line := false;
+                END IF;
+            ELSE
+                out_segs := array_append(out_segs, page_head || seg_body || seg_tail);
+                page_head := '';
+            END IF;
+        END LOOP;
+        IF NOT page_in_lines AND cardinality(page_prefix_segs) > 0 THEN
+            prefix_json := array_to_string(page_prefix_segs, '\n');
+            prefix_plain := coalesce(talk.try_jsonb('"' || prefix_json || '"') #>> '{}', prefix_json);
+            IF btrim(prefix_plain) <> '' AND prefix_plain <> 'This item was forgotten.' AND (
+                page_compiled_cleared
+                OR (page_touched AND EXISTS (
+                    SELECT 1 FROM unnest(coalesce(gone_entries, '{}')) AS g
+                    WHERE strpos(g, prefix_plain) > 0
+                ))
+            ) THEN
+                out_segs := array_append(out_segs, page_head || 'This item was forgotten.');
+                changed := true;
+            ELSE
+                page_prefix_segs[1] := page_head || page_prefix_segs[1];
+                out_segs := out_segs || page_prefix_segs;
+            END IF;
+        END IF;
+        rebuilt := array_to_string(out_segs, '\n');
+        out_segs := '{}';
+    ELSIF strpos(rebuilt, '\n') > 0 OR strpos(rebuilt, '[line:') > 0 THEN
+        segs := string_to_array(rebuilt, '\n');
+        FOREACH seg IN ARRAY segs LOOP
+            seg_parts := regexp_match(seg, '^((?:\\.|[^"\\])*)(".*)?$');
+            seg_body := coalesce(seg_parts[1], seg);
+            seg_tail := coalesce(seg_parts[2], '');
             hdr := regexp_match(seg, '^\[[0-9]+\] source: (.*?) \| date: .*? \| from: (.*)$');
             IF hdr IS NOT NULL THEN
+                skip_page_line := false;
                 src := btrim(hdr[1]);
                 origin := btrim(hdr[2]);
                 redacting := (src = ANY(gone_ext_refs))
@@ -394,6 +617,25 @@ BEGIN
             ELSIF redacting AND starts_with(seg, '>') THEN
                 IF seg <> '> This item was forgotten.' THEN
                     changed := true;
+                END IF;
+            ELSIF seg_body ~ '^\[line:[0-9]+\] ' THEN
+                redacting := false;
+                line_ref := substring(seg_body FROM '^\[(line:[0-9]+)\] ');
+                IF line_ref = ANY(gone_lines) THEN
+                    IF seg_body <> '[' || line_ref || '] This item was forgotten.' THEN
+                        changed := true;
+                    END IF;
+                    out_segs := array_append(out_segs, '[' || line_ref || '] This item was forgotten.' || seg_tail);
+                    skip_page_line := (seg_tail = '');
+                ELSE
+                    out_segs := array_append(out_segs, seg);
+                    skip_page_line := false;
+                END IF;
+            ELSIF skip_page_line THEN
+                changed := true;
+                IF seg_tail <> '' THEN
+                    out_segs := array_append(out_segs, seg_tail);
+                    skip_page_line := false;
                 END IF;
             ELSE
                 redacting := false;
@@ -415,7 +657,10 @@ BEGIN
         END IF;
 
         IF NOT starts_with(rebuilt, '{"') AND NOT starts_with(rebuilt, '[{"') THEN
-            frag := substring(rebuilt FROM '^(?:> )?((?:\\.|[^"\\])+)(?="|\\n)');
+            frag := substring(rebuilt FROM '^(?:> )?((?:\\.|[^"\\])+?)(?="|\\n\[(?:line:[0-9]+\]|[0-9]+\] source:)|$)');
+            IF frag IS NULL OR right(sec_json, length(frag)) <> frag THEN
+                frag := substring(rebuilt FROM '^(?:> )?((?:\\.|[^"\\])+)(?="|\\n)');
+            END IF;
             IF frag IS NOT NULL AND frag <> 'This item was forgotten.'
                 AND right(sec_json, length(frag)) = frag
             THEN
@@ -431,7 +676,7 @@ BEGIN
     END IF;
     RETURN rebuilt;
 END $$;
-REVOKE ALL ON FUNCTION talk.redact_tool_slice(text, text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.redact_tool_slice(text, text[], text[], text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
 
 -- Dispatch between complete JSON redaction and slice-aware redaction for reopened tool messages.
 CREATE FUNCTION talk.redact_tool_payload(
@@ -463,7 +708,7 @@ BEGIN
     END IF;
     RETURN talk.redact_tool_slice(
         payload, gone_lines, gone_spans, gone_pages,
-        cleared_pages, gone_sums, gone_msgs, gone_secrets
+        cleared_pages, gone_sums, gone_msgs, gone_secrets, touched_pages, gone_entries
     );
 END $$;
 REVOKE ALL ON FUNCTION talk.redact_tool_payload(text, text[], text[], text[], text[], text[], text[], text[], text[], text[]) FROM PUBLIC;
@@ -804,7 +1049,7 @@ BEGIN
 
             msg_secrets := talk.forgotten_json_secrets(
                 msg_row.content, gone_lines, gone_spans, gone_pages,
-                cleared_pages, gone_sums, gone_msgs
+                cleared_pages, gone_sums, gone_msgs, touched_pages, gone_entries
             );
             new_content := talk.redact_tool_json(
                 msg_row.content, gone_lines, gone_spans, gone_pages,

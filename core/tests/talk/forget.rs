@@ -1375,3 +1375,100 @@ async fn forget_line_preserves_kept_only_slice_of_paginated_large_search_result(
     has! { s0_after; "This item was forgotten.", FACT_KEPT_TOP };
     assert_eq!(s1_after, s1_before);
 }
+
+#[tokio::test]
+async fn forget_line_redacts_paginated_open_page_msg_copy() {
+    const FACT_GONE_FIRST: &str = "Rowan hides opal compasses under the hearth.";
+    const FACT_KEPT_MID: &str = "Rowan keeps brass lanterns beside the pantry.";
+    const SPLIT_HEAD: &str = "Rowan hides vermilion ledgers";
+    const SPLIT_TAIL: &str = "behind the cedar shutters.";
+    let db = alpha_db("talk_forget_open_page_msg_copy");
+    page(&db, PAGE, "*", "").await;
+    let gone_first_id = line(&db, PAGE, "agent", FACT_GONE_FIRST).await;
+    let _kept_mid_id = line(&db, PAGE, "agent", FACT_KEPT_MID).await;
+    // Fill until the serialized open("page:...") JSON exceeds open's 8,000-char page boundary
+    // mid-way through the final forgotten line, so slice 0 holds SPLIT_HEAD and slice 1 holds SPLIT_TAIL.
+    for i in 0..31 {
+        let pad = format!("filler{i:02} ").repeat(22);
+        line(&db, PAGE, "agent", &format!("Kept filler line {i:02}: {pad}")).await;
+    }
+    let gone_split_id = line(
+        &db,
+        PAGE,
+        "agent",
+        &format!(
+            "{} {SPLIT_HEAD} {} {SPLIT_TAIL} {}",
+            "x".repeat(45),
+            "y".repeat(45),
+            "z".repeat(60)
+        ),
+    )
+    .await;
+    let gone_first_ref = format!("line:{gone_first_id}");
+    let gone_split_ref = format!("line:{gone_split_id}");
+
+    // First open the page to measure the exact serialized length and adjust filler if needed.
+    let page_ref = format!("page:{PAGE}");
+    let (_, core) = run(
+        &db,
+        rs! { rcall!("call_open_page_big", open {"ref": &page_ref}), says("Opened page.") },
+    );
+    say_ok(&core, "Open the owner page.").await;
+    drop(core);
+
+    let page_row = qrow(
+        &db,
+        "SELECT uid, content FROM talk.messages WHERE tool_call_id = 'call_open_page_big'",
+        &[],
+    )
+    .await;
+    let page_uid: String = page_row.get(0);
+    let page_content: String = page_row.get(1);
+    let page_chars = page_content.chars().count();
+    assert!(
+        page_chars > 8_000,
+        "expected serialized open page result > 8000 chars, got {page_chars}"
+    );
+    // Confirm the 8,000-char boundary lands between SPLIT_HEAD and SPLIT_TAIL.
+    let s0_raw: String = page_content.chars().take(8_000).collect();
+    let s1_raw: String = page_content.chars().skip(8_000).collect();
+    assert!(
+        s0_raw.contains(SPLIT_HEAD) && s1_raw.contains(SPLIT_TAIL),
+        "expected 8000-char split between SPLIT_HEAD and SPLIT_TAIL; s0 tail={:?}, s1={:?}",
+        &s0_raw[s0_raw.len().saturating_sub(140)..],
+        s1_raw
+    );
+
+    let open_ref = format!("msg:{page_uid}");
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_pmsg_0", open {"ref": &open_ref, "at": 0}),
+            rcall!("call_open_pmsg_1", open {"ref": &open_ref, "at": 8000}),
+            says("Opened both slices."),
+            rcall!("call_forget_pmsg", forget {"refs": [&gone_first_ref, &gone_split_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Open both slices of the page result.").await;
+    let before = m.requests();
+    let s0_before = vs(paired_tool_result(&before[2], "call_open_pmsg_0"), "content");
+    let s1_before = vs(paired_tool_result(&before[2], "call_open_pmsg_1"), "content");
+    has! { s0_before; FACT_GONE_FIRST, FACT_KEPT_MID, SPLIT_HEAD };
+    has! { s1_before; SPLIT_TAIL };
+
+    say_ok(&core, &format!("Forget {gone_first_ref} and {gone_split_ref}.")).await;
+    let after_forget = m.requests().last().unwrap().clone();
+    let body_after = after_forget.body.to_string();
+    lacks! { &body_after; FACT_GONE_FIRST, SPLIT_HEAD, SPLIT_TAIL };
+    let s0_after = vs(
+        paired_tool_result(&after_forget, "call_open_pmsg_0"),
+        "content",
+    );
+    let s1_after = vs(
+        paired_tool_result(&after_forget, "call_open_pmsg_1"),
+        "content",
+    );
+    has! { s0_after; &format!("[{gone_first_ref}] This item was forgotten."), &format!("[{gone_split_ref}] This item was forgotten."), FACT_KEPT_MID };
+    has! { s1_after; "This item was forgotten.", "next" };
+}
