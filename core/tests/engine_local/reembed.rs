@@ -1140,3 +1140,92 @@ async fn reembed_coverage_ignores_ended_and_replaced_lines_and_switches_index() 
         (fruit(&[1, 2, 3, 4]), "next", 2048)
     );
 }
+
+#[tokio::test]
+async fn reembed_skips_read_only_group_rows_across_all_source_kinds() {
+    let db = support::database("reembed_group_rows");
+    let owner = orchard(&db).await;
+    let owner_pid: i64 = owner
+        .query_one("SELECT person_id FROM memory.people WHERE owner", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let gid: i64 = owner
+        .query_one(
+            "INSERT INTO memory.groups (name) VALUES ('Shared Group') RETURNING group_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    owner
+        .execute(
+            "INSERT INTO memory.group_members (group_id, person_id) VALUES ($1, $2)",
+            &[&gid, &owner_pid],
+        )
+        .await
+        .unwrap();
+    let group_holder = format!("group:{gid}");
+    owner
+        .batch_execute(&format!(
+            "{}
+             INSERT INTO talk.conversations (conversation_id, agent_id, holder, kind, system_prompt)
+                 VALUES ('00000000-0000-0000-0000-000000000145', 'alpha', '{group_holder}', 'app', 'x');
+             INSERT INTO talk.messages (uid, source, agent_id, holder, scope, role, speaker, grade, content, content_sha256, ts)
+                 VALUES ('alpha:group-msg', 'agent', 'alpha', '{group_holder}', 'agent', 'user', 'owner', 'owner', 'SKIP_GROUP_MSG', 'x', now());
+             INSERT INTO memory.summaries (agent_id, holder, conversation_id, depth, from_turn, to_turn, text)
+                 VALUES ('alpha', '{group_holder}', '00000000-0000-0000-0000-000000000145', 0, 1, 1, 'SKIP_GROUP_SUM');
+             INSERT INTO memory.pages (slug, agent_id, holder, type, title, compiled_truth)
+                 VALUES ('group-embed-page', '*', '{group_holder}', 'concept', 'SKIP_GROUP_PAGE', 'SKIP_GROUP_PAGE');
+             INSERT INTO memory.lines (agent_id, holder, page_slug, at, grade, text)
+                 VALUES ('*', '{group_holder}', 'group-embed-page', current_date, 'owner', 'SKIP_GROUP_LINE');
+             INSERT INTO memory.embeddings (kind, item_id, agent_id, holder, model, dim, embedding)
+                 SELECT 'msg', message_id, agent_id, holder, 'previous', 1024,
+                     (SELECT array_agg((n = 1)::int::real ORDER BY n)::vector FROM generate_series(1, 1024) AS n)
+                 FROM talk.messages WHERE holder = '{group_holder}'
+                 UNION ALL
+                 SELECT 'sum', summary_id, agent_id, holder, 'previous', 1024,
+                     (SELECT array_agg((n = 1)::int::real ORDER BY n)::vector FROM generate_series(1, 1024) AS n)
+                 FROM memory.summaries WHERE holder = '{group_holder}'
+                 UNION ALL
+                 SELECT 'line', line_id, agent_id, holder, 'previous', 1024,
+                     (SELECT array_agg((n = 1)::int::real ORDER BY n)::vector FROM generate_series(1, 1024) AS n)
+                 FROM memory.lines WHERE holder = '{group_holder}'
+                 UNION ALL
+                 SELECT 'page', page_id, agent_id, holder, 'previous', 1024,
+                     (SELECT array_agg((n = 1)::int::real ORDER BY n)::vector FROM generate_series(1, 1024) AS n)
+                 FROM memory.pages WHERE holder = '{group_holder}';",
+            index(PREVIOUS, "previous", 1, "true")
+        ))
+        .await
+        .unwrap();
+    let gateway = Magpie::start(vec![]);
+    gateway.embeddings(|_| Some(vec![1.0; 2048]));
+    let output = reembed(&db, &gateway);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let sent: Vec<String> = gateway
+        .embedding_requests()
+        .into_iter()
+        .map(|r| r.body["input"].to_string())
+        .collect();
+    for needle in [
+        "SKIP_GROUP_MSG",
+        "SKIP_GROUP_SUM",
+        "SKIP_GROUP_LINE",
+        "SKIP_GROUP_PAGE",
+    ] {
+        assert!(
+            sent.iter().all(|s| !s.contains(needle)),
+            "read-only group row {needle} sent during reembed: {sent:?}"
+        );
+    }
+    let (_, current_msgs, model, width) = indexes(&owner).await;
+    assert_eq!(
+        (current_msgs, model.as_str(), width),
+        (fruit(&[1, 2, 3, 4]), "next", 2048)
+    );
+}

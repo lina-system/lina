@@ -699,7 +699,7 @@ async fn two_people_create_and_remember_same_subject_independently() {
 
 #[tokio::test]
 async fn roster_briefing_and_consolidation_use_active_person_and_skip_group_pages() {
-    use lina_core::memory::{Consolidate, Refiner, briefing};
+    use lina_core::memory::{Consolidate, Promote, Refiner, briefing};
     use lina_core::store::{AgentId, Store};
 
     let (db, o) = open_owner("holder_briefing_consolidate").await;
@@ -739,10 +739,18 @@ async fn roster_briefing_and_consolidation_use_active_person_and_skip_group_page
         &[&s.shared_group],
     )
     .await;
+    run(
+        &o,
+        "INSERT INTO memory.lines (agent_id, holder, page_slug, at, grade, text)
+         VALUES ('*', $1, 'group-stale', current_date, 'external', 'group unconfirmed external one'),
+                ('*', $1, 'group-stale', current_date, 'external', 'group unconfirmed external two')",
+        &[&s.shared_group],
+    )
+    .await;
 
     let store = Store::connect(&db.app_dsn(), 1).await.unwrap();
     let alpha = AgentId::new("alpha");
-    let (joined, next_ok) = store
+    let (joined, next_ok, promote_none) = store
         .scoped(&alpha, async |tx| {
             tx.execute(
                 "SELECT set_config('lina.holder', $1, true)",
@@ -752,7 +760,8 @@ async fn roster_briefing_and_consolidation_use_active_person_and_skip_group_page
             let rendered = briefing::render(tx, &alpha).await?;
             let joined = rendered.sections().join("\n\n");
             let next = Consolidate::default().next(tx).await?;
-            Ok((joined, next.is_some()))
+            let promote = Promote::default().next(tx).await?;
+            Ok((joined, next.is_some(), promote.is_none()))
         })
         .await
         .unwrap();
@@ -768,6 +777,10 @@ async fn roster_briefing_and_consolidation_use_active_person_and_skip_group_page
     assert!(
         next_ok,
         "consolidation skipped or was suppressed for active holder's own page"
+    );
+    assert!(
+        promote_none,
+        "promote selected read-only group external line"
     );
     let group_compiled: String = one(
         &o,

@@ -28,12 +28,15 @@ const REMOVE_PREVIOUS: &str =
 fn missing(target: Width) -> String {
     format!(
         "WITH indexed AS (
-            SELECT kind, item_id, agent_id FROM memory.embeddings WHERE kind IN ('msg', 'sum', 'line', 'page')
+            SELECT kind, item_id, agent_id FROM memory.embeddings
+                WHERE kind IN ('msg', 'sum', 'line', 'page') AND holder = public.lina_current_person()
             UNION SELECT kind, item_id, agent_id FROM memory.embeddings_2048
+                WHERE holder = public.lina_current_person()
         ) SELECT count(DISTINCT (i.kind, i.item_id)), min(i.agent_id) FROM indexed AS i
         WHERE (i.kind <> 'line' OR EXISTS (
             SELECT FROM memory.lines AS l
             WHERE l.line_id = i.item_id AND l.state IN ('current', 'contested')
+                AND l.holder = public.lina_current_person()
         ))
         AND NOT EXISTS (SELECT FROM {} AS n WHERE (n.kind, n.item_id, n.model) = (i.kind, i.item_id, $1))",
         target.table()

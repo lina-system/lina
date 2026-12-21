@@ -258,7 +258,8 @@ pub(crate) const REPLIES: &str = "SELECT t.conversation_id, t.seq, m.message_id,
 
 pub(crate) const EMBEDDABLE: &str =
     "SELECT 'msg' AS kind, message_id AS item_id, content AS body, coalesce(ts, observed_at) AS at
-     FROM talk.messages WHERE role IN ('user', 'assistant') AND content <> '' AND forgotten_at IS NULL";
+     FROM talk.messages WHERE role IN ('user', 'assistant') AND content <> '' AND forgotten_at IS NULL
+         AND holder = public.lina_current_person()";
 
 pub(crate) const TURNS: &str = "SELECT turn_id, conversation_id, seq, state FROM talk.turns";
 pub(crate) const LIVE_TURNS: &str = "SELECT t.conversation_id, t.seq
