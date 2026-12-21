@@ -1275,7 +1275,44 @@ pub(super) async fn assemble_open_prompt(
     .await?;
     let redacted_slot = slot.as_deref().map(crate::permissions::redact::stored);
     let prompt = crate::world::context::append_slot(&base, redacted_slot.as_deref());
+    let prompt = match term_slot(store, turn, kind, final_record).await? {
+        Some(terms) => {
+            let redacted_terms = crate::permissions::redact::stored(&terms);
+            crate::world::context::append_slot(&prompt, Some(&redacted_terms))
+        }
+        None => prompt,
+    };
     Ok((prompt, redacted_slot))
+}
+
+async fn term_slot(
+    store: &crate::store::Store,
+    turn: &Turn,
+    kind: Kind,
+    final_record: bool,
+) -> Result<Option<String>, Failure> {
+    if kind != Kind::App || turn.routine || final_record {
+        return Ok(None);
+    }
+    turn.scoped(store, async |tx| {
+        let Some(owner) = super::records::turn_owner_context(tx, turn.id).await? else {
+            return Ok(None);
+        };
+        let rows = crate::memory::corrections::list_term_rows(tx).await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let uids: Vec<String> = rows.iter().map(|e| e.source_uid.clone()).collect();
+        let live = super::records::live_owner_speakers(tx, &uids).await?;
+        let verified: Vec<crate::memory::terms::TermEntry> = rows
+            .into_iter()
+            .filter(|e| live.get(&e.source_uid).is_some_and(|s| s == &e.person))
+            .collect();
+        let matched = crate::memory::terms::select_for_turn(&verified, &owner.person, &owner.words);
+        Ok(crate::memory::terms::render_slot(&matched))
+    })
+    .await
+    .map_err(Failure::store)
 }
 
 #[expect(
