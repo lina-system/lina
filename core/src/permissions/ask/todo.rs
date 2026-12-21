@@ -1,6 +1,4 @@
-//! To-dos opened from unanswered questions (`question:<conv>:<kind>:<version>[:<secret>]`) and decisions on the approval floor.
-
-use std::time::SystemTime;
+//! Question and approval card keys (`question:<conv>:<kind>:<version>[:<secret>]`, `decision:<id>`) and pure card data.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -8,11 +6,6 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::Question;
-use crate::events;
-use crate::goals::{self, EndedBy, NewTodo, OpenedBy};
-use crate::store::{AgentId, StoreError, Transaction};
-use crate::talk::point;
-use crate::talk::shells::Shells;
 
 pub const APPROVE: &str = "approve";
 pub const REJECT: &str = "reject";
@@ -96,13 +89,6 @@ impl Setting {
             value: None,
         })
     }
-
-    pub fn set(self, shells: &Shells) {
-        match &self.value {
-            Some(value) => shells.set(self.conversation, &self.variable, value),
-            None => shells.decline(self.conversation, &self.variable),
-        }
-    }
 }
 
 pub fn content_version(name: &str, arguments: &Value) -> String {
@@ -149,7 +135,7 @@ impl Key {
         })
     }
 
-    fn once_key(&self) -> String {
+    pub fn once_key(&self) -> String {
         match self {
             Self::Question {
                 kind,
@@ -209,171 +195,68 @@ impl Todo {
         }
     }
 
-    pub async fn open(
-        &self,
-        tx: &Transaction<'_>,
-        keeper: &AgentId,
-        asked_in: Uuid,
-        label: Option<&str>,
-    ) -> Result<(), StoreError> {
-        let Key::Question { conversation, .. } = &self.key else {
-            return Ok(());
-        };
-        let once_key = self.key.once_key();
-        // One question card at a time in a conversation: a second waits until the first ends (lina#112).
-        let asking = matches!(
+    pub fn conversation(&self) -> Option<Uuid> {
+        match &self.key {
+            Key::Question { conversation, .. } => Some(*conversation),
+            Key::Decision { .. } => None,
+        }
+    }
+
+    pub fn key(&self) -> &Key {
+        &self.key
+    }
+
+    pub fn what(&self) -> &str {
+        &self.what
+    }
+
+    pub fn why(&self) -> &str {
+        &self.why
+    }
+
+    pub fn options(&self) -> &[String] {
+        &self.options
+    }
+
+    pub fn recommend(&self) -> &str {
+        &self.recommend
+    }
+
+    pub fn judgement(&self) -> bool {
+        self.judgement
+    }
+
+    pub fn approval(&self) -> Option<&Value> {
+        self.approval.as_ref()
+    }
+
+    /// One clarification card at a time in a conversation (lina#112); a secret card is not one.
+    pub fn asking_question(&self) -> bool {
+        matches!(
             &self.key,
             Key::Question {
                 kind: Kind::Clarify,
                 secret: None,
                 ..
             }
-        );
-        // Under the goals lock, so a question asked at the same time sees this one's card (crate::goals::todo_open).
-        tx.execute(events::LOCK, &[]).await?;
-        let held = asking && query_bool(tx, CARD_OPEN, &[&prefix(*conversation)]).await?;
-        let new = NewTodo {
-            goal: None,
-            task: None,
-            what: &self.what,
-            why: &self.why,
-            recommend: &self.recommend,
-            material: "",
-            once_key: Some(&once_key),
-            options: &self.options,
-            due: None,
-            judgement: self.judgement,
-            held,
-            opened_by: OpenedBy::Agent,
-        };
-        if let Some(todo) = goals::todo_open(tx, keeper, new).await? {
-            if let Some(approval) = &self.approval {
-                goals::todo_approval(tx, todo, approval).await?;
-            }
-            if held {
-                return Ok(());
-            }
-            // Outside the gate the question goes ahead on its recommendation when nobody answers in time (lina#112).
-            let secret = matches!(
-                &self.key,
-                Key::Question {
-                    secret: Some(_),
-                    ..
-                }
-            );
-            if self.approval.is_none() && !secret && !self.recommend.is_empty() {
-                goals::todo_wait(tx, todo, SystemTime::now() + goals::question_wait()).await?;
-            }
-            point::card_asked_in(tx, *conversation, todo.0, asked_in, label).await?;
-        }
-        Ok(())
-    }
-}
-
-/// `$3` is NULL for a secret answer, which is never stored.
-const ANSWERED: &str = "UPDATE talk.tool_calls SET answer = $3, answered_at = $5
-    WHERE conversation_id = $1 AND question ->> 'version' = $2 AND asked_at >= $4 AND answered_at IS NULL";
-
-pub async fn answered(
-    tx: &Transaction<'_>,
-    once_key: &str,
-    made: SystemTime,
-    ended: SystemTime,
-    answer: &str,
-) -> Result<(), StoreError> {
-    if let Some(Key::Question {
-        conversation,
-        content_version,
-        secret,
-        ..
-    }) = Key::parse(once_key)
-    {
-        let answer = secret.is_none().then_some(answer);
-        tx.execute(
-            ANSWERED,
-            &[&conversation, &content_version, &answer, &made, &ended],
         )
-        .await?;
     }
-    Ok(())
-}
 
-/// The person's earlier answer to this question in this conversation, when it is asked again (lina#766). A question
-/// at the gate is always asked: a judgement, a question about an act (its grant needs a fresh yes), and
-/// a secret.
-pub async fn answered_before(
-    tx: &Transaction<'_>,
-    todo: &Todo,
-) -> Result<Option<String>, StoreError> {
-    let Key::Question {
-        kind: Kind::Clarify,
-        conversation,
-        secret: None,
-        ..
-    } = &todo.key
-    else {
-        return Ok(None);
-    };
-    if todo.judgement || todo.approval.is_some() || todo.act {
-        return Ok(None);
-    }
-    goals::question_answered_before(
-        tx,
-        &prefix(*conversation),
-        &todo.key.once_key(),
-        &todo.what,
-        &todo.options,
-    )
-    .await
-}
-
-/// An open clarification card of the conversation is shown (`$1` its question prefix); a secret's card is not one.
-const CARD_OPEN: &str = "SELECT EXISTS (SELECT FROM goals.todos WHERE state = 'open' AND shown_at IS NOT NULL
-    AND starts_with(once_key, $1 || 'clarify:') AND split_part(substr(once_key, length($1) + 9), ':', 2) = '')";
-const NEXT_HELD: &str = "UPDATE goals.todos SET shown_at = now() WHERE todo_id = (
-        SELECT todo_id FROM goals.todos WHERE state = 'open' AND shown_at IS NULL
-            AND starts_with(once_key, $1 || 'clarify:')
-        ORDER BY created_at, todo_id LIMIT 1)
-    RETURNING todo_id, recommend";
-
-async fn query_bool(
-    tx: &Transaction<'_>,
-    sql: &str,
-    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-) -> Result<bool, StoreError> {
-    Ok(tx.query_one(sql, params).await?.get(0))
-}
-
-/// Once a clarification card of a conversation ends, shows the question held behind it, if any, and starts its wait
-/// (lina#112: one question card at a time, and its wait counts from when it is shown).
-pub async fn show_next(tx: &Transaction<'_>, once_key: &str) -> Result<(), StoreError> {
-    let Some(Key::Question {
-        kind: Kind::Clarify,
-        conversation,
-        secret: None,
-        ..
-    }) = Key::parse(once_key)
-    else {
-        return Ok(());
-    };
-    let questions = prefix(conversation);
-    if query_bool(tx, CARD_OPEN, &[&questions]).await? {
-        return Ok(());
-    }
-    let Some(row) = tx.query_opt(NEXT_HELD, &[&questions]).await? else {
-        return Ok(());
-    };
-    let (todo, recommend): (Uuid, String) = (row.get(0), row.get(1));
-    if !recommend.is_empty() {
-        goals::todo_wait(
-            tx,
-            goals::TodoId(todo),
-            SystemTime::now() + goals::question_wait(),
+    pub fn is_secret(&self) -> bool {
+        matches!(
+            &self.key,
+            Key::Question {
+                secret: Some(_),
+                ..
+            }
         )
-        .await?;
     }
-    point::card(tx, conversation, todo, None).await?;
-    Ok(())
+
+    /// A question at the gate is always asked: a judgement, a question about an act (its grant needs a fresh yes),
+    /// and a secret.
+    pub fn can_reuse_answer(&self) -> bool {
+        self.asking_question() && !self.judgement && self.approval.is_none() && !self.act
+    }
 }
 
 pub(crate) fn clarification(key: &str) -> bool {
@@ -385,112 +268,6 @@ pub(crate) fn clarification(key: &str) -> bool {
             ..
         })
     )
-}
-
-const OPEN_HERE: &str = "SELECT todo_id, once_key, options, recommend, shown_at IS NOT NULL, what, keeper
-    FROM goals.todos WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
-
-pub(crate) type AnsweredCard = (AgentId, Option<Key>, String);
-
-async fn chat_answer(
-    tx: &Transaction<'_>,
-    row: &tokio_postgres::Row,
-    answer: &str,
-) -> Result<Option<AnsweredCard>, StoreError> {
-    let todo = goals::TodoId(row.get(0));
-    // A concurrent answer or timeout may have won since OPEN_HERE.
-    if goals::todo_close(tx, todo, Some(answer), EndedBy::Person, None).await? {
-        let keeper = AgentId::new(row.get::<_, &str>("keeper"));
-        let key = Key::parse(row.get("once_key"));
-        return Ok(Some((keeper, key, answer.to_owned())));
-    }
-    Ok(None)
-}
-
-/// A question that went ahead on its recommendation when the person's next message did not answer it.
-pub struct WentAhead {
-    pub todo: goals::TodoId,
-    pub what: String,
-    pub recommend: String,
-}
-
-/// The person's next message in `conversation`, against its open questions (lina#112, the explicit answers of
-/// lina#134). A clarification question shown on a card is answered only by a message sent as a reply to it (`item`)
-/// or one whose whole text is one of its options, by label or number, when no other open card has that option. Any
-/// other message ends its wait: it goes ahead on its recommendation, which the turn is told. A judgement's card, an approval card, a
-/// secret's card and one not shown yet are left as they are: an approval card ends only on its own approve or reject
-/// (lina#772), whatever the message says or whichever card it replies to.
-pub async fn heard(
-    tx: &Transaction<'_>,
-    conversation: Uuid,
-    item: Option<Uuid>,
-    words: &str,
-) -> Result<(Vec<WentAhead>, Vec<AnsweredCard>), StoreError> {
-    let rows = tx.query(OPEN_HERE, &[&prefix(conversation)]).await?;
-    let said = words.trim();
-    let number = said.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
-    let matches = |row: &tokio_postgres::Row| -> Option<String> {
-        let mut options: Vec<String> = row.get(2);
-        if let Some(index) = number.filter(|&i| i < options.len()) {
-            // Match the card's stable recommendation-first order, including cards already open.
-            let recommend: &str = row.get(3);
-            options.sort_by_key(|option| option != recommend);
-            return options.into_iter().nth(index);
-        }
-        options.into_iter().find(|option| option == said)
-    };
-    let shown_clarify = |r: &tokio_postgres::Row| r.get::<_, bool>(4) && clarification(r.get(1));
-    let mut answered = Vec::new();
-    if let Some(id) = item
-        && let Some(row) = rows
-            .iter()
-            .find(|r| shown_clarify(r) && r.get::<_, Uuid>(0) == id)
-    {
-        let answer = matches(row).unwrap_or_else(|| words.to_owned());
-        answered.extend(chat_answer(tx, row, &answer).await?);
-        return Ok((Vec::new(), answered));
-    }
-    let labelled = rows
-        .iter()
-        .filter(|r| shown_clarify(r) && matches(r).is_some())
-        .count();
-    let mut went = Vec::new();
-    for r in rows.iter().filter(|r| shown_clarify(r)) {
-        let todo = goals::TodoId(r.get(0));
-        if let Some(answer) = matches(r).filter(|_| labelled == 1) {
-            answered.extend(chat_answer(tx, r, &answer).await?);
-        } else if goals::todo_default(tx, todo, goals::Ending::Heard)
-            .await?
-            .is_some()
-        {
-            went.push(WentAhead {
-                todo,
-                what: r.get(5),
-                recommend: r.get(3),
-            });
-        }
-    }
-    Ok((went, answered))
-}
-
-/// What the turn after a message that did not answer an open question is told about it.
-pub fn went_ahead_note(went: &[WentAhead]) -> Option<String> {
-    let lines: Vec<String> = went
-        .iter()
-        .map(|w| {
-            format!(
-                "\"{}\" went ahead on your recommendation: {}.",
-                w.what, w.recommend
-            )
-        })
-        .collect();
-    (!lines.is_empty()).then(|| {
-        format!(
-            "The person's message did not answer your open question, so {} If the message means another answer, follow \
-             the message.",
-            lines.join(" ")
-        )
-    })
 }
 
 pub(crate) fn sorted(value: &Value) -> Value {

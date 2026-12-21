@@ -27,6 +27,7 @@ pub enum AppTools {
 pub struct Services {
     pub app_tools: AppTools,
     pub background: Background,
+    pub briefing: crate::memory::briefing::Options,
     pub embed: Embedding,
     pub forge: Option<Arc<Git>>,
     pub home: PathBuf,

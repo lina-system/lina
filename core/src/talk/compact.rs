@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-use crate::memory::briefing::RuleReceipt;
+use crate::memory::briefing::{self, RuleReceipt};
 use crate::memory::reads;
 use crate::memory::refine::summary::{self, Summary};
 use crate::services::Services;
@@ -60,7 +60,7 @@ pub(super) async fn compact(
     }
     cover(services, turn, window).await?;
     turn.scoped(&services.store, async |tx| {
-        let Some((system, rules, image)) = place(tx, turn, false).await? else {
+        let Some((system, rules, image)) = place(tx, turn, false, services.briefing).await? else {
             return Ok(None);
         };
         lines::replace(tx, &turn.session(), &image.lines).await?;
@@ -122,7 +122,7 @@ pub(super) async fn place_running(
         };
         let own = &stored[said..];
         let mut first = entries.into_iter().nth(said).expect("position is within");
-        let Some((prompt, rules, image)) = place(tx, turn, true).await? else {
+        let Some((prompt, rules, image)) = place(tx, turn, true, services.briefing).await? else {
             return Ok(None);
         };
         let mut placed = image.lines;
@@ -190,6 +190,7 @@ pub(super) async fn place(
     tx: &Transaction<'_>,
     turn: &Turn,
     running: bool,
+    briefing: briefing::Options,
 ) -> Result<Option<(String, Vec<RuleReceipt>, Image)>, StoreError> {
     let row = tx
         .query_one(&format!("{} FOR UPDATE OF c", conversation()), &[&turn.id])
@@ -202,7 +203,7 @@ pub(super) async fn place(
     let Some(agent_row) = talk::agent(tx, &turn.agent).await? else {
         return Ok(None);
     };
-    let (system, rules) = talk::system(tx, &turn.agent, &agent_row).await?;
+    let (system, rules) = talk::system_with(tx, &turn.agent, &agent_row, briefing).await?;
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     let nodes = match cut {
         Some(cut) => {

@@ -214,8 +214,15 @@ impl Store {
         let run = Uuid::new_v4();
         let guard = ActiveRunGuard {
             run,
+            claim_generation: 0,
             active_runs: Arc::clone(&runner.active_runs),
+            active_assignments: Arc::clone(&runner.active_assignments),
         };
+        guard
+            .active_assignments
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((run, 0));
         guard
             .active_runs
             .lock()
