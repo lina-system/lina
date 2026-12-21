@@ -16,10 +16,18 @@ pub(crate) async fn settings_view(
     let Some(row) = tx.query_opt(sql, &[&agent.as_str()]).await? else {
         return Ok(None);
     };
+    let relationship =
+        if crate::world::bonds::has_shared_history(tx, agent, crate::world::bonds::OWNER_PERSON_ID)
+            .await?
+        {
+            "함께 이야기를 나눠 왔어요."
+        } else {
+            "아직 관계 기록이 없어요."
+        };
     let mut view = serde_json::json!({
         "timezone": row.get::<_, String>(0),
         "reasoning_effort": row.get::<_, String>(1),
-        "relationship": "아직 관계 기록이 없어요."
+        "relationship": relationship
     });
     if let Some(summary) = crate::world::tastes::summary(tx).await? {
         view["taste_summary"] = Value::String(summary);

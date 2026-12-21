@@ -536,6 +536,61 @@ async fn owner_agent_settings_returns_taste_summary_after_adoption_only() {
 }
 
 #[tokio::test]
+async fn owner_agent_settings_hides_bond_internals_and_updates_relationship_line() {
+    use chrono::{DateTime, NaiveDate, Utc};
+    use lina_core::world::bonds::{self, BondEventInput, EventKind};
+
+    let e = Env::owner("agent_settings_bonds_privacy", &[], Vec::new(), true);
+    let path = "/agents/alpha";
+    let (st, before) = e.ocall(Method::GET, path, None).await;
+    assert_eq!(st, 200);
+    assert_eq!(before["relationship"], "아직 관계 기록이 없어요.");
+
+    let store = Store::connect(&e.db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let at = DateTime::parse_from_rfc3339("2026-12-20T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    store
+        .scoped(&alpha, async |tx| {
+            let mut ev = BondEventInput::deriver_reading(
+                EventKind::RoughWords,
+                "api-ep-1",
+                NaiveDate::from_ymd_opt(2026, 12, 20).unwrap(),
+                at,
+            );
+            ev.about_phrase = Some("sharp dismissal".to_owned());
+            ev.expected_phrase = Some("plain courtesy".to_owned());
+            bonds::apply(tx, &ev).await.unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let (st, after) = e.ocall(Method::GET, path, None).await;
+    assert_eq!(st, 200);
+    assert_eq!(after.as_object().unwrap().len(), 3);
+    assert_eq!(after["relationship"], "함께 이야기를 나눠 왔어요.");
+    let serialized = after.to_string().to_ascii_lowercase();
+    for secret in [
+        "hurt",
+        "strong",
+        "steady",
+        "sharp dismissal",
+        "plain courtesy",
+        "api-ep-1",
+        "mood",
+        "affection",
+        "display_rule",
+    ] {
+        assert!(
+            !serialized.contains(secret),
+            "leaked {secret:?} in {serialized}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_patch_without_a_model_keeps_the_stored_depth_on_the_owner_view_only() {
     let e = Env::owner("depth_without_model", &[], Vec::new(), false);
     e.db.lina_core(&["agent", "set", "alpha", "--reasoning-effort", "high"]);

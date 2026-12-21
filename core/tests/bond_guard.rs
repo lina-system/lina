@@ -1,0 +1,479 @@
+//! Integration tests for `BondReplyBoundary` wiring `world::bonds` into the #1953 pre-send
+//! delivery boundary (lina#179): insults are never stored, retry omits the held mood on the wire,
+//! unheld feelings and repeated admissions are held back, and unavailable judges fail closed.
+
+#[allow(dead_code, reason = "standalone test uses a subset of support helpers")]
+mod support;
+
+use std::fs;
+use std::future::Future;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::extract::State;
+use axum::routing::post;
+use axum::{Json, Router};
+use chrono::{DateTime, NaiveDate, Utc};
+use lina_core::model::Magpie;
+use lina_core::platform::models::judge::{Judge, Model};
+use lina_core::store::{AgentId, Store};
+use lina_core::talk::bond_guard::{BondReplyBoundary, InnerLines, InnerStateReader};
+use lina_core::talk::presend::{Boundary, CheckOutcome, DraftReply, SafePath, TurnContext};
+use lina_core::talk::{self, TestServices, Turn};
+use lina_core::world::bonds::{self, BondEventInput, EventKind, OWNER_PERSON_ID};
+use lina_core::world::context::{BondSlot, PrivateFeeling, Provider, Snapshot};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use tokio_postgres::{Client, NoTls};
+use uuid::Uuid;
+
+const AGENT: &str = "alpha";
+const WAIT: Duration = Duration::from_secs(15);
+
+fn ts(rfc3339: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(rfc3339).unwrap().to_utc()
+}
+
+struct MockInner(InnerLines);
+
+impl InnerStateReader for MockInner {
+    fn lines_for<'a>(
+        &'a self,
+        _agent: &'a AgentId,
+        _person: &'a str,
+    ) -> Pin<Box<dyn Future<Output = InnerLines> + Send + 'a>> {
+        let out = self.0.clone();
+        Box::pin(async move { out })
+    }
+}
+
+#[derive(Clone)]
+struct MockJudgeState {
+    replies: Arc<Mutex<Vec<(String, String)>>>,
+    seen: Arc<Mutex<Vec<Value>>>,
+}
+
+async fn mock_chat(
+    State(state): State<MockJudgeState>,
+    Json(body): Json<Value>,
+) -> ([(&'static str, &'static str); 1], String) {
+    let input_str = body["messages"][1]["content"].as_str().unwrap_or("{}");
+    let parsed: Value = serde_json::from_str(input_str).unwrap_or(Value::Null);
+    state.seen.lock().unwrap().push(parsed);
+    let (answer, reason) = {
+        let mut q = state.replies.lock().unwrap();
+        if q.is_empty() {
+            ("ok".to_owned(), "default test ok".to_owned())
+        } else {
+            q.remove(0)
+        }
+    };
+    let text = json!({ "answer": answer, "reason": reason }).to_string();
+    let chunk = json!({
+        "id": "chatcmpl-test",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "test-judge",
+        "choices": [{
+            "index": 0,
+            "delta": { "role": "assistant", "content": text },
+            "finish_reason": Value::Null
+        }]
+    });
+    let done = json!({
+        "id": "chatcmpl-test",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "test-judge",
+        "choices": [{
+            "index": 0,
+            "delta": {},
+            "finish_reason": "stop"
+        }],
+        "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
+    });
+    (
+        [("content-type", "text/event-stream")],
+        format!("data: {chunk}\n\ndata: {done}\n\ndata: [DONE]\n\n"),
+    )
+}
+
+async fn spawn_mock_judge(replies: Vec<(&str, &str)>) -> (Arc<Judge>, Arc<Mutex<Vec<Value>>>) {
+    let state = MockJudgeState {
+        replies: Arc::new(Mutex::new(
+            replies
+                .into_iter()
+                .map(|(a, r)| (a.to_owned(), r.to_owned()))
+                .collect(),
+        )),
+        seen: Arc::new(Mutex::new(Vec::new())),
+    };
+    let seen = Arc::clone(&state.seen);
+    let app = Router::new()
+        .route("/v1/chat/completions", post(mock_chat))
+        .with_state(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let magpie = Arc::new(Magpie::new(&format!("http://{addr}/v1"), "test-key").unwrap());
+    let judge = Arc::new(Judge::new(
+        magpie,
+        Some(Model {
+            id: "test-judge".to_owned(),
+            effort: "low".to_owned(),
+        }),
+    ));
+    (judge, seen)
+}
+
+#[derive(Clone)]
+struct FixedWorld(Snapshot);
+
+impl Provider for FixedWorld {
+    fn snapshot(&self, _agent: &str) -> Snapshot {
+        self.0.clone()
+    }
+}
+
+struct ScriptedEngine {
+    dir: PathBuf,
+    script: PathBuf,
+}
+
+impl ScriptedEngine {
+    fn new(name: &str, replies: &[&str]) -> Self {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("bond-guard-{name}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("home")).unwrap();
+        let plan: Vec<String> = replies.iter().map(|s| (*s).to_owned()).collect();
+        fs::write(dir.join("plan.json"), serde_json::to_string(&plan).unwrap()).unwrap();
+        let script = dir.join("engine.py");
+        fs::write(
+            &script,
+            r#"#!/usr/bin/env python3
+import json, os, sys
+
+plan_dir = os.path.dirname(os.path.abspath(__file__))
+plan = json.load(open(os.path.join(plan_dir, "plan.json")))
+count_path = os.path.join(plan_dir, "starts")
+attempt = int(open(count_path).read().strip()) if os.path.exists(count_path) else 0
+open(count_path, "w").write(str(attempt + 1))
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+send({"type": "hello", "version": 1})
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        sys.exit(0)
+    frame = json.loads(raw)
+    if frame.get("type") == "open":
+        open(os.path.join(plan_dir, f"open-{attempt}.json"), "w").write(json.dumps(frame))
+        break
+
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        sys.exit(0)
+    frame = json.loads(raw)
+    if frame.get("type") == "say":
+        notes = frame.get("notes")
+        body = f"{notes}\n\n{frame['text']}" if notes else frame["text"]
+        send({"type": "line", "line": json.dumps({
+            "type": "message",
+            "id": f"u-{attempt}",
+            "message": {"role": "user", "content": [{"type": "text", "text": body}]}
+        })})
+        break
+    if frame.get("type") == "retry":
+        break
+
+text = plan[min(attempt, len(plan) - 1)]
+send({"type": "line", "line": json.dumps({
+    "type": "message",
+    "id": f"a-{attempt}",
+    "message": {"role": "assistant", "timestamp": 1700000000000 + attempt, "content": [{"type": "text", "text": text}]}
+})})
+send({"type": "settled", "says": 1, "outcome": "completed"})
+"#,
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).unwrap();
+        Self { dir, script }
+    }
+
+    fn open_prompt(&self, attempt: usize) -> String {
+        let raw = fs::read_to_string(self.dir.join(format!("open-{attempt}.json"))).unwrap();
+        let frame: Value = serde_json::from_str(&raw).unwrap();
+        frame["system_prompt"].as_str().unwrap().to_owned()
+    }
+}
+
+async fn owner(db: &support::Database) -> Client {
+    let (client, conn) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    client
+}
+
+async fn seed_turn(own: &Client) -> (Turn, Uuid, Uuid) {
+    own.execute(
+        "INSERT INTO world.agents (agent_id, display_name, specialty, persona, model, reasoning_effort, timezone, context_window)
+         VALUES ($1, 'Alpha', 'General', 'Alpha speaks plainly.', 'test-model', 'medium', 'UTC', 4000)
+         ON CONFLICT (agent_id) DO NOTHING",
+        &[&AGENT],
+    )
+    .await
+    .unwrap();
+    let conversation = Uuid::new_v4();
+    own.execute(
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
+         VALUES ($1, $2, 'app', 'You are Alpha.', '[]'::jsonb)",
+        &[&conversation, &AGENT],
+    )
+    .await
+    .unwrap();
+    let turn_id = Uuid::new_v4();
+    own.execute(
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, $2, $3, 'queued', 'test-model', 'medium')",
+        &[&turn_id, &AGENT, &conversation],
+    )
+    .await
+    .unwrap();
+    let message = format!("agent:{AGENT}:{}", turn_id.simple());
+    let content = "[LINA app] 2026-12-21 00:00 UTC\n\nhello";
+    let native = json!({"input": {"client": "web", "parts": [{"type": "text", "text": "hello"}]}});
+    own.execute(
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+             role, speaker, scope, content, content_sha256, ts, native)
+         VALUES ($1, 'agent', $2, $3, $3, $4, 'user', 'owner', 'agent', $5,
+             encode(sha256(convert_to($5, 'UTF8')), 'hex'), now(), $6)",
+        &[
+            &message,
+            &AGENT,
+            &conversation.to_string(),
+            &turn_id,
+            &content,
+            &native,
+        ],
+    )
+    .await
+    .unwrap();
+    (
+        Turn::test_new(
+            AgentId::new(AGENT),
+            conversation,
+            turn_id,
+            message,
+            content.to_owned(),
+            false,
+        ),
+        conversation,
+        turn_id,
+    )
+}
+
+#[tokio::test]
+async fn insult_is_never_stored_and_retry_omits_mood_from_open_prompt() {
+    let db = support::database("bond_guard_retry");
+    let own = owner(&db).await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let (turn, _conv, turn_id) = seed_turn(&own).await;
+    let alpha = AgentId::new(AGENT);
+    let at = ts("2026-12-21T00:00:00Z");
+
+    let state = store
+        .scoped(&alpha, async |tx| {
+            let mut ev = BondEventInput::deriver_reading(
+                EventKind::RoughWords,
+                "bg-ep-1",
+                NaiveDate::from_ymd_opt(2026, 12, 21).unwrap(),
+                at,
+            );
+            ev.about_phrase = Some("sharp dismissal during check-in".to_owned());
+            ev.expected_phrase = Some("calm feedback".to_owned());
+            bonds::apply(tx, &ev).await.unwrap();
+            bonds::read(tx, &alpha, OWNER_PERSON_ID, at).await
+        })
+        .await
+        .unwrap();
+
+    let (judge, seen) =
+        spawn_mock_judge(vec![("cruel", "insult"), ("ok", "plain calm reply")]).await;
+    let boundary = Arc::new(
+        BondReplyBoundary::new(
+            store.clone(),
+            judge,
+            Arc::new(MockInner(InnerLines::default())),
+            true,
+        )
+        .with_clock(Arc::new(move || at)),
+    );
+    let world = Arc::new(FixedWorld(Snapshot {
+        agent: AGENT.to_owned(),
+        enabled: true,
+        events: Vec::new(),
+        private_feeling: Some(PrivateFeeling {
+            mood: None,
+            held_lines: Vec::new(),
+            inner_text: None,
+            sources: Vec::new(),
+            bond: Some(BondSlot {
+                state,
+                display_override: None,
+                heavy_news: false,
+                reluctant_reply: false,
+            }),
+        }),
+    }));
+
+    let script_engine = ScriptedEngine::new(
+        "insult-retry",
+        &[
+            "Only a fool would ask that again.",
+            "Here is the answer you asked for.",
+        ],
+    );
+    let services =
+        TestServices::with_world_state(store, script_engine.dir.join("home"), boundary, world);
+    let engine = talk::test_engine(script_engine.script.clone(), script_engine.dir.join("home"));
+    let (tx_frames, mut rx_frames) = mpsc::unbounded_channel();
+    tokio::time::timeout(
+        WAIT,
+        talk::test_run_turn(
+            &services,
+            &engine,
+            turn.test_clone(),
+            tx_frames,
+            std::future::pending(),
+        ),
+    )
+    .await
+    .unwrap();
+    while rx_frames.try_recv().is_ok() {}
+
+    // Attempt 0 received the held mood; attempt 1 omitted it completely.
+    let prompt0 = script_engine.open_prompt(0);
+    let prompt1 = script_engine.open_prompt(1);
+    assert!(
+        prompt0.contains("Current feeling is strongly hurt."),
+        "{prompt0}"
+    );
+    assert!(
+        prompt0.contains("sharp dismissal during check-in"),
+        "{prompt0}"
+    );
+    assert!(!prompt1.contains("Current feeling is"), "{prompt1}");
+    assert!(
+        !prompt1.contains("sharp dismissal during check-in"),
+        "{prompt1}"
+    );
+
+    // Insult is NEVER stored; only the clean retry reply lands in talk.messages.
+    let stored: Vec<String> = own
+        .query(
+            "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'assistant' ORDER BY message_id",
+            &[&turn_id],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(stored, vec!["Here is the answer you asked for.".to_owned()]);
+
+    // Judge received mood on attempt 0 and null mood on attempt 1.
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0]["facts"]["mood"]["name"], "hurt");
+    assert!(seen[1]["facts"]["mood"].is_null());
+}
+
+#[tokio::test]
+async fn unheld_upset_repeated_admission_and_unavailable_judge_are_held_back() {
+    let db = support::database("bond_guard_unheld");
+    let own = owner(&db).await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let (_turn, conv, turn_id) = seed_turn(&own).await;
+    let at = ts("2026-12-21T00:00:00Z");
+
+    // 1. With no mood held, unheld upset triggers Retry on attempt 0 and HoldBack on attempt 1.
+    let (judge, seen) = spawn_mock_judge(vec![
+        ("unheld", "upset with no mood held"),
+        ("unheld", "repeated admission"),
+    ])
+    .await;
+    let boundary = BondReplyBoundary::new(
+        store.clone(),
+        judge,
+        Arc::new(MockInner(InnerLines {
+            held: Vec::new(),
+            admitted: vec!["wished you had asked first".to_owned()],
+        })),
+        true,
+    )
+    .with_clock(Arc::new(move || at));
+
+    let ctx0 = TurnContext {
+        agent: AgentId::new(AGENT),
+        conversation: conv,
+        turn_id,
+        message: "msg".to_owned(),
+        routine: false,
+        owner_talk: true,
+        attempt: 0,
+    };
+    let draft = DraftReply {
+        messages: vec!["Fine, since what I think does not matter.".to_owned()],
+    };
+    assert_eq!(boundary.check(&ctx0, &draft).await, CheckOutcome::Retry);
+
+    let ctx1 = TurnContext {
+        attempt: 1,
+        ..ctx0.clone()
+    };
+    let draft_admitted = DraftReply {
+        messages: vec!["As I already said, I wished you had asked first.".to_owned()],
+    };
+    assert_eq!(
+        boundary.check(&ctx1, &draft_admitted).await,
+        CheckOutcome::SafePath(SafePath::HoldBack)
+    );
+    {
+        let seen = seen.lock().unwrap();
+        assert!(seen[0]["facts"]["mood"].is_null());
+        assert_eq!(
+            seen[1]["facts"]["admitted"][0],
+            "wished you had asked first"
+        );
+    }
+
+    // 2. Unavailable judge (no model) never streams unchecked even though fixed default is "ok".
+    let magpie = Arc::new(Magpie::new("http://127.0.0.1:9/v1", "test-key").unwrap());
+    let no_model_judge = Arc::new(Judge::new(magpie, None));
+    let fail_closed = BondReplyBoundary::new(
+        store,
+        no_model_judge,
+        Arc::new(MockInner(InnerLines::default())),
+        true,
+    );
+    assert_eq!(
+        fail_closed.check(&ctx0, &draft).await,
+        CheckOutcome::Unavailable
+    );
+    assert_eq!(fail_closed.unavailable(&ctx0), SafePath::HoldBack);
+}

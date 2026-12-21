@@ -1261,6 +1261,37 @@ pub(super) async fn assemble_open_prompt(
     reset_reply: bool,
     final_record: bool,
 ) -> Result<(String, Option<String>), Failure> {
+    assemble_open_prompt_for_attempt(
+        store,
+        world_state,
+        turn,
+        stored_prompt,
+        kind,
+        talk,
+        awaiting,
+        reset_reply,
+        final_record,
+        false,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "turn prompt assembly takes the frozen prompt, independent eligibility flags, and retry mood omission"
+)]
+async fn assemble_open_prompt_for_attempt(
+    store: &crate::store::Store,
+    world_state: &dyn crate::world::context::Provider,
+    turn: &Turn,
+    stored_prompt: &str,
+    kind: Kind,
+    talk: bool,
+    awaiting: bool,
+    reset_reply: bool,
+    final_record: bool,
+    omit_mood: bool,
+) -> Result<(String, Option<String>), Failure> {
     let base = crate::permissions::redact::stored(stored_prompt);
     let slot = world_slot(
         store,
@@ -1271,6 +1302,7 @@ pub(super) async fn assemble_open_prompt(
         awaiting,
         reset_reply,
         final_record,
+        omit_mood,
     )
     .await?;
     let redacted_slot = slot.as_deref().map(crate::permissions::redact::stored);
@@ -1293,6 +1325,37 @@ pub(super) async fn world_slot_changed(
     reset_reply: bool,
     final_record: bool,
 ) -> Result<bool, Failure> {
+    world_slot_changed_for_attempt(
+        store,
+        world_state,
+        turn,
+        sent,
+        kind,
+        talk,
+        awaiting,
+        reset_reply,
+        final_record,
+        false,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the independent eligibility gates evaluated per request plus retry mood omission"
+)]
+async fn world_slot_changed_for_attempt(
+    store: &crate::store::Store,
+    world_state: &dyn crate::world::context::Provider,
+    turn: &Turn,
+    sent: Option<&str>,
+    kind: Kind,
+    talk: bool,
+    awaiting: bool,
+    reset_reply: bool,
+    final_record: bool,
+    omit_mood: bool,
+) -> Result<bool, Failure> {
     let Some(sent) = sent else {
         return Ok(false);
     };
@@ -1305,6 +1368,7 @@ pub(super) async fn world_slot_changed(
         awaiting,
         reset_reply,
         final_record,
+        omit_mood,
     )
     .await?
     .as_deref()
@@ -1325,6 +1389,7 @@ async fn world_slot(
     awaiting: bool,
     reset_reply: bool,
     final_record: bool,
+    omit_mood: bool,
 ) -> Result<Option<String>, Failure> {
     let snapshot = world_state.snapshot(turn.agent.as_str());
     if !snapshot.has_candidates() {
@@ -1351,10 +1416,11 @@ async fn world_slot(
             protected_work,
         );
         let live = super::records::live_revisions(tx, &ids).await?;
-        Ok(crate::world::context::render_slot(
+        Ok(crate::world::context::render_slot_with_mood(
             &snapshot,
             turn.agent.as_str(),
             req_kind,
+            omit_mood,
             |src| {
                 live.get(&src.message_id)
                     .is_some_and(|rev| rev == &src.revision)
@@ -1479,7 +1545,7 @@ async fn launch(
     }
     refresh_setup_prompt(services, turn, setup).await?;
     record_prompt_reads(services, turn, setup).await?;
-    let (prompt, slot_sent) = assemble_open_prompt(
+    let (prompt, slot_sent) = assemble_open_prompt_for_attempt(
         &services.store,
         &*services.world_state,
         turn,
@@ -1489,6 +1555,7 @@ async fn launch(
         setup.awaiting,
         setup.reset_reply,
         setup.final_record,
+        setup.presend_attempt > 0,
     )
     .await?;
     setup.world_slot_sent = slot_sent;
@@ -2138,7 +2205,7 @@ impl<'a> Conversing<'a, '_> {
         if self.setup.world_slot_sent.is_none() {
             return Ok(false);
         }
-        let changed = world_slot_changed(
+        let changed = world_slot_changed_for_attempt(
             &self.services.store,
             &*self.services.world_state,
             self.turn,
@@ -2148,6 +2215,7 @@ impl<'a> Conversing<'a, '_> {
             self.setup.awaiting,
             self.setup.reset_reply,
             self.setup.final_record,
+            self.setup.presend_attempt > 0,
         )
         .await?;
         if changed {
@@ -2404,7 +2472,7 @@ impl<'a> Conversing<'a, '_> {
         without_images: bool,
     ) -> Result<u32, Failure> {
         if refresh_setup_prompt(self.services, self.turn, &mut self.setup).await?
-            || world_slot_changed(
+            || world_slot_changed_for_attempt(
                 &self.services.store,
                 &*self.services.world_state,
                 self.turn,
@@ -2414,6 +2482,7 @@ impl<'a> Conversing<'a, '_> {
                 self.setup.awaiting,
                 self.setup.reset_reply,
                 self.setup.final_record,
+                self.setup.presend_attempt > 0,
             )
             .await?
         {
@@ -2621,7 +2690,7 @@ impl<'a> Conversing<'a, '_> {
         }
         // A steer can turn a social turn into protected work (`ref`/`answers`/`kind`) or arrive
         // after World is disabled or a source changes, so reopen without the stale slot before delivery.
-        if world_slot_changed(
+        if world_slot_changed_for_attempt(
             &self.services.store,
             &*self.services.world_state,
             self.turn,
@@ -2631,6 +2700,7 @@ impl<'a> Conversing<'a, '_> {
             self.setup.awaiting,
             self.setup.reset_reply,
             self.setup.final_record,
+            self.setup.presend_attempt > 0,
         )
         .await?
         {
