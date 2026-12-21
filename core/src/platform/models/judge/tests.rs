@@ -688,3 +688,126 @@ async fn the_check_writes_each_points_share_of_right_answers_for_the_judge_and_t
     assert_eq!(line["judge"], message(&mock.requests()[0])["answers"][0]);
     assert!(line["ms"].is_u64() && line["right"].is_string() && line["default"].is_string());
 }
+
+#[derive(Default)]
+struct StubGate {
+    reserve: std::sync::Mutex<Option<Result<(), Fallback>>>,
+    reserved: std::sync::Mutex<Vec<(Uuid, Point)>>,
+    reconciled: std::sync::Mutex<Vec<(Uuid, Settlement)>>,
+}
+
+impl SpendGate for StubGate {
+    fn reserve<'a>(
+        &'a self,
+        call_id: Uuid,
+        point: Point,
+        _asker: Asker<'a>,
+        _deadline: SystemTime,
+    ) -> GateFuture<'a, Result<(), Fallback>> {
+        self.reserved.lock().unwrap().push((call_id, point));
+        let res = self.reserve.lock().unwrap().unwrap_or(Ok(()));
+        Box::pin(async move { res })
+    }
+
+    fn reconcile<'a>(&'a self, call_id: Uuid, settlement: Settlement) -> GateFuture<'a, ()> {
+        self.reconciled.lock().unwrap().push((call_id, settlement));
+        Box::pin(async {})
+    }
+}
+
+#[test]
+fn cost_micros_rounds_positive_fractions_up_and_rejects_invalid_values() {
+    let parse = |v: Value| cost_micros(&json!({"cost": v}));
+    assert_eq!(parse(json!(0)), Some(0));
+    assert_eq!(parse(json!(0.0)), Some(0));
+    assert_eq!(parse(json!(0.005)), Some(5_000));
+    assert_eq!(parse(json!(1.25)), Some(1_250_000));
+    assert_eq!(parse(json!(0.000_001)), Some(1));
+    assert_eq!(parse(json!(0.000_001_1)), Some(2));
+    assert_eq!(parse(json!(1e-5)), Some(10));
+    assert_eq!(parse(json!(1.5e-6)), Some(2));
+    assert_eq!(parse(json!(1e-9)), Some(1));
+    assert_eq!(parse(json!(-0.01)), None);
+    assert_eq!(parse(json!("0.01")), None);
+    assert_eq!(parse(json!(null)), None);
+    assert_eq!(parse(json!(1e30)), None);
+    assert_eq!(cost_micros(&json!({"prompt_tokens": 10})), None);
+}
+
+#[tokio::test]
+async fn spend_gate_skips_requests_on_refusal_and_stop_and_reconciles_settled_usage() {
+    let case = Case::own(Point::Retry, json!({"error": "503"}), "lasting").unwrap();
+    for why in [
+        Fallback::UnknownPrice,
+        Fallback::Unapproved,
+        Fallback::OverCap,
+        Fallback::CoverageUnknown,
+    ] {
+        let mock = picks_last();
+        let gate = Arc::new(StubGate {
+            reserve: std::sync::Mutex::new(Some(Err(why))),
+            ..StubGate::default()
+        });
+        let ruling = judge(&mock)
+            .with_spend(gate.clone())
+            .decide(&case, Asker::default())
+            .await;
+        assert_eq!(stands(&ruling), ("lasting", By::Default(why)));
+        assert_eq!(ruling.line()["why"], why.name());
+        assert!(mock.requests().is_empty());
+        assert!(gate.reconciled.lock().unwrap().is_empty());
+    }
+
+    let (release, gate_rx) = std::sync::mpsc::channel();
+    let held_mock = Mock::start(vec![Reply::Gated(
+        vec![json!({"answer": "passing", "reason": "late"}).to_string()],
+        gate_rx,
+    )]);
+    let gate = Arc::new(StubGate::default());
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let trigger = notify.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        trigger.notify_one();
+    });
+    let ruling = tokio::time::timeout(
+        Duration::from_secs(2),
+        judge(&held_mock).with_spend(gate.clone()).decide_or_stop(
+            &case,
+            Asker::default(),
+            notify.notified(),
+        ),
+    )
+    .await
+    .expect("stop must return immediately without waiting for the gateway");
+    assert_eq!(stands(&ruling), ("lasting", By::Default(Fallback::Stopped)));
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while gate.reconciled.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        gate.reconciled.lock().unwrap()[0].1,
+        Settlement::Interrupted
+    );
+
+    // Even when a bound rejects the model's answer, reported usage cost is still reconciled.
+    let bound_case = Case::own(Point::OutwardAct, json!({}), "outward").unwrap();
+    let mock = Mock::start(vec![Reply::Stream(
+        vec![json!({"answer": "inward", "reason": "looks safe"}).to_string()],
+        Some(json!({"cost": 0.0025})),
+    )]);
+    let gate = Arc::new(StubGate::default());
+    let ruling = judge(&mock)
+        .with_spend(gate.clone())
+        .decide(&bound_case, Asker::default())
+        .await;
+    assert_eq!(stands(&ruling), ("outward", By::Default(Fallback::Bound)));
+    assert_eq!(
+        gate.reconciled.lock().unwrap()[0].1,
+        Settlement::Confirmed(2_500)
+    );
+}

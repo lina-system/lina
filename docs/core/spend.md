@@ -22,9 +22,14 @@ The next call over a limit shows the tool, service, quantity, price, remaining a
 
 The goal card shows the budget, actual cost, amount left after reservations, and links to results. It counts service allowances only as they fund this goal. The model usage receipt is separate.
 
-## Proposed metered judgments
+## Metered core judgments
 
-Before a directly billed [core judgment](goals.md#proposed-use-of-judgment-candidates), check that the owner approved the amount for that use and that the call fits the remaining budget and caps. An allowance for a worker's tool cannot fund an unrelated call. If the price or coverage is unknown, skip the optional call and use the point's default. Any increase still requires the existing approval process. This proposal adds no grant to the kit contract.
+Before a directly billed [core judgment](goals.md#proposed-use-of-judgment-candidates), `goals::spend::JudgmentGate` checks via `Judge::with_spend` that the owner approved a standing allowance for that exact point (`core.judge.<point>`), that the price is known, and that the call fits the remaining allowance and shared day/month caps. Worker-tool allowances (such as `rental` or `judges`) and generic goal budgets cannot fund a core judgment, and worker tools cannot reserve or recover a `core.judge.<point>` service.
+
+- If the price, approval, or remaining cap is missing, revoked (`monthly: 0`), or exhausted, the core sends zero requests, opens no spending card, and applies the point's default to current inputs.
+- Metered judgment reservations share `goals.paid_calls` (with `goal_id` nullable for goal-less checks) and the same advisory lock and day/month caps as worker tools, while `goals.goal_spend`, `cards::idle`, `settlement::overrun`, and `settlement::recover` exclude `core.judge.` rows.
+- Reported `usage.cost` reconciles `actual` once (`goals::spend::reconcile_judgment` for later reconciliation). Calls that finish without a confirmed cost or are interrupted by a deadline or stop keep `estimate` reserved so racing requests cannot spend the same amount twice. A stop signal via `Judge::decide_or_stop` (or a stopped goal) takes effect immediately.
+- `Ruling::line()` records `point`, applied `answer`, `by`, and any default `why` separately from the `public.model_calls` usage row. This adds no grant to the kit contract.
 
 ## Kit contract
 

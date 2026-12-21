@@ -312,7 +312,7 @@ Each point has a prompt (`core/src/judge/prompts/<point>.md`) and a labelled set
 
 ### Proposed use of judgment candidates
 
-Use the existing judge and switch table. The domain requesting a judgment defines the question, permitted answers, current reader, evidence references and revisions, deadline, default, and allowed effect. Skip the call when a rule settles the question or the evidence is missing. Apply access, redaction, and [spending checks](spend.md#proposed-metered-judgments) before sending the smallest relevant excerpt or current image.
+Use the existing judge and switch table. The domain requesting a judgment defines the question, permitted answers, current reader, evidence references and revisions, deadline, default, and allowed effect. Skip the call when a rule settles the question or the evidence is missing. Apply access, redaction, and [spending checks](spend.md#metered-core-judgments) before sending the smallest relevant excerpt or current image.
 
 | Question | What a candidate may change | What the caller must check |
 | --- | --- | --- |

@@ -9,8 +9,10 @@ mod table;
 #[cfg(test)]
 mod tests;
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -162,6 +164,16 @@ pub enum Fallback {
     Off,
     /// No judge model is set.
     NoModel,
+    /// The work stopped before the judgment could run or finish.
+    Stopped,
+    /// No price is configured for this metered judgment.
+    UnknownPrice,
+    /// No approved allowance covers this judgment's purpose.
+    Unapproved,
+    /// The judgment exceeds the remaining allowance or spending caps.
+    OverCap,
+    /// The spending allowance could not be checked.
+    CoverageUnknown,
     Unreachable,
     Late,
     NotAnAnswer,
@@ -174,6 +186,11 @@ impl Fallback {
         match self {
             Self::Off => "off",
             Self::NoModel => "no_model",
+            Self::Stopped => "stopped",
+            Self::UnknownPrice => "unknown_price",
+            Self::Unapproved => "unapproved",
+            Self::OverCap => "over_cap",
+            Self::CoverageUnknown => "coverage_unknown",
             Self::Unreachable => "unreachable",
             Self::Late => "late",
             Self::NotAnAnswer => "not_an_answer",
@@ -185,6 +202,11 @@ impl Fallback {
         match self {
             Self::Off => "the judge is off at this point",
             Self::NoModel => "no judge model is set",
+            Self::Stopped => "the work stopped before the judgment finished",
+            Self::UnknownPrice => "the judgment price is unknown",
+            Self::Unapproved => "no approved allowance covers this judgment",
+            Self::OverCap => "the judgment exceeds the remaining allowance or spending cap",
+            Self::CoverageUnknown => "the spending allowance could not be checked",
             Self::Unreachable => "the judge could not be reached",
             Self::Late => "the judge did not answer within the point's time limit",
             Self::NotAnAnswer => "the judge's reply is none of the point's answers",
@@ -237,11 +259,75 @@ pub struct Model {
     pub effort: String,
 }
 
-/// Whose decision it is: the ids the request's row of model calls carries.
+/// Whose decision it is: the ids the request's row of model calls carries, and the optional goal scope.
 #[derive(Clone, Copy, Default)]
 pub struct Asker<'a> {
     pub agent: Option<&'a AgentId>,
     pub turn: Option<Uuid>,
+    pub goal: Option<Uuid>,
+}
+
+/// How a reserved metered judgment settles once the call finishes, stops, or drops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settlement {
+    /// Confirmed charge reported by the gateway in millionths of a currency unit.
+    Confirmed(i64),
+    /// The call stopped before any request left the core, so nothing could be billed.
+    NotSent,
+    /// The call was interrupted or timed out after reservation; keep it reserved until reconciled.
+    Interrupted,
+    /// The call returned without a confirmed cost; keep it reserved until reconciled.
+    Unconfirmed,
+}
+
+pub type GateFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Spending check run before an optional metered core judgment leaves the core.
+pub trait SpendGate: Send + Sync {
+    fn reserve<'a>(
+        &'a self,
+        call_id: Uuid,
+        point: Point,
+        asker: Asker<'a>,
+        deadline: SystemTime,
+    ) -> GateFuture<'a, Result<(), Fallback>>;
+
+    fn reconcile<'a>(&'a self, call_id: Uuid, settlement: Settlement) -> GateFuture<'a, ()>;
+}
+
+struct Reservation {
+    gate: Option<Arc<dyn SpendGate>>,
+    call_id: Uuid,
+}
+
+impl Reservation {
+    async fn settle_now(mut self, settlement: Settlement) {
+        if let Some(gate) = self.gate.take() {
+            gate.reconcile(self.call_id, settlement).await;
+        }
+    }
+
+    fn detach(mut self, settlement: Settlement) {
+        if let Some(gate) = self.gate.take() {
+            spawn_reconcile(gate, self.call_id, settlement);
+        }
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if let Some(gate) = self.gate.take() {
+            spawn_reconcile(gate, self.call_id, Settlement::Interrupted);
+        }
+    }
+}
+
+fn spawn_reconcile(gate: Arc<dyn SpendGate>, call_id: Uuid, settlement: Settlement) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            gate.reconcile(call_id, settlement).await;
+        });
+    }
 }
 
 pub struct Judge {
@@ -249,6 +335,7 @@ pub struct Judge {
     model: Option<Model>,
     table: [Row; POINTS],
     session: String,
+    spend: Option<Arc<dyn SpendGate>>,
 }
 
 impl Judge {
@@ -259,29 +346,97 @@ impl Judge {
             model,
             table: TABLE,
             session: Uuid::new_v4().to_string(),
+            spend: None,
         }
+    }
+
+    /// Requires `gate` to approve and reserve each metered judgment call before sending it.
+    pub fn with_spend(mut self, gate: Arc<dyn SpendGate>) -> Self {
+        self.spend = Some(gate);
+        self
     }
 
     /// The answer that stands in this case, the judge's or the default's. It sends at most one request and returns
     /// within the point's time limit.
     pub async fn decide(&self, case: &Case, asker: Asker<'_>) -> Ruling {
+        self.decide_or_stop(case, asker, std::future::pending())
+            .await
+    }
+
+    /// Same as [`Self::decide`], returning the default immediately when `stop` resolves.
+    pub async fn decide_or_stop(
+        &self,
+        case: &Case,
+        asker: Asker<'_>,
+        stop: impl Future<Output = ()>,
+    ) -> Ruling {
         let began = Instant::now();
         let row = self.table[case.point as usize];
-        let read = match &self.model {
-            _ if !row.on => Err(Fallback::Off),
-            None => Err(Fallback::NoModel),
-            Some(model) => {
-                ask(
+        tokio::pin!(stop);
+        let read = async {
+            tokio::select! {
+                biased;
+                () = &mut stop => return Err(Fallback::Stopped),
+                () = std::future::ready(()) => {}
+            }
+            if !row.on {
+                return Err(Fallback::Off);
+            }
+            let Some(model) = &self.model else {
+                return Err(Fallback::NoModel);
+            };
+            let mut reservation = None;
+            if let Some(gate) = &self.spend {
+                let call_id = Uuid::new_v4();
+                let deadline_sys = SystemTime::now() + row.limit;
+                let reserved = tokio::select! {
+                    biased;
+                    () = &mut stop => return Err(Fallback::Stopped),
+                    res = gate.reserve(call_id, case.point, asker, deadline_sys) => res,
+                };
+                reserved?;
+                let guard = Reservation {
+                    gate: Some(Arc::clone(gate)),
+                    call_id,
+                };
+                tokio::select! {
+                    biased;
+                    () = &mut stop => {
+                        guard.settle_now(Settlement::NotSent).await;
+                        return Err(Fallback::Stopped);
+                    }
+                    () = std::future::ready(()) => {}
+                }
+                reservation = Some(guard);
+            }
+            let asked = tokio::select! {
+                biased;
+                () = &mut stop => {
+                    if let Some(guard) = reservation.take() {
+                        guard.detach(Settlement::Interrupted);
+                    }
+                    return Err(Fallback::Stopped);
+                }
+                asked = ask(
                     &self.gateway,
                     model,
                     &self.session,
                     case,
                     asker,
                     began + row.limit,
-                )
-                .await
+                ) => asked,
+            };
+            if let Some(guard) = reservation.take() {
+                let settlement = match asked.usage.as_ref().and_then(cost_micros) {
+                    Some(cost) => Settlement::Confirmed(cost),
+                    None if matches!(asked.result, Err(Fallback::Late)) => Settlement::Interrupted,
+                    None => Settlement::Unconfirmed,
+                };
+                guard.settle_now(settlement).await;
             }
-        };
+            asked.result
+        }
+        .await;
         let careful = case.point.spec().bound == Bound::Careful;
         let (answer, reason, by) = match read {
             Ok(said) if careful && said.answer < case.default => {
@@ -301,6 +456,11 @@ impl Judge {
     }
 }
 
+struct Asked {
+    result: Result<Said, Fallback>,
+    usage: Option<Value>,
+}
+
 async fn ask(
     gateway: &Magpie,
     model: &Model,
@@ -308,7 +468,7 @@ async fn ask(
     case: &Case,
     asker: Asker<'_>,
     deadline: Instant,
-) -> Result<Said, Fallback> {
+) -> Asked {
     let request = Request {
         purpose: Purpose::Judge {
             agent: asker.agent,
@@ -325,13 +485,85 @@ async fn ask(
         })
         .to_string(),
     };
-    let result = tokio::time::timeout_at(deadline, gateway.complete(request))
-        .await
-        .map_err(|_| Fallback::Late)?;
+    let Ok(result) = tokio::time::timeout_at(deadline, gateway.complete(request)).await else {
+        return Asked {
+            result: Err(Fallback::Late),
+            usage: None,
+        };
+    };
     // A ready response can win the poll even after the deadline.
     if Instant::now() > deadline {
-        return Err(Fallback::Late);
+        let usage = result.ok().and_then(|reply| reply.usage);
+        return Asked {
+            result: Err(Fallback::Late),
+            usage,
+        };
     }
-    let reply = result.map_err(|_| Fallback::Unreachable)?;
-    case.said(&reply.text).ok_or(Fallback::NotAnAnswer)
+    match result {
+        Ok(reply) => Asked {
+            result: case.said(&reply.text).ok_or(Fallback::NotAnAnswer),
+            usage: reply.usage,
+        },
+        Err(_) => Asked {
+            result: Err(Fallback::Unreachable),
+            usage: None,
+        },
+    }
+}
+
+/// Converts a gateway `usage.cost` number (currency units) to millionths, rounding fractions up
+/// so a nonzero charge is never understated. Rejects negative, non-numeric, or overflowing values.
+pub(crate) fn cost_micros(usage: &Value) -> Option<i64> {
+    let raw = usage.get("cost")?.as_number()?.to_string();
+    let (mantissa, exp_str) = match raw.split_once(['e', 'E']) {
+        Some((m, e)) => (m, Some(e)),
+        None => (raw.as_str(), None),
+    };
+    if mantissa.starts_with('-') {
+        return None;
+    }
+    let exp: i32 = match exp_str {
+        Some(e) => e.parse().ok()?,
+        None => 0,
+    };
+    let (int_part, frac_part) = match mantissa.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (mantissa, ""),
+    };
+    if int_part.is_empty()
+        || !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let mut digits = format!("{int_part}{frac_part}");
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.is_empty() {
+        return Some(0);
+    }
+    digits = trimmed.to_owned();
+    let frac_len = i32::try_from(frac_part.len()).ok()?;
+    let shift = exp.checked_add(6)?.checked_sub(frac_len)?;
+    if shift >= 0 {
+        let mut val: i128 = digits.parse().ok()?;
+        for _ in 0..shift {
+            val = val.checked_mul(10)?;
+            if val > i128::from(i64::MAX) {
+                return None;
+            }
+        }
+        i64::try_from(val).ok()
+    } else {
+        let drop_len = usize::try_from(shift.checked_neg()?).ok()?;
+        if drop_len >= digits.len() {
+            return Some(1);
+        }
+        let split = digits.len() - drop_len;
+        let (head, tail) = digits.split_at(split);
+        let mut val: i128 = head.parse().ok()?;
+        if tail.bytes().any(|b| b != b'0') {
+            val = val.checked_add(1)?;
+        }
+        i64::try_from(val).ok()
+    }
 }
