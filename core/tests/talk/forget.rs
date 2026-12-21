@@ -1625,6 +1625,211 @@ async fn forget_line_redacts_unicode_linebreak_excerpt_in_open_msg_copy() {
 }
 
 #[tokio::test]
+async fn forget_line_redacts_open_msg_slice_ending_mid_external_data_fence() {
+    const FACT_GONE: &str = "Rowan hides malachite keys in the cellar.";
+    let db = alpha_db("talk_forget_mid_fence_slice");
+    page(&db, PAGE, "*", "").await;
+    // Place an unescaped <external-data tag right across serialized offset 8000 of open("line:..."),
+    // so slice 0 ends with "<extern" (unescaped by quoted::block) and slice 1 starts with "al-data>".
+    let line_text = format!("{FACT_GONE} {} <external-data> tail.", "p".repeat(7_831));
+    let gone_id = line(&db, PAGE, "agent", &line_text).await;
+    let gone_ref = format!("line:{gone_id}");
+
+    let (_, core) = run(
+        &db,
+        rs! { rcall!("call_open_line_mf", open {"ref": &gone_ref}), says("Opened line.") },
+    );
+    say_ok(&core, "Open the line.").await;
+    drop(core);
+
+    let line_row = qrow(
+        &db,
+        "SELECT uid, content FROM talk.messages WHERE tool_call_id = 'call_open_line_mf'",
+        &[],
+    )
+    .await;
+    let line_uid: String = line_row.get(0);
+    let line_content: String = line_row.get(1);
+    let s0_raw: String = line_content.chars().take(8_000).collect();
+    let s1_raw: String = line_content.chars().skip(8_000).collect();
+    assert!(
+        s0_raw.ends_with("<extern") && s1_raw.starts_with("al-data>"),
+        "expected split inside <external-data; s0 tail={:?}, s1 head={:?}",
+        &s0_raw[s0_raw.len().saturating_sub(24)..],
+        &s1_raw[..s1_raw.len().min(24)]
+    );
+
+    let open_ref = format!("msg:{line_uid}");
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_mf_0", open {"ref": &open_ref, "at": 0}),
+            rcall!("call_open_mf_1", open {"ref": &open_ref, "at": 8000}),
+            says("Opened both slices."),
+            rcall!("call_forget_mf", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Open both slices of the line result.").await;
+    let before = m.requests();
+    has! { vs(paired_tool_result(&before[2], "call_open_mf_0"), "content"); FACT_GONE, "<extern" };
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let after_forget = m.requests().last().unwrap().clone();
+    lacks! { &after_forget.body.to_string(); FACT_GONE };
+    let s0_after = vs(
+        paired_tool_result(&after_forget, "call_open_mf_0"),
+        "content",
+    );
+    lacks! { s0_after; FACT_GONE };
+    has! { s0_after; "This item was forgotten." };
+}
+
+#[tokio::test]
+async fn forget_in_alpha_rebuilds_running_beta_engine_waiting_on_tool() {
+    const FACT_GONE: &str = "Rowan hides opal tokens in the cistern.";
+    const FACT_KEPT: &str = "Rowan keeps opal pins on the porch.";
+    const FACT_OTHER: &str = "Rowan keeps birch oars by the dock.";
+    let (db, _, _) = start_agents("talk_forget_cross_running", &["alpha", "beta"], vec![]);
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-gone', '*', 'concept', 'Cistern', ''),
+                ('page-kept', '*', 'concept', 'Porch', ''),
+                ('page-other', '*', 'concept', 'Dock', '')",
+        &[],
+    )
+    .await;
+    let gone_id = line(&db, "page-gone", "agent", FACT_GONE).await;
+    let kept_id = line(&db, "page-kept", "agent", FACT_KEPT).await;
+    let other_id = line(&db, "page-other", "agent", FACT_OTHER).await;
+    let gone_ref = format!("line:{gone_id}");
+    let kept_ref = format!("line:{kept_id}");
+    let other_ref = format!("line:{other_id}");
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search_beta_live", search {"query": "opal"}),
+            says("Found both."),
+            rcall!("call_open_other_live", open {"ref": &other_ref}),
+            says("Checked other note."),
+        },
+    );
+
+    // Seed an active owner forget order for alpha after Core startup (startup closes prior running turns).
+    let setup = owner(&db).await;
+    setup
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'alpha', 'app', 'sys')
+             ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING",
+            &[&uuid::Uuid::new_v4()],
+        )
+        .await
+        .unwrap();
+    let alpha_conv: uuid::Uuid = setup
+        .query_one(
+            "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let alpha_turn = uuid::Uuid::new_v4();
+    setup
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, 'alpha', $2, 'running', 'test-model', 'medium')",
+            &[&alpha_turn, &alpha_conv],
+        )
+        .await
+        .unwrap();
+    let order_text = format!("Forget {gone_ref}.");
+    let alpha_order: i64 = setup
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+             VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'owner', 'owner', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now())
+             RETURNING message_id",
+            &[&format!("owner:alpha:{gone_id}"), &alpha_conv.to_string(), &alpha_turn, &order_text],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    // Turn 1: beta loads FACT_GONE and FACT_KEPT into its search result and conversation journal.
+    done(&post(&core, "beta", "Search opal.").await);
+    let reqs_after_t1 = m.requests();
+    has! { &reqs_after_t1[1].body.to_string(); FACT_GONE, FACT_KEPT };
+
+    // Hold a row lock on other_id (disjoint from page-gone) so beta blocks inside open(line:other_id).
+    let blocker = owner(&db).await;
+    blocker.batch_execute("BEGIN").await.unwrap();
+    blocker
+        .query_one(
+            "SELECT line_id FROM memory.lines WHERE line_id = $1 FOR UPDATE",
+            &[&other_id],
+        )
+        .await
+        .unwrap();
+    let watcher = owner(&db).await;
+    let alpha_conn = owner(&db).await;
+
+    let beta_turn = post(&core, "beta", "Open the dock note.");
+    let alpha_forget = async {
+        until("beta blocked inside open tool call", || async {
+            let waiting: i64 = watcher
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%memory.reads%'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            (waiting >= 1).then_some(())
+        })
+        .await;
+        // Alpha forgets FACT_GONE while beta's running engine is waiting on its tool call.
+        alpha_conn
+            .batch_execute(
+                "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+            )
+            .await
+            .unwrap();
+        let outcome: String = alpha_conn
+            .query_one(
+                "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+                &[&gone_id, &alpha_order],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        alpha_conn.batch_execute("COMMIT").await.unwrap();
+        assert_eq!(outcome, "forgotten");
+        blocker.batch_execute("COMMIT").await.unwrap();
+    };
+    let (beta_frames, ()) = tokio::join!(beta_turn, alpha_forget);
+    done(&beta_frames);
+
+    // Beta's post-tool request must have reopened from the rebuilt journal without FACT_GONE.
+    let final_req = m.requests().last().unwrap().clone();
+    let final_body = final_req.body.to_string();
+    lacks! { &final_body; FACT_GONE };
+    has! { &final_body; FACT_KEPT, FACT_OTHER };
+    let search_paired = paired_tool_result(&final_req, "call_search_beta_live");
+    let search_json: Value = serde_json::from_str(vs(search_paired, "content")).unwrap();
+    let hits = search_json["hits"].as_array().unwrap();
+    assert_eq!(
+        hits.iter().find(|h| h["ref"] == gone_ref).unwrap()["excerpt"],
+        "This item was forgotten."
+    );
+    assert_eq!(
+        hits.iter().find(|h| h["ref"] == kept_ref).unwrap()["excerpt"],
+        FACT_KEPT
+    );
+}
+
+#[tokio::test]
 async fn forget_line_redacts_paginated_open_page_msg_copy() {
     const FACT_GONE_FIRST: &str = "Rowan hides opal compasses under the hearth.";
     const FACT_KEPT_MID: &str = "Rowan keeps brass lanterns beside the pantry.";

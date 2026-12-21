@@ -12,6 +12,7 @@
 --     talk.redact_tool_payload(text, text[], text[], text[], text[], text[], text[], text[], text[]),
 --     talk.redact_tool_slice(text, text[], text[], text[], text[], text[], text[], text[], text[]),
 --     talk.external_block_spans(text, text[], text[], text[]),
+--     talk.clip_external_slice(text, jsonb, text, integer),
 --     talk.clip_spans_to_slice(text, jsonb, text, integer),
 --     talk.escape_external_with_spans(text, jsonb),
 --     talk.json_encode_span_map(text, jsonb, integer),
@@ -529,6 +530,76 @@ BEGIN
     RETURN clipped;
 END $$;
 REVOKE ALL ON FUNCTION talk.clip_spans_to_slice(text, jsonb, text, integer) FROM PUBLIC;
+
+-- Clip an originating message's spans onto an open msg: external slice.
+-- Slices original content before escaping first (matching open.rs) so slices ending or starting
+-- partway through <external-data still match; falls back to full-message escaping otherwise.
+CREATE FUNCTION talk.clip_external_slice(
+    orig_before text,
+    orig_spans jsonb,
+    quoted_raw text,
+    next_off integer
+) RETURNS jsonb
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    o_len integer := length(coalesce(orig_before, ''));
+    at_off integer;
+    raw_slice text;
+    s_start integer;
+    s_end integer;
+    elem jsonb;
+    s integer;
+    e integer;
+    raw_clipped jsonb := '[]'::jsonb;
+    esc_slice jsonb;
+    orig_esc jsonb;
+BEGIN
+    IF orig_before IS NULL OR quoted_raw IS NULL THEN
+        RETURN NULL;
+    END IF;
+    IF next_off IS NOT NULL AND next_off >= 8000 THEN
+        at_off := next_off - 8000;
+        raw_slice := substr(orig_before, at_off + 1, 8000);
+        s_start := at_off + 1;
+        s_end := s_start + length(raw_slice);
+        FOR elem IN SELECT value FROM jsonb_array_elements(coalesce(orig_spans, '[]'::jsonb)) LOOP
+            s := (elem ->> 0)::integer;
+            e := (elem ->> 1)::integer;
+            IF e <= s_start OR s >= s_end THEN
+                CONTINUE;
+            END IF;
+            raw_clipped := raw_clipped || jsonb_build_array(
+                jsonb_build_array(greatest(s, s_start) - s_start + 1, least(e, s_end) - s_start + 1, elem ->> 2)
+            );
+        END LOOP;
+        esc_slice := talk.escape_external_with_spans(raw_slice, raw_clipped);
+        IF (esc_slice ->> 'text') = quoted_raw THEN
+            RETURN esc_slice -> 'spans';
+        END IF;
+    ELSIF next_off IS NULL AND o_len > 0 THEN
+        at_off := ((o_len - 1) / 8000) * 8000;
+        raw_slice := substr(orig_before, at_off + 1);
+        s_start := at_off + 1;
+        s_end := s_start + length(raw_slice);
+        FOR elem IN SELECT value FROM jsonb_array_elements(coalesce(orig_spans, '[]'::jsonb)) LOOP
+            s := (elem ->> 0)::integer;
+            e := (elem ->> 1)::integer;
+            IF e <= s_start OR s >= s_end THEN
+                CONTINUE;
+            END IF;
+            raw_clipped := raw_clipped || jsonb_build_array(
+                jsonb_build_array(greatest(s, s_start) - s_start + 1, least(e, s_end) - s_start + 1, elem ->> 2)
+            );
+        END LOOP;
+        esc_slice := talk.escape_external_with_spans(raw_slice, raw_clipped);
+        IF (esc_slice ->> 'text') = quoted_raw THEN
+            RETURN esc_slice -> 'spans';
+        END IF;
+    END IF;
+    orig_esc := talk.escape_external_with_spans(orig_before, orig_spans);
+    RETURN talk.clip_spans_to_slice(orig_esc ->> 'text', orig_esc -> 'spans', quoted_raw, next_off);
+END $$;
+REVOKE ALL ON FUNCTION talk.clip_external_slice(text, jsonb, text, integer) FROM PUBLIC;
 
 -- Compute 1-based spans replacing each forgotten item's quoted lines inside an <external-data> block.
 CREATE FUNCTION talk.external_block_spans(
@@ -1164,7 +1235,6 @@ DECLARE
     ext_spans jsonb;
     mapped jsonb;
     orig_entry jsonb;
-    orig_esc jsonb;
     next_off integer;
     lines text[];
     ln text;
@@ -1219,7 +1289,6 @@ BEGIN
             END IF;
             orig_entry := orig_map -> ref;
             next_off := CASE WHEN jsonb_typeof(doc -> 'next') = 'number' THEN (doc ->> 'next')::integer ELSE NULL END;
-            orig_esc := talk.escape_external_with_spans(orig_entry ->> 'before', orig_entry -> 'spans');
 
             IF jsonb_typeof(doc -> 'text') = 'string' THEN
                 plain := doc ->> 'text';
@@ -1254,7 +1323,7 @@ BEGIN
                     IF ln ~ '^\[[0-9]+\] source: .* \| date: .* \| from: ' THEN
                         IF in_item AND cardinality(q_lines) > 0 THEN
                             quoted_raw := array_to_string(q_lines, E'\n');
-                            clipped := talk.clip_spans_to_slice(orig_esc ->> 'text', orig_esc -> 'spans', quoted_raw, next_off);
+                            clipped := talk.clip_external_slice(orig_entry ->> 'before', orig_entry -> 'spans', quoted_raw, next_off);
                             IF clipped IS NULL THEN
                                 item_ok := false;
                             ELSE
@@ -1293,7 +1362,7 @@ BEGIN
                     ELSE
                         IF in_item AND cardinality(q_lines) > 0 THEN
                             quoted_raw := array_to_string(q_lines, E'\n');
-                            clipped := talk.clip_spans_to_slice(orig_esc ->> 'text', orig_esc -> 'spans', quoted_raw, next_off);
+                            clipped := talk.clip_external_slice(orig_entry ->> 'before', orig_entry -> 'spans', quoted_raw, next_off);
                             IF clipped IS NULL THEN
                                 item_ok := false;
                             ELSE
@@ -1327,7 +1396,7 @@ BEGIN
                 END LOOP;
                 IF in_item AND cardinality(q_lines) > 0 THEN
                     quoted_raw := array_to_string(q_lines, E'\n');
-                    clipped := talk.clip_spans_to_slice(orig_esc ->> 'text', orig_esc -> 'spans', quoted_raw, next_off);
+                    clipped := talk.clip_external_slice(orig_entry ->> 'before', orig_entry -> 'spans', quoted_raw, next_off);
                     IF clipped IS NULL THEN
                         item_ok := false;
                     ELSE

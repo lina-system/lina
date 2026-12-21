@@ -309,6 +309,8 @@ struct Setup {
     notes: String,
     /// Redacted World slot currently loaded into the running engine, if any.
     world_slot_sent: Option<String>,
+    /// Content hashes of search/open tool messages known when the engine loaded or logged them.
+    tool_digests: Option<HashMap<i64, String>>,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
 }
@@ -1291,6 +1293,9 @@ async fn launch(
     )
     .await?;
     setup.world_slot_sent = slot_sent;
+    if setup.tool_digests.is_none() {
+        setup.tool_digests = Some(load_tool_digests(&services.store, turn).await?);
+    }
     open.system_prompt = prompt;
     let started = match setup.kind {
         Kind::App => kept::start(&services.store, session, Some(rows), open, launch).await,
@@ -1441,6 +1446,7 @@ async fn setup(
         digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
         world_slot_sent: None,
+        tool_digests: None,
         mcp: row.get(10),
         servers: Vec::new(),
     })
@@ -1458,6 +1464,32 @@ fn folder(services: &Services, turn: &Turn, workdir: Option<String>) -> PathBuf 
                 .join(keep::WORK)
                 .join(turn.conversation.to_string())
         })
+}
+
+async fn load_tool_digests(
+    store: &crate::store::Store,
+    turn: &Turn,
+) -> Result<HashMap<i64, String>, Failure> {
+    let rows = turn
+        .scoped(store, async |tx| {
+            Ok(tx
+                .query(
+                    "SELECT message_id, content_sha256
+                     FROM talk.messages
+                     WHERE conversation_id = $1
+                       AND role = 'tool'
+                       AND tool_name IN ('search', 'open')
+                       AND forgotten_at IS NULL",
+                    &[&turn.conversation.to_string()],
+                )
+                .await?)
+        })
+        .await
+        .map_err(Failure::store)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect())
 }
 
 async fn hear(services: &Services, turn: &Turn, timezone: Option<String>) -> Heard {
@@ -1550,16 +1582,16 @@ impl<'a> Conversing<'a, '_> {
                     }
                 }
                 Some((mut answer, heard)) = answers.next() => {
-                    // Recheck the loaded World slot before any tool result or verdict continuation so
-                    // classification, World-off, or source withdrawal takes effect before the next request.
-                    let stale_world = match self.recheck_world_for_answer(&mut answer).await {
+                    // Recheck the loaded World slot and earlier search/open tool results before any
+                    // continuation so World changes or cross-agent forgets take effect before the next request.
+                    let stale_context = match self.recheck_before_answer(&mut answer).await {
                         Ok(changed) => changed,
                         Err(failure) => return Ended::Failed(failure),
                     };
                     match heard {
                         Ok(Some(note)) if course == Course::Running => {
                             let note = Words::from(note);
-                            if !stale_world
+                            if !stale_context
                                 && !held_waiting_for_answers
                                 && !matches!(length, Length::Holding)
                             {
@@ -1588,7 +1620,7 @@ impl<'a> Conversing<'a, '_> {
                             Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
                                 let mut answer = Answer::Result { hold: false, id: call.id, text, is_error: true, note: None };
-                                if let Err(failure) = self.recheck_world_for_answer(&mut answer).await {
+                                if let Err(failure) = self.recheck_before_answer(&mut answer).await {
                                     return Ended::Failed(failure);
                                 }
                                 self.deliver(answer, &mut length);
@@ -1644,6 +1676,11 @@ impl<'a> Conversing<'a, '_> {
                         self.stream.line(&line, &host.tools);
                         self.keep_reads(host, &line).await;
                         host.ended(&line).await;
+                        if line.contains("\"toolResult\"")
+                            && (line.contains("\"search\"") || line.contains("\"open\""))
+                        {
+                            self.record_new_tool_digests().await;
+                        }
                         if self.setup.kind == Kind::Goal { self.setup.goal_lines.push(line); }
                     }
                     // A subagent's request is spent on this turn, but it says nothing about the turn's own conversation:
@@ -1833,6 +1870,46 @@ impl<'a> Conversing<'a, '_> {
         Ok(changed)
     }
 
+    async fn tool_results_changed(&mut self) -> Result<bool, Failure> {
+        let current = load_tool_digests(&self.services.store, self.turn).await?;
+        let changed = self
+            .setup
+            .tool_digests
+            .as_ref()
+            .is_some_and(|prev| prev.iter().any(|(id, sha)| current.get(id) != Some(sha)));
+        if changed {
+            self.setup.tool_digests = Some(current);
+        } else if let Some(prev) = self.setup.tool_digests.as_mut() {
+            for (id, sha) in current {
+                prev.entry(id).or_insert(sha);
+            }
+        } else {
+            self.setup.tool_digests = Some(current);
+        }
+        Ok(changed)
+    }
+
+    async fn record_new_tool_digests(&mut self) {
+        let Ok(current) = load_tool_digests(&self.services.store, self.turn).await else {
+            return;
+        };
+        let prev = self.setup.tool_digests.get_or_insert_with(HashMap::new);
+        for (id, sha) in current {
+            prev.entry(id).or_insert(sha);
+        }
+    }
+
+    async fn recheck_before_answer(&mut self, answer: &mut Answer) -> Result<bool, Failure> {
+        let stale_world = self.recheck_world_for_answer(answer).await?;
+        let stale_tools = self.tool_results_changed().await?;
+        if stale_tools {
+            match answer {
+                Answer::Result { hold, .. } | Answer::Verdict { hold, .. } => *hold = true,
+            }
+        }
+        Ok(stale_world || stale_tools)
+    }
+
     async fn shut(
         &mut self,
         mut answer: Answer,
@@ -1845,7 +1922,7 @@ impl<'a> Conversing<'a, '_> {
             self.answer(answer);
             self.stop_turn(length, course);
         } else {
-            self.recheck_world_for_answer(&mut answer).await?;
+            self.recheck_before_answer(&mut answer).await?;
             self.deliver(answer, length);
         }
         Ok(())
@@ -1985,7 +2062,9 @@ impl<'a> Conversing<'a, '_> {
         tools: &Tools,
         without_images: bool,
     ) -> Result<u32, Failure> {
-        if refresh_setup_prompt(self.services, self.turn, &mut self.setup).await?
+        let stale_tools = self.tool_results_changed().await?;
+        if stale_tools
+            || refresh_setup_prompt(self.services, self.turn, &mut self.setup).await?
             || world_slot_changed(
                 &self.services.store,
                 &*self.services.world_state,
@@ -1999,10 +2078,14 @@ impl<'a> Conversing<'a, '_> {
             )
             .await?
         {
-            self.handle.ender().end(End::Reopened);
-            while let Some(report) = self.reports.recv().await {
-                if let Report::End(end @ (End::Size | End::Store)) = report {
-                    return Err(ended_early(&end));
+            if stale_tools {
+                self.shorten().await?;
+            } else {
+                self.handle.ender().end(End::Reopened);
+                while let Some(report) = self.reports.recv().await {
+                    if let Report::End(end @ (End::Size | End::Store)) = report {
+                        return Err(ended_early(&end));
+                    }
                 }
             }
             return self.resume(tools, without_images).await;
