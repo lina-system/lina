@@ -972,6 +972,34 @@ pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, Sto
     Ok(tx.execute(START_TURN, &[&turn.id]).await? == 1)
 }
 
+const PAGE_OPEN_BOUND: &str = "INSERT INTO talk.page_open_bounds
+        (conversation_id, call_id, agent_id, page_slug, compiled_chars)
+    VALUES ($1, $2, $3, $4, $5)
+    ON CONFLICT (conversation_id, call_id)
+    DO UPDATE SET page_slug = EXCLUDED.page_slug, compiled_chars = EXCLUDED.compiled_chars";
+
+pub(crate) async fn record_page_open_bound(
+    tx: &Transaction<'_>,
+    conversation: &str,
+    call_id: &str,
+    agent: &AgentId,
+    page_slug: &str,
+    compiled_chars: i32,
+) -> Result<(), StoreError> {
+    tx.execute(
+        PAGE_OPEN_BOUND,
+        &[
+            &conversation,
+            &call_id,
+            &agent.as_str(),
+            &page_slug,
+            &compiled_chars,
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn set_prompt_rules(
     tx: &Transaction<'_>,
     conversation: Uuid,

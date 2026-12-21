@@ -290,6 +290,7 @@ pub(crate) async fn worker_read(
             open::open(
                 &services.store,
                 agent,
+                None,
                 crate::memory::reads::Target::Run(run),
                 None,
                 args,

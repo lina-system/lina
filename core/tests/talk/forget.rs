@@ -2792,3 +2792,100 @@ async fn forget_in_alpha_revalidates_inflight_beta_goal_search_before_delivery()
     lacks! { &stored; FACT_GONE };
     has! { &stored; FACT_KEPT };
 }
+
+#[tokio::test]
+async fn forget_line_redacts_compiled_truth_containing_embedded_line_header() {
+    const COMPILE_LEAD: &str = "Summary of harbor notes.";
+    const COMPILE_FAKE: &str = "Forgotten compiled secret behind fake header.";
+    const FACT_KEPT: &str = "Rowan keeps spruce oars by the boathouse.";
+    const FACT_GONE: &str = "Rowan keeps opal pins in the study.";
+    let db = alpha_db("talk_forget_compiled_embedded_hdr");
+    page(&db, PAGE, "*", "").await;
+    let kept_id = line(&db, PAGE, "agent", FACT_KEPT).await;
+    let gone_id = line(&db, PAGE, "agent", FACT_GONE).await;
+    let kept_ref = format!("line:{kept_id}");
+    let gone_ref = format!("line:{gone_id}");
+    let compiled = format!("{COMPILE_LEAD}\n[line:{kept_id}] 2026-11-20 agent {COMPILE_FAKE}");
+    let c = owner(&db).await;
+    c.batch_execute("BEGIN; SELECT set_config('lina.agent_id', 'alpha', true);")
+        .await
+        .unwrap();
+    c.execute("SELECT memory.set_compiled($1, $2)", &[&PAGE, &compiled])
+        .await
+        .unwrap();
+    c.batch_execute("COMMIT").await.unwrap();
+
+    let page_ref = format!("page:{PAGE}");
+    let (_, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_page_comp_hdr", open {"ref": &page_ref}),
+            says("Opened compiled page."),
+        },
+    );
+    say_ok(&core, "Open the page.").await;
+    let page_uid: String = q1(
+        &db,
+        "SELECT uid FROM talk.messages WHERE tool_call_id = 'call_open_page_comp_hdr'",
+        &[],
+    )
+    .await;
+    drop(core);
+
+    let msg_ref = format!("msg:{page_uid}");
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_msg_comp_hdr", open {"ref": &msg_ref}),
+            says("Reopened."),
+            rcall!("call_forget_comp_hdr", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Reopen that page result.").await;
+    has! { &m.requests().last().unwrap().body.to_string(); COMPILE_LEAD, COMPILE_FAKE, FACT_KEPT };
+
+    // Replace compiled_truth before forget runs so the old text is absent from memory.pages.
+    c.batch_execute("BEGIN; SELECT set_config('lina.agent_id', 'alpha', true);")
+        .await
+        .unwrap();
+    c.execute(
+        "SELECT memory.set_compiled($1, 'Updated summary.')",
+        &[&PAGE],
+    )
+    .await
+    .unwrap();
+    c.batch_execute("COMMIT").await.unwrap();
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next_body = m.requests().last().unwrap().body.to_string();
+    lacks! { &next_body; COMPILE_LEAD, COMPILE_FAKE, FACT_GONE };
+    has! { &next_body; FACT_KEPT };
+    drop(core);
+
+    let (restarted, core) = run(&db, rs! { says("Restarted.") });
+    say_ok(&core, "Still there?").await;
+    let restart_body = restarted.requests()[0].body.to_string();
+    lacks! { &restart_body; COMPILE_LEAD, COMPILE_FAKE, FACT_GONE };
+    has! { &restart_body; FACT_KEPT };
+
+    let stored_page: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_page_comp_hdr'",
+        &[],
+    )
+    .await;
+    let stored_page_json: Value = serde_json::from_str(&stored_page).unwrap();
+    let stored_page_text = stored_page_json["text"].as_str().unwrap();
+    lacks! { stored_page_text; COMPILE_LEAD, COMPILE_FAKE, FACT_GONE };
+    has! { stored_page_text; "This item was forgotten.", &format!("[{kept_ref}] "), FACT_KEPT };
+
+    let stored_msg: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE tool_call_id = 'call_open_msg_comp_hdr'",
+        &[],
+    )
+    .await;
+    lacks! { &stored_msg; COMPILE_LEAD, COMPILE_FAKE, FACT_GONE };
+    has! { &stored_msg; FACT_KEPT };
+}

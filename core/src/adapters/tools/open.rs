@@ -87,7 +87,8 @@ const PAGE: &str = "WITH entries AS (
             ) AS off
             WHERE $2 > off.base_off + s.rel_start
                 AND $2 < off.base_off + s.rel_start + s.len
-        ) END AS leading_line
+        ) END AS leading_line,
+        coalesce(length(pb.compiled), 0)::int AS compiled_len
     FROM page_body AS pb";
 
 const GOAL: &str = "SELECT to_char(g.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
@@ -167,6 +168,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     };
     let ctx = (
         needs.turn.agent.clone(),
+        needs.conversation,
         needs.turn.id,
         needs.services.store.clone(),
         disk,
@@ -185,8 +187,17 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         None,
         |args| arg_str(args, "ref").to_owned(),
         ctx,
-        |(agent, turn, store, disk), args, _| async move {
-            open(&store, &agent, reads::Target::Turn(turn), Some(&disk), &args).await
+        |(agent, conversation, turn, store, disk), args, call_id| async move {
+            let conv = conversation.to_string();
+            open(
+                &store,
+                &agent,
+                Some((&conv, &call_id)),
+                reads::Target::Turn(turn),
+                Some(&disk),
+                &args,
+            )
+            .await
         },
     );
 }
@@ -194,6 +205,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 pub(super) async fn open(
     store: &Store,
     agent: &AgentId,
+    call: Option<(&str, &str)>,
     receipt: reads::Target,
     disk: Option<&Disk>,
     args: &Value,
@@ -265,12 +277,30 @@ pub(super) async fn open(
                 line_open(reference, &row, &text, next, verdict.as_ref())
             }
             Target::Span(_) => json!({"ref": reference, "kind": "span", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1), "text": text, "next": next}),
-            Target::Page(_) => {
+            Target::Page(slug) => {
                 // Repeat the originating [line:<id>] header on mid-line continuation slices so forget can identify it without touching kept lines.
-                let shown = row
-                    .get::<_, Option<String>>("leading_line")
-                    .map(|prefix| format!("{prefix}{text}"));
-                let mut p = json!({"ref": reference, "kind": "page", "title": row.get::<_, String>(0), "text": shown.as_deref().unwrap_or(&text), "next": next});
+                let leading_line: Option<String> = row.get("leading_line");
+                let compiled_len: i32 = row.get("compiled_len");
+                let shown = leading_line.as_ref().map(|prefix| format!("{prefix}{text}"));
+                let shown_text = shown.as_deref().unwrap_or(&text);
+                let shown_len = shown_text.chars().count() as i32;
+                let compiled_chars = if leading_line.is_some() {
+                    0
+                } else {
+                    (compiled_len - at).clamp(0, shown_len)
+                };
+                if let Some((conv, call_id)) = call {
+                    crate::talk::record_page_open_bound(
+                        tx,
+                        conv,
+                        call_id,
+                        agent,
+                        slug,
+                        compiled_chars,
+                    )
+                    .await?;
+                }
+                let mut p = json!({"ref": reference, "kind": "page", "title": row.get::<_, String>(0), "text": shown_text, "next": next});
                 if let Some(other) = row.get::<_, Option<String>>("other") {
                     p[if row.get::<_, bool>("is_shared") { "own" } else { "shared" }] = json!(other);
                 }
