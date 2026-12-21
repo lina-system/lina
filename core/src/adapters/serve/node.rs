@@ -847,12 +847,20 @@ fn recorded_cause(kind: &str, engine: bool, report: &Report) -> String {
     }
     if kind == "code"
         && report.cause == Cause::Stopped
-        && let Some(reason @ ("invalid playbook skip" | "missing Steps")) = report.line.as_deref()
+        && report.exit_code == Some(0)
+        && let Some(mut error) = report
+            .line
+            .as_deref()
+            .and_then(goals::kit::steps::StepError::parse)
     {
-        return format!(
-            "stopped: {reason}. Code tasks require implementation steps and a push. \
-             For read-only review, replace this task with kind other and review_of set to the accepted code task number"
-        );
+        if let Some(memo) = report.result.as_deref().and_then(RunResult::parse)
+            && let Err(parsed) = goals::kit::steps::lines(&memo.body)
+            && parsed.reason == error.reason
+            && parsed.entry.is_some()
+        {
+            error.entry = parsed.entry;
+        }
+        return crate::goals::verify::code::playbook_evidence_cause(report.exit_code, &error);
     }
     let readable = report
         .result
@@ -1893,5 +1901,70 @@ mod tests {
             assert_eq!(body["error"]["code"], code);
             assert!(!called.load(Ordering::SeqCst));
         }
+    }
+
+    #[test]
+    fn invalid_playbook_evidence_is_reported_apart_from_stopped_process_failure() {
+        let memo =
+            "result: done\nstands: Edited\nnext: Review\n\nSteps\n- Ran debloat: removed helper";
+        let report = |exit_code, line: Option<&str>, result: Option<&str>| Report {
+            checkpoint: None,
+            resume_error: None,
+            claim: Uuid::nil(),
+            checks: false,
+            cause: Cause::Stopped,
+            incomplete_checkout: false,
+            exit_code,
+            result: result.map(str::to_owned),
+            head: None,
+            limit_until: None,
+            leak: None,
+            line: line.map(str::to_owned),
+            read: Vec::new(),
+            resources: None,
+        };
+        let evidence = recorded_cause(
+            "code",
+            true,
+            &report(Some(0), Some("missing step or detail"), Some(memo)),
+        );
+        let with_entry = recorded_cause(
+            "code",
+            true,
+            &report(
+                Some(0),
+                Some("missing step or detail: Ran debloat: removed helper"),
+                Some(memo),
+            ),
+        );
+        let skip = recorded_cause(
+            "code",
+            false,
+            &report(
+                Some(0),
+                Some("invalid playbook skip"),
+                Some("result: done\nstands: Done\nnext: Review\n"),
+            ),
+        );
+        let unknown = recorded_cause("code", true, &report(Some(0), Some("random stderr"), None));
+        let crashed = recorded_cause(
+            "code",
+            true,
+            &report(Some(1), Some("missing step or detail"), None),
+        );
+        assert_ne!(evidence, crashed);
+        assert_eq!(evidence, with_entry);
+        assert!(evidence.contains("exit 0"), "{evidence}");
+        assert!(evidence.contains("missing step or detail"), "{evidence}");
+        assert!(
+            evidence.contains("Ran debloat: removed helper"),
+            "{evidence}"
+        );
+        assert!(
+            skip.contains("invalid playbook skip") && skip.contains("review_of"),
+            "{skip}"
+        );
+        assert_eq!(unknown, "stopped");
+        assert_eq!(crashed, "stopped");
     }
 }
