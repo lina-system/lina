@@ -168,6 +168,8 @@ fn read(
     Ok(Picture {
         media: format.to_mime_type(),
         bytes,
+        edit_version: None,
+        queued: false,
     })
 }
 

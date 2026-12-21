@@ -764,3 +764,103 @@ async fn windowed_history_attaches_out_of_window_references_and_events_propagate
         "live item card remains in references"
     );
 }
+
+#[tokio::test]
+async fn saving_replacement_image_versions_history_and_revalidates_picture_cache() {
+    let (_db, store, _magpie, core) = setup("talk_queued_edit_image_cache").await;
+    let conv = seed_app_conversation(&store, "alpha").await;
+    let (_, _, msg_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:00 UTC]\n\nFirst image",
+        json!({
+            "input": {"client": "web", "parts": [{"type": "text", "text": "First image"}, {"type": "image"}]},
+            "parts": [{"type": "text", "text": "First image"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,Zmlyc3Q="}}]
+        }),
+    )
+    .await;
+
+    // Queued unedited picture must revalidate rather than cache for an hour.
+    let img_url = format!("{}/alpha/talk/messages/{msg_uid}/images/0", core.agents);
+    let first = client()
+        .get(&img_url)
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), 200);
+    assert_eq!(first.headers()["cache-control"], "private, no-cache");
+    let first_etag = first.headers()["etag"].clone();
+    assert_eq!(first.bytes().await.unwrap().as_ref(), b"first");
+
+    // Hold and save a replacement image at position 0.
+    let hold: Value = post_edit(&core, "alpha", &msg_uid, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let edit_id = hold["edit_id"].as_str().unwrap();
+    let save = post_edit(
+        &core,
+        "alpha",
+        &msg_uid,
+        "save",
+        json!({
+            "edit_id": edit_id,
+            "parts": [
+                {"type": "text", "text": "Second image"},
+                {"type": "image", "url": "data:image/png;base64,c2Vjb25k"}
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(save.status(), 200);
+
+    // History exposes edit_version = 1.
+    let hist: Value = client()
+        .get(format!("{}/alpha/talk", core.agents))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    history_validator().validate(&hist).unwrap();
+    let entry = hist["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == msg_uid)
+        .unwrap();
+    assert_eq!(entry["edit_version"], 1);
+
+    // Unversioned fetch revalidates with the replacement bytes and a new ETag.
+    let unversioned = client()
+        .get(&img_url)
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unversioned.status(), 200);
+    assert_eq!(unversioned.headers()["cache-control"], "private, no-cache");
+    assert_ne!(unversioned.headers()["etag"], first_etag);
+    assert_eq!(unversioned.bytes().await.unwrap().as_ref(), b"second");
+
+    // Exact versioned fetch is immutably cacheable.
+    let versioned = client()
+        .get(format!("{img_url}?v=1"))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(versioned.status(), 200);
+    assert_eq!(
+        versioned.headers()["cache-control"],
+        "private, max-age=3600"
+    );
+    assert_eq!(versioned.bytes().await.unwrap().as_ref(), b"second");
+}

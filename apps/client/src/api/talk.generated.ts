@@ -701,6 +701,8 @@ export interface components {
             };
             /** @description True while a queued owner message is held for editing. */
             edit_held?: boolean;
+            /** @description Monotonic counter incremented on each saved edit to a queued message; pass as v on image fetches to bust caches. */
+            edit_version?: number;
             /** @description On the row that holds the forwarded text of a message only: each piece with where it came from. content is the quoted block the model reads. */
             forwarded?: {
                 date: string | null;
@@ -1131,7 +1133,10 @@ export interface operations {
     };
     getTalkMessageImage: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional edit_version from history to bypass cached copies after a queued message edit. */
+                v?: number;
+            };
             header?: {
                 "If-None-Match"?: components["parameters"]["IfNoneMatch"];
             };
@@ -1148,7 +1153,7 @@ export interface operations {
         responses: {
             200: {
                 headers: {
-                    "Cache-Control"?: "private" | "max-age=3600";
+                    "Cache-Control"?: "private, max-age=3600" | "private, no-cache";
                     ETag?: string;
                     [name: string]: unknown;
                 };

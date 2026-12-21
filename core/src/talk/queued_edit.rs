@@ -140,6 +140,12 @@ fn typed_text(input: Option<&Value>) -> Option<String> {
 }
 
 fn merge_native(existing: Option<Value>, parts: Option<Value>, input: &Input) -> Option<Value> {
+    let next_version = existing
+        .as_ref()
+        .and_then(|v| v.get("edit_version"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        + 1;
     let mut members = match existing {
         Some(Value::Object(map)) => map,
         _ => Map::new(),
@@ -152,6 +158,7 @@ fn merge_native(existing: Option<Value>, parts: Option<Value>, input: &Input) ->
             members.extend(map);
         }
     }
+    members.insert("edit_version".into(), json!(next_version));
     (!members.is_empty()).then_some(Value::Object(members))
 }
 

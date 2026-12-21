@@ -36,7 +36,7 @@ export function pastedPreview(text: string): string {
 /** What a sent message shows under its words: from what was sent, or from the history's `parts`. */
 export type Shown =
   | { readonly kind: "sent-picture"; readonly url: string }
-  | { readonly kind: "kept-picture"; readonly message: string; readonly position: number }
+  | { readonly kind: "kept-picture"; readonly message: string; readonly position: number; readonly version?: number }
   | { readonly kind: "reference"; readonly reference: "file" | "url"; readonly target: string }
   | { readonly kind: "view"; readonly id: string }
   | { readonly kind: "file"; readonly name: string }
@@ -51,7 +51,9 @@ export const shownOfSent = (attached: Attached): Shown[] => [
 export function shownOfHistory(message: AgentTalkHistory["messages"][number]): Shown[] {
   let position = 0;
   return (message.parts ?? []).map((part): Shown => {
-    if (part.type === "image" || part.type === "screen_capture") return { kind: "kept-picture", message: message.id, position: position++ };
+    if (part.type === "image" || part.type === "screen_capture") return message.edit_version === undefined
+      ? { kind: "kept-picture", message: message.id, position: position++ }
+      : { kind: "kept-picture", message: message.id, position: position++, version: message.edit_version };
     if (part.type === "file") return { kind: "file", name: part.name };
     if (part.type === "pasted") return { kind: "pasted", preview: pastedPreview(part.preview ?? part.source ?? "pasted") };
     // A view is named by its id (lina#26), which is never shown: the chip says only that the message is about a view.
@@ -203,19 +205,22 @@ export function ReferenceList({ entries, active, onActive, onChoose }: { entries
   );
 }
 
-function KeptPicture({ agent, message, position, number }: { agent: string; message: string; position: number; number: number }) {
+function KeptPicture({ agent, message, position, version, number }: { agent: string; message: string; position: number; version?: number; number: number }) {
   const { store } = useApp(), [shown, setShown] = useState<string | "failed" | null>(null);
   useEffect(() => {
     const abort = new AbortController();
     let release: (() => void) | null = null;
     setShown(null);
-    void store.source.talkImage(agent, message, position, abort.signal).then((image) => {
+    const fetched = version === undefined
+      ? store.source.talkImage(agent, message, position, abort.signal)
+      : store.source.talkImage(agent, message, position, abort.signal, version);
+    void fetched.then((image) => {
       if (abort.signal.aborted) { if (image.ok) image.release(); return; }
       if (image.ok) release = image.release;
       setShown(image.ok ? image.url : "failed");
     });
     return () => { abort.abort(); release?.(); };
-  }, [store, agent, message, position]);
+  }, [store, agent, message, position, version]);
   if (shown === "failed") return <span class="talk-picture is-failed" role="img" aria-label={W.talkPictureFailed} data-testid="talk-picture-failed" />;
   if (shown === null) return <span class="talk-picture is-loading" role="img" aria-label={W.loading} aria-busy="true" data-testid="talk-picture-loading" />;
   return <img class="talk-picture" src={shown} alt={W.talkSentPicture(number)} decoding="async" data-testid="talk-picture" />;
@@ -230,7 +235,7 @@ export function SentAttachments({ agent, shown }: { agent: string | null; shown:
         <div class="talk-pictures">
           {pictures.map((each, index) => each.kind === "sent-picture"
             ? <img key={index} class="talk-picture" src={each.url} alt={W.talkSentPicture(index + 1)} data-testid="talk-picture" />
-            : each.kind === "kept-picture" && agent !== null ? <KeptPicture key={`${each.message}:${each.position}`} agent={agent} message={each.message} position={each.position} number={index + 1} /> : null)}
+            : each.kind === "kept-picture" && agent !== null ? <KeptPicture key={`${each.message}:${each.position}:${each.version ?? 0}`} agent={agent} message={each.message} position={each.position} version={each.version} number={index + 1} /> : null)}
         </div>
       ) : null}
       {chips.length ? (

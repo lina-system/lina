@@ -1537,12 +1537,14 @@ async fn stopped(mut stops: Stops, agent: AgentId) {
     }
 }
 
-/// A message's picture never changes, so the browser may keep it for as long as it keeps an agent's avatar.
+/// An unedited picture of a non-queued message never changes; queued or edited unversioned reads revalidate.
 const PICTURE_CACHE: &str = "private, max-age=3600";
+const PICTURE_REVALIDATE: &str = "private, no-cache";
 
 async fn picture(
     State(app): AppState,
     Path((agent, message, position)): Path<(String, String, String)>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Res {
     let missing =
@@ -1553,12 +1555,18 @@ async fn picture(
         .await
         .map_err(Refusal::store)?
         .ok_or_else(missing)?;
+    let v = query(&uri, "v");
+    let cache = match (picture.edit_version, picture.queued) {
+        (Some(ver), _) if v.as_deref() == Some(ver.to_string().as_str()) => PICTURE_CACHE,
+        (Some(_), _) | (None, true) => PICTURE_REVALIDATE,
+        (None, false) => PICTURE_CACHE,
+    };
     Ok(tagged_bytes(
         &headers,
         etag_hash(picture.bytes.as_slice()),
         picture.media,
         picture.bytes,
-        Some(PICTURE_CACHE),
+        Some(cache),
     ))
 }
 
