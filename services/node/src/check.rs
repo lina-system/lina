@@ -91,7 +91,7 @@ pub enum Target {
     ContainerUnavailable,
 }
 
-const CHECK_OWNER_MIN_TTL_SECS: i64 = 180;
+pub(crate) const CHECK_OWNER_MIN_TTL_SECS: i64 = 180;
 
 pub async fn finish(
     core: &Core,

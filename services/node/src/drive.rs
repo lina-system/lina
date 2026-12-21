@@ -1788,7 +1788,14 @@ pub async fn drive(
             return None;
         }
     };
-    let owner = match Owner::for_run(given.run, given.goal, limits.wall)
+    // Cover preparation, execution, final push, and post-run checking so the sweeper does not
+    // reclaim an active run's warm volume or temp folder before checks finish.
+    let owner_ttl = limits
+        .wall
+        .saturating_mul(2)
+        .saturating_add(PUSH_LIMIT)
+        .saturating_add(Duration::from_secs(check::CHECK_OWNER_MIN_TTL_SECS as u64));
+    let owner = match Owner::for_run(given.run, given.goal, owner_ttl)
         .map(|o| o.with_node(node_id_for_folder(&node_root)))
     {
         Ok(owner) => owner,

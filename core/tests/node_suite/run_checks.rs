@@ -614,6 +614,28 @@ async fn container_slot_runs_command_checks_in_the_pinned_image_without_node_sta
             "missing `{expected}` in `{create_line}`"
         );
     }
+    let slot_prefix = format!("create --name lina-slot-{}", run.0);
+    let slot_line = run_log
+        .lines()
+        .find(|line| line.starts_with(&slot_prefix))
+        .unwrap_or_else(|| panic!("expected slot container create in log:\n{run_log}"));
+    let label_expires = |line: &str| -> i64 {
+        line.split("--label lina.expires=")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let slot_expires = label_expires(slot_line);
+    let check_expires = label_expires(create_line);
+    assert_eq!(check_expires, slot_expires);
+    assert!(
+        slot_expires >= super::slot::unix_now() + 600 + 180,
+        "slot_expires={slot_expires}"
+    );
     assert!(
         !create_line.contains("-e PATH="),
         "check container must inherit image PATH: {create_line}"
