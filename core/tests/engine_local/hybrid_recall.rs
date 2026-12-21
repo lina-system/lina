@@ -746,11 +746,12 @@ async fn held_embedding_across_active_index_switch_retries_without_mixing_models
     let (began_tx, began_rx) = tokio::sync::oneshot::channel();
     let began_tx = std::sync::Mutex::new(Some(began_tx));
     let (release_tx, release_rx) = mpsc::channel();
+    let release_rx = std::sync::Mutex::new(release_rx);
     let held_once = std::sync::atomic::AtomicBool::new(false);
     let gateway = Magpie::concurrent(|_| {
         panic!("StandIn should not send chat completions to the mock gateway")
     });
-    gateway.embeddings_asked(move |body, text| {
+    gateway.embeddings_concurrent(move |body, text| {
         let model = body["model"].as_str().unwrap().to_owned();
         let width = body["dimensions"].as_u64().unwrap() as usize;
         if model == "previous" {
@@ -762,7 +763,7 @@ async fn held_embedding_across_active_index_switch_retries_without_mixing_models
                 if let Some(tx) = began_tx.lock().unwrap().take() {
                     let _ = tx.send(());
                 }
-                let _ = release_rx.recv_timeout(WAIT);
+                let _ = release_rx.lock().unwrap().recv_timeout(WAIT);
             }
             Embed::Vector(basis(width, 0))
         } else {
