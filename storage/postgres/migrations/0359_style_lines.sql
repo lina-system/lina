@@ -62,7 +62,7 @@ CREATE TABLE memory.style_lines (
     statement text,
     behavior_code text CHECK (
         behavior_code IS NULL
-        OR behavior_code IN ('brief_replies', 'detailed_replies', 'avoid_lists', 'follow_up_questions')
+        OR behavior_code IN ('brief_replies', 'detailed_replies', 'follow_up_questions')
     ),
     statement_hash text NOT NULL CHECK (btrim(statement_hash) <> ''),
     context_goal text NOT NULL DEFAULT 'any' CHECK (context_goal IN ('any', 'goal_running', 'no_goal')),

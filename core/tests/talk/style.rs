@@ -116,7 +116,7 @@ async fn style_correction_captures_candidate_adopts_through_gate_places_after_ru
     assert!(!first_sys.contains(style::HEADING));
 
     // 2. Seed two additional conversations on a second day for the spoken style line -> adopts.
-    //    Also seed a behavioral signal (unanswered list -> AvoidLists) in 1 conversation (stays candidate)
+    //    Also seed a behavioral signal (BriefReplies) in 1 conversation (stays candidate)
     //    vs 3 conversations across 2 days (adopts as fixed core sentence only).
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let alpha = AgentId::new("alpha");
@@ -189,14 +189,14 @@ async fn style_correction_captures_candidate_adopts_through_gate_places_after_ru
                 )
                 .await?;
             }
-            // One unanswered-list signal stays candidate; three across 2+ days adopt as fixed sentence.
+            // One BriefReplies signal stays candidate; three across 2+ days adopt as fixed sentence.
             for (idx, (conv, uid, ts)) in seeded.iter().enumerate() {
                 let rec = style::record_behavior_evidence(
                     tx,
                     "owner",
                     *conv,
                     uid,
-                    BehaviorCode::AvoidLists,
+                    BehaviorCode::BriefReplies,
                     ctx_evening,
                     1,
                     Some(&ts[..10]),
@@ -353,7 +353,7 @@ async fn style_correction_captures_candidate_adopts_through_gate_places_after_ru
     say_ok(&core, "One more question.").await;
     let after_forget = sys(m.requests().last().unwrap()).to_owned();
     assert!(!after_forget.contains("Just give me the answer."));
-    assert!(after_forget.contains(BehaviorCode::AvoidLists.fixed_sentence()));
+    assert!(after_forget.contains(BehaviorCode::BriefReplies.fixed_sentence()));
 }
 
 #[tokio::test]
@@ -397,7 +397,7 @@ async fn short_owner_reply_to_long_assistant_reply_records_behavior_candidate_au
 }
 
 #[tokio::test]
-async fn delayed_reply_to_bulleted_list_is_not_recorded_as_avoid_lists() {
+async fn delayed_reply_to_bulleted_list_records_detailed_and_follow_up_signals() {
     let list_reply = "Here are the options:\n- Option A: keep the current schedule.\n- Option B: shift to Tuesday.\nWhich works better?";
     let detailed = "Let's review both carefully: Option A fits my morning meetings on Monday, whereas Option B gives the team another full day to send their draft notes before we decide together.";
     let r = rs! {
@@ -424,6 +424,5 @@ async fn delayed_reply_to_bulleted_list_is_not_recorded_as_avoid_lists() {
         .into_iter()
         .map(|row| row.get(0))
         .collect();
-    assert!(!codes.iter().any(|c| c == "avoid_lists"));
     assert_eq!(codes, vec!["detailed_replies", "follow_up_questions"]);
 }

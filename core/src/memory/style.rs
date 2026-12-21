@@ -2,8 +2,8 @@
 //!
 //! Spoken style lines keep the person's own sentence(s) verbatim (verified via `own_words`), with
 //! applicability kept as structured context fields rendered in fixed wording. Behavioral observations
-//! (such as short replies to long ones or no answer to a list) never carry model-written text: they
-//! store a fixed `BehaviorCode` rendered only as one of the core's fixed sentences.
+//! (such as short replies to long ones or long replies to a question back) never carry model-written
+//! text: they store a fixed `BehaviorCode` rendered only as one of the core's fixed sentences.
 //!
 //! Adoption uses the same episode gate as tastes (`world.tastes`, #96): 3+ independent conversations
 //! over 2+ distinct days with no contrary conversation promote `candidate -> adopted`. Forgetting a
@@ -36,15 +36,13 @@ pub const MAX_STATEMENT_CHARS: usize = 300;
 pub enum BehaviorCode {
     BriefReplies,
     DetailedReplies,
-    AvoidLists,
     FollowUpQuestions,
 }
 
 impl BehaviorCode {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 3] = [
         Self::BriefReplies,
         Self::DetailedReplies,
-        Self::AvoidLists,
         Self::FollowUpQuestions,
     ];
 
@@ -52,7 +50,6 @@ impl BehaviorCode {
         match self {
             Self::BriefReplies => "brief_replies",
             Self::DetailedReplies => "detailed_replies",
-            Self::AvoidLists => "avoid_lists",
             Self::FollowUpQuestions => "follow_up_questions",
         }
     }
@@ -61,7 +58,6 @@ impl BehaviorCode {
         match self {
             Self::BriefReplies => "Keep replies brief.",
             Self::DetailedReplies => "Give fuller, more conversational replies.",
-            Self::AvoidLists => "Prefer prose over bulleted lists.",
             Self::FollowUpQuestions => "Feel free to ask a follow-up question back.",
         }
     }
@@ -70,7 +66,6 @@ impl BehaviorCode {
         match raw {
             "brief_replies" => Self::BriefReplies,
             "detailed_replies" => Self::DetailedReplies,
-            "avoid_lists" => Self::AvoidLists,
             "follow_up_questions" => Self::FollowUpQuestions,
             other => panic!("DB CHECK enforces behavior_code, got {other:?}"),
         }
@@ -421,8 +416,8 @@ pub async fn record_said_evidence(
     Ok(decode_recorded(row))
 }
 
-/// Records a behavioral style observation (such as short replies to long messages or unanswered
-/// lists) using a core-owned `BehaviorCode` only — never model-authored prose.
+/// Records a behavioral style observation (such as short replies to long messages or long replies
+/// to a question back) using a core-owned `BehaviorCode` only — never model-authored prose.
 #[expect(
     clippy::too_many_arguments,
     reason = "maps directly to validated parameters of memory.record_style_evidence"
@@ -504,22 +499,6 @@ pub async fn section_is_fresh(
     Ok(true)
 }
 
-/// Returns whether an assistant reply contains a markdown bulleted or numbered list.
-pub fn has_list(text: &str) -> bool {
-    let items = text
-        .lines()
-        .filter(|line| {
-            let trimmed = line.trim_start();
-            trimmed.starts_with("- ")
-                || trimmed.starts_with("* ")
-                || trimmed.split_once(". ").is_some_and(|(num, _)| {
-                    !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit())
-                })
-        })
-        .count();
-    items >= 2
-}
-
 /// Returns whether an assistant reply ends by asking the person a question back.
 pub fn asks_question(text: &str) -> bool {
     text.trim_end().ends_with('?') || text.trim_end().ends_with('？')
@@ -529,28 +508,18 @@ pub fn asks_question(text: &str) -> bool {
 /// Never reads or stores model-generated text.
 pub fn observe_answer(
     prev_reply_chars: usize,
-    prev_reply_had_list: bool,
     prev_reply_asked_question: bool,
-    person_reply_chars: Option<usize>,
+    person_reply_chars: usize,
 ) -> Vec<(BehaviorCode, i16)> {
     let mut signals = Vec::new();
-    match person_reply_chars {
-        None => {
-            if prev_reply_had_list {
-                signals.push((BehaviorCode::AvoidLists, 1));
-            }
-        }
-        Some(len) => {
-            if prev_reply_chars >= 400 && len <= 40 {
-                signals.push((BehaviorCode::BriefReplies, 1));
-                signals.push((BehaviorCode::DetailedReplies, -1));
-            }
-            if prev_reply_asked_question && len >= 120 {
-                signals.push((BehaviorCode::FollowUpQuestions, 1));
-                signals.push((BehaviorCode::DetailedReplies, 1));
-                signals.push((BehaviorCode::BriefReplies, -1));
-            }
-        }
+    if prev_reply_chars >= 400 && person_reply_chars <= 40 {
+        signals.push((BehaviorCode::BriefReplies, 1));
+        signals.push((BehaviorCode::DetailedReplies, -1));
+    }
+    if prev_reply_asked_question && person_reply_chars >= 120 {
+        signals.push((BehaviorCode::FollowUpQuestions, 1));
+        signals.push((BehaviorCode::DetailedReplies, 1));
+        signals.push((BehaviorCode::BriefReplies, -1));
     }
     signals
 }
@@ -653,24 +622,20 @@ mod tests {
     #[test]
     fn observe_answer_emits_only_fixed_behavior_codes() {
         assert_eq!(
-            observe_answer(500, false, false, Some(12)),
+            observe_answer(500, false, 12),
             vec![
                 (BehaviorCode::BriefReplies, 1),
                 (BehaviorCode::DetailedReplies, -1),
             ]
         );
         assert_eq!(
-            observe_answer(200, true, false, None),
-            vec![(BehaviorCode::AvoidLists, 1)]
-        );
-        assert_eq!(
-            observe_answer(180, false, true, Some(180)),
+            observe_answer(180, true, 180),
             vec![
                 (BehaviorCode::FollowUpQuestions, 1),
                 (BehaviorCode::DetailedReplies, 1),
                 (BehaviorCode::BriefReplies, -1),
             ]
         );
-        assert!(observe_answer(100, false, false, Some(50)).is_empty());
+        assert!(observe_answer(100, false, 50).is_empty());
     }
 }

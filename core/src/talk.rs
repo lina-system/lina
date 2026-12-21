@@ -531,14 +531,12 @@ pub(crate) async fn observe_style_reply(
         return Ok(());
     };
     let prev_content: String = prev_row.get(0);
-    let prev_had_list = crate::memory::style::has_list(&prev_content);
     let prev_asked_q = crate::memory::style::asks_question(&prev_content);
-    // Preserve delayed replies as answers instead of treating cache expiry as an unanswered list.
+    // Preserve delayed replies as answers rather than treating idle expiry as unanswered.
     let signals = crate::memory::style::observe_answer(
         prev_content.chars().count(),
-        prev_had_list,
         prev_asked_q,
-        Some(owner_text.chars().count()),
+        owner_text.chars().count(),
     );
     if signals.is_empty() {
         return Ok(());
