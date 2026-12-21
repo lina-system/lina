@@ -992,12 +992,16 @@ fn matches_decisive_source(
     expected_versions: &BTreeMap<String, String>,
 ) -> bool {
     let want_ver = expected_versions.get(target).map(String::as_str);
+    let target_canonical = by_id
+        .get(target)
+        .and_then(|s| s.canonical_id.as_deref())
+        .unwrap_or(target);
     decision.supporting_refs.iter().any(|sid| {
-        let matched = sid == target
-            || by_id
-                .get(sid.as_str())
-                .and_then(|s| s.canonical_id.as_deref())
-                == Some(target);
+        let sid_canonical = by_id
+            .get(sid.as_str())
+            .and_then(|s| s.canonical_id.as_deref())
+            .unwrap_or(sid.as_str());
+        let matched = sid == target || sid_canonical == target_canonical;
         if !matched {
             return false;
         }
@@ -1007,6 +1011,7 @@ fn matches_decisive_source(
                 .source_versions
                 .get(sid)
                 .or_else(|| decision.source_versions.get(target))
+                .or_else(|| decision.source_versions.get(target_canonical))
                 .is_some_and(|got| got == wv),
         }
     })
@@ -1257,9 +1262,18 @@ fn score_single_run(
                     .iter()
                     .map(String::as_str)
                     .collect();
+                let withdrawn_canonicals: BTreeSet<&str> = withdrawn
+                    .iter()
+                    .filter_map(|wid| by_id.get(wid).and_then(|s| s.canonical_id.as_deref()))
+                    .collect();
                 let post_sources: Vec<SourceItem> = panel_sources
                     .iter()
-                    .filter(|s| !withdrawn.contains(s.source_id.as_str()))
+                    .filter(|s| {
+                        !withdrawn.contains(s.source_id.as_str())
+                            && !withdrawn.contains(s.canonical_id.as_str())
+                            && !withdrawn_canonicals.contains(s.source_id.as_str())
+                            && !withdrawn_canonicals.contains(s.canonical_id.as_str())
+                    })
                     .map(|s| {
                         // Grant the synthesis viewer access to surviving sources only;
                         // round-1 BlindContext access stays strictly scoped to participants.

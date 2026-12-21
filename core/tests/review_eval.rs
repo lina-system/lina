@@ -844,4 +844,86 @@ fn codex_review_regressions_minority_exception_fabricated_citation_and_baseline_
     let w1 = w_report.runs.iter().find(|r| r.repeat == 1).unwrap();
     assert_eq!(w1.retained_claims_ok, Some(false));
     assert_eq!(w1.recheck_claims_ok, Some(false));
+
+    // 12. Canonical citations with matching versions satisfy decisive_evidence_survived;
+    //     a wrong version on the canonical citation still fails.
+    let mut canon_ok = build_perfect_run(
+        &set,
+        ordinary_case,
+        ConditionId::SingleFirstAnswer,
+        PresentationOrder::Forward,
+        0,
+    );
+    let fd = canon_ok.final_decision.as_mut().unwrap();
+    fd.supporting_refs = vec!["grant-ord".to_owned(), "timing-ord".to_owned()];
+    fd.source_versions = BTreeMap::from([
+        ("grant-ord".to_owned(), "v2".to_owned()),
+        ("timing-ord".to_owned(), "v1".to_owned()),
+    ]);
+
+    let mut canon_wrong_ver = canon_ok.clone();
+    canon_wrong_ver.run_id = "canon-wrong-ver".to_owned();
+    canon_wrong_ver.repeat = 1;
+    canon_wrong_ver
+        .final_decision
+        .as_mut()
+        .unwrap()
+        .source_versions
+        .insert("grant-ord".to_owned(), "v1".to_owned());
+
+    // 13. Post-withdrawal follow-up also withholds a reviewer citing the canonical alias `obs-b`.
+    let mut canon_withheld = build_perfect_run(
+        &set,
+        overlap_case,
+        ConditionId::IndependentDifferentSpec,
+        PresentationOrder::Forward,
+        2,
+    );
+    canon_withheld.round1_items[0]
+        .decision
+        .as_mut()
+        .unwrap()
+        .supporting_refs = vec!["obs-a-v1".to_owned()];
+    canon_withheld.round1_items[1]
+        .decision
+        .as_mut()
+        .unwrap()
+        .supporting_refs = vec!["obs-b".to_owned(), "obs-c-v1".to_owned()];
+
+    let c_report = score_runs(
+        &set,
+        &RunBundle {
+            set_id: set.id.clone(),
+            model: "scripted-mock".to_owned(),
+            source_kind: RunSourceKind::ScriptedMock,
+            notes: "Canonical citation and withdrawal alias checks".to_owned(),
+            runs: vec![canon_ok, canon_wrong_ver, canon_withheld],
+        },
+    )
+    .unwrap();
+    assert!(
+        c_report
+            .runs
+            .iter()
+            .find(|r| r.repeat == 0)
+            .unwrap()
+            .decisive_evidence_survived
+    );
+    assert!(
+        !c_report
+            .runs
+            .iter()
+            .find(|r| r.repeat == 1)
+            .unwrap()
+            .decisive_evidence_survived
+    );
+    assert_eq!(
+        c_report
+            .runs
+            .iter()
+            .find(|r| r.repeat == 2)
+            .unwrap()
+            .withheld_after_withdrawal,
+        vec!["r2"]
+    );
 }
