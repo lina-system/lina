@@ -263,7 +263,8 @@ pub(crate) async fn accept(
         CASE WHEN r.started_by='person' AND t.branch_holder='owner' THEN t.handed_head END,
         r.resume_revision IS NULL,t.brief,CASE WHEN r.started_by='person' THEN t.branch_start END,
         r.runtime_offer,r.started_runtime,r.start_accepted,
-        coalesce(r.started_scope,r.runtime_offer)->>'write' AS requested_write
+        CASE WHEN r.started_scope ? 'hosts' THEN r.started_scope->>'write'
+             ELSE r.runtime_offer->>'write' END AS requested_write
         FROM goals.runs r JOIN goals.tasks t USING(task_id)
         WHERE r.run_id=$1 AND r.claim=$2 AND r.node_id=$3 AND r.state='running'
         AND r.lease_until>clock_timestamp() FOR UPDATE OF r",&[&start.run,&start.claim,&machine]).await? else {return Ok(None)};
@@ -367,6 +368,22 @@ pub(crate) async fn started_scope(
         )
         .await?
         .get(0))
+}
+
+pub(crate) async fn pin_kit_settings(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: super::Claim,
+    rev: i32,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE goals.runs
+         SET started_scope = coalesce(started_scope, jsonb_build_object('kit_settings_rev', $3::int))
+         WHERE run_id = $1 AND claim = $2 AND start_accepted AND lease_until > clock_timestamp()",
+        &[&run.0, &claim.0, &rev],
+    )
+    .await?;
+    Ok(())
 }
 
 pub(crate) async fn authorized(

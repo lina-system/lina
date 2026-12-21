@@ -568,6 +568,9 @@ async fn give(
             goals::run_unstarted(tx, claimed.run, claimed.claim, KIT_CHANGED).await?;
             return Ok(None);
         }
+        if let Some(rev) = kit_settings_rev {
+            goals::runtime::pin_kit_settings(tx, claimed.run, claimed.claim, rev).await?;
+        }
         if task == guidance::Task::Other
             && let Some(folder) = folder
         {
@@ -1543,7 +1546,26 @@ async fn poll(
             if let Some(rev) = given.kit_settings_rev {
                 access["kit_settings_rev"] = serde_json::json!(rev);
             }
-            let Some(original)=app.shared(async |tx|Ok(tx.query_opt("UPDATE goals.runs SET started_scope=coalesce(started_scope,$3) WHERE run_id=$1 AND claim=$2 AND start_accepted AND lease_until>clock_timestamp() RETURNING started_scope",&[&given.run,&given.claim,&access]).await?.map(|row|row.get::<_,serde_json::Value>(0)))).await? else {return Err(stale_claim())};
+            let Some(original) = app
+                .shared(async |tx| {
+                    Ok(tx
+                        .query_opt(
+                            "UPDATE goals.runs SET started_scope = CASE
+                                WHEN started_scope IS NULL THEN $3
+                                WHEN started_scope ? 'hosts' THEN started_scope
+                                ELSE $3 || started_scope
+                            END
+                            WHERE run_id=$1 AND claim=$2 AND start_accepted AND lease_until>clock_timestamp()
+                            RETURNING started_scope",
+                            &[&given.run, &given.claim, &access],
+                        )
+                        .await?
+                        .map(|row| row.get::<_, serde_json::Value>(0)))
+                })
+                .await?
+            else {
+                return Err(stale_claim());
+            };
             if original["write"] != access["write"] {
                 given.write = None;
             }

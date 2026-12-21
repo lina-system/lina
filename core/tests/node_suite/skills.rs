@@ -792,6 +792,106 @@ async fn owner_kit_settings_pin_revision_across_changes_revoke_immediately_and_s
         .unwrap_or_else(|| panic!("expected redelivered run package: {redelivered}"));
     assert!(redelivered_prompt.contains(v1_source) && !redelivered_prompt.contains(v2_source));
 
+    // Simulate the mid-Start window where `give` pinned `kit_settings_rev: 1` before `poll`
+    // finalized `write`/`hosts`, then save r2: a concurrent Start must keep r1, preserve
+    // `runtime_offer.write`, and merge `write`/`hosts` without overwriting `kit_settings_rev`.
+    let (task_id, node_id, goal_id): (uuid::Uuid, uuid::Uuid, uuid::Uuid) =
+        shared(&owner_a.store, async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT r.task_id, r.node_id, t.goal_id
+                     FROM goals.runs r JOIN goals.tasks t USING (task_id)
+                     WHERE r.run_id = $1",
+                    &[&r1_res.0],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1), row.get(2)))
+        })
+        .await;
+    let agent = lina_core::store::AgentId::new("alpha");
+    owner_a
+        .store
+        .scoped(&agent, async |tx| {
+            let new = goals::NewTodo {
+                goal: Some(goals::GoalId(goal_id)),
+                task: Some(TaskId(task_id)),
+                what: "Write output",
+                why: "test write grant",
+                recommend: "",
+                material: "",
+                once_key: None,
+                options: &["approve".to_owned(), "reject".to_owned()],
+                due: None,
+                judgement: true,
+                held: false,
+                opened_by: goals::OpenedBy::Agent,
+            };
+            let todo = goals::todo_open(tx, &agent, new).await?.unwrap();
+            let write = lina_core::permissions::write_grant::Write {
+                node: node_id,
+                target: "/srv/out".to_owned(),
+            };
+            lina_core::permissions::write_grant::ask(tx, &agent, todo.0, task_id, &write).await?;
+            lina_core::permissions::write_grant::card_ended(tx, todo.0, true).await?;
+            lina_core::permissions::write_grant::take(tx, task_id, r1_res.0, node_id).await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (owner_conn, owner_bg) =
+        tokio_postgres::connect(&owner_a._db.owner_dsn(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+    tokio::spawn(owner_bg);
+    owner_conn
+        .execute(
+            "UPDATE goals.runs
+             SET started_scope = jsonb_build_object('kit_settings_rev', 1),
+                 runtime_offer = runtime_offer || jsonb_build_object('write', '/srv/out')
+             WHERE run_id = $1",
+            &[&r1_res.0],
+        )
+        .await
+        .unwrap();
+    let mid_start = node_a
+        .client
+        .post(format!("{}/poll", node_a.base))
+        .bearer_auth(&node_a.token)
+        .json(&json!({
+            "start": {
+                "run": r1_res.0,
+                "claim": redeliver_start.1,
+                "observed": redeliver_start.0
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let mid_prompt = mid_start["run"]["worker"]["system_prompt"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected mid-Start run package: {mid_start}"));
+    assert!(mid_prompt.contains(v1_source) && !mid_prompt.contains(v2_source));
+    assert_eq!(mid_start["run"]["write"], json!("/srv/out"));
+    let merged_scope: Value = shared(&owner_a.store, async |tx| {
+        Ok(tx
+            .query_one(
+                "SELECT started_scope FROM goals.runs WHERE run_id = $1",
+                &[&r1_res.0],
+            )
+            .await?
+            .get(0))
+    })
+    .await;
+    assert_eq!(
+        merged_scope,
+        json!({"write": "/srv/out", "hosts": [], "kit_settings_rev": 1})
+    );
+
     finish_and_verify(
         &owner_a,
         r1_res,
