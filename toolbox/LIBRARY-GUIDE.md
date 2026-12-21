@@ -1,8 +1,8 @@
-# How to write entries for the workflow library
+# How to write entries for Larnax
 
 [한국어](LIBRARY-GUIDE.ko.md) · [How LINA gets work done](../docs/WORKFLOWS.md) · [Built-in library](../docs/ARCHITECTURE.md#library)
 
-Use this design guide when you add or combine library entries. The categories and examples describe choices for authors. They imply no installed capability or fixed menu. See the [library overview](README.md) for the current layout.
+Use this design guide when you add or combine entries in Larnax. The categories and examples describe choices for authors. They imply no installed capability or fixed menu. See the [library overview](README.md) for the current layout.
 
 ## Separate the requests in a message
 

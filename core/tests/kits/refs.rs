@@ -8,7 +8,7 @@ use lina_core::kits;
 use lina_core::kits::refs::{Impact, Library};
 
 fn library() -> Library {
-    Library::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../library")).unwrap()
+    Library::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox")).unwrap()
 }
 
 fn made(pages: &[(&str, &str)]) -> Library {
@@ -62,13 +62,13 @@ fn a_reference_to_a_skill_that_is_gone_or_never_given_is_broken() {
 fn a_shared_principle_reaches_the_kits_that_hold_it_and_their_checks() {
     let library = library();
     let impact = |skill: &str| {
-        let path = format!("library/skills/{skill}/SKILL.md");
+        let path = format!("toolbox/skills/{skill}/SKILL.md");
         library.impact(&[&path], kits::bundled())
     };
     let shared = impact("principle-prove-it-works");
     assert_eq!(reached(&shared), ["code", "operations", "other"]);
     assert!(shared.skills.contains("operations-change"), "{shared:?}");
-    let check = "library/skills/operations-health/scripts/check.mjs";
+    let check = "toolbox/skills/operations-health/scripts/check.mjs";
     assert!(shared.checks.contains(check), "{shared:?}");
     assert!(shared.everything.is_empty(), "{shared:?}");
 
@@ -79,10 +79,21 @@ fn a_shared_principle_reaches_the_kits_that_hold_it_and_their_checks() {
 }
 
 #[test]
+fn a_diff_across_the_toolbox_move_keeps_the_same_impact() {
+    let library = library();
+    let current = "toolbox/skills/sourcechk/SKILL.md";
+    let removed = "library/skills/sourcechk/SKILL.md";
+    let impact = library.impact(&[current], kits::bundled());
+    assert_eq!(reached(&impact), ["code", "research"]);
+    assert_eq!(library.impact(&[removed], kits::bundled()), impact);
+    assert_eq!(library.impact(&[removed, current], kits::bundled()), impact);
+}
+
+#[test]
 fn a_manifest_reaches_its_kit_and_the_one_that_lists_the_rest() {
-    let impact = library().impact(&["library/kits/image/manifest.yaml"], kits::bundled());
+    let impact = library().impact(&["toolbox/kits/image/manifest.yaml"], kits::bundled());
     assert_eq!(reached(&impact), ["code", "image"]);
-    let sample = library().impact(&["library/kits/image/config.sample.yaml"], kits::bundled());
+    let sample = library().impact(&["toolbox/kits/image/config.sample.yaml"], kits::bundled());
     assert_eq!(reached(&sample), ["image"]);
 }
 
@@ -92,8 +103,8 @@ fn a_change_whose_readers_cannot_be_told_reaches_everything() {
     for path in [
         "agents/prompts/base/how-lina-works.md",
         "agents/prompts/workers/lead.md",
-        "library/scenarios/new.yaml",
-        "library/skills",
+        "toolbox/scenarios/new.yaml",
+        "toolbox/skills",
     ] {
         let impact = library.impact(&[path], kits::bundled());
         assert_eq!(reached(&impact), every_kit(), "{path}");
@@ -112,7 +123,7 @@ fn a_page_that_builds_paths_from_a_placeholder_counts_as_naming_the_changed_skil
         ("skills/above/SKILL.md", "Start with **open**."),
         ("skills/apart/SKILL.md", "Nothing here."),
     ]);
-    let impact = library.impact(&["library/skills/tdd/SKILL.md"], kits::bundled());
+    let impact = library.impact(&["toolbox/skills/tdd/SKILL.md"], kits::bundled());
     let skills = ["above", "open", "tdd"].map(str::to_owned);
     assert_eq!(impact.skills, BTreeSet::from(skills));
 }
@@ -123,7 +134,7 @@ fn a_removed_skill_still_reaches_the_pages_that_name_it() {
         ("skills/caller/SKILL.md", "Then run **retired**."),
         ("kits/code/adapter.md", "Skip `retired`."),
     ]);
-    let impact = library.impact(&["library/skills/retired/SKILL.md"], kits::bundled());
+    let impact = library.impact(&["toolbox/skills/retired/SKILL.md"], kits::bundled());
     assert!(impact.skills.contains("caller"), "{impact:?}");
     assert!(impact.pages.contains("kits/code/adapter.md"), "{impact:?}");
 }
@@ -139,7 +150,7 @@ fn each_of_the_24_principles_has_a_description_and_a_body() {
     assert_eq!(principles.len(), 24);
     for (name, line) in principles {
         assert!(!line.trim().is_empty(), "{name} has no description");
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
         let page = std::fs::read_to_string(root.join(name).join("SKILL.md")).unwrap();
         let body = page.splitn(3, "---\n").nth(2).unwrap_or_default();
         let says = |line: &&str| !line.trim().is_empty() && !line.starts_with('#');

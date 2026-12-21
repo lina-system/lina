@@ -1,4 +1,4 @@
-"""Every script a skill in library/skills ships has a test, or a line in UNTESTED that says why not.
+"""Every script a skill in toolbox/skills ships has a test, or a line in UNTESTED that says why not.
 
 A script is a code file under a skill's scripts/ folder (a known extension, or no extension and a
 shebang) that is not a test, a test helper or a file in a test/ folder. It has a test when a test
@@ -13,13 +13,13 @@ import re
 import sys
 from pathlib import Path
 
-SKILLS = Path(__file__).resolve().parents[2] / "library" / "skills"
+SKILLS = Path(__file__).resolve().parents[2] / "toolbox" / "skills"
 CODE = {".mjs", ".js", ".ts", ".sh", ".py", ".lean"}
 QUOTED = re.compile(r"""["'`]([^"'`\s]+)["'`]""")
 TEST = re.compile(r"\.test\.")
 TEST_SUPPORT = re.compile(r"\.test(-helper)?\.")
 
-# Paths relative to library/skills.
+# Paths relative to toolbox/skills.
 UNTESTED = {
     "follow-playbook/scripts/worktree-audit.sh":
         "reads the live worktrees, pull requests and chat transcripts of the machine it runs on",
@@ -71,9 +71,9 @@ def untested(skills: Path = SKILLS) -> list[str]:
 
 def problems(skills: Path = SKILLS, listed: dict[str, str] = UNTESTED) -> list[str]:
     missing = untested(skills)
-    out = [f"library/skills/{s}: no test names it. Add a test, or list it with the reason in "
+    out = [f"toolbox/skills/{s}: no test names it. Add a test, or list it with the reason in "
            f"UNTESTED of scripts/ci/check_library_tests.py" for s in missing if s not in listed]
-    out += [f"library/skills/{s}: listed in UNTESTED but it has a test or is gone. Remove the line"
+    out += [f"toolbox/skills/{s}: listed in UNTESTED but it has a test or is gone. Remove the line"
             for s in listed if s not in missing]
     return out
 

@@ -18,10 +18,10 @@ use crate::wire::frame::Agent;
 
 pub use rerun::Verdict;
 
-const ADAPTER: &str = include_str!("../../../library/kits/code/adapter.md");
-const AGENT: &str = include_str!("../../../library/kits/code/agent.md");
+const ADAPTER: &str = include_str!("../../../toolbox/kits/code/adapter.md");
+const AGENT: &str = include_str!("../../../toolbox/kits/code/agent.md");
 /// Every agent the kit defines ends with these rules, kept once in `follow-playbook`.
-const AGENT_RULES: &str = include_str!("../../../library/skills/follow-playbook/worker.md");
+const AGENT_RULES: &str = include_str!("../../../toolbox/skills/follow-playbook/worker.md");
 
 pub struct Kit {
     pub skills: Skills,
@@ -66,14 +66,14 @@ fn agents(pages: &[&str]) -> Result<Vec<Agent>, AgentError> {
 
 static AGENTS: LazyLock<Vec<Agent>> = LazyLock::new(|| {
     agents(&[AGENT])
-        .expect("library/kits/code/agent.md is compiled in and checked by the kit tests")
+        .expect("toolbox/kits/code/agent.md is compiled in and checked by the kit tests")
 });
 
 fn manifest(kind: &str) -> &'static kits::Manifest {
     kits::bundled()
         .iter()
         .find(|kit| kit.kind.as_str() == kind)
-        .expect("every library/kits folder is compiled in and checked by the kit tests")
+        .expect("every toolbox/kits folder is compiled in and checked by the kit tests")
 }
 
 fn lists() -> &'static kits::Skills {
@@ -148,7 +148,7 @@ mod tests {
     use crate::goals::run_result::{Outcome, RunResult};
 
     fn library() -> Folder {
-        Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills")).unwrap()
+        Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills")).unwrap()
     }
 
     fn names(kit: &Kit) -> Vec<&str> {
@@ -273,7 +273,7 @@ mod tests {
             .collect();
         assert!(
             unknown.is_empty(),
-            "library/kits/code/manifest.yaml names no skill folder in library/skills: {unknown:?}"
+            "toolbox/kits/code/manifest.yaml names no skill folder in toolbox/skills: {unknown:?}"
         );
     }
 

@@ -1,4 +1,4 @@
-# The research kit's manifest, in the kit format of library/kits/README.md (#524).
+# The research kit's manifest, in the kit format of toolbox/kits/README.md (#524).
 kind: research
 skills:
   entry: [research-report]

@@ -18,8 +18,8 @@ If an example conflicts with the architecture, follow the architecture. Check th
 | Trace a memory or simulated event | [Cognition](#cognition-engine-moirai) · [World simulation](#world-engine-cradle) · [Access](#authority-and-recovery) |
 | Identify a program or store | [Apps](#apps) · [Services](#services) · [Storage](#storage-mnemosyne) |
 | Give an agent a specific assignment | [Assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md)) |
-| Write a reusable library entry | [Library guide](../library/LIBRARY-GUIDE.md) ([한국어](../library/LIBRARY-GUIDE.ko.md)) |
-| Design a screen or workflow | [Design](design/README.md) · [Apps](#apps) · [Library](#library) |
+| Add a reusable method to Larnax | [Larnax guide](../toolbox/LIBRARY-GUIDE.md) ([한국어](../toolbox/LIBRARY-GUIDE.ko.md)) |
+| Design a screen or workflow | [Design](design/README.md) · [Apps](#apps) · [Larnax](#library) |
 | Submit or operate a change | [Development](development/README.md) · [Server operations](operations/README.md) · [Releases](releases/README.md) |
 
 ## Product modules
@@ -74,8 +74,10 @@ If an example conflicts with the architecture, follow the architecture. Check th
 
 ### Library
 
-- **Primary:** [Built-in assets](../library/README.md) · [External connectors](core/mcp.md)
-- [Architecture](ARCHITECTURE.md#library) · [Library guide](../library/LIBRARY-GUIDE.md) · [라이브러리 작성 기준](../library/LIBRARY-GUIDE.ko.md) · [Scenarios](../library/README.md#scenario-review) · [Routing](core/talk.md#two-axis-request-routing-and-kind-labels)
+Larnax is the module for reusable methods. Its source directory is `toolbox/`.
+
+- **Primary:** [Built-in assets](../toolbox/README.md) · [External connectors](core/mcp.md)
+- [Architecture](ARCHITECTURE.md#library) · [Larnax guide](../toolbox/LIBRARY-GUIDE.md) · [라르낙스 작성 기준](../toolbox/LIBRARY-GUIDE.ko.md) · [Scenarios](../toolbox/README.md#scenario-review) · [Routing](core/talk.md#two-axis-request-routing-and-kind-labels)
 
 ## From request to verification
 

@@ -282,13 +282,17 @@ impl Library {
         broken
     }
 
-    /// What a change to `changed` reaches: paths as `git diff --name-only` gives them, starting with `library/`.
+    /// What a change to `changed` reaches: paths as `git diff --name-only` gives them, starting with `toolbox/`.
     pub fn impact(&self, changed: &[&str], kits: &[Manifest]) -> Impact {
         let skills = self.skills();
         let mut impact = Impact::default();
         let mut seeds = BTreeSet::new();
         for path in changed {
-            let inside = path.strip_prefix("library/").unwrap_or(path);
+            // Diffs that span the move still name removed files under the old root.
+            let inside = path
+                .strip_prefix("toolbox/")
+                .or_else(|| path.strip_prefix("library/"))
+                .unwrap_or(path);
             let parts: Vec<&str> = inside.split('/').collect();
             match parts.as_slice() {
                 // A removed skill is still a name that pages may carry.
@@ -370,7 +374,7 @@ impl Library {
                 impact
                     .checks
                     .extend(kit.checks.proof.iter().filter_map(|proof| match proof {
-                        Proof::Rerun(script) => Some(format!("library/skills/{}", script.as_str())),
+                        Proof::Rerun(script) => Some(format!("toolbox/skills/{}", script.as_str())),
                         Proof::Forge | Proof::Artifacts => None,
                     }));
             }
@@ -380,7 +384,7 @@ impl Library {
                 .keys()
                 .filter(|page| page.contains(".test."))
                 .filter(|page| skill_of(page).is_some_and(|skill| impact.skills.contains(skill)))
-                .map(|page| format!("library/{page}")),
+                .map(|page| format!("toolbox/{page}")),
         );
         impact
     }
@@ -436,7 +440,7 @@ mod tests {
 
     #[test]
     fn the_offer_holds_the_skills_a_worker_of_that_kind_is_given() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox");
         let library = Library::read(&root).unwrap();
         let folder = Folder::read(&root.join("skills")).unwrap();
         for (kind, task, named) in [

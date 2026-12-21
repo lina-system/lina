@@ -31,7 +31,7 @@ COMPONENT_DOCS = frozenset({
     "contracts/README.md",
     "core/README.md",
     "agent-runtime/README.md",
-    "library/README.md",
+    "toolbox/README.md",
     "services/README.md",
     "services/helper/macos/README.md",
     "storage/README.md",
@@ -398,7 +398,7 @@ def check_repo(root: Path) -> list[str]:
         if rel != "docs/design/README.md":
             scanned_docs.add(rel)
 
-    for pattern in ("docs/WORKFLOWS*.md", "library/LIBRARY-GUIDE*.md", "docs/development/*.md", "docs/operations/*.md"):
+    for pattern in ("docs/WORKFLOWS*.md", "toolbox/LIBRARY-GUIDE*.md", "docs/development/*.md", "docs/operations/*.md"):
         for path in sorted(root.glob(pattern)):
             check_links(path, "body", relative_links(path.read_text(encoding="utf-8").splitlines()))
     for rel in EXTRA_LINK_CHECKED_DOCS:

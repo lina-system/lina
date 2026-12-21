@@ -1,4 +1,4 @@
-//! The code kit end to end on a live worker run (#538): the real `library/skills` and the kit's sample config, served
+//! The code kit end to end on a live worker run (#538): the real `toolbox/skills` and the kit's sample config, served
 //! by the real core, node and engine to a scripted model.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -20,7 +20,7 @@ use crate::{TaskOpts, lina_node, run_info};
 
 const BRIEF: &str = "Count the lemons in the crate list once and keep the label kit-proof-1.";
 const ARENA_BRIEF: &str = "Count the lemons with arena and keep the label kit-proof-2.";
-/// The never list of `library/kits/code/manifest.yaml`.
+/// The never list of `toolbox/kits/code/manifest.yaml`.
 const NEVER: [&str; 5] = [
     "which-skill",
     "automate-me",
@@ -44,7 +44,7 @@ const MEMO: &str = "result: done\ntitle: Count the lemons once\nstands: lemons.t
 const REVIEW: &str = "exit: the pushed branch needs review";
 
 fn library() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../library")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox")
 }
 
 fn page(path: &str) -> String {

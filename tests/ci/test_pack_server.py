@@ -31,7 +31,7 @@ def _parts(root: Path) -> dict[str, Path]:
     _write(source / "deploy/server/lina-node.apparmor", "profile lina-node {}\n")
     _write(source / "storage/postgres/compose.yaml", "services: {}\n")
     _write(source / "storage/postgres/initdb/01-roles.sh", "echo roles\n")
-    _write(source / "library/skills/recall/SKILL.md", "# recall\n")
+    _write(source / "toolbox/skills/recall/SKILL.md", "# recall\n")
     built = root / "built"
     for name in BINARIES:
         _write(built / "core" / name, "binary\n", 0o644)
@@ -103,7 +103,7 @@ def test_a_missing_part_stops_the_pack_and_leaves_no_archive(tmp_path, part):
         "install-node.sh": parts["source"] / "deploy/server/install-node.sh",
         "lina-node.apparmor": parts["source"] / "deploy/server/lina-node.apparmor",
         "initdb": parts["source"] / "storage/postgres/initdb",
-        "skills": parts["source"] / "library/skills",
+        "skills": parts["source"] / "toolbox/skills",
     }[part]
     if victim.is_dir():
         subprocess.run(["rm", "-rf", str(victim)], check=True)

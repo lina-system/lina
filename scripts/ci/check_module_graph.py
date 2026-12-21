@@ -24,7 +24,7 @@ EXPECTED_MODULES = frozenset({
     "apps",
     "services",
     "contracts",
-    "library",
+    "toolbox",
 })
 
 _CARGO_MANIFESTS = (
