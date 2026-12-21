@@ -90,9 +90,10 @@ impl Check {
 
     pub(super) fn holds(&self, said: &Said) -> bool {
         let answer = said.text.as_str();
+        let prose = said.prose.as_str();
         match self {
-            Self::Address { forms } => forms.iter().any(|f| answer.contains(f.as_str())),
-            Self::Register { sentence, endings } => sentences(answer)
+            Self::Address { forms } => forms.iter().any(|f| prose.contains(f.as_str())),
+            Self::Register { sentence, endings } => sentences(prose)
                 .into_iter()
                 .filter(|s| Sentence::of(s) == *sentence)
                 .all(|s| {
@@ -873,6 +874,7 @@ mod tests {
         .unwrap();
         let said_with = |bubbles: Vec<&str>| Said {
             text: bubbles.join("\n\n"),
+            prose: bubbles.join("\n\n"),
             messages: bubbles.iter().map(|s| (*s).to_owned()).collect(),
             bubbles: bubbles.into_iter().map(str::to_owned).collect(),
             opened: Vec::new(),

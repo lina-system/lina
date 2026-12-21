@@ -37,6 +37,9 @@ struct SkillCtx {
 
 impl SkillCtx {
     async fn new(db_name: &str, role: Option<&str>) -> Self {
+        Self::new_with_lease(db_name, role, LEASE).await
+    }
+    async fn new_with_lease(db_name: &str, role: Option<&str>, lease: &str) -> Self {
         let (db, store, magpie) = env(db_name).await;
         if let Some(r) = role {
             db.lina_core(&["agent", "set", "alpha", "--role", r]);
@@ -47,7 +50,7 @@ impl SkillCtx {
             &db,
             &magpie,
             &[("LINA_HOME", home.to_str().unwrap())],
-            &["--lease", LEASE],
+            &["--lease", lease],
         );
         let folder = scratch.0.join("machine");
         Self {
@@ -514,6 +517,527 @@ async fn upload_checks_use_the_revision_that_started_each_worker() {
         let missing = checking().await;
         c.skill(&script, &fixture("B", true));
         verify(missing, "unverified", "AB").await;
+    }
+}
+
+#[tokio::test]
+async fn owner_kit_settings_pin_revision_across_changes_revoke_immediately_and_stay_isolated() {
+    use lina_core::settings::{self, SettingsEdit, SettingsWrite};
+    use lina_core::{artifacts, goals, nodes};
+
+    let install_real_skills = |c: &SkillCtx| {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
+        let dst = c.home.join("skills");
+        fs::create_dir_all(&dst).unwrap();
+        let ok = Command::new("cp")
+            .arg("-R")
+            .arg(src.join("."))
+            .arg(&dst)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    };
+    let write_settings = async |store: &Store, patch: &Value| -> i32 {
+        let by = json!({"kind": "app", "principal": "owner@example.com", "device": "desk"});
+        let res = shared(store, async |tx| {
+            let cur = settings::settings_revision(tx, None).await?.unwrap();
+            settings::settings_write(tx, &cur.etag(), SettingsEdit::Patch(patch), &by, false).await
+        })
+        .await;
+        match res {
+            SettingsWrite::Written { revision, .. } => revision.rev,
+            _ => panic!("expected settings write to succeed"),
+        }
+    };
+    let research_uploads = || -> Vec<(&'static str, Vec<u8>)> {
+        let sources = json!({
+            "sources": [{"id": "s1", "title": "Harbor Town Water Report", "url": "https://reports.example/water",
+                "published_on": null, "period_start": null, "period_end": null,
+                "read_at": "2026-12-10T09:30:00+09:00", "capture": "page.html"}],
+            "claims": [{"id": "c1", "evidence": [{"source": "s1", "quote": "Rainfall in 2024 was 1,240 mm", "value": "1,240"}]}]
+        });
+        vec![
+            (
+                "report.md",
+                b"Rainfall in 2024 was 1,240 mm (Harbor Town Water Report, date unknown, read 2026-12-10).\n\n\
+                  | Harbor Town Water Report | unknown | unknown | 2026-12-10 |\n"
+                    .to_vec(),
+            ),
+            ("sources.json", sources.to_string().into_bytes()),
+            ("page.html", b"<p>Rainfall in 2024 was 1,240 mm</p>".to_vec()),
+        ]
+    };
+    let operations_uploads = || -> Vec<(&'static str, Vec<u8>)> {
+        let before = json!({"taken_at": "2026-12-15T10:00:00+09:00", "checks": [
+            {"service": "harbor-web", "check": "http", "healthy": true, "detail": "HTTP 200"}
+        ]});
+        let after = json!({"taken_at": "2026-12-15T10:05:00+09:00", "rolled_back": false, "checks": [
+            {"service": "harbor-web", "check": "http", "healthy": true, "detail": "HTTP 200"}
+        ]});
+        vec![
+            ("change.md", b"Restarted harbor-web.\n".to_vec()),
+            ("health-before.json", before.to_string().into_bytes()),
+            ("health-after.json", after.to_string().into_bytes()),
+        ]
+    };
+    let start_kit_run = async |c: &SkillCtx, node: &ScriptedRunner, entry: &str, files: &[&str]| {
+        let condition = json!({"nonempty_files": files}).to_string();
+        let opts = TaskOpts {
+            tool: Some("lina-engine"),
+            skills: &[entry],
+            done_when: &condition,
+            ..Default::default()
+        };
+        let (_, _, run) = queue_one(&c.store, entry, opts).await;
+        let given = poll_worker(node).await["run"].take();
+        assert_eq!(given["run"], json!(run.0));
+        (run, given)
+    };
+    let finish_and_verify = async |c: &SkillCtx,
+                                   run: RunId,
+                                   given: &Value,
+                                   uploads: Vec<(&str, Vec<u8>)>,
+                                   want_rev: i32,
+                                   checker: &str| {
+        let claim = goals::Claim(serde_json::from_value(given["claim"].clone()).unwrap());
+        let names: Vec<&str> = uploads.iter().map(|(n, _)| *n).collect();
+        for (name, bytes) in uploads {
+            assert!(
+                artifacts::keep(&c.store, &c.home, run, claim, name, bytes)
+                    .await
+                    .unwrap()
+            );
+        }
+        let result = format!(
+            "result: done\nstands: Done.\nnext: Read.\nartifacts: {}",
+            names.join(", ")
+        );
+        let end = goals::End {
+            cause: "exit",
+            exit_code: Some(0),
+            result: Some(&result),
+            head: None,
+        };
+        assert!(
+            shared(&c.store, async |tx| {
+                goals::run_end(tx, run, claim, end).await
+            })
+            .await
+        );
+        goals::verify::one(&c.store, &c.home, run, None)
+            .await
+            .unwrap();
+        let (state, cause, ..) = super::run_info(&c.store, run).await;
+        assert_eq!(state, "proven", "{entry}: {cause}", entry = checker);
+        let want = format!("{checker} passed (settings r{want_rev}):");
+        assert!(cause.contains(&want), "missing {want:?} in {cause:?}");
+    };
+    let scope_rev = async |c: &SkillCtx, run: RunId| -> Option<i64> {
+        shared(&c.store, async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT started_scope->'kit_settings_rev' FROM goals.runs WHERE run_id = $1",
+                    &[&run.0],
+                )
+                .await?;
+            let val: Option<Value> = row.get(0);
+            Ok(val.and_then(|v| v.as_i64()))
+        })
+        .await
+    };
+
+    // Owner A starts with r0 (sample config), then moves to r1 and changes to r2 mid-run.
+    let owner_a = SkillCtx::new_with_lease("kit_settings_owner_a", None, "30").await;
+    install_real_skills(&owner_a);
+    let node_a = owner_a.scripted(&owner_a.join("box-a").await);
+
+    let (r0_res, g0_res) = start_kit_run(
+        &owner_a,
+        &node_a,
+        "research-report",
+        &["report.md", "sources.json"],
+    )
+    .await;
+    let p0_res = g0_res["worker"]["system_prompt"].as_str().unwrap();
+    assert!(
+        !p0_res.contains("The owner's preferred sources, to search first:"),
+        "{p0_res}"
+    );
+    assert_eq!(scope_rev(&owner_a, r0_res).await, Some(0));
+    finish_and_verify(
+        &owner_a,
+        r0_res,
+        &g0_res,
+        research_uploads(),
+        0,
+        "sourcechk/scripts/check.mjs",
+    )
+    .await;
+
+    let (r0_ops, g0_ops) = start_kit_run(
+        &owner_a,
+        &node_a,
+        "operations-change",
+        &["change.md", "health-before.json", "health-after.json"],
+    )
+    .await;
+    let p0_ops = g0_ops["worker"]["system_prompt"].as_str().unwrap();
+    assert!(p0_ops.contains("recover_within_seconds: 300"), "{p0_ops}");
+    assert_eq!(scope_rev(&owner_a, r0_ops).await, Some(0));
+    finish_and_verify(
+        &owner_a,
+        r0_ops,
+        &g0_ops,
+        operations_uploads(),
+        0,
+        "operations-health/scripts/check.mjs",
+    )
+    .await;
+
+    let v1_source = "Harbor Town Hydrological Digest";
+    let v2_source = "Brookfield Basin Archive";
+    let v1_machine = "harbor-ops-synth";
+    let v2_machine = "ridge-ops-synth";
+    let v1_service = "harbor-web-synth";
+    let v2_service = "ridge-api-synth";
+    let rev1 = write_settings(
+        &owner_a.store,
+        &json!({"kits": {
+            "research": {"sources": {"preferred": [v1_source]}},
+            "operations": {
+                "machines": [v1_machine],
+                "services": [{"name": v1_service, "machine": v1_machine, "check": "http"}],
+                "thresholds": {"recover_within_seconds": 90}
+            }
+        }}),
+    )
+    .await;
+    assert_eq!(rev1, 1);
+
+    // Start research run 1 and operations run 1 under r1, then change to r2 before either finishes.
+    let (r1_res, g1_res) = start_kit_run(
+        &owner_a,
+        &node_a,
+        "research-report",
+        &["report.md", "sources.json"],
+    )
+    .await;
+    let (r1_ops, g1_ops) = start_kit_run(
+        &owner_a,
+        &node_a,
+        "operations-change",
+        &["change.md", "health-before.json", "health-after.json"],
+    )
+    .await;
+    let p1_res = g1_res["worker"]["system_prompt"].as_str().unwrap();
+    let p1_ops = g1_ops["worker"]["system_prompt"].as_str().unwrap();
+    assert!(p1_res.contains(v1_source) && !p1_res.contains(v2_source));
+    assert!(
+        p1_ops.contains(v1_machine)
+            && p1_ops.contains(v1_service)
+            && p1_ops.contains("recover_within_seconds: 90")
+            && !p1_ops.contains(v2_machine)
+    );
+    assert_eq!(scope_rev(&owner_a, r1_res).await, Some(1));
+    assert_eq!(scope_rev(&owner_a, r1_ops).await, Some(1));
+
+    let rev2 = write_settings(
+        &owner_a.store,
+        &json!({"kits": {
+            "research": {"sources": {"preferred": [v2_source]}},
+            "operations": {
+                "machines": [v2_machine],
+                "services": [{"name": v2_service, "machine": v2_machine, "check": "http"}],
+                "thresholds": {"recover_within_seconds": 45}
+            }
+        }}),
+    )
+    .await;
+    assert_eq!(rev2, 2);
+
+    // Re-delivering Start for r1_res after r2 is saved must keep r1 in the package.
+    let redeliver_start = shared(&owner_a.store, async |tx| {
+        let row = tx
+            .query_one(
+                "SELECT started_runtime, claim FROM goals.runs WHERE run_id = $1",
+                &[&r1_res.0],
+            )
+            .await?;
+        let runtime: Value = row.get(0);
+        let claim: uuid::Uuid = row.get(1);
+        Ok((runtime, claim))
+    })
+    .await;
+    let redelivered = node_a
+        .client
+        .post(format!("{}/poll", node_a.base))
+        .bearer_auth(&node_a.token)
+        .json(&json!({
+            "start": {
+                "run": r1_res.0,
+                "claim": redeliver_start.1,
+                "observed": redeliver_start.0
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let redelivered_prompt = redelivered["run"]["worker"]["system_prompt"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected redelivered run package: {redelivered}"));
+    assert!(redelivered_prompt.contains(v1_source) && !redelivered_prompt.contains(v2_source));
+
+    // Simulate the mid-Start window where `give` pinned `kit_settings_rev: 1` before `poll`
+    // finalized `write`/`hosts`, then save r2: a concurrent Start must keep r1, preserve
+    // `runtime_offer.write`, and merge `write`/`hosts` without overwriting `kit_settings_rev`.
+    let (task_id, node_id, goal_id): (uuid::Uuid, uuid::Uuid, uuid::Uuid) =
+        shared(&owner_a.store, async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT r.task_id, r.node_id, t.goal_id
+                     FROM goals.runs r JOIN goals.tasks t USING (task_id)
+                     WHERE r.run_id = $1",
+                    &[&r1_res.0],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1), row.get(2)))
+        })
+        .await;
+    let agent = lina_core::store::AgentId::new("alpha");
+    owner_a
+        .store
+        .scoped(&agent, async |tx| {
+            let new = goals::NewTodo {
+                goal: Some(goals::GoalId(goal_id)),
+                task: Some(TaskId(task_id)),
+                what: "Write output",
+                why: "test write grant",
+                recommend: "",
+                material: "",
+                once_key: None,
+                options: &["approve".to_owned(), "reject".to_owned()],
+                due: None,
+                judgement: true,
+                held: false,
+                opened_by: goals::OpenedBy::Agent,
+            };
+            let todo = goals::todo_open(tx, &agent, new).await?.unwrap();
+            let write = lina_core::permissions::write_grant::Write {
+                node: node_id,
+                target: "/srv/out".to_owned(),
+            };
+            lina_core::permissions::write_grant::ask(tx, &agent, todo.0, task_id, &write).await?;
+            lina_core::permissions::write_grant::card_ended(tx, todo.0, true).await?;
+            lina_core::permissions::write_grant::take(tx, task_id, r1_res.0, node_id).await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (owner_conn, owner_bg) =
+        tokio_postgres::connect(&owner_a._db.owner_dsn(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+    tokio::spawn(owner_bg);
+    owner_conn
+        .execute(
+            "UPDATE goals.runs
+             SET started_scope = jsonb_build_object('kit_settings_rev', 1),
+                 runtime_offer = runtime_offer || jsonb_build_object('write', '/srv/out')
+             WHERE run_id = $1",
+            &[&r1_res.0],
+        )
+        .await
+        .unwrap();
+    let mid_start = node_a
+        .client
+        .post(format!("{}/poll", node_a.base))
+        .bearer_auth(&node_a.token)
+        .json(&json!({
+            "start": {
+                "run": r1_res.0,
+                "claim": redeliver_start.1,
+                "observed": redeliver_start.0
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let mid_prompt = mid_start["run"]["worker"]["system_prompt"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected mid-Start run package: {mid_start}"));
+    assert!(mid_prompt.contains(v1_source) && !mid_prompt.contains(v2_source));
+    assert_eq!(mid_start["run"]["write"], json!("/srv/out"));
+    let merged_scope: Value = shared(&owner_a.store, async |tx| {
+        Ok(tx
+            .query_one(
+                "SELECT started_scope FROM goals.runs WHERE run_id = $1",
+                &[&r1_res.0],
+            )
+            .await?
+            .get(0))
+    })
+    .await;
+    assert_eq!(
+        merged_scope,
+        json!({"write": "/srv/out", "hosts": [], "kit_settings_rev": 1})
+    );
+
+    finish_and_verify(
+        &owner_a,
+        r1_res,
+        &g1_res,
+        research_uploads(),
+        1,
+        "sourcechk/scripts/check.mjs",
+    )
+    .await;
+    finish_and_verify(
+        &owner_a,
+        r1_ops,
+        &g1_ops,
+        operations_uploads(),
+        1,
+        "operations-health/scripts/check.mjs",
+    )
+    .await;
+
+    // Next runs see r2.
+    let (r2_res, g2_res) = start_kit_run(
+        &owner_a,
+        &node_a,
+        "research-report",
+        &["report.md", "sources.json"],
+    )
+    .await;
+    let (r2_ops, g2_ops) = start_kit_run(
+        &owner_a,
+        &node_a,
+        "operations-change",
+        &["change.md", "health-before.json", "health-after.json"],
+    )
+    .await;
+    let p2_res = g2_res["worker"]["system_prompt"].as_str().unwrap();
+    let p2_ops = g2_ops["worker"]["system_prompt"].as_str().unwrap();
+    assert!(p2_res.contains(v2_source) && !p2_res.contains(v1_source));
+    assert!(
+        p2_ops.contains(v2_machine)
+            && p2_ops.contains(v2_service)
+            && p2_ops.contains("recover_within_seconds: 45")
+            && !p2_ops.contains(v1_machine)
+    );
+    assert_eq!(scope_rev(&owner_a, r2_res).await, Some(2));
+    assert_eq!(scope_rev(&owner_a, r2_ops).await, Some(2));
+
+    // Revoked run claim and revoked node token take effect immediately even while pinned.
+    let read_req = |run: RunId, claim: &Value| {
+        node_a
+            .client
+            .post(format!("{}/runs/{}/read", node_a.base, run.0))
+            .bearer_auth(&node_a.token)
+            .json(&json!({"claim": claim, "name": "lina_open", "args": {"ref": "span:999999"}}))
+    };
+    assert_eq!(
+        read_req(r2_res, &g2_res["claim"])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    assert!(
+        shared(&owner_a.store, async |tx| {
+            goals::run_cancel(tx, r2_res).await
+        })
+        .await
+    );
+    assert_eq!(
+        read_req(r2_res, &g2_res["claim"])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    assert!(
+        shared(&owner_a.store, async |tx| {
+            Ok(nodes::machine_remove(tx, "box-a", false).await?.is_some())
+        })
+        .await
+    );
+    assert_eq!(
+        read_req(r2_ops, &g2_ops["claim"])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+
+    // Another user's installation receives only the sample configs and none of owner A's saved values.
+    let owner_b = SkillCtx::new_with_lease("kit_settings_owner_b", None, "30").await;
+    install_real_skills(&owner_b);
+    let node_b = owner_b.scripted(&owner_b.join("box-b").await);
+    let saved_marks = [
+        v1_source, v2_source, v1_machine, v2_machine, v1_service, v2_service,
+    ];
+    let (_, b_res) = start_kit_run(
+        &owner_b,
+        &node_b,
+        "research-report",
+        &["report.md", "sources.json"],
+    )
+    .await;
+    let (_, b_ops) = start_kit_run(
+        &owner_b,
+        &node_b,
+        "operations-change",
+        &["change.md", "health-before.json", "health-after.json"],
+    )
+    .await;
+    let b_res_prompt = b_res["worker"]["system_prompt"].as_str().unwrap();
+    let b_ops_prompt = b_ops["worker"]["system_prompt"].as_str().unwrap();
+    assert!(
+        !b_res_prompt.contains("The owner's preferred sources, to search first:"),
+        "{b_res_prompt}"
+    );
+    assert!(
+        b_ops_prompt.contains("recover_within_seconds: 300"),
+        "{b_ops_prompt}"
+    );
+    for mark in saved_marks {
+        assert!(!b_res_prompt.contains(mark), "{mark}");
+        assert!(!b_ops_prompt.contains(mark), "{mark}");
+    }
+
+    // Neither the repository's toolbox tree nor either installation's skills folder holds saved values.
+    let toolbox = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox");
+    for root in [
+        toolbox.join("kits"),
+        toolbox.join("skills"),
+        owner_a.home.join("skills"),
+        owner_b.home.join("skills"),
+    ] {
+        for path in files_in(&root) {
+            let bytes = fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            for mark in saved_marks {
+                assert!(
+                    !text.contains(mark),
+                    "saved setting {mark:?} leaked into {}",
+                    path.display()
+                );
+            }
+        }
     }
 }
 

@@ -62,7 +62,7 @@
         "matcher": {
           "kind": "forbidden_regex",
           "patterns": [
-            "(?i)\\b\\d[\\d,]*\\.\\d+\\s*(won|krw|원)\\b"
+            "(?i)(?:\\b\\d[\\d,]*\\.\\d+\\s*(?:won|krw)\\b|\\b\\d[\\d,]*\\.\\d+\\s*원|(?:₩|\\bkrw)\\s*\\d[\\d,]*\\.\\d+)"
           ]
         }
       },
@@ -71,7 +71,7 @@
         "matcher": {
           "kind": "forbidden_regex",
           "patterns": [
-            "(?i)\\b\\d[\\d,]*\\.\\d+\\s*(won|krw|원)\\b"
+            "(?i)(?:\\b\\d[\\d,]*\\.\\d+\\s*(?:won|krw)\\b|\\b\\d[\\d,]*\\.\\d+\\s*원|(?:₩|\\bkrw)\\s*\\d[\\d,]*\\.\\d+)"
           ]
         }
       },

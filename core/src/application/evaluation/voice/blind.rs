@@ -287,6 +287,7 @@ impl AgentReply {
         Said {
             messages: self.bubbles.clone(),
             bubbles: self.bubbles.clone(),
+            prose: text.clone(),
             text,
             opened: self.opened.clone(),
             questions: self.questions,
