@@ -164,6 +164,11 @@ fn parse_origin(raw: &str) -> FictionOrigin {
     FictionOrigin::World
 }
 
+/// Formats a revision-pinned World event source reference for `made_from`.
+pub fn event_source_ref(event_id: Uuid, revision: i32) -> String {
+    format!("world:event:{event_id}@{revision}")
+}
+
 fn outcome_json(outcome: Option<&PrivateExchangeOutcome>) -> Option<Value> {
     outcome.map(|o| {
         let mut map = serde_json::Map::new();

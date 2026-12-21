@@ -403,8 +403,9 @@ async fn retelling_the_same_event_or_shared_original_counts_as_one_source() {
         &[&p1],
     )
     .await;
-    // A separate event retelling E1 still resolves to E1's single root source.
+    // A separate event retelling E1@1 still resolves to E1's single canonical root source.
     let e1_ref = format!("world:event:{e1}");
+    let e1_src = events::event_source_ref(e1, 1);
     let (_, _, obs_retell) = commit_regular_event(
         &owner,
         RegularEvent {
@@ -412,7 +413,7 @@ async fn retelling_the_same_event_or_shared_original_counts_as_one_source() {
             participants: &["gamma"],
             cause: "retelling",
             summary: "Gamma retold the bakery story.",
-            made_from: &[e1_ref.as_str()],
+            made_from: &[e1_src.as_str()],
             trust_grade: "external",
             views: json!({"gamma": "Retold the bakery story."}),
         },
@@ -557,7 +558,7 @@ async fn correction_and_withdrawal_propagate_to_observations_posts_derived_event
             caused_by_event_id: Some(e1.event_id),
             summary: "Alpha repeated the closed sign.".into(),
             outcome: None,
-            made_from: vec![format!("world:event:{}", e1.event_id)],
+            made_from: vec![events::event_source_ref(e1.event_id, e1.revision)],
             trust_grade: TrustGrade::External,
             participant_views: BTreeMap::from([("alpha".into(), "Repeated closed sign.".into())]),
         },
@@ -1137,7 +1138,7 @@ async fn concurrent_derived_commit_serializes_with_parent_withdrawal_and_correct
     let withdrawer_pid: i32 = one(&withdrawer, "SELECT pg_backend_pid()", &[]).await;
 
     let derive_tx = deriver.transaction().await.unwrap();
-    let e1_ref = format!("world:event:{e1}");
+    let e1_ref = events::event_source_ref(e1, 1);
     let child1_row = derive_tx
         .query_one(
             "SELECT event_id, observation_ids
@@ -1198,7 +1199,7 @@ async fn concurrent_derived_commit_serializes_with_parent_withdrawal_and_correct
     let corrector_pid: i32 = one(&corrector, "SELECT pg_backend_pid()", &[]).await;
 
     let derive2_tx = deriver2.transaction().await.unwrap();
-    let e2_ref = format!("world:event:{e2}");
+    let e2_ref = events::event_source_ref(e2, 1);
     let child2: Uuid = derive2_tx
         .query_one(
             "SELECT event_id
@@ -1235,5 +1236,155 @@ async fn concurrent_derived_commit_serializes_with_parent_withdrawal_and_correct
         withdrawn_children => vec![child2];
         one::<String>(&owner, "SELECT state FROM world.events WHERE event_id = $1", &[&child2]).await
             => "withdrawn";
+    }
+}
+
+#[tokio::test]
+async fn derived_events_require_current_parent_revision_and_deduplicate_diamond_provenance() {
+    let (_db, owner) = open_owner("world_events_source_rev_and_diamond").await;
+
+    let (parent, _, _) = commit_regular_event(
+        &owner,
+        RegularEvent {
+            occurred_at: "2026-12-06T09:00:00Z",
+            participants: &["alpha"],
+            cause: "root",
+            summary: "Original revision.",
+            made_from: &[],
+            trust_grade: "external",
+            views: json!({"alpha": "Original view."}),
+        },
+    )
+    .await;
+
+    // Bare unversioned world:event:<id> references are refused.
+    let unversioned = format!("world:event:{parent}");
+    let bad_unversioned = owner
+        .execute(
+            "SELECT world.commit_event(NULL, 'event', '2026-12-06T09:05:00Z', ARRAY['alpha'], 'retell', $1, 'Child', NULL, $2, 'external', '{\"alpha\":\"Child view.\"}')",
+            &[&parent, &vec![unversioned.as_str()]],
+        )
+        .await;
+    check! { err_code(bad_unversioned) => SqlState::CHECK_VIOLATION; }
+
+    // Advance parent to revision 2; submitting a derivation referencing revision 1 must fail.
+    owner
+        .query_one(
+            "SELECT new_revision FROM world.correct_event(
+                $1, 1, '2026-12-06T09:00:00Z', ARRAY['alpha'], 'fixed',
+                'Revised summary.', NULL, '{}', 'external', '{\"alpha\":\"Revised view.\"}',
+                '2026-12-06T09:10:00Z'
+            )",
+            &[&parent],
+        )
+        .await
+        .unwrap();
+
+    let stale_ref = events::event_source_ref(parent, 1);
+    let current_ref = events::event_source_ref(parent, 2);
+    let stale_commit = owner
+        .execute(
+            "SELECT world.commit_event(NULL, 'event', '2026-12-06T09:15:00Z', ARRAY['alpha'], 'late', $1, 'Stale child', NULL, $2, 'external', '{\"alpha\":\"Stale view.\"}')",
+            &[&parent, &vec![stale_ref.as_str()]],
+        )
+        .await;
+    check! { err_code(stale_commit) => SqlState::CHECK_VIOLATION; }
+
+    let (other, _, _) = commit_regular_event(
+        &owner,
+        RegularEvent {
+            occurred_at: "2026-12-06T09:16:00Z",
+            participants: &["alpha"],
+            cause: "other",
+            summary: "Other event.",
+            made_from: &[],
+            trust_grade: "external",
+            views: json!({"alpha": "Other view."}),
+        },
+    )
+    .await;
+    let stale_correct = owner
+        .execute(
+            "SELECT world.correct_event(
+                $1, 1, '2026-12-06T09:16:00Z', ARRAY['alpha'], 'other',
+                'Retarget stale.', NULL, $2, 'external', '{\"alpha\":\"Retarget stale.\"}',
+                '2026-12-06T09:17:00Z'
+            )",
+            &[&other, &vec![stale_ref.as_str()]],
+        )
+        .await;
+    check! { err_code(stale_correct) => SqlState::CHECK_VIOLATION; }
+
+    // Current revision 2 succeeds.
+    let (child, _, _) = commit_regular_event(
+        &owner,
+        RegularEvent {
+            occurred_at: "2026-12-06T09:20:00Z",
+            participants: &["alpha"],
+            cause: "current_retell",
+            summary: "Current child.",
+            made_from: &[current_ref.as_str()],
+            trust_grade: "external",
+            views: json!({"alpha": "Current child view."}),
+        },
+    )
+    .await;
+    check! {
+        one::<Vec<String>>(&owner, "SELECT world.root_sources(ARRAY[$1::uuid])", &[&child]).await
+            => vec![format!("world:event:{parent}")];
+    }
+
+    // 20-layer diamond provenance graph (42 events, >1M distinct paths) deduplicates cleanly.
+    let (root, _, _) = commit_regular_event(
+        &owner,
+        RegularEvent {
+            occurred_at: "2026-12-07T00:00:00Z",
+            participants: &["alpha"],
+            cause: "diamond_root",
+            summary: "Root.",
+            made_from: &[],
+            trust_grade: "external",
+            views: json!({"alpha": "Root."}),
+        },
+    )
+    .await;
+    let mut prev_layer = vec![events::event_source_ref(root, 1)];
+    for layer in 0..20 {
+        let mut next_layer = Vec::with_capacity(2);
+        for branch in 0..2 {
+            let (ev, _, _) = commit_regular_event(
+                &owner,
+                RegularEvent {
+                    occurred_at: "2026-12-07T00:00:00Z",
+                    participants: &["alpha"],
+                    cause: "diamond_mid",
+                    summary: "Mid.",
+                    made_from: &prev_layer.iter().map(String::as_str).collect::<Vec<_>>(),
+                    trust_grade: "external",
+                    views: json!({"alpha": format!("L{layer}B{branch}")}),
+                },
+            )
+            .await;
+            next_layer.push(events::event_source_ref(ev, 1));
+        }
+        prev_layer = next_layer;
+    }
+    let (sink, _, _) = commit_regular_event(
+        &owner,
+        RegularEvent {
+            occurred_at: "2026-12-07T00:00:00Z",
+            participants: &["alpha"],
+            cause: "diamond_sink",
+            summary: "Sink.",
+            made_from: &prev_layer.iter().map(String::as_str).collect::<Vec<_>>(),
+            trust_grade: "external",
+            views: json!({"alpha": "Sink."}),
+        },
+    )
+    .await;
+    check! {
+        one::<Vec<String>>(&owner, "SELECT world.root_sources(ARRAY[$1::uuid])", &[&sink]).await
+            => vec![format!("world:event:{root}")];
+        one::<Vec<Uuid>>(&owner, "SELECT world.dependent_events($1)", &[&root]).await.len() => 42;
     }
 }

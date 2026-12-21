@@ -17,6 +17,8 @@
 --         world.lock_verified_observations(text, uuid[]),
 --         world.verified_observations(text, uuid[]),
 --         world.root_sources(uuid[]),
+--         world.source_event_revision(text),
+--         world.source_event_id(text),
 --         world.valid_outcome(jsonb),
 --         world.valid_participants(text[]),
 --         world.enforce_fiction_origin().
@@ -249,23 +251,43 @@ CREATE TRIGGER world_interpretations_lock_origin BEFORE INSERT OR UPDATE ON memo
 REVOKE ALL ON memory.world_interpretations FROM PUBLIC, lina_app;
 GRANT SELECT ON memory.world_interpretations TO lina_app;
 
+CREATE FUNCTION world.source_event_id(p_key text) RETURNS uuid
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT CASE
+        WHEN p_key ~ '^world:event:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}@[1-9][0-9]{0,8}$'
+        THEN split_part(substr(p_key, 13), '@', 1)::uuid
+    END;
+$$;
+REVOKE ALL ON FUNCTION world.source_event_id(text) FROM PUBLIC, lina_app;
+
+CREATE FUNCTION world.source_event_revision(p_key text) RETURNS integer
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT CASE
+        WHEN p_key ~ '^world:event:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}@[1-9][0-9]{0,8}$'
+        THEN split_part(substr(p_key, 13), '@', 2)::integer
+    END;
+$$;
+REVOKE ALL ON FUNCTION world.source_event_revision(text) FROM PUBLIC, lina_app;
+
 -- Canonical root sources across active events so retellings of the same event or shared original
--- count once rather than multiplying independent evidence.
+-- count once rather than multiplying independent evidence. Uses UNION to deduplicate visited nodes
+-- in diamond provenance graphs instead of expanding every path.
 CREATE FUNCTION world.root_sources(p_event_ids uuid[]) RETURNS text[]
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    WITH RECURSIVE walk(event_id, made_from, path) AS (
-        SELECT e.event_id, e.made_from, ARRAY[e.event_id]
+    WITH RECURSIVE walk(event_id, made_from) AS (
+        SELECT e.event_id, e.made_from
         FROM world.events AS e
         WHERE e.event_id = ANY (coalesce(p_event_ids, '{}'::uuid[]))
           AND e.state = 'active'
-        UNION ALL
-        SELECT parent.event_id, parent.made_from, w.path || parent.event_id
+        UNION
+        SELECT parent.event_id, parent.made_from
         FROM walk AS w
         CROSS JOIN LATERAL unnest(w.made_from) AS src(key)
         JOIN world.events AS parent
-          ON src.key = 'world:event:' || parent.event_id::text
+          ON starts_with(src.key, 'world:event:')
+         AND parent.event_id = world.source_event_id(src.key)
+         AND parent.revision = world.source_event_revision(src.key)
         WHERE parent.state = 'active'
-          AND NOT (parent.event_id = ANY (w.path))
     ),
     leaves AS (
         SELECT 'world:event:' || w.event_id::text AS root_key
@@ -346,18 +368,22 @@ REVOKE ALL ON FUNCTION world.lock_verified_observations(text, uuid[]) FROM PUBLI
 
 CREATE FUNCTION world.dependent_events(p_root_event_id uuid) RETURNS uuid[]
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    WITH RECURSIVE deps(event_id, path) AS (
-        SELECT e.event_id, ARRAY[e.event_id]
+    WITH RECURSIVE deps(event_id) AS (
+        SELECT e.event_id
         FROM world.events AS e
         WHERE e.event_id = p_root_event_id
-        UNION ALL
-        SELECT child.event_id, d.path || child.event_id
+        UNION
+        SELECT child.event_id
         FROM deps AS d
         JOIN world.events AS child
-          ON child.made_from @> ARRAY['world:event:' || d.event_id::text]
-        WHERE NOT (child.event_id = ANY (d.path))
+          ON EXISTS (
+              SELECT 1
+              FROM unnest(child.made_from) AS mk
+              WHERE starts_with(mk, 'world:event:')
+                AND world.source_event_id(mk) = d.event_id
+          )
     )
-    SELECT coalesce(array_agg(DISTINCT event_id ORDER BY event_id), '{}'::uuid[])
+    SELECT coalesce(array_agg(event_id ORDER BY event_id), '{}'::uuid[])
     FROM deps;
 $$;
 REVOKE ALL ON FUNCTION world.dependent_events(uuid) FROM PUBLIC, lina_app;
@@ -686,7 +712,13 @@ BEGIN
 
     PERFORM 1
     FROM world.events AS e
-    WHERE 'world:event:' || e.event_id::text = ANY (v_made_from)
+    WHERE e.event_id = ANY (
+        ARRAY(
+            SELECT world.source_event_id(k)
+            FROM unnest(v_made_from) AS k
+            WHERE world.source_event_id(k) IS NOT NULL
+        )
+    )
     ORDER BY e.event_id
     FOR SHARE;
 
@@ -694,14 +726,19 @@ BEGIN
         SELECT 1
         FROM unnest(v_made_from) AS k
         WHERE starts_with(k, 'world:event:')
-          AND NOT EXISTS (
-              SELECT 1
-              FROM world.events AS e
-              WHERE 'world:event:' || e.event_id::text = k
-                AND e.state = 'active'
+          AND (
+              world.source_event_id(k) IS NULL
+              OR world.source_event_revision(k) IS NULL
+              OR NOT EXISTS (
+                  SELECT 1
+                  FROM world.events AS e
+                  WHERE e.event_id = world.source_event_id(k)
+                    AND e.revision = world.source_event_revision(k)
+                    AND e.state = 'active'
+              )
           )
     ) THEN
-        RAISE EXCEPTION 'made_from references a missing or withdrawn world event'
+        RAISE EXCEPTION 'made_from references a missing, withdrawn, or stale world event revision'
             USING ERRCODE = 'check_violation';
     END IF;
 
@@ -1115,17 +1152,25 @@ BEGIN
         FROM unnest(v_made_from) AS k
         WHERE starts_with(k, 'world:event:')
           AND (
-              k = 'world:event:' || p_event_id::text
-              OR k = ANY (ARRAY(SELECT 'world:event:' || id::text FROM unnest(v_child_events) AS id))
+              world.source_event_id(k) IS NULL
+              OR world.source_event_revision(k) IS NULL
+              OR world.source_event_id(k) = p_event_id
+              OR world.source_event_id(k) = ANY (v_child_events)
           )
     ) THEN
-        RAISE EXCEPTION 'made_from references a missing, cyclic, or withdrawn world event'
+        RAISE EXCEPTION 'made_from references a missing, cyclic, withdrawn, or stale world event revision'
             USING ERRCODE = 'check_violation';
     END IF;
 
     PERFORM 1
     FROM world.events AS e
-    WHERE 'world:event:' || e.event_id::text = ANY (v_made_from)
+    WHERE e.event_id = ANY (
+        ARRAY(
+            SELECT world.source_event_id(k)
+            FROM unnest(v_made_from) AS k
+            WHERE world.source_event_id(k) IS NOT NULL
+        )
+    )
     ORDER BY e.event_id
     FOR SHARE;
 
@@ -1136,11 +1181,12 @@ BEGIN
           AND NOT EXISTS (
               SELECT 1
               FROM world.events AS e
-              WHERE 'world:event:' || e.event_id::text = k
+              WHERE e.event_id = world.source_event_id(k)
+                AND e.revision = world.source_event_revision(k)
                 AND e.state = 'active'
           )
     ) THEN
-        RAISE EXCEPTION 'made_from references a missing, cyclic, or withdrawn world event'
+        RAISE EXCEPTION 'made_from references a missing, cyclic, withdrawn, or stale world event revision'
             USING ERRCODE = 'check_violation';
     END IF;
 
