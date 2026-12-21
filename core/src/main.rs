@@ -87,7 +87,9 @@ const USAGE: &str = "usage: lina-core --version
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
-       lina-core voice check --engine <lina-agent-runtime> [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]";
+       lina-core voice check --engine <lina-agent-runtime> [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]
+       lina-core voice blind prepare [--comparison model|state] [--seed <u64>] <set folder> <replies folder> <output folder>
+       lina-core voice blind score <set folder> <replies folder> <key file> <scores file> <output folder>";
 
 const DEFAULT_LARGE_FILES_REGION: &str = "us-east-1";
 const DEFAULT_TOOL_LIMIT: Duration = Duration::from_secs(60);
@@ -557,7 +559,7 @@ async fn serve_until_stop(
     }
 }
 
-/// Checks of the checkout's `library/`. The kits are the ones this build holds, so run it from the checkout it was
+/// Checks of the checkout's `toolbox/`. The kits are the ones this build holds, so run it from the checkout it was
 /// built in. It prints what it found and changes nothing.
 fn library(args: &[&str]) -> Result<(), Error> {
     fn print(found: &impl serde::Serialize) {
@@ -567,7 +569,7 @@ fn library(args: &[&str]) -> Result<(), Error> {
     fn read<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, Error> {
         Ok(serde_json::from_slice(&std::fs::read(path)?).map_err(std::io::Error::from)?)
     }
-    let (library, kits) = (Library::read(Path::new("library"))?, kits::bundled());
+    let (library, kits) = (Library::read(Path::new("toolbox"))?, kits::bundled());
     match args {
         ["impact", changed @ ..] if !changed.is_empty() => print(&library.impact(changed, kits)),
         ["offer", kind, opened @ ..] => {
@@ -613,6 +615,56 @@ async fn judge_check(args: &[&str]) -> Result<(), Error> {
         },
     };
     Ok(judge::check(run).await?)
+}
+
+async fn voice_blind_prepare(args: &[&str]) -> Result<(), Error> {
+    let (mut comparison, mut seed) = (voice::blind::ComparisonKind::SameStateDifferentModel, None);
+    let mut paths = Vec::new();
+    let mut it = args.iter().copied();
+    while let Some(arg) = it.next() {
+        match arg {
+            "--comparison" => {
+                comparison = match it.next().ok_or(Error::Usage)? {
+                    "model" => voice::blind::ComparisonKind::SameStateDifferentModel,
+                    "state" => voice::blind::ComparisonKind::SameModelDifferentState,
+                    _ => return Err(Error::Usage),
+                };
+            }
+            "--seed" => {
+                seed = Some(
+                    it.next()
+                        .ok_or(Error::Usage)?
+                        .parse()
+                        .map_err(|_| Error::Usage)?,
+                );
+            }
+            other => paths.push(other),
+        }
+    }
+    let [set, replies, output] = paths.as_slice() else {
+        return Err(Error::Usage);
+    };
+    Ok(voice::blind::prepare_files(
+        Path::new(set),
+        Path::new(replies),
+        Path::new(output),
+        comparison,
+        seed,
+    )?)
+}
+
+async fn voice_blind_score(args: &[&str]) -> Result<(), Error> {
+    let [set, replies, key, scores, output] = args else {
+        return Err(Error::Usage);
+    };
+    let _ = voice::blind::score_files(
+        Path::new(set),
+        Path::new(replies),
+        Path::new(key),
+        Path::new(scores),
+        Path::new(output),
+    )?;
+    Ok(())
 }
 
 async fn voice_check(args: &[&str]) -> Result<(), Error> {
@@ -1022,9 +1074,10 @@ async fn intake_file(agent: &str, flags: &[&str]) -> Result<(), Error> {
 async fn turn_failure(client: &Client, id: &str) -> Result<(), Error> {
     let missing = || Error::NoFailedTurn(id.to_owned());
     let turn = Uuid::parse_str(id).map_err(|_| missing())?;
-    let sql = "SELECT coalesce(cause, 'unknown'), coalesce(error, '') FROM talk.turns WHERE turn_id = $1 AND state = 'failed'";
-    let row = client.query_opt(sql, &[&turn]).await?.ok_or_else(missing)?;
-    println!("{}: {}", row.get::<_, &str>(0), row.get::<_, &str>(1));
+    let (cause, error) = lina_core::talk::queries::turn_failure(client, turn)
+        .await?
+        .ok_or_else(missing)?;
+    println!("{cause}: {error}");
     Ok(())
 }
 
@@ -1122,6 +1175,8 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         }
         ["intake", "file", agent, flags @ ..] => intake_file(agent, flags).await,
         ["turn", "failure", id] => turn_failure(&owner_client().await?, id).await,
+        ["voice", "blind", "prepare", args @ ..] => voice_blind_prepare(args).await,
+        ["voice", "blind", "score", args @ ..] => voice_blind_score(args).await,
         ["voice", "check", args @ ..] => voice_check(args).await,
         _ => Err(Error::Usage),
     }
@@ -1257,7 +1312,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: Effort::None, session: "lock-loss-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None,
-            subagents: lina_core::talk::subagent::LIMITS, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false,
+            subagents: lina_core::talk::subagent::LIMITS, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_pid = i32::try_from(handle.pid().expect("engine pid")).unwrap();

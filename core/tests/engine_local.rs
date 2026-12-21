@@ -7,10 +7,14 @@ mod support;
 
 #[path = "engine_local/admission.rs"]
 mod admission;
+#[path = "engine_local/background.rs"]
+mod background;
 #[path = "engine_local/cache_breaks.rs"]
 mod cache_breaks;
 #[path = "engine_local/goal.rs"]
 mod goal;
+#[path = "engine_local/hybrid_recall.rs"]
+mod hybrid_recall;
 #[path = "engine_local/limits.rs"]
 mod limits;
 #[path = "engine_local/precheck.rs"]

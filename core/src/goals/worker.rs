@@ -60,6 +60,9 @@ pub(crate) fn kit_entries(kind: &str) -> impl Iterator<Item = &'static str> {
         .flat_map(|k| k.skills.entry.iter().map(crate::kits::Name::as_str))
 }
 
+/// Default skills given to an `other` run beside those its task names.
+pub(crate) const OTHER_SKILLS: [&str; 2] = ["technical-writing", "principle-prove-it-works"];
+
 pub(crate) fn kit(folder: &Folder, task: Task, requested: &[String]) -> Result<Kit, GatherError> {
     if task == Task::Code {
         return kit::code(folder, requested);
@@ -72,7 +75,7 @@ pub(crate) fn kit(folder: &Folder, task: Task, requested: &[String]) -> Result<K
     }
     let mut selected: Vec<_> = folder
         .names()
-        .filter(|name| matches!(*name, "technical-writing" | "principle-prove-it-works"))
+        .filter(|name| OTHER_SKILLS.contains(name))
         .map(str::to_owned)
         .collect();
     selected.extend_from_slice(requested);
@@ -324,7 +327,7 @@ mod tests {
     #[test]
     fn a_task_naming_the_research_entry_skill_gets_the_research_kit() {
         let folder =
-            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills")).unwrap();
+            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills")).unwrap();
         let research = kit(&folder, Task::Other, &["research-report".into()]).unwrap();
         let mut names: Vec<&str> = research
             .skills
@@ -346,7 +349,7 @@ mod tests {
     #[test]
     fn a_task_naming_the_operations_entry_skill_gets_the_operations_kit_and_never_two_kits() {
         let folder =
-            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills")).unwrap();
+            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills")).unwrap();
         let operations = kit(&folder, Task::Other, &["operations-change".into()]).unwrap();
         let mut names: Vec<&str> = operations
             .skills
@@ -390,7 +393,7 @@ mod tests {
 
     #[test]
     fn the_library_supplies_different_kits_at_one_version() {
-        let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills");
+        let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
         let folder = Folder::read(&library).unwrap();
         let code = kit(&folder, Task::Code, &[]).unwrap();
         let other = kit(&folder, Task::Other, &[]).unwrap();

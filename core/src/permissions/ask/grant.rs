@@ -50,11 +50,6 @@ const TAKE: &str = "UPDATE permissions.call_grants g SET used_at = clock_timesta
               AND d.evidence->>'method'='button')
           )))";
 
-/// The act a clarification question named, from the question on its call's row (crate::host).
-const ACT: &str = "SELECT question -> 'act' FROM talk.tool_calls
-    WHERE conversation_id = $1 AND question ->> 'version' = $2 AND question ? 'act'
-    ORDER BY asked_at DESC LIMIT 1";
-
 pub async fn grant(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -144,26 +139,18 @@ pub(crate) async fn grant_act(
     agent: &AgentId,
     key: Option<&Key>,
     answer: &str,
+    act: Option<Act>,
 ) -> Result<(), StoreError> {
     if let Some(Key::Question {
         kind: Kind::Clarify,
         conversation,
-        content_version,
         secret: None,
+        ..
     }) = key
-        && let Some(act) = act_of(tx, *conversation, content_version).await?
+        && let Some(act) = act
         && act.approves(answer)
     {
         grant(tx, agent, *conversation, &act.key, &act.what, None).await?;
     }
     Ok(())
-}
-
-pub async fn act_of(
-    tx: &Transaction<'_>,
-    conv: Uuid,
-    version: &str,
-) -> Result<Option<Act>, StoreError> {
-    let row = tx.query_opt(ACT, &[&conv, &version]).await?;
-    Ok(row.and_then(|r| serde_json::from_value(r.get::<_, serde_json::Value>(0)).ok()))
 }

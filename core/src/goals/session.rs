@@ -23,7 +23,6 @@ use crate::quoted;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::input::Input;
 use crate::talk::{self, Kind, Opener, Said, Turn};
-use crate::text::one_line;
 use crate::world::others::{Other, others};
 
 const CONVERSATION: &str = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules) VALUES ($1, $2, 'goal', $3, $4)";
@@ -33,6 +32,10 @@ const RENDERED: &str = "UPDATE talk.conversations SET system_prompt = $2, prompt
 const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE conversation_id = $1";
 const OF_GOAL: &str =
     "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE goal_id = $1";
+const ITEM_PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id, w.once_key,
+           CASE WHEN g.goal_id = i.item_id THEN g.state END
+    FROM goals.items i LEFT JOIN goals.goals g ON g.conversation_id = i.conversation_id
+    LEFT JOIN goals.todos w ON w.todo_id = i.item_id WHERE i.item_id = $1";
 const TASK: &str = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND n = $2";
 /// A goal that follows another was opened by the person's correction, whose pictures and forwarded or pasted text its
 /// first turns read.
@@ -333,6 +336,28 @@ pub(crate) async fn refresh_prompt_if_stale(
     tx.execute(RENDERED, &[&turn.conversation, &sys, &rules_json])
         .await?;
     Ok(Some((sys, receipts)))
+}
+
+pub(crate) struct ItemPlace {
+    pub agent: AgentId,
+    pub conversation: Option<Uuid>,
+    pub once_key: Option<String>,
+    pub goal_state: Option<String>,
+}
+
+pub(crate) async fn item_place(
+    tx: &Transaction<'_>,
+    item: Uuid,
+) -> Result<Option<ItemPlace>, StoreError> {
+    Ok(tx
+        .query_opt(ITEM_PLACE, &[&item])
+        .await?
+        .map(|row| ItemPlace {
+            agent: AgentId::new(row.get::<_, String>(0)),
+            conversation: row.get(1),
+            once_key: row.get(2),
+            goal_state: row.get(3),
+        }))
 }
 
 pub(crate) async fn final_record(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {
@@ -1026,17 +1051,11 @@ fn task_item(rows: &[Row]) -> fit::Item {
     let n: i32 = row.get(0);
     let (title, state, done_when, after): (&str, &str, &str, Vec<i32>) =
         (row.get(1), row.get(2), row.get(3), row.get(4));
-    let mut line = format!("{n}. {title} [{state}] done when: {done_when}");
-    if let Some(doer) = row.get::<_, Option<&str>>(10) {
-        let _ = write!(line, "; handed to {doer}");
-        if let Some(why) = row.get::<_, Option<&str>>(12) {
-            let _ = write!(line, ", whose goal stopped: {}", one_line(why));
-        }
-        let ended: &str = row.get(11);
-        if !ended.is_empty() {
-            let _ = write!(line, ": {ended}");
-        }
-    }
+    let mut line = if let Some(doer) = row.get::<_, Option<&str>>(10) {
+        super::handoff::part_line(n, title, state, done_when, doer, row.get(12), row.get(11))
+    } else {
+        format!("{n}. {title} [{state}] done when: {done_when}")
+    };
     for (i, a) in after.iter().enumerate() {
         let _ = write!(line, "{}{a}", if i == 0 { "; after " } else { ", " });
     }

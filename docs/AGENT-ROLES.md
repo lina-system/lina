@@ -40,7 +40,7 @@ The colleague knows what to decide, what counts as evidence, and where to stop. 
 
 The consultation may end before the release is ready. The agent giving the final answer keeps every condition that could change the user's decision, even outside its usual field. If someone is still checking a condition, say so.
 
-The user need not fill in a form. The agent gathers the facts from current sources it can access. The design calls for choosing workflows (playbooks) and work kits by the work involved, whoever takes it. [Selection today](../library/README.md) differs between conversations and worker runs. A title grants neither qualifications nor access.
+The user need not fill in a form. The agent gathers the facts from current sources it can access. The design calls for choosing workflows (playbooks) and work kits by the work involved, whoever takes it. [Selection today](../toolbox/README.md) differs between conversations and worker runs. A title grants neither qualifications nor access.
 
 ## Bring in a colleague for a reason
 

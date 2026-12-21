@@ -1,5 +1,6 @@
 //! `lina-core voice check`: scores an agent's answers against its persona (docs/core/voice.md).
 
+pub mod blind;
 pub(crate) mod checks;
 mod variety;
 
@@ -63,8 +64,6 @@ const MAIL_SQL: &str = "INSERT INTO talk.messages (uid, source, agent_id, scope,
         content_sha256, ts)
     VALUES ('messages:' || $1::text, 'messages', $2, 'agent', 'user', 'mail:' || $3::text, 'messages:mail:' || $2::text,
         $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), $5::text::date)";
-const CUT_SQL: &str =
-    "SELECT after_turn FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'";
 const ITEM_SQL: &str = "SELECT kind, title, line FROM goals.items WHERE item_id = $1";
 const RAISED_SQL: &str =
     "SELECT what, options, once_key, why, recommend, judgement FROM goals.todos
@@ -312,9 +311,9 @@ enum Kind {
     Variety,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Opened {
+pub enum Opened {
     Goal,
     Todo,
 }
@@ -668,6 +667,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         } else {
             AppTools::Cards
         },
+        background: crate::talk::background::Background::default(),
         embed: model.embedding(),
         forge: None,
         home: run.home,
@@ -681,6 +681,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         shells: Shells::default(),
         steers: Steers::default(),
         store,
+        summary_claims: crate::memory::refine::summary::Claims::default(),
         tool_limit: run.tool_limit,
         world_state: Arc::new(crate::world::context::Disabled),
     };
@@ -895,12 +896,8 @@ impl LongRunner<'_> {
         {
             self.replies.push(s.text.clone());
         }
-        self.record.turned(
-            self.owner
-                .query_opt(CUT_SQL, &[&self.conv.as_str()])
-                .await?
-                .and_then(|r| r.get(0)),
-        );
+        self.record
+            .turned(crate::talk::queries::app_after_turn(self.owner, self.conv.as_str()).await?);
         Ok(said)
     }
 }

@@ -25,7 +25,7 @@ mkdir "$out"
 export PATH="$(dirname "$engine"):$PATH"
 export LINA_HOME="$out/home"
 mkdir "$LINA_HOME"
-cp -R "$root/library/skills" "$LINA_HOME/skills"
+cp -R "$root/toolbox/skills" "$LINA_HOME/skills"
 export LINA_APP_TOKEN
 LINA_APP_TOKEN=$(openssl rand -hex 32)
 base=http://127.0.0.1:${PORT:-18173}

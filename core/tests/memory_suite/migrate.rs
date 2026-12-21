@@ -747,11 +747,18 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         .filter(|(table, _)| !table.starts_with("ctx.") && !DROPPED.contains(&table.as_str()))
         .map(|(table, rows)| (moved(&table), rows))
         .collect();
-    // A table made by a migration after alpha.1 has nothing to carry: it starts empty.
+    // A table made by a migration after alpha.1 has nothing to carry: it starts empty, except
+    // world.engine_state which seeds its single disabled control row (0345).
     let (after, made): (BTreeMap<String, i64>, BTreeMap<String, i64>) = rest(after)
         .into_iter()
         .partition(|(table, _)| stays.contains_key(table));
-    ok! { made.values().all(|&rows| rows == 0), "{made:?}" };
+    ok! {
+        made.get("world.engine_state") == Some(&1)
+            && made
+                .iter()
+                .all(|(table, &rows)| table == "world.engine_state" || rows == 0),
+        "{made:?}"
+    };
     eq! { after, stays };
     eq! { (after["talk.messages"], after["memory.pages"], after["public.settings"], after["talk.conversations"], after["public.nodes"]), (2, 2, 2, 2, 1) };
     eq! { (after["goals.reports"], after["memory.chunks"], after["memory.people"], after["memory.channel_accounts"], after["world.agents"]), (1, 1, 2, 1, 2) };
@@ -1522,6 +1529,80 @@ async fn the_world_events_migration_keeps_existing_world_rows_and_protects_new_t
         ("world.posts".to_owned(), true),
         ("world.shared_events".to_owned(), true),
     ] };
+}
+
+#[tokio::test]
+async fn the_world_friendships_migration_keeps_existing_world_rows_and_protects_new_tables() {
+    let (store, c) = store_below(&number_of("_world_friendships.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha'), ('beta', 'test-model', 'Beta');
+    SELECT event_id FROM world.commit_event(NULL, 'event', '2026-12-01T09:00:00Z', ARRAY['alpha', 'beta'], 'rain', NULL, 'Met under awning.', NULL, '{}', 'external', '{\"alpha\":\"Saw beta.\",\"beta\":\"Saw alpha.\"}');" };
+    let agents_before: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(a) ORDER BY agent_id) FROM world.agents AS a" };
+    let events_before: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(e) ORDER BY event_id) FROM world.shared_events AS e" };
+
+    store.migrate("lina");
+
+    let agents_after: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(a) ORDER BY agent_id) FROM world.agents AS a" };
+    let events_after: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(e) ORDER BY event_id) FROM world.shared_events AS e" };
+    eq! { agents_after, agents_before };
+    eq! { events_after, events_before };
+
+    let enabled: bool = q1! { c, "SELECT enabled FROM world.engine_state WHERE singleton = 1" };
+    eq! { enabled, false };
+
+    let rls_tables: Vec<(String, bool)> = rows! { c, "SELECT n.nspname || '.' || c.relname, c.relrowsecurity
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname || '.' || c.relname IN (
+            'world.engine_state', 'world.friendship_events', 'world.friendships'
+        )
+        ORDER BY 1" => |r| (r.get(0), r.get(1)) };
+    eq! { rls_tables, [
+        ("world.engine_state".to_owned(), true),
+        ("world.friendship_events".to_owned(), true),
+        ("world.friendships".to_owned(), true),
+    ] };
+}
+
+#[tokio::test]
+async fn the_world_tastes_migration_keeps_existing_legacy_taste_rows_and_extends_schema() {
+    let (store, c) = store_below(&number_of("_world_tastes.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha');
+    INSERT INTO talk.messages (agent_id, uid, source, content_sha256) VALUES ('alpha', 'j1', 'heart', 'x'), ('alpha', 't1', 'agent', 'x');
+    INSERT INTO world.tastes (agent_id, target_kind, label, valence, strength, status, origin)
+        VALUES ('alpha', 'method', 'grid sorting', 'like', 0.4, 'active', 'outcome');
+    INSERT INTO world.taste_evidence (agent_id, taste_id, journal_uid, message_uids, observed_on, route, sign, weight, note)
+        SELECT 'alpha', id, 'j1', ARRAY['t1'], CURRENT_DATE, 'outcome', 1, 0.15, 'legacy' FROM world.tastes;
+    INSERT INTO world.taste_events (agent_id, taste_id, reason, changed_by, to_strength)
+        SELECT 'alpha', id, 'created', 'review', 0.4 FROM world.tastes;" };
+    let before: Value = q1! { c, "SELECT jsonb_build_object(
+        'tastes', (SELECT jsonb_agg(jsonb_build_array(agent_id, target_kind, label, status::text, strength)) FROM world.tastes),
+        'evidence', (SELECT jsonb_agg(jsonb_build_array(agent_id, journal_uid, weight)) FROM world.taste_evidence),
+        'events', (SELECT jsonb_agg(jsonb_build_array(agent_id, reason, changed_by)) FROM world.taste_events)
+    )" };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, "SELECT jsonb_build_object(
+        'tastes', (SELECT jsonb_agg(jsonb_build_array(agent_id, target_kind, label, status::text, strength)) FROM world.tastes),
+        'evidence', (SELECT jsonb_agg(jsonb_build_array(agent_id, journal_uid, weight)) FROM world.taste_evidence),
+        'events', (SELECT jsonb_agg(jsonb_build_array(agent_id, reason, changed_by)) FROM world.taste_events)
+    )" };
+    eq! { after, before };
+    let modes: (String, bool) = {
+        let row = c
+            .query_one(
+                "SELECT t.entry_mode, e.is_legacy FROM world.tastes t JOIN world.taste_evidence e ON e.taste_id = t.id",
+                &[],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+    eq! { modes, ("legacy".to_owned(), true) };
 }
 
 #[tokio::test]

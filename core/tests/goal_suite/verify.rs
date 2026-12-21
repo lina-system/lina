@@ -482,7 +482,7 @@ fn core_skills(home: &Path, names: &[&str]) {
             .arg("-R")
             .arg(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../library/skills")
+                    .join("../toolbox/skills")
                     .join(name),
             )
             .arg(home.join("skills"))

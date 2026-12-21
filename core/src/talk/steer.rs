@@ -343,6 +343,7 @@ mod tests {
         let magpie = Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         Services {
             app_tools: AppTools::All,
+            background: crate::talk::background::Background::default(),
             embed: magpie.embedding(),
             forge: None,
             home: PathBuf::new(),
@@ -355,6 +356,7 @@ mod tests {
             shells: Shells::default(),
             steers: Steers::default(),
             store: Store::unconnected(),
+            summary_claims: crate::memory::refine::summary::Claims::default(),
             tool_limit: Duration::from_secs(1),
             world_state: std::sync::Arc::new(crate::world::context::Disabled),
         }

@@ -138,6 +138,8 @@ export interface TaskParams {
 	context?: string;
 	/** Run in an isolated worktree (flat form; per-item in batch form). */
 	isolated?: boolean;
+	/** Run as a core-owned detached background subagent (only for simple read-only research/comparison requests). */
+	detach?: boolean;
 	again?: string;
 }
 

@@ -354,7 +354,7 @@ pub async fn one(
                     // The Forge records the checks, pull request and decision in one transaction.
                     return Ok(None);
                 } else {
-                    with_branch_check(code::check(end, pushed), spec, &evidence)
+                    with_branch_check(code::check(end, r.get("tool"), pushed), spec, &evidence)
                 }
             } else if let Some(failure) = worker_failure(end.cause) {
                 failure

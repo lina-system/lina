@@ -18,7 +18,7 @@ use crate::server::Core;
 use crate::spend::{answer, call, propose};
 
 const UNIT: i64 = 1_000_000;
-const SAMPLE: &str = include_str!("../../../library/kits/image/config.sample.yaml");
+const SAMPLE: &str = include_str!("../../../toolbox/kits/image/config.sample.yaml");
 /// What the stand-in service reports for a released lease and for one judge call.
 const RENTAL_COST: i64 = 15_000;
 const JUDGE_COST: i64 = 10_000;
