@@ -296,23 +296,15 @@ pub(crate) fn outside_permission_denied(
     scratch: &Path,
 ) -> bool {
     let scratch_led = read::led(scratch);
-    let has_cd = command.split([';', '&', '|', '\n']).any(|seg| {
-        seg.trim_start()
-            .trim_start_matches('(')
-            .split_whitespace()
-            .next()
-            == Some("cd")
-    }) || (command.contains("cd ")
-        && (command.contains("sh -c") || command.contains("bash -c")));
+    let effects = command::scope::shell_effects(command);
     let allowed = |p: &Path| {
         p.starts_with(&scratch_led)
             || p.to_str().is_some_and(|s| LANDLOCK_DEVICES.contains(&s))
             || p.starts_with("/dev/pts")
     };
-    let redirects = command::scope::output_redirects(command);
     let home = std::env::home_dir();
     let matches_redirect = |led_full: &Path| {
-        redirects.iter().any(|word| {
+        effects.redirects.iter().any(|word| {
             expand_known_root(word, home.as_deref(), scratch, workdir)
                 .is_some_and(|p| read::led(&p) == led_full)
         })
@@ -333,7 +325,7 @@ pub(crate) fn outside_permission_denied(
         let path = Path::new(raw);
         let full = if path.is_absolute() {
             path.to_owned()
-        } else if has_cd
+        } else if effects.changes_dir
             || raw.starts_with("line ")
             || (!quoted && !t.allow_bare && !raw.contains('/'))
         {
@@ -1368,6 +1360,14 @@ mod tests {
             (
                 "touch: cannot touch 'note': Permission denied".to_owned(),
                 "sh -c 'cd \"$TMPDIR\" && touch note'".to_owned(),
+            ),
+            (
+                "touch: cannot touch 'note': Permission denied".to_owned(),
+                "eval 'cd \"$TMPDIR/locked\"; touch note'".to_owned(),
+            ),
+            (
+                "touch: cannot touch 'note': Permission denied".to_owned(),
+                "bash -c \"eval 'cd \\\"$TMPDIR/locked\\\"; touch note'\"".to_owned(),
             ),
             (
                 "bash: line 1: note.txt: Permission denied".to_owned(),

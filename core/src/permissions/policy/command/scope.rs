@@ -49,15 +49,22 @@ pub fn read_only(text: &str) -> bool {
         })
 }
 
-/// Output redirection targets (excluding stream duplications and standard sink devices), recursing into
-/// `sh -c`/`bash -c` and `eval` payloads.
-pub(crate) fn output_redirects(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    collect_output_redirects(text, 4, &mut out);
+#[derive(Default)]
+pub(crate) struct ShellEffects {
+    /// Output redirection targets (excluding stream duplications and standard sink devices).
+    pub redirects: Vec<String>,
+    /// Whether any command (including inside `sh -c`/`bash -c` or `eval` payloads) changes directory.
+    pub changes_dir: bool,
+}
+
+/// Output redirections and directory changes across `text`, recursing into `sh -c`/`bash -c` and `eval` payloads.
+pub(crate) fn shell_effects(text: &str) -> ShellEffects {
+    let mut out = ShellEffects::default();
+    collect_shell_effects(text, 4, &mut out);
     out
 }
 
-fn collect_output_redirects(text: &str, depth: usize, out: &mut Vec<String>) {
+fn collect_shell_effects(text: &str, depth: usize, out: &mut ShellEffects) {
     let cleaned = DUPS.replace_all(text, " ");
     let runs: Vec<usize> = command_words(&cleaned)
         .into_iter()
@@ -83,7 +90,7 @@ fn collect_output_redirects(text: &str, depth: usize, out: &mut Vec<String>) {
                     && !target.is_empty()
                     && !matches!(target.as_str(), "/dev/null" | "/dev/stdout" | "/dev/stderr")
                 {
-                    out.push(target);
+                    out.redirects.push(target);
                 }
                 continue;
             }
@@ -94,15 +101,24 @@ fn collect_output_redirects(text: &str, depth: usize, out: &mut Vec<String>) {
             pos = we;
             let word = strip_word_syntax(&cleaned[ws..we]);
             if runs.contains(&ws) {
+                if matches!(word.as_str(), "cd" | "pushd" | "popd") {
+                    out.changes_dir = true;
+                }
                 is_eval = word == "eval";
-            } else if is_eval && depth > 0 {
-                collect_output_redirects(&word, depth - 1, out);
+            } else if is_eval {
+                if depth > 0 {
+                    collect_shell_effects(&word, depth - 1, out);
+                } else {
+                    out.changes_dir = true;
+                }
             }
         }
     }
-    if depth > 0 {
-        for payload in shell_payloads(&cleaned) {
-            collect_output_redirects(&payload, depth - 1, out);
+    for payload in shell_payloads(&cleaned) {
+        if depth > 0 {
+            collect_shell_effects(&payload, depth - 1, out);
+        } else {
+            out.changes_dir = true;
         }
     }
 }
