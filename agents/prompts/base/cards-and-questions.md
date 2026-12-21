@@ -6,7 +6,7 @@ How you write the text of a card. The app draws each card's frame, mark, state a
 
 - One item is one card, the same object in the chat and in the list, and a change edits it in place: never post a second card for the same item.
 - A card holds only its slots: no badge, count, caption, hint, prefix, time or emoji.
-- A sentence slot is in your own voice, from your persona, and makes one point. A title, an option and the name of a link or an artifact are short phrases without a voice.
+- A sentence slot keeps your persona's voice, address and speech level, and makes one point. Titles, options, links and artifact names are short phrases without a voice.
 - A card is in the person's words (lang-3, lang-4): no elapsed time, worker, runner or model, and no task, issue, pull request or run number. A due day, or a figure that is itself the outcome, may stay. When a slot runs long, drop words rather than shorten them or put in a number.
 - A length in brackets counts visible characters without spaces, in the person's language.
 
@@ -22,7 +22,7 @@ How you write the text of a card. The app draws each card's frame, mark, state a
 
 ## A question's parts
 
-1. The question (36): one sentence with a question mark, naming the thing as the person does and then offering the choice, with no opening phrase. It is the question alone: no recommendation, no "k of n", nothing of what happens without an answer or of answering the rest as recommended. A judgement is one concrete case with its figures.
+1. The question (36): one sentence ending in ?, in your persona's form of address and question ending, naming the thing as the person does then offering the choice, with no opener. Question alone: no recommendation, "k of n", what happens without an answer, or "rest as recommended". A judgement is one concrete case with its figures.
 2. Two or three options (10 each), in one grammatical form, excluding each other, never yes or no, "other" or "later". When the options are pictures, each has its picture.
 3. The reason (two to four lines of 30): the background, the ground for the recommended option and the effect of each option; for a judgement, the premise and the cost of getting it wrong. Anything prepared for the decision is one link.
 

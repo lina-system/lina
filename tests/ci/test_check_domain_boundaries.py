@@ -83,6 +83,21 @@ def test_memory_reaches_only_talk_records_and_never_the_table(tmp_path: Path) ->
     ]
 
 
+def test_goals_reaches_only_talk_goals_and_never_the_table(tmp_path: Path) -> None:
+    goals = "core/src/goals/session.rs"
+    repo = tree(tmp_path, {goals: (
+        "use crate::talk::{self, goals::{self, Turn}, goals_old, run};\n"
+        "fn f() { crate::talk::goals::turn_exists(); }\n"
+        'const Q: &str = "SELECT id FROM talk.messages";\n'
+    )})
+    assert crossings(run(repo)[1]) == [
+        f"{goals} read talk.messages",
+        f"{goals} use crate::talk",
+        f"{goals} use crate::talk::goals_old",
+        f"{goals} use crate::talk::run",
+    ]
+
+
 def test_reports_each_crossing_by_identity(tmp_path: Path) -> None:
     repo = tree(tmp_path, {GOALS: (
         "use crate::talk::{self, run::{Engine, Turn as T}};\n"
