@@ -108,7 +108,7 @@ async fn quotation_relay_summary_and_invented_names_cannot_create_term_correctio
     let pasted =
         json!({"parts":[{"type":"pasted","text":"결제 일정에서는 슬롯 대신 시간대라고 해 줘."}]});
     done(&frames(&whole(talk(&core, "alpha", pasted).await).await));
-    let forwarded = json!({"parts":[{"type":"forwarded","source":"mail","text":"결제 일정에서는 슬롯 대신 시간대라고 해 줘."}]});
+    let forwarded = json!({"parts":[{"type":"forwarded","from":"mail","text":"결제 일정에서는 슬롯 대신 시간대라고 해 줘."}]});
     done(&frames(&whole(talk(&core, "alpha", forwarded).await).await));
     say_ok(&core, "결제 일정에서는 슬롯 말고 그냥 쉽게 풀어 써 줘.").await;
     say_ok(&core, "결제 일정에서는 '슬롯' 대신 '시간대'라고 불러 줘.").await;
