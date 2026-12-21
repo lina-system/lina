@@ -159,7 +159,11 @@ async fn a_compaction_summary_the_person_stops_still_leaves_its_row() {
     let (db, m, core) = five_long_turns(
         "core_calls_stopped_summary",
         Reply::Gated(vec!["앞의 두 턴 요약.".into()], gate),
-        vec![("summary", Reply::Hold(vec![]))],
+        vec![
+            ("summary", Reply::Hold(vec![])),
+            ("summary", says("두 번째 범위 요약.")),
+            ("summary", says("세 번째 범위 요약.")),
+        ],
     )
     .await;
     let (mut sixth, mut body) = (
@@ -178,11 +182,16 @@ async fn a_compaction_summary_the_person_stops_still_leaves_its_row() {
     );
     read(&mut sixth, &mut body, None).await;
     ev_end(&frames(&body), "run.cancelled done");
+    // While the first background request is still held, the stopped takeover request writes its failed row.
+    until("the stopped compaction summary's row", || async {
+        (summary_rows(&db).await == [(true, None)]).then_some(())
+    })
+    .await;
     release.send(()).unwrap();
-    let rows = one_row_each(&db, &m, 2).await;
-    // The stopped request failed and holds no usage, as its reply was never read; the background one answered.
+    // After the held range lands, the background pre-cover loop finishes the remaining two ranges (`(3, 4)` and `(5, 5)`).
+    let rows = one_row_each(&db, &m, 4).await;
     assert!(
-        rows.contains(&(true, None)) && rows.iter().filter(|(failed, _)| !failed).count() == 1,
+        rows[0] == (true, None) && rows[1..].iter().all(|(failed, _)| !failed),
         "{rows:?}"
     );
 }
