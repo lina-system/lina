@@ -1394,6 +1394,7 @@ async fn run_mixed_phase(
             check_script: None,
             condition: None,
             on: None,
+            ..Default::default()
         };
         cron::set(&store, &AgentId::new(*agent), "bench", routine, past)
             .await

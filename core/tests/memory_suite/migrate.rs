@@ -1566,3 +1566,56 @@ async fn the_world_friendships_migration_keeps_existing_world_rows_and_protects_
         ("world.friendships".to_owned(), true),
     ] };
 }
+
+#[tokio::test]
+async fn the_routines_monitor_followup_migration_keeps_existing_rows_and_enforces_shapes() {
+    let (store, c) = store_below(&number_of("_routines_monitor_followup.sql")).await;
+    let conv_id = Uuid::new_v4();
+    let routine_id = Uuid::new_v4();
+    let turn_id = Uuid::new_v4();
+    batch! { c, &format!("
+        INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES ('{conv_id}', 'alpha', 'app', 'You are alpha.');
+        INSERT INTO public.routines (routine_id, keeper, conversation_id, name, cron, zone, prompt, state, next_due)
+            VALUES ('{routine_id}', 'alpha', '{conv_id}', 'daily', '0 8 * * *', 'UTC', 'Report.', 'on', '2030-01-01T08:00:00Z');
+        INSERT INTO public.fires (routine_id, slot, missed, turn_id, fired_at, dispatch, routine_revision)
+            VALUES ('{routine_id}', '2030-01-01T08:00:00Z', 0, '{turn_id}', '2030-01-01T08:00:00Z', 'ended', 1);
+    ") };
+
+    store.migrate("lina");
+
+    let r = c
+        .query_one(
+            "SELECT kind, state, cron FROM public.routines WHERE routine_id = $1",
+            &[&routine_id],
+        )
+        .await
+        .unwrap();
+    let (kind, state, cron): (String, String, Option<String>) = (r.get(0), r.get(1), r.get(2));
+    eq! { (kind.as_str(), state.as_str(), cron.as_deref()), ("routine", "on", Some("0 8 * * *")) };
+    let fire_count: i64 =
+        q1! { c, "SELECT count(*) FROM public.fires WHERE routine_id = $1", routine_id };
+    eq! { fire_count, 1 };
+
+    let bad_monitor = c
+        .execute(
+            "INSERT INTO public.routines (routine_id, keeper, conversation_id, name, kind, cron, zone, prompt, state, next_due)
+             VALUES ($1, 'alpha', $2, 'bad-mon', 'monitor', '0 * * * *', 'UTC', 'Check', 'watching', '2030-01-01T09:00:00Z')",
+            &[&Uuid::new_v4(), &conv_id],
+        )
+        .await;
+    assert!(
+        bad_monitor.is_err(),
+        "monitor without condition/deadline must fail check"
+    );
+
+    let bad_followup = c
+        .execute(
+            "INSERT INTO public.routines (routine_id, keeper, conversation_id, name, kind, cron, zone, prompt, state, next_due)
+             VALUES ($1, 'alpha', $2, 'bad-fu', 'follow_up', '0 * * * *', 'UTC', 'Look', 'waiting', '2030-01-01T09:00:00Z')",
+            &[&Uuid::new_v4(), &conv_id],
+        )
+        .await;
+    assert!(bad_followup.is_err(), "follow_up with cron must fail check");
+}

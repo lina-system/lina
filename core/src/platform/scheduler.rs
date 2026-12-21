@@ -22,8 +22,9 @@ pub use check::{Check, recover};
 pub use outcome::Outcome;
 pub(crate) use outcome::{Recorded, record};
 pub use routine::{
-    Automation, Due, Fire, Fired, Job, JobDue, Move, RoutineChange, automation, automations,
-    job_fire, jobs_due, routine_move, routine_run, routine_set, routines_due,
+    Automation, Direction, Due, Fire, Fired, Job, JobDue, Move, ReadingOutcome, RoutineChange,
+    RoutineKind, TargetKind, automation, automations, end_expired_monitors, job_fire, jobs_due,
+    record_reading, routine_move, routine_run, routine_set, routines_due,
 };
 pub use script::{Decision, supervised_check};
 

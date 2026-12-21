@@ -416,7 +416,11 @@ A limit without a known reset and every other failure count as before.
 
 ## Routine limits
 
-Routine counts, run intervals and the decision recorded at creation are described in [routines.md](routines.md#routine-limits).
+Routine counts, run intervals, structured monitors, one-time follow-ups, and the decision recorded at creation are described in [routines.md](routines.md#routine-limits).
+
+A monitor (`kind = 'monitor'`) stores its reason, measure, direction (`above`, `below`, `at_least`, `at_most`), finite threshold, unit, deadline, and state (`watching`, `crossed`, `ended`) in `public.routines`. Its check runs as a turn of its agent with its tools; only a verified numeric reading reported with `monitor_report_reading` is compared against the threshold by the core, and a crossing moves the monitor to `crossed` and writes one card into its original conversation. Missed checks during downtime record `gap_from` and `gap_to` on `public.fires` and never infer a crossing from a gap. At startup and on every tick, expired monitors move to `ended` before any check is queued.
+
+A follow-up (`kind = 'follow_up'`) stores its due time, IANA time zone, prompt, optional linked goal or to-do, and state (`waiting`, `fired`, `dropped`) in `public.routines`. When due (including after downtime), the tick locks events, compares any linked target's closure time (`state = 'done'`) with the original due time, and either records `dropped` (`follow_up_decision = 'target_closed'`) or moves to `fired` and queues one turn in the original conversation in the same transaction.
 
 ## Sources on a goal instruction
 

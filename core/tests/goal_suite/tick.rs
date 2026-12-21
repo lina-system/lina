@@ -28,6 +28,7 @@ fn new(cron: &'static str, zone: &'static str) -> RoutineChange<'static> {
         check_script: None,
         condition: None,
         on: None,
+        ..Default::default()
     }
 }
 async fn fires(s: &Store) -> BTreeMap<Uuid, Vec<(DateTime<Utc>, i32)>> {
@@ -1254,4 +1255,875 @@ async fn a_routine_reply_does_not_answer_the_persons_failed_message() {
         },
     )
     .await;
+}
+
+fn structured_monitor(
+    cron: &'static str,
+    zone: &'static str,
+    deadline: DateTime<Utc>,
+) -> RoutineChange<'static> {
+    RoutineChange {
+        kind: Some(lina_core::scheduler::RoutineKind::Monitor),
+        cron: Some(cron),
+        zone: Some(zone),
+        prompt: Some("Alert the person."),
+        reason: Some("Low stock alert"),
+        measure: Some("stock"),
+        direction: Some(lina_core::scheduler::Direction::Below),
+        threshold: Some(10.0),
+        unit: Some("units"),
+        deadline: Some(deadline),
+        ..Default::default()
+    }
+}
+
+fn follow_up_change(
+    at: DateTime<Utc>,
+    zone: &'static str,
+    prompt: &'static str,
+    target: Option<(lina_core::scheduler::TargetKind, Uuid)>,
+) -> RoutineChange<'static> {
+    RoutineChange {
+        kind: Some(lina_core::scheduler::RoutineKind::FollowUp),
+        zone: Some(zone),
+        prompt: Some(prompt),
+        at: Some(at),
+        target_kind: target.map(|(k, _)| k),
+        target_id: target.map(|(_, id)| id),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_structured_monitor_refuses_incomplete_definitions_and_follow_up_refuses_past_time() {
+    let (_db, s) = store("tick_validate_new").await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let deadline = instant("2030-01-02T00:00:00Z");
+    let agent = alpha();
+
+    let missing_deadline = RoutineChange {
+        deadline: None,
+        ..structured_monitor("0 * * * *", "UTC", deadline)
+    };
+    assert!(matches!(
+        cron::set(&s, &agent, "m1", missing_deadline, now)
+            .await
+            .unwrap(),
+        Err(RoutineError::MonitorIncomplete)
+    ));
+    let missing_threshold = RoutineChange {
+        threshold: None,
+        ..structured_monitor("0 * * * *", "UTC", deadline)
+    };
+    assert!(matches!(
+        cron::set(&s, &agent, "m2", missing_threshold, now)
+            .await
+            .unwrap(),
+        Err(RoutineError::MonitorIncomplete)
+    ));
+    let missing_unit = RoutineChange {
+        unit: None,
+        ..structured_monitor("0 * * * *", "UTC", deadline)
+    };
+    assert!(matches!(
+        cron::set(&s, &agent, "m3", missing_unit, now)
+            .await
+            .unwrap(),
+        Err(RoutineError::MonitorIncomplete)
+    ));
+    let missing_measure = RoutineChange {
+        measure: None,
+        ..structured_monitor("0 * * * *", "UTC", deadline)
+    };
+    assert!(matches!(
+        cron::set(&s, &agent, "m4", missing_measure, now)
+            .await
+            .unwrap(),
+        Err(RoutineError::MonitorIncomplete)
+    ));
+    let nan_threshold = RoutineChange {
+        threshold: Some(f64::NAN),
+        ..structured_monitor("0 * * * *", "UTC", deadline)
+    };
+    assert!(matches!(
+        cron::set(&s, &agent, "m5", nan_threshold, now)
+            .await
+            .unwrap(),
+        Err(RoutineError::InvalidThreshold)
+    ));
+    let past_deadline = structured_monitor("0 * * * *", "UTC", now);
+    assert!(matches!(
+        cron::set(&s, &agent, "m6", past_deadline, now)
+            .await
+            .unwrap(),
+        Err(RoutineError::InvalidDeadline)
+    ));
+    let before_first_check = structured_monitor("0 * * * *", "UTC", now + TimeDelta::minutes(30));
+    assert!(matches!(
+        cron::set(&s, &agent, "m7", before_first_check, now)
+            .await
+            .unwrap(),
+        Err(RoutineError::InvalidDeadline)
+    ));
+
+    let past_fu = follow_up_change(now, "UTC", "Look again.", None);
+    assert!(matches!(
+        cron::set(&s, &agent, "f1", past_fu, now).await.unwrap(),
+        Err(RoutineError::PastTime)
+    ));
+    let with_cron = RoutineChange {
+        cron: Some("0 * * * *"),
+        ..follow_up_change(now + TimeDelta::hours(1), "UTC", "Look again.", None)
+    };
+    assert!(matches!(
+        cron::set(&s, &agent, "f2", with_cron, now).await.unwrap(),
+        Err(RoutineError::FollowUpFields)
+    ));
+    let missing_target = follow_up_change(
+        now + TimeDelta::hours(1),
+        "UTC",
+        "Check goal.",
+        Some((lina_core::scheduler::TargetKind::Goal, Uuid::new_v4())),
+    );
+    assert!(matches!(
+        cron::set(&s, &agent, "f3", missing_target, now)
+            .await
+            .unwrap(),
+        Err(RoutineError::Target)
+    ));
+    assert_eq!(
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM public.routines WHERE job IS NULL",
+            &[]
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_structured_monitor_crosses_once_writes_one_card_and_ignores_second_crossing() {
+    use lina_core::scheduler::{ReadingOutcome, record_reading};
+    let (_db, s) = store("tick_monitor_cross").await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let deadline = instant("2030-01-03T00:00:00Z");
+    let id = set(
+        &s,
+        "stock-watch",
+        structured_monitor("0 * * * *", "UTC", deadline),
+        now,
+    )
+    .await;
+
+    let first_at = instant("2030-01-01T01:00:00Z");
+    let t1 = tick(&s, first_at).await.turns;
+    assert_eq!(t1.len(), 1);
+    assert!(t1[0].content.contains("monitor_report_reading"));
+    assert!(t1[0].content.contains("stock below 10 units"));
+
+    let res1 = s
+        .scoped(&alpha(), async |tx| {
+            record_reading(
+                tx,
+                &alpha(),
+                t1[0].conversation,
+                t1[0].id,
+                12.0,
+                Some("plenty"),
+                first_at,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        res1,
+        ReadingOutcome::NotCrossed {
+            value: 12.0,
+            threshold: 10.0
+        }
+    );
+    let state: String = q1(
+        &s,
+        "SELECT state FROM public.routines WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+    assert_eq!(state, "watching");
+    let cards = sq1::<i64>(
+        &s,
+        "alpha",
+        "SELECT count(*) FROM talk.messages WHERE native #>> '{ref,kind}' = 'monitor'",
+        &[],
+    )
+    .await;
+    assert_eq!(cards, 0);
+
+    let second_at = instant("2030-01-01T02:00:00Z");
+    let t2 = tick(&s, second_at).await.turns;
+    assert_eq!(t2.len(), 1);
+    let res2 = s
+        .scoped(&alpha(), async |tx| {
+            record_reading(
+                tx,
+                &alpha(),
+                t2[0].conversation,
+                t2[0].id,
+                7.0,
+                Some("low"),
+                second_at,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        res2,
+        ReadingOutcome::Crossed {
+            value: 7.0,
+            threshold: 10.0,
+            card_written: true
+        }
+    );
+    let state: String = q1(
+        &s,
+        "SELECT state FROM public.routines WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+    assert_eq!(state, "crossed");
+    assert_eq!(
+        sq1::<i64>(
+            &s,
+            "alpha",
+            "SELECT count(*) FROM talk.messages WHERE native #>> '{ref,kind}' = 'monitor' AND native #>> '{ref,id}' = $1",
+            &[&id.0.to_string()],
+        )
+        .await,
+        1
+    );
+
+    // Second crossing attempt on a simulated fire row writes nothing and keeps exactly one card.
+    let extra_turn = Uuid::new_v4();
+    let third_at = instant("2030-01-01T03:00:00Z");
+    assert!(tick(&s, third_at).await.turns.is_empty());
+    exec(
+        &s,
+        "INSERT INTO public.fires (routine_id, slot, missed, turn_id, fired_at) VALUES ($1, $2, 0, $3, $2)",
+        &[&id.0, &SystemTime::from(third_at), &extra_turn],
+    )
+    .await;
+    let res3 = s
+        .scoped(&alpha(), async |tx| {
+            record_reading(
+                tx,
+                &alpha(),
+                t2[0].conversation,
+                extra_turn,
+                3.0,
+                Some("still low"),
+                third_at,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert_eq!(res3, ReadingOutcome::AlreadyCrossed);
+    assert_eq!(
+        sq1::<i64>(
+            &s,
+            "alpha",
+            "SELECT count(*) FROM talk.messages WHERE native #>> '{ref,kind}' = 'monitor'",
+            &[],
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_structured_monitor_ends_after_its_deadline_and_runs_no_more() {
+    use lina_core::scheduler::{ReadingOutcome, record_reading};
+    let (_db, s) = store("tick_monitor_deadline").await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let deadline = instant("2030-01-01T02:30:00Z");
+    let id = set(
+        &s,
+        "expiring",
+        structured_monitor("0 * * * *", "UTC", deadline),
+        now,
+    )
+    .await;
+
+    let t1 = tick(&s, instant("2030-01-01T01:00:00Z")).await.turns;
+    assert_eq!(t1.len(), 1);
+    assert!(tick(&s, deadline).await.turns.is_empty());
+    let state: String = q1(
+        &s,
+        "SELECT state FROM public.routines WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+    assert_eq!(state, "ended");
+    assert!(
+        tick(&s, deadline + TimeDelta::days(1))
+            .await
+            .turns
+            .is_empty()
+    );
+
+    let late = s
+        .scoped(&alpha(), async |tx| {
+            record_reading(
+                tx,
+                &alpha(),
+                t1[0].conversation,
+                t1[0].id,
+                1.0,
+                Some("too late"),
+                deadline,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert_eq!(late, ReadingOutcome::Ended);
+    assert_eq!(
+        sq1::<i64>(
+            &s,
+            "alpha",
+            "SELECT count(*) FROM talk.messages WHERE native #>> '{ref,kind}' = 'monitor'",
+            &[],
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_follow_up_fires_once_across_racing_ticks_and_restart_and_downtime() {
+    let (_db, s) = store("tick_followup_once").await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let due = instant("2030-01-01T06:00:00Z");
+    let id = set(
+        &s,
+        "check-reply",
+        follow_up_change(due, "Asia/Seoul", "Did they reply?", None),
+        now,
+    )
+    .await;
+
+    assert!(tick(&s, due - TimeDelta::seconds(1)).await.turns.is_empty());
+    // Overdue after downtime: fires once when core starts/ticks after due time.
+    let overdue = due + TimeDelta::hours(4);
+    assert_eq!(race(&s, overdue).await, 1);
+    assert_eq!(race(&s, overdue + TimeDelta::minutes(1)).await, 0);
+
+    let (state, decision): (String, Option<String>) = row2(
+        &s,
+        "SELECT state, follow_up_decision FROM public.routines WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+    assert_eq!(
+        (state.as_str(), decision.as_deref()),
+        ("fired", Some("fired"))
+    );
+    assert_eq!(fires(&s).await[&id.0], [(due, 0)]);
+
+    // Simulate restart after queue commit: exactly one queued turn matches talk.pending_routine.
+    let pending: Vec<String> = scol1(
+        &s,
+        "alpha",
+        "SELECT m.content FROM talk.turns t JOIN talk.messages m ON m.turn_id = t.turn_id WHERE talk.pending_routine(t)",
+        &[],
+    )
+    .await;
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].ends_with("Did they reply?"), "{pending:?}");
+    assert!(
+        tick(&s, overdue + TimeDelta::hours(1))
+            .await
+            .turns
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_follow_up_about_a_goal_or_todo_drops_when_closed_before_its_time() {
+    use lina_core::goals::{self, NewTodo, OpenedBy, TodoId};
+    use lina_core::scheduler::TargetKind;
+
+    let (_db, s) = store("tick_followup_drop").await;
+    let set_at = DateTime::<Utc>::from(SystemTime::now()) - TimeDelta::seconds(5);
+    let due = DateTime::<Utc>::from(SystemTime::now()) + TimeDelta::hours(2);
+
+    let (conv, goal_id, todo_id): (Uuid, Uuid, TodoId) = s
+        .scoped(&alpha(), async |tx| {
+            let agent = alpha();
+            let conv = Uuid::new_v4();
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'alpha', 'app', 'Alpha.')",
+                &[&conv],
+            )
+            .await?;
+            let goal = goals::goal_open(tx, &agent, conv, "Ship report", "Finish it", None, None).await?;
+            let todo = goals::todo_open(
+                tx,
+                &agent,
+                NewTodo {
+                    goal: None,
+                    task: None,
+                    what: "Approve draft",
+                    why: "Before sending",
+                    recommend: "yes",
+                    material: "",
+                    once_key: None,
+                    options: &[],
+                    due: None,
+                    judgement: false,
+                    held: false,
+                    opened_by: OpenedBy::Agent,
+                },
+            )
+            .await?
+            .expect("todo opened");
+            Ok((conv, goal.0, todo))
+        })
+        .await
+        .unwrap();
+    let _ = conv;
+
+    let g_fu = set(
+        &s,
+        "goal-look",
+        follow_up_change(due, "UTC", "Check goal.", Some((TargetKind::Goal, goal_id))),
+        set_at,
+    )
+    .await;
+    let t_fu = set(
+        &s,
+        "todo-look",
+        follow_up_change(
+            due,
+            "UTC",
+            "Check todo.",
+            Some((TargetKind::Todo, todo_id.0)),
+        ),
+        set_at,
+    )
+    .await;
+
+    // Close both before due time.
+    shared(&s, async |tx| {
+        goals::goal_done(tx, goals::GoalId(goal_id), Some("done"), &[], &[]).await?;
+        goals::todo_answer(tx, todo_id, goals::Answer::Text("Approved")).await?;
+        Ok(())
+    })
+    .await;
+
+    assert!(tick(&s, due + TimeDelta::minutes(5)).await.turns.is_empty());
+    for id in [g_fu, t_fu] {
+        let (state, decision): (String, Option<String>) = row2(
+            &s,
+            "SELECT state, follow_up_decision FROM public.routines WHERE routine_id = $1",
+            &[&id.0],
+        )
+        .await;
+        assert_eq!(
+            (state.as_str(), decision.as_deref()),
+            ("dropped", Some("target_closed"))
+        );
+    }
+    assert!(fires(&s).await.is_empty());
+    // Retrying tick preserves dropped decision.
+    assert!(tick(&s, due + TimeDelta::hours(1)).await.turns.is_empty());
+}
+
+#[tokio::test]
+async fn automations_route_lists_structured_monitor_condition_and_follow_up_time() {
+    let (db, s) = store("tick_automations_list").await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let deadline = instant("2030-01-02T00:00:00Z");
+    let at = instant("2030-01-01T09:00:00Z");
+    set(
+        &s,
+        "price-watch",
+        structured_monitor("*/30 * * * *", "UTC", deadline),
+        now,
+    )
+    .await;
+    set(
+        &s,
+        "look-tomorrow",
+        follow_up_change(at, "Asia/Seoul", "Check mail.", None),
+        now,
+    )
+    .await;
+
+    let m = Magpie::start(Vec::new());
+    let core = Core::start(&db, &m);
+    let listed = get_json(&core, "/agents/alpha/automations").await;
+    let items = listed["automations"].as_array().unwrap();
+    let fu = items.iter().find(|a| a["name"] == "look-tomorrow").unwrap();
+    let mon = items.iter().find(|a| a["name"] == "price-watch").unwrap();
+
+    assert_eq!(mon["kind"], "monitor");
+    assert_eq!(mon["state"], "watching");
+    assert_eq!(mon["when"], "stock below 10 units");
+    assert_eq!(mon["reason"], "Low stock alert");
+    assert_eq!(mon["measure"], "stock");
+    assert_eq!(mon["direction"], "below");
+    assert_eq!(mon["threshold"], 10.0);
+    assert_eq!(mon["unit"], "units");
+    assert_eq!(mon["deadline"], deadline.timestamp());
+
+    assert_eq!(fu["kind"], "follow_up");
+    assert_eq!(fu["state"], "waiting");
+    assert_eq!(fu["zone"], "Asia/Seoul");
+    assert!(
+        fu["when"]
+            .as_str()
+            .unwrap()
+            .contains("2030-01-01T18:00:00+09:00")
+    );
+    assert!(fu["when"].as_str().unwrap().contains("Asia/Seoul"));
+    assert_eq!(fu["next_run"], at.timestamp());
+}
+
+#[tokio::test]
+async fn a_monitor_retains_downtime_gap_after_current_read_and_crosses_once_later() {
+    use lina_core::scheduler::{ReadingOutcome, record_reading};
+    let (_db, s) = store("tick_monitor_gap").await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let deadline = instant("2030-01-02T00:00:00Z");
+    let id = set(
+        &s,
+        "gap-watch",
+        structured_monitor("0 * * * *", "UTC", deadline),
+        now,
+    )
+    .await;
+    let orig_conv: Uuid = q1(
+        &s,
+        "SELECT conversation_id FROM public.routines WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+
+    // Create a second active conversation so we verify the crossing card lands in the original chat.
+    let other_conv = Uuid::new_v4();
+    s.scoped(&alpha(), async |tx| {
+        tx.execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'alpha', 'goal', 'Other.')",
+            &[&other_conv],
+        )
+        .await?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    // Miss checks at 01:00, 02:00, 03:00; recover at 04:05 (slot 04:00, missed = 3).
+    let recover_at = instant("2030-01-01T04:05:00Z");
+    let (a, b) = tokio::join!(tick(&s, recover_at), tick(&s, recover_at));
+    let mut recovered: Vec<_> = a.turns.into_iter().chain(b.turns).collect();
+    assert_eq!(recovered.len(), 1);
+    let r_turn = recovered.pop().unwrap();
+    assert_eq!(r_turn.conversation, orig_conv);
+
+    // Current read is back below threshold (12 >= 10): no crossing card, gap retained.
+    let res = s
+        .scoped(&alpha(), async |tx| {
+            record_reading(
+                tx,
+                &alpha(),
+                orig_conv,
+                r_turn.id,
+                12.0,
+                Some("recovered"),
+                recover_at,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(res, ReadingOutcome::NotCrossed { .. }));
+
+    let (missed, gap_from, gap_to): (i32, Option<SystemTime>, Option<SystemTime>) = shared(&s, async |tx| {
+        let r = tx
+            .query_one(
+                "SELECT missed, gap_from, gap_to FROM public.fires WHERE routine_id = $1 ORDER BY slot LIMIT 1",
+                &[&id.0],
+            )
+            .await?;
+        Ok((r.get(0), r.get(1), r.get(2)))
+    })
+    .await;
+    assert_eq!(missed, 3);
+    assert_eq!(
+        gap_from.map(DateTime::<Utc>::from),
+        Some(instant("2030-01-01T01:00:00Z"))
+    );
+    assert_eq!(
+        gap_to.map(DateTime::<Utc>::from),
+        Some(instant("2030-01-01T04:00:00Z"))
+    );
+    assert_eq!(
+        sq1::<i64>(
+            &s,
+            "alpha",
+            "SELECT count(*) FROM talk.messages WHERE native #>> '{ref,kind}' = 'monitor'",
+            &[]
+        )
+        .await,
+        0
+    );
+
+    // Later verified crossing reaches the original chat once; gap remains on the earlier fire row.
+    let later = instant("2030-01-01T05:00:00Z");
+    let t_later = tick(&s, later).await.turns;
+    assert_eq!(t_later.len(), 1);
+    let res2 = s
+        .scoped(&alpha(), async |tx| {
+            record_reading(
+                tx,
+                &alpha(),
+                orig_conv,
+                t_later[0].id,
+                6.0,
+                Some("crossed"),
+                later,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        res2,
+        ReadingOutcome::Crossed {
+            card_written: true,
+            ..
+        }
+    ));
+    let card_convs: Vec<String> = scol1(
+        &s,
+        "alpha",
+        "SELECT conversation_id FROM talk.messages WHERE native #>> '{ref,kind}' = 'monitor'",
+        &[],
+    )
+    .await;
+    assert_eq!(card_convs, [orig_conv.to_string()]);
+    let gap_still_there: i64 = q1(
+        &s,
+        "SELECT count(*) FROM public.fires WHERE routine_id = $1 AND missed = 3 AND gap_from IS NOT NULL AND gap_to IS NOT NULL",
+        &[&id.0],
+    )
+    .await;
+    assert_eq!(gap_still_there, 1);
+}
+
+#[tokio::test]
+async fn startup_recovery_ends_expired_monitor_and_settles_overdue_follow_ups_once_across_restarts()
+{
+    use lina_core::goals::{self, GoalId};
+    use lina_core::scheduler::TargetKind;
+
+    let (_db, s) = store("tick_recovery_matrix").await;
+    let base = DateTime::<Utc>::from(SystemTime::now()) - TimeDelta::seconds(5);
+    let deadline = base + TimeDelta::hours(2);
+    let due = base + TimeDelta::hours(3);
+
+    let (closed_goal, open_goal): (GoalId, GoalId) = s
+        .scoped(&alpha(), async |tx| {
+            let agent = alpha();
+            let c1 = Uuid::new_v4();
+            let c2 = Uuid::new_v4();
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'alpha', 'goal', 'G1.'), ($2, 'alpha', 'goal', 'G2.')",
+                &[&c1, &c2],
+            )
+            .await?;
+            let g1 = goals::goal_open(tx, &agent, c1, "Closed early", "done soon", None, None).await?;
+            let g2 = goals::goal_open(tx, &agent, c2, "Still open", "wait on it", None, None).await?;
+            Ok((g1, g2))
+        })
+        .await
+        .unwrap();
+
+    let mon = set(
+        &s,
+        "expired-mon",
+        structured_monitor("0 * * * *", "UTC", deadline),
+        base,
+    )
+    .await;
+    let fu_closed = set(
+        &s,
+        "fu-closed",
+        follow_up_change(
+            due,
+            "UTC",
+            "Check closed goal.",
+            Some((TargetKind::Goal, closed_goal.0)),
+        ),
+        base,
+    )
+    .await;
+    let fu_open = set(
+        &s,
+        "fu-open",
+        follow_up_change(
+            due,
+            "UTC",
+            "Check open goal.",
+            Some((TargetKind::Goal, open_goal.0)),
+        ),
+        base,
+    )
+    .await;
+
+    // Close g1 before `due`.
+    shared(&s, async |tx| {
+        goals::goal_done(tx, closed_goal, Some("done"), &[], &[]).await
+    })
+    .await;
+
+    // Restart after monitor deadline and follow-up due times have passed.
+    let after_restart = due + TimeDelta::hours(2);
+    let batch = tick(&s, after_restart).await;
+    assert_eq!(batch.turns.len(), 1);
+    assert!(
+        batch.turns[0].content.ends_with("Check open goal."),
+        "{:?}",
+        batch.turns[0].content
+    );
+
+    assert_eq!(
+        q1::<String>(
+            &s,
+            "SELECT state FROM public.routines WHERE routine_id = $1",
+            &[&mon.0]
+        )
+        .await,
+        "ended"
+    );
+    assert_eq!(
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM public.fires WHERE routine_id = $1",
+            &[&mon.0]
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        row2::<String, Option<String>>(
+            &s,
+            "SELECT state, follow_up_decision FROM public.routines WHERE routine_id = $1",
+            &[&fu_closed.0],
+        )
+        .await,
+        ("dropped".into(), Some("target_closed".into()))
+    );
+    assert_eq!(
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM public.fires WHERE routine_id = $1",
+            &[&fu_closed.0]
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        row2::<String, Option<String>>(
+            &s,
+            "SELECT state, follow_up_decision FROM public.routines WHERE routine_id = $1",
+            &[&fu_open.0],
+        )
+        .await,
+        ("fired".into(), Some("fired".into()))
+    );
+    assert_eq!(
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM public.fires WHERE routine_id = $1",
+            &[&fu_open.0]
+        )
+        .await,
+        1
+    );
+
+    // Restart again after the queue commit: no new fires, same single pending turn for open target.
+    assert!(
+        tick(&s, after_restart + TimeDelta::hours(1))
+            .await
+            .turns
+            .is_empty()
+    );
+    let pending: Vec<String> = scol1(
+        &s,
+        "alpha",
+        "SELECT m.content FROM talk.turns t JOIN talk.messages m ON m.turn_id = t.turn_id WHERE talk.pending_routine(t)",
+        &[],
+    )
+    .await;
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].ends_with("Check open goal."), "{pending:?}");
+}
+
+#[tokio::test]
+async fn a_monitor_turn_reports_reading_through_its_tool_and_posts_one_card() {
+    let (db, s) = store("tick_monitor_tool").await;
+    let now = DateTime::<Utc>::from(SystemTime::now()) - TimeDelta::hours(2);
+    let deadline = DateTime::<Utc>::from(SystemTime::now()) + TimeDelta::hours(24);
+    let id = set(
+        &s,
+        "stock-tool",
+        structured_monitor("0 * * * *", "UTC", deadline),
+        now,
+    )
+    .await;
+    let conv: Uuid = q1(
+        &s,
+        "SELECT conversation_id FROM public.routines WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+
+    let model = Magpie::start(vec![
+        call_id(
+            "read",
+            "monitor_report_reading",
+            json!({"value": 6.5, "note": "Shelf count confirmed"}),
+        ),
+        text("Alert card sent."),
+    ]);
+    let core = Core::start(&db, &model);
+    wait_fire_complete(&s, conv).await;
+
+    let listed = get_json(&core, "/agents/alpha/automations").await;
+    let mon = listed["automations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id.0.to_string())
+        .unwrap();
+    assert_eq!(mon["state"], "crossed");
+    assert_eq!(mon["crossed_value"], 6.5);
+    assert_eq!(mon["fires"][0]["reading"], 6.5);
+    assert_eq!(mon["fires"][0]["crossed"], true);
+
+    let msgs = history(&core, "/agents/alpha/talk").await;
+    let cards: Vec<_> = msgs
+        .iter()
+        .filter(|m| m["ref"]["kind"] == "monitor" && m["ref"]["id"] == id.0.to_string())
+        .collect();
+    assert_eq!(cards.len(), 1, "{msgs:?}");
+    assert!(
+        cards[0]["content"].as_str().unwrap().contains("6.5 units"),
+        "{:?}",
+        cards[0]
+    );
 }

@@ -571,6 +571,7 @@ async fn set_routine(store: &Store, agent: &str, name: &str, at: &str) -> Routin
         check_script: None,
         condition: None,
         on: None,
+        ..Default::default()
     };
     cron::set(store, &AgentId::new(agent), name, ch, instant(at))
         .await

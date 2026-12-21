@@ -1,8 +1,10 @@
+use std::time::SystemTime;
+
 use serde_json::{Value, json};
 
 use super::{Ctx, Needs, Step, Tools, err, refuse};
 use crate::permissions::redact;
-use crate::scheduler::{self, Outcome, Recorded};
+use crate::scheduler::{self, Outcome, ReadingOutcome, Recorded};
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
@@ -32,10 +34,79 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             let valid_fields = args.as_object().is_some_and(|o| {
                 o.len() == 1 || (o.len() == 2 && args["source"] == "mail_count")
             });
-            let reason = args["reason"].as_str().map(redact::stored)
+            let reason = args["reason"]
+                .as_str()
+                .map(redact::stored)
                 .filter(|s| valid_fields && !s.trim().is_empty())
                 .ok_or_else(|| err("routine_report_failure takes one non-empty reason"))?;
             record(ctx, Outcome::Failed { reason }).await
+        },
+    );
+    tools.add(
+        "monitor_report_reading",
+        "Record a verified numeric reading for this monitor check. The core compares value against the monitor's stored direction and threshold, posts one card if crossed, and keeps watching quietly if not. If no verified reading could be obtained, call routine_report_failure instead.",
+        obj!({
+            "value": {"type": "number", "description": "Verified finite numeric reading"},
+            "note": {"type": "string", "description": "Optional short evidence note without secrets"}
+        }, "value"),
+        Step::Other,
+        None,
+        |_| String::new(),
+        Ctx::new(needs),
+        |ctx, args, _| async move {
+            let value = args["value"]
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| err("monitor_report_reading needs a finite numeric value"))?;
+            let note = args.get("note").and_then(Value::as_str);
+            let now = SystemTime::now().into();
+            Ok(ctx
+                .tx(async |tx| {
+                    match scheduler::record_reading(
+                        tx,
+                        &ctx.agent,
+                        ctx.conv,
+                        ctx.turn,
+                        value,
+                        note,
+                        now,
+                    )
+                    .await?
+                    {
+                        ReadingOutcome::Crossed {
+                            value,
+                            threshold,
+                            card_written,
+                        } => Ok(json!({
+                            "crossed": true,
+                            "value": value,
+                            "threshold": threshold,
+                            "card_written": card_written
+                        })),
+                        ReadingOutcome::NotCrossed { value, threshold } => Ok(json!({
+                            "crossed": false,
+                            "value": value,
+                            "threshold": threshold
+                        })),
+                        ReadingOutcome::AlreadyCrossed => {
+                            Ok(json!({"crossed": false, "already_crossed": true}))
+                        }
+                        ReadingOutcome::Ended => refuse("This monitor has already ended"),
+                        ReadingOutcome::AlreadyRecorded => {
+                            refuse("This run already recorded a reading")
+                        }
+                        ReadingOutcome::AlreadyFailed => {
+                            refuse("This run already reported a failure")
+                        }
+                        ReadingOutcome::InvalidValue => {
+                            refuse("Reading value must be a finite number")
+                        }
+                        ReadingOutcome::NotMonitor => {
+                            refuse("This turn is not a structured monitor check")
+                        }
+                    }
+                })
+                .await)
         },
     );
 }

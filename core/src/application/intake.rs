@@ -1560,6 +1560,7 @@ pub(crate) async fn routine_proposal_answered(
                     check_script: None,
                     condition: None,
                     on: Some(true),
+                    ..Default::default()
                 };
                 match scheduler::routine_set(
                     tx,
