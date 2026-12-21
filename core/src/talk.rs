@@ -20,15 +20,17 @@ pub mod kept;
 pub(crate) mod kinds;
 pub mod lines;
 pub(crate) mod lists;
-mod notice;
+pub(crate) mod notice;
 pub(crate) mod numbered;
 pub(crate) mod period;
 pub(crate) mod picture;
 pub mod point;
 pub mod presend;
+pub mod queries;
 pub(crate) mod records;
 pub(crate) mod references;
 pub(crate) mod repeats;
+pub(crate) mod routes;
 pub(crate) mod run;
 pub(crate) mod running;
 pub(crate) mod shells;
@@ -37,7 +39,9 @@ pub(crate) mod speech;
 pub(crate) mod split;
 pub(crate) mod steer;
 pub mod subagent;
+pub mod tool_calls;
 pub(crate) mod tool_notice;
+pub(crate) mod tools;
 pub(crate) mod transfer_show;
 
 pub(crate) use notice::notice_reference;
@@ -451,9 +455,19 @@ pub(crate) async fn system(
     agent: &AgentId,
     row: &Row,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
+    let tastes = crate::world::tastes::frozen_block(tx).await?;
+    system_with_tastes(tx, agent, row, tastes.as_deref()).await
+}
+
+async fn system_with_tastes(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+    tastes: Option<&str>,
+) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
     let rendered = briefing::render(tx, agent).await?;
     let others = others(tx, agent).await?;
-    let text = prompt::system(
+    let mut text = prompt::system(
         agent.as_str(),
         row.get("display_name"),
         row.get("specialty"),
@@ -461,6 +475,12 @@ pub(crate) async fn system(
         &rendered,
         &others,
     );
+    if let Some(tastes) = tastes
+        && !tastes.is_empty()
+    {
+        text.push_str("\n\n");
+        text.push_str(tastes);
+    }
     Ok((text, rendered.rule_receipts().to_vec()))
 }
 
@@ -911,13 +931,27 @@ pub(crate) async fn admit_owner_turn(
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let reply = item.and_then(|_| input.view_reply());
-    let went = todo::heard(
+    let (went, answered) = todo::heard(
         tx,
         conversation,
         item,
         reply.as_deref().unwrap_or_else(|| input.words()),
     )
     .await?;
+    for (keeper, key, answer) in answered {
+        let act = match &key {
+            Some(crate::permissions::ask::todo::Key::Question {
+                kind: crate::permissions::ask::todo::Kind::Clarify,
+                conversation,
+                content_version,
+                secret: None,
+            }) => tool_calls::act_json(tx, *conversation, content_version)
+                .await?
+                .and_then(|v| serde_json::from_value(v).ok()),
+            _ => None,
+        };
+        crate::permissions::ask::grant::grant_act(tx, &keeper, key.as_ref(), &answer, act).await?;
+    }
     let applied = match &input.numbered {
         Some(reply) => lists::heard(tx, agent, conversation, reply).await?,
         None => None,
@@ -993,7 +1027,9 @@ pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(),
             let prompt: String = row.get(0);
             if !briefing::fresh(tx, &turn.agent, &prompt).await? {
                 if let Some(agent_row) = agent(tx, &turn.agent).await? {
-                    let (new_system, rules) = system(tx, &turn.agent, &agent_row).await?;
+                    let existing = crate::world::tastes::extract_frozen_block(&prompt);
+                    let (new_system, rules) =
+                        system_with_tastes(tx, &turn.agent, &agent_row, existing).await?;
                     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
                     tx.execute(RENDERED, &[&turn.conversation, &new_system, &rules_json])
                         .await?;
@@ -1016,9 +1052,11 @@ pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(),
     let Some(row) = agent(tx, &turn.agent).await? else {
         return Ok(());
     };
-    let (system, rules) = system(tx, &turn.agent, &row).await?;
+    let old_prompt: &str = stored.get(0);
+    let existing = crate::world::tastes::extract_frozen_block(old_prompt);
+    let (system, rules) = system_with_tastes(tx, &turn.agent, &row, existing).await?;
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
-    if system != stored.get::<_, &str>(0) || rules_json != stored.get::<_, Value>(1) {
+    if system != old_prompt || rules_json != stored.get::<_, Value>(1) {
         tx.execute(RENDERED, &[&turn.conversation, &system, &rules_json])
             .await?;
     }
@@ -1036,7 +1074,8 @@ pub(crate) async fn refresh_prompt_if_stale(
         return Ok(None);
     }
     let agent_row = required_agent(tx, &turn.agent).await?;
-    let (new_system, rules) = system(tx, &turn.agent, &agent_row).await?;
+    let existing = crate::world::tastes::extract_frozen_block(stored);
+    let (new_system, rules) = system_with_tastes(tx, &turn.agent, &agent_row, existing).await?;
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     tx.execute(RENDERED, &[&turn.conversation, &new_system, &rules_json])
         .await?;
@@ -1275,6 +1314,54 @@ pub async fn test_compact_place(
 }
 
 /// Test seam rendering a goal session prompt through `goals::session` for `agent`.
+#[cfg(feature = "test-tools")]
+pub async fn test_app_system_prompt(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<String, StoreError> {
+    let row = required_agent(tx, agent).await?;
+    Ok(system(tx, agent, &row).await?.0)
+}
+
+#[cfg(feature = "test-tools")]
+pub async fn test_keep_prompt(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    turn_id: Uuid,
+) -> Result<(), StoreError> {
+    let turn = Turn::test_new(
+        agent.clone(),
+        conversation,
+        turn_id,
+        String::new(),
+        String::new(),
+        false,
+    );
+    keep_prompt(tx, &turn).await
+}
+
+#[cfg(feature = "test-tools")]
+pub async fn test_refresh_prompt_if_stale(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    turn_id: Uuid,
+    stored: &str,
+) -> Result<Option<String>, StoreError> {
+    let turn = Turn::test_new(
+        agent.clone(),
+        conversation,
+        turn_id,
+        String::new(),
+        String::new(),
+        false,
+    );
+    Ok(refresh_prompt_if_stale(tx, &turn, stored)
+        .await?
+        .map(|(prompt, _)| prompt))
+}
+
 #[cfg(feature = "test-tools")]
 pub async fn test_goal_system_prompt(
     tx: &Transaction<'_>,

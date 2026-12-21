@@ -64,8 +64,6 @@ const MAIL_SQL: &str = "INSERT INTO talk.messages (uid, source, agent_id, scope,
         content_sha256, ts)
     VALUES ('messages:' || $1::text, 'messages', $2, 'agent', 'user', 'mail:' || $3::text, 'messages:mail:' || $2::text,
         $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), $5::text::date)";
-const CUT_SQL: &str =
-    "SELECT after_turn FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'";
 const ITEM_SQL: &str = "SELECT kind, title, line FROM goals.items WHERE item_id = $1";
 const RAISED_SQL: &str =
     "SELECT what, options, once_key, why, recommend, judgement FROM goals.todos
@@ -900,12 +898,8 @@ impl LongRunner<'_> {
         {
             self.replies.push(s.text.clone());
         }
-        self.record.turned(
-            self.owner
-                .query_opt(CUT_SQL, &[&self.conv.as_str()])
-                .await?
-                .and_then(|r| r.get(0)),
-        );
+        self.record
+            .turned(crate::talk::queries::app_after_turn(self.owner, self.conv.as_str()).await?);
         Ok(said)
     }
 }
