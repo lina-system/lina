@@ -270,6 +270,22 @@ const WRITE_VERBS: &[&str] = &[
     "failed to remove ",
 ];
 
+struct DeniedWrite<'a> {
+    path: &'a str,
+    quoted: bool,
+    allow_bare: bool,
+    is_shell_redirect: bool,
+    dir_entry: bool,
+}
+
+fn led_entry(path: &Path) -> PathBuf {
+    let mut comps = path.components();
+    match comps.next_back() {
+        Some(std::path::Component::Normal(name)) => read::led(comps.as_path()).join(name),
+        _ => read::led(path),
+    }
+}
+
 /// Whether a failed bash command's `Permission denied` output reports a write/mutation refusal
 /// on a path outside `scratch` (following symlinks and folding `..`), rather than a read failure
 /// or a scratch-local permission error (lina#566).
@@ -301,15 +317,15 @@ pub(crate) fn outside_permission_denied(
                 .is_some_and(|p| read::led(&p) == led_full)
         })
     };
-    let outside = |raw: &str, from_quotes: bool, allow_bare: bool, is_shell_redirect: bool| {
-        let raw = raw.trim();
+    let outside = |t: &DeniedWrite<'_>| {
+        let raw = t.path.trim();
         let (raw, quoted) = match raw
             .strip_prefix('\'')
             .and_then(|s| s.strip_suffix('\''))
             .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
         {
             Some(inner) => (inner, true),
-            None => (raw, from_quotes),
+            None => (raw, t.quoted),
         };
         if raw.is_empty() || raw.contains('\0') {
             return false;
@@ -319,14 +335,18 @@ pub(crate) fn outside_permission_denied(
             path.to_owned()
         } else if has_cd
             || raw.starts_with("line ")
-            || (!quoted && !allow_bare && !raw.contains('/'))
+            || (!quoted && !t.allow_bare && !raw.contains('/'))
         {
             return false;
         } else {
             workdir.join(path)
         };
-        let led_full = read::led(&full);
-        !allowed(&led_full) && (!is_shell_redirect || matches_redirect(&led_full))
+        let led_full = if t.dir_entry {
+            led_entry(&full)
+        } else {
+            read::led(&full)
+        };
+        !allowed(&led_full) && (!t.is_shell_redirect || matches_redirect(&led_full))
     };
     let mut targets = Vec::new();
     for line in content.lines() {
@@ -339,19 +359,14 @@ pub(crate) fn outside_permission_denied(
         };
         targets.clear();
         push_denied_writes(before, &mut targets);
-        if targets
-            .iter()
-            .any(|&(target, quoted, allow_bare, is_shell_redirect)| {
-                outside(target, quoted, allow_bare, is_shell_redirect)
-            })
-        {
+        if targets.iter().any(outside) {
             return true;
         }
     }
     false
 }
 
-fn push_denied_writes<'a>(before: &'a str, out: &mut Vec<(&'a str, bool, bool, bool)>) {
+fn push_denied_writes<'a>(before: &'a str, out: &mut Vec<DeniedWrite<'a>>) {
     let before = before.trim_end();
     if before.contains(": cd: ") || before.starts_with("cd: ") {
         return;
@@ -366,8 +381,8 @@ fn push_denied_writes<'a>(before: &'a str, out: &mut Vec<(&'a str, bool, bool, b
         })
         .min_by_key(|(i, _)| *i);
     if let Some((i, verb)) = verb_match {
-        let rest = &before[i + verb.len()..];
-        let rest = [
+        let raw_rest = &before[i + verb.len()..];
+        let kind = [
             "regular file ",
             "directory ",
             "symbolic link ",
@@ -377,20 +392,34 @@ fn push_denied_writes<'a>(before: &'a str, out: &mut Vec<(&'a str, bool, bool, b
             "fifo ",
             "temporary file in ",
         ]
-        .iter()
-        .find_map(|kind| rest.strip_prefix(kind))
-        .unwrap_or(rest);
+        .into_iter()
+        .find(|kind| raw_rest.starts_with(kind));
+        let rest = kind.map_or(raw_rest, |k| &raw_rest[k.len()..]);
         let is_move = matches!(verb, "cannot move " | "cannot rename ");
+        let dir_entry = is_move
+            || matches!(
+                verb,
+                "cannot remove " | "cannot unlink " | "failed to remove " | "failed to create "
+            )
+            || (verb == "cannot create "
+                && matches!(kind, Some("directory " | "symbolic link " | "hard link ")));
+        let push = |path, quoted, allow_bare| DeniedWrite {
+            path,
+            quoted,
+            allow_bare,
+            is_shell_redirect: false,
+            dir_entry,
+        };
         if let Some((first, after)) = take_quoted(rest) {
-            out.push((first, true, false, false));
+            out.push(push(first, true, false));
             if is_move && let Some((second, _)) = after.strip_prefix(" to ").and_then(take_quoted) {
-                out.push((second, true, false, false));
+                out.push(push(second, true, false));
             }
         } else if is_move && let Some((first, second)) = rest.split_once(" to ") {
-            out.push((first, false, true, false));
-            out.push((second, false, true, false));
+            out.push(push(first, false, true));
+            out.push(push(second, false, true));
         } else {
-            out.push((rest, false, true, false));
+            out.push(push(rest, false, true));
         }
         return;
     }
@@ -401,9 +430,21 @@ fn push_denied_writes<'a>(before: &'a str, out: &mut Vec<(&'a str, bool, bool, b
         {
             let head = prefix.trim_end().strip_suffix(':').map(str::trim_end);
             if head == Some("tee") {
-                out.push((quoted, true, false, false));
+                out.push(DeniedWrite {
+                    path: quoted,
+                    quoted: true,
+                    allow_bare: false,
+                    is_shell_redirect: false,
+                    dir_entry: false,
+                });
             } else if head.is_some_and(is_shell_diag_head) {
-                out.push((quoted, true, false, true));
+                out.push(DeniedWrite {
+                    path: quoted,
+                    quoted: true,
+                    allow_bare: false,
+                    is_shell_redirect: true,
+                    dir_entry: false,
+                });
             }
             return;
         }
@@ -413,9 +454,21 @@ fn push_denied_writes<'a>(before: &'a str, out: &mut Vec<(&'a str, bool, bool, b
         None => (None, before),
     };
     if head == Some("tee") && !tail.contains(char::is_whitespace) {
-        out.push((tail, false, true, false));
+        out.push(DeniedWrite {
+            path: tail,
+            quoted: false,
+            allow_bare: true,
+            is_shell_redirect: false,
+            dir_entry: false,
+        });
     } else if head.is_some_and(is_shell_diag_head) {
-        out.push((tail, false, true, true));
+        out.push(DeniedWrite {
+            path: tail,
+            quoted: false,
+            allow_bare: true,
+            is_shell_redirect: true,
+            dir_entry: false,
+        });
     }
 }
 
@@ -1100,6 +1153,12 @@ mod tests {
         let scratch_canon = fs::canonicalize(&scratch).unwrap();
         let outside_file = outside.join("note.txt");
         let scratch_file = scratch_canon.join("ro.txt");
+        let outside_to_scratch = outside.join("to_scratch");
+        symlink(&scratch_file, &outside_to_scratch).unwrap();
+        let outside_existing = outside.join("existing.txt");
+        fs::write(&outside_existing, "x").unwrap();
+        let file_link_escape = scratch_canon.join("file_link");
+        symlink(&outside_existing, &file_link_escape).unwrap();
         let link_escape = scratch_canon.join("link/note.txt");
         let dotdot_escape = scratch_canon.join("../outside/note.txt");
 
@@ -1154,6 +1213,22 @@ mod tests {
                     scratch_file.display()
                 ),
                 format!("ln '{}' '{}'", scratch_file.display(), outside_file.display()),
+            ),
+            (
+                format!("rm: cannot remove '{}': Permission denied", outside_to_scratch.display()),
+                format!("rm '{}'", outside_to_scratch.display()),
+            ),
+            (
+                format!(
+                    "mv: cannot move '{}' to '{}': Permission denied",
+                    outside_to_scratch.display(),
+                    scratch_canon.join("moved").display()
+                ),
+                format!("mv '{}' \"$TMPDIR/moved\"", outside_to_scratch.display()),
+            ),
+            (
+                format!("bash: line 1: {}: Permission denied", file_link_escape.display()),
+                "echo x > \"$TMPDIR/file_link\"".to_owned(),
             ),
             (
                 format!("tee: {}: Permission denied", outside_file.display()),
@@ -1250,6 +1325,13 @@ mod tests {
                     outside_file.display()
                 ),
                 format!("ln '{}' \"$TMPDIR/hard\"", outside_file.display()),
+            ),
+            (
+                format!(
+                    "rm: cannot remove '{}': Permission denied",
+                    scratch_canon.join("link").display()
+                ),
+                "rm \"$TMPDIR/link\"".to_owned(),
             ),
             (
                 format!("jq: error: Could not open file '{}': Permission denied", outside_file.display()),
