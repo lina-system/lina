@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -99,6 +100,16 @@ const ABOUT_LINES: &str = "SELECT l.line_id
         AND memory.line_readable(l.line_id)
     ORDER BY l.at DESC, l.line_id DESC LIMIT $2";
 
+/// Looks up live database revisions (`<ref> -> <id>:<xmin>`) for work-record references
+/// (`goal:`, `todo:`, `decision:`) outside the `memory` domain boundary.
+pub trait WorkVersions: Sync {
+    fn revisions<'a>(
+        &'a self,
+        tx: &'a Transaction<'_>,
+        refs: &'a [String],
+    ) -> BoxFuture<'a, Result<HashMap<String, String>, StoreError>>;
+}
+
 const LINES_SQL: &str = "SELECT l.line_id, l.line_id::text || ':' || l.xmin::text AS rev,
         l.page_slug, CASE WHEN l.agent_id = '*' THEN 'shared' ELSE 'own' END AS whose,
         l.who, l.at::text, l.grade, l.text, l.state, l.contested_with,
@@ -108,13 +119,42 @@ const LINES_SQL: &str = "SELECT l.line_id, l.line_id::text || ':' || l.xmin::tex
               WHERE s.line_id = l.line_id AND s.span_id IS NOT NULL ORDER BY s.span_id),
         ARRAY(SELECT DISTINCT p.source_id FROM memory.line_sources AS s
               JOIN memory.spans AS p ON p.span_id = s.span_id
-              WHERE s.line_id = l.line_id ORDER BY p.source_id)
+              WHERE s.line_id = l.line_id ORDER BY p.source_id),
+        memory.fold(l.subject_key)
     FROM memory.lines AS l
     WHERE l.line_id = ANY ($1)
         AND l.state IN ('current', 'contested')
         AND l.agent_id IN ('*', public.lina_current_agent())
         AND l.holder = ANY (public.lina_current_holders())
         AND memory.line_readable(l.line_id)";
+
+const CONTESTED_PEERS_SQL: &str = "WITH seed AS (
+        SELECT line_id, contested_with, page_slug, memory.fold(subject_key) AS skey, at
+        FROM memory.lines
+        WHERE line_id = ANY ($1)
+            AND state = 'contested'
+            AND agent_id IN ('*', public.lina_current_agent())
+            AND holder = ANY (public.lina_current_holders())
+            AND memory.line_readable(line_id)
+    )
+    SELECT DISTINCT l.line_id
+    FROM memory.lines AS l
+    WHERE l.state = 'contested'
+        AND l.agent_id IN ('*', public.lina_current_agent())
+        AND l.holder = ANY (public.lina_current_holders())
+        AND memory.line_readable(l.line_id)
+        AND NOT (l.line_id = ANY ($1))
+        AND (
+            l.line_id IN (SELECT s.contested_with FROM seed AS s WHERE s.contested_with IS NOT NULL)
+            OR l.contested_with IN (SELECT s.line_id FROM seed AS s)
+            OR EXISTS (
+                SELECT 1 FROM seed AS s
+                WHERE s.page_slug IS NOT NULL AND s.skey IS NOT NULL
+                    AND l.page_slug = s.page_slug
+                    AND memory.fold(l.subject_key) = s.skey
+                    AND l.at = s.at
+            )
+        )";
 
 const PAGES_SQL: &str = "SELECT p.page_id, p.page_id::text || ':' || p.xmin::text AS rev,
         p.slug, p.title, p.compiled_truth,
@@ -198,6 +238,7 @@ struct EvidenceItem {
     page: Option<String>,
     whose: Option<String>,
     who: Option<String>,
+    subject_key: Option<String>,
     state: Option<String>,
     contested_with: Option<i64>,
     verdict: Option<trust::Verdict>,
@@ -287,6 +328,7 @@ struct Dependencies {
     pages: Vec<(i64, String)>,
     sums: Vec<(i64, String)>,
     msgs: Vec<(i64, String)>,
+    work: Vec<(String, String)>,
     sources: BTreeSet<i64>,
     spans: BTreeSet<i64>,
     extra_msg_ids: BTreeSet<i64>,
@@ -327,7 +369,11 @@ impl Dependencies {
         (kinds, ids)
     }
 
-    async fn still_current(&self, tx: &Transaction<'_>) -> Result<bool, StoreError> {
+    async fn still_current(
+        &self,
+        tx: &Transaction<'_>,
+        work_versions: Option<&dyn WorkVersions>,
+    ) -> Result<bool, StoreError> {
         if !self.lines.is_empty() {
             let ids: Vec<i64> = self.lines.iter().map(|(id, _)| *id).collect();
             let live: HashMap<i64, String> = tx
@@ -368,6 +414,15 @@ impl Dependencies {
             let ids: Vec<i64> = self.msgs.iter().map(|(id, _)| *id).collect();
             let live = records::live_revisions(tx, &ids).await?;
             if self.msgs.iter().any(|(id, rev)| live.get(id) != Some(rev)) {
+                return Ok(false);
+            }
+        }
+        if !self.work.is_empty()
+            && let Some(wv) = work_versions
+        {
+            let refs: Vec<String> = self.work.iter().map(|(r, _)| r.clone()).collect();
+            let live = wv.revisions(tx, &refs).await?;
+            if self.work.iter().any(|(r, rev)| live.get(r) != Some(rev)) {
                 return Ok(false);
             }
         }
@@ -597,6 +652,7 @@ pub async fn answer(
     candidates: Vec<SearchCandidate>,
     missing_vector: Option<String>,
     can_cache: bool,
+    work_versions: Option<&dyn WorkVersions>,
 ) -> Result<Value, Value> {
     let question = question.trim();
     if question.is_empty() {
@@ -639,7 +695,16 @@ pub async fn answer(
                 no_model = true;
                 return Ok(None);
             };
-            let snap = hydrate(tx, question, about, &candidates, vector_mode, spec).await?;
+            let snap = hydrate(
+                tx,
+                question,
+                about,
+                &candidates,
+                vector_mode,
+                spec,
+                work_versions,
+            )
+            .await?;
             if let Some(row) = tx
                 .query_opt(
                     CACHE_GET,
@@ -712,7 +777,7 @@ pub async fn answer(
     let mut stale = false;
     store
         .scoped(agent, async |tx| {
-            if !snap.deps.still_current(tx).await? {
+            if !snap.deps.still_current(tx, work_versions).await? {
                 stale = true;
                 return Ok(());
             }
@@ -791,6 +856,7 @@ fn build_response(
 ) -> (Value, Vec<i64>, Value, Option<String>, Option<String>) {
     let mut kept_indices = Vec::new();
     let mut seen_refs = BTreeSet::new();
+    let mut stack = Vec::new();
     for raw_ref in parsed.citations {
         let trimmed = raw_ref.trim();
         let Some(&idx) = snap.by_ref.get(trimmed) else {
@@ -798,14 +864,37 @@ fn build_response(
         };
         if seen_refs.insert(snap.items[idx].reference.clone()) {
             kept_indices.push(idx);
+            stack.push(idx);
         }
-        // Keep both readable sides of a contested line together so callers never see one side alone.
-        if let Some(partner_id) = snap.items[idx].contested_with {
-            let partner_ref = format!("line:{partner_id}");
-            if let Some(&partner_idx) = snap.by_ref.get(&partner_ref)
-                && seen_refs.insert(partner_ref)
-            {
-                kept_indices.push(partner_idx);
+    }
+    // Expand every cited contested line to its full readable component (forward, reverse, and same-date subject_key).
+    while let Some(idx) = stack.pop() {
+        let item = &snap.items[idx];
+        if item.state.as_deref() != Some("contested") {
+            continue;
+        }
+        let line_id = item
+            .reference
+            .strip_prefix("line:")
+            .and_then(|s| s.parse::<i64>().ok());
+        for (other_idx, other) in snap.items.iter().enumerate() {
+            if other.state.as_deref() != Some("contested") || seen_refs.contains(&other.reference) {
+                continue;
+            }
+            let other_id = other
+                .reference
+                .strip_prefix("line:")
+                .and_then(|s| s.parse::<i64>().ok());
+            let linked = (item.contested_with.is_some() && item.contested_with == other_id)
+                || (other.contested_with.is_some() && other.contested_with == line_id)
+                || (item.page.is_some()
+                    && item.subject_key.is_some()
+                    && item.page == other.page
+                    && item.subject_key == other.subject_key
+                    && item.date == other.date);
+            if linked && seen_refs.insert(other.reference.clone()) {
+                kept_indices.push(other_idx);
+                stack.push(other_idx);
             }
         }
     }
@@ -1021,6 +1110,7 @@ async fn hydrate(
     candidates: &[SearchCandidate],
     vector_mode: &str,
     spec: refine::ModelSpec,
+    work_versions: Option<&dyn WorkVersions>,
 ) -> Result<Snapshot, StoreError> {
     let holders_key: String = tx.query_one(HOLDERS_KEY, &[]).await?.get(0);
     let mut ordered_refs: Vec<String> = Vec::new();
@@ -1116,23 +1206,36 @@ async fn hydrate(
             .collect()
     };
 
-    // Pull readable contested partners so both sides appear even when search returned only one.
-    let partner_ids: Vec<i64> = line_rows
-        .values()
-        .filter(|r| r.get::<_, &str>(8) == "contested")
-        .filter_map(|r| r.get::<_, Option<i64>>(9))
-        .filter(|id| !line_rows.contains_key(id))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if !partner_ids.is_empty() {
-        for row in tx.query(LINES_SQL, &[&partner_ids]).await? {
-            let id: i64 = row.get(0);
-            let reference = format!("line:{id}");
-            if seen.insert(reference.clone()) {
-                ordered_refs.push(reference);
+    // Expand readable contested partners to closure (forward, reverse, and same-date subject_key)
+    // before ranking and budgeting, matching `memory::trust::verdicts`.
+    let mut expanded = true;
+    while expanded {
+        expanded = false;
+        let seeds: Vec<i64> = line_rows
+            .iter()
+            .filter(|(_, r)| r.get::<_, &str>(8) == "contested")
+            .map(|(&id, _)| id)
+            .collect();
+        if seeds.is_empty() {
+            break;
+        }
+        let found: Vec<i64> = tx
+            .query(CONTESTED_PEERS_SQL, &[&seeds])
+            .await?
+            .into_iter()
+            .map(|r| r.get(0))
+            .filter(|id| !line_rows.contains_key(id))
+            .collect();
+        if !found.is_empty() {
+            for row in tx.query(LINES_SQL, &[&found]).await? {
+                let id: i64 = row.get(0);
+                let reference = format!("line:{id}");
+                if seen.insert(reference.clone()) {
+                    ordered_refs.push(reference);
+                }
+                line_rows.insert(id, row);
+                expanded = true;
             }
-            line_rows.insert(id, row);
         }
     }
 
@@ -1165,6 +1268,15 @@ async fn hydrate(
         .map(|m| (m.uid.clone(), m))
         .collect();
 
+    let work_revs: Option<HashMap<String, String>> = if work_by_ref.is_empty() {
+        None
+    } else if let Some(wv) = work_versions {
+        let refs: Vec<String> = work_by_ref.keys().cloned().collect();
+        Some(wv.revisions(tx, &refs).await?)
+    } else {
+        None
+    };
+
     let match_terms = search_terms(question, about);
     let excerpt_by_ref: HashMap<&str, &str> = candidates
         .iter()
@@ -1191,6 +1303,7 @@ async fn hydrate(
                     page: page_slug.map(|s| format!("page:{s}")),
                     whose: Some(r.get(3)),
                     who: r.get(4),
+                    subject_key: r.get(13),
                     state: Some(r.get(8)),
                     contested_with: r.get(9),
                     verdict: verdicts.get(&id).cloned(),
@@ -1199,7 +1312,14 @@ async fn hydrate(
                 };
                 let msg_ids: Vec<i64> = r.get(10);
                 let src_ids: Vec<i64> = r.get(12);
-                (item, Some((id, msg_ids, spans, src_ids)), None, None, None)
+                (
+                    item,
+                    Some((id, msg_ids, spans, src_ids)),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
             })
         } else if let Some(slug) = reference.strip_prefix("page:") {
             page_rows.get(slug).map(|r| {
@@ -1224,13 +1344,14 @@ async fn hydrate(
                     page: None,
                     whose: Some(r.get(6)),
                     who: None,
+                    subject_key: None,
                     state: None,
                     contested_with: None,
                     verdict: None,
                     spans: Vec::new(),
                     origin: None,
                 };
-                (item, None, Some(page_id), None, None)
+                (item, None, Some(page_id), None, None, None)
             })
         } else if let Some(id) = reference
             .strip_prefix("sum:")
@@ -1247,13 +1368,14 @@ async fn hydrate(
                     page: None,
                     whose: None,
                     who: None,
+                    subject_key: None,
                     state: None,
                     contested_with: None,
                     verdict: None,
                     spans: Vec::new(),
                     origin: None,
                 };
-                (item, None, None, Some(id), None)
+                (item, None, None, Some(id), None, None)
             })
         } else if let Some(uid) = reference.strip_prefix("msg:") {
             msg_rows.get(uid).map(|m| {
@@ -1267,17 +1389,21 @@ async fn hydrate(
                     page: None,
                     whose: None,
                     who: None,
+                    subject_key: None,
                     state: None,
                     contested_with: None,
                     verdict: None,
                     spans: Vec::new(),
                     origin: Some(m.origin.clone()),
                 };
-                (item, None, None, None, Some(m.message_id))
+                (item, None, None, None, Some(m.message_id), None)
             })
         } else {
-            work_by_ref.get(&reference).map(|cand| {
-                let rev = hash_str(&format!("{}|{}|{}", cand.date, cand.grade, cand.text));
+            work_by_ref.get(&reference).and_then(|cand| {
+                let rev = match &work_revs {
+                    Some(map) => map.get(&reference)?.clone(),
+                    None => hash_str(&format!("{}|{}|{}", cand.date, cand.grade, cand.text)),
+                };
                 let item = EvidenceItem {
                     reference: reference.clone(),
                     kind: cand.kind.clone(),
@@ -1288,13 +1414,17 @@ async fn hydrate(
                     page: None,
                     whose: None,
                     who: None,
+                    subject_key: None,
                     state: None,
                     contested_with: None,
                     verdict: None,
                     spans: Vec::new(),
                     origin: None,
                 };
-                (item, None, None, None, None)
+                let work_dep = work_revs
+                    .is_some()
+                    .then(|| (reference.clone(), item.revision.clone()));
+                Some((item, None, None, None, None, work_dep))
             })
         };
 
@@ -1315,13 +1445,29 @@ async fn hydrate(
         })
         .collect();
     let mut adj: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut by_group: HashMap<(&str, &str, &str), Vec<usize>> = HashMap::new();
     for (i, (item, ..)) in built_items.iter().enumerate() {
-        if item.state.as_deref() == Some("contested")
-            && let Some(partner_id) = item.contested_with
-            && let Some(&j) = index_by_line.get(&partner_id)
-        {
-            adj.entry(i).or_default().push(j);
-            adj.entry(j).or_default().push(i);
+        if item.state.as_deref() == Some("contested") {
+            if let Some(partner_id) = item.contested_with
+                && let Some(&j) = index_by_line.get(&partner_id)
+            {
+                adj.entry(i).or_default().push(j);
+                adj.entry(j).or_default().push(i);
+            }
+            if let (Some(page), Some(skey)) = (&item.page, &item.subject_key) {
+                by_group
+                    .entry((page.as_str(), skey.as_str(), item.date.as_str()))
+                    .or_default()
+                    .push(i);
+            }
+        }
+    }
+    for members in by_group.values() {
+        if let Some(&first) = members.first() {
+            for &id in &members[1..] {
+                adj.entry(first).or_default().push(id);
+                adj.entry(id).or_default().push(first);
+            }
         }
     }
 
@@ -1377,7 +1523,8 @@ async fn hydrate(
         used_chars += group_chars;
         used_bytes += group_bytes;
         for i in group {
-            let Some((item, line_dep, page_dep, sum_dep, msg_dep)) = slots[i].take() else {
+            let Some((item, line_dep, page_dep, sum_dep, msg_dep, work_dep)) = slots[i].take()
+            else {
                 continue;
             };
             if let Some((id, msg_ids, spans, src_ids)) = line_dep {
@@ -1394,6 +1541,9 @@ async fn hydrate(
             }
             if let Some(id) = msg_dep {
                 deps.msgs.push((id, item.revision.clone()));
+            }
+            if let Some(dep) = work_dep {
+                deps.work.push(dep);
             }
             items.push(item);
         }
@@ -1480,12 +1630,29 @@ async fn compute_visible_verdicts(
     }
     let allowed: HashSet<i64> = contested_ids.iter().copied().collect();
     let mut adj: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut by_group: HashMap<(String, String, String), Vec<i64>> = HashMap::new();
     for &id in &contested_ids {
-        if let Some(partner) = line_rows[&id].get::<_, Option<i64>>(9)
+        let row = &line_rows[&id];
+        if let Some(partner) = row.get::<_, Option<i64>>(9)
             && allowed.contains(&partner)
         {
             adj.entry(id).or_default().push(partner);
             adj.entry(partner).or_default().push(id);
+        }
+        if let (Some(page), Some(skey)) = (
+            row.get::<_, Option<String>>(2),
+            row.get::<_, Option<String>>(13),
+        ) {
+            let at: String = row.get(5);
+            by_group.entry((page, skey, at)).or_default().push(id);
+        }
+    }
+    for members in by_group.values() {
+        if let Some(&first) = members.first() {
+            for &member in &members[1..] {
+                adj.entry(first).or_default().push(member);
+                adj.entry(member).or_default().push(first);
+            }
         }
     }
     if adj.is_empty() {

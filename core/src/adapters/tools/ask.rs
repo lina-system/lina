@@ -1,10 +1,51 @@
 //! ask: answers a question from readable memory via the same retrieval legs as `search` (`memory::ask`).
 
+use std::collections::HashMap;
+
+use futures_util::future::BoxFuture;
 use serde_json::Value;
+use uuid::Uuid;
 
 use super::{Needs, Step, Tools, arg_str, search};
+use crate::goals;
 use crate::memory::ask as memory_ask;
 use crate::model::SearchSource;
+use crate::store::{StoreError, Transaction};
+
+struct GoalsWork;
+
+impl memory_ask::WorkVersions for GoalsWork {
+    fn revisions<'a>(
+        &'a self,
+        tx: &'a Transaction<'_>,
+        refs: &'a [String],
+    ) -> BoxFuture<'a, Result<HashMap<String, String>, StoreError>> {
+        Box::pin(async move {
+            let mut goal_ids = Vec::new();
+            let mut todo_ids = Vec::new();
+            let mut decision_ids = Vec::new();
+            for reference in refs {
+                if let Some(id) = reference
+                    .strip_prefix("goal:")
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                {
+                    goal_ids.push(id);
+                } else if let Some(id) = reference
+                    .strip_prefix("todo:")
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                {
+                    todo_ids.push(id);
+                } else if let Some(id) = reference
+                    .strip_prefix("decision:")
+                    .and_then(|s| s.parse::<i64>().ok())
+                {
+                    decision_ids.push(id);
+                }
+            }
+            goals::work_revisions(tx, &goal_ids, &todo_ids, &decision_ids).await
+        })
+    }
+}
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let ctx = (
@@ -72,6 +113,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 candidates,
                 missing,
                 can_cache,
+                Some(&GoalsWork),
             )
             .await
         },

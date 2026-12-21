@@ -197,6 +197,7 @@ async fn ask_cites_only_readable_rows_and_never_leaks_other_agents_private_scope
         cands.clone(),
         None,
         true,
+        None,
     )
     .await
     .unwrap();
@@ -270,7 +271,7 @@ async fn ask_cites_only_readable_rows_and_never_leaks_other_agents_private_scope
 
     // Second identical call hits the cache without a second model call.
     let cached = ask::answer(
-        &s, &model, &agent, conv_a, turn_a, question, None, cands, None, true,
+        &s, &model, &agent, conv_a, turn_a, question, None, cands, None, true, None,
     )
     .await
     .unwrap();
@@ -338,6 +339,7 @@ async fn ask_shows_both_contested_sides_with_trust_verdict_and_reports_unknown_o
         Vec::new(),
         None,
         true,
+        None,
     )
     .await
     .unwrap();
@@ -365,6 +367,7 @@ async fn ask_shows_both_contested_sides_with_trust_verdict_and_reports_unknown_o
         cands,
         None,
         true,
+        None,
     )
     .await
     .unwrap();
@@ -472,6 +475,7 @@ async fn ask_cache_invalidates_on_correction_and_forgotten_source_across_agents(
         cands_a.clone(),
         None,
         true,
+        None,
     )
     .await
     .unwrap();
@@ -486,6 +490,7 @@ async fn ask_cache_invalidates_on_correction_and_forgotten_source_across_agents(
         cands_b,
         None,
         true,
+        None,
     )
     .await
     .unwrap();
@@ -513,6 +518,7 @@ async fn ask_cache_invalidates_on_correction_and_forgotten_source_across_agents(
         cands_a,
         None,
         true,
+        None,
     )
     .await
     .unwrap();
@@ -544,6 +550,7 @@ async fn ask_cache_invalidates_on_correction_and_forgotten_source_across_agents(
         cands_after_forget,
         None,
         true,
+        None,
     )
     .await
     .unwrap();
@@ -593,6 +600,7 @@ async fn ask_preserves_matching_passage_past_prefix_cap_in_long_message() {
         cands,
         None,
         true,
+        None,
     )
     .await
     .unwrap();
@@ -697,6 +705,7 @@ async fn ask_selects_contested_pair_atomically_at_budget_boundary() {
         cands,
         None,
         true,
+        None,
     )
     .await
     .unwrap();
@@ -764,6 +773,7 @@ async fn ask_fits_multibyte_external_response_within_result_max() {
         cands,
         None,
         true,
+        None,
     )
     .await
     .unwrap();
@@ -781,4 +791,209 @@ async fn ask_fits_multibyte_external_response_within_result_max() {
         .unwrap()
         .iter()
         .all(|c| c["quoted"] == true));
+}
+
+#[tokio::test]
+async fn ask_expands_three_line_contested_closure_from_c_to_a_and_b() {
+    let db = db_init("ask_three_line_closure", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv_a = open_conv(&o, "alpha", "app").await;
+    let turn_a = make_turn(&o, conv_a, "alpha").await;
+
+    ex!(
+        o,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('person:owner', '*', 'person', 'owner', '')"
+    );
+    // A <-> B (B is owner winner), and C -> A (search returns only C).
+    let line_b: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, subject_key)
+         VALUES ('*', 'person:owner', '2026-12-01', 'owner', 'Launch date is Monday.', 'launch_day')
+         RETURNING line_id"
+    );
+    let line_a: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, subject_key, state, contested_with)
+         VALUES ('*', 'person:owner', '2026-12-01', 'agent', 'Launch date is Tuesday.', 'launch_day', 'contested', $1)
+         RETURNING line_id",
+        line_b
+    );
+    ex!(
+        o,
+        "UPDATE memory.lines SET state = 'contested', contested_with = $2 WHERE line_id = $1",
+        line_b,
+        line_a
+    );
+    let line_c: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, subject_key, state, contested_with)
+         VALUES ('*', 'person:owner', '2026-12-01', 'agent', 'Launch date is Wednesday.', 'launch_day', 'contested', $1)
+         RETURNING line_id",
+        line_a
+    );
+
+    let magpie = Magpie::start(vec![reply_json(
+        "Three conflicting launch dates; owner line B (Monday) is trusted.",
+        &[format!("line:{line_c}")],
+        None,
+    )]);
+    let model = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-key")
+        .unwrap()
+        .recording(s.clone());
+    // Seed retrieval with ONLY C.
+    let cands = vec![SearchCandidate {
+        reference: format!("line:{line_c}"),
+        kind: "line".to_owned(),
+        date: "2026-12-01".to_owned(),
+        grade: "agent".to_owned(),
+        text: "Launch date is Wednesday.".to_owned(),
+    }];
+    let res = ask::answer(
+        &s,
+        &model,
+        &AgentId::new("alpha"),
+        conv_a,
+        turn_a,
+        "When is launch date?",
+        None,
+        cands,
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    let prompt = user_prompt(&magpie.requests()[0].body);
+    for id in [line_a, line_b, line_c] {
+        ok!(
+            prompt.contains(&format!("[line:{id}]")),
+            "closure missed line:{id} in prompt: {prompt}"
+        );
+    }
+    ok!(
+        prompt.contains(&format!("trusted=line:{line_b}")),
+        "owner winner line:{line_b} not named trusted: {prompt}"
+    );
+    let cits = res["citations"].as_array().unwrap();
+    eq!(
+        cits.len(),
+        3,
+        "all three contested lines must be cited: {cits:?}"
+    );
+    let cit_b = cits
+        .iter()
+        .find(|c| c["ref"] == format!("line:{line_b}"))
+        .unwrap();
+    eq!(cit_b["state"], "contested");
+    eq!(cit_b["trusted"], format!("line:{line_b}"));
+}
+
+struct TestWorkVersions;
+
+impl ask::WorkVersions for TestWorkVersions {
+    fn revisions<'a>(
+        &'a self,
+        tx: &'a lina_core::store::Transaction<'_>,
+        refs: &'a [String],
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<std::collections::HashMap<String, String>, lina_core::store::StoreError>,
+    > {
+        Box::pin(async move {
+            let goal_ids: Vec<Uuid> = refs
+                .iter()
+                .filter_map(|r| Uuid::parse_str(r.strip_prefix("goal:")?).ok())
+                .collect();
+            let mut out = std::collections::HashMap::new();
+            if !goal_ids.is_empty() {
+                for row in tx
+                    .query(
+                        "SELECT goal_id::text, goal_id::text || ':' || xmin::text
+                         FROM goals.goals WHERE goal_id = ANY ($1)",
+                        &[&goal_ids],
+                    )
+                    .await?
+                {
+                    out.insert(format!("goal:{}", row.get::<_, String>(0)), row.get(1));
+                }
+            }
+            Ok(out)
+        })
+    }
+}
+
+#[tokio::test]
+async fn ask_tracks_live_work_record_revisions_and_rejects_stale_concurrent_update() {
+    let db = db_init("ask_work_revision_race", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv_a = open_conv(&o, "alpha", "app").await;
+    let gconv = open_conv(&o, "alpha", "goal").await;
+    let turn_a = make_turn(&o, conv_a, "alpha").await;
+
+    let goal_id: Uuid = q1!(
+        o,
+        "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state, changed_at)
+         VALUES (gen_random_uuid(), 'alpha', $1, 'Ship harbor report', 'Q4 draft', 'done', now())
+         RETURNING goal_id",
+        gconv
+    );
+    let (gate_tx, gate_rx) = std::sync::mpsc::channel();
+    let body = json!({
+        "answer": "Harbor report is active.",
+        "citations": [format!("goal:{goal_id}")],
+        "unknown": null,
+    })
+    .to_string();
+    let magpie = Magpie::start(vec![Reply::Gated(vec![body], gate_rx)]);
+    let model = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-key")
+        .unwrap()
+        .recording(s.clone());
+    let cands = vec![SearchCandidate {
+        reference: format!("goal:{goal_id}"),
+        kind: "goal".to_owned(),
+        date: "2026-12-01T00:00:00Z".to_owned(),
+        grade: "agent".to_owned(),
+        text: "Ship harbor report Q4 draft".to_owned(),
+    }];
+
+    let s2 = s.clone();
+    let handle = tokio::spawn(async move {
+        ask::answer(
+            &s2,
+            &model,
+            &AgentId::new("alpha"),
+            conv_a,
+            turn_a,
+            "What is the harbor report goal?",
+            None,
+            cands,
+            None,
+            true,
+            Some(&TestWorkVersions),
+        )
+        .await
+    });
+
+    while magpie.requests().is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    ex!(
+        o,
+        "UPDATE goals.goals SET title = 'Ship harbor report v2' WHERE goal_id = $1",
+        goal_id
+    );
+    gate_tx.send(()).unwrap();
+
+    let err = handle.await.unwrap().unwrap_err();
+    ok!(
+        err["error"]
+            .as_str()
+            .unwrap()
+            .contains("changed while answering"),
+        "expected stale work-record error, got {err}"
+    );
+    eq!(cnt!(o, "memory.ask_cache"), 0);
 }

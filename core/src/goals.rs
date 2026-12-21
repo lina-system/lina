@@ -69,6 +69,53 @@ pub(crate) use read::no_node;
 pub(crate) use run::Admission;
 pub(crate) use run::wake;
 
+/// Returns live `<id>:<xmin>` revisions for readable `goal:<uuid>`, `todo:<uuid>`, and `decision:<i64>` refs.
+pub(crate) async fn work_revisions(
+    tx: &Transaction<'_>,
+    goal_ids: &[Uuid],
+    todo_ids: &[Uuid],
+    decision_ids: &[i64],
+) -> Result<std::collections::HashMap<String, String>, StoreError> {
+    let mut out = std::collections::HashMap::new();
+    if !goal_ids.is_empty() {
+        for row in tx
+            .query(
+                "SELECT goal_id::text, goal_id::text || ':' || xmin::text
+                 FROM goals.goals WHERE goal_id = ANY ($1)",
+                &[&goal_ids],
+            )
+            .await?
+        {
+            out.insert(format!("goal:{}", row.get::<_, String>(0)), row.get(1));
+        }
+    }
+    if !todo_ids.is_empty() {
+        for row in tx
+            .query(
+                "SELECT todo_id::text, todo_id::text || ':' || xmin::text
+                 FROM goals.todos WHERE todo_id = ANY ($1)",
+                &[&todo_ids],
+            )
+            .await?
+        {
+            out.insert(format!("todo:{}", row.get::<_, String>(0)), row.get(1));
+        }
+    }
+    if !decision_ids.is_empty() {
+        for row in tx
+            .query(
+                "SELECT decision_id, decision_id::text || ':' || xmin::text
+                 FROM goals.decisions WHERE decision_id = ANY ($1)",
+                &[&decision_ids],
+            )
+            .await?
+        {
+            out.insert(format!("decision:{}", row.get::<_, i64>(0)), row.get(1));
+        }
+    }
+    Ok(out)
+}
+
 use tokio_postgres::Row;
 use tokio_postgres::types::{FromSql, ToSql};
 use uuid::Uuid;
