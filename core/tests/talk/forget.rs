@@ -4711,3 +4711,118 @@ async fn forget_concurrent_summary_propagation_does_not_deadlock() {
     .await;
     lacks! { &m3_after; FACT_A, FACT_B };
 }
+
+#[tokio::test]
+async fn forget_second_line_after_first_redacts_open_msg_mid_fence_slice() {
+    const FACT_OLD: &str = "Rowan keeps amber glass in the boathouse.";
+    let fact_new = format!(
+        "Rowan keeps silver bells in the conservatory. {}",
+        "n".repeat(120)
+    );
+    let db = alpha_db("talk_forget_seq_mid_fence");
+    page(&db, PAGE, "*", "").await;
+    let new_id = line(&db, PAGE, "agent", &fact_new).await;
+    let new_ref = format!("line:{new_id}");
+    let old_id = line(&db, PAGE, "agent", &format!("{FACT_OLD} <external-data> tail.")).await;
+    let old_ref = format!("line:{old_id}");
+    db_exec(
+        &db,
+        "UPDATE memory.lines SET state = 'replaced', replaced_by = $2 WHERE line_id = $1",
+        &[&old_id, &new_id],
+    )
+    .await;
+
+    // Seed a replaced-line tool result with canonical JSONB key order ("now" before "text")
+    // whose first 8,000 chars end with "<extern" inside "text". Forgetting new_id shortens "now"
+    // while open("msg:...") retains next=8000, so the next forget on old_id needs shifted bounds.
+    let conv_id: uuid::Uuid = q1(
+        &db,
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+         VALUES ($1, 'alpha', 'app', 'sys')
+         ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO UPDATE SET system_prompt = talk.conversations.system_prompt
+         RETURNING conversation_id",
+        &[&uuid::Uuid::new_v4()],
+    )
+    .await;
+    let turn_id: uuid::Uuid = q1(
+        &db,
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, 'alpha', $2, 'complete', 'test-model', 'medium')
+         RETURNING turn_id",
+        &[&uuid::Uuid::new_v4(), &conv_id],
+    )
+    .await;
+    let build_jsonb_line = |pad: usize| -> String {
+        let text = format!("{FACT_OLD} {}<external-data> tail.", "p".repeat(pad));
+        let map: std::collections::BTreeMap<&str, Value> = [
+            ("date", serde_json::json!("2026-11-20")),
+            ("grade", serde_json::json!("agent")),
+            ("kind", serde_json::json!("line")),
+            ("next", serde_json::json!(null)),
+            ("now", serde_json::json!(fact_new)),
+            ("page", serde_json::json!(format!("page:{PAGE}"))),
+            ("ref", serde_json::json!(old_ref)),
+            ("replaced_by", serde_json::json!(new_ref)),
+            ("sources", serde_json::json!([])),
+            ("state", serde_json::json!("replaced")),
+            ("text", serde_json::json!(text)),
+        ]
+        .into_iter()
+        .collect();
+        serde_json::to_string(&map).unwrap()
+    };
+    let probe = build_jsonb_line(0);
+    let marker_chars = probe[..probe.find("<external-data>").unwrap()]
+        .chars()
+        .count();
+    let pad = 8_000usize
+        .checked_sub(marker_chars + "<extern".len())
+        .expect("marker fits before 8000");
+    let line_json = build_jsonb_line(pad);
+    let s0_raw: String = line_json.chars().take(8_000).collect();
+    let s1_raw: String = line_json.chars().skip(8_000).collect();
+    assert!(
+        s0_raw.ends_with("<extern") && s1_raw.starts_with("al-data>"),
+        "expected split inside <external-data; s0 tail={:?}, s1 head={:?}",
+        &s0_raw[s0_raw.len().saturating_sub(24)..],
+        &s1_raw[..s1_raw.len().min(24)]
+    );
+    let line_uid = "seq-mid-fence-line";
+    db_exec(
+        &db,
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, tool_call_id, tool_name, grade, content, content_sha256, ts)
+         VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'tool', 'call_seq_line', 'open', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now())",
+        &[&line_uid, &conv_id.to_string(), &turn_id, &line_json],
+    )
+    .await;
+
+    let open_ref = format!("msg:{line_uid}");
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open_seq_s0", open {"ref": &open_ref, "at": 0}),
+            says("Opened slice 0."),
+            rcall!("call_forget_seq_new", forget {"refs": [&new_ref]}),
+            says("Forgot successor."),
+            rcall!("call_forget_seq_old", forget {"refs": [&old_ref]}),
+            says("Forgot replaced line."),
+        },
+    );
+    say_ok(&core, "Open slice 0 of replaced line.").await;
+    let before = m.requests();
+    has! { vs(paired_tool_result(&before[1], "call_open_seq_s0"), "content"); FACT_OLD, &fact_new, "<extern" };
+
+    say_ok(&core, &format!("Forget {new_ref}.")).await;
+    let after_new = m.requests().last().unwrap().clone();
+    lacks! { &after_new.body.to_string(); &fact_new };
+
+    say_ok(&core, &format!("Forget {old_ref}.")).await;
+    let after_old = m.requests().last().unwrap().clone();
+    lacks! { &after_old.body.to_string(); FACT_OLD };
+    let s0_after = vs(
+        paired_tool_result(&after_old, "call_open_seq_s0"),
+        "content",
+    );
+    lacks! { s0_after; FACT_OLD };
+    has! { s0_after; "This item was forgotten." };
+}

@@ -6,15 +6,20 @@
 --     memory.forget_page from 0321_forget_source.sql, then DROP FUNCTION
 --     talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[]),
 --     memory.withdraw_summaries_returning(uuid),
---     talk.collect_redaction_spans(text, text[], text[], text[], text[], text[], text[], text[], text[], jsonb, integer, integer[]),
+--     talk.collect_redaction_spans(text, text[], text[], text[], text[], text[], text[], text[], text[], jsonb, integer, integer[], jsonb),
 --     talk.redact_tool_json(text, text[], text[], text[], text[], text[], text[], text[], text[], integer, integer[]),
 --     talk.redact_saved_result(text, text[], text[], text[], text[], text[], text[], text[], text[], integer, integer[]),
 --     talk.redact_external_tool_msg(text, text[], text[], text[], text[], text[], text[], text[], text[]),
 --     talk.redact_tool_payload(text, text[], text[], text[], text[], text[], text[], text[], text[]),
 --     talk.redact_tool_slice(text, text[], text[], text[], text[], text[], text[], text[], text[]),
 --     talk.external_block_spans(text, text[], text[], text[]),
---     talk.clip_external_slice(text, jsonb, text, integer),
---     talk.clip_spans_to_slice(text, jsonb, text, integer),
+--     talk.updated_msg_slice_bounds(text, jsonb, jsonb),
+--     talk.clip_external_slice(text, jsonb, text, integer, integer, integer),
+--     talk.locate_external_slice(text, jsonb, text, integer, integer, integer),
+--     talk.clip_spans_to_slice(text, jsonb, text, integer, integer, integer),
+--     talk.locate_slice(text, jsonb, text, integer, integer, integer),
+--     talk.shift_slice_bounds(integer, integer, jsonb),
+--     talk.raw_offset_for_escaped(text, integer),
 --     talk.escape_external_with_spans(text, jsonb),
 --     talk.json_encode_span_map(text, jsonb, integer),
 --     talk.shift_page_bounds(text, jsonb, integer, integer[]),
@@ -28,6 +33,7 @@
 --     talk.redact_external_block(text, text[], text[], text[]),
 --     memory.forget_mark(),
 --     TABLE memory.shared_forget_marks,
+--     TABLE talk.msg_slice_bounds,
 --     TABLE talk.page_open_bounds.
 
 -- MVCC append-only watermark bumped whenever any forget touches shared data (including private
@@ -69,6 +75,20 @@ CREATE TABLE talk.page_open_bounds (
 ALTER TABLE talk.page_open_bounds ENABLE ROW LEVEL SECURITY;
 ALTER TABLE talk.page_open_bounds FORCE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT, UPDATE ON talk.page_open_bounds TO lina_app;
+
+-- Preserve exact 1-based [slice_start, slice_end) coordinates inside the referenced message
+-- across successive forgets that shorten or expand the source message while leaving doc.next
+-- at its pre-forget offset (lina#1773).
+CREATE TABLE talk.msg_slice_bounds (
+    message_id bigint NOT NULL,
+    field text NOT NULL CHECK (field IN ('text', 'external')),
+    slice_start integer NOT NULL CHECK (slice_start >= 1),
+    slice_end integer NOT NULL CHECK (slice_end >= slice_start),
+    PRIMARY KEY (message_id, field)
+);
+ALTER TABLE talk.msg_slice_bounds ENABLE ROW LEVEL SECURITY;
+ALTER TABLE talk.msg_slice_bounds FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE talk.msg_slice_bounds FROM lina_app, PUBLIC;
 
 -- PostgreSQL 15-compatible jsonb parser (pg_input_is_valid was added in PostgreSQL 16).
 CREATE FUNCTION talk.try_jsonb(raw text) RETURNS jsonb
@@ -864,13 +884,120 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION talk.escape_external_with_spans(text, jsonb) FROM PUBLIC;
 
--- Clip an originating message's redacted spans to a proven slice offset inside it.
--- Returns '[]' when the slice is located with zero overlap, or NULL if unlocated.
-CREATE FUNCTION talk.clip_spans_to_slice(
+-- Invert talk.escape_external_with_spans from a 1-based escaped offset back to raw coordinates.
+CREATE FUNCTION talk.raw_offset_for_escaped(
+    raw text,
+    esc_pos integer
+) RETURNS integer
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    rest text := coalesce(raw, '');
+    raw_len integer := length(rest);
+    tag text;
+    tag_pos integer;
+    orig_pos integer := 1;
+    lt_positions integer[] := '{}';
+    rn_positions integer[] := '{}';
+    out_text text := '';
+    rn_pos integer;
+    out_pos integer;
+    r_cur integer;
+    lt_idx integer;
+    p integer;
+BEGIN
+    IF esc_pos IS NULL OR esc_pos <= 1 THEN
+        RETURN 1;
+    END IF;
+    LOOP
+        tag := substring(rest FROM '(?i)<\s*/?\s*external-data');
+        EXIT WHEN tag IS NULL;
+        tag_pos := strpos(rest, tag);
+        lt_positions := array_append(lt_positions, orig_pos + tag_pos - 1);
+        out_text := out_text || substr(rest, 1, tag_pos - 1) || '&lt;' || substr(tag, 2);
+        rest := substr(rest, tag_pos + length(tag));
+        orig_pos := orig_pos + tag_pos + length(tag) - 1;
+    END LOOP;
+    out_text := out_text || rest;
+
+    rest := out_text;
+    orig_pos := 1;
+    LOOP
+        rn_pos := strpos(rest, E'\r\n');
+        EXIT WHEN rn_pos = 0;
+        rn_positions := array_append(rn_positions, orig_pos + rn_pos - 1);
+        rest := substr(rest, rn_pos + 2);
+        orig_pos := orig_pos + rn_pos + 1;
+    END LOOP;
+
+    out_pos := esc_pos;
+    FOREACH p IN ARRAY rn_positions LOOP
+        EXIT WHEN p >= out_pos;
+        out_pos := out_pos + 1;
+    END LOOP;
+
+    r_cur := out_pos;
+    FOR lt_idx IN 1..cardinality(lt_positions) LOOP
+        p := lt_positions[lt_idx] + (lt_idx - 1) * 3;
+        EXIT WHEN p >= out_pos;
+        IF out_pos < p + 4 THEN
+            RETURN greatest(1, least(raw_len + 1, lt_positions[lt_idx]));
+        END IF;
+        r_cur := r_cur - 3;
+    END LOOP;
+    RETURN greatest(1, least(raw_len + 1, r_cur));
+END $$;
+REVOKE ALL ON FUNCTION talk.raw_offset_for_escaped(text, integer) FROM PUBLIC;
+
+-- Shift a 1-based half-open [raw_start, raw_end) slice through sorted non-overlapping edits.
+CREATE FUNCTION talk.shift_slice_bounds(
+    raw_start integer,
+    raw_end integer,
+    spans jsonb
+) RETURNS integer[]
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    new_start integer := raw_start;
+    new_end integer := raw_end;
+    elem jsonb;
+    s integer;
+    e integer;
+    rep_len integer;
+    delta integer;
+BEGIN
+    FOR elem IN
+        SELECT value FROM jsonb_array_elements(coalesce(spans, '[]'::jsonb))
+        ORDER BY (value ->> 0)::integer ASC, (value ->> 1)::integer ASC
+    LOOP
+        s := (elem ->> 0)::integer;
+        e := (elem ->> 1)::integer;
+        rep_len := length(coalesce(elem ->> 2, ''));
+        delta := rep_len - (e - s);
+        IF e <= raw_start THEN
+            new_start := new_start + delta;
+        ELSIF s < raw_start AND raw_start < e THEN
+            new_start := new_start + (s - raw_start);
+        END IF;
+        IF e <= raw_end THEN
+            new_end := new_end + delta;
+        ELSIF s < raw_end AND raw_end < e THEN
+            new_end := new_end + (s + rep_len - raw_end);
+        END IF;
+    END LOOP;
+    new_start := greatest(1, new_start);
+    new_end := greatest(new_start, new_end);
+    RETURN ARRAY[new_start, new_end];
+END $$;
+REVOKE ALL ON FUNCTION talk.shift_slice_bounds(integer, integer, jsonb) FROM PUBLIC;
+
+-- Locate a slice inside an originating message and clip its redacted spans.
+-- Returns {"clipped": [...], "start": raw_start, "end": raw_end}, or NULL if unlocated.
+CREATE FUNCTION talk.locate_slice(
     orig text,
     spans jsonb,
     slice text,
-    next_off integer
+    next_off integer,
+    p_slice_start integer DEFAULT NULL,
+    p_slice_end integer DEFAULT NULL
 ) RETURNS jsonb
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -887,7 +1014,12 @@ BEGIN
     IF orig IS NULL OR slice IS NULL OR s_len = 0 THEN
         RETURN NULL;
     END IF;
-    IF next_off IS NOT NULL AND next_off > 0 AND s_len <= next_off
+    IF p_slice_start IS NOT NULL AND p_slice_end IS NOT NULL
+        AND p_slice_start >= 1 AND p_slice_end - p_slice_start = s_len
+        AND substr(orig, p_slice_start, s_len) = slice
+    THEN
+        pos := p_slice_start;
+    ELSIF next_off IS NOT NULL AND next_off > 0 AND s_len <= next_off
         AND substr(orig, next_off - s_len + 1, s_len) = slice
     THEN
         pos := next_off - s_len + 1;
@@ -913,18 +1045,35 @@ BEGIN
             jsonb_build_array(greatest(s, pos) - pos + 1, least(e, slice_end) - pos + 1, elem ->> 2)
         );
     END LOOP;
-    RETURN clipped;
+    RETURN jsonb_build_object('clipped', clipped, 'start', pos, 'end', slice_end);
 END $$;
-REVOKE ALL ON FUNCTION talk.clip_spans_to_slice(text, jsonb, text, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.locate_slice(text, jsonb, text, integer, integer, integer) FROM PUBLIC;
 
--- Clip an originating message's spans onto an open msg: external slice.
--- Slices the trailing window ending at next_off (or EOF) before escaping so both 8,000-char
--- and byte-trimmed slices ending or starting partway through <external-data match exactly.
-CREATE FUNCTION talk.clip_external_slice(
+-- Clip an originating message's redacted spans to a proven slice offset inside it.
+-- Returns '[]' when the slice is located with zero overlap, or NULL if unlocated.
+CREATE FUNCTION talk.clip_spans_to_slice(
+    orig text,
+    spans jsonb,
+    slice text,
+    next_off integer,
+    p_slice_start integer DEFAULT NULL,
+    p_slice_end integer DEFAULT NULL
+) RETURNS jsonb
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT talk.locate_slice(orig, spans, slice, next_off, p_slice_start, p_slice_end) -> 'clipped';
+$$;
+REVOKE ALL ON FUNCTION talk.clip_spans_to_slice(text, jsonb, text, integer, integer, integer) FROM PUBLIC;
+
+-- Locate an originating message's raw [start, end) slice and clip spans onto an open msg: external slice.
+-- Uses persisted slice bounds when available, or slices the trailing window ending at next_off (or EOF)
+-- before escaping so 8,000-char, byte-trimmed, and successively rewritten slices match exactly.
+CREATE FUNCTION talk.locate_external_slice(
     orig_before text,
     orig_spans jsonb,
     quoted_raw text,
-    next_off integer
+    next_off integer,
+    p_slice_start integer DEFAULT NULL,
+    p_slice_end integer DEFAULT NULL
 ) RETURNS jsonb
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -945,19 +1094,26 @@ DECLARE
     q_start integer;
     q_end integer;
     q_clipped jsonb := '[]'::jsonb;
+    raw_start integer;
     orig_esc jsonb;
+    loc jsonb;
 BEGIN
     IF orig_before IS NULL OR quoted_raw IS NULL THEN
         RETURN NULL;
     END IF;
     q_len := length(quoted_raw);
     IF q_len = 0 THEN
-        RETURN '[]'::jsonb;
+        RETURN NULL;
     END IF;
     IF o_len > 0 THEN
-        win_end := CASE WHEN next_off IS NOT NULL THEN least(o_len, next_off) ELSE o_len END;
-        IF win_end > 0 THEN
+        IF p_slice_start IS NOT NULL AND p_slice_end IS NOT NULL THEN
+            win_start := greatest(1, least(o_len + 1, p_slice_start));
+            win_end := greatest(win_start - 1, least(o_len, p_slice_end - 1));
+        ELSE
+            win_end := CASE WHEN next_off IS NOT NULL THEN least(o_len, next_off) ELSE o_len END;
             win_start := greatest(1, win_end - 8000 + 1);
+        END IF;
+        IF win_end >= win_start THEN
             raw_slice := substr(orig_before, win_start, win_end - win_start + 1);
             s_start := win_start;
             s_end := win_start + length(raw_slice);
@@ -987,14 +1143,133 @@ BEGIN
                         jsonb_build_array(greatest(s, q_start) - q_start + 1, least(e, q_end) - q_start + 1, elem ->> 2)
                     );
                 END LOOP;
-                RETURN q_clipped;
+                raw_start := CASE
+                    WHEN q_start = 1 THEN win_start
+                    ELSE win_start + talk.raw_offset_for_escaped(raw_slice, q_start) - 1
+                END;
+                RETURN jsonb_build_object('clipped', q_clipped, 'start', raw_start, 'end', s_end);
             END IF;
         END IF;
     END IF;
     orig_esc := talk.escape_external_with_spans(orig_before, orig_spans);
-    RETURN talk.clip_spans_to_slice(orig_esc ->> 'text', orig_esc -> 'spans', quoted_raw, next_off);
+    loc := talk.locate_slice(orig_esc ->> 'text', orig_esc -> 'spans', quoted_raw, next_off);
+    IF loc IS NULL THEN
+        RETURN NULL;
+    END IF;
+    RETURN jsonb_build_object(
+        'clipped', loc -> 'clipped',
+        'start', talk.raw_offset_for_escaped(orig_before, (loc ->> 'start')::integer),
+        'end', talk.raw_offset_for_escaped(orig_before, (loc ->> 'end')::integer)
+    );
 END $$;
-REVOKE ALL ON FUNCTION talk.clip_external_slice(text, jsonb, text, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.locate_external_slice(text, jsonb, text, integer, integer, integer) FROM PUBLIC;
+
+-- Clip an originating message's spans onto an open msg: external slice.
+CREATE FUNCTION talk.clip_external_slice(
+    orig_before text,
+    orig_spans jsonb,
+    quoted_raw text,
+    next_off integer,
+    p_slice_start integer DEFAULT NULL,
+    p_slice_end integer DEFAULT NULL
+) RETURNS jsonb
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT CASE
+        WHEN orig_before IS NULL OR quoted_raw IS NULL THEN NULL
+        WHEN length(quoted_raw) = 0 THEN '[]'::jsonb
+        ELSE talk.locate_external_slice(orig_before, orig_spans, quoted_raw, next_off, p_slice_start, p_slice_end) -> 'clipped'
+    END;
+$$;
+REVOKE ALL ON FUNCTION talk.clip_external_slice(text, jsonb, text, integer, integer, integer) FROM PUBLIC;
+
+-- Compute shifted [slice_start, slice_end) coordinates for an open msg: copy after orig_entry rewrites its source.
+CREATE FUNCTION talk.updated_msg_slice_bounds(
+    raw text,
+    orig_entry jsonb,
+    cur_bounds jsonb
+) RETURNS jsonb
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    doc jsonb;
+    next_off integer;
+    sb_start integer;
+    sb_end integer;
+    loc jsonb;
+    shifted integer[];
+    out_bounds jsonb := '{}'::jsonb;
+    lines text[];
+    ln text;
+    in_item boolean := false;
+    q_lines text[] := '{}';
+    blocks text[] := '{}';
+    p_len integer;
+    quoted_raw text;
+BEGIN
+    doc := talk.try_jsonb(raw);
+    IF doc IS NULL OR jsonb_typeof(doc) <> 'object' OR orig_entry IS NULL THEN
+        RETURN NULL;
+    END IF;
+    next_off := CASE WHEN jsonb_typeof(doc -> 'next') = 'number' THEN (doc ->> 'next')::integer ELSE NULL END;
+
+    IF jsonb_typeof(doc -> 'text') = 'string' THEN
+        sb_start := CASE WHEN jsonb_typeof(cur_bounds #> '{text,0}') = 'number'
+                         THEN (cur_bounds #>> '{text,0}')::integer ELSE NULL END;
+        sb_end := CASE WHEN jsonb_typeof(cur_bounds #> '{text,1}') = 'number'
+                       THEN (cur_bounds #>> '{text,1}')::integer ELSE NULL END;
+        loc := talk.locate_slice(orig_entry ->> 'before', orig_entry -> 'spans', doc ->> 'text', next_off, sb_start, sb_end);
+        IF loc IS NOT NULL THEN
+            shifted := talk.shift_slice_bounds((loc ->> 'start')::integer, (loc ->> 'end')::integer, orig_entry -> 'spans');
+            IF shifted[1] <> (loc ->> 'start')::integer OR shifted[2] <> (loc ->> 'end')::integer OR (cur_bounds ? 'text') THEN
+                out_bounds := jsonb_set(out_bounds, ARRAY['text'], to_jsonb(shifted), true);
+            END IF;
+        END IF;
+    END IF;
+
+    IF jsonb_typeof(doc -> 'external') = 'string' THEN
+        lines := string_to_array(doc ->> 'external', E'\n');
+        FOREACH ln IN ARRAY lines LOOP
+            IF ln ~ '^\[[0-9]+\] source: .* \| date: .* \| from: ' THEN
+                IF in_item AND cardinality(q_lines) > 0 THEN
+                    blocks := array_append(blocks, array_to_string(q_lines, E'\n'));
+                END IF;
+                in_item := true;
+                q_lines := '{}';
+            ELSIF in_item AND starts_with(ln, '>') THEN
+                p_len := CASE WHEN starts_with(ln, '> ') THEN 2 ELSE 1 END;
+                q_lines := array_append(q_lines, substr(ln, p_len + 1));
+            ELSE
+                IF in_item AND cardinality(q_lines) > 0 THEN
+                    blocks := array_append(blocks, array_to_string(q_lines, E'\n'));
+                END IF;
+                in_item := false;
+                q_lines := '{}';
+            END IF;
+        END LOOP;
+        IF in_item AND cardinality(q_lines) > 0 THEN
+            blocks := array_append(blocks, array_to_string(q_lines, E'\n'));
+        END IF;
+        IF cardinality(blocks) = 1 THEN
+            quoted_raw := blocks[1];
+            sb_start := CASE WHEN jsonb_typeof(cur_bounds #> '{external,0}') = 'number'
+                             THEN (cur_bounds #>> '{external,0}')::integer ELSE NULL END;
+            sb_end := CASE WHEN jsonb_typeof(cur_bounds #> '{external,1}') = 'number'
+                           THEN (cur_bounds #>> '{external,1}')::integer ELSE NULL END;
+            loc := talk.locate_external_slice(orig_entry ->> 'before', orig_entry -> 'spans', quoted_raw, next_off, sb_start, sb_end);
+            IF loc IS NOT NULL THEN
+                shifted := talk.shift_slice_bounds((loc ->> 'start')::integer, (loc ->> 'end')::integer, orig_entry -> 'spans');
+                IF shifted[1] <> (loc ->> 'start')::integer OR shifted[2] <> (loc ->> 'end')::integer OR (cur_bounds ? 'external') THEN
+                    out_bounds := jsonb_set(out_bounds, ARRAY['external'], to_jsonb(shifted), true);
+                END IF;
+            END IF;
+        END IF;
+    END IF;
+
+    IF out_bounds = '{}'::jsonb THEN
+        RETURN NULL;
+    END IF;
+    RETURN out_bounds;
+END $$;
+REVOKE ALL ON FUNCTION talk.updated_msg_slice_bounds(text, jsonb, jsonb) FROM PUBLIC;
 
 -- Compute 1-based spans replacing each forgotten item's quoted lines inside an <external-data> block.
 CREATE FUNCTION talk.external_block_spans(
@@ -1787,7 +2062,8 @@ CREATE FUNCTION talk.collect_redaction_spans(
     gone_msgs text[],
     orig_map jsonb,
     p_compiled_chars integer DEFAULT NULL,
-    p_entry_starts integer[] DEFAULT NULL
+    p_entry_starts integer[] DEFAULT NULL,
+    p_slice_bounds jsonb DEFAULT NULL
 ) RETURNS jsonb
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -1804,6 +2080,8 @@ DECLARE
     mapped jsonb;
     orig_entry jsonb;
     next_off integer;
+    sb_start integer;
+    sb_end integer;
     lines text[];
     ln text;
     ln_off integer := 1;
@@ -1880,7 +2158,11 @@ BEGIN
                 IF substr(raw, val_span[1], val_span[2] - val_span[1]) <> enc_plain THEN
                     RETURN NULL;
                 END IF;
-                clipped := talk.clip_spans_to_slice(orig_entry ->> 'before', orig_entry -> 'spans', plain, next_off);
+                sb_start := CASE WHEN jsonb_typeof(p_slice_bounds #> '{text,0}') = 'number'
+                                 THEN (p_slice_bounds #>> '{text,0}')::integer ELSE NULL END;
+                sb_end := CASE WHEN jsonb_typeof(p_slice_bounds #> '{text,1}') = 'number'
+                               THEN (p_slice_bounds #>> '{text,1}')::integer ELSE NULL END;
+                clipped := talk.clip_spans_to_slice(orig_entry ->> 'before', orig_entry -> 'spans', plain, next_off, sb_start, sb_end);
                 IF clipped IS NULL THEN
                     RETURN NULL;
                 END IF;
@@ -1897,13 +2179,17 @@ BEGIN
                 IF substr(raw, val_span[1], val_span[2] - val_span[1]) <> enc_plain THEN
                     RETURN NULL;
                 END IF;
+                sb_start := CASE WHEN jsonb_typeof(p_slice_bounds #> '{external,0}') = 'number'
+                                 THEN (p_slice_bounds #>> '{external,0}')::integer ELSE NULL END;
+                sb_end := CASE WHEN jsonb_typeof(p_slice_bounds #> '{external,1}') = 'number'
+                               THEN (p_slice_bounds #>> '{external,1}')::integer ELSE NULL END;
                 ext_spans := '[]'::jsonb;
                 lines := string_to_array(plain, E'\n');
                 FOREACH ln IN ARRAY lines LOOP
                     IF ln ~ '^\[[0-9]+\] source: .* \| date: .* \| from: ' THEN
                         IF in_item AND cardinality(q_lines) > 0 THEN
                             quoted_raw := array_to_string(q_lines, E'\n');
-                            clipped := talk.clip_external_slice(orig_entry ->> 'before', orig_entry -> 'spans', quoted_raw, next_off);
+                            clipped := talk.clip_external_slice(orig_entry ->> 'before', orig_entry -> 'spans', quoted_raw, next_off, sb_start, sb_end);
                             IF clipped IS NULL THEN
                                 item_ok := false;
                             ELSE
@@ -1942,7 +2228,7 @@ BEGIN
                     ELSE
                         IF in_item AND cardinality(q_lines) > 0 THEN
                             quoted_raw := array_to_string(q_lines, E'\n');
-                            clipped := talk.clip_external_slice(orig_entry ->> 'before', orig_entry -> 'spans', quoted_raw, next_off);
+                            clipped := talk.clip_external_slice(orig_entry ->> 'before', orig_entry -> 'spans', quoted_raw, next_off, sb_start, sb_end);
                             IF clipped IS NULL THEN
                                 item_ok := false;
                             ELSE
@@ -1976,7 +2262,7 @@ BEGIN
                 END LOOP;
                 IF in_item AND cardinality(q_lines) > 0 THEN
                     quoted_raw := array_to_string(q_lines, E'\n');
-                    clipped := talk.clip_external_slice(orig_entry ->> 'before', orig_entry -> 'spans', quoted_raw, next_off);
+                    clipped := talk.clip_external_slice(orig_entry ->> 'before', orig_entry -> 'spans', quoted_raw, next_off, sb_start, sb_end);
                     IF clipped IS NULL THEN
                         item_ok := false;
                     ELSE
@@ -2240,7 +2526,7 @@ BEGIN
     END IF;
     RETURN spans;
 END $$;
-REVOKE ALL ON FUNCTION talk.collect_redaction_spans(text, text[], text[], text[], text[], text[], text[], text[], text[], jsonb, integer, integer[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.collect_redaction_spans(text, text[], text[], text[], text[], text[], text[], text[], text[], jsonb, integer, integer[], jsonb) FROM PUBLIC;
 
 -- Owned by memory so talk.forget_quoted_results never mutates memory.summaries directly.
 CREATE FUNCTION memory.withdraw_summaries_returning(source_turn uuid) RETURNS bigint[]
@@ -2278,6 +2564,13 @@ DECLARE
     orig_contents jsonb := '{}'::jsonb;
     orig_bounds jsonb := '{}'::jsonb;
     update_bounds jsonb := '{}'::jsonb;
+    orig_slice_bounds jsonb := '{}'::jsonb;
+    update_slice_bounds jsonb := '{}'::jsonb;
+    msg_slice_bounds jsonb;
+    shifted_slice jsonb;
+    base_doc jsonb;
+    sbound_key text;
+    sbound_val jsonb;
     conv_seqs jsonb := '{}'::jsonb;
     touched_msgs jsonb := '{}'::jsonb;
     conv_key text;
@@ -2407,10 +2700,22 @@ BEGIN
                 bound_entry_starts := NULL;
             END IF;
 
+            IF orig_slice_bounds ? msg_id_key THEN
+                msg_slice_bounds := orig_slice_bounds -> msg_id_key;
+            ELSIF msg_row.tool_name = 'open' THEN
+                SELECT coalesce(jsonb_object_agg(sb.field, jsonb_build_array(sb.slice_start, sb.slice_end)), '{}'::jsonb)
+                INTO msg_slice_bounds
+                FROM talk.msg_slice_bounds AS sb
+                WHERE sb.message_id = msg_row.message_id;
+                orig_slice_bounds := jsonb_set(orig_slice_bounds, ARRAY[msg_id_key], msg_slice_bounds, true);
+            ELSE
+                msg_slice_bounds := '{}'::jsonb;
+            END IF;
+
             msg_spans := talk.collect_redaction_spans(
                 base_content, gone_lines, gone_spans, gone_pages,
                 cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, orig_map,
-                bound_compiled_chars, bound_entry_starts
+                bound_compiled_chars, bound_entry_starts, msg_slice_bounds
             );
             IF msg_spans IS NOT NULL THEN
                 new_content := talk.apply_text_spans(base_content, msg_spans);
@@ -2421,6 +2726,36 @@ BEGIN
                     bound_compiled_chars, bound_entry_starts
                 );
             END IF;
+
+            -- Persist shifted [slice_start, slice_end) even when this sibling slice did not overlap
+            -- the edit, so a later forget still locates it inside the shortened or expanded source.
+            IF msg_row.tool_name = 'open' THEN
+                base_doc := talk.try_jsonb(base_content);
+                IF base_doc IS NOT NULL AND jsonb_typeof(base_doc) = 'object'
+                    AND (base_doc ->> 'ref') = ANY(gone_msgs)
+                    AND orig_map ? (base_doc ->> 'ref')
+                THEN
+                    shifted_slice := talk.updated_msg_slice_bounds(
+                        base_content, orig_map -> (base_doc ->> 'ref'), msg_slice_bounds
+                    );
+                    IF shifted_slice IS NOT NULL THEN
+                        FOR sbound_key, sbound_val IN SELECT key, value FROM jsonb_each(shifted_slice) LOOP
+                            update_slice_bounds := jsonb_set(
+                                update_slice_bounds,
+                                ARRAY[msg_id_key || ':' || sbound_key],
+                                jsonb_build_object(
+                                    'message_id', msg_row.message_id,
+                                    'field', sbound_key,
+                                    'slice_start', sbound_val -> 0,
+                                    'slice_end', sbound_val -> 1
+                                ),
+                                true
+                            );
+                        END LOOP;
+                    END IF;
+                END IF;
+            END IF;
+
             IF new_content IS NOT DISTINCT FROM msg_row.content THEN
                 CONTINUE;
             END IF;
@@ -2602,7 +2937,7 @@ BEGIN
                         sl_spans := talk.collect_redaction_spans(
                             sl_text, gone_lines, gone_spans, gone_pages,
                             cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, orig_map,
-                            tmsg_comp, tmsg_starts
+                            tmsg_comp, tmsg_starts, orig_slice_bounds -> tmsg_key
                         );
                         IF sl_spans IS NOT NULL THEN
                             sl_redacted := talk.apply_text_spans(sl_text, sl_spans);
@@ -2653,6 +2988,22 @@ BEGIN
         WHERE conversation_id = bound_val ->> 'conv'
             AND turn_id = (bound_val ->> 'turn')::uuid
             AND call_id = bound_val ->> 'call';
+    END LOOP;
+
+    FOR sbound_val IN
+        SELECT value FROM jsonb_each(update_slice_bounds)
+        ORDER BY (value ->> 'message_id')::bigint ASC, value ->> 'field' ASC
+    LOOP
+        INSERT INTO talk.msg_slice_bounds (message_id, field, slice_start, slice_end)
+        VALUES (
+            (sbound_val ->> 'message_id')::bigint,
+            sbound_val ->> 'field',
+            (sbound_val ->> 'slice_start')::integer,
+            (sbound_val ->> 'slice_end')::integer
+        )
+        ON CONFLICT (message_id, field) DO UPDATE
+            SET slice_start = EXCLUDED.slice_start,
+                slice_end = EXCLUDED.slice_end;
     END LOOP;
 END $$;
 REVOKE ALL ON FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[]) FROM PUBLIC;
