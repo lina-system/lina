@@ -1190,9 +1190,9 @@ async fn the_note_lists_the_newest_five_cut_to_a_line_and_newest_last() {
     let long = format!("Request three, {}", "a".repeat(200));
     let said = |n: usize| format!("Not that, I meant request number {n}.");
     let mut r = Vec::new();
-    for _ in 0..6 {
+    for n in 0..6 {
         r.push(named_with(
-            "call_kind",
+            &format!("call_kind_{n}"),
             &h[0],
             None,
             json!({"corrects": true}),
