@@ -60,6 +60,48 @@ const PARTICLES: &[&str] = &[
     "랑",
 ];
 
+const COPULA_ENDINGS: &[&str] = &[
+    "이었습니다",
+    "이었는데",
+    "이었어요",
+    "이었지만",
+    "이었으나",
+    "이었으며",
+    "였습니다",
+    "였는데",
+    "였어요",
+    "였지만",
+    "였으나",
+    "였으며",
+    "이었다",
+    "입니다",
+    "입니까",
+    "이에요",
+    "이예요",
+    "이네요",
+    "이군요",
+    "이지만",
+    "이거나",
+    "이면서",
+    "이므로",
+    "이어서",
+    "이니까",
+    "이라면",
+    "이라서",
+    "인가요",
+    "였다",
+    "예요",
+    "이야",
+    "이죠",
+    "이고",
+    "이며",
+    "이다",
+    "인지",
+    "인가",
+    "야",
+    "죠",
+];
+
 const SUBJECT_STOPWORDS: &[&str] = &[
     "관련",
     "얘기",
@@ -710,7 +752,7 @@ pub fn find_term_hits(text: &str, term: &str) -> Vec<TermHit> {
             None => "",
             Some(c) if !c.is_alphanumeric() => "",
             Some(_) => {
-                let Some(p) = PARTICLES.iter().find(|p| {
+                let Some(p) = PARTICLES.iter().chain(COPULA_ENDINGS.iter()).find(|p| {
                     after.strip_prefix(**p).is_some_and(|rest| {
                         rest.chars().next().is_none_or(|c| !c.is_alphanumeric())
                     })
@@ -978,5 +1020,14 @@ mod tests {
         let multiline_code_hits = find_term_hits(multiline_code, "슬롯");
         assert_eq!(multiline_code_hits.len(), 1);
         assert_eq!(multiline_code_hits[0].matched, "슬롯은");
+        let copula_hits = find_term_hits(
+            "결제 일정의 첫 슬롯입니다. 다음 것도 슬롯이고, 끝은 슬롯이에요.",
+            "슬롯",
+        );
+        let matched: Vec<&str> = copula_hits.iter().map(|h| h.matched.as_str()).collect();
+        assert_eq!(matched, vec!["슬롯입니다", "슬롯이고", "슬롯이에요"]);
+        let vowel_copula = find_term_hits("지금은 시간대예요. 확인해 주세요.", "시간대");
+        assert_eq!(vowel_copula.len(), 1);
+        assert_eq!(vowel_copula[0].matched, "시간대예요");
     }
 }
