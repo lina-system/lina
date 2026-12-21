@@ -807,9 +807,18 @@ pub async fn run(
         mut held_outputs,
         mut held_commit,
         mut deferred_reads,
+        mut held_background,
         mut reads,
         mut read_secrets,
-    ) = (None, None, None, Vec::new(), HashMap::new(), Vec::new());
+    ) = (
+        None,
+        None,
+        None,
+        Vec::new(),
+        Vec::new(),
+        HashMap::new(),
+        Vec::new(),
+    );
     if !matches!(started, Some(Ok(_))) {
         // Setup may have committed its carry marks, but no request went out with its notes.
         let uncarried = turn
@@ -875,6 +884,7 @@ pub async fn run(
                 held: initial_held,
                 held_outputs: initial_outputs,
                 deferred_read_lines: Vec::new(),
+                held_background: Vec::new(),
                 replacement: None,
                 sent_background: HashSet::new(),
                 wake_delivered: false,
@@ -932,6 +942,7 @@ pub async fn run(
                     replacement: c.replacement.take(),
                 });
                 deferred_reads = mem::take(&mut c.deferred_read_lines);
+                held_background = mem::take(&mut c.held_background);
                 reads = mem::take(&mut c.reads);
                 read_secrets = host
                     .servers
@@ -996,6 +1007,9 @@ pub async fn run(
                     outputs.discard();
                 }
             }
+            let replaced = held_commit
+                .as_ref()
+                .is_some_and(|commit| commit.replacement.is_some());
             let commit_ok = completed(
                 services,
                 &turn,
@@ -1009,6 +1023,22 @@ pub async fn run(
                 stream.scope,
             )
             .await;
+            if commit_ok && !replaced {
+                for (ids, delivered_at) in held_background {
+                    if let Err(err) = super::background::mark_delivered(
+                        &services.store,
+                        &turn.agent,
+                        turn.conversation,
+                        turn.id,
+                        &ids,
+                        delivered_at,
+                    )
+                    .await
+                    {
+                        crate::store::report(&err);
+                    }
+                }
+            }
             if commit_ok && !deferred_reads.is_empty() {
                 keep_deferred_reads(services, &turn, &mut reads, &read_secrets, deferred_reads)
                     .await;
@@ -1667,6 +1697,8 @@ struct Conversing<'a, 's> {
     held: Option<kept::Held>,
     held_outputs: Option<HeldOutputs>,
     deferred_read_lines: Vec<String>,
+    /// Delivery receipts whose engine lines are buffered in `held` until the pre-send check commits them.
+    held_background: Vec<(Vec<Uuid>, u64)>,
     replacement: Option<String>,
     sent_background: HashSet<Uuid>,
     wake_delivered: bool,
@@ -2006,7 +2038,10 @@ impl<'a> Conversing<'a, '_> {
                         self.handle_detach(req).await;
                     }
                     Some(Report::Event(Event::BackgroundDelivered(delivered))) => {
-                        if let Err(err) = super::background::mark_delivered(
+                        if self.held.as_ref().is_some_and(kept::Held::is_holding) {
+                            self.held_background
+                                .push((delivered.ids, delivered.delivered_at));
+                        } else if let Err(err) = super::background::mark_delivered(
                             &self.services.store,
                             &self.turn.agent,
                             self.turn.conversation,
@@ -2244,6 +2279,7 @@ impl<'a> Conversing<'a, '_> {
             self.held.as_ref(),
             self.held_outputs.as_ref(),
             &mut self.deferred_read_lines,
+            &mut self.held_background,
             self.stream,
         );
     }
@@ -3257,6 +3293,7 @@ fn clear_held_state(
     held: Option<&kept::Held>,
     held_outputs: Option<&HeldOutputs>,
     deferred_read_lines: &mut Vec<String>,
+    held_background: &mut Vec<(Vec<Uuid>, u64)>,
     stream: &mut Stream<'_>,
 ) {
     if held.is_none() && held_outputs.is_none() {
@@ -3269,6 +3306,7 @@ fn clear_held_state(
         outputs.discard();
     }
     deferred_read_lines.clear();
+    held_background.clear();
     stream.discard_held();
 }
 
@@ -3320,16 +3358,25 @@ mod tests {
             phrase: "Reviewing".to_owned(),
         };
         let mut deferred = vec!["tool-line".to_owned()];
+        let mut held_background = vec![(vec![Uuid::new_v4()], 42)];
 
-        clear_held_state(None, None, &mut deferred, &mut stream);
+        clear_held_state(None, None, &mut deferred, &mut held_background, &mut stream);
         assert!(stream.started.contains("msg-1"));
         assert!(matches!(stream.label, Label::Given { .. }));
         assert_eq!(deferred, vec!["tool-line".to_owned()]);
+        assert_eq!(held_background.len(), 1);
 
         let held = kept::Held::new();
-        clear_held_state(Some(&held), None, &mut deferred, &mut stream);
+        clear_held_state(
+            Some(&held),
+            None,
+            &mut deferred,
+            &mut held_background,
+            &mut stream,
+        );
         assert!(stream.started.is_empty());
         assert!(matches!(stream.label, Label::Pending { .. }));
         assert!(deferred.is_empty());
+        assert!(held_background.is_empty());
     }
 }
