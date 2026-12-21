@@ -35,26 +35,29 @@ pub struct FoundRef {
 
 static ADDRESS_SPAN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)\b(?:https?|mailto):[^\s<>"'\)\]}]+|\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b"#,
+        r#"(?i)(?-u:\b)(?:https?|mailto):[^\s<>"'\)\]}]+|(?-u:\b)[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}(?-u:\b)"#,
     )
     .unwrap()
 });
 
 static CORE_ID: LazyLock<Regex> = LazyLock::new(|| {
     let patterns = [
-        r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
-        r"\brep_[0-9a-f]{12}\b",
-        r#"\bfile:[0-9a-f-]{8,}(?:/[^\s,;:!?\)\]"'`]+)?"#,
-        r"\bagent:[a-z0-9_-]+:[0-9a-f]{16,}\b",
-        r"\bdecision:\d+\b",
-        r"\b(?:goal|task|run|todo|turn|claim|conversation)_id\s*[:=#]?\s*[a-z0-9][a-z0-9-]*\b",
+        r"(?-u:\b)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?-u:\b)",
+        r"(?-u:\b)rep_[0-9a-f]{12}(?-u:\b)",
+        r#"(?-u:\b)file:[0-9a-f-]{8,}(?:/[^\s,;:!?\)\]"'`]+)?"#,
+        r"(?-u:\b)agent:[a-z0-9_-]+:[0-9a-f]{16,}(?-u:\b)",
+        r"(?-u:\b)decision:\d+(?-u:\b)",
+        r"(?-u:\b)(?:goal|task|run|todo|turn|claim|conversation)_id\s*[:=#]?\s*[a-z0-9][a-z0-9-]*(?-u:\b)",
         r"/forge/pulls/[0-9a-f-]{8,}",
     ];
     Regex::new(&format!("(?i){}", patterns.join("|"))).unwrap()
 });
 
 static EN_BOOKKEEPING: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?P<kind>task|run|attempt|retry)\s*(?P<hash>#)?\s*(?P<num>\d+)\b").unwrap()
+    Regex::new(
+        r"(?i)(?-u:\b)(?P<kind>task|run|attempt|retry)\s*(?P<hash>#)?\s*(?P<num>\d+)(?-u:\b)",
+    )
+    .unwrap()
 });
 
 static KO_BOOKKEEPING: LazyLock<Regex> = LazyLock::new(|| {
@@ -72,7 +75,7 @@ static KO_BOOKKEEPING: LazyLock<Regex> = LazyLock::new(|| {
 
 static WORK_PATH: LazyLock<Regex> = LazyLock::new(|| {
     let patterns = [
-        r#"\bfile://[^\s<>"'\)\]}]+"#,
+        r#"(?-u:\b)file://[^\s<>"'\)\]}]+"#,
         r#"/(?:Users|home|tmp|var|private|opt|srv|etc|mnt|media|workspace|workspaces|work|repo|repos|root|Volumes|runs|worktrees)/[^\s,;:!?\)\]"'`]+"#,
         r#"(?:~|\.{1,2})/[^\s,;:!?\)\]"'`]+"#,
         r#"[A-Za-z]:\\[^\s,;:!?\)\]"'`]+"#,
@@ -83,9 +86,9 @@ static WORK_PATH: LazyLock<Regex> = LazyLock::new(|| {
 
 static BRANCH: LazyLock<Regex> = LazyLock::new(|| {
     let patterns = [
-        r"\brefs/heads/[A-Za-z0-9._/-]+",
-        r"\borigin/[A-Za-z0-9._/-]+",
-        r"\b(?:feat|fix|chore|refactor|hotfix|bugfix|swarm)/[a-z0-9._-]*[-_0-9][a-z0-9._/-]*",
+        r"(?-u:\b)refs/heads/[A-Za-z0-9._/-]+",
+        r"(?-u:\b)origin/[A-Za-z0-9._/-]+",
+        r"(?-u:\b)(?:feat|fix|chore|refactor|hotfix|bugfix|swarm)/[a-z0-9._-]*[-_0-9][a-z0-9._/-]*",
     ];
     Regex::new(&patterns.join("|")).unwrap()
 });
@@ -502,6 +505,20 @@ mod tests {
                 "550e8400-e29b-41d4-a716-446655440000",
             ),
             (
+                "550e8400-e29b-41d4-a716-446655440000을 확인",
+                RefKind::CoreId,
+                "550e8400-e29b-41d4-a716-446655440000",
+            ),
+            (
+                "rep_0123456789ab의 결과",
+                RefKind::CoreId,
+                "rep_0123456789ab",
+            ),
+            ("decision:14에 따라", RefKind::CoreId, "decision:14"),
+            ("run_id=abc123을 확인", RefKind::CoreId, "run_id=abc123"),
+            ("run #2의 결과 확인", RefKind::RunOrTaskNumber, "run #2"),
+            ("task 3을 확인", RefKind::RunOrTaskNumber, "task 3"),
+            (
                 "Send report rep_0123456789ab",
                 RefKind::CoreId,
                 "rep_0123456789ab",
@@ -612,6 +629,7 @@ mod tests {
             "Ship to 123 Main St, Apt 4B, Austin, TX 78701",
             "Deliver to 서울시 강남구 테헤란로 123, 5층",
             "Email billing@acme-corp.co.uk with the invoice",
+            "billing@acme-corp.co.uk에 청구서 발송",
             "Review https://github.com/lina-system/lina/issues/1768",
             "Check https://example.com/feat/123-demo?ref=main",
             "Verify endpoint http://localhost:3000/api/v1/items",
