@@ -2,10 +2,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use lina_core::goals::{
-    self, AGAIN, Answer, Answered, Begun, Check, Claimed, End, EndedBy, GoalId, NewAct, Outcome,
-    Reported, Seen, Standing, TaskId, TodoId, Unknown, WAS_DONE,
+    self, AGAIN, ActEvidence, ActLookup, Answer, Answered, Begun, Check, Claimed, End, EndedBy,
+    GoalId, NewAct, Outcome, Reported, Seen, Standing, TaskId, TodoId, Unknown, WAS_DONE,
 };
 use lina_core::nodes::{self, MachineId};
+use lina_core::permissions::outward::Kind as OutwardKind;
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -564,4 +565,322 @@ async fn the_record_keeps_no_content_and_masks_what_it_stores() {
     .map(|r| r.get(0))
     .collect()) };
     eq! { named, [act.clone(), act] };
+}
+
+/// Lose the reply after acceptance, time out the first read, restart with an older workspace (a fresh Store handle
+/// with no in-memory state), then let the next due read find the single receipt. The receiver counts one submission.
+#[tokio::test]
+async fn transient_read_timeout_survives_restart_and_finds_the_single_receipt_when_due() {
+    let l = Ledger::new("acts_transient_restart").await;
+    let (_, task) = l.task("book hotel").await;
+    let first = l.run(task).await;
+    let content = json!({
+        "account": "acct-travel-1",
+        "destination": "https://booking.example.com/orders",
+        "request_ref": "ord-9001",
+        "item": "room-202",
+    });
+    let key = l.go(&first, "order_place", &content, APPROVED).await;
+    l.lose(&first).await;
+    let act = l.act_id(task, &key).await;
+
+    let calls = AtomicUsize::new(0);
+    goals::acts_settle_with(&l.s, async |u| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        eq! { u.read_count, 0 };
+        ActLookup::Transient {
+            lookup_method: Some("http_get_idempotency".into()),
+            retry_after: Duration::from_secs(600),
+        }
+    })
+    .await;
+    eq! { calls.load(Ordering::SeqCst), 1 };
+    eq! { l.act_todos(act).await.len(), 0, "transient error must not ask the person yet" };
+    eq! { l.state(task, &key).await, "outcome_unknown" };
+
+    // Simulate process restart with a fresh Store handle and confirm the persisted allowance prevents an early read.
+    let restarted = store(&l.db, 2).await;
+    goals::acts_settle_with(&restarted, async |_| -> ActLookup {
+        panic!("must not retry before next_read_at")
+    })
+    .await;
+    let (read_count, read_limit, read_closed, method): (i32, i32, bool, Option<String>) = sh! {
+        &restarted, |tx| {
+            let r = tx.query_one(
+                "SELECT read_count, read_limit, read_at IS NOT NULL, lookup_method FROM goals.acts WHERE act_id = $1",
+                &[&act],
+            ).await?;
+            Ok((r.get(0), r.get(1), r.get(2), r.get(3)))
+        }
+    };
+    eq! { (read_count, read_limit, read_closed, method.as_deref()), (1, 3, false, Some("http_get_idempotency")) };
+
+    // Advance past next_read_at; the second read finds the single matching receipt.
+    ex! { &restarted, "UPDATE goals.acts SET next_read_at = now() - interval '1 second' WHERE act_id = $1", act };
+    goals::acts_settle_with(&restarted, async |u| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        eq! { u.read_count, 1 };
+        ActLookup::Done(ActEvidence {
+            account_ref: u.account_ref.clone(),
+            destination_ref: u.destination_ref.clone(),
+            request_ref: u.request_ref.clone(),
+            attempt: Some(u.attempt),
+            evidence_ref: Some("rcpt-9001".into()),
+            lookup_method: Some("http_get_idempotency".into()),
+        })
+    })
+    .await;
+    eq! { calls.load(Ordering::SeqCst), 2 };
+    let (state, source, evidence, count): (String, Option<String>, Option<String>, i32) = sh! {
+        &restarted, |tx| {
+            let r = tx.query_one(
+                "SELECT state, outcome_source, evidence_ref, read_count FROM goals.act_attempts WHERE act_id = $1 AND attempt = 1",
+                &[&act],
+            ).await?;
+            Ok((r.get(0), r.get(1), r.get(2), r.get(3)))
+        }
+    };
+    eq! {
+        (state.as_str(), source.as_deref(), evidence.as_deref(), count),
+        ("done", Some("receiver_proof"), Some("rcpt-9001"), 2)
+    };
+    let second = l.run(task).await;
+    eq! {
+        l.begin(&second, "order_place", &content, APPROVED).await.unwrap().1,
+        Begun::Done { result: Some("the core read that it took effect".to_owned()) }
+    };
+    eq! { l.asked.load(Ordering::SeqCst), 1 };
+}
+
+/// Exhaust the read limit and restart: no automatic read or resend follows. When the person answers `do it again`,
+/// attempt 1 stays `outcome_unknown` in history, and a late receipt found on the final check cancels the retry.
+#[tokio::test]
+async fn exhausted_read_limit_stops_auto_reads_and_late_receipt_cancels_explicit_retry() {
+    let l = Ledger::new("acts_exhaust_late_receipt").await;
+    let (_, task) = l.task("pay vendor").await;
+    let first = l.run(task).await;
+    let content = json!({
+        "account": "acct-corp",
+        "destination": "https://pay.example.com/charge",
+        "request_ref": "chg-77",
+        "amount_micros": 10_000_000,
+    });
+    let key = l.go(&first, "payment", &content, APPROVED).await;
+    l.lose(&first).await;
+    let act = l.act_id(task, &key).await;
+
+    for expected_count in 0..3 {
+        ex! { &l.s, "UPDATE goals.acts SET next_read_at = now() - interval '1 second' WHERE act_id = $1 AND read_at IS NULL", act };
+        goals::acts_settle_with(&l.s, async |u| {
+            eq! { u.read_count, expected_count };
+            ActLookup::Transient {
+                lookup_method: Some("http_get_idempotency".into()),
+                retry_after: Duration::from_secs(600),
+            }
+        })
+        .await;
+    }
+
+    // Restart: read limit is exhausted, so no automatic read happens and exactly one question asks the person.
+    let restarted = store(&l.db, 2).await;
+    goals::acts_settle_with(&restarted, async |_| -> ActLookup {
+        panic!("must not perform another automatic read after exhausting read_limit")
+    })
+    .await;
+    let todos = l.act_todos(act).await;
+    eq! { todos.len(), 1 };
+    l.answer(todos[0].0, AGAIN).await;
+
+    // Attempt 1's history row remains `outcome_unknown` with retry metadata (never rewritten as proven failure).
+    let (h_state, h_by, h_decision): (String, Option<String>, Option<String>) = sh! {
+        &restarted, |tx| {
+            let r = tx.query_one(
+                "SELECT state, retry_requested_by, decision FROM goals.act_attempts WHERE act_id = $1 AND attempt = 1",
+                &[&act],
+            ).await?;
+            Ok((r.get(0), r.get(1), r.get(2)))
+        }
+    };
+    eq! {
+        (h_state.as_str(), h_by.as_deref(), h_decision.as_deref()),
+        ("outcome_unknown", Some("person"), Some("retry_requested_by_person"))
+    };
+
+    // Final check before retry finds the late receipt -> cancels retry without spending a second approval or adding attempt 2.
+    let second = l.run(task).await;
+    let new = NewAct {
+        kind: "payment",
+        summary: SUMMARY,
+        content: &content,
+    };
+    let begun = goals::act_begin_checked(
+        &restarted,
+        second.run,
+        second.claim,
+        new,
+        async |u| {
+            ActLookup::Done(ActEvidence {
+                account_ref: u.account_ref.clone(),
+                destination_ref: u.destination_ref.clone(),
+                request_ref: u.request_ref.clone(),
+                attempt: Some(u.attempt),
+                evidence_ref: Some("rcpt-late-77".into()),
+                lookup_method: Some("http_get_idempotency".into()),
+            })
+        },
+        async |_, _| panic!("late receipt must cancel the retry before asking permissions"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    eq! {
+        begun.1,
+        Begun::Done { result: Some("the core read that it took effect".to_owned()) }
+    };
+    let attempts: i64 =
+        q1! { &restarted, "SELECT count(*) FROM goals.act_attempts WHERE act_id = $1", act };
+    eq! { attempts, 1 };
+    let (a_state, a_source, a_ev): (String, Option<String>, Option<String>) = sh! {
+        &restarted, |tx| {
+            let r = tx.query_one(
+                "SELECT state, outcome_source, evidence_ref FROM goals.act_attempts WHERE act_id = $1 AND attempt = 1",
+                &[&act],
+            ).await?;
+            Ok((r.get(0), r.get(1), r.get(2)))
+        }
+    };
+    eq! {
+        (a_state.as_str(), a_source.as_deref(), a_ev.as_deref()),
+        ("done", Some("receiver_proof"), Some("rcpt-late-77"))
+    };
+}
+
+/// Repeating a lookup under a different account with the same request number cannot mark the second act done.
+#[tokio::test]
+async fn receipt_from_another_account_with_same_request_number_leaves_act_unknown() {
+    let l = Ledger::new("acts_account_isolation").await;
+    let (_, task) = l.task("charge account B").await;
+    let run = l.run(task).await;
+    let acct_a = json!({
+        "account": "acct-alpha",
+        "destination": "https://pay.example.com/charge",
+        "request_ref": "REQ-42",
+    });
+    let acct_b = json!({
+        "account": "acct-beta",
+        "destination": "https://pay.example.com/charge",
+        "request_ref": "REQ-42",
+    });
+    let key = l.go(&run, "payment", &acct_b, FREE).await;
+    l.lose(&run).await;
+
+    goals::acts_settle_with(&l.s, async |u| {
+        ActLookup::Done(ActEvidence {
+            account_ref: goals::account_ref(&acct_a),
+            destination_ref: u.destination_ref.clone(),
+            request_ref: u.request_ref.clone(),
+            attempt: Some(u.attempt),
+            evidence_ref: Some("rcpt-from-acct-a".into()),
+            lookup_method: Some("provider_lookup".into()),
+        })
+    })
+    .await;
+    eq! { l.state(task, &key).await, "outcome_unknown" };
+    let note: String = q1! { &l.s, "SELECT evidence ->> 'read' FROM permissions.decisions WHERE kind = 'act' AND agent_id = 'alpha'" };
+    eq! { note, "the receipt's account does not match this act" };
+}
+
+/// A retry creates attempt 2 linked to attempt 1 without rewriting attempt 1, owner confirmation stays separate from
+/// receiver proof, and a previous booking receipt is shown beside a current payment approval card as context only.
+#[tokio::test]
+async fn retry_links_attempt_history_and_payment_card_shows_prior_booking_receipt() {
+    let l = Ledger::new("acts_history_and_card").await;
+    let (_, task) = l.task("book and pay").await;
+    let first = l.run(task).await;
+    let booking = json!({
+        "account": "acct-travel",
+        "destination": "https://booking.example.com/reserve",
+        "request_ref": "book-1",
+    });
+    let book_key = l.go(&first, "order_place", &booking, APPROVED).await;
+    l.lose(&first).await;
+    goals::acts_settle_with(&l.s, async |u| {
+        ActLookup::Done(ActEvidence {
+            account_ref: u.account_ref.clone(),
+            destination_ref: u.destination_ref.clone(),
+            request_ref: u.request_ref.clone(),
+            attempt: Some(u.attempt),
+            evidence_ref: Some("rcpt-book-1".into()),
+            lookup_method: Some("provider_lookup".into()),
+        })
+    })
+    .await;
+    eq! { l.state(task, &book_key).await, "done" };
+
+    // A payment on the same task shows the prior booking receipt beside the card, without granting approval.
+    let second = l.run(task).await;
+    let payment = json!({
+        "account": "acct-travel",
+        "destination": "https://pay.example.com/charge",
+        "request_ref": "pay-1",
+        "amount_micros": 25_000_000,
+    });
+    let pay_act = goals::OutwardAct {
+        kind: OutwardKind::parse("payment").unwrap(),
+        summary: "Pay for booking book-1",
+        content: &payment,
+    };
+    let (_, waits) =
+        sh! { &l.s, |tx| goals::outward_begin(tx, second.run, second.claim, pay_act).await }
+            .unwrap();
+    let Begun::Wait { todo } = waits else {
+        panic!("payment must wait on its own card: {waits:?}");
+    };
+    let material: String =
+        q1! { &l.s, "SELECT material FROM goals.todos WHERE todo_id = $1", todo.0 };
+    ok! { material.contains("Previous receipts on this task"), "{material}" };
+    ok! { material.contains("rcpt-book-1") && material.contains("receiver proof"), "{material}" };
+    ok! { material.contains("not proof or approval for this action"), "{material}" };
+
+    // Now start payment attempt 1, lose it, request retry, and start attempt 2 linked to attempt 1.
+    let pay_key = l.go(&second, "payment", &payment, APPROVED).await;
+    l.lose(&second).await;
+    let pay_id = l.act_id(task, &pay_key).await;
+    l.settle_unread().await;
+    let q = l.act_todos(pay_id).await[0].0;
+    l.answer(q, AGAIN).await;
+    let third = l.run(task).await;
+    eq! { l.go(&third, "payment", &payment, APPROVED).await, pay_key };
+
+    type AttemptRow = (i32, Option<i32>, String, Option<String>, Option<String>);
+    let rows: Vec<AttemptRow> = sh! { &l.s, |tx| Ok(tx
+        .query(
+            "SELECT attempt, predecessor_attempt, state, decision, retry_requested_by
+             FROM goals.act_attempts WHERE act_id = $1 ORDER BY attempt",
+            &[&pay_id],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
+        .collect())
+    };
+    eq! { rows, [
+        (1, None, "outcome_unknown".to_owned(), Some("retry_requested_by_person".to_owned()), Some("person".to_owned())),
+        (2, Some(1), "started".to_owned(), Some("retry_requested_by_person".to_owned()), None),
+    ] };
+
+    // Owner confirmation on a separate unknown act stays distinct from receiver proof.
+    let confirm_content = json!({
+        "account": "acct-travel",
+        "destination": "https://mail.example.com/send",
+        "request_ref": "mail-9",
+    });
+    let mail_key = l.go(&third, "mail_send", &confirm_content, APPROVED).await;
+    l.lose(&third).await;
+    let mail_id = l.act_id(task, &mail_key).await;
+    l.settle_unread().await;
+    let mq = l.act_todos(mail_id).await[0].0;
+    l.answer(mq, WAS_DONE).await;
+    let src: Option<String> = q1! { &l.s, "SELECT outcome_source FROM goals.act_attempts WHERE act_id = $1 AND attempt = 1", mail_id };
+    eq! { src.as_deref(), Some("owner_confirmation") };
 }

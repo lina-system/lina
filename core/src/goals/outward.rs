@@ -7,14 +7,17 @@ use std::time::SystemTime;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::acts::{Begun, NewAct, Standing, act_begin, asked_again};
+use super::acts::{
+    ActLookup, Begun, NewAct, Standing, Unknown, act_begin, act_begin_checked, asked_again,
+    prior_receipts,
+};
 use super::{
     Claim, GoalId, NewTodo, OpenedBy, RunId, TaskId, TodoId, drive, run_refused, todo_approval,
     todo_open,
 };
 use crate::permissions::ask::todo::{APPROVE, REJECT};
 use crate::permissions::outward::{self, Card, Kind};
-use crate::store::{self, AgentId, StoreError, Transaction};
+use crate::store::{self, AgentId, Store, StoreError, Transaction};
 
 const RUN: &str = "SELECT t.task_id, t.n, g.goal_id, g.agent, g.conversation_id
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
@@ -129,6 +132,24 @@ pub async fn outward_begin(
     act_begin(tx, run, claim, new, asked).await
 }
 
+/// Like [`outward_begin`], except that for a retry requested after an unknown outcome it runs `read` outside any
+/// transaction first; a matching receipt cancels the retry without opening a card or spending a grant.
+pub async fn outward_begin_checked(
+    store: &Store,
+    run: RunId,
+    claim: Claim,
+    act: OutwardAct<'_>,
+    read: impl AsyncFn(&Unknown) -> ActLookup,
+) -> Result<Option<(String, Begun)>, StoreError> {
+    let new = NewAct {
+        kind: act.kind.as_str(),
+        summary: act.summary,
+        content: act.content,
+    };
+    let asked = async |tx: &Transaction<'_>, key: &str| ask(tx, run, claim, act, key).await;
+    act_begin_checked(store, run, claim, new, read, asked).await
+}
+
 async fn ask(
     tx: &Transaction<'_>,
     run: RunId,
@@ -140,6 +161,7 @@ async fn ask(
     let holder = Holder::load(tx, run, claim).await?;
     let card = Card::new(run.0, claim.0, holder.n, act.kind, key, act.content);
     let again = asked_again(tx, holder.task, key).await?;
+    let receipts = prior_receipts(tx, holder.task, key).await?;
     let checkout = matches!(act.kind.as_str(), "order_place" | "payment");
     let amount = if checkout {
         let blocked = async |why: &'static str| {
@@ -194,7 +216,7 @@ async fn ask(
     // The grant the person's approval wrote, like the card and its pointer, is a row of the goal's agent, which only
     // that agent's scope reads. The caller's scope comes back before the transaction goes on, on an error too.
     let decided = store::within(tx, &holder.agent, async || {
-        decide(tx, &card, run, &holder, again).await
+        decide(tx, &card, run, &holder, again, &receipts).await
     });
     let standing = decided.await?;
     if let Some(price) = amount
@@ -211,6 +233,7 @@ async fn decide(
     run: RunId,
     holder: &Holder,
     again: bool,
+    receipts: &[super::acts::PriorReceipt],
 ) -> Result<Standing, StoreError> {
     if let Some(floor) = card.spend(tx, holder.conversation).await? {
         return Ok(Standing::Go { floor });
@@ -222,7 +245,19 @@ async fn decide(
     }
     let options = [APPROVE.to_owned(), REJECT.to_owned()];
     // What the act would send, masked, for the card's detail.
-    let material = card.material();
+    let mut material = card.material();
+    if !receipts.is_empty() {
+        if !material.is_empty() {
+            material.push_str("\n\n");
+        }
+        material.push_str(
+            "Previous receipts on this task (context only; not proof or approval for this action):",
+        );
+        for receipt in receipts {
+            material.push('\n');
+            material.push_str(&receipt.line());
+        }
+    }
     // A new attempt the person asked for while the earlier one's outcome was unknown is not a first attempt.
     let why = if again {
         format!("{} {}", outward::WHY, outward::MAY_BE_TWICE)

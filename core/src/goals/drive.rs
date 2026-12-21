@@ -18,8 +18,8 @@ use crate::goals::run::{Admission, LIMIT_WAIT_TOTAL, past_limit_total, queue_att
 use crate::goals::session::{self, Goal};
 use crate::goals::verify;
 use crate::goals::{
-    self, GoalId, NewRun, NewTodo, OpenedBy, Reading, RunId, Seen, StartedBy, TaskId, TodoId,
-    Unknown, acts, run_result,
+    self, ActLookup, GoalId, NewRun, NewTodo, OpenedBy, Reading, RunId, Seen, StartedBy, TaskId,
+    TodoId, Unknown, acts, run_result,
 };
 use crate::memory::briefing::Briefing;
 use crate::model;
@@ -571,33 +571,64 @@ async fn show(store: &Store, keeper: &AgentId, todo: TodoId, set: Option<(DateTi
 /// on the approval floor it opens one to-do for the person, and off the floor the person is asked nothing.
 pub async fn acts_settle(store: &Store, read: impl AsyncFn(&Unknown) -> Seen) {
     for act in shared_or(store, async |tx| acts::unsettled(tx).await).await {
-        if act.unread {
-            let seen = read(&act.unknown).await;
-            match store
-                .shared(async |tx| acts::decide(tx, &act, seen).await)
-                .await
-            {
-                Ok(acts::Decided::StillUnknown) => {}
-                Ok(acts::Decided::Settled) => continue,
-                Err(error) => {
-                    store::report(&error);
-                    continue;
-                }
+        let lookup = if act.read_due {
+            Some(ActLookup::from(read(&act.unknown).await))
+        } else {
+            None
+        };
+        settle_one(store, &act, lookup).await;
+    }
+}
+
+/// Like [`acts_settle`], supporting structured receiver evidence and transient read retries within persisted limits
+/// (`read_limit`, `read_deadline`, `next_read_at`). A transient error keeps `read_at` NULL and asks nobody until the
+/// retry allowance or deadline is exhausted; a restart preserves the remaining allowance.
+pub async fn acts_settle_with(store: &Store, read: impl AsyncFn(&Unknown) -> ActLookup) {
+    for act in shared_or(store, async |tx| acts::unsettled(tx).await).await {
+        let lookup = if act.read_due {
+            Some(read(&act.unknown).await)
+        } else {
+            None
+        };
+        settle_one(store, &act, lookup).await;
+    }
+}
+
+async fn settle_one(store: &Store, act: &acts::Unsettled, lookup: Option<ActLookup>) {
+    if let Some(lookup) = lookup {
+        match store
+            .shared(async |tx| acts::decide_lookup(tx, act, lookup).await)
+            .await
+        {
+            Ok(acts::Decided::StillUnknown) => {}
+            Ok(acts::Decided::Settled | acts::Decided::Waiting) => return,
+            Err(error) => {
+                store::report(&error);
+                return;
             }
         }
-        if act.floor {
-            scoped_ok(store, &act.agent, async |tx| {
-                let Some(row) = talk::agent(tx, &act.agent).await? else {
-                    return Ok(());
-                };
-                if let Some(todo) = acts::ask(tx, &act).await? {
-                    let chat = talk::app_conversation(tx, &act.agent, &row).await?;
-                    point::card(tx, chat, todo.0, None).await?;
-                }
-                Ok(())
-            })
-            .await;
+    } else if act.read_exhausted {
+        match store.shared(async |tx| acts::exhaust(tx, act).await).await {
+            Ok(acts::Decided::StillUnknown) => {}
+            Ok(acts::Decided::Settled | acts::Decided::Waiting) => return,
+            Err(error) => {
+                store::report(&error);
+                return;
+            }
         }
+    }
+    if act.floor {
+        scoped_ok(store, &act.agent, async |tx| {
+            let Some(row) = talk::agent(tx, &act.agent).await? else {
+                return Ok(());
+            };
+            if let Some(todo) = acts::ask(tx, act).await? {
+                let chat = talk::app_conversation(tx, &act.agent, &row).await?;
+                point::card(tx, chat, todo.0, None).await?;
+            }
+            Ok(())
+        })
+        .await;
     }
 }
 

@@ -1523,3 +1523,56 @@ async fn the_world_events_migration_keeps_existing_world_rows_and_protects_new_t
         ("world.shared_events".to_owned(), true),
     ] };
 }
+
+#[tokio::test]
+async fn the_act_attempts_history_migration_backfills_existing_acts_and_preserves_retry_uncertainty()
+ {
+    let (store, c) = store_below(&number_of("_goals_act_history.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+        ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'goal', 'You drive one goal.');
+    INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES
+        ('00000000-0000-0000-0000-0000000000a1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'Chairs', 'd');
+    INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief, tool, state, state_why) VALUES
+        ('00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-0000000000a1', 1, 'Pay', 'w', 'other', 'b', 'lina-engine', 'planned', '');
+    INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, state, claim_generation) VALUES
+        ('00000000-0000-0000-0000-000000000d01', '00000000-0000-0000-0000-000000000b01', 1, 'b', 'plan', 'lina-engine', 'queued', 7);
+    INSERT INTO goals.acts (act_id, task_id, run_id, key, kind, summary, floor, state, result, read_at, attempt) VALUES
+        ('00000000-0000-0000-0000-000000000e01', '00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-000000000d01',
+            repeat('1', 64), 'payment', 'Retry unknown', true, 'failed', 'the person said to do it again', now(), 1),
+        ('00000000-0000-0000-0000-000000000e02', '00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-000000000d01',
+            repeat('2', 64), 'mail_send', 'Owner confirmed', true, 'done', 'the person said it was done', now(), 2),
+        ('00000000-0000-0000-0000-000000000e03', '00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-000000000d01',
+            repeat('3', 64), 'comment_post', 'Receiver proved', false, 'done', 'the core read that it took effect', now(), 1);" };
+
+    store.migrate("lina");
+
+    let acts: Vec<(String, Option<String>, i32)> = rows! { c,
+        "SELECT state, outcome_source, read_count FROM goals.acts ORDER BY act_id"
+        => |r| (r.get(0), r.get(1), r.get(2))
+    };
+    eq! { acts, [
+        ("failed".to_owned(), Some("retry_request".to_owned()), 1),
+        ("done".to_owned(), Some("owner_confirmation".to_owned()), 1),
+        ("done".to_owned(), Some("receiver_proof".to_owned()), 1),
+    ] };
+
+    type HistoryRow = (
+        i32,
+        i64,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let history: Vec<HistoryRow> = rows! { c,
+        "SELECT attempt, claim_generation, state, outcome_source, decision, retry_requested_by
+         FROM goals.act_attempts ORDER BY act_id, attempt"
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5))
+    };
+    eq! { history, [
+        (1, 7, "outcome_unknown".to_owned(), None, Some("retry_requested_by_person".to_owned()), Some("person".to_owned())),
+        (2, 7, "done".to_owned(), Some("owner_confirmation".to_owned()), Some("confirmed_done_by_person".to_owned()), None),
+        (1, 7, "done".to_owned(), Some("receiver_proof".to_owned()), None, None),
+    ] };
+}
