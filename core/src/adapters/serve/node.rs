@@ -373,8 +373,9 @@ async fn give(
     } else {
         None
     };
-    let (brief, rule_receipts, requires_proof) = if let Some(script) = shell_script {
-        (script.to_owned(), Vec::new(), false)
+    let (brief, rule_receipts, lesson_receipts, requires_proof) = if let Some(script) = shell_script
+    {
+        (script.to_owned(), Vec::new(), Vec::new(), false)
     } else {
         let handoff = Handoff::of(tx, claimed.task).await?;
         let agent_id = AgentId::new(agent.clone());
@@ -389,6 +390,12 @@ async fn give(
         } else {
             format!("\n\n{rules_section}")
         };
+        let (lessons_section, lesson_receipts) = goals::lessons::for_run(tx, claimed.task).await?;
+        let lessons_block = if lessons_section.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n{lessons_section}")
+        };
         // Only a worker engine run keeps and sends a progress file and declares its acts, so only it reads them back.
         let resumed = if engine {
             goals::progress::resume_note(tx, claimed.task, claimed.run).await?
@@ -401,6 +408,7 @@ async fn give(
             + "\n\n"
             + &claimed.brief
             + &rules_block
+            + &lessons_block
             + &guidance::rules(task, engine)
             + &after_note(&after_rows);
         if let Some(diff) = &review {
@@ -415,7 +423,12 @@ async fn give(
                 diff.head
             );
         }
-        (brief, rule_receipts, handoff.requires_proof())
+        (
+            brief,
+            rule_receipts,
+            lesson_receipts,
+            handoff.requires_proof(),
+        )
     };
     let (skills, worker) = if shell || (!engine && claimed.skills.is_empty()) {
         (None, None)
@@ -483,6 +496,7 @@ async fn give(
         .map(|rule| (rule.rule_id, rule.version))
         .collect();
     goals::runtime::record_delivery(tx, claimed.run, &delivered).await?;
+    goals::lessons::record_run(tx, claimed.run, &lesson_receipts).await?;
     if !rule_receipts.is_empty() || run_skills.is_some_and(|s| !s.skills.is_empty()) {
         tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
             .await?;
