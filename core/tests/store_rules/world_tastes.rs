@@ -419,7 +419,12 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
             assert!(!hypo.eligible);
             assert_eq!(hypo.status, TasteStatus::Candidate);
 
-            // Real episode-backed whereabouts goes through the same 3-episode / 2-day gate.
+            // Real episode-backed whereabouts goes through the same 3-episode / 2-day gate
+            // and adopts the schedule from eligible episodes rather than the hypothetical.
+            let hypo_detail = tastes::inspect_internal(tx, hypo.taste_id).await?.unwrap();
+            assert_eq!(hypo_detail.record.whereabouts_time, None);
+            assert!(hypo_detail.record.whereabouts_days.is_empty());
+
             let mut ep_res = hypo;
             for (ep, day, sref) in [
                 ("conv:w1:2026-12-01", "2026-12-01", "msg:w1"),
@@ -447,10 +452,10 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
                         origin_kind: OriginKind::Real,
                         person_asserted: false,
                         made_from_keys: Vec::new(),
-                        whereabouts_time: Some("evenings".to_owned()),
-                        whereabouts_days: vec!["Fridays".to_owned()],
+                        whereabouts_time: Some("mornings".to_owned()),
+                        whereabouts_days: vec!["weekdays".to_owned()],
                         note: None,
-                        at_rfc3339: Some(format!("{day}T18:00:00Z")),
+                        at_rfc3339: Some(format!("{day}T09:00:00Z")),
                     },
                 )
                 .await?;
@@ -493,6 +498,17 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         .unwrap();
 
     check! { ep_wb.status => TasteStatus::Adopted; }
+    let ep_detail = store
+        .scoped(&alpha, async |tx| {
+            tastes::inspect_internal(tx, ep_wb.taste_id).await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    check! {
+        ep_detail.record.whereabouts_time.as_deref() => Some("mornings");
+        ep_detail.record.whereabouts_days => vec!["weekdays".to_owned()];
+    }
 
     let detail = store
         .scoped(&alpha, async |tx| {
@@ -546,6 +562,7 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         one::<i64>(&owner, "SELECT source_message_id FROM world.tastes WHERE id = $1", &[&stated_wb]).await => msg2_id;
     }
     assert!(block_b.contains("lantern cafe (evenings; weekends)"));
+    assert!(block_b.contains("harbor roof (mornings; weekdays)"));
 
     owner
         .execute(
@@ -576,8 +593,10 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
             &[&stated_wb],
         ).await => (msg_id, msg_rev);
     }
+    assert!(block_restored.contains("harbor roof (mornings; weekdays)"));
     assert!(block_restored.contains("lantern cafe (mornings; weekdays)"));
-    assert!(!block_restored.contains("lantern cafe (evenings"));
+    assert!(!block_restored.contains("evenings"));
+    assert!(!block_restored.contains("Fridays"));
     assert!(!block_restored.contains("weekends"));
 
     // Forgetting the remaining owner message withdraws the stated whereabouts and demotes it.
@@ -606,6 +625,67 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
             "SELECT source_message_id, source_revision FROM world.tastes WHERE id = $1",
             &[&stated_wb],
         ).await => (None, None);
+    }
+}
+
+#[tokio::test]
+async fn episode_taste_coexists_with_matching_legacy_taste_row() {
+    let (db, owner) = open_owner("world_tastes_legacy_coexist").await;
+    seed_agent(&owner, "alpha", "Alpha.").await;
+    // Seed a live legacy taste matching the identity that will be recorded in episode mode.
+    let legacy_id: i64 = one(
+        &owner,
+        "INSERT INTO world.tastes (agent_id, target_kind, label, valence, strength, status, origin)
+         VALUES ('alpha', 'method', 'grid sorting', 'like', 0.4, 'active', 'outcome')
+         RETURNING id",
+        &[],
+    )
+    .await;
+
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let episode_id = store
+        .scoped(&alpha, async |tx| {
+            let mut last = None;
+            for (ep, day, sref) in [
+                ("conv:l1:2026-12-01", "2026-12-01", "msg:l1"),
+                ("conv:l2:2026-12-02", "2026-12-02", "msg:l2"),
+                ("conv:l3:2026-12-03", "2026-12-03", "msg:l3"),
+            ] {
+                last = Some(
+                    tastes::record_evidence(
+                        tx,
+                        &taste_ev(
+                            TasteKind::Method,
+                            "grid sorting",
+                            Valence::Like,
+                            Valence::Like,
+                            ep,
+                            day,
+                            SourceKind::AgentReaction,
+                            sref,
+                        ),
+                    )
+                    .await?,
+                );
+            }
+            Ok(last.unwrap())
+        })
+        .await
+        .unwrap();
+    check! {
+        episode_id.taste_id != legacy_id => true;
+        episode_id.status => TasteStatus::Adopted;
+        r2::<String, String>(
+            &owner,
+            "SELECT entry_mode, status::text FROM world.tastes WHERE id = $1",
+            &[&legacy_id],
+        ).await => ("legacy".to_owned(), "active".to_owned());
+        r2::<String, String>(
+            &owner,
+            "SELECT entry_mode, status::text FROM world.tastes WHERE id = $1",
+            &[&episode_id.taste_id],
+        ).await => ("episode".to_owned(), "adopted".to_owned());
     }
 }
 

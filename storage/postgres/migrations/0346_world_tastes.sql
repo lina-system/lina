@@ -37,24 +37,34 @@ ALTER TABLE world.tastes
     ADD COLUMN source_message_id bigint,
     ADD COLUMN source_revision text;
 
--- Replace target_kind and status-shape checks while keeping 0028 date/temperament/exclusion rules.
+-- Replace target_kind, status-shape, and exclusion constraints while keeping 0028 date/temperament
+-- and per-mode 90-day cooldown rules intact.
 DO $$
 DECLARE
     v_rec record;
 BEGIN
     FOR v_rec IN
-        SELECT conname, pg_get_constraintdef(oid) AS def
+        SELECT conname, contype, pg_get_constraintdef(oid) AS def
         FROM pg_constraint
         WHERE conrelid = 'world.tastes'::regclass
-          AND contype = 'c'
+          AND contype IN ('c', 'x')
     LOOP
-        IF v_rec.def LIKE '%target_kind%' OR v_rec.def LIKE '%strength IS NOT NULL%' THEN
+        IF (v_rec.contype = 'c' AND (v_rec.def LIKE '%target_kind%' OR v_rec.def LIKE '%strength IS NOT NULL%'))
+           OR (v_rec.contype = 'x' AND v_rec.def LIKE '%label_hash%') THEN
             EXECUTE format('ALTER TABLE world.tastes DROP CONSTRAINT %I', v_rec.conname);
         END IF;
     END LOOP;
 END $$;
 
 ALTER TABLE world.tastes
+    ADD CONSTRAINT tastes_entry_mode_label_excl
+    EXCLUDE USING gist (
+        agent_id WITH =,
+        entry_mode WITH =,
+        target_kind WITH =,
+        label_hash WITH =,
+        daterange(first_seen, forgotten_on + 90, '[)') WITH &&
+    ),
     ADD CONSTRAINT tastes_target_kind_check CHECK (
         target_kind IN (
             'topic', 'task_type', 'work', 'tone', 'tool', 'method',
@@ -525,6 +535,26 @@ BEGIN
           INTO v_contrary_ep
         FROM world.independent_episode_stats(p_agent_id, p_taste_id, (-v_support_sign)::smallint, NULL) AS s;
 
+        IF v_row.record_kind = 'whereabouts' THEN
+            SELECT e.statement_time, e.statement_days
+              INTO v_latest_entry
+            FROM world.taste_evidence AS e
+            WHERE e.agent_id = p_agent_id
+              AND e.taste_id = p_taste_id
+              AND NOT e.is_legacy
+              AND e.eligible
+              AND e.sign = v_support_sign
+            ORDER BY e.observed_on DESC, e.evidence_seq DESC
+            LIMIT 1;
+            IF FOUND THEN
+                v_new_wb_time := v_latest_entry.statement_time;
+                v_new_wb_days := v_latest_entry.statement_days;
+            ELSE
+                v_new_wb_time := NULL;
+                v_new_wb_days := '{}'::text[];
+            END IF;
+        END IF;
+
         IF v_row.status = 'adopted' THEN
             SELECT s.episode_count
               INTO v_later_contrary_ep
@@ -767,10 +797,10 @@ BEGIN
     IF NOT FOUND THEN
         INSERT INTO world.tastes (
             agent_id, target_kind, label, label_hash, valence, status,
-            entry_mode, record_kind, origin_kind, whereabouts_time, whereabouts_days
+            entry_mode, record_kind, origin_kind
         ) VALUES (
             v_agent, v_target_kind, v_label, v_label_hash, p_valence::world.taste_valence, 'candidate',
-            'episode', p_record_kind, 'real', v_time, v_days
+            'episode', p_record_kind, 'real'
         )
         RETURNING id INTO v_taste_id;
 
@@ -804,12 +834,14 @@ BEGIN
         agent_id, taste_id, journal_uid, message_uids, observed_on, sign, note,
         is_legacy, episode_key, episode_kind, source_kind, source_ref, source_revision,
         message_id, goal_id, world_event_id, observation_id, origin_kind,
-        person_asserted, root_source_keys, made_from_keys, eligible, created_at
+        person_asserted, root_source_keys, made_from_keys,
+        statement_time, statement_days, eligible, created_at
     ) VALUES (
         v_agent, v_taste_id, v_journal_uid, '{}'::text[], p_observed_on, p_sign, p_note,
         false, btrim(p_episode_key), p_episode_kind, p_source_kind, btrim(p_source_ref), btrim(p_source_revision),
         p_message_id, p_goal_id, p_world_event_id, p_observation_id, v_origin,
-        coalesce(p_person_asserted, false), v_roots, v_made_from, v_eligible, v_at
+        coalesce(p_person_asserted, false), v_roots, v_made_from,
+        v_time, v_days, v_eligible, v_at
     )
     ON CONFLICT (agent_id, taste_id, journal_uid) DO NOTHING;
 
