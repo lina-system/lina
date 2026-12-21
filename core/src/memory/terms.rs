@@ -539,6 +539,13 @@ pub fn subject_matches(subject: &str, text: &str) -> bool {
     false
 }
 
+fn subject_key(subject: &str) -> String {
+    subject_tokens(subject)
+        .into_iter()
+        .map(|(raw, _)| raw)
+        .collect()
+}
+
 /// Selects and reconciles active term corrections for `person` and `message_text`.
 /// Expects `entries` sorted newest-first; redirects or cancels earlier entries when a newer
 /// correction supersedes their accepted term (e.g. `슬롯 -> 시간대` then `시간대 -> 구간`
@@ -552,12 +559,12 @@ pub fn select_for_turn(entries: &[TermEntry], person: &str, message_text: &str) 
         if !subject_matches(&entry.subject, message_text) {
             continue;
         }
-        let subj = normalize_term(&entry.subject);
+        let subj = subject_key(&entry.subject);
         let cur_use = normalize_term(&entry.use_term);
         let cur_avoid = entry.avoid.as_deref().map(normalize_term);
         let mut next_kept = Vec::with_capacity(kept.len() + 1);
         for mut prev in kept {
-            if normalize_term(&prev.subject) != subj {
+            if subject_key(&prev.subject) != subj {
                 next_kept.push(prev);
                 continue;
             }
@@ -978,6 +985,18 @@ mod tests {
         assert_eq!(got_revert.len(), 1);
         assert_eq!(got_revert[0].avoid.as_deref(), Some("시간대"));
         assert_eq!(got_revert[0].use_term, "슬롯");
+
+        // Equivalent spaced/spaceless subject spellings reconcile the same chain.
+        let mut spaced_newer = mk("시간대", "구간", "u2");
+        spaced_newer.subject = "결제일정".into();
+        let equiv = [spaced_newer, mk("슬롯", "시간대", "u1")];
+        let got_equiv = select_for_turn(&equiv, "owner:alice", "결제 일정 확인해 줘.");
+        let equiv_pairs: Vec<(&str, &str)> = got_equiv
+            .iter()
+            .map(|e| (e.avoid.as_deref().unwrap(), e.use_term.as_str()))
+            .collect();
+        assert_eq!(equiv_pairs, vec![("시간대", "구간"), ("슬롯", "구간")]);
+        assert!(!render_slot(&got_equiv).unwrap().contains("use \"시간대\""));
     }
 
     #[test]
