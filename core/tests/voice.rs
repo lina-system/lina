@@ -1449,6 +1449,128 @@ fn throwaway_voice_agents_are_retired_and_never_listed_as_other_agents() {
 }
 
 #[test]
+fn briefing_flag_places_or_omits_briefing_and_caps_both_cards() {
+    fn cards_chars(sys: &str) -> usize {
+        let start = sys.find("## The person\n").expect("person heading");
+        let end = sys[start..]
+            .find("\n\nYou are ")
+            .map_or(sys.len(), |off| start + off);
+        sys[start..end].chars().count()
+    }
+    let person_lines: Vec<Value> = (1..=60)
+        .map(|i| {
+            let text = format!(
+                "Shared person fact {i:02}: {}",
+                "alpha beta gamma delta epsilon zeta ".repeat(6)
+            );
+            json!({"at": format!("2026-10-{:02}", (i % 28) + 1), "text": text})
+        })
+        .collect();
+    let rel_lines: Vec<Value> = (1..=25)
+        .map(|i| {
+            let text = format!(
+                "Relationship note {i:02}: {}",
+                "north south east west harbor jetty ".repeat(6)
+            );
+            json!({"at": format!("2026-11-{:02}", (i % 28) + 1), "text": text})
+        })
+        .collect();
+    let sits = json!([
+        {
+            "id": "seeded",
+            "prompt": "First prompt.",
+            "accepted": "Accepted first.",
+            "person_card": person_lines,
+            "card": rel_lines
+        },
+        {
+            "id": "clean",
+            "prompt": "Second prompt.",
+            "accepted": "Accepted second."
+        }
+    ]);
+    let rep = || saids(&["One.", VERDICT_OK, "Two.", VERDICT_OK]);
+    let e = Env::new("voice_briefing_modes", rep());
+    write_tern(&e.set, json!([]), json!([TERN_Q]), sits.clone());
+    e.check(&["--briefing", "none"], &[], "tern");
+    for req in e.reqs("test-model") {
+        let sys = req.body["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            !sys.contains(
+                "What you know of the person, as it stood when this prompt was last written."
+            ) && !sys.contains("## The person")
+                && !sys.contains("## You and the person"),
+            "{sys}"
+        );
+    }
+
+    let e_before = Env::new("voice_briefing_before", rep());
+    write_tern(&e_before.set, json!([]), json!([TERN_Q]), sits.clone());
+    e_before.check(&["--briefing", "before"], &[], "tern");
+    let before_reqs = e_before.reqs("test-model");
+    let before_sys = before_reqs[0].body["messages"][0]["content"]
+        .as_str()
+        .unwrap();
+    let clean_sys = before_reqs[1].body["messages"][0]["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        before_sys.find("## The person").unwrap()
+            < before_sys.find("You are Tern, a LINA agent.").unwrap()
+    );
+    assert!(
+        !clean_sys.contains("Shared person fact"),
+        "person_card leaked to the next situation: {clean_sys}"
+    );
+    let len_8k = cards_chars(before_sys);
+    assert!(len_8k <= 8_002, "8k cap exceeded: {len_8k}");
+
+    let e_after = Env::new("voice_briefing_after", rep());
+    write_tern(&e_after.set, json!([]), json!([TERN_Q]), sits.clone());
+    e_after.check(&["--briefing", "after"], &[], "tern");
+    let after_reqs = e_after.reqs("test-model");
+    let after_sys = after_reqs[0].body["messages"][0]["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        after_sys.find("You are Tern, a LINA agent.").unwrap()
+            < after_sys.find("## The person").unwrap()
+    );
+
+    let e_4k = Env::new("voice_briefing_4k", rep());
+    write_tern(&e_4k.set, json!([]), json!([TERN_Q]), sits.clone());
+    e_4k.check(
+        &["--briefing", "before", "--briefing-cap", "4000"],
+        &[],
+        "tern",
+    );
+    let len_4k = cards_chars(
+        e_4k.reqs("test-model")[0].body["messages"][0]["content"]
+            .as_str()
+            .unwrap(),
+    );
+
+    let e_16k = Env::new("voice_briefing_16k", rep());
+    write_tern(&e_16k.set, json!([]), json!([TERN_Q]), sits);
+    e_16k.check(
+        &["--briefing", "before", "--briefing-cap", "16000"],
+        &[],
+        "tern",
+    );
+    let len_16k = cards_chars(
+        e_16k.reqs("test-model")[0].body["messages"][0]["content"]
+            .as_str()
+            .unwrap(),
+    );
+    assert!(len_4k <= 4_002, "4k cap exceeded: {len_4k}");
+    assert!(len_16k <= 16_002, "16k cap exceeded: {len_16k}");
+    assert!(
+        len_4k < len_8k && len_8k < len_16k,
+        "expected growing caps: 4k={len_4k}, 8k={len_8k}, 16k={len_16k}"
+    );
+}
+
+#[test]
 fn question_card_checks_distinguish_question_and_reason_from_option_labels() {
     let ask = |id: &str, q: &str, choices: &[&str], reason: Option<&str>, judgement: bool| {
         let mut args = json!({"question": q, "choices": choices, "judgement": judgement});

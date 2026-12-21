@@ -331,6 +331,7 @@ pub async fn serve_with_routine_clock(
         services: Services {
             app_tools: AppTools::All,
             background: crate::talk::background::Background::default(),
+            briefing: crate::memory::briefing::Options::default(),
             embed: model.embedding(),
             forge: core.forge.map(Arc::new),
             home: core.home,

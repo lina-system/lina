@@ -1252,7 +1252,9 @@ async fn refresh_setup_prompt(
     let kind = setup.kind;
     let refreshed = turn
         .scoped(&services.store, async |tx| match kind {
-            Kind::App => super::refresh_prompt_if_stale(tx, turn, &stored).await,
+            Kind::App => {
+                super::refresh_prompt_if_stale_with(tx, turn, &stored, services.briefing).await
+            }
             Kind::Goal => session::refresh_prompt_if_stale(tx, turn, &stored).await,
         })
         .await
@@ -1597,7 +1599,7 @@ async fn setup(
         Mode::App => (super::kind(tx, turn).await?, None),
     };
     match kind {
-        Kind::App => super::keep_prompt(tx, turn).await?,
+        Kind::App => super::keep_prompt_with(tx, turn, services.briefing).await?,
         Kind::Goal => session::keep_rules(tx, turn).await?,
     }
     let opening = tx.query(OPENING, &[&turn.id]).await?;

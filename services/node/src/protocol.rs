@@ -118,6 +118,8 @@ pub struct Given {
     pub engine: Option<lina_core::goals::contract::worker::Engine>,
     pub run: Uuid,
     pub claim: Uuid,
+    #[serde(default)]
+    pub claim_generation: i64,
     pub task: Uuid,
     /// The goal this run belongs to, used to label every object the run creates (lina#1035).
     #[serde(default)]
@@ -463,8 +465,7 @@ impl Core {
             Option<&lina_core::goals::contract::sizing::capacity::Live>,
         ),
         (tools, failing): (&[&str], &[Failing]),
-        claims: &[Held],
-        exited: &[Exited],
+        (claims, reclaims, exited): (&[Held], &[crate::reclaim::CleanupReport], &[Exited]),
     ) -> Result<Answer, CallError> {
         let (free_gpus, live) = capacity;
         let mut body = json!({
@@ -473,6 +474,9 @@ impl Core {
             "tools": tools, "failing": failing, "claims": claims, "exited": exited,
             "accepts_sign_in": true, "accepts_device_sign_in":true,
         });
+        if !reclaims.is_empty() {
+            body["reclaims"] = json!(reclaims);
+        }
         if let Some(live) = live {
             body["live"] = json!(live);
         }

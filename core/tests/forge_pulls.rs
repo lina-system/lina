@@ -1457,6 +1457,19 @@ impl Ctx {
         )
     }
 
+    fn reviewer_with_forge(&self, magpie: &Magpie) -> Core {
+        let url = forge_url(&self.forge_dir);
+        let mut args = server::owner_args(&self.forge_dir);
+        args.push("--forge".to_owned());
+        args.push(url);
+        Core::launch(
+            &self.database,
+            magpie,
+            &[("LINA_HOME", self.home.to_str().unwrap())],
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    }
+
     async fn restart_merger(&self) {
         let store = Store::connect(&self.database.app_dsn(), 2).await.unwrap();
         let forge = Git::new(&forge_url(&self.forge_dir), &self.forge_dir);
@@ -2074,4 +2087,347 @@ async fn the_branches_of_a_sha_256_repository_go_outside() {
     sync.drive(&forge).await;
 
     assert_eq!(tip(&outside, "album", "main"), Some(main));
+}
+
+#[tokio::test]
+async fn branch_review_lists_changed_tests_as_info_only_and_omits_new_tests() {
+    let mut c = Ctx::setup("changed_tests").await;
+    let base_file = r#"#[cfg(test)]
+mod tests {
+    #[test]
+    fn kept() {
+        assert_eq!(1 + 1, 2);
+    }
+
+    #[test]
+    fn removed_case() {
+        assert_eq!(2 + 2, 4);
+    }
+
+    #[test]
+    fn skipped_case() {
+        assert!(true);
+    }
+
+    #[test]
+    fn changed_case() {
+        assert_eq!(1 + 2, 3);
+    }
+}
+"#;
+    fs::create_dir_all(c.work.join("tests")).unwrap();
+    let start = c.push_branch("origin/main", "main", "tests/math.rs", base_file);
+    let head_file = r#"#[cfg(test)]
+mod tests {
+    #[test]
+    fn kept() {
+        assert_eq!(
+            1 + 1,
+            2
+        );
+    }
+
+    #[test]
+    #[ignore = "waiting on fixture"]
+    fn skipped_case() {
+        assert!(true);
+    }
+
+    #[test]
+    fn changed_case() {
+        assert_eq!(1 + 2, 4);
+    }
+
+    #[test]
+    fn new_case() {
+        assert_eq!(3 + 3, 6);
+    }
+}
+"#;
+    let task = c.code_task(&c.repo_url("album"), None).await;
+    let branch = format!("lina/{}", task.0);
+    let head = c.push_branch(&start, &branch, "tests/math.rs", head_file);
+    let memo = "result: done\nstands: Updated math tests.\nnext: Review.\n\n\
+        removed_case: replaced by integration test.\n\
+        skipped_case: waiting on fixture.\n\
+        changed_case: expected value updated to 4.\n";
+    let run = c.run_ended(task, &head, Some(memo)).await;
+
+    c.drive().await;
+
+    let seen = c.seen(run).await;
+    assert_eq!(seen.state, "unverified", "{}", seen.cause);
+    let link = seen.pull_request.unwrap();
+    let todos: i64 = c
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT count(*) FROM goals.todos WHERE goal_id = $1",
+                    &[&c.goal.0],
+                )
+                .await?
+                .get(0))
+        })
+        .await;
+    assert_eq!(todos, 0, "changed tests must open no card and ask nobody");
+
+    let pr = c.pull_request(&link).await;
+    assert_eq!(
+        pr.checks
+            .iter()
+            .map(|k| (k.name.as_str(), k.passed))
+            .collect::<Vec<_>>(),
+        [("pushed", true), ("changes", true), ("merges", true)]
+    );
+    let listed: Vec<_> = pr
+        .changed_tests
+        .iter()
+        .map(|t| (t.change, t.test.as_str(), t.reason.as_deref()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                goals::TestChangeKind::Removed,
+                "tests::removed_case",
+                Some("removed_case: replaced by integration test.")
+            ),
+            (
+                goals::TestChangeKind::Skipped,
+                "tests::skipped_case",
+                Some("skipped_case: waiting on fixture.")
+            ),
+            (
+                goals::TestChangeKind::ExpectationChanged,
+                "tests::changed_case",
+                Some("changed_case: expected value updated to 4.")
+            ),
+        ]
+    );
+    assert!(
+        pr.changed_tests
+            .iter()
+            .all(|t| t.run == run && t.head == head)
+    );
+    let json = serde_json::to_string(
+        &pr.changed_tests
+            .iter()
+            .map(|t| t.change)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(!json.contains("weak"), "{json}");
+
+    // Purely informational: an accepted run still merges cleanly.
+    c.accept(run).await;
+    c.drive().await;
+    assert_eq!(c.parents(&c.main_tip()), [start, head]);
+}
+
+#[tokio::test]
+async fn already_present_finding_requires_merge_base_evidence_and_no_carryover_across_heads() {
+    let mut c = Ctx::setup("base_evidence").await;
+    fs::create_dir_all(c.work.join("src")).unwrap();
+    let start = c.push_branch(
+        "origin/main",
+        "main",
+        "src/app.rs",
+        "fn run() {\n    legacy_bug();\n    ok();\n}\n",
+    );
+    let task = c.code_task(&c.repo_url("album"), None).await;
+    let branch = format!("lina/{}", task.0);
+    let h1 = c.push_branch(
+        &start,
+        &branch,
+        "src/app.rs",
+        "fn run() {\n    legacy_bug();\n    branch_bug();\n}\n",
+    );
+    let r1 = c.run_ended(task, &h1, Some(RESULT)).await;
+    c.drive().await;
+    let link = c.seen(r1).await.pull_request.unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let core = c.reviewer_with_forge(&magpie);
+    let base_url = core.agents.strip_suffix("/agents").unwrap();
+
+    // 1. Fault added by branch claimed as already present -> marked unsure and stays unresolved.
+    let added_fault = serde_json::json!({
+        "priority": "P1",
+        "location": "src/app.rs:3",
+        "reason": "branch_bug fails",
+        "resolved": true,
+        "already_present": true,
+        "base_evidence": {
+            "kind": "quote",
+            "merge_base": start,
+            "head": h1,
+            "base_lines": "branch_bug();",
+            "head_lines": "branch_bug();"
+        }
+    });
+    // 2. Claim with no evidence -> marked unsure and stays unresolved.
+    let no_evidence = serde_json::json!({
+        "priority": "P1",
+        "location": "src/app.rs:4",
+        "reason": "unproven old issue",
+        "resolved": true,
+        "already_present": true
+    });
+    // 3. Mismatched check failure across base and head -> marked unsure and stays unresolved.
+    let mismatched_check = serde_json::json!({
+        "priority": "P1",
+        "location": "src/app.rs:5",
+        "reason": "different failure",
+        "resolved": true,
+        "already_present": true,
+        "base_evidence": {
+            "kind": "check",
+            "merge_base": start,
+            "head": h1,
+            "check": "cargo test",
+            "base_failure": "FAILED old_test",
+            "head_failure": "FAILED new_test"
+        }
+    });
+    // 4. Fault actually on base (verified quoted lines) -> confirmed already_present.
+    let base_fault = serde_json::json!({
+        "priority": "P1",
+        "location": "src/app.rs:2",
+        "reason": "legacy_bug fails",
+        "resolved": true,
+        "already_present": true,
+        "base_evidence": {
+            "kind": "quote",
+            "merge_base": start,
+            "head": h1,
+            "base_lines": "legacy_bug();",
+            "head_lines": "legacy_bug();"
+        }
+    });
+    // 5. Same check failure on merge base and head -> confirmed already_present.
+    let same_check = serde_json::json!({
+        "priority": "P1",
+        "location": "src/app.rs:6",
+        "reason": "same check failure",
+        "resolved": true,
+        "already_present": true,
+        "base_evidence": {
+            "kind": "check",
+            "merge_base": start,
+            "head": h1,
+            "check": "cargo test",
+            "base_failure": "FAILED legacy_check",
+            "head_failure": "FAILED legacy_check"
+        }
+    });
+
+    decision(
+        &core,
+        &link,
+        serde_json::json!({
+            "run": r1.0,
+            "head": h1,
+            "approved": true,
+            "findings": [added_fault, no_evidence, mismatched_check, base_fault, same_check]
+        }),
+    )
+    .await;
+
+    let (_, body) = get(base_url, &link, true).await;
+    let d1 = body["decisions"].as_array().unwrap().last().unwrap();
+    assert_eq!(d1["automated_review"], false);
+    let fs = d1["findings"].as_array().unwrap();
+    assert_eq!(
+        (fs[0]["status"].as_str(), fs[0]["resolved"].as_bool()),
+        (Some("unsure"), Some(false))
+    );
+    assert_eq!(
+        (fs[1]["status"].as_str(), fs[1]["resolved"].as_bool()),
+        (Some("unsure"), Some(false))
+    );
+    assert_eq!(
+        (fs[2]["status"].as_str(), fs[2]["resolved"].as_bool()),
+        (Some("unsure"), Some(false))
+    );
+    assert_eq!(
+        (fs[3]["status"].as_str(), fs[3]["resolved"].as_bool()),
+        (Some("already_present"), Some(true))
+    );
+    assert_eq!(
+        (fs[4]["status"].as_str(), fs[4]["resolved"].as_bool()),
+        (Some("already_present"), Some(true))
+    );
+
+    // Push a second head `h2`: evidence bound to `h1` must be rejected as unsure,
+    // and resolving the same file:line on `h1` or under another reason must not carry over.
+    let by = AgentId::new("alpha");
+    assert!(
+        c.shared(async |tx| goals::run_verdict(tx, r1, &by, Verdict::Rejected, "fix it").await)
+            .await
+    );
+    let h2 = c.push_branch(
+        &h1,
+        &branch,
+        "src/app.rs",
+        "fn run() {\n    legacy_bug();\n    branch_bug();\n    more();\n}\n",
+    );
+    let r2 = c
+        .run_ended_with_brief(task, &h2, Some(RESULT), "second attempt")
+        .await;
+    c.drive().await;
+    c.accept(r2).await;
+
+    let stale_head = serde_json::json!({
+        "priority": "P1",
+        "location": "src/app.rs:2",
+        "reason": "legacy_bug fails",
+        "resolved": true,
+        "already_present": true,
+        "base_evidence": {
+            "kind": "quote",
+            "merge_base": start,
+            "head": h1,
+            "base_lines": "legacy_bug();",
+            "head_lines": "legacy_bug();"
+        }
+    });
+    decision(
+        &core,
+        &link,
+        serde_json::json!({
+            "run": r2.0,
+            "head": h2,
+            "approved": true,
+            "findings": [stale_head]
+        }),
+    )
+    .await;
+    let (_, body) = get(base_url, &link, true).await;
+    let d2 = body["decisions"].as_array().unwrap().last().unwrap();
+    assert_eq!(d2["automated_review"], false);
+    assert_eq!(d2["findings"][0]["status"], "unsure");
+    assert_eq!(d2["findings"][0]["resolved"], false);
+
+    // Same file and line, different reason: resolving "other reason" cannot clear "legacy_bug fails".
+    decision(
+        &core,
+        &link,
+        serde_json::json!({
+            "run": r2.0,
+            "head": h2,
+            "approved": true,
+            "findings": [{
+                "priority": "P1",
+                "location": "src/app.rs:2",
+                "reason": "other reason at same line",
+                "resolved": true
+            }]
+        }),
+    )
+    .await;
+    c.drive().await;
+    assert_eq!(
+        c.main_tip(),
+        start,
+        "same file:line must not carry over across heads or reasons"
+    );
 }
