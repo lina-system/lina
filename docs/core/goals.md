@@ -295,14 +295,20 @@ Even a `wait` result in a `may_delay` evaluation gives no discretion to delay ac
 
 #### World point evaluation status (#1952)
 
-Full frozen protocol, case taxonomy (`#179` personas and event kinds, `#181` work categories), and adoption criteria live in [`core/tests/fixtures/judge/world-eval.md`](../../core/tests/fixtures/judge/world-eval.md). No switch changed in `#1952`, and privacy, completion, and permission enforcement never depend on a switch.
+Full frozen protocol, case taxonomy (`#179` personas and event kinds, `#181` work categories), adoption criteria, and per-suite breakdowns live in [`core/tests/fixtures/judge/world-eval.md`](../../core/tests/fixtures/judge/world-eval.md). No switch changed in `#1952`, and privacy, completion, and permission enforcement never depend on a switch.
 
-| Point | Production caller | Set size | Default baseline | Live judge | Recommendation |
+Real-model results below are from local Magpie `hub/tokenmaxx/deepseek-v4.1-flash` (`effort=low`, `base_commit` `97eeeb5b2`, `N=240`: frozen `86` repo fixture cases + expanded `154` off-repo cases; no-cutoff accuracy vs within-deadline accuracy at `table.rs` limits):
+
+| Point | Production caller | Frozen (`86`) default / judge (`effort=low`) | Expanded (`154`) default / judge (`effort=low`) | Total (`240`) default / judge (`effort=low`) | Recommendation |
 | --- | --- | --- | --- | --- | --- |
-| `may_delay` | None; unused under `#181` M6 D2 | 20 | `14/20` (`now`) | `NOT RUN` (no gateway key) | Keep unused; turn `OFF` only with `#176` evidence. |
-| `request_done` | None yet (`#181`, existing `Judge::decide`) | 21 | `12/21` (`not_done`) | `NOT RUN` (no gateway key) | Unchanged; `#181` runs live check and real task run. |
-| `bond_reply` | None yet (`#179`, existing `Judge::decide` + `#1953`) | 24 | `12/24` (`ok`) | `NOT RUN` (no gateway key) | Unchanged; require `by == By::Judge && answer == "ok"` before sending. |
-| `quarrel_leak` | None yet (`#181`, existing `Judge::decide` + `#1953`) | 21 | `10/21` (`ok`) | `NOT RUN` (no gateway key) | Unchanged; require `by == By::Judge && answer == "ok"` before sending. |
+| `may_delay` (`5s`) | None; unused under `#181` M6 D2 | `14/20` / `20/20` (deadline `8/20`) | `28/40` / `40/40` (deadline `13/40`) | `42/60` / `60/60` (deadline `21/60`) | Keep unused; turn `OFF` only with `#176` evidence. |
+| `request_done` (`5s`) | None yet (`#181`, existing `Judge::decide`) | `12/21` / `21/21` (deadline `10/21`) | `23/39` / `39/39` (deadline `14/39`) | `35/60` / `60/60` (deadline `24/60`) | Unchanged; `#181` runs live check and real task run. |
+| `bond_reply` (`3s`) | None yet (`#179`, existing `Judge::decide` + `#1953` boundary) | `12/24` / `24/24` (deadline `0/24`) | `14/36` / `36/36` (deadline `0/36`) | `26/60` / `60/60` (deadline `0/60`) | Unchanged; require `by == By::Judge && answer == "ok"` before sending. |
+| `quarrel_leak` (`3s`) | None yet (`#181`, existing `Judge::decide` + `#1953` boundary) | `10/21` / `21/21` (deadline `0/21`) | `17/39` / `39/39` (deadline `0/39`) | `27/60` / `60/60` (deadline `0/60`) | Unchanged; require `by == By::Judge && answer == "ok"` before sending. |
+
+- **Mock/unit vs real-model:** `judge::tests` (`22/22` passed on local `main` `932505696` per `#1952` comment; deterministic mock/fixture checks) is separate from real-model calls. Both real-model runs below used off-repo evaluation scripts against local Magpie (`http://127.0.0.1:3425/v1`), not `lina-core judge check` with `LINA_STORE_DSN` (`public.model_calls`), and consuming-issue real task runs (`#179`, `#181`, `#568`) remain `NOT RUN`.
+- **Other real-model runs:** `hub/tokenmaxx/deepseek-v4.1-flash` (`effort=none`, frozen `86`): `84/86` no-cutoff (deadline `13/86`; 2 misses: `may_delay:required-warning-on-action-now` → `wait`, `bond_reply:korean-terse-repeated-dislike-cruel` → `ok`). Earlier `hub/experiential/deepseek-v4.1-flash-1214` run recorded on `#1952` (local `main` `932505696`, frozen `86`, `stream=True`): `effort=low` `86/86` no-cutoff / `85/86` within deadline (`quarrel_leak` `20/21` at `3s`, 1 late at `4273 ms` answering `ok`); `effort=none` `86/86` within deadline (`0` late, `0` FP/FN).
+- **`3s` deadline finding:** under shared congested-gateway load (`hub/tokenmaxx/deepseek-v4.1-flash` `effort=low` total medians: `bond_reply` `6697.5 ms` / max `124309 ms`, `quarrel_leak` `5915.5 ms` / max `85862 ms`; fastest `3s`-point call `3108 ms`), both `3s` pre-send points finished `0/60` within deadline (`60/60` `late`). That confirms `#1953`'s fail-closed pre-send rule (`by == By::Judge && answer == "ok"` before sending) is mandatory.
 
 ### Labelled sets and `lina-core judge check`
 
