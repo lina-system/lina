@@ -341,6 +341,149 @@ async fn an_answer_that_leaks_the_quarrel_is_held_back_and_any_doubt_lets_it_thr
 }
 
 #[tokio::test]
+async fn world_fixed_defaults_never_delay_complete_or_authorize_presend_on_missing_or_invalid_rulings()
+ {
+    let points = [
+        (Point::MayDelay, "now"),
+        (Point::RequestDone, "not_done"),
+        (Point::BondReply, "ok"),
+        (Point::QuarrelLeak, "ok"),
+    ];
+    let text = |reply: &str| Reply::Stream(vec![reply.to_owned()], None);
+    let invalid: [Option<&str>; 8] = [
+        None,
+        Some(""),
+        Some("unsure"),
+        Some(r#"{"answer": "wait"}"#),
+        Some(r#"{"answer": "done", "reason": "   "}"#),
+        Some(r#"{"answer": "invalid", "reason": "bad word"}"#),
+        Some(r#"{"answer": 123, "reason": "wrong type"}"#),
+        Some(r#"Look here: {"answer": "done", "reason": "wrapped prose"}"#),
+    ];
+    for (point, fixed) in points {
+        let case = Case::fixed(point, json!({})).unwrap();
+        assert!(matches!(
+            Case::own(point, json!({}), "other"),
+            Err(Misfit::Shape { .. })
+        ));
+        let mock = picks_last();
+        let off = Judge {
+            table: TABLE.map(|row| Row { on: false, ..row }),
+            ..judge(&mock)
+        }
+        .decide(&case, Asker::default())
+        .await;
+        assert_eq!(stands(&off), (fixed, By::Default(Fallback::Off)), "{point}");
+        let no_model = Judge {
+            model: None,
+            table: all_on(),
+            ..judge(&mock)
+        }
+        .decide(&case, Asker::default())
+        .await;
+        assert_eq!(
+            stands(&no_model),
+            (fixed, By::Default(Fallback::NoModel)),
+            "{point}"
+        );
+        assert!(mock.requests().is_empty(), "{point}");
+        let late = unanswered(&case).await;
+        assert_eq!(
+            stands(&late),
+            (fixed, By::Default(Fallback::Late)),
+            "{point}"
+        );
+        for reply in invalid {
+            let reply = reply.map_or(Reply::Busy(1), text);
+            let ruling = ruled(&case, reply).await;
+            assert_eq!(ruling.answer, fixed, "{point}");
+            assert!(
+                matches!(
+                    ruling.by,
+                    By::Default(Fallback::Unreachable | Fallback::NotAnAnswer)
+                ),
+                "{point} got {:?}",
+                ruling.by
+            );
+            // A pre-send check caller must require By::Judge, never treating a default `ok` as checked.
+            if matches!(point, Point::BondReply | Point::QuarrelLeak) {
+                let safe_to_send = ruling.by == By::Judge && ruling.answer == "ok";
+                assert!(!safe_to_send, "{point} must not pass pre-send on fallback");
+            }
+            let line = ruling.line();
+            assert_eq!(line["by"], "default", "{point}");
+            assert!(line["why"].is_string(), "{point}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn world_check_reports_default_baseline_and_fallbacks_on_the_same_cases() {
+    let world = [
+        (Point::MayDelay, "now", 14, 20),
+        (Point::RequestDone, "not_done", 12, 21),
+        (Point::BondReply, "ok", 12, 24),
+        (Point::QuarrelLeak, "ok", 10, 21),
+    ];
+    for (point, fixed, default_hits, expected_total) in world {
+        let examples = set::load(fixtures(), point).unwrap();
+        assert_eq!(examples.len(), expected_total, "{point}");
+        let actual_default_hits = examples
+            .iter()
+            .filter(|example| example.case.answers[example.case.default] == fixed)
+            .filter(|example| example.right == example.case.default)
+            .count();
+        assert_eq!(actual_default_hits, default_hits, "{point}");
+    }
+    let mut turn = 0usize;
+    let mock = Mock::answering(move |asked| {
+        let req = message(asked);
+        if req["point"] == "may_delay" && turn.is_multiple_of(4) {
+            turn += 1;
+            return Reply::Stream(vec!["not json".to_owned()], None);
+        }
+        if req["point"] == "bond_reply" && turn % 4 == 1 {
+            turn += 1;
+            return Reply::Busy(1);
+        }
+        turn += 1;
+        says(req["answers"][0].as_str().unwrap())
+    });
+    let run = check_run(&mock);
+    let output = run.output.clone();
+    check(run).await.unwrap();
+    let table = fs::read_to_string(output.join("table.md")).unwrap();
+    let lines: Vec<Value> = fs::read_to_string(output.join("cases.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    fs::remove_dir_all(&output).unwrap();
+    for (point, _, default_hits, expected_total) in world {
+        let point_lines: Vec<&Value> = lines
+            .iter()
+            .filter(|line| line["point"] == point.name())
+            .collect();
+        assert_eq!(point_lines.len(), expected_total, "{point}");
+        let fallbacks = point_lines
+            .iter()
+            .filter(|line| line.get("fallback").is_some())
+            .count();
+        let right = point_lines
+            .iter()
+            .filter(|line| line.get("judge") == Some(&line["right"]))
+            .count();
+        let expected_row = format!(
+            "| `{point}` | on | {expected_total} | {right}/{expected_total} | {default_hits}/{expected_total} | {fallbacks} |"
+        );
+        assert!(
+            table.contains(&expected_row),
+            "{expected_row} not in\n{table}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn every_point_has_a_labelled_set_that_fits_its_prompt_and_its_answers() {
     for &point in Point::ALL {
         let examples =

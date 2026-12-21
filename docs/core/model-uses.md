@@ -81,3 +81,9 @@ Each request writes one row in `public.model_calls`. The row keeps the parent `t
 `goals/session.rs` reads the latest saved choice in `wake_turn` for both a person's message and an automatic wake. `talk.rs` saves the model and effort together on the new turn. The engine opens that turn with the saved pair. Changing the setting leaves queued and running turns alone.
 
 For example, an agent using `model-a` at `medium` continues to chat with those settings while its next goal turn uses `model-b` at `high`. Clearing the override makes the next turn of the same goal use `model-a` at `medium` again.
+
+## World steps
+
+World steps do not use `model_uses` overrides or a pre-call spending allowance ([#1951](https://github.com/lina-system/lina/issues/1951)). Every step resolves its model tier and effort from the single `TABLE` in `core/src/world/models.rs` via `WorldClient::send` (`core/src/platform/models/model/world.rs`): `inner_judgment`, `day_generation`, `speak_check`, `pair_exchange`, and `picture_review` use the configured cheap model at `low`; only `owner_text` uses the stronger model at `medium`.
+
+Each physical World request leaves one `public.model_calls` row carrying `selection = 'world:<step>'`, `run_id = <activity>`, `request_id` (also sent as `x-lina-request-id`), `model`, `reasoning_effort`, and `agent_id`, including retries, cancelled calls, silent checks, and failed reviews. Read World usage separately at `GET /api/lina/usage/world` (grouped by day, step, model, and agent, with missing cost as `null` rather than zero). `GET /api/lina/usage/agents` excludes `selection LIKE 'world:%'` so existing purpose totals, turns, goals, and workers stay unaffected. See [world.md](world.md#model-routing-and-usage-logging).

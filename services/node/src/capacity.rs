@@ -1,5 +1,7 @@
 use super::{Facts, disk, try_lock};
-use lina_core::goals::sizing::capacity::{Live, Pressure, Reservation, WORKSPACE_MIB, host_share};
+use lina_core::goals::contract::sizing::capacity::{
+    Live, Pressure, Reservation, WORKSPACE_MIB, host_share,
+};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io;

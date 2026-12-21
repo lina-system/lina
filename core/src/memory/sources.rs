@@ -25,23 +25,7 @@ const KEEP_REFERENCE: &str =
     VALUES ($1, $2, $3, $4, $5, $6, $7)
     ON CONFLICT DO NOTHING";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    WebPage,
-    File,
-    ToolResult,
-}
-
-impl Kind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::WebPage => "web_page",
-            Self::File => "file",
-            Self::ToolResult => "tool_result",
-        }
-    }
-}
+pub use crate::wire::frame::SourceKind as Kind;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

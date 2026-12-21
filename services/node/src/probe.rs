@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use lina_core::goals::node_tools::ENGINE;
+use lina_core::goals::contract::node_tools::ENGINE;
 use tokio::fs;
 use tokio::time::timeout;
 use uuid::Uuid;

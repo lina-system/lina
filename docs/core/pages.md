@@ -9,7 +9,7 @@ The `memory` domain reads the owner's conversations through [`talk::records`](ta
 ## Scopes, RLS, and trust grades
 
 - **Agent scope (`agent_id`).** `Store::scoped` sets transaction-local `lina.agent_id` (`set_config('lina.agent_id', ..., true)`). Each agent reads shared `*` rows plus its own private `<agent>` rows. `lina_app` mutates pages and lines only through `SECURITY DEFINER` routines (`memory.page_for` (also called by `memory.page_of`), `memory.add_line`, `memory.use_line`, `memory.add_channel_line`, `memory.remember_line`, `memory.end_line`, `memory.contest_lines`, `memory.index`, `memory.confirm_line`, `memory.set_compiled`, `memory.confirm_repeated`).
-- **Person/group isolation (`holder`).** Memory rows carry no `holder` today: there is no `holder` column and no `public.lina_current_holders()` RLS check. Restrictive isolation per person or group (`owner`, `roster:<n>`, `group:<n>`), with cross-holder writes refused, is planned in [#144](https://github.com/lina-system/lina/issues/144).
+- **Person/group isolation (`holder`).** Most memory rows carry no `holder` today: there is no `public.lina_current_holders()` RLS check yet (`memory.summaries` and `memory.summary_inputs` carry `holder = 'owner'` ready for it). Restrictive isolation per person or group (`owner`, `roster:<n>`, `group:<n>`), with cross-holder writes refused, is planned in [#144](https://github.com/lina-system/lina/issues/144).
 - **Trust grades and lineage.** Lines carry trust grades `owner` > `agent` > `external`. `external` facts stay out of briefings until corroborated across independent sources or confirmed by the owner. Protected lines (`owner` grade or `in_file` from Forge markdown) cannot be overwritten by unilateral agent inference. Conflicting lines stay preserved as `contested` (`state`: `current | contested | replaced | ended`), audited in `memory.line_events`. Deleting a source message, channel message, or span cascades to remove dependent lines.
 - **Brain Forge index (`core/src/memory/pages.rs`).** At startup and every 10 seconds, the core checks the optional `brain` repository on `--forge`. It indexes owner pages and writes pending shared refinements even when the Git head has stayed the same.
 
@@ -62,6 +62,45 @@ How strongly and for how long a pushback or a request to stop should shape later
 
 If the person tells `a` that agent `b` handles deliveries, the person refiner can keep that fact on `agent:b`. Agent `c` can find it with `search`. The hit names `page:agent:b`. The original conversation stays private. The store accepts a line on a shared agent page only when every source is a message the person sent to the caller. This also applies when a writer adds sources to a line already there.
 
+## Context and memory model
+
+LINA keeps one context-and-memory model ([ARCHITECTURE.md](../ARCHITECTURE.md#cognition-engine-moirai)): originals stay in the domain that received them, `memory` keeps one summary tree and the refined layer, and every model context is a view over those rows. `talk` has no summarizer of its own.
+
+```mermaid
+flowchart LR
+  subgraph orig["Originals (per domain)"]
+    talk_orig["talk.turns and talk.messages"]
+    chan_orig["memory.channel_messages (outside rooms)"]
+    src_orig["memory.sources and memory.spans"]
+  end
+  subgraph mem["memory"]
+    tree["One summary tree (memory.summaries, indexed by talk.summary_inputs and turn_ids)"]
+    refined["Refined layer (Brain pages/lines, agent-private memories, cards)"]
+  end
+  subgraph views["Model context views"]
+    conv_view["Conversation turn (talk.conversations.summary + recent turns)"]
+    goal_view["Goal wake (fresh digest from goals)"]
+    open_view["open on a sum ref (child summaries or original messages)"]
+  end
+  talk_orig --> tree
+  chan_orig -. "planned (#1927)" .-> tree
+  talk_orig --> refined
+  chan_orig --> refined
+  src_orig --> refined
+  tree --> conv_view
+  talk_orig --> conv_view
+  refined --> conv_view
+  refined --> goal_view
+  tree --> open_view
+  talk_orig --> open_view
+```
+
+- **Originals.** `talk` keeps the owner's conversations with LINA's agents (`talk.turns`, `talk.messages`). Outside messenger messages live in `memory.channel_messages` (target `channels` ownership is tracked in [#1915](https://github.com/lina-system/lina/issues/1915)). Each original is forgotten where it lives.
+- **One summary tree (`memory.summaries`).** `memory` builds every conversation summary and indexes its exact live inputs through `talk.summary_inputs` and `turn_ids` (`memory.store_summary` checks revision equality under `talk.lock_conversation`). Outside `room` streams are planned in [#1927](https://github.com/lina-system/lina/issues/1927). `talk` has no summarizer of its own.
+- **Refined memory.** Brain (`memory.pages`, `memory.lines`, `memory.line_sources`, `memory.aliases`), agent-private memories, and cards cite originals and never summaries.
+- **Views.** A conversation turn places uncovered top summaries from `memory.summaries` into `talk.conversations.summary` and keeps recent turns verbatim ([talk.md](talk.md#turn-lifecycle-steering-compaction-and-crash-recovery)). A goal wake starts from a fresh `[LINA goal]` digest built by `goals` ([goals.md](goals.md#goal-sessions-and-the-driver-loop)). `open` expands a `sum:<id>` reference to its child summaries or original messages within its page limit and returns `next` when the result is partial.
+- **Withdrawal and worker compaction.** Forgetting an original calls `memory.withdraw_summaries`, clears a placed `talk.conversations.summary` that covers the forgotten turn and marks the conversation stale, and withdraws dependent lines, vectors, and receipts in the same transaction. Worker runs keep `lina-agent-runtime`'s own compaction because a run is one long turn ([engine.md](engine.md#compaction)).
+
 ## Frozen session briefing
 
 Every conversation and goal session keeps a fixed leading prompt for prompt-cache hit rates:
@@ -73,7 +112,7 @@ Every conversation and goal session keeps a fixed leading prompt for prompt-cach
    - Relationship card (`person:owner@<agent>`, `<= 2,000` chars)
    - Agent identity, then one line for each other agent the core serves (name, id and domain from `world.agent_list` rows with a model, `core/src/world/others.rs`), then the persona, plus goal session instructions (`core/src/goals/session.md`) for goal sessions. With no other agent served, the list and its heading are left out. An agent added or changed later appears at the session's next render.
 
-When an app conversation compacts, `talk.conversations.system_prompt` is re-rendered without the compaction summary. The summary is stored in `talk.conversations.summary` and emitted as a `compaction` session entry.
+When an app conversation compacts, `talk.conversations.system_prompt` is re-rendered without the compaction summary. `talk` places the uncovered top summaries from `memory.summaries` into `talk.conversations.summary` (the placed text only, not a separate summary) and emits them as a `compaction` session entry.
 
 Per-request World context (`core/src/world/context.rs`) stays outside `memory::briefing` and the stored system prompt. `talk::run` appends it to `open.system_prompt` only at turn launch, after redacting the frozen prompt, so `## You and the person` stays unchanged in conversation and goal sessions. Private feeling state (mood, held lines, inner text) reaches only eligible social requests and is never written into `talk.messages`, `talk.conversations.system_prompt`, `talk.session_lines`, or summary inputs; same-agent goals may receive only labelled fictional World event recall ([world.md](world.md#per-request-private-state-slot)).
 
@@ -85,7 +124,7 @@ Two further requirements are separate and not implemented. A conversation or goa
 
 A single background task spawned by `lina-core serve` runs six one-shot refiners off the turn path (`next` -> model call without an open DB tx -> `store`), woken at startup, after turns, after `keep`, on 60-minute quiet-timer expiry, and by the 03:00 UTC nightly routine:
 
-1. **Summary (`memory.summaries`):** keeps up to `72,000` chars of newest tail turns (at least one turn), summarizes older ended turn backlogs (`>= 72,000` chars on the regular pass, or any older backlog nightly) into leaf summaries, and merges 4 child summaries per parent depth. Inputs `< 1,500` chars store verbatim. Each summary lists its source turns in `turn_ids`. Forgetting a message withdraws every summary that used its turn in the same transaction.
+1. **Summary (`memory.summaries`):** keeps up to `72,000` chars of newest tail turns (at least one turn), summarizes older ended turn backlogs (`>= 72,000` chars on the regular pass, or any older backlog nightly) into leaf summaries, and merges 4 child summaries per parent depth. Conversation compaction (`core/src/talk/compact.rs`) is a forced pass of this same refiner (`Summary::compressing(conversation, window)`): it scopes to one conversation, caps the tail at `min(window * 3 / 4, 72,000)` chars, and summarizes any older ended backlog (`>= 1` char) before `talk` places the uncovered top summaries. Inputs `< 1,500` chars store verbatim. Each summary names its stream (`stream_kind` `talk` or `room`, and `stream_id`; only `talk` is written today), lists its source turns in `turn_ids`, and records its exact ordered inputs and `id:xmin` revisions in `memory.summary_inputs` (written in the same compare-and-set transaction by `memory.store_summary`). Reverse lookup uses `memory.summaries_for_message` over `memory.summary_inputs` alone. Forgetting a message withdraws every summary that used its turn in the same transaction.
 2. **Person (`core/src/memory/refine/person.rs`):** extracts and verifies facts in the owner's script once ended owner text reaches `1,500` chars or `>= 4` chars sit quiet for 60 minutes (or nightly backlog), deduplicating against `remember` lines. The extraction request lists the other agents the core serves by ID and display name. In `about`, `person` selects `person:owner`, including facts about people who share an agent's name. An exact ID selects that agent's shared page if the core still serves it. For agents with the reserved IDs `person` and `us`, `about` takes the object `{"agent":"person"}` or `{"agent":"us"}`. The string `us`, missing values and unknown IDs select `person:owner@<caller>`.
 3. **Extract (`core/src/memory/refine/extract.rs`):** extracts `external`-grade facts from kept external messages in `talk.messages` (`source = 'messages'`) and live external channel rooms (`memory.channel_extract_next`) into `memory.add_line` / `memory.add_channel_line`.
 

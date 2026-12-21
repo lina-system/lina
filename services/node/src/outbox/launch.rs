@@ -116,7 +116,7 @@ impl Exits {
 }
 
 fn runtime_id(runtime: &owner::Runtime) -> String {
-    lina_core::goals::resume::hash(runtime.binary.as_os_str().as_encoded_bytes())
+    lina_core::goals::contract::resume::hash(runtime.binary.as_os_str().as_encoded_bytes())
 }
 
 fn container_gone(runtime: &owner::Runtime, node: &str, run: Uuid) -> bool {

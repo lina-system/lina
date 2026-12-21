@@ -238,7 +238,7 @@ impl Launch {
 #[rustfmt::skip]
 pub enum Report { Event(Event), End(End) }
 
-/// Whether the session was stopped, and how the lines the engine writes after the stop are kept (`wire::kept`).
+/// Whether the session was stopped, and how the lines the engine writes after the stop are kept (`talk::kept`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
     Running,
@@ -295,7 +295,7 @@ impl Handle {
         redacted_tail(&self.tail.lock().unwrap_or_else(PoisonError::into_inner))
     }
     pub fn pid(&self) -> Option<u32> { self.pid }
-    /// Weak handle so callers like `wire::kept` can end the session without keeping it alive.
+    /// Weak handle so callers like `talk::kept` can end the session without keeping it alive.
     pub fn ender(&self) -> Ender { Ender(self.commands.downgrade()) }
 }
 
@@ -943,7 +943,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "worker-launch-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: crate::talk::subagent::LIMITS, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false,
+            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         cleanup.pids.push(i32::try_from(handle.pid().expect("engine pid")).unwrap());
@@ -971,7 +971,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: crate::talk::subagent::LIMITS, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false,
+            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_raw = i32::try_from(handle.pid().expect("engine pid")).unwrap();

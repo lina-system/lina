@@ -4,8 +4,8 @@ use crate::{
     owner,
     protocol::{Core, Exited, Held, Report},
 };
-use lina_core::goals::check::Reading;
-use lina_core::goals::{check::Request, delivery::Key};
+use lina_core::goals::contract::check::Reading;
+use lina_core::goals::contract::{check::Request, delivery::Key};
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -29,7 +29,7 @@ fn load<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Vec<T>> {
 fn assignment(held: Held) -> Exited {
     Exited {
         run: held.run,
-        claim_hash: lina_core::goals::resume::hash(held.claim.as_bytes()),
+        claim_hash: lina_core::goals::contract::resume::hash(held.claim.as_bytes()),
     }
 }
 
@@ -150,7 +150,7 @@ impl Pending {
         let body = Core::end_body(held, report, checks);
         let file = if durable {
             let dir = root.join("end-reports");
-            let claim = lina_core::goals::resume::hash(held.claim.as_bytes());
+            let claim = lina_core::goals::contract::resume::hash(held.claim.as_bytes());
             let name = format!("{}.{task}.{claim}", held.run);
             let save = || -> io::Result<()> {
                 fs::DirBuilder::new()
@@ -315,7 +315,7 @@ mod tests {
             http::{StatusCode, Uri},
             response::IntoResponse,
         };
-        use lina_core::goals::delivery::{DIGEST, OUTCOME};
+        use lina_core::goals::contract::delivery::{DIGEST, OUTCOME};
         let root = TempDir::new("cancelled-check");
         let task = Uuid::new_v4();
         let held = Held {
@@ -327,7 +327,7 @@ mod tests {
         fs::write(work.join("Makefile"), "test:\n\t@touch ran\n").unwrap();
         let pending =
             Pending::prepare(root.path(), task, held, &failed(Cause::Exit), true, true).await;
-        let digest = lina_core::goals::resume::hash(&pending.body);
+        let digest = lina_core::goals::contract::resume::hash(&pending.body);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let core = Core::new(
             &format!("http://{}", listener.local_addr().unwrap()),
@@ -349,7 +349,7 @@ mod tests {
                     let request = Request {
                         check_id: Uuid::new_v4(),
                         deadline: i64::MAX,
-                        fingerprint: lina_core::goals::check::fingerprint(&spec),
+                        fingerprint: lina_core::goals::contract::check::fingerprint(&spec),
                         spec,
                         head: None,
                     };

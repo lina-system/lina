@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::protocol::{CallError, Core, Given, Held, Posted};
-use lina_core::goals::activity::SubagentState;
-use lina_core::goals::activity::{Activity, Line, Number, Phase};
-use lina_core::goals::progress;
+use lina_core::goals::contract::activity::SubagentState;
+use lina_core::goals::contract::activity::{Activity, Line, Number, Phase};
+use lina_core::goals::contract::progress;
 use lina_core::wire::frame::{Body, Read, Retry, Subagent, SubagentProgress, Usage};
 use lina_core::wire::session::Event;
 use masker::Masker;
@@ -286,7 +286,7 @@ impl Reducer {
     }
 
     /// The run's progress file as one text of the activity, which each version replaces at the core
-    /// (lina_core::goals::progress). It is checked for a secret value like any upload, and masked. It is never cut at
+    /// (lina_core::goals::contract::progress). It is checked for a secret value like any upload, and masked. It is never cut at
     /// [`TEXT_CHARS`]: a later run starts from it, and its last step is at its end. The node sends no file over
     /// `progress::LIMIT`.
     pub fn progress(&mut self, text: &str, now: Stamp) {

@@ -22,16 +22,16 @@ use crate::permissions::ask::todo;
 use crate::permissions::secrets::Vault;
 use crate::services::{AppTools, Services};
 use crate::store::{self, AgentId, CoreLock, Store, StoreError};
+use crate::talk::before;
 use crate::talk::frames::Frame;
 use crate::talk::input::{self, Input};
+use crate::talk::lines::{self, Conversation};
 use crate::talk::point::{Pointer, PointerKind};
 use crate::talk::run::Engine;
 use crate::talk::running::Running;
 use crate::talk::shells::Shells;
 use crate::talk::steer::Steers;
 use crate::talk::{self, Admission, Target};
-use crate::wire::before;
-use crate::wire::lines::{self, Conversation};
 use checks::{Check, ConversationCheck};
 use variety::{Spread, Variety};
 
@@ -673,6 +673,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         home: run.home,
         mcp_oauth: None,
         model,
+        presend: Arc::new(crate::talk::presend::Disabled),
         // Silence background refiners so model calls happen strictly in turn/comparison order.
         refine: Notify::new(),
         running: Running::default(),

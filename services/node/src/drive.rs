@@ -18,9 +18,11 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{NaiveDate, NaiveTime};
-use lina_core::goals::node_tools::{BASE_URL, Brief, ENGINE, Kind, MODEL, Mode, SHELL, Tool};
-use lina_core::goals::recovery::{Cause as Failure, classify};
-use lina_core::goals::run_result::{Outcome, RunResult};
+use lina_core::goals::contract::node_tools::{
+    BASE_URL, Brief, ENGINE, Kind, MODEL, Mode, SHELL, Tool,
+};
+use lina_core::goals::contract::recovery::{Cause as Failure, classify};
+use lina_core::goals::contract::run_result::{Outcome, RunResult};
 use lina_core::permissions::redact::Exact;
 use regex::{Captures, Regex};
 use rustix::process::{self, Pid, Signal};
@@ -966,8 +968,8 @@ async fn observed(
     program: &Path,
     temp: &Path,
     container: Option<(&mut ContainerConfig, &Path, &Owner)>,
-) -> Result<lina_core::goals::runtime::Runtime, SetUp> {
-    use lina_core::goals::runtime::{Runtime, setup};
+) -> Result<lina_core::goals::contract::runtime::Runtime, SetUp> {
+    use lina_core::goals::contract::runtime::{Runtime, setup};
     let mut probe = None;
     // The tool in a container is the host's binary mounted in, unless it is one of the image's own; that one's version
     // is the image's, which the node does not read, so the run records none (lina#1827).
@@ -1681,7 +1683,7 @@ async fn watch(
     // A stale result or branch in the work folder cannot complete a stopped read cycle.
     if updates.is_some()
         && report.cause == Cause::Stopped
-        && report.line.as_deref() == Some(lina_core::goals::recovery::REPEATED_READ)
+        && report.line.as_deref() == Some(lina_core::goals::contract::recovery::REPEATED_READ)
     {
         return Some((report, updates));
     }
@@ -1713,7 +1715,7 @@ async fn watch(
             lina_core::wire::worker::Journal::completed_lines(&folder.root, gate.held.run)
                 .map_err(|_| "missing completed journal")
                 .and_then(|lines| {
-                    lina_core::goals::kit::steps::verify(&memo.body, &lines, requested)
+                    lina_core::goals::contract::kit::steps::verify(&memo.body, &lines, requested)
                 })
     {
         note(&folder.log, reason);
@@ -2125,12 +2127,12 @@ pub async fn drive(
                 .map(|_| run_temp.tmp.as_path());
             let snapshot = match &updates.before {
                 Some(before) => resume::snapshot(&folder, &given, account_tmp, before).await,
-                None => Err(lina_core::goals::resume::Failure::Snapshot),
+                None => Err(lina_core::goals::contract::resume::Failure::Snapshot),
             };
             match snapshot {
                 Ok(save) => report.checkpoint = Some(save),
                 Err(error) => {
-                    use lina_core::goals::resume::Failure;
+                    use lina_core::goals::contract::resume::Failure;
                     report.resume_error = Some(match error {
                         Failure::LargeFileMismatch => error,
                         _ => Failure::Snapshot,
@@ -2262,7 +2264,7 @@ esac
             memory_mib: 1024,
             cpus: 1.0,
         };
-        let tool = lina_core::goals::node_tools::TOOLS
+        let tool = lina_core::goals::contract::node_tools::TOOLS
             .iter()
             .find(|t| t.name == ENGINE)
             .unwrap();
@@ -2270,7 +2272,7 @@ esac
         let mut given: Given =
             serde_json::from_value(json!({"run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":task,"goal":Uuid::new_v4()}))
                 .unwrap();
-        given.setup = Some(lina_core::goals::runtime::setup(
+        given.setup = Some(lina_core::goals::contract::runtime::setup(
             Some(ENGINE),
             None,
             None,
@@ -2317,7 +2319,7 @@ esac
     async fn a_resume_reports_the_tool_version_its_first_start_recorded() {
         let temp = TempDir::new("tool_version_resume");
         let root = temp.path();
-        let tool = lina_core::goals::node_tools::TOOLS
+        let tool = lina_core::goals::contract::node_tools::TOOLS
             .iter()
             .find(|t| t.name == SHELL)
             .unwrap();
@@ -2326,12 +2328,12 @@ esac
             json!({"run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":task,"goal":Uuid::new_v4()}),
         )
         .unwrap();
-        given.setup = Some(lina_core::goals::runtime::setup(Some(SHELL), None, None, None, None));
+        given.setup = Some(lina_core::goals::contract::runtime::setup(Some(SHELL), None, None, None, None));
         let folder = Folder::open(root, task).unwrap();
         let program = Path::new("/bin/sh");
         let first = observed(&given, &folder, tool, program, root, None).await.unwrap();
         assert_eq!(first.tool_version.as_deref(), Some("posix-sh"));
-        given.pinned = Some(lina_core::goals::runtime::Runtime {
+        given.pinned = Some(lina_core::goals::contract::runtime::Runtime {
             tool_version: None,
             ..first
         });
@@ -2404,7 +2406,7 @@ esac
         first.checkout(&given).await.unwrap();
         let commit = first.revision().await.unwrap();
         assert_eq!(commit, git(&["rev-parse", "HEAD"]));
-        given.pinned = Some(lina_core::goals::runtime::Runtime {
+        given.pinned = Some(lina_core::goals::contract::runtime::Runtime {
             node: lina_core::VERSION.into(),
             engine: None,
             kit: None,
@@ -2589,7 +2591,7 @@ esac
         if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
             return;
         }
-        let shell_tool = lina_core::goals::node_tools::TOOLS
+        let shell_tool = lina_core::goals::contract::node_tools::TOOLS
             .iter()
             .find(|t| t.name == SHELL)
             .expect("shell tool registered");
@@ -2725,7 +2727,7 @@ esac
         let cache_run_root = prepared_cache.run_root().to_path_buf();
         let shared_canonical = prepared_cache.shared_root().to_path_buf();
 
-        let shell_tool = lina_core::goals::node_tools::TOOLS
+        let shell_tool = lina_core::goals::contract::node_tools::TOOLS
             .iter()
             .find(|t| t.name == SHELL)
             .expect("shell tool registered");
@@ -3318,7 +3320,7 @@ esac
         );
 
         let node_root = base.join("node");
-        let shell_tool = lina_core::goals::node_tools::TOOLS
+        let shell_tool = lina_core::goals::contract::node_tools::TOOLS
             .iter()
             .find(|t| t.name == SHELL)
             .expect("shell tool registered");

@@ -1491,3 +1491,35 @@ async fn the_inactive_line_vectors_migration_keeps_existing_rows_and_drops_on_st
     eq! { (row_old.get::<_, i64>(0), row_old.get::<_, i64>(1)), (0, 0) };
     eq! { (row_live.get::<_, i64>(0), row_live.get::<_, i64>(1)), (1, 1) };
 }
+
+#[tokio::test]
+async fn the_world_events_migration_keeps_existing_world_rows_and_protects_new_tables() {
+    let (store, c) = store_below(&number_of("_world_events.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha'), ('beta', 'test-model', 'Beta');
+    INSERT INTO world.person (lina_agent, watch_agent, name) VALUES ('alpha', 'beta', 'Owner');" };
+    let agents_before: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(a) ORDER BY agent_id) FROM world.agents AS a" };
+    let person_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(p)) FROM world.person AS p" };
+
+    store.migrate("lina");
+
+    let agents_after: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(a) ORDER BY agent_id) FROM world.agents AS a" };
+    let person_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(p)) FROM world.person AS p" };
+    eq! { agents_after, agents_before };
+    eq! { person_after, person_before };
+
+    let rls_tables: Vec<(String, bool)> = rows! { c, "SELECT n.nspname || '.' || c.relname, c.relrowsecurity
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname || '.' || c.relname IN (
+            'memory.world_interpretations', 'world.shared_events', 'world.observations', 'world.posts'
+        )
+        ORDER BY 1" => |r| (r.get(0), r.get(1)) };
+    eq! { rls_tables, [
+        ("memory.world_interpretations".to_owned(), true),
+        ("world.observations".to_owned(), true),
+        ("world.posts".to_owned(), true),
+        ("world.shared_events".to_owned(), true),
+    ] };
+}
