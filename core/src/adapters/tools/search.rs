@@ -18,22 +18,19 @@ use crate::talk::Kind;
 const DEFAULT_LIMIT: i32 = 10;
 const MAX_LIMIT: i32 = 50;
 
+const TERM_MATCH: &str = "EXISTS (SELECT FROM unnest($1::text[]) AS word
+                  WHERE memory.term(word) <> '' AND strpos(memory.fold(hit.text), memory.term(word)) > 0)";
+
 const HITS: &str = "SELECT ref, kind, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), grade, text
     FROM memory.search($1, $2::text::vector, $3, $4) AS hit
-    WHERE $2 IS NULL OR hit.kind NOT IN ('msg', 'line', 'page', 'sum')
-       OR EXISTS (SELECT FROM unnest($1::text[]) AS word
-                  WHERE memory.term(word) <> '' AND strpos(memory.fold(hit.text), memory.term(word)) > 0)
+    WHERE $2 IS NULL OR hit.kind NOT IN ('line', 'page', 'sum')
+       OR {term_match}
        OR EXISTS (SELECT FROM {table} AS e
                   WHERE e.kind = hit.kind AND e.model = $3 AND e.item_id = CASE hit.kind
-                      WHEN 'msg' THEN (SELECT message_id FROM talk.messages WHERE uid = substr(hit.ref, 5))
                       WHEN 'page' THEN (SELECT page_id FROM memory.pages WHERE slug = substr(hit.ref, 6))
                       WHEN 'line' THEN substr(hit.ref, 6)::bigint
                       WHEN 'sum' THEN substr(hit.ref, 5)::bigint END
                     AND (e.embedding <=> $2::text::{column}) < 1)";
-
-const ORIGINS: &str = "SELECT 'msg:' || m.uid, concat(coalesce(m.author, m.speaker_ref, m.speaker),
-            CASE WHEN m.source = 'messages' THEN ' in ' || m.conversation_id END)
-        FROM talk.messages AS m WHERE m.uid = ANY($1)";
 
 const CHANNELS: &str =
     "SELECT ref, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), origin, excerpt
@@ -190,6 +187,7 @@ pub(super) async fn search(
         let embedding = embed.for_index(index);
         let width = embedding.index().width;
         let hits_sql = HITS
+            .replace("{term_match}", TERM_MATCH)
             .replace("{table}", width.table())
             .replace("{column}", width.column());
         let (vector, missing) = match embedding
@@ -213,9 +211,57 @@ pub(super) async fn search(
                 {
                     return Ok(None);
                 }
-                let hits = tx
+                let mut hits = tx
                     .query(&hits_sql, &[&terms, &vector, &model, &MAX_LIMIT])
                     .await?;
+                if let Some(vec_text) = vector.as_deref() {
+                    let msg_uids: Vec<&str> = hits
+                        .iter()
+                        .filter(|r| r.get::<_, &str>(1) == "msg")
+                        .filter_map(|r| r.get::<_, &str>(0).strip_prefix("msg:"))
+                        .collect();
+                    if !msg_uids.is_empty() {
+                        let id_by_uid: HashMap<String, i64> =
+                            crate::talk::queries::message_ids_by_uids(tx, &msg_uids)
+                                .await?
+                                .into_iter()
+                                .collect();
+                        let (mut msg_ids, mut msg_texts): (Vec<Option<i64>>, Vec<&str>) =
+                            (Vec::with_capacity(msg_uids.len()), Vec::with_capacity(msg_uids.len()));
+                        let mut kept_refs = Vec::with_capacity(msg_uids.len());
+                        for r in hits.iter().filter(|r| r.get::<_, &str>(1) == "msg") {
+                            let full_ref = r.get::<_, &str>(0);
+                            if let Some(uid) = full_ref.strip_prefix("msg:") {
+                                msg_ids.push(id_by_uid.get(uid).copied());
+                                msg_texts.push(r.get::<_, &str>(4));
+                                kept_refs.push(full_ref.to_owned());
+                            }
+                        }
+                        let filter_sql = "SELECT hit.pos FROM unnest($4::bigint[], $5::text[]) WITH ORDINALITY AS hit(item_id, text, pos)
+                            WHERE {term_match}
+                               OR EXISTS (SELECT FROM {table} AS e
+                                          WHERE e.kind = 'msg' AND e.model = $3 AND e.item_id = hit.item_id
+                                            AND (e.embedding <=> $2::text::{column}) < 1)"
+                            .replace("{term_match}", TERM_MATCH)
+                            .replace("{table}", width.table())
+                            .replace("{column}", width.column());
+                        let kept_pos: std::collections::HashSet<i64> = tx
+                            .query(&filter_sql, &[&terms, &vec_text, &model, &msg_ids, &msg_texts])
+                            .await?
+                            .into_iter()
+                            .map(|r| r.get(0))
+                            .collect();
+                        let kept: std::collections::HashSet<&str> = kept_refs
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| kept_pos.contains(&(*i as i64 + 1)))
+                            .map(|(_, r)| r.as_str())
+                            .collect();
+                        hits.retain(|r| {
+                            r.get::<_, &str>(1) != "msg" || kept.contains(r.get::<_, &str>(0))
+                        });
+                    }
+                }
                 let ids: Vec<i64> = hits.iter().filter_map(line_id).collect();
                 let mut lines: HashMap<i64, Line> = if ids.is_empty() {
                     HashMap::new()
@@ -246,10 +292,9 @@ pub(super) async fn search(
                 let origins: HashMap<String, String> = if uids.is_empty() {
                     HashMap::new()
                 } else {
-                    tx.query(ORIGINS, &[&uids])
+                    crate::talk::queries::message_origins(tx, &uids)
                         .await?
-                        .iter()
-                        .map(|r| (r.get(0), r.get(1)))
+                        .into_iter()
                         .collect()
                 };
                 Ok(Some((hits, lines, origins)))

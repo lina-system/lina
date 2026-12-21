@@ -3,10 +3,12 @@
  * normal completion, interruption (abort/SIGKILL), lingering background writers, subsequent-turn
  * readability, existing user files, and multi-session isolation.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test, vi } from "bun:test";
+import * as nodeFs from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { ArtifactManager } from "../../packages/coding-agent/src/session/artifacts";
 import { isOsScratchConfined, SessionFolderGuard, unlockSessionTree } from "../session-guard";
 
 const RAW = "RAW-SECRET-1144";
@@ -30,6 +32,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+	vi.restoreAllMocks();
 	await unlockSessionTree(engineHome);
 	await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
 });
@@ -442,6 +445,144 @@ describe("external command writes without OS sandboxing", () => {
 
 		expect(await listFiles(sessionFolder)).toEqual(["local/note.txt", "local/second.txt"]);
 		await guard.close();
+	});
+
+	test("re-locks, removes staged temp files, preserves modes, and releases the lease after a failed write", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-failed-write");
+		const localDir = path.join(sessionFolder, "local");
+		const existingPath = path.join(localDir, "0.log");
+		const scriptPath = path.join(localDir, "helper.sh");
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+		const artifacts = new ArtifactManager(
+			localDir,
+			sessionFolder,
+			undefined,
+			async text => text,
+			fn => guard.withWrite(fn),
+		);
+
+		await guard.withWrite(async () => {
+			await fs.mkdir(localDir, { recursive: true });
+			await Bun.write(existingPath, `${MASKED} original\n`);
+			await fs.chmod(existingPath, 0o600);
+			await Bun.write(scriptPath, "#!/bin/sh\necho ok\n");
+			await fs.chmod(scriptPath, 0o700);
+		});
+
+		await expect(
+			guard.withWrite(async () => {
+				throw new Error("boom-direct");
+			}),
+		).rejects.toThrow("boom-direct");
+
+		expect((await fs.lstat(sessionFolder)).mode & 0o777).toBe(0o500);
+		expect((await fs.lstat(localDir)).mode & 0o777).toBe(0o500);
+		expect((await fs.lstat(existingPath)).mode & 0o777).toBe(0o400);
+		expect((await fs.lstat(scriptPath)).mode & 0o777).toBe(0o500);
+
+		spyOn(nodeFs.promises, "rename").mockRejectedValueOnce(new Error("ENOSPC"));
+		await expect(artifacts.save(`${MASKED} failed-artifact`)).rejects.toThrow("ENOSPC");
+
+		expect((await fs.lstat(sessionFolder)).mode & 0o777).toBe(0o500);
+		expect((await fs.lstat(localDir)).mode & 0o777).toBe(0o500);
+		expect((await fs.lstat(existingPath)).mode & 0o777).toBe(0o400);
+		expect((await fs.lstat(scriptPath)).mode & 0o777).toBe(0o500);
+		expect(await Bun.file(existingPath).text()).toBe(`${MASKED} original\n`);
+		expect((await fs.readdir(localDir)).filter(name => name.includes(".tmp-"))).toEqual([]);
+
+		// Lease was released: a command enters promptly and cannot write, and a later save succeeds.
+		const lease = await guard.enterCommand();
+		try {
+			const writeAttempt = await runShell(`printf '${RAW}\\n' >> '${existingPath}'`);
+			expect(writeAttempt.exitCode).not.toBe(0);
+		} finally {
+			lease.release();
+		}
+
+		const id = await artifacts.save(`${MASKED} recovered\n`);
+		expect(id).toBeDefined();
+		expect(await Bun.file(path.join(localDir, `${id}.log`)).text()).toBe(`${MASKED} recovered\n`);
+		expect((await fs.lstat(path.join(localDir, `${id}.log`))).mode & 0o777).toBe(0o400);
+		await guard.close();
+		expect((await fs.lstat(scriptPath)).mode & 0o777).toBe(0o700);
+		expect((await fs.lstat(existingPath)).mode & 0o777).toBe(0o600);
+	});
+
+	test("waits to enter a queued command until an active write finishes and locks newly created files", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-queued-cmd");
+		const localDir = path.join(sessionFolder, "local");
+		const newSubdir = path.join(localDir, "nested");
+		const newFile = path.join(newSubdir, "created.log");
+		const newScript = path.join(newSubdir, "run.sh");
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+		const artifacts = new ArtifactManager(
+			localDir,
+			sessionFolder,
+			undefined,
+			async text => text,
+			fn => guard.withWrite(fn),
+		);
+		const events: string[] = [];
+
+		const writeStarted = Promise.withResolvers<void>();
+		const allowWriteFinish = Promise.withResolvers<void>();
+
+		const activeWrite = guard.withWrite(async () => {
+			events.push("write-start");
+			await fs.mkdir(newSubdir, { recursive: true });
+			await Bun.write(newFile, `${MASKED} created\n`);
+			await fs.chmod(newFile, 0o600);
+			await Bun.write(newScript, "#!/bin/sh\necho created-script\n");
+			await fs.chmod(newScript, 0o700);
+			writeStarted.resolve();
+			await allowWriteFinish.promise;
+			events.push("write-end");
+		});
+		await writeStarted.promise;
+
+		const queuedLease = guard.enterCommand().then(lease => {
+			events.push("cmd-acquired");
+			return lease;
+		});
+
+		await Bun.sleep(40);
+		expect(events).toEqual(["write-start"]);
+
+		allowWriteFinish.resolve();
+		await activeWrite;
+		const lease = await queuedLease;
+		try {
+			expect(events).toEqual(["write-start", "write-end", "cmd-acquired"]);
+			expect((await fs.lstat(newSubdir)).mode & 0o777).toBe(0o500);
+			expect((await fs.lstat(newFile)).mode & 0o777).toBe(0o400);
+			expect((await fs.lstat(newScript)).mode & 0o777).toBe(0o500);
+
+			const overwrite = await runShell(`printf '${RAW}\\n' >> '${newFile}'`);
+			const sibling = await runShell(`printf '${RAW}\\n' > '${newSubdir}/leak.txt'`);
+			const readCreated = await runShell(`cat '${newFile}'`);
+			const execCreated = await runShell(`'${newScript}'`);
+			expect(overwrite.exitCode).not.toBe(0);
+			expect(sibling.exitCode).not.toBe(0);
+			expect(readCreated.exitCode).toBe(0);
+			expect(readCreated.stdout).toBe(`${MASKED} created\n`);
+			expect(execCreated.exitCode).toBe(0);
+			expect(execCreated.stdout.trim()).toBe("created-script");
+		} finally {
+			lease.release();
+		}
+
+		// A newly saved artifact is locked to 0400 immediately on return.
+		const savedId = await artifacts.save(`${MASKED} artifact\n`);
+		expect(savedId).toBeDefined();
+		const savedPath = path.join(localDir, `${savedId}.log`);
+		expect((await fs.lstat(savedPath)).mode & 0o777).toBe(0o400);
+		expect(await Bun.file(savedPath).text()).toBe(`${MASKED} artifact\n`);
+
+		await guard.close();
+		expect((await fs.lstat(newSubdir)).mode & 0o777).toBe(0o700);
+		expect((await fs.lstat(newFile)).mode & 0o777).toBe(0o600);
+		expect((await fs.lstat(newScript)).mode & 0o777).toBe(0o700);
+		expect((await fs.lstat(savedPath)).mode & 0o777).toBe(0o600);
 	});
 
 	test("is a no-op when OS scratch confinement is already active", async () => {

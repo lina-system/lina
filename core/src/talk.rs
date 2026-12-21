@@ -20,16 +20,18 @@ pub mod kept;
 pub(crate) mod kinds;
 pub mod lines;
 pub(crate) mod lists;
-mod notice;
+pub(crate) mod notice;
 pub(crate) mod numbered;
 pub(crate) mod period;
 pub(crate) mod picture;
 pub mod point;
 pub mod presend;
+pub mod queries;
 pub(crate) mod queued_edit;
 pub(crate) mod records;
 pub(crate) mod references;
 pub(crate) mod repeats;
+pub(crate) mod routes;
 pub(crate) mod run;
 pub(crate) mod running;
 pub(crate) mod shells;
@@ -38,7 +40,9 @@ pub(crate) mod speech;
 pub(crate) mod split;
 pub(crate) mod steer;
 pub mod subagent;
+pub mod tool_calls;
 pub(crate) mod tool_notice;
+pub(crate) mod tools;
 pub(crate) mod transfer_show;
 
 pub(crate) use notice::notice_reference;
@@ -941,7 +945,7 @@ pub(crate) async fn admit_owner_turn(
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let reply = item.and_then(|_| input.view_reply());
-    let heard = todo::heard_marked(
+    let (went, answered) = todo::heard(
         tx,
         conversation,
         item,
@@ -949,8 +953,22 @@ pub(crate) async fn admit_owner_turn(
     )
     .await?;
     let mut native = native;
-    if heard.answered {
+    if !answered.is_empty() {
         native.get_or_insert_with(|| json!({}))["admission_effect"] = json!(true);
+    }
+    for (keeper, key, answer) in answered {
+        let act = match &key {
+            Some(crate::permissions::ask::todo::Key::Question {
+                kind: crate::permissions::ask::todo::Kind::Clarify,
+                conversation,
+                content_version,
+                secret: None,
+            }) => tool_calls::act_json(tx, *conversation, content_version)
+                .await?
+                .and_then(|v| serde_json::from_value(v).ok()),
+            _ => None,
+        };
+        crate::permissions::ask::grant::grant_act(tx, &keeper, key.as_ref(), &answer, act).await?;
     }
     let applied = match &input.numbered {
         Some(reply) => lists::heard(tx, agent, conversation, reply).await?,
@@ -960,8 +978,8 @@ pub(crate) async fn admit_owner_turn(
         Some(goal) => goal::admit_words(tx, &goal, row, id, input, native).await?,
         None => queue(tx, agent, row, conversation, id, Said::Owner(input), native).await?,
     };
-    if let Some(note) = todo::went_ahead_note(&heard.went) {
-        let ids: Vec<Uuid> = heard.went.iter().map(|w| w.todo.0).collect();
+    if let Some(note) = todo::went_ahead_note(&went) {
+        let ids: Vec<Uuid> = went.iter().map(|w| w.todo.0).collect();
         insert_note(tx, &turn, &note, json!({"went_ahead": ids})).await?;
     }
     if let Some(note) = applied {

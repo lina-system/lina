@@ -273,19 +273,6 @@ impl Todo {
 /// `$3` is NULL for a secret answer, which is never stored.
 const ANSWERED: &str = "UPDATE talk.tool_calls SET answer = $3, answered_at = $5
     WHERE conversation_id = $1 AND question ->> 'version' = $2 AND asked_at >= $4 AND answered_at IS NULL";
-const ASKED_IN: &str =
-    "SELECT DISTINCT conversation_id, question ->> 'kind', question ->> 'version'
-    FROM talk.tool_calls WHERE turn_id = $1 AND question IS NOT NULL AND answered_at IS NULL";
-const WITHDRAWN: &str = "SELECT calls.question ->> 'what'
-    FROM talk.turns AS mine
-        JOIN talk.turns AS stopped ON stopped.conversation_id = mine.conversation_id
-            AND stopped.seq < mine.seq AND stopped.state = 'interrupted'
-        JOIN talk.tool_calls AS calls ON calls.turn_id = stopped.turn_id
-    WHERE mine.turn_id = $1 AND calls.question IS NOT NULL AND calls.answered_at IS NULL
-        AND NOT EXISTS (SELECT FROM talk.turns AS later
-            WHERE later.conversation_id = mine.conversation_id AND later.seq > stopped.seq
-                AND later.seq < mine.seq AND later.state <> 'interrupted')
-    ORDER BY stopped.seq, calls.asked_at, calls.call_id";
 
 pub async fn answered(
     tx: &Transaction<'_>,
@@ -403,26 +390,21 @@ pub(crate) fn clarification(key: &str) -> bool {
 const OPEN_HERE: &str = "SELECT todo_id, once_key, options, recommend, shown_at IS NOT NULL, what, keeper
     FROM goals.todos WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
 
+pub(crate) type AnsweredCard = (AgentId, Option<Key>, String);
+
 async fn chat_answer(
     tx: &Transaction<'_>,
     row: &tokio_postgres::Row,
     answer: &str,
-) -> Result<bool, StoreError> {
+) -> Result<Option<AnsweredCard>, StoreError> {
     let todo = goals::TodoId(row.get(0));
     // A concurrent answer or timeout may have won since OPEN_HERE.
     if goals::todo_close(tx, todo, Some(answer), EndedBy::Person, None).await? {
         let keeper = AgentId::new(row.get::<_, &str>("keeper"));
         let key = Key::parse(row.get("once_key"));
-        super::grant::grant_act(tx, &keeper, key.as_ref(), answer).await?;
-        return Ok(true);
+        return Ok(Some((keeper, key, answer.to_owned())));
     }
-    Ok(false)
-}
-
-/// Outcome of [`heard_marked`]: cards that defaulted ahead and whether this message answered a card.
-pub struct Heard {
-    pub went: Vec<WentAhead>,
-    pub answered: bool,
+    Ok(None)
 }
 
 /// A question that went ahead on its recommendation when the person's next message did not answer it.
@@ -438,12 +420,12 @@ pub struct WentAhead {
 /// other message ends its wait: it goes ahead on its recommendation, which the turn is told. A judgement's card, an approval card, a
 /// secret's card and one not shown yet are left as they are: an approval card ends only on its own approve or reject
 /// (lina#772), whatever the message says or whichever card it replies to.
-pub async fn heard_marked(
+pub async fn heard(
     tx: &Transaction<'_>,
     conversation: Uuid,
     item: Option<Uuid>,
     words: &str,
-) -> Result<Heard, StoreError> {
+) -> Result<(Vec<WentAhead>, Vec<AnsweredCard>), StoreError> {
     let rows = tx.query(OPEN_HERE, &[&prefix(conversation)]).await?;
     let said = words.trim();
     let number = said.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
@@ -458,28 +440,25 @@ pub async fn heard_marked(
         options.into_iter().find(|option| option == said)
     };
     let shown_clarify = |r: &tokio_postgres::Row| r.get::<_, bool>(4) && clarification(r.get(1));
+    let mut answered = Vec::new();
     if let Some(id) = item
         && let Some(row) = rows
             .iter()
             .find(|r| shown_clarify(r) && r.get::<_, Uuid>(0) == id)
     {
         let answer = matches(row).unwrap_or_else(|| words.to_owned());
-        let answered = chat_answer(tx, row, &answer).await?;
-        return Ok(Heard {
-            went: Vec::new(),
-            answered,
-        });
+        answered.extend(chat_answer(tx, row, &answer).await?);
+        return Ok((Vec::new(), answered));
     }
     let labelled = rows
         .iter()
         .filter(|r| shown_clarify(r) && matches(r).is_some())
         .count();
     let mut went = Vec::new();
-    let mut answered = false;
     for r in rows.iter().filter(|r| shown_clarify(r)) {
         let todo = goals::TodoId(r.get(0));
         if let Some(answer) = matches(r).filter(|_| labelled == 1) {
-            answered |= chat_answer(tx, r, &answer).await?;
+            answered.extend(chat_answer(tx, r, &answer).await?);
         } else if goals::todo_default(tx, todo, goals::Ending::Heard)
             .await?
             .is_some()
@@ -491,7 +470,7 @@ pub async fn heard_marked(
             });
         }
     }
-    Ok(Heard { went, answered })
+    Ok((went, answered))
 }
 
 /// What the turn after a message that did not answer an open question is told about it.
@@ -512,34 +491,6 @@ pub fn went_ahead_note(went: &[WentAhead]) -> Option<String> {
             lines.join(" ")
         )
     })
-}
-
-/// Closes open to-dos from an interrupted turn so later answers cannot fire or grant.
-pub async fn withdraw(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
-    for asked in tx.query(ASKED_IN, &[&turn]).await? {
-        let (kind, version): (&str, &str) = (asked.get(1), asked.get(2));
-        let once_key = format!("{}{kind}:{version}", prefix(asked.get(0)));
-        for todo in goals::todos_raised(tx, &once_key).await? {
-            goals::todo_close(tx, todo, None, EndedBy::Core, None).await?;
-        }
-    }
-    Ok(())
-}
-
-pub async fn withdrawn(tx: &Transaction<'_>, turn: Uuid) -> Result<Option<String>, StoreError> {
-    let asked = tx.query(WITHDRAWN, &[&turn]).await?;
-    if asked.is_empty() {
-        return Ok(None);
-    }
-    let mut note = "The person stopped the turn while these questions were open, so they are withdrawn, no answer \
-                    to them will come, and their calls did not run. Do not ask them again unless the person brings \
-                    them up:"
-        .to_owned();
-    for row in &asked {
-        note.push_str("\n- ");
-        note.push_str(row.get(0));
-    }
-    Ok(Some(note))
 }
 
 pub(crate) fn sorted(value: &Value) -> Value {
