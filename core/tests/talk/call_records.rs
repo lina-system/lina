@@ -33,8 +33,8 @@ async fn call_rows(db: &Database) -> Vec<Value> {
     db_col(db, q).await
 }
 
-fn row(call: &str, tool: &str, turn: i64, asked: bool, answer: Option<&str>) -> Value {
-    json!({"call": call, "agent": "alpha", "tool": tool, "state": "done", "writes": false, "asked": asked, "answer": answer, "turn": turn})
+fn row(call: &str, tool: &str, turn: i64, writes: bool, asked: bool, answer: Option<&str>) -> Value {
+    json!({"call": call, "agent": "alpha", "tool": tool, "state": "done", "writes": writes, "asked": asked, "answer": answer, "turn": turn})
 }
 
 #[tokio::test]
@@ -75,7 +75,7 @@ async fn call_records_clarify_bash_and_secrets() {
                 && q["answered_by"] == "person"
                 && q["answered_at"].is_number()
         );
-        assert!(call_rows(&db).await == [row("call_clarify", "clarify", 0, true, Some("Friday"))]);
+        assert!(call_rows(&db).await == [row("call_clarify", "clarify", 0, true, true, Some("Friday"))]);
     }
     // 2. Bash approval card with reject; a chat message leaves the next approval card unanswered (lina#772).
     {
@@ -187,11 +187,11 @@ async fn call_records_clarify_bash_and_secrets() {
         assert!(
             call_rows(&db).await
                 == [
-                    row("call_add", "secrets", 0, false, None),
-                    row("call_change", "secrets", 0, false, None),
-                    row("call_delete", "secrets", 0, true, Some("approve")),
-                    row("call_kind", "kind", 0, false, None),
-                    row("call_again", "secrets", 1, false, None)
+                    row("call_add", "secrets", 0, true, false, None),
+                    row("call_change", "secrets", 0, true, false, None),
+                    row("call_delete", "secrets", 0, true, true, Some("approve")),
+                    row("call_kind", "kind", 0, true, false, None),
+                    row("call_again", "secrets", 1, true, false, None)
                 ]
         );
         lacks! { &db_one::<String>(&db, "SELECT string_agg(c::text, ' ') FROM talk.tool_calls c").await; SECRET };
@@ -285,8 +285,8 @@ async fn call_records_cut_off_and_repeated_ids() {
         assert!(
             call_rows(&db).await
                 == [
-                    row("call_list", "work_list", 0, false, None),
-                    row("call_list_dup1", "work_list", 0, false, None)
+                    row("call_list", "work_list", 0, false, false, None),
+                    row("call_list_dup1", "work_list", 0, false, false, None)
                 ]
         );
         let f2 = say(&core, "List it again.").await;
@@ -308,8 +308,8 @@ async fn call_records_cut_off_and_repeated_ids() {
         assert!(
             call_rows(&db).await
                 == [
-                    row("call_list", "work_list", 0, false, None),
-                    row("call_list_dup1", "work_list", 0, false, None)
+                    row("call_list", "work_list", 0, false, false, None),
+                    row("call_list_dup1", "work_list", 0, false, false, None)
                 ]
         );
     }

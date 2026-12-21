@@ -35,4 +35,7 @@ pub use talk::calculate;
 pub use talk::figures;
 pub use tools::RESULT_MAX;
 #[cfg(feature = "test-tools")]
-pub use {host::Host, tools::Tools};
+pub use {
+    host::{CallDispatch, Host},
+    tools::Tools,
+};

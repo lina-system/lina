@@ -95,6 +95,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             }, "action"),
             step: Step::Other,
             step_of: None,
+            mutating: true,
+            mutating_of: None,
             preview: Box::new(|args| {
                 let action = arg_str(args, "action");
                 args["title"].as_str().map_or_else(|| action.to_owned(), |t| format!("{action} {t}"))

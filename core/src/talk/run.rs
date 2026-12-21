@@ -866,6 +866,8 @@ pub async fn run(
                 scratch,
                 role: setup.role.clone(),
                 settling: std::sync::Mutex::default(),
+                staged_asks: std::sync::Mutex::default(),
+                mutations_blocked: std::sync::atomic::AtomicBool::new(false),
             };
             let mut c = Conversing {
                 services,

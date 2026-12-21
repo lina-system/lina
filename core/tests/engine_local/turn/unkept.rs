@@ -61,6 +61,8 @@ async fn deletion(name: &str, clarify: bool) {
         scratch: None,
         role: "planner".into(),
         settling: Default::default(),
+        staged_asks: Default::default(),
+        mutations_blocked: Default::default(),
     };
     let attempt = async |id: &str| {
         let ask = serde_json::from_value(command(id, text)).unwrap();
