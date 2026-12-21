@@ -1309,3 +1309,213 @@ async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_withou
         after_new.direct_event_count => 2;
     }
 }
+
+async fn wait_until_lock_waiting(observer: &Client, backend_pid: i32) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let waiting: bool = one(
+            observer,
+            "SELECT coalesce((SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = $1), false)",
+            &[&backend_pid],
+        )
+        .await;
+        if waiting {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "backend {backend_pid} never waited on a lock"
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn concurrent_world_writers_serialize_without_engine_state_deadlock() {
+    let (db, observer) = open_owner("world_friendships_concurrent_writers").await;
+    seed_agents(&observer, &["alpha", "beta", "gamma"]).await;
+    let (owner_store, app_store) = stores(&db).await;
+
+    let mut setup_conn = owner_store.client().await.unwrap();
+    let setup_tx = setup_conn.transaction().await.unwrap();
+    let state = friendships::set_enabled(&setup_tx, true, Some("2026-12-01T08:00:00Z"))
+        .await
+        .unwrap();
+    let seed = friendships::record_private_exchange(
+        &setup_tx,
+        Some(state.generation),
+        &exchange(
+            "2026-12-01T08:30:00Z",
+            &["alpha", "beta"],
+            "seed_chat",
+            "Seeded exchange for concurrent heard/post writers.",
+            None,
+            &[
+                ("alpha", "Alpha witnessed the seed chat."),
+                ("beta", "Beta witnessed the seed chat."),
+            ],
+        ),
+        &[],
+    )
+    .await
+    .unwrap();
+    let seed_obs_alpha = seed.event.observation_ids[0];
+    let seed_post = events::publish_post(
+        &setup_tx,
+        None,
+        seed.event.event_id,
+        seed.event.revision,
+        "alpha",
+        "Quiet morning note.",
+        Some("2026-12-01T08:40:00Z"),
+    )
+    .await
+    .unwrap();
+    setup_tx.commit().await.unwrap();
+    drop(setup_conn);
+
+    // Force the exact interleaving from Codex 4997710595: tx1 acquires the active-generation lock
+    // and the graph advisory lock, tx2 starts record_private_exchange and waits on a lock, then
+    // tx1 calls world.advance_processed_at before committing.
+    let mut c1 = owner_store.client().await.unwrap();
+    let mut c2 = owner_store.client().await.unwrap();
+    let c2_pid: i32 = c2
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+
+    let tx1 = c1.transaction().await.unwrap();
+    tx1.execute(
+        "SELECT world.require_active_generation($1, '2026-12-01T09:00:00Z'::timestamptz)",
+        &[&state.generation],
+    )
+    .await
+    .unwrap();
+    tx1.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('world.shared_events.graph', 0))",
+        &[],
+    )
+    .await
+    .unwrap();
+
+    let generation = state.generation;
+    let writer2 = tokio::spawn(async move {
+        let tx2 = c2.transaction().await.unwrap();
+        friendships::record_private_exchange(
+            &tx2,
+            Some(generation),
+            &exchange(
+                "2026-12-01T09:05:00Z",
+                &["alpha", "beta"],
+                "concurrent_exchange",
+                "Second concurrent exchange.",
+                None,
+                &[
+                    ("alpha", "Alpha joined the second chat."),
+                    ("beta", "Beta joined the second chat."),
+                ],
+            ),
+            &[update(
+                "alpha",
+                "beta",
+                Effect::Closer,
+                "Second chat went smoothly.",
+            )],
+        )
+        .await
+        .unwrap();
+        tx2.commit().await.unwrap();
+    });
+
+    wait_until_lock_waiting(&observer, c2_pid).await;
+    tx1.execute(
+        "SELECT world.advance_processed_at('2026-12-01T09:00:00Z'::timestamptz)",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx1.commit().await.unwrap();
+    writer2.await.unwrap();
+    drop(c1);
+
+    // Concurrent heard-account and post-read writers also serialize cleanly without deadlock.
+    let mut ch = owner_store.client().await.unwrap();
+    let mut cp = owner_store.client().await.unwrap();
+    let heard_task = async move {
+        let tx = ch.transaction().await.unwrap();
+        friendships::record_heard_signal(
+            &tx,
+            Some(generation),
+            &HeardSignal {
+                listener_agent: "gamma",
+                peer_agent: "alpha",
+                source_observation_id: seed_obs_alpha,
+                allowed_detail: "Alpha mentioned the quiet morning.",
+                effect: Effect::Closer,
+                note: "Heard alpha's allowed note.",
+                observed_at_rfc3339: Some("2026-12-01T09:10:00Z"),
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    };
+    let post_task = async move {
+        let tx = cp.transaction().await.unwrap();
+        friendships::record_post_read_signal(
+            &tx,
+            Some(generation),
+            &PostReadSignal {
+                reader_agent: "beta",
+                post_id: seed_post,
+                effect: Effect::Closer,
+                note: "Read alpha's morning note.",
+                read_at_rfc3339: Some("2026-12-01T09:15:00Z"),
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    };
+    tokio::join!(heard_task, post_task);
+
+    let alpha_row = app_store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            friendships::list_for_agent(tx).await
+        })
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let gamma_row = app_store
+        .scoped(&AgentId::new("gamma"), async |tx| {
+            friendships::list_for_agent(tx).await
+        })
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let beta_row = app_store
+        .scoped(&AgentId::new("beta"), async |tx| {
+            friendships::list_for_agent(tx).await
+        })
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let mut check_conn = owner_store.client().await.unwrap();
+    let final_state_tx = check_conn.transaction().await.unwrap();
+    let final_state = friendships::engine_state(&final_state_tx).await.unwrap();
+    final_state_tx.rollback().await.unwrap();
+
+    check! {
+        alpha_row.direct_event_count => 1;
+        alpha_row.stance => Stance::Familiar;
+        gamma_row.indirect_event_count => 1;
+        gamma_row.stance => Stance::Familiar;
+        beta_row.indirect_event_count => 1;
+        beta_row.stance => Stance::Familiar;
+        final_state.last_processed_at.as_deref() => Some("2026-12-01T09:15:00Z");
+    }
+}

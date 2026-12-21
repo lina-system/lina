@@ -165,8 +165,9 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION world.set_enabled(boolean, timestamptz) FROM PUBLIC, lina_app;
 
--- Serializes World social writes against world.set_enabled (lock order: engine_state -> events ->
--- observations -> friendship_events -> friendships).
+-- Serializes World social writes against world.set_enabled and each other (lock order:
+-- engine_state FOR UPDATE -> events -> observations -> friendship_events -> friendships) so
+-- advance_processed_at never deadlocks upgrading a shared row lock.
 CREATE FUNCTION world.require_active_generation(
     p_expected_generation bigint,
     p_occurred_at timestamptz
@@ -178,7 +179,7 @@ BEGIN
     SELECT s.* INTO v_row
     FROM world.engine_state AS s
     WHERE s.singleton = 1
-    FOR SHARE;
+    FOR UPDATE;
 
     IF NOT FOUND OR NOT v_row.enabled THEN
         RAISE EXCEPTION 'world simulation is disabled'
