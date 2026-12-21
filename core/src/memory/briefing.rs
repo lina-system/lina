@@ -926,8 +926,8 @@ fn parse_bound(s: &str) -> Option<RuleClaim<'_>> {
         (" over ", false),
         (" above ", false),
         (" more than ", false),
-        (" at least ", true),
         (" of at least ", true),
+        (" at least ", true),
         (" no less than ", true),
         (" minimum ", true),
     ] {
@@ -1377,6 +1377,19 @@ mod tests {
                 "For this goal, keep every draft under a page.",
                 "Never write drafts with emojis.",
             ]
+        );
+
+        let of_at_least = settle_rules(vec![
+            entry(0, 1, "For this goal, keep drafts under a page."),
+            entry(1, 2, "Always write drafts of at least two pages."),
+        ]);
+        let of_at_least_words: Vec<&str> = of_at_least
+            .iter()
+            .map(|e| e.receipt.words.as_str())
+            .collect();
+        assert_eq!(
+            of_at_least_words,
+            vec!["For this goal, keep drafts under a page."]
         );
     }
 
