@@ -3648,3 +3648,237 @@ async fn forget_line_sliced_inside_header_redacts_embedded_header_and_keeps_next
     lacks! { &stored_msg; GONE_LEAD, GONE_FAKE_TAIL, SECOND_LEAD, SECOND_FAKE_TAIL };
     has! { &stored_msg; FACT_KEPT };
 }
+
+#[tokio::test]
+async fn forget_concurrent_lines_in_same_conv_do_not_deadlock() {
+    const FACT_A: &str = "Rowan keeps amber buoys in cove A.";
+    const FACT_B: &str = "Rowan keeps cobalt buoys in cove B.";
+    let (db, _, _) = start_agents("talk_forget_conv_deadlock", &["alpha", "beta"], vec![]);
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-a', '*', 'concept', 'Cove A', ''),
+                ('page-b', '*', 'concept', 'Cove B', '')",
+        &[],
+    )
+    .await;
+    let line_a = line(&db, "page-a", "agent", FACT_A).await;
+    let line_b = line(&db, "page-b", "agent", FACT_B).await;
+
+    let (_, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search_part", search {"query": "amber"}),
+            says("Found A."),
+        },
+    );
+    say_ok(&core, "Search amber.").await;
+    drop(core);
+
+    let (_, core2) = run(
+        &db,
+        rs! {
+            rcall!("call_search_both", search {"query": "buoys"}),
+            says("Found both."),
+        },
+    );
+    say_ok(&core2, "Search buoys.").await;
+    drop(core2);
+
+    let m1_id: i64 = db_one(
+        &db,
+        "SELECT message_id FROM talk.messages WHERE tool_call_id = 'call_search_part'",
+    )
+    .await;
+    let m2_id: i64 = db_one(
+        &db,
+        "SELECT message_id FROM talk.messages WHERE tool_call_id = 'call_search_both'",
+    )
+    .await;
+    assert!(m1_id < m2_id);
+    let m1_before: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE message_id = $1",
+        &[&m1_id],
+    )
+    .await;
+    let m2_before: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE message_id = $1",
+        &[&m2_id],
+    )
+    .await;
+    has! { &m1_before; FACT_A };
+    lacks! { &m1_before; FACT_B };
+    has! { &m2_before; FACT_A, FACT_B };
+
+    let setup = owner(&db).await;
+    let mut orders = Vec::new();
+    for (agent, target) in [("alpha", line_a), ("beta", line_b)] {
+        setup
+            .execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, $2, 'app', 'sys')
+                 ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
+                &[&uuid::Uuid::new_v4(), &agent],
+            )
+            .await
+            .unwrap();
+        let conv_id: uuid::Uuid = setup
+            .query_one(
+                "SELECT conversation_id FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'",
+                &[&agent],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let turn_id = uuid::Uuid::new_v4();
+        setup
+            .execute(
+                "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                 VALUES ($1, $2, $3, 'running', 'test-model', 'medium')",
+                &[&turn_id, &agent, &conv_id],
+            )
+            .await
+            .unwrap();
+        let text = format!("Forget line:{target}.");
+        let msg_id: i64 = setup
+            .query_one(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+                 VALUES ($1, 'agent', $2, $3, $3, $4, 'user', 'owner', 'owner', 'agent', $5, encode(sha256(convert_to($5, 'UTF8')), 'hex'), now())
+                 RETURNING message_id",
+                &[&format!("owner:{agent}:{target}"), &agent, &conv_id.to_string(), &turn_id, &text],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        orders.push(msg_id);
+    }
+
+    setup
+        .batch_execute(
+            "CREATE FUNCTION public.pause_alpha_conv_update() RETURNS trigger
+                 LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF current_setting('lina.agent_id', true) = 'alpha' THEN
+                     PERFORM pg_advisory_lock_shared(91773);
+                     PERFORM pg_advisory_unlock_shared(91773);
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER pause_alpha_conv_update_trg
+                 AFTER UPDATE ON talk.conversations
+                 FOR EACH ROW EXECUTE FUNCTION public.pause_alpha_conv_update();",
+        )
+        .await
+        .unwrap();
+
+    let blocker = owner(&db).await;
+    let watcher = owner(&db).await;
+    let c1 = owner(&db).await;
+    let c2 = owner(&db).await;
+    blocker
+        .execute("SELECT pg_advisory_lock(91773)", &[])
+        .await
+        .unwrap();
+
+    let order_a = orders[0];
+    let t1 = tokio::spawn(async move {
+        c1.batch_execute(
+            "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+        )
+        .await
+        .unwrap();
+        let res = c1
+            .query_one(
+                "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+                &[&line_a, &order_a],
+            )
+            .await
+            .map(|r| r.get::<_, String>(0));
+        if res.is_ok() {
+            c1.batch_execute("COMMIT").await.unwrap();
+        } else {
+            let _ = c1.batch_execute("ROLLBACK").await;
+        }
+        res
+    });
+
+    until("alpha paused after updating conversation row", || async {
+        let waiting: i64 = watcher
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database()
+                     AND wait_event_type = 'Lock'
+                     AND wait_event = 'advisory'
+                     AND query LIKE '%forget_line%'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        (waiting >= 1).then_some(())
+    })
+    .await;
+
+    let order_b = orders[1];
+    let t2 = tokio::spawn(async move {
+        c2.batch_execute(
+            "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'beta', true);",
+        )
+        .await
+        .unwrap();
+        let res = c2
+            .query_one(
+                "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+                &[&line_b, &order_b],
+            )
+            .await
+            .map(|r| r.get::<_, String>(0));
+        if res.is_ok() {
+            c2.batch_execute("COMMIT").await.unwrap();
+        } else {
+            let _ = c2.batch_execute("ROLLBACK").await;
+        }
+        res
+    });
+
+    until("beta blocked on lock held by alpha", || async {
+        let waiting: i64 = watcher
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database()
+                     AND wait_event_type = 'Lock'
+                     AND query LIKE '%forget_line%'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        (waiting >= 2).then_some(())
+    })
+    .await;
+
+    blocker
+        .execute("SELECT pg_advisory_unlock(91773)", &[])
+        .await
+        .unwrap();
+
+    assert_eq!(t1.await.unwrap().unwrap(), "forgotten");
+    assert_eq!(t2.await.unwrap().unwrap(), "forgotten");
+
+    let m1_after: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE message_id = $1",
+        &[&m1_id],
+    )
+    .await;
+    let m2_after: String = q1(
+        &db,
+        "SELECT content FROM talk.messages WHERE message_id = $1",
+        &[&m2_id],
+    )
+    .await;
+    lacks! { &m1_after; FACT_A };
+    lacks! { &m2_after; FACT_A, FACT_B };
+}

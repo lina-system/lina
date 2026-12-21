@@ -2158,17 +2158,27 @@ DECLARE
     orig_contents jsonb := '{}'::jsonb;
     orig_bounds jsonb := '{}'::jsonb;
     update_bounds jsonb := '{}'::jsonb;
+    conv_seqs jsonb := '{}'::jsonb;
+    touched_msgs jsonb := '{}'::jsonb;
+    conv_key text;
+    conv_min_seq bigint;
+    tmsg jsonb;
+    tmsg_key text;
+    tmsg_base text;
+    tmsg_new text;
+    tmsg_call_id text;
+    tmsg_tool_name text;
+    tmsg_bound jsonb;
+    tmsg_comp integer;
+    tmsg_starts integer[];
     bound_obj jsonb;
     bound_compiled_chars integer;
     bound_entry_starts integer[];
     shifted_bounds jsonb;
     new_comp_chars integer;
     bound_val jsonb;
-    orig_sl jsonb := '{}'::jsonb;
     msg_id_key text;
     base_content text;
-    sl_key text;
-    base_sl text;
     needles text[];
     cand_ids bigint[];
     cand_id bigint;
@@ -2211,8 +2221,17 @@ BEGIN
                 WHERE strpos(m.content, needle) > 0
             );
 
-        -- Lock each candidate tool message in ascending message_id order before reading its content
-        -- so concurrent forgets on different targets sharing one search result cannot clobber each other.
+        -- Pre-lock every candidate tool message in ascending message_id order before touching any
+        -- message or conversation row so concurrent forgets on different targets cannot deadlock.
+        PERFORM m.message_id
+        FROM talk.messages AS m
+        WHERE m.message_id = ANY(cand_ids)
+            AND m.role = 'tool'
+            AND m.tool_name IN ('search', 'open')
+            AND m.forgotten_at IS NULL
+        ORDER BY m.message_id
+        FOR UPDATE OF m;
+
         FOREACH cand_id IN ARRAY cand_ids LOOP
             SELECT m.message_id, m.uid, m.content, m.conversation_id AS msg_conversation_id,
                    m.turn_id AS msg_turn_id, m.tool_call_id, m.tool_name, t.turn_id, t.conversation_id, t.seq
@@ -2346,10 +2365,32 @@ BEGIN
                 CONTINUE;
             END IF;
 
-            UPDATE talk.conversations AS c
-            SET summary = CASE WHEN c.after_turn IS NOT NULL AND msg_row.seq <= c.after_turn THEN NULL ELSE c.summary END,
-                stale = true
-            WHERE c.conversation_id = msg_row.conversation_id;
+            -- Defer conversation and session_lines writes until all message locks across all passes
+            -- are held, then apply them in ascending conversation_id order to prevent lock cycles.
+            conv_key := msg_row.conversation_id::text;
+            IF conv_seqs ? conv_key THEN
+                conv_seqs := jsonb_set(
+                    conv_seqs,
+                    ARRAY[conv_key],
+                    to_jsonb(least((conv_seqs ->> conv_key)::bigint, msg_row.seq::bigint)),
+                    true
+                );
+            ELSE
+                conv_seqs := jsonb_set(conv_seqs, ARRAY[conv_key], to_jsonb(msg_row.seq::bigint), true);
+            END IF;
+
+            touched_msgs := jsonb_set(
+                touched_msgs,
+                ARRAY[msg_id_key],
+                jsonb_build_object(
+                    'id', msg_row.message_id,
+                    'conv', conv_key,
+                    'call_id', msg_row.tool_call_id,
+                    'tool_name', msg_row.tool_name,
+                    'new_content', new_content
+                ),
+                true
+            );
 
             SELECT coalesce(array_agg('sum:' || id), '{}') INTO withdrawn_sums
             FROM unnest(memory.withdraw_summaries_returning(msg_row.turn_id)) AS id;
@@ -2359,87 +2400,6 @@ BEGIN
                     SELECT s FROM unnest(withdrawn_sums) AS s
                     WHERE NOT (s = ANY(gone_sums)) AND NOT (s = ANY(new_sums))
                 );
-            END IF;
-
-            IF EXISTS (
-                SELECT 1 FROM talk.turns AS rt
-                WHERE rt.conversation_id = msg_row.conversation_id AND rt.state = 'running'
-            ) THEN
-                DELETE FROM talk.session_lines AS sl
-                WHERE sl.conversation_id = msg_row.conversation_id
-                    AND sl.line LIKE '%compaction%'
-                    AND talk.try_jsonb(sl.line) ->> 'type' = 'compaction';
-
-                IF msg_row.tool_call_id IS NOT NULL AND msg_row.tool_name IS NOT NULL THEN
-                    FOR sl_row IN
-                        SELECT sl.seq, sl.line
-                        FROM talk.session_lines AS sl
-                        WHERE sl.conversation_id = msg_row.conversation_id
-                            AND sl.line LIKE '%toolResult%'
-                            AND talk.try_jsonb(sl.line) ->> 'type' = 'message'
-                            AND talk.try_jsonb(sl.line) #>> '{message,role}' = 'toolResult'
-                            AND talk.try_jsonb(sl.line) #>> '{message,toolCallId}' = msg_row.tool_call_id
-                            AND talk.try_jsonb(sl.line) #>> '{message,toolName}' = msg_row.tool_name
-                    LOOP
-                        sl_doc := sl_row.line::jsonb;
-                        sl_text := coalesce((
-                            SELECT string_agg(p ->> 'text', E'\n')
-                            FROM jsonb_array_elements(
-                                CASE WHEN jsonb_typeof(sl_doc #> '{message,content}') = 'array'
-                                     THEN sl_doc #> '{message,content}' ELSE '[]'::jsonb END
-                            ) AS p
-                            WHERE p ->> 'type' = 'text' AND p ? 'text'
-                        ), '');
-                        sl_key := msg_row.conversation_id::text || ':' || sl_row.seq::text;
-                        base_sl := CASE WHEN orig_sl ? sl_key THEN orig_sl ->> sl_key ELSE sl_text END;
-                        IF base_sl = base_content THEN
-                            sl_redacted := new_content;
-                        ELSE
-                            sl_spans := talk.collect_redaction_spans(
-                                base_sl, gone_lines, gone_spans, gone_pages,
-                                cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, orig_map,
-                                bound_compiled_chars, bound_entry_starts
-                            );
-                            IF sl_spans IS NOT NULL THEN
-                                sl_redacted := talk.apply_text_spans(base_sl, sl_spans);
-                            ELSE
-                                sl_redacted := talk.redact_tool_json(
-                                    base_sl, gone_lines, gone_spans, gone_pages,
-                                    cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs,
-                                    bound_compiled_chars, bound_entry_starts
-                                );
-                            END IF;
-                        END IF;
-                        IF sl_redacted IS DISTINCT FROM sl_text THEN
-                            IF NOT (orig_sl ? sl_key) THEN
-                                orig_sl := jsonb_set(orig_sl, ARRAY[sl_key], to_jsonb(base_sl), true);
-                            END IF;
-                            UPDATE talk.session_lines
-                            SET line = (jsonb_set(
-                                sl_doc,
-                                '{message,content}',
-                                jsonb_build_array(jsonb_build_object('type', 'text', 'text', sl_redacted)),
-                                true
-                            ) #- '{message,details}')::text
-                            WHERE conversation_id = msg_row.conversation_id AND seq = sl_row.seq;
-                        ELSIF talk.try_jsonb(sl_text) IS NULL AND sl_text <> new_content THEN
-                            IF NOT (orig_sl ? sl_key) THEN
-                                orig_sl := jsonb_set(orig_sl, ARRAY[sl_key], to_jsonb(base_sl), true);
-                            END IF;
-                            UPDATE talk.session_lines
-                            SET line = (jsonb_set(
-                                sl_doc,
-                                '{message,content}',
-                                jsonb_build_array(jsonb_build_object('type', 'text', 'text', new_content)),
-                                true
-                            ) #- '{message,details}')::text
-                            WHERE conversation_id = msg_row.conversation_id AND seq = sl_row.seq;
-                        END IF;
-                    END LOOP;
-                END IF;
-            ELSE
-                DELETE FROM talk.session_lines AS sl
-                WHERE sl.conversation_id = msg_row.conversation_id;
             END IF;
         END LOOP;
 
@@ -2452,7 +2412,112 @@ BEGIN
         needles := new_sums || new_msgs;
     END LOOP;
 
-    FOR bound_val IN SELECT value FROM jsonb_each(update_bounds) LOOP
+    FOR conv_key, conv_min_seq IN
+        SELECT key, value::bigint FROM jsonb_each_text(conv_seqs) ORDER BY key ASC
+    LOOP
+        UPDATE talk.conversations AS c
+        SET summary = CASE WHEN c.after_turn IS NOT NULL AND conv_min_seq <= c.after_turn THEN NULL ELSE c.summary END,
+            stale = true
+        WHERE c.conversation_id = conv_key::uuid;
+
+        IF EXISTS (
+            SELECT 1 FROM talk.turns AS rt
+            WHERE rt.conversation_id = conv_key::uuid AND rt.state = 'running'
+        ) THEN
+            DELETE FROM talk.session_lines AS sl
+            WHERE sl.conversation_id = conv_key::uuid
+                AND sl.line LIKE '%compaction%'
+                AND talk.try_jsonb(sl.line) ->> 'type' = 'compaction';
+
+            FOR tmsg IN
+                SELECT value
+                FROM jsonb_each(touched_msgs)
+                WHERE value ->> 'conv' = conv_key
+                    AND jsonb_typeof(value -> 'call_id') = 'string'
+                    AND jsonb_typeof(value -> 'tool_name') = 'string'
+                ORDER BY (value ->> 'id')::bigint ASC
+            LOOP
+                tmsg_key := tmsg ->> 'id';
+                tmsg_base := orig_contents ->> tmsg_key;
+                tmsg_new := tmsg ->> 'new_content';
+                tmsg_call_id := tmsg ->> 'call_id';
+                tmsg_tool_name := tmsg ->> 'tool_name';
+                tmsg_bound := orig_bounds -> tmsg_key;
+                tmsg_comp := CASE WHEN jsonb_typeof(tmsg_bound -> 'compiled_chars') = 'number'
+                                  THEN (tmsg_bound ->> 'compiled_chars')::integer ELSE NULL END;
+                tmsg_starts := CASE WHEN jsonb_typeof(tmsg_bound -> 'entry_starts') = 'array'
+                                    THEN ARRAY(SELECT x::integer FROM jsonb_array_elements_text(tmsg_bound -> 'entry_starts') AS x)
+                                    ELSE NULL END;
+
+                FOR sl_row IN
+                    SELECT sl.seq, sl.line
+                    FROM talk.session_lines AS sl
+                    WHERE sl.conversation_id = conv_key::uuid
+                        AND sl.line LIKE '%toolResult%'
+                        AND talk.try_jsonb(sl.line) ->> 'type' = 'message'
+                        AND talk.try_jsonb(sl.line) #>> '{message,role}' = 'toolResult'
+                        AND talk.try_jsonb(sl.line) #>> '{message,toolCallId}' = tmsg_call_id
+                        AND talk.try_jsonb(sl.line) #>> '{message,toolName}' = tmsg_tool_name
+                    ORDER BY sl.seq ASC
+                LOOP
+                    sl_doc := sl_row.line::jsonb;
+                    sl_text := coalesce((
+                        SELECT string_agg(p ->> 'text', E'\n')
+                        FROM jsonb_array_elements(
+                            CASE WHEN jsonb_typeof(sl_doc #> '{message,content}') = 'array'
+                                 THEN sl_doc #> '{message,content}' ELSE '[]'::jsonb END
+                        ) AS p
+                        WHERE p ->> 'type' = 'text' AND p ? 'text'
+                    ), '');
+                    IF sl_text = tmsg_base THEN
+                        sl_redacted := tmsg_new;
+                    ELSE
+                        sl_spans := talk.collect_redaction_spans(
+                            sl_text, gone_lines, gone_spans, gone_pages,
+                            cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs, orig_map,
+                            tmsg_comp, tmsg_starts
+                        );
+                        IF sl_spans IS NOT NULL THEN
+                            sl_redacted := talk.apply_text_spans(sl_text, sl_spans);
+                        ELSE
+                            sl_redacted := talk.redact_tool_json(
+                                sl_text, gone_lines, gone_spans, gone_pages,
+                                cleared_pages, touched_pages, gone_entries, gone_sums, gone_msgs,
+                                tmsg_comp, tmsg_starts
+                            );
+                        END IF;
+                    END IF;
+                    IF sl_redacted IS DISTINCT FROM sl_text THEN
+                        UPDATE talk.session_lines
+                        SET line = (jsonb_set(
+                            sl_doc,
+                            '{message,content}',
+                            jsonb_build_array(jsonb_build_object('type', 'text', 'text', sl_redacted)),
+                            true
+                        ) #- '{message,details}')::text
+                        WHERE conversation_id = conv_key::uuid AND seq = sl_row.seq;
+                    ELSIF talk.try_jsonb(sl_text) IS NULL AND sl_text <> tmsg_new THEN
+                        UPDATE talk.session_lines
+                        SET line = (jsonb_set(
+                            sl_doc,
+                            '{message,content}',
+                            jsonb_build_array(jsonb_build_object('type', 'text', 'text', tmsg_new)),
+                            true
+                        ) #- '{message,details}')::text
+                        WHERE conversation_id = conv_key::uuid AND seq = sl_row.seq;
+                    END IF;
+                END LOOP;
+            END LOOP;
+        ELSE
+            DELETE FROM talk.session_lines AS sl
+            WHERE sl.conversation_id = conv_key::uuid;
+        END IF;
+    END LOOP;
+
+    FOR bound_val IN
+        SELECT value FROM jsonb_each(update_bounds)
+        ORDER BY value ->> 'conv', value ->> 'turn', value ->> 'call'
+    LOOP
         UPDATE talk.page_open_bounds
         SET compiled_chars = (bound_val ->> 'compiled_chars')::integer,
             entry_starts = CASE WHEN jsonb_typeof(bound_val -> 'entry_starts') = 'array'
