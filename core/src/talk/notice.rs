@@ -4,9 +4,9 @@ use serde_json::Value;
 use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
-use crate::events;
 use crate::outgoing::{self, NewOutgoing, OutgoingError};
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::{events, goals};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoticeId(pub Uuid);
@@ -39,24 +39,22 @@ async fn lock_exec_event(
 
 const ADD: &str = "INSERT INTO talk.notices (notice_id, agent, kind, data, sentence, item_id)
     VALUES ($1, $2, $3, $4, $5, $6)";
-/// Claims owed notices (`sentence = ''`), skipping goals with queued/running turns so session requests run first.
-const OWED: &str = "UPDATE talk.notices n SET sentence = ''
-    WHERE n.agent = $1 AND n.sentence IS NULL
-      AND NOT EXISTS (SELECT FROM goals.goals g JOIN talk.turns t ON t.conversation_id = g.conversation_id
-                      WHERE g.goal_id = n.item_id AND t.state IN ('queued', 'running'))
-    RETURNING n.notice_id, n.kind, n.data,
-        (SELECT g.title FROM goals.goals g WHERE g.goal_id = n.item_id),
+const UNCLAIMED: &str = "SELECT n.notice_id, n.kind, n.data, n.item_id,
         (SELECT left(m.content, 300) FROM talk.messages m
              JOIN talk.conversations c ON m.conversation_id = c.conversation_id::text
          WHERE c.agent_id = n.agent AND c.kind = 'app' AND m.role = 'user' AND m.speaker = 'owner'
-         ORDER BY m.message_id DESC LIMIT 1)";
+         ORDER BY m.message_id DESC LIMIT 1)
+    FROM talk.notices n
+    WHERE n.agent = $1 AND n.sentence IS NULL";
+const TURN_ACTIVE: &str = "SELECT EXISTS (SELECT FROM talk.turns
+    WHERE conversation_id = $1 AND state IN ('queued', 'running'))";
+const CLAIM: &str = "UPDATE talk.notices SET sentence = ''
+    WHERE notice_id = ANY($1) AND sentence IS NULL RETURNING notice_id";
 const SAY: &str = "UPDATE talk.notices SET sentence = $2 WHERE notice_id = $1 AND sentence = ''";
-const REFERENCE_OF: &str = "SELECT coalesce(
-    (SELECT g.title FROM goals.goals g WHERE g.goal_id = $1),
-    (SELECT left(m.content, 300) FROM talk.messages m
+const LAST_OWNER_WORDS: &str = "SELECT left(m.content, 300) FROM talk.messages m
          JOIN talk.conversations c ON m.conversation_id = c.conversation_id::text
-     WHERE c.agent_id = $2 AND c.kind = 'app' AND m.role = 'user' AND m.speaker = 'owner'
-     ORDER BY m.message_id DESC LIMIT 1), '')";
+     WHERE c.agent_id = $1 AND c.kind = 'app' AND m.role = 'user' AND m.speaker = 'owner'
+     ORDER BY m.message_id DESC LIMIT 1";
 const READ: &str =
     "UPDATE talk.notices SET read_at = now() WHERE notice_id = $1 AND read_at IS NULL";
 /// Aliases target so subquery scans the full table, including same-`at` notices.
@@ -96,10 +94,16 @@ pub(crate) async fn notice_reference(
     item: Option<Uuid>,
     agent: &AgentId,
 ) -> Result<String, StoreError> {
+    if let Some(goal_id) = item
+        && let Some(goal) = goals::session::of_goal(transaction, goals::GoalId(goal_id)).await?
+    {
+        return Ok(goal.title);
+    }
     Ok(transaction
-        .query_one(REFERENCE_OF, &[&item, &agent.as_str()])
+        .query_opt(LAST_OWNER_WORDS, &[&agent.as_str()])
         .await?
-        .get(0))
+        .and_then(|row| row.get::<_, Option<String>>(0))
+        .unwrap_or_default())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,26 +176,54 @@ pub async fn notice_add(
     Ok(id)
 }
 
-/// Claims owed notices without an event (`''` and `NULL` read identically); runs in the agent's transaction.
+/// Claims owed notices without an event (`''` and `NULL` read identically); skips goals with queued/running turns.
 pub async fn notices_owed(
     transaction: &Transaction<'_>,
     agent: &AgentId,
 ) -> Result<Vec<NoticeOwed>, StoreError> {
     lock(transaction).await?;
-    Ok(transaction
-        .query(OWED, &[&agent.as_str()])
-        .await?
-        .iter()
-        .map(|row| NoticeOwed {
-            notice: NoticeId(row.get(0)),
+    let rows = transaction.query(UNCLAIMED, &[&agent.as_str()]).await?;
+    let mut ready = Vec::new();
+    let mut ids = Vec::new();
+    for row in rows {
+        let notice_id: Uuid = row.get(0);
+        let item_id: Option<Uuid> = row.get(3);
+        let goal = match item_id {
+            Some(id) => goals::session::of_goal(transaction, goals::GoalId(id)).await?,
+            None => None,
+        };
+        if let Some(goal) = &goal
+            && transaction
+                .query_one(TURN_ACTIVE, &[&goal.conversation])
+                .await?
+                .get::<_, bool>(0)
+        {
+            continue;
+        }
+        ids.push(notice_id);
+        ready.push(NoticeOwed {
+            notice: NoticeId(notice_id),
             agent: agent.clone(),
             kind: row.get(1),
             data: row.get(2),
-            reference: match row.get::<_, Option<String>>(3) {
-                Some(title) => Reference::Title(title),
+            reference: match goal {
+                Some(goal) => Reference::Title(goal.title),
                 None => Reference::Words(row.get::<_, Option<String>>(4).unwrap_or_default()),
             },
-        })
+        });
+    }
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let claimed: std::collections::HashSet<Uuid> = transaction
+        .query(CLAIM, &[&ids])
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    Ok(ready
+        .into_iter()
+        .filter(|notice| claimed.contains(&notice.notice.0))
         .collect())
 }
 

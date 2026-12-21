@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use lina_core::goals::node_tools::{
+use lina_core::goals::contract::node_tools::{
     Brief, Kind, Mode, Proof as Check, SHELL, Tool, UPDATE, VERSION,
 };
 use lina_core::nodes::{Failure, FailureKind, Gpu, GpuVendor, Permissions};
@@ -1187,7 +1187,7 @@ mod tests {
         if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
             return;
         }
-        let tool = lina_core::goals::node_tools::TOOLS
+        let tool = lina_core::goals::contract::node_tools::TOOLS
             .iter()
             .find(|t| t.name == SHELL)
             .expect("shell tool registered");

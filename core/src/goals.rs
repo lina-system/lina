@@ -22,6 +22,7 @@ pub(crate) mod attempts;
 pub(crate) mod branch;
 pub(crate) mod cards;
 pub mod check;
+pub mod contract;
 pub mod delivery;
 pub mod drift;
 pub(crate) mod drive;
@@ -75,19 +76,19 @@ use uuid::Uuid;
 use crate::events;
 use crate::store::{AgentId, StoreError, Transaction};
 
+pub use crate::wire::worker::ROUND_LIMIT;
 pub use acts::{
     AGAIN, Begun, NewAct, Outcome, Reported, Seen, Standing, Unknown, WAS_DONE, act_begin, act_end,
     act_key,
 };
+pub(crate) use answers::unread as run_unread;
+pub use answers::{AnsweredBy, RunAnswer, answers_file, task_answers};
 pub(crate) use artifact::artifacts_committed;
 pub use artifact::{
     AREA_REPOS, AfterRow, Artifact, Commit, Touch, area_repos, areas, artifact, artifact_accept,
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
     artifacts_after, result_keepers,
 };
-pub const ROUND_LIMIT: std::num::NonZeroU32 = std::num::NonZeroU32::new(30).unwrap();
-pub(crate) use answers::unread as run_unread;
-pub use answers::{AnsweredBy, RunAnswer, answers_file, task_answers};
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
 pub(crate) use drive::shell_script;
 pub use drive::{acts_settle, go_ahead, show_held};
@@ -165,7 +166,85 @@ type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
 const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('goals', $1, $2)";
 const TOUCH: &str = "UPDATE goals.goals SET changed_at = now(), wake_tries = 0 WHERE goal_id = $1";
 
-pub(crate) async fn report_image_add(
+pub struct ReportImage<'a> {
+    pub media: &'a str,
+    pub bytes: &'a [u8],
+}
+
+pub struct NewReport<'a> {
+    pub title: &'a str,
+    pub summary: &'a str,
+    pub body: &'a str,
+    pub images: &'a [ReportImage<'a>],
+    pub item: Option<Uuid>,
+}
+
+/// Saves a report, its first version, attached images, event, and outgoing entry.
+pub async fn report_save(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    session: Uuid,
+    report: &NewReport<'_>,
+) -> Result<String, StoreError> {
+    const REPORT: &str = "INSERT INTO goals.reports (report_id, agent_id, title, summary, goal) VALUES ($1, $2, $3, $4, $5)";
+    const VERSION: &str = "INSERT INTO goals.report_versions (report_id, version, agent_id, title, summary, body, session_id) VALUES ($1, 1, $2, $3, $4, $5, $6)";
+    const CREATED: &str =
+        "INSERT INTO public.events (source, kind, id) VALUES ('reports', 'created', $1)";
+
+    lock(tx).await?;
+    let id = format!("rep_{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let (a, conv, item) = (
+        agent.as_str(),
+        session.to_string(),
+        report.item.map(|i| i.to_string()),
+    );
+    exec(
+        tx,
+        REPORT,
+        &[&id, &a, &report.title, &report.summary, &item],
+    )
+    .await?;
+    exec(
+        tx,
+        VERSION,
+        &[&id, &a, &report.title, &report.summary, &report.body, &conv],
+    )
+    .await?;
+    for (position, image) in (0_i32..).zip(report.images) {
+        report_image_add(tx, &id, agent, position, image.media, image.bytes).await?;
+    }
+    exec(tx, CREATED, &[&id]).await?;
+    let once_key = format!("report:{id}");
+    let out = crate::outgoing::record(
+        tx,
+        crate::outgoing::NewOutgoing {
+            agent: a,
+            kind: crate::outgoing::Kind::Report,
+            purpose: Some(crate::outgoing::Purpose::Answer),
+            item_kind: Some("report"),
+            item_id: Some(&id),
+            title: report.title,
+            body: report.summary,
+            attention: None,
+            due_at: None,
+            deliver_after: None,
+            once_key: Some(&once_key),
+            blocking: false,
+            irreversible_loss_on_wait: false,
+            monitor_exceeded: false,
+            failed_or_stopped_run: false,
+        },
+        crate::outgoing::now_utc(),
+        "UTC",
+    )
+    .await;
+    if let Err(crate::outgoing::OutgoingError::Store(err)) = out {
+        return Err(err);
+    }
+    Ok(id)
+}
+
+async fn report_image_add(
     tx: &Transaction<'_>,
     report: &str,
     agent: &AgentId,

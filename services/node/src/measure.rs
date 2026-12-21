@@ -70,7 +70,7 @@ impl Samples {
     pub fn for_run(tmp: &Path, given: &Given) -> Option<Self> {
         let tool = given.tool.as_deref()?;
         let brief = given.worker.as_ref().map_or(&given.brief, |w| &w.brief);
-        let mut class = lina_core::goals::sizing::class_of(tool, brief);
+        let mut class = lina_core::goals::contract::sizing::class_of(tool, brief);
         if crate::secrets::masked(&given.secrets, &class) != class {
             class = tool.to_owned();
         }

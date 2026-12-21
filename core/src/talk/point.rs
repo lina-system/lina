@@ -6,19 +6,13 @@ use serde_json::json;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::picture::Picture;
-use crate::outgoing::{self, NewOutgoing, OutgoingError};
+use crate::events;
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::{events, goals};
 
 const AGENT: &str = "SELECT agent_id FROM talk.conversations WHERE conversation_id = $1";
 // Source is `core` because a pointing message belongs to no turn; ON CONFLICT handles messages_one_card.
 const MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, ts, native)
     VALUES ($1, 'core', $2, $3, $3, 'assistant', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5) ON CONFLICT DO NOTHING";
-const REPORT: &str = "INSERT INTO goals.reports (report_id, agent_id, title, summary, goal) VALUES ($1, $2, $3, $4, $5)";
-const VERSION: &str = "INSERT INTO goals.report_versions (report_id, version, agent_id, title, summary, body, session_id) VALUES ($1, 1, $2, $3, $4, $5, $6)";
-const CREATED: &str =
-    "INSERT INTO public.events (source, kind, id) VALUES ('reports', 'created', $1)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,20 +39,6 @@ impl Pointer {
             title: None,
         }
     }
-}
-
-pub struct NewReport<'a> {
-    pub title: &'a str,
-    pub summary: &'a str,
-    pub body: &'a str,
-    pub images: &'a [Picture],
-    pub line: &'a str,
-    pub item: Option<Uuid>,
-}
-
-pub struct Saved {
-    pub report: String,
-    pub message: String,
 }
 
 pub async fn card(
@@ -93,64 +73,18 @@ async fn card_of(
     insert(tx, &agent, conv, "", &ptr, asked_in, label).await
 }
 
-pub async fn report_save(
+/// Posts the pointing message that links a saved report into `conversation`.
+pub async fn report_message(
     tx: &Transaction<'_>,
     conversation: Uuid,
-    report: &NewReport<'_>,
-) -> Result<Saved, StoreError> {
+    report_id: &str,
+    line: &str,
+) -> Result<String, StoreError> {
     let agent = lock_and_agent(tx, conversation).await?;
-    let id = format!("rep_{}", &Uuid::new_v4().simple().to_string()[..12]);
-    let (a, conv, item) = (
-        agent.as_str(),
-        conversation.to_string(),
-        report.item.map(|i| i.to_string()),
-    );
-    tx.execute(REPORT, &[&id, &a, &report.title, &report.summary, &item])
-        .await?;
-    tx.execute(
-        VERSION,
-        &[&id, &a, &report.title, &report.summary, &report.body, &conv],
-    )
-    .await?;
-    for (position, image) in (0_i32..).zip(report.images) {
-        goals::report_image_add(tx, &id, &agent, position, image.media, &image.bytes).await?;
-    }
-    tx.execute(CREATED, &[&id]).await?;
-    let once_key = format!("report:{id}");
-    let out = outgoing::record(
-        tx,
-        NewOutgoing {
-            agent: a,
-            kind: outgoing::Kind::Report,
-            purpose: Some(outgoing::Purpose::Answer),
-            item_kind: Some("report"),
-            item_id: Some(&id),
-            title: report.title,
-            body: report.summary,
-            attention: None,
-            due_at: None,
-            deliver_after: None,
-            once_key: Some(&once_key),
-            blocking: false,
-            irreversible_loss_on_wait: false,
-            monitor_exceeded: false,
-            failed_or_stopped_run: false,
-        },
-        outgoing::now_utc(),
-        "UTC",
-    )
-    .await;
-    if let Err(OutgoingError::Store(err)) = out {
-        return Err(err);
-    }
-    let ptr = Pointer::to(PointerKind::Report, id.clone());
-    let message = insert(tx, &agent, conversation, report.line, &ptr, None, None)
+    let ptr = Pointer::to(PointerKind::Report, report_id.to_owned());
+    Ok(insert(tx, &agent, conversation, line, &ptr, None, None)
         .await?
-        .expect("only a card meets messages_one_card");
-    Ok(Saved {
-        report: id,
-        message,
-    })
+        .expect("only a card meets messages_one_card"))
 }
 
 /// A message that points at a view (lina#26), with the agent's line on what the view is for.

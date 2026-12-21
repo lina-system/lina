@@ -8,8 +8,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::goals::activity::{RetryReason, SubagentState};
-use crate::memory::sources;
 use crate::permissions::redact;
 
 /// Protocol version (both sides build from one tree, so nothing is negotiated).
@@ -189,7 +187,7 @@ pub struct Open {
     pub env: CommandEnv,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub write: Option<String>,
-    /// What the subagents of a turn may spend (crate::talk::subagent).
+    /// What the subagents of a turn may spend.
     pub subagents: Subagents,
     /// The agents `task` offers beside the engine's own.
     pub agents: Vec<Agent>,
@@ -394,7 +392,7 @@ pub struct Ask {
     pub tier: Tier,
     pub targets: Option<Vec<String>>,
     pub server: Option<String>,
-    /// Asked for a subagent the `task` tool started (crate::talk::subagent).
+    /// Asked for a subagent the `task` tool started.
     #[serde(default)]
     pub subagent: bool,
     /// Asks about the files a running search found, not about a call: the count of repeats leaves it out.
@@ -521,11 +519,29 @@ pub struct Quote {
     pub count: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    WebPage,
+    File,
+    ToolResult,
+}
+
+impl SourceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WebPage => "web_page",
+            Self::File => "file",
+            Self::ToolResult => "tool_result",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Read {
     pub tool: String,
     pub call: String,
-    pub kind: sources::Kind,
+    pub kind: SourceKind,
     pub source: String,
     #[serde(flatten)]
     pub body: Body,
@@ -535,6 +551,22 @@ pub struct Read {
 #[serde(untagged)]
 #[rustfmt::skip]
 pub enum Body { Text { text: String }, Digest { sha256: String, bytes: u64 } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubagentState {
+    Start,
+    End,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetryReason {
+    Unavailable,
+    CheckFailed,
+    LowConfidence,
+}
 
 /// A part at its start and at its end (lina#166), sent only when `open` asked for parts' activity.
 #[derive(Clone, Debug, PartialEq, Deserialize)]

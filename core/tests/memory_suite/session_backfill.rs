@@ -1,4 +1,4 @@
-use lina_core::wire::before;
+use lina_core::talk::before;
 use serde_json::Value;
 use tokio_postgres::Client;
 

@@ -8,9 +8,9 @@ use crate::memory::briefing::RuleReceipt;
 use crate::memory::refine::{self, summary::Summary};
 use crate::services::Services;
 use crate::store::{StoreError, Transaction};
+use crate::talk::before::{self, Image};
+use crate::talk::lines;
 use crate::talk::{self, Turn};
-use crate::wire::before::{self, Image};
-use crate::wire::lines;
 
 const HEAD: usize = 2;
 

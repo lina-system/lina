@@ -21,21 +21,7 @@ pub enum Phase {
     End,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SubagentState {
-    Start,
-    End,
-    Failed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RetryReason {
-    Unavailable,
-    CheckFailed,
-    LowConfidence,
-}
+pub use crate::wire::frame::{RetryReason, SubagentState};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

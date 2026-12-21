@@ -3,6 +3,7 @@
 //! A magpie that cannot be read answers 200 with null values and `errors` naming it: unknown is never 0 or empty.
 
 pub(super) mod cache_breaks;
+pub(super) mod world_usage;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -49,6 +50,7 @@ const AGENT_USAGE_SUMS: &str = "WITH edge AS (
             $4::timestamptz AS month
     ), spent AS (
         SELECT started_at AS happened, purpose, usage, failed FROM public.model_calls
+        WHERE coalesce(selection, '') NOT LIKE 'world:%'
         UNION ALL
         SELECT turns.ended_at, CASE conversations.kind WHEN 'goal' THEN 'goal_turn' ELSE 'turn' END, turns.usage, false
         FROM talk.turns JOIN talk.conversations USING (conversation_id)
@@ -92,6 +94,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/usage", get(usage))
         .route("/usage/agents", get(agent_usage))
         .route("/usage/cache-breaks", get(cache_breaks::cache_breaks))
+        .route("/usage/world", get(world_usage::world_usage))
         .route("/settings/models", get(models))
 }
 

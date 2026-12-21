@@ -354,7 +354,7 @@ fn map_amd_drm_devices(drm_sysfs: &Path, dev_dri: &Path, device_index: u32) -> O
 /// Complete specification for creating one run's isolated container slot.
 #[derive(Clone, Debug)]
 pub struct SlotSpec {
-    pub reservation: Option<lina_core::goals::sizing::capacity::Reservation>,
+    pub reservation: Option<lina_core::goals::contract::sizing::capacity::Reservation>,
     pub name: String,
     pub image: String,
     pub memory_mib: u64,
