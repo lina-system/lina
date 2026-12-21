@@ -53,13 +53,6 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
 }
 
-// A steer shares the original turn. As in talk::kinds, cite the person's newest message.
-const SOURCE: &str = "SELECT uid, (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
-    FROM jsonb_array_elements(native #> '{input,parts}') WITH ORDINALITY AS p(part,n)
-    WHERE part->>'type'='text') FROM talk.messages
-    WHERE turn_id=$1 AND role='user' AND speaker='owner' AND grade='owner' AND forgotten_at IS NULL
-      AND NOT native ? 'answers' ORDER BY message_id DESC LIMIT 1 FOR UPDATE";
-
 async fn explain(tx: &Transaction<'_>, args: &Args, uid: &str) -> Result<(), ToolErr> {
     ensure!(
         !args.reason.trim().is_empty(),
@@ -78,13 +71,11 @@ async fn explain(tx: &Transaction<'_>, args: &Args, uid: &str) -> Result<(), Too
 
 async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value, ToolErr> {
     let missing = || err("This turn has no message from the person.");
-    let source = tx
-        .query_opt(SOURCE, &[&ctx.turn])
+    let (uid, raw_words) = crate::talk::queries::rule_source_message(tx, ctx.turn)
         .await?
         .ok_or_else(missing)?;
-    let uid: &str = source.get(0);
-    let words = source
-        .get::<_, Option<&str>>(1)
+    let words = raw_words
+        .as_deref()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(missing)?;
     ensure!(
@@ -140,7 +131,7 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
         return Ok(json!({"corrected":true}));
     }
     if matches!(args.action, Action::Explain) {
-        explain(tx, &args, uid).await?;
+        explain(tx, &args, &uid).await?;
         return Ok(json!({"explained":args.card}));
     }
     let ending = matches!(args.action, Action::End);
@@ -249,7 +240,7 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
         );
     }
     if !ending && args.card.is_some() && !args.reason.is_empty() {
-        explain(tx, &args, uid).await?;
+        explain(tx, &args, &uid).await?;
     }
     let reply_scope = scope.unwrap_or_else(|| "agent".into());
     let db_scope = if reply_scope == "goal" {

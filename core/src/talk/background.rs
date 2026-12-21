@@ -821,6 +821,7 @@ pub(super) struct DetachedHost {
     presend: Arc<dyn crate::talk::presend::Boundary>,
     secrets: Option<Arc<Vault>>,
     shells: Shells,
+    summary_claims: crate::memory::refine::summary::Claims,
     tool_limit: Duration,
     world_state: Arc<dyn crate::world::context::Provider>,
     engines: Arc<Engines>,
@@ -842,6 +843,7 @@ impl DetachedHost {
             presend: Arc::clone(&services.presend),
             secrets: services.secrets.clone(),
             shells: services.shells.clone(),
+            summary_claims: services.summary_claims.clone(),
             tool_limit: services.tool_limit,
             world_state: Arc::clone(&services.world_state),
             engines: Arc::clone(&engine.engines),
@@ -866,6 +868,7 @@ impl DetachedHost {
             shells: self.shells.clone(),
             steers: Steers::default(),
             store: self.store.clone(),
+            summary_claims: self.summary_claims.clone(),
             tool_limit: self.tool_limit,
             world_state: Arc::clone(&self.world_state),
         }
@@ -981,6 +984,7 @@ async fn run_detached(
         reset_for: None,
         content: String::new(),
         routine: false,
+        mode: crate::talk::Mode::App,
     };
     let (frames, _frames_rx) = tokio::sync::mpsc::unbounded_channel::<Frame>();
     let tools = Tools::host(&Needs {

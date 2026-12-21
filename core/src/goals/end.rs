@@ -9,10 +9,10 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::events;
-use crate::goals::drive::{Cursor, PENDING, shared_or};
+use crate::goals::drive::{Cursor, shared_or};
 use crate::goals::session::{bullets, run_facts, section, section_bullets};
 use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::talk::{self, Opener, Said, Turn};
+use crate::talk::goals::{self as talk, Opener, Said, Turn};
 
 /// `$desk` is the parameter that says the core commits to a forge. With one, an end is not told while the commit pass
 /// still owes the Desk a file of the goal (lina#581), and an end held past its day is told within a day of the commit
@@ -48,12 +48,7 @@ const END: &str = concat!(
     r#"SELECT g.goal_id, g.conversation_id, g.title, g.state, g.state_why, g.line, g.final_turn, md5(g.goal_id::text || '/' || extract(epoch FROM g.state_at)::text)::uuid AS "end" FROM goals.goals g WHERE g.goal_id = $1 AND g.agent = public.lina_current_agent() AND "#,
     endable!("$2")
 );
-const TOLD: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE turn_id = $1)";
 const REPORTS: &str = "SELECT v.title || ' (report ' || r.report_id || '): ' || v.summary, v.body FROM goals.reports r JOIN goals.report_versions v ON v.report_id = r.report_id AND v.version = r.version WHERE r.goal = $1 ORDER BY r.created_at, r.report_id";
-const FINISH: &str = "SELECT content FROM talk.messages WHERE turn_id = (
-        SELECT turn_id FROM talk.turns WHERE conversation_id = $1 AND state = 'complete'
-            AND ($2::uuid IS NULL OR turn_id = $2) ORDER BY seq DESC LIMIT 1)
-    AND role = 'assistant' AND content <> '' ORDER BY message_id";
 
 const WHY: &str = "Why you are woken: this goal ended. Tell the person in your own words, at most a few sentences: \
     point to its files and reports above; write no result, comparison or table of your own (lina#1698), and say \
@@ -116,10 +111,10 @@ async fn tell(
         return Ok(None);
     };
     let (session, id): (Uuid, Uuid) = (end.get("conversation_id"), end.get("end"));
-    if tx.query_one(TOLD, &[&id]).await?.get(0) {
+    if talk::turn_exists(tx, id).await? {
         return Ok(None);
     }
-    if tx.query_one(PENDING, &[&session]).await?.get(0) {
+    if talk::turn_times(tx, session).await?.pending {
         cursor.wait_for_turn(agent, goal);
         return Ok(None);
     }
@@ -207,12 +202,7 @@ async fn material(tx: &Transaction<'_>, end: &Row, finish: &Value) -> Result<Str
     section(&mut lines, "Reports:", reports);
     let session: Uuid = end.get("conversation_id");
     let last: Option<Uuid> = end.get("final_turn");
-    let finish: Vec<String> = tx
-        .query(FINISH, &[&session, &last])
-        .await?
-        .into_iter()
-        .map(|row| row.get(0))
-        .collect();
+    let finish = talk::finish_messages(tx, session, last).await?;
     if last.is_some() {
         let usage = tx
             .query_one(

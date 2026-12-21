@@ -7,7 +7,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::kind::pair;
 use super::{
     Ctx, Needs, Step, ToolErr, Tools, conv_goal, decision, err, goal_chat, goal_task, parse_args,
     refuse, refuse_unserved,
@@ -30,6 +29,7 @@ use crate::playbook::{self, Pair};
 use crate::skills;
 use crate::store::{self, AgentId, Transaction};
 use crate::talk::attempts;
+use crate::talk::tools::kind::pair;
 use crate::talk::{self, Notice, point};
 
 const BUDGET: usize = 4_000;
@@ -49,9 +49,7 @@ const DUPLICATE_TITLE: &str = "SELECT lower(btrim(title)) FROM unnest($1::text[]
     SELECT lower(btrim(title)) FROM goals.tasks
     WHERE goal_id = $2 AND state = 'planned' AND task_id <> ALL($3::uuid[])
       AND lower(btrim(title)) IN (SELECT lower(btrim(name)) FROM unnest($4::text[]) AS name)
-      AND (added_turn = $5 OR $6 OR NOT EXISTS (
-          SELECT FROM talk.messages WHERE role = 'user' AND speaker = 'owner'
-              AND (turn_id = $5 OR native ->> 'told' = $5::text)))
+      AND (added_turn = $5 OR $6)
     LIMIT 1";
 const ADDED: &str = "SELECT t.n, t.title, g.goal_id, t.task_id
     FROM goals.tasks t LEFT JOIN goals.goals g ON g.task_id = t.task_id
@@ -60,11 +58,6 @@ const PROVEN: &str = "SELECT DISTINCT k FROM public.nodes m,
         jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
     WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL
     ORDER BY k";
-const CITED: &str = "SELECT message_id FROM talk.messages
-    WHERE agent_id = $1 AND role = 'user' AND speaker = 'owner'
-      AND CASE WHEN $2::bigint IS NULL THEN turn_id = $3
-          ELSE message_id = $2 AND (conversation_id = $4 OR native #>> '{ref,id}' = $5 OR native -> 'opened' ? $5) END
-    ORDER BY message_id DESC LIMIT 1";
 /// A task an earlier attempt at this turn's instruction saved under the same title, whatever became of it since: a
 /// retry keeps the one it has (lina#827). `$4` holds the numbers already matched in this call.
 const KEPT: &str = "SELECT n, title, state FROM goals.tasks
@@ -464,11 +457,14 @@ async fn change(
         let requested: Vec<_> = args.add.iter().map(|t| t.title.as_str()).collect();
         let removed: Vec<_> = dropped.iter().map(|(id, _)| id.0).collect();
         let titles: Vec<_> = add.iter().map(|t| t.title.as_str()).collect();
-        let retry = !tried.is_empty();
+        let allow_dup = !tried.is_empty()
+            || !crate::talk::queries::turn_or_told_has_owner_message(tx, ctx.turn, None).await?;
         if let Some(row) = tx
             .query_opt(
                 DUPLICATE_TITLE,
-                &[&requested, &goal.id.0, &removed, &titles, &ctx.turn, &retry],
+                &[
+                    &requested, &goal.id.0, &removed, &titles, &ctx.turn, &allow_dup,
+                ],
             )
             .await?
         {
@@ -485,11 +481,16 @@ async fn change(
             cited.push(None);
             continue;
         }
-        let agent_s = goal.agent.as_str();
-        let row = tx
-            .query_opt(CITED, &[&agent_s, &d.message, &ctx.turn, &conv_s, &goal_s])
-            .await?;
-        cited.push(Some(row.ok_or_else(|| err(UNCITED))?.get::<_, i64>(0)));
+        let message_id = crate::talk::queries::cited_owner_message(
+            tx,
+            goal.agent.as_str(),
+            d.message,
+            ctx.turn,
+            &conv_s,
+            &goal_s,
+        )
+        .await?;
+        cited.push(Some(message_id.ok_or_else(|| err(UNCITED))?));
     }
     // A turn can process several messages and call plan more than once. Never attribute an
     // unrelated call (or an ambiguous set of decisions) to the turn's first message.

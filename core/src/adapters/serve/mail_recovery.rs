@@ -66,12 +66,10 @@ fn unavailable() -> Refusal {
 }
 
 const UNCHANGED_MAIL_HOLD: &str = "SELECT s.settings #> '{channel_readers,mail}' FROM memory.channel_passes p
-    JOIN talk.notices n ON n.notice_id=$1 AND n.kind='channel_failing' AND n.at >= p.held_at
-        AND n.data->>'channel'=p.channel AND n.data->>'machine'=p.node
-        AND n.data->>'code'=p.failed_code AND n.data->'held'='true'::jsonb
     CROSS JOIN LATERAL (SELECT settings, rev FROM public.settings WHERE at <= p.held_at ORDER BY rev DESC LIMIT 1) s
-    WHERE p.channel='mail' AND p.node='core' AND p.held_at=$2::text::timestamptz
+    WHERE p.channel='mail' AND p.node='core' AND p.held_at=$1::text::timestamptz
         AND p.told AND s.settings #> '{channels,mail}'='true'::jsonb
+        AND $2::timestamptz >= p.held_at AND $3::text=p.channel AND $4::text=p.node AND $5::text=p.failed_code
         AND NOT EXISTS (SELECT FROM public.settings later WHERE later.rev > s.rev
             AND (later.settings #> '{channels,mail}' IS DISTINCT FROM 'true'::jsonb
                 OR later.settings #> '{channel_readers,mail}' IS DISTINCT FROM s.settings #> '{channel_readers,mail}'))";
@@ -81,8 +79,21 @@ async fn question(State(app): AppState, device: Device, Path(id): Path<String>) 
     let mut pending = app.mail_recovery.lock().await;
     let hold = pending.as_mut().ok_or_else(unavailable)?;
     let client = app.owner_store.client().await.map_err(Refusal::store)?;
+    let found = crate::talk::notice::mail_failing_notice_client(&client, notice)
+        .await
+        .map_err(|e| Refusal::store(e.into()))?
+        .ok_or_else(unavailable)?;
     client
-        .query_opt(UNCHANGED_MAIL_HOLD, &[&notice, &hold.at])
+        .query_opt(
+            UNCHANGED_MAIL_HOLD,
+            &[
+                &hold.at,
+                &found.at,
+                &found.channel,
+                &found.machine,
+                &found.code,
+            ],
+        )
         .await
         .map_err(|e| Refusal::store(e.into()))?
         .ok_or_else(unavailable)?;
@@ -162,8 +173,21 @@ async fn answer(
     }
     hold.attempt = None;
     let client = app.owner_store.client().await.map_err(Refusal::store)?;
+    let found = crate::talk::notice::mail_failing_notice_client(&client, notice)
+        .await
+        .map_err(|e| Refusal::store(e.into()))?
+        .ok_or_else(unavailable)?;
     let row = client
-        .query_opt(UNCHANGED_MAIL_HOLD, &[&notice, &hold.at])
+        .query_opt(
+            UNCHANGED_MAIL_HOLD,
+            &[
+                &hold.at,
+                &found.at,
+                &found.channel,
+                &found.machine,
+                &found.code,
+            ],
+        )
         .await
         .map_err(|e| Refusal::store(e.into()))?
         .ok_or_else(unavailable)?;
@@ -178,11 +202,20 @@ async fn answer(
     let update = format!(
         "UPDATE memory.channel_passes SET held_at = NULL, good_at = clock_timestamp(),
             good_messages = 0, told = false, lifted = false
-         WHERE channel = 'mail' AND node = 'core' AND held_at = $2::text::timestamptz
+         WHERE channel = 'mail' AND node = 'core' AND held_at = $1::text::timestamptz
             AND EXISTS ({UNCHANGED_MAIL_HOLD})"
     );
     if client
-        .execute(&update, &[&notice, &hold.at])
+        .execute(
+            &update,
+            &[
+                &hold.at,
+                &found.at,
+                &found.channel,
+                &found.machine,
+                &found.code,
+            ],
+        )
         .await
         .map_err(|e| Refusal::store(e.into()))?
         != 1

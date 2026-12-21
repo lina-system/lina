@@ -104,7 +104,8 @@ ALTER POLICY visible_read_items ON memory.reads TO lina_app WITH CHECK (
 CREATE OR REPLACE FUNCTION memory.rule_readable(rule uuid, ver integer) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 BEGIN ATOMIC
-    SELECT EXISTS (
+    SELECT 'owner' = ANY (public.lina_current_holders())
+      AND EXISTS (
         SELECT FROM memory.standing_rules s
         WHERE s.rule_id = rule_readable.rule
           AND s.version = rule_readable.ver
@@ -115,6 +116,7 @@ BEGIN ATOMIC
           )
           AND s.status IN ('active', 'replaced', 'ended')
           AND s.forgotten_at IS NULL
+          AND s.holder = 'owner'
           AND (s.agent_id = '*' OR s.agent_id = 'agent:' || public.lina_current_agent())
           AND NOT EXISTS (
               SELECT FROM talk.messages m

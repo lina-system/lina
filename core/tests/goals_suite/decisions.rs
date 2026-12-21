@@ -843,5 +843,118 @@ async fn a_node_recovers_its_own_completed_copy_after_losing_its_store() {
     assert_eq!(get("south").await.unwrap().status(), 404);
 }
 
+#[tokio::test]
+async fn refused_outside_folder_leaves_one_decision_row_without_a_todo_for_chat_and_task_paths() {
+    let db = db_init("decisions_outside_refusal", &["alpha"]);
+    let s = store(&db, 2).await;
+    let alpha = AgentId::new("alpha");
+    let chat = Uuid::new_v4();
+    let other_chat = Uuid::new_v4();
+    let command = "echo x > /outside/note.txt";
+    let chat_folder = "/var/lina/scratch/chat";
+    let task_folder = "/var/lina/tasks/task-1/work";
+    let other_task_folder = "/var/lina/tasks/task-2/work";
+
+    for (conversation, folder, other_scope, other_folder) in [
+        (Some(chat), chat_folder, Some(other_chat), chat_folder),
+        (None, task_folder, None, other_task_folder),
+    ] {
+        let first = s
+            .scoped(&alpha, async |tx| {
+                decision::refused_outside(
+                    tx,
+                    &alpha,
+                    conversation,
+                    command,
+                    folder,
+                    decision::SCRATCH_ONLY_REASON,
+                )
+                .await
+            })
+            .await
+            .unwrap()
+            .expect("first refusal inserts one decision row");
+        let duplicate = s
+            .scoped(&alpha, async |tx| {
+                decision::refused_outside(
+                    tx,
+                    &alpha,
+                    conversation,
+                    command,
+                    folder,
+                    decision::SCRATCH_ONLY_REASON,
+                )
+                .await
+            })
+            .await
+            .unwrap();
+        assert_eq!(duplicate, None, "repeat refusal reuses the first row");
+
+        let prior = s
+            .scoped(&alpha, async |tx| {
+                decision::prior_outside_refusal(tx, &alpha, conversation, command, folder).await
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            prior,
+            Some((first, decision::SCRATCH_ONLY_REASON.to_owned()))
+        );
+
+        let isolated = s
+            .scoped(&alpha, async |tx| {
+                decision::prior_outside_refusal(tx, &alpha, other_scope, command, other_folder)
+                    .await
+            })
+            .await
+            .unwrap();
+        assert_eq!(isolated, None, "another conversation or folder is isolated");
+    }
+
+    type RefusedRow = (Option<Uuid>, String, String, String, Value, Option<Value>);
+    let (rows, todos): (Vec<RefusedRow>, i64) = s
+        .shared(async |tx| {
+            let rows = tx
+                .query(
+                    "SELECT conversation_id, kind, what, choice, evidence, undo
+                     FROM permissions.standing_decisions
+                     WHERE kind = 'refused'
+                     ORDER BY decision_id",
+                    &[],
+                )
+                .await?
+                .into_iter()
+                .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5)))
+                .collect();
+            let todos = tx
+                .query_one("SELECT count(*) FROM goals.todos", &[])
+                .await?
+                .get(0);
+            Ok((rows, todos))
+        })
+        .await
+        .unwrap();
+    assert_eq!(todos, 0, "no to-do or card opens");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].0, Some(chat));
+    assert_eq!(rows[0].1, "refused");
+    assert_eq!(rows[0].2, command);
+    assert_eq!(rows[0].3, decision::SCRATCH_ONLY_REASON);
+    assert_eq!(
+        rows[0].4,
+        serde_json::json!({"rule": decision::SCRATCH_ONLY, "folder": chat_folder})
+    );
+    assert_eq!(rows[0].5, None);
+    assert_eq!(rows[1].0, None);
+    assert_eq!(rows[1].1, "refused");
+    assert_eq!(rows[1].2, command);
+    assert_eq!(rows[1].3, decision::SCRATCH_ONLY_REASON);
+    assert_eq!(
+        rows[1].4,
+        serde_json::json!({"rule": decision::SCRATCH_ONLY, "folder": task_folder})
+    );
+    assert_eq!(rows[1].5, None);
+}
+
 #[path = "decisions/mixed.rs"]
 mod mixed;

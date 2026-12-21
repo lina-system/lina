@@ -528,3 +528,95 @@ async fn the_settings_read_names_the_lina_agent_and_the_person() {
     let still = app.read().await;
     eq! { (&still.body["lina_agent"], still.body.get("front_agent")), (&json!("beta"), None) };
 }
+
+#[tokio::test]
+async fn kit_settings_save_reset_rollback_and_reject_capabilities_or_non_owner() {
+    let app = App::new("settings_kits").await;
+    let initial = app.read().await;
+    eq! { initial.body["revision"]["id"], "r0" };
+    ok! { initial.body["settings"].get("kits").is_none() };
+
+    let research = json!({
+        "sources": {
+            "preferred": [
+                "Harbor Town Hydrological Digest",
+                "https://records.example/water"
+            ]
+        }
+    });
+    let operations = json!({
+        "machines": ["harbor-ops"],
+        "services": [{"name": "harbor-web", "machine": "harbor-ops", "check": "http"}],
+        "thresholds": {"recover_within_seconds": 90}
+    });
+    let first_patch = json!({"kits": {"research": research, "operations": operations}});
+
+    // Non-owner / unauthenticated device (including any model/worker attempt) cannot edit kit settings.
+    for from in [Some(OTHER_ADDRESS), None] {
+        refused(
+            &app.patch_as(initial.etag.as_deref(), &first_patch, from)
+                .await,
+            403,
+            "not_owner_device",
+        );
+    }
+
+    let before = events_after(&app.s, 0).await;
+    let saved = app.patch(initial.etag.as_deref(), &first_patch).await;
+    eq! { saved.status, 200, "{}", saved.body };
+    eq! { saved.body["revision"]["id"], "r1" };
+    app.state(1, &before, &[("revised", "r1")]).await;
+    let read = app.read().await;
+    eq! { read.body["settings"]["kits"]["research"], research };
+    eq! { read.body["settings"]["kits"]["operations"], operations };
+
+    // Reject settings that add capabilities beyond the manifest or violate kit validation.
+    let bad_patches = [
+        json!({"kits": {"code": {}}}),
+        json!({"kits": {"image": {}}}),
+        json!({"kits": {"research": {"outbound": ["stats.example"]}}}),
+        json!({"kits": {"research": {"secrets": ["STATS_KEY"]}}}),
+        json!({"kits": {"research": {"paid_tools": [{"tool": "stats.query"}]}}}),
+        json!({"kits": {"research": {"permissions": ["sign_in"]}}}),
+        json!({"kits": {"research": {"ask_first": []}}}),
+        json!({"kits": {"research": {"writes": ["upload"]}}}),
+        json!({"kits": {"research": {"tools": ["bash"]}}}),
+        json!({"kits": {"research": {"machine": {"gpu_memory": 8000}}}}),
+        json!({"kits": {"research": {"sources": {"preferred": ["https://owner:secret@records.example/water"]}}}}),
+        json!({"kits": {"research": {"sources": {"preferred": ["ftp://records.example/water"]}}}}),
+        json!({"kits": {"research": {"sources": {"preferred": ["line1\nline2"]}}}}),
+        json!({"kits": {"research": {"sources": {"preferred": ["   "]}}}}),
+        json!({"kits": {"operations": {"outbound": ["status.example"]}}}),
+        json!({"kits": {"operations": {"secrets": ["OPS_KEY"]}}}),
+        json!({"kits": {"operations": {"paid_tools": [{"tool": "gpu.rent"}]}}}),
+        json!({"kits": {"operations": {"permissions": ["reboot"]}}}),
+        json!({"kits": {"operations": {"ask_first": []}}}),
+        json!({"kits": {"operations": {"machines": ["harbor-ops"], "services": [{"name": "web", "machine": "missing", "check": "http"}], "thresholds": {"recover_within_seconds": 60}}}}),
+        json!({"kits": {"operations": {"machines": ["harbor-ops"], "services": [{"name": "web", "machine": "harbor-ops", "check": "http"}, {"name": "web", "machine": "harbor-ops", "check": "tcp"}], "thresholds": {"recover_within_seconds": 60}}}}),
+        json!({"kits": {"operations": {"machines": ["https://harbor.example"], "services": [], "thresholds": {"recover_within_seconds": 60}}}}),
+        json!({"kits": {"operations": {"machines": ["harbor-ops"], "services": [], "thresholds": {"recover_within_seconds": 0}}}}),
+        json!({"kits": {"operations": {"machines": ["harbor-ops"], "services": [], "thresholds": {"recover_within_seconds": 4_294_967_296i64}}}}),
+    ];
+    for bad in bad_patches {
+        let resp = app.patch(read.etag.as_deref(), &bad).await;
+        refused(&resp, 422, "invalid_settings");
+    }
+    eq! { sh! { &app.s, |tx| settings::settings_history(tx, 500).await }.len(), 1 };
+
+    // Reset research back to sample while keeping operations, then roll back to restore research.
+    let reset = app
+        .patch(read.etag.as_deref(), &json!({"kits": {"research": null}}))
+        .await;
+    eq! { reset.status, 200, "{}", reset.body };
+    eq! { reset.body["revision"]["id"], "r2" };
+    let after_reset = app.read().await;
+    ok! { after_reset.body["settings"]["kits"].get("research").is_none() };
+    eq! { after_reset.body["settings"]["kits"]["operations"], operations };
+
+    let rolled = app.rb(after_reset.etag.as_deref()).await;
+    eq! { rolled.status, 200, "{}", rolled.body };
+    eq! { rolled.body["revision"]["id"], "r3" };
+    let after_rb = app.read().await;
+    eq! { after_rb.body["settings"]["kits"]["research"], research };
+    eq! { after_rb.body["settings"]["kits"]["operations"], operations };
+}

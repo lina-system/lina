@@ -18,6 +18,8 @@ mod figure_checks;
 mod grants;
 #[path = "store_rules/heart.rs"]
 mod heart;
+#[path = "store_rules/holder_isolation.rs"]
+mod holder_isolation;
 #[path = "store_rules/identity.rs"]
 mod identity;
 #[path = "store_rules/learning.rs"]
@@ -51,6 +53,8 @@ mod withdrawn;
 mod world_events;
 #[path = "store_rules/world_friendships.rs"]
 mod world_friendships;
+#[path = "store_rules/world_tastes.rs"]
+mod world_tastes;
 
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{FromSqlOwned, ToSql};

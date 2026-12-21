@@ -99,3 +99,60 @@ async fn a_failed_or_overdue_code_run_gets_one_decision_and_one_follow_up() {
     }
     assert!(model.requests().is_empty());
 }
+
+#[tokio::test]
+async fn omo_code_run_with_free_form_steps_is_not_rejected_while_engine_is() {
+    let (_db, store, _model) = env("code_omo_steps").await;
+    let (machine, _) = join_machine(&store, "box").await;
+    let pushed = Some("0123456789abcdef0123456789abcdef01234567");
+    let memo = "result: done\nstands: Built and tested.\nnext: Review.\nproof 1: passed 2, failed 0, by cargo test\n\nSteps\n- cargo build && cargo test\n- git commit";
+    let mut runs = Vec::new();
+    for tool in ["omo", "lina-engine"] {
+        let opts = TaskOpts {
+            kind: TaskKind::Code {
+                repo: "example/chairs".into(),
+                base: None,
+            },
+            tool: Some(tool),
+            ..Default::default()
+        };
+        let (_, _, run) = queue_one(&store, tool, opts).await;
+        shared(&store, async |tx| {
+            let lease = Duration::from_secs(600);
+            let claim = goals::run_claim(tx, machine, &[tool.into()], &[], lease)
+                .await?
+                .unwrap();
+            assert_eq!(claim.run, run);
+            let end = End {
+                cause: "exit",
+                exit_code: Some(0),
+                result: Some(memo),
+                head: pushed,
+            };
+            assert!(goals::run_end(tx, run, claim.claim, end).await?);
+            Ok(())
+        })
+        .await;
+        runs.push((tool, run));
+    }
+    let checking = shared(&store, async |tx| goals::code_checking(tx).await).await;
+    for (tool, run) in &runs {
+        let row = checking.iter().find(|r| r.run == *run).unwrap();
+        assert_eq!(row.tool.as_deref(), Some(*tool));
+    }
+    verify::drive(&store, &std::env::temp_dir(), None).await;
+    let (omo_state, omo_cause, ..) = run_info(&store, runs[0].1).await;
+    assert_eq!(omo_state, "unverified", "{omo_cause}");
+    assert_eq!(omo_cause, "exit: the pushed branch needs review");
+    let (engine_state, engine_cause, ..) = run_info(&store, runs[1].1).await;
+    assert_eq!(engine_state, "rejected", "{engine_cause}");
+    assert!(engine_cause.contains("exit 0"), "{engine_cause}");
+    assert!(
+        engine_cause.contains("open or incomplete step"),
+        "{engine_cause}"
+    );
+    assert!(
+        engine_cause.contains("cargo build && cargo test"),
+        "{engine_cause}"
+    );
+}

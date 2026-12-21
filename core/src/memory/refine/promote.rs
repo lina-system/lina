@@ -12,11 +12,12 @@ const LINES: i64 = 30;
 const SAID: i64 = 10;
 const SAID_CHARS: i32 = 600;
 const PAGES: &str = "SELECT p.slug, p.title FROM memory.pages AS p
-    WHERE EXISTS (SELECT FROM memory.lines AS l WHERE l.page_slug = p.slug AND l.grade = 'external' AND NOT l.confirmed)
+    WHERE p.holder = public.lina_current_person()
+        AND EXISTS (SELECT FROM memory.lines AS l WHERE l.page_slug = p.slug AND l.holder = p.holder AND l.grade = 'external' AND NOT l.confirmed)
     ORDER BY p.slug";
 const EXTERNAL: &str = "SELECT l.line_id, l.confirmed, to_char(l.at, 'YYYY-MM-DD'), l.text,
         coalesce(src.rooms, 'unknown'), src.messages, src.channels, src.raw
-    FROM (SELECT * FROM memory.lines WHERE page_slug = $1 AND grade = 'external' ORDER BY at DESC, line_id DESC LIMIT $2) AS l
+    FROM (SELECT * FROM memory.lines WHERE page_slug = $1 AND holder = public.lina_current_person() AND grade = 'external' ORDER BY at DESC, line_id DESC LIMIT $2) AS l
     CROSS JOIN LATERAL (
         SELECT string_agg((CASE WHEN s.channel THEN 'chan:' ELSE 'msg:' END) || s.message_id || ' in ' || s.room,
                           ', ' ORDER BY s.channel, s.message_id) AS rooms,
