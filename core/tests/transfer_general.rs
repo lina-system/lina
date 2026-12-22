@@ -1908,35 +1908,32 @@ async fn handoff_review_rechecks_when_inflight_act_turns_unknown() {
     );
 
     // 2. Delegating one part opens a linked goal for gamma while alpha keeps the parent goal.
-    let (part_task, second_task) = {
-        let added = common::shared(&s, async |tx| {
-            let t1 = goals::plan_change(
-                tx,
-                GoalId(goal),
-                &[common::NewTask {
-                    done_when: common::NOTES_CONDITION.into(),
-                    ..common::new_task("Verify delivery date", common::other())
-                }],
-                &[],
-            )
-            .await?[0];
-            let t2 = goals::plan_change(
-                tx,
-                GoalId(goal),
-                &[common::NewTask {
-                    kind: goals::TaskKind::Other {
-                        doer: Some(AgentId::new("gamma")),
-                    },
-                    ..common::new_task("Check pear prices", common::other())
-                }],
-                &[],
-            )
-            .await?[0];
-            Ok((t1, t2))
-        })
-        .await;
-        added
-    };
+    let (part_task, second_task) = common::shared(&s, async |tx| {
+        let t1 = goals::plan_change(
+            tx,
+            GoalId(goal),
+            &[common::NewTask {
+                done_when: common::NOTES_CONDITION.into(),
+                ..common::new_task("Verify delivery date", common::other())
+            }],
+            &[],
+        )
+        .await?[0];
+        let t2 = goals::plan_change(
+            tx,
+            GoalId(goal),
+            &[common::NewTask {
+                kind: goals::TaskKind::Other {
+                    doer: Some(AgentId::new("gamma")),
+                },
+                ..common::new_task("Check pear prices", common::other())
+            }],
+            &[],
+        )
+        .await?[0];
+        Ok((t1, t2))
+    })
+    .await;
     let gamma = AgentId::new("gamma");
     let linked = s
         .scoped(&gamma, async |tx| {
@@ -2560,8 +2557,10 @@ async fn handoff_review_rechecks_when_task_is_removed_and_keeps_isolation() {
     // Replacement task cannot repeat the uncertain outward act (#165).
     let (rep_run, rep_claim) = {
         let claimed = common::shared(&s, async |tx| {
-            let mut needs = goals::TaskNeeds::default();
-            needs.replaces = Some(1);
+            let needs = goals::TaskNeeds {
+                replaces: Some(1),
+                ..goals::TaskNeeds::default()
+            };
             let rep = goals::plan_change(
                 tx,
                 GoalId(goal),
