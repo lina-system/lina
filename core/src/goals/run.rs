@@ -8,6 +8,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::private_kits::RunKitPin;
 use super::{
     Claim, Content, Decision, GoalId, Kind, Origin, RunId, TaskId, TaskNeeds, acts, decision_add,
     emit, event, exec, exec_hit, lock, query_map, query_opt_col,
@@ -56,9 +57,10 @@ static CONDITIONS: LazyLock<String> = LazyLock::new(|| {
         super::answers::GIVEN_SHA256
     )
 });
-const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, fingerprint, branch_n, pin)
+const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, fingerprint, branch_n, pin,
+        kit_origin, private_kit_id, private_kit_version, private_kit_hash)
     SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM goals.runs WHERE task_id = t.task_id), $3, $4, $5, $6,
-        t.branch_n, g.pinned_node_id
+        t.branch_n, g.pinned_node_id, $9, $10, $11, $12
     FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $2 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
       AND (t.branch_holder = 'run' OR ($4 = 'person' AND t.handed_head IS NOT NULL))
@@ -190,7 +192,8 @@ fn open_sql() -> &'static str {
             "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
         (NOT n.reported AND n.seen_at IS NULL OR n.seen_at IS NOT NULL AND n.seen_at < now() - make_interval(secs => $2)) AS node_quiet,
         floor(extract(epoch FROM now() - coalesce(n.seen_at, r.lease_until)))::bigint AS quiet_seconds,
-        t.brief AS task_brief
+        t.brief AS task_brief,
+        r.kit_origin, r.private_kit_id, r.private_kit_version, r.private_kit_hash
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
         JOIN unnest($5::uuid[], $6::timestamptz[], $7::boolean[]) AS n(node_id, seen_at, reported) ON n.node_id = r.node_id,
         {nodes} m
@@ -345,7 +348,8 @@ const RECOVERED: &str = "SELECT successor.run_id
               'node_id', prior.node_id, 'task_id', prior.task_id, 'run_id', prior.run_id, 'next_run_id', successor.run_id))";
 const QUIET: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
         floor(extract(epoch FROM $1::timestamptz - coalesce(n.seen_at, r.lease_until)))::bigint AS quiet_seconds,
-        t.brief AS task_brief
+        t.brief AS task_brief,
+        r.kit_origin, r.private_kit_id, r.private_kit_version, r.private_kit_hash
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
         JOIN unnest($3::uuid[], $4::timestamptz[]) AS n(node_id, seen_at) ON n.node_id = r.node_id
     WHERE r.state = 'running' AND g.state = 'open' AND t.state = 'planned' AND t.doer IS NULL
@@ -353,12 +357,15 @@ const QUIET: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goa
       AND coalesce(n.seen_at, r.lease_until) < $1 - make_interval(secs => $2)
       AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending') FOR UPDATE OF r";
 const REVOKED: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
-        t.brief AS task_brief
+        t.brief AS task_brief,
+        r.kit_origin, r.private_kit_id, r.private_kit_version, r.private_kit_hash
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.state = 'running' AND r.node_id = $1
       AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending') FOR UPDATE OF r";
 const SILENT: &str =
-    "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.brief AS task_brief FROM goals.runs r JOIN goals.tasks t USING (task_id)
+    "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.brief AS task_brief,
+        r.kit_origin, r.private_kit_id, r.private_kit_version, r.private_kit_hash
+    FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.run_id = $1 AND r.state = 'running' AND r.node_id IS NOT NULL
       AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending')
       AND r.lease_until < now() - make_interval(secs => $2) FOR UPDATE OF r";
@@ -492,6 +499,7 @@ pub struct Lapsed {
     pub brief: String,
     pub task_brief: String,
     pub tool: Option<String>,
+    pub kit: RunKitPin,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -795,6 +803,16 @@ pub(crate) async fn queue_attempt(
     new: NewRun<'_>,
     instruction: &str,
 ) -> Result<Admission, StoreError> {
+    queue_attempt_with_kit(tx, task, new, instruction, None).await
+}
+
+async fn queue_attempt_with_kit(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    new: NewRun<'_>,
+    instruction: &str,
+    kit: Option<&RunKitPin>,
+) -> Result<Admission, StoreError> {
     lock(tx).await?;
     if super::drive::task_held(tx, task).await? {
         return Ok(Admission::Awaiting);
@@ -826,6 +844,20 @@ pub(crate) async fn queue_attempt(
         return Ok(Admission::Unchanged(card));
     }
     let run = RunId(Uuid::new_v4());
+    let (kit_origin, private_kit_id, private_kit_version, private_kit_hash) = match kit {
+        Some(RunKitPin::Private {
+            kit_id,
+            version,
+            content_hash,
+        }) => (
+            "private",
+            Some(*kit_id),
+            Some(*version),
+            Some(content_hash.as_str()),
+        ),
+        Some(RunKitPin::Plugin) => ("plugin", None, None, None),
+        Some(RunKitPin::Bundled) | None => ("bundled", None, None, None),
+    };
     let Some(goal) = query_opt_col(
         tx,
         QUEUE,
@@ -838,6 +870,10 @@ pub(crate) async fn queue_attempt(
             &Json(fingerprint),
             &super::drive::LIMITS.wakes,
             &super::drive::LIMITS.runs,
+            &kit_origin,
+            &private_kit_id,
+            &private_kit_version,
+            &private_kit_hash,
         ],
     )
     .await?
@@ -1153,6 +1189,18 @@ pub async fn run_renew(
     super::runtime::renew(tx, None, run, claim, lease).await
 }
 
+fn row_kit_pin(row: &Row) -> RunKitPin {
+    match row.get::<_, &str>("kit_origin") {
+        "private" => RunKitPin::Private {
+            kit_id: row.get("private_kit_id"),
+            version: row.get("private_kit_version"),
+            content_hash: row.get("private_kit_hash"),
+        },
+        "plugin" => RunKitPin::Plugin,
+        _ => RunKitPin::Bundled,
+    }
+}
+
 fn lapsed(row: &Row) -> Lapsed {
     Lapsed {
         run: RunId(row.get(0)),
@@ -1161,6 +1209,7 @@ fn lapsed(row: &Row) -> Lapsed {
         task_brief: row.get("task_brief"),
         tool: row.get(3),
         claim: Claim(row.get(4)),
+        kit: row_kit_pin(row),
     }
 }
 
@@ -1172,16 +1221,28 @@ async fn queue_again(tx: &Transaction<'_>, lost: &Lapsed) -> Result<Option<RunId
     } else {
         &lost.brief
     };
-    run_queue(
-        tx,
-        lost.task,
-        NewRun {
+    Ok(
+        match queue_attempt_with_kit(
+            tx,
+            lost.task,
+            NewRun {
+                brief,
+                started_by: StartedBy::Rule,
+                tool: lost.tool.as_deref(),
+            },
             brief,
-            started_by: StartedBy::Rule,
-            tool: lost.tool.as_deref(),
+            Some(&lost.kit),
+        )
+        .await?
+        {
+            Admission::Queued(run) => Some(run),
+            Admission::Unchanged(_)
+            | Admission::SkillsUnavailable
+            | Admission::Awaiting
+            | Admission::Held
+            | Admission::Unavailable => None,
         },
     )
-    .await
 }
 
 pub async fn run_end(

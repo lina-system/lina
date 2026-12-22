@@ -1163,3 +1163,175 @@ async fn verify_runs_pinned_private_kit_proofs_before_accepting_completed_runs()
 
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[tokio::test]
+async fn automatic_replacement_runs_keep_pinned_private_kit_and_hash() {
+    let (db, owner) = open_owner("private_kits_requeue").await;
+    exec(
+        &owner,
+        "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test')",
+    )
+    .await;
+    let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
+    let alpha = AgentId::new("alpha");
+
+    let v1_manifest = manifest("carry-kit", "read", "", "", "none", "", "artifacts");
+    let v1_skills = workflow_skill("Step 1: v1.", PASSING_CHECK);
+    let v2_skills = workflow_skill("Step 1: v2.", PASSING_CHECK);
+    let v1 = store
+        .scoped(&alpha, async |tx| {
+            Ok(
+                private_kits::create_kit(tx, "carry-kit", &v1_manifest, &v1_skills)
+                    .await
+                    .unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+    let run1 = seed_run(&store, &alpha, "Lost private run").await;
+    let expected_pin = RunKitPin::Private {
+        kit_id: v1.kit_id,
+        version: 1,
+        content_hash: v1.content_hash.clone(),
+    };
+    let pin1 = store
+        .scoped(&alpha, async |tx| {
+            Ok(private_kits::pin_run(tx, run1, v1.kit_id, None)
+                .await
+                .unwrap())
+        })
+        .await
+        .unwrap();
+    assert_eq!(pin1, expected_pin);
+
+    // Promote v2 while run1 is still pinned to v1 so replacement must not drift to active v2 or bundled.
+    let cand = store
+        .scoped(&alpha, async |tx| {
+            Ok(private_kits::draft_candidate(
+                tx,
+                CandidateDraft {
+                    kit_id: v1.kit_id,
+                    base_version: 1,
+                    manifest_yaml: &v1_manifest,
+                    skills: &v2_skills,
+                    source_run_id: None,
+                    source_finding_id: None,
+                    learning_summary: "Upgrade to v2",
+                },
+            )
+            .await
+            .unwrap())
+        })
+        .await
+        .unwrap();
+    let evidence = private_kits::verify_snapshot(
+        "carry-kit",
+        &cand.manifest_yaml,
+        &cand.skills,
+        &BTreeMap::new(),
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(evidence.passed, "{evidence:?}");
+    let v2 = store
+        .scoped(&alpha, async |tx| {
+            assert!(
+                private_kits::record_verification(tx, cand.candidate_id, &evidence)
+                    .await
+                    .unwrap()
+            );
+            Ok(private_kits::approve_candidate(
+                tx,
+                cand.candidate_id,
+                Approval {
+                    explicit_user_approval: true,
+                    confirm_escalations: false,
+                },
+            )
+            .await
+            .unwrap())
+        })
+        .await
+        .unwrap();
+    assert_eq!(v2.version, 2);
+
+    let node_id = Uuid::new_v4();
+    let claim1 = Uuid::new_v4();
+    run(
+        &owner,
+        "INSERT INTO public.nodes (node_id, name, keeper)
+         VALUES ($1, 'worker-1', 'alpha')",
+        &[&node_id],
+    )
+    .await;
+    run(
+        &owner,
+        "UPDATE goals.runs SET state = 'running', node_id = $2, claim = $3,
+            lease_until = now() - interval '10 seconds'
+         WHERE run_id = $1",
+        &[&run1.0, &node_id, &claim1],
+    )
+    .await;
+
+    // 1. Silent-run recovery (`run_cancel_silent` -> `cancel_and_queue` -> `queue_again`).
+    let cancelled = store
+        .shared(async |tx| goals::run_cancel_silent(tx, run1, Duration::ZERO).await)
+        .await
+        .unwrap();
+    assert!(cancelled);
+    let task_id: Uuid = one(
+        &owner,
+        "SELECT task_id FROM goals.runs WHERE run_id = $1",
+        &[&run1.0],
+    )
+    .await;
+    let run2_id: Uuid = one(
+        &owner,
+        "SELECT run_id FROM goals.runs WHERE task_id = $1 AND attempt = 2",
+        &[&task_id],
+    )
+    .await;
+    let pin2 = store
+        .scoped(&alpha, async |tx| {
+            Ok(private_kits::run_kit_pin(tx, RunId(run2_id))
+                .await
+                .unwrap()
+                .unwrap())
+        })
+        .await
+        .unwrap();
+    assert_eq!(pin2, expected_pin);
+
+    // 2. Quiet-node recovery (`runs_recover_quiet` -> `recover_node_run` -> `cancel_and_queue` -> `queue_again`).
+    let claim2 = Uuid::new_v4();
+    run(
+        &owner,
+        "UPDATE goals.runs SET state = 'running', node_id = $2, claim = $3,
+            lease_until = now() - interval '10 seconds'
+         WHERE run_id = $1",
+        &[&run2_id, &node_id, &claim2],
+    )
+    .await;
+    store
+        .shared(async |tx| {
+            goals::runs_recover_quiet(tx, std::time::SystemTime::now(), Duration::ZERO).await
+        })
+        .await
+        .unwrap();
+    let run3_id: Uuid = one(
+        &owner,
+        "SELECT run_id FROM goals.runs WHERE task_id = $1 AND attempt = 3",
+        &[&task_id],
+    )
+    .await;
+    let pin3 = store
+        .scoped(&alpha, async |tx| {
+            Ok(private_kits::run_kit_pin(tx, RunId(run3_id))
+                .await
+                .unwrap()
+                .unwrap())
+        })
+        .await
+        .unwrap();
+    assert_eq!(pin3, expected_pin);
+}

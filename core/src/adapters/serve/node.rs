@@ -62,6 +62,14 @@ use goals::runtime::KIT_CHANGED;
 const KIT_MOVED: &str = "SELECT EXISTS (SELECT FROM memory.reads m JOIN goals.runs r USING (run_id)
     WHERE m.run_id = $1 AND m.via = 'skill' AND m.skill_version <> $2 AND r.pin IS NOT NULL)";
 
+fn reserved_kit<'a>(
+    needs_kit: bool,
+    private_hash: Option<&'a str>,
+    folder: Option<&'a Folder>,
+) -> Option<&'a str> {
+    private_hash.or_else(|| folder.filter(|_| needs_kit).map(|f| f.version.as_str()))
+}
+
 #[derive(Deserialize)]
 struct Join {
     code: String,
@@ -1587,15 +1595,18 @@ async fn poll(
                 .await?;
                 None
             } else if let Some(c) = claimed {
-                let needs_kit =
-                    c.tool.as_deref() == Some(goals::node_tools::ENGINE) || !c.skills.is_empty();
-                if needs_kit && folder.is_none() {
+                let engine = c.tool.as_deref() == Some(goals::node_tools::ENGINE);
+                // Reserve the pinned private snapshot hash so the node's delivery check matches the worker kit.
+                let private_kit = if engine {
+                    goals::private_kits::run_kit_hash(tx, c.run).await?
+                } else {
+                    None
+                };
+                let needs_kit = engine || !c.skills.is_empty();
+                if needs_kit && private_kit.is_none() && folder.is_none() {
                     folder = Folder::read(&app.services.home.join("skills")).ok();
                 }
-                let kit = folder
-                    .as_ref()
-                    .filter(|_| needs_kit)
-                    .map(|f| f.version.as_str());
+                let kit = reserved_kit(needs_kit, private_kit.as_deref(), folder.as_ref());
                 goals::runtime::reserve(tx, &c, kit, build, machine.0, poll.exited.is_some())
                     .await?
             } else {
@@ -2072,6 +2083,27 @@ mod tests {
         ] {
             assert_eq!(may_take(allows, claimed, elapsed, lease), expected);
         }
+    }
+
+    #[test]
+    fn reserved_kit_prefers_private_snapshot_hash_over_bundled_folder() {
+        let dir = std::env::temp_dir().join(format!("lina-reserved-kit-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = Folder::read(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            reserved_kit(true, Some("private-sha256"), Some(&folder)),
+            Some("private-sha256")
+        );
+        assert_eq!(
+            reserved_kit(true, Some("private-sha256"), None),
+            Some("private-sha256")
+        );
+        assert_eq!(
+            reserved_kit(true, None, Some(&folder)),
+            Some(folder.version.as_str())
+        );
+        assert_eq!(reserved_kit(false, None, Some(&folder)), None);
     }
 
     struct RejectOverLimit(usize);

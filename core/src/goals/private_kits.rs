@@ -910,6 +910,16 @@ pub async fn run_kit_pin(tx: &Transaction<'_>, run: RunId) -> Result<Option<RunK
     }))
 }
 
+pub(crate) async fn run_kit_hash(
+    tx: &Transaction<'_>,
+    run: RunId,
+) -> Result<Option<String>, StoreError> {
+    Ok(match run_kit_pin(tx, run).await.map_err(store_err)? {
+        Some(RunKitPin::Private { content_hash, .. }) => Some(content_hash),
+        _ => None,
+    })
+}
+
 pub async fn load_run_kit(
     tx: &Transaction<'_>,
     run: RunId,
