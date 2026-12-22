@@ -24,6 +24,8 @@ mod heart;
 mod holder_isolation;
 #[path = "store_rules/identity.rs"]
 mod identity;
+#[path = "store_rules/inner_deriver.rs"]
+mod inner_deriver;
 #[path = "store_rules/inner_notes.rs"]
 mod inner_notes;
 #[path = "store_rules/learning.rs"]

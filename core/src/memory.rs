@@ -8,6 +8,7 @@ pub(crate) mod corrections;
 pub mod expand;
 pub mod forget;
 pub mod inner;
+pub mod inner_deriver;
 pub mod interpretations;
 pub mod keep;
 pub mod learn;
