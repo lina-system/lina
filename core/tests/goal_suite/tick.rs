@@ -5185,3 +5185,126 @@ async fn cancelling_waiting_follow_up_with_external_wait_clears_wait_and_removes
     assert_eq!(state, "removed");
     assert!(wait_reason.is_none());
 }
+
+#[tokio::test]
+async fn promised_report_still_delivers_once_after_monitor_crosses_and_restart() {
+    use lina_core::scheduler::{self, ReadingOutcome};
+
+    let (db, s) = store("tick_crossed_mon_promise").await;
+    let start = instant("2030-01-01T08:00:00Z");
+    let first_slot = instant("2030-01-01T08:30:00Z");
+    let cross_at = instant("2030-01-01T08:35:00Z");
+    let promised = instant("2030-01-01T09:00:00Z");
+    let deadline = instant("2030-01-01T12:00:00Z");
+
+    let mon_id = set(
+        &s,
+        "mon-crossed-promise",
+        RoutineChange {
+            promised_report_at: Some(promised),
+            ..structured_monitor("*/30 * * * *", "UTC", deadline)
+        },
+        start,
+    )
+    .await;
+
+    let initial = tick(&s, first_slot).await;
+    assert_eq!(initial.turns.len(), 1);
+    let (first_turn, conv): (Uuid, Uuid) = row2(
+        &s,
+        "SELECT f.turn_id, r.conversation_id FROM public.fires f JOIN public.routines r USING (routine_id) WHERE r.routine_id = $1",
+        &[&mon_id.0],
+    )
+    .await;
+
+    let crossed = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::record_reading(
+                tx,
+                &alpha(),
+                conv,
+                first_turn,
+                5.0,
+                Some("Stock fell to 5"),
+                cross_at,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(crossed, ReadingOutcome::Crossed { .. }));
+
+    drop(s);
+    let s = Store::connect(&db.app_dsn(), 4).await.unwrap();
+
+    let promised_batch = tick(&s, promised).await;
+    assert_eq!(promised_batch.turns.len(), 1);
+
+    let (state, next_due, reported_at): (String, SystemTime, Option<SystemTime>) = s
+        .shared(async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT state, next_due, promised_reported_at FROM public.routines WHERE routine_id = $1",
+                    &[&mon_id.0],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1), row.get(2)))
+        })
+        .await
+        .unwrap();
+    assert_eq!(state, "crossed");
+    assert_eq!(DateTime::<Utc>::from(next_due), promised);
+    assert_eq!(reported_at.map(DateTime::<Utc>::from), Some(promised));
+
+    let promised_turn: Uuid = q1(
+        &s,
+        "SELECT turn_id FROM public.fires WHERE routine_id = $1 AND slot = $2",
+        &[&mon_id.0, &SystemTime::from(promised)],
+    )
+    .await;
+    let promised_msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user'",
+        &[&promised_turn],
+    )
+    .await;
+    assert!(
+        promised_msg.contains("already crossed")
+            && promised_msg.contains(
+                "Only if monitor_report_reading returns crossed: true (and not already_crossed):"
+            ),
+        "{promised_msg}"
+    );
+
+    let second_reading = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::record_reading(
+                tx,
+                &alpha(),
+                conv,
+                promised_turn,
+                4.0,
+                Some("Still below threshold"),
+                promised,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(second_reading, ReadingOutcome::AlreadyCrossed));
+    let promised_quiet: bool = q1(
+        &s,
+        "SELECT quiet FROM public.fires WHERE routine_id = $1 AND slot = $2",
+        &[&mon_id.0, &SystemTime::from(promised)],
+    )
+    .await;
+    assert!(!promised_quiet);
+
+    assert!(
+        tick(&s, promised + TimeDelta::minutes(30))
+            .await
+            .turns
+            .is_empty()
+    );
+}

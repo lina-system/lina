@@ -62,7 +62,7 @@ const DUE: &str = "SELECT routine_id, keeper, conversation_id, kind, cron, zone,
         check_script, routine_revision,
         monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline,
         follow_up_target_kind, follow_up_target_id, name,
-        promised_report_at, promised_reported_at, stop_condition
+        promised_report_at, promised_reported_at, stop_condition, state
     FROM public.routines
     WHERE job IS NULL
       AND (
@@ -73,7 +73,7 @@ const DUE: &str = "SELECT routine_id, keeper, conversation_id, kind, cron, zone,
           OR (kind = 'monitor' AND (
               (state = 'watching' AND monitor_deadline > $1 AND next_due <= $1)
               OR (
-                  (state = 'watching' OR (state = 'ended' AND end_reason = 'deadline_expired'))
+                  (state IN ('watching', 'crossed') OR (state = 'ended' AND end_reason = 'deadline_expired'))
                   AND promised_report_at IS NOT NULL AND promised_reported_at IS NULL AND promised_report_at <= $1
               )
           ))
@@ -103,7 +103,7 @@ const CLAIM_PROMISED_ONLY: &str = "UPDATE public.routines
       AND (
           (kind = 'routine' AND state = 'on')
           OR (kind = 'monitor' AND (
-              state = 'watching'
+              state IN ('watching', 'crossed')
               OR (state = 'ended' AND end_reason = 'deadline_expired')
           ))
       )";
@@ -494,6 +494,7 @@ pub struct Due {
     pub promised_reported_at: Option<DateTime<Utc>>,
     pub monitor_deadline: Option<DateTime<Utc>>,
     pub stop_condition: Option<String>,
+    pub state: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1726,6 +1727,7 @@ pub async fn routines_due(
             promised_reported_at: row.get::<_, Option<SystemTime>>(20).map(Into::into),
             monitor_deadline: row.get::<_, Option<SystemTime>>(15).map(Into::into),
             stop_condition,
+            state: row.get(22),
         }
     })
     .await
