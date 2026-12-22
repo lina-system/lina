@@ -11,6 +11,7 @@ pub mod bond_guard;
 pub mod calculate;
 pub(crate) mod cold;
 mod compact;
+pub mod consult;
 pub(crate) mod desk_notice;
 pub mod failure;
 pub mod figures;
