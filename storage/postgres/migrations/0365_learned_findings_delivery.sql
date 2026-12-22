@@ -832,8 +832,7 @@ CREATE INDEX reads_finding ON memory.reads (finding_id, finding_version) WHERE f
 
 GRANT INSERT (finding_id, finding_version, finding_spans) ON memory.reads TO lina_app;
 
-DROP POLICY visible_read_items ON memory.reads;
-CREATE POLICY visible_read_items ON memory.reads AS RESTRICTIVE FOR INSERT TO lina_app WITH CHECK (
+ALTER POLICY visible_read_items ON memory.reads TO lina_app WITH CHECK (
     (run_id IS NULL OR EXISTS (
         SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
         WHERE r.run_id = reads.run_id AND g.agent = public.lina_current_agent()))
@@ -846,9 +845,23 @@ CREATE POLICY visible_read_items ON memory.reads AS RESTRICTIVE FOR INSERT TO li
           AND f.retired_at IS NULL
     ))
     AND (rule_id IS NULL OR EXISTS (
-        SELECT FROM memory.standing_rules s WHERE s.rule_id = reads.rule_id AND s.version = reads.rule_version
-            AND s.kind = 'conduct' AND s.scope IN ('all', 'agent')
-            AND (s.status = 'active' OR (reads.turn_id IS NOT NULL AND s.status IN ('replaced', 'ended')))))
+        SELECT FROM memory.standing_rules s
+        WHERE s.rule_id = reads.rule_id
+          AND s.version = reads.rule_version
+          AND s.kind = 'conduct'
+          AND (
+              s.scope IN ('all', 'agent')
+              OR (s.scope = 'place' AND s.place_ref LIKE 'goal:%' AND (
+                  (reads.run_id IS NOT NULL AND s.place_ref = 'goal:' || goals.goal_id_of_run(reads.run_id)::text)
+                  OR (reads.turn_id IS NOT NULL AND EXISTS (
+                      SELECT FROM talk.turns t
+                      WHERE t.turn_id = reads.turn_id
+                        AND t.agent_id = public.lina_current_agent()
+                        AND s.place_ref = 'goal:' || goals.goal_id_of_conversation(t.conversation_id)::text
+                  ))
+              ))
+          )
+          AND (s.status = 'active' OR (reads.turn_id IS NOT NULL AND s.status IN ('replaced', 'ended')))))
     AND (via <> 'inner' OR (run_id IS NULL AND EXISTS (
         SELECT FROM talk.turns t JOIN talk.conversations c USING (conversation_id)
         WHERE t.turn_id = reads.turn_id AND c.kind = 'app')))
