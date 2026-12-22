@@ -1086,3 +1086,126 @@ async fn compacting_turn_goal_wake_fixture_and_open_sum_record_summary_receipts_
         .collect();
     assert_eq!(remaining_compact, vec!["skill"]);
 }
+
+#[tokio::test]
+async fn stored_inner_notes_never_leak_to_api_settings_notebook_search_or_live_turn_prompts() {
+    let db = alpha_db("inner_notes_api_privacy");
+    let h = home("inner_notes_api_privacy");
+    let own = owner(&db).await;
+    let app_store = store(&db).await;
+    let alpha_id = AgentId::new("alpha");
+    let sentinel_felt = "inner-felt-quartz-sentinel";
+    let sentinel_unsaid = "inner-unsaid-basalt-sentinel";
+    let sentinel_held = "inner-held-slate-sentinel";
+
+    let conv_id = Uuid::new_v4();
+    let turn_id = Uuid::new_v4();
+    own.execute(
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+         VALUES ($1, 'alpha', 'app', 'Prompt')",
+        &[&conv_id],
+    )
+    .await
+    .unwrap();
+    own.execute(
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, 'alpha', $2, 'complete', 'test-model', 'medium')",
+        &[&turn_id, &conv_id],
+    )
+    .await
+    .unwrap();
+    let row = own
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+                 role, speaker, grade, scope, content, content_sha256, ts, native)
+             VALUES ('alpha:priv-1', 'agent', 'alpha', $1, $1, $2, 'user', 'owner', 'owner', 'agent',
+                 'Check the status.', 'p1', now(), '{}'::jsonb)
+             RETURNING message_id, message_id::text || ':' || xmin::text",
+            &[&conv_id.to_string(), &turn_id],
+        )
+        .await
+        .unwrap();
+    let (msg_id, msg_rev): (i64, String) = (row.get(0), row.get(1));
+
+    let note_id = app_store
+        .scoped(&alpha_id, async |tx| {
+            lina_core::memory::inner::record(
+                tx,
+                &lina_core::memory::inner::NewInnerNote {
+                    person_id: lina_core::memory::inner::OWNER_PERSON_ID.to_owned(),
+                    source: lina_core::memory::inner::InnerSource::Message {
+                        message_id: msg_id,
+                        revision: msg_rev,
+                    },
+                    felt: sentinel_felt.to_owned(),
+                    plain_unsaid: sentinel_unsaid.to_owned(),
+                    held: sentinel_held.to_owned(),
+                    written_at: None,
+                },
+            )
+            .await
+            .map_err(|e| match e {
+                lina_core::memory::inner::InnerError::Store(err) => err,
+                other => panic!("unexpected validation error: {other}"),
+            })
+        })
+        .await
+        .unwrap();
+
+    let owner_dir = h.join("owner-gate");
+    std::fs::create_dir_all(&owner_dir).unwrap();
+    let owner_args = crate::server::owner_args(&owner_dir);
+    let owner_refs: Vec<&str> = owner_args.iter().map(String::as_str).collect();
+    let m = Magpie::start(rs! { says("All quiet.") });
+    let core = crate::server::Core::launch(&db, &m, &[("LINA_HOME", h.to_str().unwrap())], &owner_refs);
+    done(&say(&core, "Hello there.").await);
+
+    // Production serve.rs leaves world_state and presend Disabled: zero inner text reaches the model.
+    let reqs: Vec<Value> = m.requests().into_iter().map(|r| r.body).collect();
+    assert!(!reqs.is_empty());
+    let req_dump = serde_json::to_string(&reqs).unwrap();
+    let note_str = note_id.to_string();
+    lacks! { &req_dump; sentinel_felt, sentinel_unsaid, sentinel_held, note_str.as_str(), "inner_notes" };
+
+    // Owner-device agent settings view returns 200 and stays free of inner notes.
+    let owner_resp = client()
+        .get(format!("{}/agents/alpha", api(&core)))
+        .header("x-lina-token", crate::server::TOKEN)
+        .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(owner_resp.status(), 200, "/agents/alpha");
+    let owner_body = owner_resp.text().await.unwrap();
+    lacks! { &owner_body; sentinel_felt, sentinel_unsaid, sentinel_held, note_str.as_str(), "inner_notes" };
+
+    // Every read/settings/diary/search/notice/export surface stays free of inner notes and the gap.
+    for path in [
+        "/agents",
+        "/agents/alpha/talk",
+        "/agents/alpha/talk/sources",
+        "/agents/alpha/talk/references",
+        "/agents/alpha/notebook",
+        "/settings",
+        "/goals/items",
+        "/reports",
+        "/notices",
+        "/outgoing/released",
+        "/usage/agents",
+        "/usage/world",
+    ] {
+        let body = get_json(&core, path).await.to_string();
+        lacks! { &body; sentinel_felt, sentinel_unsaid, sentinel_held, note_str.as_str(), "inner_notes" };
+    }
+    for (path, query) in [
+        ("/goals/search", "sentinel"),
+        ("/talk/search", "sentinel"),
+        ("/goals/search", sentinel_felt),
+        ("/talk/search", sentinel_unsaid),
+    ] {
+        let (status, body) = post_json(&core, path, &json!({ "query": query })).await;
+        assert_eq!(status, 200, "{path} returned {status}: {body}");
+        let body_str = body.to_string();
+        lacks! { &body_str; sentinel_felt, sentinel_unsaid, sentinel_held, note_str.as_str(), "inner_notes" };
+    }
+}

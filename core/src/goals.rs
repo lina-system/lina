@@ -248,14 +248,17 @@ pub use recheck::{
 };
 pub(crate) use run::{
     Availability, claim_queued, confirm_exit, leave_note, machine_can_take, pin_allows_claim,
-    recover_with_contacts, run_round_limit, runs_recover_revoked, take_with_contacts,
+    recover_with_contacts, run_check_opt, run_round_limit, runs_recover_revoked,
+    take_with_contacts,
 };
 pub use run::{
-    Check, Claimed, End, NewRun, Noted, RunNote, StartedBy, Verdict, Wait, WithSkills,
-    confirm_exit_at, run_cancel, run_cancel_at, run_cancel_silent, run_check, run_claim,
-    run_claim_without_skills, run_end, run_lost, run_not_handed, run_note, run_notes_hand,
-    run_queue, run_read, run_refused, run_renew, run_take, run_unjoined, run_unstarted,
-    run_verdict, run_waits, runs_recover_quiet, runs_running, runs_with_skills, task_needs_set,
+    Check, Claimed, CleanupOutcome, End, NewRun, Noted, REVIEW_WINDOW, RunNote, StartedBy, Verdict,
+    Wait, WithSkills, confirm_exit_at, review_deadline, review_window, run_cancel, run_cancel_at,
+    run_cancel_silent, run_check, run_check_at, run_claim, run_claim_without_skills, run_cleanup,
+    run_cleanup_at, run_end, run_end_at, run_lost, run_not_handed, run_note, run_notes_hand,
+    run_object, run_object_at, run_queue, run_read, run_refused, run_renew, run_take, run_unjoined,
+    run_unstarted, run_verdict, run_verdict_at, run_waits, runs_recover_quiet, runs_running,
+    runs_with_skills, task_needs_set,
 };
 pub use session::of_goal_for_share;
 pub use stall::{STALL, Stall, runs_stall};

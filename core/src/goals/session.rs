@@ -72,6 +72,7 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
         CASE WHEN t.needs -> 'at_delivery' = 'true'::jsonb
                 AND t.needs #>> '{{delivery_check,run_id}}' = r.run_id::text
              THEN t.needs -> 'delivery_check' END,
+        r.review_deadline, r.verification_outcome, r.cleanup_outcome, r.cleanup_error,
         d.task_id IS NOT NULL,
         CASE WHEN d.due_date IS NOT NULL THEN to_char(d.due_date, 'YYYY-MM-DD')
              WHEN d.due_at IS NOT NULL THEN to_char(d.due_at AT TIME ZONE d.zone, 'YYYY-MM-DD\"T\"HH24:MI:SS') || ' ' || d.zone END
@@ -247,8 +248,15 @@ async fn system_for_goal(
     tx: &Transaction<'_>,
     agent: &AgentId,
     row: &Row,
+    conversation: Uuid,
     goal: Uuid,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
+    if super::transfer::received(tx, conversation).await? {
+        // Keep received handoffs scoped to their accepted data instead of injecting shared person lines.
+        let b = briefing::render_rules_for_goal(tx, agent, goal).await?;
+        let text = render_prompt(prompt::goal_system, agent, row, &b, &[]);
+        return Ok((text, b.rule_receipts().to_vec()));
+    }
     let b = briefing::render_for_goal(tx, agent, goal).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
@@ -297,7 +305,9 @@ pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), 
     {
         if let Some(agent_row) = talk::agent(tx, &turn.agent).await? {
             let (sys, receipts) = match goal {
-                Some(goal_id) => system_for_goal(tx, &turn.agent, &agent_row, goal_id).await?,
+                Some(goal_id) => {
+                    system_for_goal(tx, &turn.agent, &agent_row, turn.conversation, goal_id).await?
+                }
                 None => system(tx, &turn.agent, &agent_row).await?,
             };
             talk::set_rendered_prompt(tx, turn.conversation, &sys, &receipts).await?;
@@ -343,7 +353,9 @@ pub(crate) async fn refresh_prompt_if_stale(
     }
     let agent_row = talk::required_agent(tx, &turn.agent).await?;
     let (sys, receipts) = match goal {
-        Some(goal_id) => system_for_goal(tx, &turn.agent, &agent_row, goal_id).await?,
+        Some(goal_id) => {
+            system_for_goal(tx, &turn.agent, &agent_row, turn.conversation, goal_id).await?
+        }
         None => system(tx, &turn.agent, &agent_row).await?,
     };
     talk::set_rendered_prompt(tx, turn.conversation, &sys, &receipts).await?;
@@ -1123,6 +1135,23 @@ fn run(row: &Row) -> Option<Run> {
         Some(notes) => format!("{line}; notes: {notes}"),
         None => line,
     };
+    let mut line = line;
+    if state == "checking"
+        && let Some(deadline) = row.get::<_, Option<SystemTime>>(30)
+    {
+        let until = chrono::DateTime::<chrono::Utc>::from(deadline)
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        if row.get::<_, Option<&str>>(31) == Some("proven") {
+            let _ = write!(line, "; verification passed, review until {until}");
+        } else {
+            let _ = write!(line, "; review until {until}");
+        }
+    }
+    if row.get::<_, Option<&str>>(32) == Some("failed")
+        && let Some(err) = row.get::<_, Option<&str>>(33)
+    {
+        let _ = write!(line, "; cleanup failed: {err}");
+    }
     Some(Run {
         id: row.get(14),
         line,
@@ -1196,8 +1225,8 @@ fn task_item(rows: &[Row]) -> fit::Item {
     if row.get::<_, bool>(28) {
         line.push_str("; rechecked at delivery");
     }
-    if row.get::<_, bool>(30) {
-        match row.get::<_, Option<&str>>(31) {
+    if row.get::<_, bool>(34) {
+        match row.get::<_, Option<&str>>(35) {
             Some(due) => {
                 let _ = write!(line, "; due {due}");
             }

@@ -979,6 +979,29 @@ components:
           type: boolean
           nullable: true
           description: False while a cancelled worker awaits exit confirmation, true after the node observes the whole process group exit. Null when no confirmation was requested or the record predates tracking.
+        review_deadline:
+          type: integer
+          format: int64
+          nullable: true
+          description: Unix seconds when the done-report review window ends; null when no review window was started.
+        review_objection:
+          type: string
+          nullable: true
+          description: Reason recorded when an objection returned the run to not-done during its review window.
+        verification_outcome:
+          type: string
+          nullable: true
+          enum: [proven, accepted, rejected, unverified, null]
+          description: Recorded verification outcome, stored separately from cleanup outcome.
+        cleanup_outcome:
+          type: string
+          nullable: true
+          enum: [pending, ok, failed, null]
+          description: Recorded local resource cleanup status reported by the node, separate from verification outcome.
+        cleanup_error:
+          type: string
+          nullable: true
+          description: Cleanup failure detail when cleanup_outcome is failed; null otherwise.
         pause:
           description: Wanted vs observed pause state for a run cancelled from queued or running, recorded with its claim generation; null otherwise.
           nullable: true

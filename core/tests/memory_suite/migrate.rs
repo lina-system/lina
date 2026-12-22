@@ -1864,6 +1864,38 @@ async fn the_summary_reads_migration_keeps_existing_receipts_and_accepts_summary
 }
 
 #[tokio::test]
+async fn the_memory_inner_notes_migration_preserves_existing_rows_and_forces_rls() {
+    let (store, c) = store_below(&number_of("_memory_inner_notes.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES ('00000000-0000-0000-0000-000000000c70', 'alpha', 'app', 'Prompt');
+    INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+        VALUES ('00000000-0000-0000-0000-000000000d70', 'alpha', '00000000-0000-0000-0000-000000000c70', 'complete', 'test-model', 'medium');
+    INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts, turn_id)
+        VALUES ('m70', 'agent', 'alpha', 's', 'user', 'owner', 'owner', 'agent', 'Kept message.', 'x70', now(), '00000000-0000-0000-0000-000000000d70');" };
+    let msg_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM talk.messages AS m" };
+    let agents_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a)) FROM world.agents AS a" };
+
+    store.migrate("lina");
+
+    let msg_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM talk.messages AS m" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a)) FROM world.agents AS a" };
+    eq! { msg_after, msg_before };
+    eq! { agents_after, agents_before };
+    let (rls, forced): (bool, bool) = c
+        .query_one(
+            "SELECT relrowsecurity, relforcerowsecurity
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'memory' AND c.relname = 'inner_notes'",
+            &[],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap();
+    eq! { (rls, forced), (true, true) };
+}
+
+#[tokio::test]
 async fn the_goals_task_deadlines_migration_keeps_existing_rows_and_extends_follow_up_targets() {
     let (store, c) = store_below(&number_of("_goals_task_deadlines.sql")).await;
     let conv_id = Uuid::new_v4();

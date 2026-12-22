@@ -13,6 +13,7 @@ use super::{
     emit, event, exec, exec_hit, lock, query_map, query_opt_col,
 };
 use crate::goals::recovery::Cause;
+use crate::goals::run_result::{Outcome as ReportOutcome, RunResult};
 use crate::goals::{self, EndedBy, NewTodo, OpenedBy, RunAnswer, TodoId, node_tools};
 use crate::nodes::{self, MachineId};
 use crate::permissions::{secrets, write_grant};
@@ -32,6 +33,17 @@ const PIN_HOLD: &str = "interval '5 minutes'";
 pub(super) const LIMIT_WAIT_FLOOR: Duration = Duration::from_secs(60);
 // Allow four five-hour reset windows, but stop before a multi-day wait.
 pub(super) const LIMIT_WAIT_TOTAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Default review window after any run reports `result: done` (lina#1998, #1821).
+pub const REVIEW_WINDOW: Duration = Duration::from_secs(5 * 60);
+
+/// How long a done report stays open for objection or re-check before completing:
+/// `LINA_REVIEW_WINDOW_SECS`, five minutes when unset (matching `question_wait`).
+pub fn review_window() -> Duration {
+    let secs = std::env::var("LINA_REVIEW_WINDOW_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse().ok());
+    Duration::from_secs(secs.unwrap_or(REVIEW_WINDOW.as_secs()))
+}
 
 /// The conditions of a new attempt. The person's answers are not in its brief (lina#573), so they are a condition of
 /// their own.
@@ -392,10 +404,16 @@ const MOVE: &str = concat!("UPDATE goals.runs r SET state = $3, state_at = coale
         unverified_cause = CASE WHEN $3 = 'unverified' THEN coalesce($4, r.cause) ELSE r.unverified_cause END,
         cause = coalesce($4, r.cause), verified_by = coalesce($5, r.verified_by),
         failure_kind = coalesce(r.failure_kind, $11),
-        exit_code = coalesce($6, r.exit_code), result = coalesce($7, r.result), head = coalesce($8, r.head)
+        exit_code = coalesce($6, r.exit_code), result = coalesce($7, r.result), head = coalesce($8, r.head),
+        review_deadline = CASE WHEN $13::float8 IS NOT NULL
+            THEN coalesce($12::timestamptz, now()) + make_interval(secs => $13)
+            ELSE r.review_deadline END,
+        verification_outcome = coalesce($14, r.verification_outcome),
+        verification_reason = CASE WHEN $14 IS NOT NULL THEN $15 ELSE r.verification_reason END
     FROM goals.tasks t
     WHERE r.run_id = $1 AND r.state = ANY ($2) AND t.task_id = r.task_id
       AND ($9::uuid IS NULL OR r.claim = $9) AND (NOT $10 OR r.lease_until < now())
+      AND ($3 NOT IN ('proven', 'accepted') OR r.review_objected_at IS NULL)
     RETURNING t.task_id, t.goal_id");
 const WAITS: &str =
     "UPDATE goals.runs r SET state = 'queued', claim = NULL, lease_until = NULL, start_accepted=false,runtime_offer=NULL, tool = t.tool,
@@ -516,6 +534,13 @@ pub enum Verdict {
     Rejected,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanupOutcome<'a> {
+    Pending,
+    Ok,
+    Failed(&'a str),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Noted {
     Left,
@@ -543,6 +568,9 @@ struct Move<'a> {
     lapsed: bool,
     end: Option<&'a End<'a>>,
     at: Option<SystemTime>,
+    review_window_secs: Option<f64>,
+    verification_outcome: Option<&'a str>,
+    verification_reason: Option<&'a str>,
 }
 
 impl<'a> Move<'a> {
@@ -556,6 +584,9 @@ impl<'a> Move<'a> {
             lapsed: false,
             end: None,
             at: None,
+            review_window_secs: None,
+            verification_outcome: None,
+            verification_reason: None,
         }
     }
     fn cause(mut self, cause: Option<&'a str>) -> Self {
@@ -572,6 +603,15 @@ impl<'a> Move<'a> {
     }
     fn at(mut self, at: Option<SystemTime>) -> Self {
         self.at = at;
+        self
+    }
+    fn review_window(mut self, window: Option<Duration>) -> Self {
+        self.review_window_secs = window.map(|w| w.as_secs_f64());
+        self
+    }
+    fn verification(mut self, outcome: &'a str, reason: Option<&'a str>) -> Self {
+        self.verification_outcome = Some(outcome);
+        self.verification_reason = reason;
         self
     }
 }
@@ -613,6 +653,8 @@ async fn move_run(
             enters: State::Rejected,
             cause: Some(cause.as_str()),
             verified_by: Some(CORE),
+            verification_outcome: m.verification_outcome.map(|_| "rejected"),
+            verification_reason: m.verification_outcome.map(|_| cause.as_str()),
             ..m
         },
         None => m,
@@ -622,8 +664,13 @@ async fn move_run(
         State::Checking | State::Unverified | State::Rejected
     ) && tx.query_opt(HELD_BACK, &[&run.0]).await?.is_some()
     {
-        (m.enters, m.cause, m.verified_by, m.end) =
-            (State::Cancelled, Some(NOT_HANDED), None, None);
+        (
+            m.enters,
+            m.cause,
+            m.verified_by,
+            m.end,
+            m.review_window_secs,
+        ) = (State::Cancelled, Some(NOT_HANDED), None, None, None);
     }
     let leaves: Vec<&str> = m.leaves.iter().map(|s| s.as_str()).collect();
     let failure = match m.enters {
@@ -656,6 +703,9 @@ async fn move_run(
                 &m.lapsed,
                 &failure.map(Cause::as_str),
                 &m.at,
+                &m.review_window_secs,
+                &m.verification_outcome,
+                &m.verification_reason,
             ],
         )
         .await?
@@ -1189,11 +1239,51 @@ pub async fn run_end(
     claim: Claim,
     end: End<'_>,
 ) -> Result<bool, StoreError> {
+    end_with_clock(tx, run, claim, end, None).await
+}
+
+pub async fn run_end_at(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    end: End<'_>,
+    at: SystemTime,
+) -> Result<bool, StoreError> {
+    end_with_clock(tx, run, claim, end, Some(at)).await
+}
+
+async fn end_with_clock(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    end: End<'_>,
+    at: Option<SystemTime>,
+) -> Result<bool, StoreError> {
+    let is_done = end
+        .result
+        .and_then(RunResult::parse)
+        .is_some_and(|r| r.result == ReportOutcome::Done);
     let mut m = Move::to(&[State::Running], State::Checking)
         .cause(Some(end.cause))
-        .claim(claim);
+        .claim(claim)
+        .at(at)
+        .review_window(is_done.then(review_window));
     m.end = Some(&end);
     move_locked(tx, run, m).await
+}
+
+/// Returns the stored review deadline for a run, if a done report opened one.
+pub async fn review_deadline(
+    tx: &Transaction<'_>,
+    run: RunId,
+) -> Result<Option<SystemTime>, StoreError> {
+    query_opt_col::<Option<SystemTime>>(
+        tx,
+        "SELECT review_deadline FROM goals.runs WHERE run_id = $1",
+        &[&run.0],
+    )
+    .await
+    .map(Option::flatten)
 }
 
 pub(crate) async fn run_round_limit(
@@ -1562,18 +1652,85 @@ pub async fn run_check(
     run: RunId,
     check: Check<'_>,
 ) -> Result<bool, StoreError> {
-    let (enters, cause, by) = match check {
-        Check::Proven => (State::Proven, None, Some(CORE)),
-        Check::ProvenOn(c) => (State::Proven, Some(c), Some(CORE)),
-        Check::Rejected(c) => (State::Rejected, Some(c), Some(CORE)),
-        Check::Unverified(c) => (State::Unverified, Some(c), None),
+    run_check_opt(tx, run, check, None).await
+}
+
+pub async fn run_check_at(
+    tx: &Transaction<'_>,
+    run: RunId,
+    check: Check<'_>,
+    at: SystemTime,
+) -> Result<bool, StoreError> {
+    run_check_opt(tx, run, check, Some(at)).await
+}
+
+pub(crate) async fn run_check_opt(
+    tx: &Transaction<'_>,
+    run: RunId,
+    check: Check<'_>,
+    at: Option<SystemTime>,
+) -> Result<bool, StoreError> {
+    let (enters, cause, by, outcome) = match check {
+        Check::Proven => (State::Proven, None, Some(CORE), "proven"),
+        Check::ProvenOn(c) => (State::Proven, Some(c), Some(CORE), "proven"),
+        Check::Rejected(c) => (State::Rejected, Some(c), Some(CORE), "rejected"),
+        Check::Unverified(c) => (State::Unverified, Some(c), None, "unverified"),
     };
+    if enters == State::Proven {
+        lock(tx).await?;
+        let unknown_end = tx
+            .query_opt(
+                "SELECT 1 FROM goals.end_reports WHERE run_id = $1 AND state = 'unknown'",
+                &[&run.0],
+            )
+            .await?
+            .is_some();
+        if unknown_end {
+            return Ok(false);
+        }
+        let held_back = tx.query_opt(HELD_BACK, &[&run.0]).await?.is_some();
+        let unread = unread_cause(tx, run).await?;
+        if !held_back && unread.is_none() {
+            let window_open = tx
+                .query_opt(
+                    "SELECT r.review_deadline IS NOT NULL
+                        AND r.review_deadline > coalesce($2::timestamptz, statement_timestamp())
+                     FROM goals.runs r
+                     WHERE r.run_id = $1 AND r.state = 'checking' AND r.review_objected_at IS NULL",
+                    &[&run.0, &at],
+                )
+                .await?
+                .is_some_and(|r| r.get::<_, bool>(0));
+            if window_open {
+                // Keep the run in `checking` (task still `planned`) until the review deadline passes.
+                if let Some(goal) = query_opt_col::<Uuid>(
+                    tx,
+                    "UPDATE goals.runs r
+                     SET verification_outcome = 'proven', verification_reason = $2
+                     FROM goals.tasks t
+                     WHERE r.run_id = $1 AND r.state = 'checking' AND r.review_objected_at IS NULL
+                       AND t.task_id = r.task_id
+                       AND (r.verification_outcome IS DISTINCT FROM 'proven'
+                            OR r.verification_reason IS DISTINCT FROM $2)
+                     RETURNING t.goal_id",
+                    &[&run.0, &cause],
+                )
+                .await?
+                {
+                    emit(tx, Kind::Run, run.0, Some(goal)).await?;
+                }
+                return Ok(false);
+            }
+        }
+    }
     finish_run(
         tx,
         run,
         Move::to(&[State::Checking], enters)
             .cause(cause)
-            .verified_by(by),
+            .verified_by(by)
+            .at(at)
+            .verification(outcome, cause),
     )
     .await
 }
@@ -1585,14 +1742,184 @@ pub async fn run_verdict(
     verdict: Verdict,
     note: &str,
 ) -> Result<bool, StoreError> {
-    let enters = match verdict {
-        Verdict::Accepted => State::Accepted,
-        Verdict::Rejected => State::Rejected,
+    verdict_opt(tx, run, by, verdict, note, None).await
+}
+
+pub async fn run_verdict_at(
+    tx: &Transaction<'_>,
+    run: RunId,
+    by: &AgentId,
+    verdict: Verdict,
+    note: &str,
+    at: SystemTime,
+) -> Result<bool, StoreError> {
+    verdict_opt(tx, run, by, verdict, note, Some(at)).await
+}
+
+async fn verdict_opt(
+    tx: &Transaction<'_>,
+    run: RunId,
+    by: &AgentId,
+    verdict: Verdict,
+    note: &str,
+    at: Option<SystemTime>,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let (enters, outcome) = match verdict {
+        Verdict::Accepted => {
+            let open = tx
+                .query_opt(
+                    "SELECT r.review_deadline IS NOT NULL
+                        AND r.review_deadline > coalesce($2::timestamptz, statement_timestamp())
+                     FROM goals.runs r
+                     WHERE r.run_id = $1 AND r.state = 'unverified'",
+                    &[&run.0, &at],
+                )
+                .await?
+                .is_some_and(|r| r.get::<_, bool>(0));
+            if open {
+                return Ok(false);
+            }
+            (State::Accepted, "accepted")
+        }
+        Verdict::Rejected => (State::Rejected, "rejected"),
     };
     let m = Move::to(&[State::Unverified], enters)
         .cause(Some(note))
-        .verified_by(Some(by.as_str()));
+        .verified_by(Some(by.as_str()))
+        .at(at)
+        .verification(outcome, Some(note));
     finish_run(tx, run, m).await
+}
+
+/// Records an objection before the stored review deadline and returns the run to not-done (`rejected`) with the reason.
+pub async fn run_object(
+    tx: &Transaction<'_>,
+    run: RunId,
+    by: &str,
+    reason: &str,
+) -> Result<bool, StoreError> {
+    object_opt(tx, run, by, reason, None).await
+}
+
+pub async fn run_object_at(
+    tx: &Transaction<'_>,
+    run: RunId,
+    by: &str,
+    reason: &str,
+    at: SystemTime,
+) -> Result<bool, StoreError> {
+    object_opt(tx, run, by, reason, Some(at)).await
+}
+
+async fn object_opt(
+    tx: &Transaction<'_>,
+    run: RunId,
+    by: &str,
+    reason: &str,
+    at: Option<SystemTime>,
+) -> Result<bool, StoreError> {
+    let (by, reason) = (by.trim(), reason.trim());
+    if by.is_empty() || reason.is_empty() {
+        return Ok(false);
+    }
+    lock(tx).await?;
+    let eligible = tx
+        .query_opt(
+            "SELECT 1 FROM goals.runs
+             WHERE run_id = $1 AND state IN ('checking', 'unverified')
+               AND review_deadline IS NOT NULL
+               AND coalesce($2::timestamptz, statement_timestamp()) < review_deadline
+               AND review_objected_at IS NULL
+             FOR UPDATE",
+            &[&run.0, &at],
+        )
+        .await?
+        .is_some();
+    if !eligible {
+        return Ok(false);
+    }
+    let m = Move::to(&[State::Checking, State::Unverified], State::Rejected)
+        .cause(Some(reason))
+        .verified_by(Some(by))
+        .at(at);
+    if move_run(tx, run, m).await?.is_none() {
+        return Ok(false);
+    }
+    exec(
+        tx,
+        "UPDATE goals.runs
+         SET review_objected_at = coalesce($2::timestamptz, now()),
+             review_objected_by = $3,
+             review_objection = $4
+         WHERE run_id = $1",
+        &[&run.0, &at, &by, &reason],
+    )
+    .await?;
+    Ok(true)
+}
+
+/// Records local resource cleanup status independently of run state and verification outcome.
+pub async fn run_cleanup(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    run: RunId,
+    claim_generation: i64,
+    outcome: CleanupOutcome<'_>,
+) -> Result<bool, StoreError> {
+    run_cleanup_opt(tx, machine, run, claim_generation, outcome, None).await
+}
+
+pub async fn run_cleanup_at(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    run: RunId,
+    claim_generation: i64,
+    outcome: CleanupOutcome<'_>,
+    at: SystemTime,
+) -> Result<bool, StoreError> {
+    run_cleanup_opt(tx, machine, run, claim_generation, outcome, Some(at)).await
+}
+
+async fn run_cleanup_opt(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    run: RunId,
+    claim_generation: i64,
+    outcome: CleanupOutcome<'_>,
+    at: Option<SystemTime>,
+) -> Result<bool, StoreError> {
+    let (status, error) = match outcome {
+        CleanupOutcome::Pending => ("pending", None),
+        CleanupOutcome::Ok => ("ok", None),
+        CleanupOutcome::Failed(err) => {
+            let trimmed = err.trim();
+            if trimmed.is_empty() {
+                return Ok(false);
+            }
+            ("failed", Some(trimmed))
+        }
+    };
+    lock(tx).await?;
+    let Some(goal) = query_opt_col::<Uuid>(
+        tx,
+        "UPDATE goals.runs r
+         SET cleanup_outcome = $4,
+             cleanup_error = $5,
+             cleanup_at = coalesce($6::timestamptz, now())
+         FROM goals.tasks t
+         WHERE r.run_id = $1 AND r.node_id = $2 AND r.claim_generation = $3 AND t.task_id = r.task_id
+           AND ($4 <> 'pending' OR r.cleanup_outcome IS DISTINCT FROM 'failed')
+           AND (r.cleanup_outcome IS DISTINCT FROM $4 OR r.cleanup_error IS DISTINCT FROM $5)
+         RETURNING t.goal_id",
+        &[&run.0, &machine.0, &claim_generation, &status, &error, &at],
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    emit(tx, Kind::Run, run.0, Some(goal)).await?;
+    Ok(true)
 }
 
 /// Leaves `words` for a running run (no event, as lease renewals emit none).

@@ -146,6 +146,16 @@ pub(super) async fn outstanding(
     Ok(())
 }
 
+pub(super) async fn received(tx: &Transaction<'_>, conversation: Uuid) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT goals.current_handoff($1) IS NOT NULL",
+            &[&conversation],
+        )
+        .await?
+        .get(0))
+}
+
 pub(crate) async fn current(
     tx: &Transaction<'_>,
     conversation: Uuid,
