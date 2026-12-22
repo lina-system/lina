@@ -29,6 +29,8 @@ pub fn register(tools: &mut Tools) {
             }, "question"),
             step: Step::AskingThePerson,
             step_of: None,
+            mutating: true,
+            mutating_of: None,
             preview: Box::new(|args| arg_str(args, "question").trim().lines().next().unwrap_or_default().chars().take(PREVIEW_CHARS).collect()),
             budget: None,
             ask: Box::new(|args| {

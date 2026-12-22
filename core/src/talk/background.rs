@@ -1096,6 +1096,8 @@ async fn run_detached(
         scratch: Some(scratch),
         role: env.role.clone(),
         settling: Mutex::default(),
+        staged_asks: Mutex::default(),
+        mutations_blocked: std::sync::atomic::AtomicBool::new(false),
     };
     handle.say(env.request.task.clone(), When::Now, None);
     let mut last_answer = String::new();
