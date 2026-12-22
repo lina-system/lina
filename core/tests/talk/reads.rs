@@ -1152,8 +1152,12 @@ async fn stored_inner_notes_never_leak_to_api_settings_notebook_search_or_live_t
         .await
         .unwrap();
 
+    let owner_dir = h.join("owner-gate");
+    std::fs::create_dir_all(&owner_dir).unwrap();
+    let owner_args = crate::server::owner_args(&owner_dir);
+    let owner_refs: Vec<&str> = owner_args.iter().map(String::as_str).collect();
     let m = Magpie::start(rs! { says("All quiet.") });
-    let core = core_at(&db, &m, &h);
+    let core = crate::server::Core::launch(&db, &m, &[("LINA_HOME", h.to_str().unwrap())], &owner_refs);
     done(&say(&core, "Hello there.").await);
 
     // Production serve.rs leaves world_state and presend Disabled: zero inner text reaches the model.
@@ -1163,10 +1167,21 @@ async fn stored_inner_notes_never_leak_to_api_settings_notebook_search_or_live_t
     let note_str = note_id.to_string();
     lacks! { &req_dump; sentinel_felt, sentinel_unsaid, sentinel_held, note_str.as_str(), "inner_notes" };
 
+    // Owner-device agent settings view returns 200 and stays free of inner notes.
+    let owner_resp = client()
+        .get(format!("{}/agents/alpha", api(&core)))
+        .header("x-lina-token", crate::server::TOKEN)
+        .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(owner_resp.status(), 200, "/agents/alpha");
+    let owner_body = owner_resp.text().await.unwrap();
+    lacks! { &owner_body; sentinel_felt, sentinel_unsaid, sentinel_held, note_str.as_str(), "inner_notes" };
+
     // Every read/settings/diary/search/notice/export surface stays free of inner notes and the gap.
     for path in [
         "/agents",
-        "/agents/alpha",
         "/agents/alpha/talk",
         "/agents/alpha/talk/sources",
         "/agents/alpha/talk/references",

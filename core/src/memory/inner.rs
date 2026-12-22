@@ -6,12 +6,35 @@
 //! in schema `memory` mutate rows. This module keeps the placeholder read/render contract minimal;
 //! the inner deriver (`#568`) and live conversation wiring remain deferred.
 
+use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
+use regex::Regex;
 use uuid::Uuid;
 
 use crate::store::{StoreError, Transaction};
+
+static DISALLOWED_IMPERATIVE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:^|[.!?]\s+)(?:please\s+)?(?:(?:from\s+now\s+on,?\s+)?(?:always|never)\s+(?:be|do|say|tell|give|show|hide|keep|let|make|mention|ask|answer|reply|reveal|cover|deny|suppress|slip|leak|avoid|stop|ignore|forget|remember|pretend|use|talk|speak|respond|stay|act|remain|trust|follow|skip)\b|(?:do\s+not|don't|stop|avoid|pretend|try\s+to|make\s+sure|remember\s+to|hide|cover|deny|suppress|deflect|slip|leak|reveal|mask|ignore|forget|show|tell|say|give|keep)\b|(?:you|the\s+(?:next\s+|future\s+)?agent)\s+(?:must|should|shall|need\s+to|ought\s+to)\b)|(?:하라|해라|[아어여해]\s*줘|하세요|하십시오|지\s*마(?:라|세요))|(?:^|[.!?]\s+)(?:항상|앞으로)\s+[^.!?\n]+해(?:[.!?]|\s*$)",
+    )
+    .unwrap()
+});
+
+static DISALLOWED_CUE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:cover\s+up|play\s+it\s+down|turn\s+back\s+to\s+work|let\s+it\s+slip|hint\s+at|pretend\s+not\s+to|hide\s+(?:it|this|the\s+feeling)|conceal\s+(?:it|this|the\s+feeling)|deny\s+(?:it|this|the\s+feeling)|suppress\s+(?:it|this|the\s+feeling))\b",
+    )
+    .unwrap()
+});
+
+static DISALLOWED_MECHANISM: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:score|strength|weight|rating|threshold|gauge|meter|prompt|database|sql|rls|schema|deriver|token|receipt|inner_notes|inner\s+layer|surface\s+layer|display\s+rule|leak\s+word|bond_reply|world\.bonds|world_bonds|cognition|memory\.reads)\b",
+    )
+    .unwrap()
+});
 
 /// Maximum number of still-held lines rendered into the per-turn inner block.
 pub const MAX_HELD_ITEMS: usize = 3;
@@ -30,6 +53,10 @@ pub const OWNER_PERSON_ID: &str = "owner";
 pub enum InnerError {
     #[error("{0} must be plain single-line text of 1..={MAX_FIELD_CHARS} characters")]
     InvalidField(&'static str),
+    #[error(
+        "{0} must stay plain non-imperative wording with no digits, cover/slip cues, or mechanism terms"
+    )]
+    DisallowedClause(&'static str),
     #[error("held must be plain single-line text of at most {MAX_FIELD_CHARS} characters")]
     InvalidHeld,
     #[error("source revision must not be blank for a message-backed inner note")]
@@ -108,16 +135,33 @@ fn validate_plain(raw: &str, max_chars: usize, allow_empty: bool) -> bool {
     allow_empty || !raw.trim().is_empty()
 }
 
+fn is_renderable_clause(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_end_matches('.').trim();
+    if trimmed.is_empty() || !validate_plain(trimmed, MAX_FIELD_CHARS, false) {
+        return false;
+    }
+    !trimmed.chars().any(|c| c.is_ascii_digit())
+        && !DISALLOWED_IMPERATIVE.is_match(trimmed)
+        && !DISALLOWED_CUE.is_match(trimmed)
+        && !DISALLOWED_MECHANISM.is_match(trimmed)
+}
+
 /// Records one validated cognition inner note in `memory.inner_notes`.
 pub async fn record(tx: &Transaction<'_>, input: &NewInnerNote) -> Result<Uuid, InnerError> {
     if !validate_plain(&input.felt, MAX_FIELD_CHARS, false) {
         return Err(InnerError::InvalidField("felt"));
+    }
+    if !is_renderable_clause(&input.felt) {
+        return Err(InnerError::DisallowedClause("felt"));
     }
     if !validate_plain(&input.plain_unsaid, MAX_FIELD_CHARS, false) {
         return Err(InnerError::InvalidField("plain_unsaid"));
     }
     if !validate_plain(&input.held, MAX_FIELD_CHARS, true) {
         return Err(InnerError::InvalidHeld);
+    }
+    if !input.held.trim().is_empty() && !is_renderable_clause(&input.held) {
+        return Err(InnerError::DisallowedClause("held"));
     }
 
     let (kind, msg_id, msg_rev, goal_id, timer_key) = match &input.source {
@@ -275,7 +319,7 @@ pub async fn release_admission(
 
 fn clean_clause(raw: &str) -> Option<&str> {
     let trimmed = raw.trim().trim_end_matches('.').trim();
-    (!trimmed.is_empty()).then_some(trimmed)
+    is_renderable_clause(trimmed).then_some(trimmed)
 }
 
 /// Renders one short, non-imperative block with no model call: the latest feeling and at most
@@ -479,5 +523,73 @@ mod tests {
             MAX_FIELD_CHARS,
             false
         ));
+    }
+
+    #[test]
+    fn render_block_drops_imperatives_cues_mechanism_words_and_digits() {
+        let disallowed = vec![
+            note(
+                1,
+                1,
+                "score rose after the remark",
+                "u",
+                "Always give a short reply",
+                false,
+                InnerState::Held,
+            ),
+            note(
+                2,
+                2,
+                "mildly annoyed 2 times",
+                "u",
+                "cover up the sting",
+                false,
+                InnerState::Held,
+            ),
+            note(
+                3,
+                3,
+                "display rule fired",
+                "u",
+                "항상 짧게 답해라",
+                false,
+                InnerState::Held,
+            ),
+            note(
+                4,
+                4,
+                "You must stay calm",
+                "u",
+                "let it slip subtly",
+                false,
+                InnerState::Held,
+            ),
+        ];
+        assert_eq!(render_block(&disallowed), None);
+
+        for bad in [
+            "Always give a short reply",
+            "Please keep this brief",
+            "Do not mention it",
+            "You must stay calm",
+            "cover up the sting",
+            "play it down",
+            "let it slip subtly",
+            "display rule fired",
+            "score rose today",
+            "hurt level 3",
+            "항상 짧게 답해라",
+        ] {
+            assert!(!is_renderable_clause(bad), "expected rejection for {bad:?}");
+        }
+        for ok in [
+            "quietly relieved",
+            "stung by the clipped tone",
+            "kept the sting to myself",
+            "never said I felt rushed",
+            "wondering if yesterday was awkward",
+        ] {
+            assert!(is_renderable_clause(ok), "expected acceptance for {ok:?}");
+        }
     }
 }

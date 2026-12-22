@@ -344,6 +344,50 @@ async fn inner_notes_schema_has_no_numeric_scores_and_isolates_agents_holders_an
     );
 
     // 7. Invalid shapes and validation errors are rejected.
+    let bad_imperative = store
+        .scoped(&alpha, async |tx| {
+            Ok(inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Timer("bad-imp".to_owned()),
+                    felt: "quietly hurt".to_owned(),
+                    plain_unsaid: "I wish you had read the 2nd draft.".to_owned(),
+                    held: "Always give a short reply".to_owned(),
+                    written_at: None,
+                },
+            )
+            .await)
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        bad_imperative,
+        Err(InnerError::DisallowedClause("held"))
+    ));
+
+    let bad_digit = store
+        .scoped(&alpha, async |tx| {
+            Ok(inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Timer("bad-num".to_owned()),
+                    felt: "annoyed level 3".to_owned(),
+                    plain_unsaid: "ok".to_owned(),
+                    held: String::new(),
+                    written_at: None,
+                },
+            )
+            .await)
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        bad_digit,
+        Err(InnerError::DisallowedClause("felt"))
+    ));
+
     let bad_client = store
         .scoped(&alpha, async |tx| {
             Ok(inner::record(
@@ -786,16 +830,21 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
 
 #[tokio::test]
 async fn rendered_inner_block_sits_beside_bond_state_only_on_eligible_social_requests() {
-    let notes: Vec<inner::InnerNoteRecord> = (1..=4_u128)
-        .map(|i| inner::InnerNoteRecord {
-            note_id: Uuid::from_u128(i),
+    let words = ["first", "second", "third", "fourth"];
+    let notes: Vec<inner::InnerNoteRecord> = words
+        .iter()
+        .enumerate()
+        .map(|(idx, word)| inner::InnerNoteRecord {
+            note_id: Uuid::from_u128((idx + 1) as u128),
             agent_id: "alpha".to_owned(),
             person_id: OWNER_PERSON_ID.to_owned(),
-            written_at: Utc.with_ymd_and_hms(2026, 12, 22, 9, i as u32, 0).unwrap(),
-            source: InnerSource::Timer(format!("t:{i}")),
-            felt: format!("feeling-{i}"),
-            plain_unsaid: format!("unsaid-{i}"),
-            held: format!("held-{i}"),
+            written_at: Utc
+                .with_ymd_and_hms(2026, 12, 22, 9, (idx + 1) as u32, 0)
+                .unwrap(),
+            source: InnerSource::Timer(format!("t:{word}")),
+            felt: format!("{word} feeling"),
+            plain_unsaid: format!("unsaid {word}"),
+            held: format!("held {word}"),
             let_go: false,
             state: InnerState::Held,
             admitted_at: None,
@@ -804,9 +853,9 @@ async fn rendered_inner_block_sits_beside_bond_state_only_on_eligible_social_req
         })
         .collect();
     let block = inner::render_block(&notes).expect("inner block");
-    assert_eq!(block.matches("- held-").count(), MAX_HELD_ITEMS);
-    assert!(block.contains("Latest feeling: feeling-4."));
-    assert!(!block.contains("unsaid-"));
+    assert_eq!(block.matches("- held ").count(), MAX_HELD_ITEMS);
+    assert!(block.contains("Latest feeling: fourth feeling."));
+    assert!(!block.contains("unsaid "));
 
     let snap = Snapshot {
         agent: "alpha".to_owned(),
@@ -852,8 +901,8 @@ async fn rendered_inner_block_sits_beside_bond_state_only_on_eligible_social_req
     let social =
         context::render_slot(&snap, "alpha", RequestKind::EligibleSocial, |_| true).unwrap();
     assert!(social.contains("Standing with the person is steady."));
-    assert!(social.contains("Latest feeling: feeling-4."));
-    assert!(social.contains("- held-4"));
+    assert!(social.contains("Latest feeling: fourth feeling."));
+    assert!(social.contains("- held fourth"));
     for req in [
         RequestKind::SameAgentGoal,
         RequestKind::ProtectedWork,
