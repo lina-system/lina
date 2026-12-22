@@ -81,6 +81,7 @@ enum Case {
     FileAccepted,
     Schedule,
     Replaced,
+    GoalRule,
 }
 
 type Active = (goals::RunId, goals::Claim);
@@ -710,6 +711,7 @@ async fn exercise(name: &str, mode: Case) {
         Case::Limited => initial(&format!("Do not forward line {}.", ids[2])).await,
         Case::Stop => initial("Do not transfer this goal.").await,
         Case::Unclear => initial("Discuss it with me under certain circumstances.").await,
+        Case::GoalRule => initial("For this goal, keep every draft under a page.").await,
         _ => {}
     }
     let request = request(goal, &ids, mode);
@@ -1039,6 +1041,48 @@ async fn exercise(name: &str, mode: Case) {
         .await;
         for item in DATA {
             assert!(!prompt.contains(item));
+        }
+        if mode == Case::GoalRule {
+            const RULE: &str = "For this goal, keep every draft under a page.";
+            assert_eq!(
+                common::sq1::<i64>(
+                    &s,
+                    "alpha",
+                    "SELECT count(*) FROM memory.standing_rules WHERE scope='place' AND status='active'",
+                    &[],
+                )
+                .await,
+                0
+            );
+            assert_eq!(
+                common::sq1::<i64>(
+                    &s,
+                    "beta",
+                    "SELECT count(*) FROM memory.standing_rules WHERE scope='place' AND status='active' AND statement=$1",
+                    &[&RULE],
+                )
+                .await,
+                1
+            );
+            let beta = AgentId::new("beta");
+            let (beta_rules, _) = s
+                .scoped(&beta, async |tx| {
+                    lina_core::memory::briefing::rules_with_receipts_for_goal(tx, &beta, goal).await
+                })
+                .await
+                .unwrap();
+            assert!(
+                beta_rules.contains(RULE),
+                "recipient runs must carry goal rule: {beta_rules}"
+            );
+            let alpha = AgentId::new("alpha");
+            let (alpha_rules, _) = s
+                .scoped(&alpha, async |tx| {
+                    lina_core::memory::briefing::rules_with_receipts(tx, &alpha).await
+                })
+                .await
+                .unwrap();
+            assert!(!alpha_rules.contains(RULE));
         }
     }
     if let Some((turn, run, before)) = measured {
@@ -1558,4 +1602,9 @@ async fn agent_intake_pass_keeps_the_original_reporter() {
 #[tokio::test]
 async fn prior_cost_survives_acceptance_without_sharing_private_turns() {
     exercise("prior_cost", Case::PriorCost).await;
+}
+
+#[tokio::test]
+async fn goal_conduct_rule_carries_over_on_transfer() {
+    exercise("transfer_goal_rule", Case::GoalRule).await;
 }

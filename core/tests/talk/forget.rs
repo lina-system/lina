@@ -4209,7 +4209,7 @@ async fn forget_in_alpha_during_beta_digest_lookup_revalidates_before_delivery()
              BEGIN
                  IF current_setting('lina.agent_id', true) = 'beta'
                     AND current_query() LIKE '%content_sha256%'
-                    AND current_query() LIKE '%tool_name IN (''search'', ''open'')%'
+                    AND current_query() LIKE '%tool_name IN (''search'', ''open'', ''expand'')%'
                     AND EXISTS (SELECT 1 FROM talk.tool_calls WHERE call_id = 'call_search_digest_gap' AND state = 'done')
                  THEN
                      PERFORM pg_advisory_xact_lock(177302);

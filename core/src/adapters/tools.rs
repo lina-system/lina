@@ -24,6 +24,7 @@ mod area_page;
 mod budget;
 mod cache_breaks;
 mod day_start;
+mod expand;
 mod forget;
 mod goal_open;
 mod goal_set;
@@ -80,6 +81,9 @@ pub struct Entry {
     pub step: Step,
     /// For a tool whose calls differ in what they do: the step of one call, from its arguments.
     pub step_of: Option<fn(&Value) -> Step>,
+    /// Defaults to `true` so unclassified verbs are treated as mutating across crash recovery.
+    pub mutating: bool,
+    pub mutating_of: Option<fn(&Value) -> bool>,
     pub preview: Box<dyn Fn(&Value) -> String + Send + Sync>,
     pub budget: Option<usize>,
     pub ask: Ask,
@@ -100,6 +104,8 @@ impl Entry {
             parameters,
             step,
             step_of: None,
+            mutating: true,
+            mutating_of: None,
             preview: Box::new(preview),
             budget,
             ask: Box::new(|_| None),
@@ -382,7 +388,7 @@ impl Tools {
                 .recall
                 .conversation(needs.conversation),
         };
-        reg!(t, needs; calculate, open, search, todo_open);
+        reg!(t, needs; calculate, expand, open, rule, search, todo_open);
         if needs.kind == Kind::Goal
             || needs.services.app_tools == AppTools::All
             || needs.services.secrets.is_some()
@@ -395,7 +401,7 @@ impl Tools {
             }
             (Kind::App, app) => {
                 clarify::register(&mut t);
-                reg!(t, needs; area_page, forget, goal_open, kind, remember, rule);
+                reg!(t, needs; area_page, forget, goal_open, kind, remember);
                 if needs.turn.routine {
                     routine_outcome::register(&mut t, needs);
                 }
@@ -407,6 +413,13 @@ impl Tools {
                 }
             }
         }
+        for name in crate::talk::subagent::TOOLS {
+            t.read_only(name);
+        }
+        t.mutating_by("plan", is_plan_mutating);
+        t.mutating_by("secrets", is_secrets_mutating);
+        t.mutating_by("notebook", is_notebook_mutating);
+        t.mutating_by("view", is_view_mutating);
         t
     }
 
@@ -441,6 +454,20 @@ impl Tools {
 
     pub fn register(&mut self, name: impl Into<String>, entry: Entry) {
         self.entries.insert(name.into(), entry);
+    }
+
+    #[cfg(feature = "test-tools")]
+    pub fn test_register(&mut self, name: &str, mutating: bool, body: Body) {
+        let mut entry = Entry::plain(
+            "",
+            json!({"type": "object"}),
+            Step::Other,
+            None,
+            |_| String::new(),
+            body,
+        );
+        entry.mutating = mutating;
+        self.register(name, entry);
     }
 
     #[allow(
@@ -479,6 +506,18 @@ impl Tools {
         }
     }
 
+    pub(super) fn read_only(&mut self, name: &str) {
+        if let Some(entry) = self.entries.get_mut(name) {
+            entry.mutating = false;
+        }
+    }
+
+    pub(super) fn mutating_by(&mut self, name: &str, of: fn(&Value) -> bool) {
+        if let Some(entry) = self.entries.get_mut(name) {
+            entry.mutating_of = Some(of);
+        }
+    }
+
     pub(crate) fn engine_tools(&self, kind: Kind) -> Vec<crate::wire::frame::Tool> {
         use crate::wire::frame::ToolPackage;
         let package = match kind {
@@ -506,6 +545,11 @@ impl Tools {
         self.entries.get(name).map_or(Step::Other, |e| {
             e.step_of.map_or(e.step, |of| of(arguments))
         })
+    }
+    pub fn mutating(&self, name: &str, arguments: &Value) -> bool {
+        self.entries
+            .get(name)
+            .is_none_or(|e| e.mutating_of.map_or(e.mutating, |of| of(arguments)))
     }
     pub fn preview(&self, name: &str, arguments: &Value) -> String {
         self.entries
@@ -553,6 +597,33 @@ impl Tools {
             text,
         )
     }
+}
+
+fn is_plan_mutating(args: &Value) -> bool {
+    let has_list_op = |k: &str| match args.get(k) {
+        None | Some(Value::Null) => false,
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(_) => true,
+    };
+    let has_op = has_list_op("add")
+        || has_list_op("drop")
+        || has_list_op("decided")
+        || ["expected", "playbook", "line"]
+            .iter()
+            .any(|k| args.get(*k).is_some_and(|v| !v.is_null()));
+    !(args.get("read").is_some_and(|v| !v.is_null()) && !has_op)
+}
+
+fn is_secrets_mutating(args: &Value) -> bool {
+    args["action"].as_str() != Some("list")
+}
+
+fn is_notebook_mutating(args: &Value) -> bool {
+    args["action"].as_str() != Some("search")
+}
+
+fn is_view_mutating(args: &Value) -> bool {
+    !matches!(args["do"].as_str(), Some("guide" | "open"))
 }
 
 #[cfg(test)]
@@ -635,7 +706,7 @@ mod tests {
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
-        let pairs = "area_page=memory cache_breaks=other calculate=other clarify=asking_the_person day_start=other forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other monitor_report_reading=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
+        let pairs = "area_page=memory cache_breaks=other calculate=other clarify=asking_the_person day_start=other expand=memory forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other monitor_report_reading=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
         assert_eq!(found.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "), pairs);
         assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open", "todo_prepare"]);
         assert!(found.values().all(|s| contract.contains(s)));
@@ -680,6 +751,10 @@ mod tests {
                 assert!(desc.contains(phrase), "{label} search description missing {phrase:?}: {desc}");
             }
             assert_eq!(desc.matches("A line is on the page every agent shares or on your own page, and the hit names which.").count(), 1);
+            let expand_desc = tools.engine_tools(kind).into_iter().find(|t| t.name == "expand").unwrap().description;
+            for phrase in ["sum:<id>", "partly omitted", "no model call", "32000 UTF-8 byte", "24576 bytes", "next"] {
+                assert!(expand_desc.contains(phrase), "{label} expand description missing {phrase:?}: {expand_desc}");
+            }
         }
     }
 
@@ -724,5 +799,46 @@ mod tests {
             }
             assert!(goal.hosts(name) || name == "task", "goal prompt names unavailable tool {name}");
         }
+    }
+
+    #[test]
+    fn unclassified_and_mutating_tools_default_to_mutating() {
+        let home = tmp();
+        std::fs::create_dir_all(&home).unwrap();
+        let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
+        let services = Services {
+            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
+            presend: std::sync::Arc::new(crate::talk::presend::Disabled),
+            refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
+            steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
+            summary_claims: crate::memory::refine::summary::Claims::default(), tool_limit: LIMIT,
+            world_state: std::sync::Arc::new(crate::world::context::Disabled),
+        };
+        let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());
+        let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true, mode: crate::talk::Mode::App };
+        let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let app = Tools::host(&Needs { agent: &agent, conversation: conv, frames: &frames, kind: Kind::App, role: "", services: &services, turn: &turn, held_outputs: None });
+        let goal = Tools::host(&Needs { agent: &agent, conversation: conv, frames: &frames, kind: Kind::Goal, role: "", services: &services, turn: &turn, held_outputs: None });
+        for name in crate::talk::subagent::TOOLS {
+            assert!(!app.mutating(name, &json!({})), "{name}");
+        }
+        assert!(app.mutating("not_a_registered_tool", &json!({})));
+        assert!(app.mutating("remember", &json!({"line": "x"})));
+        assert!(app.mutating("forget", &json!({})));
+        assert!(app.mutating("kind", &json!({"how": "answer"})));
+        assert!(!app.mutating("notebook", &json!({"action": "search", "query": "q"})));
+        assert!(app.mutating("notebook", &json!({"action": "open"})));
+        assert!(app.mutating("notebook", &json!({})));
+        assert!(!app.mutating("view", &json!({"do": "guide"})));
+        assert!(!app.mutating("view", &json!({"do": "open", "id": "v"})));
+        assert!(app.mutating("view", &json!({"do": "make"})));
+        assert!(!goal.mutating("plan", &json!({"read": 1})));
+        assert!(!goal.mutating("plan", &json!({"read": 1, "add": []})));
+        assert!(goal.mutating("plan", &json!({"read": 1, "line": "x"})));
+        assert!(goal.mutating("plan", &json!({"read": 1, "add": "bad"})));
+        assert!(goal.mutating("plan", &json!({"add": []})));
+        assert!(!goal.mutating("secrets", &json!({"action": "list"})));
+        assert!(goal.mutating("secrets", &json!({"action": "add"})));
+        assert!(goal.mutating("secrets", &json!({})));
     }
 }

@@ -39,6 +39,7 @@ async fn receive_and_schedule(
     request: IntakeRequest,
     config: IntakeConfig,
     owner_turn_id: Option<Uuid>,
+    owner_device: bool,
 ) -> Result<IntakeDecision, Refusal> {
     let app = Arc::clone(app);
     tokio::spawn(async move {
@@ -51,6 +52,7 @@ async fn receive_and_schedule(
                     &config,
                     model,
                     turn_id,
+                    owner_device,
                 )
                 .await
             }
@@ -61,9 +63,10 @@ async fn receive_and_schedule(
             intake::PreparedIntake::Done(decision) => Ok(*decision),
             intake::PreparedIntake::PendingCommit(pending) => {
                 let mut waiting = app.waiting.lock().await;
-                let received = intake::commit_prepared(&app.services.store, *pending)
-                    .await
-                    .map_err(refusal)?;
+                let received =
+                    intake::commit_prepared(&app.services.store, Some(&app.owner_store), *pending)
+                        .await
+                        .map_err(refusal)?;
                 if let Some(turn) = received.queued_turn {
                     super::talk::push_quiet(&app, &mut waiting, turn);
                 }
@@ -87,8 +90,9 @@ pub(crate) async fn receive_for_owner_chat(
     request: IntakeRequest,
     config: IntakeConfig,
     owner_turn_id: Uuid,
+    owner_device: bool,
 ) -> Result<IntakeDecision, Refusal> {
-    receive_and_schedule(app, request, config, Some(owner_turn_id)).await
+    receive_and_schedule(app, request, config, Some(owner_turn_id), owner_device).await
 }
 
 async fn submit(
@@ -99,7 +103,7 @@ async fn submit(
         Refusal::bad_request("invalid_intake_body", "intake request body is invalid")
     })?;
     let config = app.shared(async |tx| intake::load_config(tx).await).await?;
-    let decision = receive_and_schedule(&app, request, config, None).await?;
+    let decision = receive_and_schedule(&app, request, config, None, false).await?;
     Ok(Json(decision))
 }
 

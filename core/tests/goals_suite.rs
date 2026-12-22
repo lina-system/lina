@@ -94,6 +94,8 @@ mod progress;
 mod push;
 #[path = "goals_suite/receipt.rs"]
 mod receipt;
+#[path = "goals_suite/recheck.rs"]
+mod recheck;
 #[path = "goals_suite/routine.rs"]
 mod routine;
 #[path = "goals_suite/run_note.rs"]
