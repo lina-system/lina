@@ -33,7 +33,7 @@ use crate::serve::{
 };
 use crate::store::{AgentId, StoreError};
 use crate::talk::frames::{Delivery, Envelope, Frame};
-use crate::talk::history::History;
+use crate::talk::history::{History, Window};
 use crate::talk::input::{self, Client, Input, Refused, Sent};
 use crate::talk::notice::{self, NoticeId, NoticeRead};
 use crate::talk::references::{self, Scope};
@@ -42,8 +42,9 @@ use crate::talk::{self, Admission, Target};
 
 const KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(10);
 const NEWEST_NOTICES: i64 = 100;
-/// A message's picture never changes, so the browser may keep it for as long as it keeps an agent's avatar.
+/// An unedited picture of a non-queued message never changes; queued or edited unversioned reads revalidate.
 const PICTURE_CACHE: &str = "private, max-age=3600";
+const PICTURE_REVALIDATE: &str = "private, no-cache";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,6 +70,7 @@ pub(crate) struct Posting {
     pub(crate) after_this: bool,
     pub(crate) id: Option<Uuid>,
     pub(crate) retry_of: Option<Uuid>,
+    pub(crate) reply_to: Option<String>,
 }
 
 pub(crate) fn routes() -> Router<Arc<App>> {
@@ -93,7 +95,7 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/notices/{id}/read", post(notice_read))
 }
 
-fn too_large() -> Refusal {
+pub(crate) fn too_large() -> Refusal {
     Refusal::too_large(
         "image_too_large",
         format!(
@@ -103,7 +105,7 @@ fn too_large() -> Refusal {
     )
 }
 
-fn refusal(refused: Refused) -> Refusal {
+pub(crate) fn refusal(refused: Refused) -> Refusal {
     match refused {
         Refused::Empty => Refusal::bad_request("empty_message", "message is empty"),
         Refused::TooLong => Refusal::too_large(
@@ -223,12 +225,17 @@ async fn item_talk(
     said(&app, caller, agent, target, client, device, body).await
 }
 
-async fn item_history(State(app): AppState, Path(id): Path<String>) -> JsonRes<History> {
+async fn item_history(State(app): AppState, Path(id): Path<String>, uri: Uri) -> JsonRes<History> {
+    let window = history_window(&uri)?;
     let (_, agent, target) = item_place(&app, &id).await?;
     let services = &app.services;
     let history = match target.conversation {
-        Some(conversation) => Some(talk::history::history_of(services, &agent, conversation).await),
-        None => talk::history::history(services, &agent).await.transpose(),
+        Some(conversation) => {
+            Some(talk::history::history_of_windowed(services, &agent, conversation, window).await)
+        }
+        None => talk::history::history_windowed(services, &agent, window)
+            .await
+            .transpose(),
     };
     match history {
         Some(history) => Ok(Json(history.map_err(Refusal::store)?)),
@@ -400,6 +407,7 @@ async fn said(
                 input.source = Some(selection.pin(app, &agent).await?);
             }
             // A reply on a card answers that card, never a list. A new try was written when it was first taken.
+            let reply_to = request.reply_to.clone();
             if (target.item.is_none() || target.direct_goal.is_some())
                 && request.source_quote.is_none()
                 && request.retry_of.is_none()
@@ -463,6 +471,7 @@ async fn said(
                         source_quote: request.source_quote,
                         id: request.id,
                         retry_of: request.retry_of,
+                        reply_to,
                     };
                     enqueue(app, agent, target, input, pin, posting, stops).await?
                 }
@@ -601,6 +610,7 @@ async fn enqueue(
             && !input.holds_stored_file()
             && input.numbered.is_none()
             && posting.retry_of.is_none()
+            && posting.reply_to.is_none()
         {
             let stops = Stops {
                 agent: stops,
@@ -623,6 +633,7 @@ async fn enqueue(
             id,
             &input,
             posting.retry_of,
+            posting.reply_to.as_deref(),
         )
         .await;
         let turn = match admitted.map_err(|error| match posting.id {
@@ -880,6 +891,7 @@ fn clashes(error: &StoreError) -> bool {
 async fn picture(
     State(app): AppState,
     Path((agent, message, position)): Path<(String, String, String)>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Res {
     let missing =
@@ -890,12 +902,18 @@ async fn picture(
         .await
         .map_err(Refusal::store)?
         .ok_or_else(missing)?;
+    let v = query(&uri, "v");
+    let cache = match (picture.edit_version, picture.queued) {
+        (Some(ver), _) if v.as_deref() == Some(ver.to_string().as_str()) => PICTURE_CACHE,
+        (Some(_), _) | (None, true) => PICTURE_REVALIDATE,
+        (None, false) => PICTURE_CACHE,
+    };
     Ok(tagged_bytes(
         &headers,
         etag_hash(picture.bytes.as_slice()),
         picture.media,
         picture.bytes,
-        Some(PICTURE_CACHE),
+        Some(cache),
     ))
 }
 
@@ -939,9 +957,37 @@ async fn search(State(app): AppState, body: Result<Bytes, BytesRejection>) -> Re
         .into_response())
 }
 
-async fn history(State(app): AppState, Path(agent): Path<String>) -> Res {
+const MAX_HISTORY_LIMIT: usize = 500;
+
+fn history_window(uri: &Uri) -> Result<Window, Refusal> {
+    let invalid = || {
+        Refusal::bad_request(
+            "invalid_history_window",
+            "limit must be an integer from 1 to 500, and before must be a non-empty message id",
+        )
+    };
+    let limit = match query(uri, "limit") {
+        Some(raw) => {
+            let n: usize = raw.parse().map_err(|_| invalid())?;
+            if !(1..=MAX_HISTORY_LIMIT).contains(&n) {
+                return Err(invalid());
+            }
+            Some(n)
+        }
+        None => None,
+    };
+    let before = match query(uri, "before") {
+        Some(raw) if !raw.is_empty() => Some(raw),
+        Some(_) => return Err(invalid()),
+        None => None,
+    };
+    Ok(Window { limit, before })
+}
+
+async fn history(State(app): AppState, Path(agent): Path<String>, uri: Uri) -> Res {
+    let window = history_window(&uri)?;
     let agent = AgentId::new(agent);
-    let history = talk::history::history(&app.services, &agent)
+    let history = talk::history::history_windowed(&app.services, &agent, window)
         .await
         .map_err(Refusal::store)?
         .ok_or_else(|| Refusal::unknown_agent(&agent))?;

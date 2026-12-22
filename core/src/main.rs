@@ -494,6 +494,19 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let mut lost = std::pin::pin!(lock.lost());
     let startup = async {
         let store = Store::connect(&dsn, pool).await?.with_queue(queue);
+        match store
+            .shared(async |tx| lina_core::goals::agents(tx).await)
+            .await
+        {
+            Ok(agents) => {
+                let ids: Vec<_> = agents
+                    .into_iter()
+                    .map(|a| lina_core::store::AgentId::new(a.id))
+                    .collect();
+                lina_core::talk::recover_interrupted_holds(&store, &ids).await;
+            }
+            Err(error) => lina_core::store::report(&error),
+        }
         let owner_store = OwnerStore::connect(owner_config()?, 2).await?;
         let model = {
             let client = owner_store.client().await?;

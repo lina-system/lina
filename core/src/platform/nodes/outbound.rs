@@ -290,10 +290,20 @@ impl Sends {
 }
 
 fn kit_write(to: &Origin, method: &str, target: &str, headers: &[(&str, &str)]) -> Verdict {
+    kit_write_in(kits::bundled(), to, method, target, headers)
+}
+
+fn kit_write_in(
+    bundled: &[kits::Manifest],
+    to: &Origin,
+    method: &str,
+    target: &str,
+    headers: &[(&str, &str)],
+) -> Verdict {
     use kits::Write;
 
     // The claim names hosts. Never combine rights when more than one kit names a host.
-    let mut kits = kits::bundled()
+    let mut kits = bundled
         .iter()
         .filter(|kit| kit.outbound.iter().any(|h| h.as_str() == to.host));
     let Some(kit) = kits.next() else {
@@ -455,5 +465,54 @@ mod tests {
         assert_eq!(sends.verdict_request(&unlisted, "GET", false, &long_path, &std_headers), Verdict::Ask);
         // Listed host still allows query strings and auth headers on reads.
         assert_eq!(sends.verdict_request(&listed, "GET", false, "/items?page=2", &[("Host", "api.example.com"), ("Authorization", "Bearer tok")]), Verdict::Read);
+    }
+
+    #[test]
+    fn synthetic_manifests_bound_allowed_operations_and_outbound_destinations() {
+        let parse_kit = |kind: &str, host: &str, writes: &str| {
+            let yaml = format!(
+                "kind: {kind}\n\
+                 skills: {{entry: [start], listed: [], on_request: [], never: []}}\n\
+                 tools: [read]\n\
+                 machine: {{}}\n\
+                 outbound: [{host}]\n\
+                 writes: [{writes}]\n\
+                 secrets: []\n\
+                 spend_limit: none\n\
+                 paid_tools: []\n\
+                 ask_first: []\n\
+                 checks: {{proof: [artifacts], judged: []}}\n\
+                 result: {{artifacts: [out.txt]}}\n\
+                 origin: {{source: lina, commit: lina, approval: merge, sandbox: true}}\n"
+            );
+            kits::parse(kind, &yaml).unwrap()
+        };
+        let to = Origin::asked(true, "Api.Synth.Example").unwrap();
+        let headers = [("Host", "api.synth.example"), ("Content-Length", "12")];
+        let none = [parse_kit("empty", "api.synth.example", "")];
+        assert_eq!(kit_write_in(&none, &to, "POST", "/upload", &headers), Verdict::Unsupported);
+        assert_eq!(kit_write_in(&none, &to, "POST", "/mail", &headers), Verdict::Unsupported);
+        let upload = [parse_kit("up", "API.SYNTH.EXAMPLE", "upload")];
+        assert_eq!(kit_write_in(&upload, &to, "POST", "/upload", &headers), Verdict::Listed);
+        assert_eq!(kit_write_in(&upload, &to, "POST", "/mail", &headers), Verdict::Unsupported);
+        assert_eq!(kit_write_in(&upload, &to, "DELETE", "/upload", &headers), Verdict::Unsupported);
+        assert_eq!(
+            kit_write_in(&upload, &to, "POST", "/upload", &[("Host", "api.synth.example"), ("X-Extra", "1")]),
+            Verdict::Unsupported
+        );
+        let mail = [parse_kit("mail", "api.synth.example", "mail_send")];
+        assert_eq!(kit_write_in(&mail, &to, "POST", "/mail", &headers), Verdict::Act("mail_send"));
+        assert_eq!(kit_write_in(&mail, &to, "POST", "/upload", &headers), Verdict::Unsupported);
+        let overlap = [
+            parse_kit("one", "api.synth.example", "upload"),
+            parse_kit("two", "api.synth.example", "mail_send"),
+        ];
+        assert_eq!(kit_write_in(&overlap, &to, "POST", "/upload", &headers), Verdict::Unsupported);
+        assert_eq!(kit_write_in(&overlap, &to, "POST", "/mail", &headers), Verdict::Unsupported);
+        let sends = sends_of(&["api.synth.example"]);
+        assert_eq!(
+            sends.verdict_request(&Origin::asked(true, "other.synth.example").unwrap(), "POST", true, "/upload", &headers),
+            Verdict::Ask
+        );
     }
 }

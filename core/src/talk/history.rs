@@ -3,7 +3,7 @@
 
 pub(crate) mod search;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -238,19 +238,21 @@ const GOAL_LINES: &str = "SELECT m.message_id, NULL::uuid AS turn_id, m.uid, m.r
         extract(epoch FROM m.ts)::float8 AS ts, m.native -> 'ref' AS pointer, NULL::jsonb AS question,
         NULL::text AS state, NULL::text AS target, NULL::text AS code, NULL::jsonb AS data, NULL::text AS answers,
         NULL::text AS cause, NULL::bigint AS resets_at, NULL::jsonb AS forwarded, m.native -> 'input' AS input,
-        NULL::text AS kind_label, false AS awaiting_reset
+        NULL::text AS kind_label, false AS awaiting_reset,
+        m.native ->> 'reply_to' AS reply_to, NULL::text AS retry_of, false AS edit_held,
+        NULL::bigint AS edit_version, (m.forgotten_at IS NOT NULL) AS forgotten
     FROM talk.messages AS m JOIN talk.conversations AS c ON c.conversation_id::text = m.session_id
     WHERE m.agent_id = $1 AND c.agent_id = $1 AND c.kind = 'goal' AND m.role = 'user' AND m.speaker = 'owner'
         AND m.native -> 'ref' ->> 'kind' = 'item'
     ORDER BY m.message_id";
 const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, pointer, question, state, target, code, data, answers,
-        cause, resets_at, forwarded, input, kind_label, awaiting_reset
+        cause, resets_at, forwarded, input, kind_label, awaiting_reset, reply_to, retry_of, edit_held, edit_version, forgotten
     FROM (
         SELECT place, message_id, turn_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question,
             CASE WHEN role = 'user' THEN state END AS state, NULL::text AS target, NULL::text AS code,
             NULL::jsonb AS data, answers,
             CASE WHEN role = 'user' THEN cause END AS cause, CASE WHEN role = 'user' THEN resets_at END AS resets_at,
-            forwarded, input, kind_label, awaiting_reset
+            forwarded, input, kind_label, awaiting_reset, reply_to, retry_of, edit_held, edit_version, forgotten
         FROM (
             SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id,
                 CASE WHEN messages.native ? 'reset_stopped' THEN 'interrupted' ELSE coalesce(reply.state, turns.state) END AS state,
@@ -262,12 +264,25 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
                 messages.native ->> 'answers' AS answers, messages.native -> 'forwarded' AS forwarded,
                 messages.native -> 'input' AS input, messages.native ->> 'kind_label' AS kind_label,
                 coalesce(messages.native ? 'note', false) AS note,
+                messages.native ->> 'reply_to' AS reply_to,
+                retried.uid AS retry_of,
+                (messages.role = 'user' AND messages.speaker = 'owner' AND qe.edit_id IS NOT NULL) AS edit_held,
+                CASE WHEN messages.native ->> 'edit_version' ~ '^[0-9]+$'
+                    THEN (messages.native ->> 'edit_version')::bigint END AS edit_version,
+                (messages.forgotten_at IS NOT NULL) AS forgotten,
                 coalesce(turns.seq, asked.seq,
                          max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
                          0) AS place
             FROM talk.messages LEFT JOIN talk.turns ON turns.turn_id = messages.turn_id
                 LEFT JOIN talk.turns AS reply ON reply.turn_id = (messages.native ->> 'reset_turn')::uuid
                 LEFT JOIN talk.turns AS asked ON asked.turn_id = (messages.native ->> 'asked_in')::uuid
+                LEFT JOIN talk.messages AS retried
+                    ON retried.agent_id = messages.agent_id
+                    AND retried.message_id = CASE WHEN messages.native ->> 'retry_of' ~ '^[0-9]+$'
+                        THEN (messages.native ->> 'retry_of')::bigint END
+                    AND retried.forgotten_at IS NULL
+                LEFT JOIN talk.queued_edits AS qe
+                    ON qe.turn_id = messages.turn_id AND qe.state = 'held'
             WHERE messages.agent_id = $1 AND messages.session_id = $2
                 AND (messages.speaker = 'owner' OR talk.routine_hidden(turns.turn_id, turns.state) IS NOT TRUE)
                 AND (messages.native ?| array['skills', 'machines', 'hook', 'ended', 'kinds', 'awaiting']) IS NOT TRUE
@@ -287,7 +302,7 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
                 'answered_by', CASE WHEN calls.answered_at IS NOT NULL THEN 'person' END,
                 'answered_at', extract(epoch FROM calls.answered_at)::float8),
             NULL, calls.question ->> 'target', calls.question ->> 'code', calls.question -> 'data', NULL,
-            NULL, NULL, NULL, NULL, NULL, false
+            NULL, NULL, NULL, NULL, NULL, false, NULL::text, NULL::text, false, NULL::bigint, false
         FROM talk.tool_calls AS calls JOIN talk.turns ON turns.turn_id = calls.turn_id
             CROSS JOIN LATERAL (SELECT message_id FROM talk.messages
                 WHERE messages.turn_id = calls.turn_id AND messages.role = 'assistant'
@@ -332,6 +347,12 @@ struct Draft {
     content: String,
 }
 
+#[derive(Default)]
+pub struct Window {
+    pub limit: Option<usize>,
+    pub before: Option<String>,
+}
+
 #[derive(Serialize)]
 pub struct History {
     agent: String,
@@ -339,6 +360,12 @@ pub struct History {
     #[serde(skip_serializing_if = "Option::is_none")]
     awaiting_reset: Option<String>,
     messages: Vec<Entry>,
+    /// Live referenced messages/cards outside the returned page (lina#679).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) references: BTreeMap<String, Entry>,
+    /// Oldest message id in this page when older messages exist beyond `limit`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_before: Option<String>,
     /// Absent when the running turn has said nothing `messages` does not already show.
     #[serde(skip_serializing_if = "Option::is_none")]
     reply: Option<Vec<Draft>>,
@@ -482,13 +509,31 @@ pub(crate) struct Entry {
     /// On the owner's message a goal's turn read: what came of it in that goal (crate::talk::attempts::outcome).
     #[serde(skip_serializing_if = "Option::is_none")]
     outcome: Option<Value>,
+    /// Message id this row replies to (`TalkRequest.reply_to`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply_to: Option<String>,
+    /// Earlier owner message id this row retries (`TalkRequest.retry_of`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_of: Option<String>,
+    /// True while a queued owner message is held for editing (`talk.queued_edits`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    edit_held: bool,
+    /// Monotonic version incremented on each saved edit to a queued message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edit_version: Option<i64>,
+    #[serde(skip)]
+    forgotten: bool,
 }
 
 /// The app conversation's messages in the order they were said, or None when the core serves no such agent: the
 /// owner's, what complete and interrupted turns said, the messages that point, and each question a call put to the
 /// person in its place; a call row with no text and the tool rows stay out. `reply` is what the running turn has said
 /// that this list does not show yet.
-pub async fn history(services: &Services, agent: &AgentId) -> Result<Option<History>, StoreError> {
+pub async fn history_windowed(
+    services: &Services,
+    agent: &AgentId,
+    window: Window,
+) -> Result<Option<History>, StoreError> {
     let tools = Tools::described(services, agent);
     services
         .store
@@ -504,7 +549,7 @@ pub async fn history(services: &Services, agent: &AgentId) -> Result<Option<Hist
                 .query_opt(CONVERSATION, &[&agent.as_str()])
                 .await?
                 .map(|row| row.get(0));
-            let (session_id, messages, reply) = match conversation {
+            let (session_id, all_messages, reply) = match conversation {
                 Some(id) => {
                     let (mut messages, reply) =
                         shown(transaction, agent, id, &tools, services).await?;
@@ -519,42 +564,149 @@ pub async fn history(services: &Services, agent: &AgentId) -> Result<Option<Hist
                     (None, messages, None)
                 }
             };
+            let awaiting_reset = all_messages
+                .iter()
+                .rev()
+                .find(|m| m.role == "user" && m.turn_id.is_some())
+                .filter(|m| m.awaiting_reset)
+                .map(|m| m.id.clone());
+            let include_reply = window.before.is_none();
+            let (messages, references, next_before) = window_and_references(all_messages, &window);
             Ok(Some(History {
                 agent: agent.as_str().to_owned(),
                 session_id,
-                awaiting_reset: messages
-                    .iter()
-                    .rev()
-                    .find(|m| m.role == "user" && m.turn_id.is_some())
-                    .filter(|m| m.awaiting_reset)
-                    .map(|m| m.id.clone()),
+                awaiting_reset,
                 messages,
-                reply,
+                references,
+                next_before,
+                reply: include_reply.then_some(reply).flatten(),
             }))
         })
         .await
 }
 
-pub async fn history_of(
+pub async fn history_of_windowed(
     services: &Services,
     agent: &AgentId,
     conversation: Uuid,
+    window: Window,
 ) -> Result<History, StoreError> {
     let tools = Tools::described(services, agent);
     services
         .store
         .scoped(agent, async |transaction| {
-            let (messages, reply) =
+            let (all_messages, reply) =
                 shown(transaction, agent, conversation, &tools, services).await?;
+            let include_reply = window.before.is_none();
+            let (messages, references, next_before) = window_and_references(all_messages, &window);
             Ok(History {
                 agent: agent.as_str().to_owned(),
                 session_id: Some(conversation.to_string()),
                 awaiting_reset: None,
                 messages,
-                reply,
+                references,
+                next_before,
+                reply: include_reply.then_some(reply).flatten(),
             })
         })
         .await
+}
+
+fn direct_targets(entry: &Entry) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(target) = &entry.reply_to {
+        out.push(target.clone());
+    }
+    if let Some(target) = &entry.retry_of {
+        out.push(target.clone());
+    }
+    out
+}
+
+fn window_and_references(
+    all: Vec<Entry>,
+    window: &Window,
+) -> (Vec<Entry>, BTreeMap<String, Entry>, Option<String>) {
+    let end = match window.before.as_deref() {
+        Some(cursor) => all.iter().position(|e| e.id == cursor).unwrap_or(0),
+        None => all.len(),
+    };
+    let start = match window.limit {
+        Some(limit) => end.saturating_sub(limit),
+        None => 0,
+    };
+    let next_before =
+        (window.limit.is_some() && start > 0 && start < end).then(|| all[start].id.clone());
+    if start == 0 && end == all.len() {
+        return (all, BTreeMap::new(), next_before);
+    }
+
+    let by_uid: HashMap<&str, usize> = all
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.id.as_str(), i))
+        .collect();
+    let mut item_cards: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, e) in all.iter().enumerate() {
+        if !e.forgotten
+            && e.role == "assistant"
+            && let Some(ptr) = &e.pointer
+            && ptr.kind == PointerKind::Item
+        {
+            item_cards.entry(ptr.id.as_str()).or_default().push(i);
+        }
+    }
+
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    let mut ref_indices: HashSet<usize> = HashSet::new();
+    let enqueue_entry = |idx: usize, queue: &mut VecDeque<usize>, seen: &mut HashSet<usize>| {
+        let e = &all[idx];
+        for uid in direct_targets(e) {
+            if let Some(&target) = by_uid.get(uid.as_str())
+                && !(start..end).contains(&target)
+                && !all[target].forgotten
+                && seen.insert(target)
+            {
+                queue.push_back(target);
+            }
+        }
+        if let Some(item_id) = e.answers.as_deref().or_else(|| {
+            (e.role == "user")
+                .then_some(e.pointer.as_ref())
+                .flatten()
+                .filter(|p| p.kind == PointerKind::Item)
+                .map(|p| p.id.as_str())
+        }) && let Some(cards) = item_cards.get(item_id)
+        {
+            for &card_idx in cards {
+                if !(start..end).contains(&card_idx) && seen.insert(card_idx) {
+                    queue.push_back(card_idx);
+                }
+            }
+        }
+    };
+
+    for idx in start..end {
+        enqueue_entry(idx, &mut queue, &mut ref_indices);
+    }
+    while let Some(idx) = queue.pop_front() {
+        enqueue_entry(idx, &mut queue, &mut ref_indices);
+    }
+
+    let mut slots: Vec<Option<Entry>> = all.into_iter().map(Some).collect();
+    let mut page = Vec::with_capacity(end - start);
+    for slot in &mut slots[start..end] {
+        if let Some(entry) = slot.take() {
+            page.push(entry);
+        }
+    }
+    let mut references = BTreeMap::new();
+    for idx in ref_indices {
+        if let Some(entry) = slots[idx].take() {
+            references.insert(entry.id.clone(), entry);
+        }
+    }
+    (page, references, next_before)
 }
 
 /// The messages, with the steps of their turns, and `reply` of one conversation. When the messages say the turn is
@@ -737,6 +889,36 @@ pub(crate) async fn entries(
         .collect())
 }
 
+/// Returns conversation entries strictly preceding `before_turn` (preserving turn-less item cards).
+pub(crate) async fn entries_before(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    session_id: &str,
+    before_turn: Uuid,
+) -> Result<Vec<Entry>, StoreError> {
+    let earlier_turns: std::collections::HashSet<Uuid> = transaction
+        .query(
+            "SELECT t.turn_id FROM talk.turns AS t
+             WHERE t.agent_id = $1 AND t.conversation_id = $2::text::uuid
+               AND t.seq < (SELECT seq FROM talk.turns WHERE turn_id = $3)",
+            &[&agent.as_str(), &session_id, &before_turn],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    Ok(transaction
+        .query(HISTORY, &[&agent.as_str(), &Some(session_id)])
+        .await?
+        .iter()
+        .filter(|r| {
+            r.get::<_, Option<Uuid>>("turn_id")
+                .is_none_or(|tid| earlier_turns.contains(&tid))
+        })
+        .map(entry)
+        .collect())
+}
+
 fn entry(row: &Row) -> Entry {
     let sent = row
         .get::<_, Option<Json<Value>>>("input")
@@ -787,6 +969,11 @@ fn entry(row: &Row) -> Entry {
         tools: None,
         to_goal: false,
         outcome: None,
+        reply_to: row.get("reply_to"),
+        retry_of: row.get("retry_of"),
+        edit_held: row.get("edit_held"),
+        edit_version: row.get("edit_version"),
+        forgotten: row.get("forgotten"),
     }
 }
 

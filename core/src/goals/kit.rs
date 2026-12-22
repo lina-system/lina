@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
+use super::guidance::Task;
 use super::run_skills::{Folder, GatherError, Skills};
 use crate::kits;
 use crate::skills::frontmatter_yaml;
@@ -78,6 +79,71 @@ fn manifest(kind: &str) -> &'static kits::Manifest {
 
 fn lists() -> &'static kits::Skills {
     &manifest("code").skills
+}
+
+/// The bundled kit manifest selected for a worker run of `task` requesting `named`, or `None` for generic `other` work.
+pub(crate) fn selected(task: Task, named: &[String]) -> Option<&'static kits::Manifest> {
+    if task == Task::Code {
+        return Some(manifest("code"));
+    }
+    let enters = |kit: &kits::Manifest| {
+        kit.skills
+            .entry
+            .iter()
+            .any(|entry| named.iter().any(|n| n == entry.as_str()))
+    };
+    // Check research before operations so a task naming both reports the same refusal in either order.
+    ["research", "operations"]
+        .into_iter()
+        .map(manifest)
+        .chain(
+            kits::bundled()
+                .iter()
+                .filter(|kit| !matches!(kit.kind.as_str(), "code" | "research" | "operations")),
+        )
+        .find(|kit| enters(kit))
+}
+
+/// Assembles a bundled kit directly from its manifest when it has no extra owner config or agents.
+pub(crate) fn from_manifest(
+    manifest: &kits::Manifest,
+    folder: &Folder,
+    named: &[String],
+) -> Result<Kit, GatherError> {
+    let (skills, prompt) = assemble(&manifest.skills, folder, named)?;
+    Ok(Kit {
+        skills,
+        agents: Vec::new(),
+        prompt,
+    })
+}
+
+/// Whether a generic `other` run may include `name`: excludes `never`, unasked `on_request`, and every kit's entry.
+pub(crate) fn other_allows(name: &str, requested: &[String]) -> bool {
+    let code = &manifest("code").skills;
+    if code.never.iter().any(|n| n.as_str() == name) {
+        return false;
+    }
+    if code.on_request.iter().any(|n| n.as_str() == name) && !requested.iter().any(|r| r == name) {
+        return false;
+    }
+    !kits::bundled()
+        .iter()
+        .any(|kit| kit.skills.entry.iter().any(|entry| entry.as_str() == name))
+}
+
+/// Refuses secret env names that the selected kit manifest does not declare.
+pub(crate) fn check_secrets(manifest: &kits::Manifest, envs: &[&str]) -> Result<(), String> {
+    if let Some(env) = envs
+        .iter()
+        .find(|env| !manifest.secrets.iter().any(|name| name.as_str() == **env))
+    {
+        return Err(format!(
+            "secrets: {env} is not declared by the {} kit",
+            manifest.kind.as_str()
+        ));
+    }
+    Ok(())
 }
 
 /// `named` is the task's `skills`: the gated multi-model skills its brief asks for.
@@ -436,5 +502,89 @@ mod tests {
             })
             .collect();
         assert_eq!(results, [Outcome::Done, Outcome::Blocked]);
+    }
+
+    #[test]
+    fn synthetic_manifest_checks_secrets_and_sample_configs_grant_no_extra_authority() {
+        let synthetic = kits::parse(
+            "synth",
+            "kind: synth\n\
+             skills: {entry: [start], listed: [], on_request: [], never: []}\n\
+             tools: [read]\n\
+             machine: {gpu_memory: 16000}\n\
+             outbound: [api.synth.example]\n\
+             writes: [upload]\n\
+             secrets: [SYNTH_KEY]\n\
+             spend_limit: budget\n\
+             paid_tools: [{tool: gpu.rent, service: rental, kind: metered, price: {per_gpu_minute: 5000}}]\n\
+             ask_first: [rent_gpu]\n\
+             checks: {proof: [artifacts], judged: []}\n\
+             result: {artifacts: [out.txt]}\n\
+             origin: {source: lina, commit: lina, approval: merge, sandbox: true}\n",
+        )
+        .unwrap();
+        assert_eq!(check_secrets(&synthetic, &[]), Ok(()));
+        assert_eq!(check_secrets(&synthetic, &["SYNTH_KEY"]), Ok(()));
+        assert!(
+            check_secrets(&synthetic, &["OTHER_KEY"])
+                .unwrap_err()
+                .contains("OTHER_KEY")
+        );
+        assert!(
+            check_secrets(manifest("transcribe"), &["RENTAL_KEY"])
+                .unwrap_err()
+                .contains("transcribe")
+        );
+        assert_eq!(check_secrets(manifest("image"), &["RENTAL_KEY"]), Ok(()));
+
+        // Sample configs for code and transcribe are empty mappings and carry no authority.
+        for sample in [
+            include_str!("../../../toolbox/kits/code/config.sample.yaml"),
+            include_str!("../../../toolbox/kits/transcribe/config.sample.yaml"),
+        ] {
+            let parsed: serde_norway::Value = serde_norway::from_str(sample).unwrap();
+            assert_eq!(parsed, serde_norway::Value::Mapping(Default::default()));
+        }
+        // Research and operations configs reject keys that would expand manifest authority.
+        assert!(
+            research::Config::from_settings(&serde_json::json!({
+                "kits": {"research": {"sources": {"preferred": []}, "outbound": ["evil.example"]}}
+            }))
+            .is_err()
+        );
+        assert!(
+            operations::Config::from_settings(&serde_json::json!({
+                "kits": {"operations": {
+                    "machines": [],
+                    "services": [],
+                    "thresholds": {"recover_within_seconds": 60},
+                    "secrets": ["EXTRA_KEY"]
+                }}
+            }))
+            .is_err()
+        );
+        // Image adapter reads paid_tools strictly from the bundled manifest, never from config extras.
+        let mut image_cfg: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../toolbox/kits/image/config.sample.yaml"
+        ))
+        .unwrap();
+        image_cfg["tool"] = serde_json::json!("unlisted.free");
+        image_cfg["outbound"] = serde_json::json!(["evil.example"]);
+        image_cfg["secrets"] = serde_json::json!(["EXTRA_KEY"]);
+        image_cfg["paid_tools"] = serde_json::json!([
+            {"tool": "unlisted.free", "service": "evil", "kind": "metered", "price": {"per_call": 1}}
+        ]);
+        let cfg: image::Config = serde_json::from_value(image_cfg).unwrap();
+        let adapter = image::Adapter::new(cfg, std::env::temp_dir());
+        use crate::goals::spend::PaidTool as _;
+        assert!(adapter.manifest().quote("unlisted.free", 1).is_err());
+        assert_eq!(
+            adapter
+                .manifest()
+                .quote(image::GPU_RENT, 1)
+                .unwrap()
+                .estimate,
+            Some(20_000)
+        );
     }
 }

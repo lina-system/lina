@@ -7,6 +7,7 @@ pub(crate) mod attempts;
 pub(crate) mod awaiting;
 pub mod background;
 pub mod before;
+pub mod bond_guard;
 pub mod calculate;
 pub(crate) mod cold;
 mod compact;
@@ -30,6 +31,8 @@ pub(crate) mod picture;
 pub mod point;
 pub mod presend;
 pub mod queries;
+pub(crate) mod queued_edit;
+pub use queued_edit::recover_interrupted_holds;
 mod questions;
 pub(crate) mod records;
 pub(crate) mod references;
@@ -94,7 +97,7 @@ const LOCK_CONVERSATION: &str =
 const QUEUE_TURN: &str =
     "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, created_at)
      VALUES ($1, $2, $3, 'queued', $4, $5, clock_timestamp())";
-const FIRST_LINE: &str = "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI') || ' ' || $2";
+pub(super) const FIRST_LINE: &str = "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI') || ' ' || $2";
 const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts, native)
      VALUES ($1, 'agent', $2, $3, $3, $4, 'user', $5, 'agent', $6, encode(sha256(convert_to($6, 'UTF8')), 'hex'), now(), $7)";
@@ -113,6 +116,8 @@ const COMPACTED: &str =
      WHERE c.conversation_id = ANY($1) AND t.at > $2 AND t.at <= $3";
 const SET_PROMPT_RULES: &str =
     "UPDATE talk.conversations SET prompt_rules = $2 WHERE conversation_id = $1";
+const LOCK_QUEUED_TURN: &str =
+    "SELECT 1 FROM talk.turns WHERE turn_id = $1 AND state = 'queued' FOR UPDATE";
 const SETTLE_TURN_CALLS: &str = "SELECT talk.settle_turn_calls($1)";
 const START_TURN: &str =
     "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1 AND state = 'queued'";
@@ -197,6 +202,7 @@ impl Target {
     }
 }
 
+#[derive(Clone)]
 pub struct Turn {
     pub agent: AgentId,
     pub conversation: Uuid,
@@ -341,6 +347,8 @@ pub(crate) fn uid(agent: &AgentId) -> String {
 /// The person's message of this conversation a new try names by its client id (crate::talk::attempts).
 const RETRIED: &str = "SELECT message_id FROM talk.messages
     WHERE agent_id = $1 AND uid = $2 AND conversation_id = $3 AND role = 'user' AND speaker = 'owner'";
+const REPLIED: &str = "SELECT 1 FROM talk.messages
+    WHERE agent_id = $1 AND conversation_id = $2 AND uid = $3 AND forgotten_at IS NULL LIMIT 1";
 
 pub(crate) fn opening(agent: &AgentId, id: Uuid) -> String {
     format!("agent:{}:{}", agent.as_str(), id.simple())
@@ -490,11 +498,16 @@ async fn system_with_tastes(
     tastes: Option<&str>,
     options: briefing::Options,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
-    let rendered = if options.place == briefing::Place::None {
+    let mut rendered = if options.place == briefing::Place::None {
         briefing::Briefing::default()
     } else {
         briefing::render_with(tx, agent, options.caps).await?
     };
+    if options.place != briefing::Place::None
+        && let Some(style_block) = crate::memory::style::frozen_block(tx, "owner").await?
+    {
+        rendered = rendered.with_style(style_block);
+    }
     let others = others(tx, agent).await?;
     let text = prompt::system_with_briefing(
         agent.as_str(),
@@ -514,6 +527,109 @@ async fn system_with_tastes(
         text.push_str(tastes);
     }
     Ok((text, rendered.rule_receipts().to_vec()))
+}
+
+/// Observes how the person answered the previous assistant reply in an app conversation and records
+/// fixed core behavioral signals (never model-authored prose) into `memory.style_lines`.
+pub(crate) async fn observe_style_reply(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    timezone: &str,
+) -> Result<(), StoreError> {
+    let Some(owner_row) = tx
+        .query_opt(
+            "SELECT message_id,
+                    (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
+                     FROM jsonb_array_elements(coalesce(native #> '{input,parts}', '[]'::jsonb))
+                          WITH ORDINALITY AS p(part, n)
+                     WHERE part->>'type' = 'text'),
+                    extract(hour FROM ts AT TIME ZONE $2)::integer
+             FROM talk.messages
+             WHERE uid = $1 AND agent_id = public.lina_current_agent()
+               AND role = 'user' AND speaker = 'owner' AND grade = 'owner'
+               AND forgotten_at IS NULL AND NOT (coalesce(native, '{}'::jsonb) ? 'answers')",
+            &[&turn.message, &timezone],
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let owner_id: i64 = owner_row.get(0);
+    let Some(owner_text) = owner_row
+        .get::<_, Option<String>>(1)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Ok(());
+    };
+    let hour: i32 = owner_row.get(2);
+    let Some(prev_row) = tx
+        .query_opt(
+            "SELECT content
+             FROM talk.messages
+             WHERE conversation_id = $1 AND agent_id = public.lina_current_agent()
+               AND role = 'assistant' AND content <> '' AND forgotten_at IS NULL
+               AND message_id < $2
+             ORDER BY message_id DESC LIMIT 1",
+            &[&turn.conversation.to_string(), &owner_id],
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let prev_content: String = prev_row.get(0);
+    let prev_asked_q = crate::memory::style::asks_question(&prev_content);
+    // Preserve delayed replies as answers rather than treating idle expiry as unanswered.
+    let signals = crate::memory::style::observe_answer(
+        prev_content.chars().count(),
+        prev_asked_q,
+        owner_text.chars().count(),
+    );
+    if signals.is_empty() {
+        return Ok(());
+    }
+    let goal = if crate::goals::has_running_goal(tx, &turn.agent).await? {
+        crate::memory::style::GoalContext::GoalRunning
+    } else {
+        crate::memory::style::GoalContext::NoGoal
+    };
+    let time = match hour {
+        5..=11 => crate::memory::style::TimeContext::Morning,
+        12..=16 => crate::memory::style::TimeContext::Afternoon,
+        17..=21 => crate::memory::style::TimeContext::Evening,
+        _ => crate::memory::style::TimeContext::Night,
+    };
+    let context = crate::memory::style::StyleContext {
+        goal,
+        time,
+        state: crate::memory::style::StateContext::Any,
+    };
+    let existing = crate::memory::style::list_for_agent(tx, "owner").await?;
+    for (code, sign) in signals {
+        // Record contrary signals only against an already-tracked line so negative observations
+        // never create empty candidate rows for behaviors the person never favored.
+        if sign < 0
+            && !existing.iter().any(|line| {
+                line.kind == crate::memory::style::StyleKind::Behavior
+                    && line.behavior_code == Some(code)
+                    && line.context == context
+            })
+        {
+            continue;
+        }
+        crate::memory::style::record_behavior_evidence(
+            tx,
+            "owner",
+            turn.conversation,
+            &turn.message,
+            code,
+            context,
+            sign,
+            None,
+            None,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Who a user-role row is from. The owner's row is written only from an [`Input`], so every owner row keeps its client
@@ -636,7 +752,7 @@ pub(crate) async fn queue(
     Ok(turn)
 }
 
-async fn add_user_msg(
+pub(super) async fn add_user_msg(
     tx: &Transaction<'_>,
     uid: &str,
     turn: &Turn,
@@ -869,6 +985,7 @@ pub(crate) async fn admit(
     id: Uuid,
     input: &Input,
     retry_of: Option<Uuid>,
+    reply_to: Option<&str>,
 ) -> Result<Admission, StoreError> {
     admit_with(
         store,
@@ -877,11 +994,16 @@ pub(crate) async fn admit(
         id,
         input,
         retry_of,
+        reply_to,
         briefing::Options::default(),
     )
     .await
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "matches the store, agent, target, ids, input, and briefing options"
+)]
 pub(crate) async fn admit_with(
     store: &Store,
     agent: &AgentId,
@@ -889,6 +1011,7 @@ pub(crate) async fn admit_with(
     id: Uuid,
     input: &Input,
     retry_of: Option<Uuid>,
+    reply_to: Option<&str>,
     briefing: briefing::Options,
 ) -> Result<Admission, StoreError> {
     store
@@ -939,6 +1062,17 @@ pub(crate) async fn admit_with(
             let mut native = native;
             if let Some(earlier) = retried {
                 native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
+            }
+            if let Some(replied) = reply_to
+                && tx
+                    .query_opt(
+                        REPLIED,
+                        &[&agent.as_str(), &conversation.to_string(), &replied],
+                    )
+                    .await?
+                    .is_some()
+            {
+                native.get_or_insert_with(|| json!({}))["reply_to"] = json!(replied);
             }
             if target.clarification
                 && let Some(item) = target.item
@@ -998,6 +1132,10 @@ pub(crate) async fn admit_owner_turn(
         reply.as_deref().unwrap_or_else(|| input.words()),
     )
     .await?;
+    let mut native = native;
+    if !answered.is_empty() {
+        native.get_or_insert_with(|| json!({}))["admission_effect"] = json!(true);
+    }
     for (keeper, key, answer) in answered {
         let act = match &key {
             Some(crate::permissions::ask::todo::Key::Question {
@@ -1065,6 +1203,12 @@ pub(crate) async fn pending_routines(
 }
 
 pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {
+    if tx.query_opt(LOCK_QUEUED_TURN, &[&turn.id]).await?.is_none() {
+        return Ok(false);
+    }
+    if queued_edit::turn_is_held(tx, turn.id).await? {
+        return Ok(false);
+    }
     Ok(tx.execute(START_TURN, &[&turn.id]).await? == 1)
 }
 
@@ -1518,6 +1662,20 @@ impl TestServices {
         home: PathBuf,
         presend: std::sync::Arc<dyn presend::Boundary>,
     ) -> Self {
+        Self::with_world_state(
+            store,
+            home,
+            presend,
+            std::sync::Arc::new(crate::world::context::Disabled),
+        )
+    }
+
+    pub fn with_world_state(
+        store: Store,
+        home: PathBuf,
+        presend: std::sync::Arc<dyn presend::Boundary>,
+        world_state: std::sync::Arc<dyn crate::world::context::Provider>,
+    ) -> Self {
         let magpie = model::Magpie::new("http://127.0.0.1:9", "synthetic-key").unwrap();
         Self(std::sync::Arc::new(crate::services::Services {
             app_tools: crate::services::AppTools::All,
@@ -1537,7 +1695,7 @@ impl TestServices {
             store,
             summary_claims: crate::memory::refine::summary::Claims::default(),
             tool_limit: std::time::Duration::from_secs(5),
-            world_state: std::sync::Arc::new(crate::world::context::Disabled),
+            world_state,
         }))
     }
 }
@@ -1596,11 +1754,18 @@ pub async fn test_run_turn(
 }
 
 #[cfg(feature = "test-tools")]
+pub async fn test_begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {
+    begin(tx, turn).await
+}
+
+#[cfg(feature = "test-tools")]
 pub async fn test_history_json(
     services: &TestServices,
     agent: &AgentId,
 ) -> Result<Option<Value>, StoreError> {
-    Ok(history::history(&services.0, agent)
-        .await?
-        .map(|h| serde_json::to_value(h).expect("history serializes")))
+    Ok(
+        history::history_windowed(&services.0, agent, history::Window::default())
+            .await?
+            .map(|h| serde_json::to_value(h).expect("history serializes")),
+    )
 }

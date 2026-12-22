@@ -191,6 +191,7 @@ async fn private_world_state_stays_ephemeral_and_isolated_while_goal_gets_labell
             held_lines: vec![HELD.to_owned()],
             inner_text: Some(INNER.to_owned()),
             sources: vec![src],
+            bond: None,
         }),
     });
 
@@ -533,6 +534,7 @@ async fn private_world_state_stays_ephemeral_and_isolated_while_goal_gets_labell
             held_lines: vec![HELD.to_owned()],
             inner_text: Some(INNER.to_owned()),
             sources: vec![src2],
+            bond: None,
         }),
     });
     let before_forget = talk::test_assemble_open_prompt(
@@ -626,6 +628,7 @@ async fn steer_and_retry_reevaluate_world_slot_when_turn_becomes_protected_or_in
             held_lines: vec![HELD.to_owned()],
             inner_text: Some(INNER.to_owned()),
             sources: vec![src],
+            bond: None,
         }),
     });
 
@@ -801,6 +804,7 @@ async fn kind_classification_invalidates_loaded_world_slot_mid_turn() {
             held_lines: vec![HELD.to_owned()],
             inner_text: Some(INNER.to_owned()),
             sources: vec![src],
+            bond: None,
         }),
     });
 
