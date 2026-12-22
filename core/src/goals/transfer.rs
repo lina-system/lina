@@ -125,23 +125,104 @@ pub(crate) async fn finish(
     Ok(())
 }
 
+const UNSETTLED_ACTS: &str = "SELECT t.n, t.state = 'dropped', a.kind, a.state, a.attempt,
+        a.state = 'failed' AND a.read_at IS NOT NULL AND a.result = $2 AS retried_after_unknown,
+        EXISTS (SELECT FROM goals.act_attempts h
+            WHERE h.act_id = a.act_id AND h.state = 'outcome_unknown') AS prior_unknown
+    FROM goals.goals g
+    JOIN goals.tasks t ON t.goal_id = g.goal_id
+    JOIN goals.acts a ON a.task_id = t.task_id
+    WHERE g.conversation_id = $1 AND g.agent = public.lina_current_agent()
+      AND (
+          a.state IN ('started', 'outcome_unknown')
+          OR (a.state = 'failed' AND a.read_at IS NOT NULL AND a.result = $2)
+          OR (a.state <> 'done' AND EXISTS (SELECT FROM goals.act_attempts h
+              WHERE h.act_id = a.act_id AND h.state = 'outcome_unknown'))
+      )
+    ORDER BY t.n, a.created_at, a.act_id";
+
+const OPEN_OBLIGATIONS: &str = "SELECT kind, count(*) FROM (
+        SELECT CASE WHEN starts_with(coalesce(w.once_key, ''), 'act:') THEN 'act_outcome'
+                    WHEN starts_with(coalesce(w.once_key, ''), 'outward:') THEN 'outward_approval'
+                    WHEN w.judgement THEN 'decision'
+                    ELSE 'todo' END AS kind
+        FROM goals.goals g
+        JOIN goals.todos w ON w.goal_id = g.goal_id
+            OR EXISTS (SELECT FROM goals.tasks t WHERE t.task_id = w.task_id AND t.goal_id = g.goal_id)
+        WHERE g.conversation_id = $1 AND g.agent = public.lina_current_agent()
+          AND w.state = 'open'
+    ) o
+    GROUP BY kind
+    ORDER BY kind";
+
 pub(super) async fn outstanding(
     tx: &Transaction<'_>,
     conversation: Uuid,
     lines: &mut Vec<String>,
 ) -> Result<(), StoreError> {
-    let checks: Vec<String> = tx
-        .query_one(
-            "SELECT ARRAY(SELECT jsonb_array_elements_text(goals.current_handoff($1)->'pending'))",
-            &[&conversation],
-        )
+    let handoff: Option<serde_json::Value> = tx
+        .query_one("SELECT goals.current_handoff($1)", &[&conversation])
         .await?
         .get(0);
+    let Some(handoff) = handoff else {
+        return Ok(());
+    };
+    let checks: Vec<&str> = handoff["pending"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
     if !checks.is_empty() {
         lines.push(format!(
             "Outstanding checks: {}. Report any still open. Do not infer missing evidence.",
             checks.join(", ")
         ));
+    }
+    let acts = tx
+        .query(
+            UNSETTLED_ACTS,
+            &[&conversation, &super::acts::BY_PERSON_AGAIN],
+        )
+        .await?;
+    if !acts.is_empty() {
+        let described: Vec<String> = acts
+            .into_iter()
+            .map(|r| {
+                let n: i32 = r.get(0);
+                let dropped: bool = r.get(1);
+                let kind: &str = r.get(2);
+                let state: &str = r.get(3);
+                let attempt: i32 = r.get(4);
+                let retried: bool = r.get(5);
+                let prior_unknown: bool = r.get(6);
+                let drop_note = if dropped { " (dropped)" } else { "" };
+                let label = if retried {
+                    "outcome_unknown; retry requested"
+                } else if state == "failed" && prior_unknown {
+                    "failed after outcome_unknown"
+                } else {
+                    state
+                };
+                format!("task {n}{drop_note} {kind} ({label}, attempt {attempt})")
+            })
+            .collect();
+        lines.push(format!(
+            "Unsettled outward actions: {}. Do not repeat them without confirmation.",
+            described.join(", ")
+        ));
+    }
+    let obligations = tx.query(OPEN_OBLIGATIONS, &[&conversation]).await?;
+    if !obligations.is_empty() {
+        let summary: Vec<String> = obligations
+            .into_iter()
+            .map(|r| {
+                let kind: &str = r.get(0);
+                let count: i64 = r.get(1);
+                format!("{count} {kind}")
+            })
+            .collect();
+        lines.push(format!("Open obligations: {}.", summary.join(", ")));
     }
     Ok(())
 }
