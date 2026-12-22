@@ -49,6 +49,7 @@ pub(crate) use pull_request::{
     still_current,
 };
 mod read;
+pub mod recheck;
 pub mod recovery;
 pub(crate) mod requests;
 pub mod requeue;
@@ -111,9 +112,10 @@ pub use goal::{
     AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin,
     PauseStatus, Renamed, StandaloneShellRun, StandaloneShellRunAttempt, Undone, decision_add,
     goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done, goal_done_and_verified,
-    goal_done_by_person, goal_expect, goal_folders, goal_follow, goal_known, goal_open, goal_pause,
-    goal_rename, goal_rename_by_person, goal_resume, goal_set_work_plan, goal_stop, goal_stop_at,
-    goal_undo_done, goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
+    goal_done_by_person, goal_done_rechecked, goal_expect, goal_folders, goal_follow, goal_known,
+    goal_open, goal_pause, goal_rename, goal_rename_by_person, goal_resume, goal_set_work_plan,
+    goal_stop, goal_stop_at, goal_undo_done, goal_wake, item_has_active_run, line_set,
+    standalone_shell_run, valid_area,
 };
 pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
@@ -134,6 +136,11 @@ pub use read::{
     stand, todo_keeper, todo_told, todo_went, todos_raised,
 };
 pub(crate) use read::{item_for_board, items_with_contacts};
+pub use recheck::{
+    CloseOutcome, ConfirmedDelivery, DeliveryCheck, DeliveryStatus, Evaluated as RecheckEvaluated,
+    ReadResult as DeliveryReadResult, Target as DeliveryTarget, TaskOutcome as DeliveryTaskOutcome,
+    close_with as goal_close_with, recheck_with,
+};
 pub(crate) use run::{
     Availability, claim_queued, confirm_exit, leave_note, machine_can_take, pin_allows_claim,
     recover_with_contacts, run_round_limit, runs_recover_revoked, take_with_contacts,
@@ -156,7 +163,8 @@ pub use todo::{
     todo_show, todo_wait, todos_default_due, todos_due, todos_idle, went_ahead,
 };
 pub(crate) use todo::{
-    OpenTitle, approved_mcp, todo_check_off, todo_defer, todo_lock_reply, todos_titled, tomorrow,
+    OpenTitle, approved_mcp, judgement_todos, todo_check_off, todo_defer, todo_lock_reply,
+    todos_titled, tomorrow,
 };
 
 macro_rules! id_types {

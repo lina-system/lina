@@ -492,7 +492,14 @@ impl Label {
             Step::ReadingAFile | Step::ReadingAPage | Step::SearchingTheWeb | Step::AskingThePerson
         ) || matches!(
             call.tool_name.as_str(),
-            "calculate" | "kind" | "goal_open" | "search" | "open" | "skills_list" | "work_list"
+            "calculate"
+                | "kind"
+                | "goal_open"
+                | "search"
+                | "open"
+                | "expand"
+                | "skills_list"
+                | "work_list"
         );
         if let Self::Pending { worked, .. } = self
             && !lookup
@@ -1897,7 +1904,7 @@ async fn load_tool_digests_and_mark(
                  FROM talk.messages
                  WHERE conversation_id = $1
                    AND role = 'tool'
-                   AND tool_name IN ('search', 'open')
+                   AND tool_name IN ('search', 'open', 'expand')
                    AND forgotten_at IS NULL",
                 &[&turn.conversation.to_string()],
             )
@@ -1930,7 +1937,9 @@ fn tool_result_info(
     line: &str,
 ) -> Option<(String, String, String, String)> {
     if !line.contains("\"toolResult\"")
-        || (!line.contains("\"search\"") && !line.contains("\"open\""))
+        || (!line.contains("\"search\"")
+            && !line.contains("\"open\"")
+            && !line.contains("\"expand\""))
     {
         return None;
     }
@@ -1942,7 +1951,7 @@ fn tool_result_info(
             content,
             ..
         } = row
-            && matches!(name.as_str(), "search" | "open")
+            && matches!(name.as_str(), "search" | "open" | "expand")
         {
             let uid = lines::uid(agent, conversation, &lines::named(scope, &id), 0);
             let sha = base16ct::lower::encode_string(&Sha256::digest(content.as_bytes()));
@@ -1990,7 +1999,7 @@ async fn scrub_racy_tool_result_in_tx(
          WHERE agent_id = $3
            AND uid = $1
            AND role = 'tool'
-           AND tool_name IN ('search', 'open')
+           AND tool_name IN ('search', 'open', 'expand')
            AND forgotten_at IS NULL",
         &[&uid, &RACY_TOOL_NOTE, &agent],
     )
@@ -2115,7 +2124,7 @@ fn rewrite_goal_tool_lines(
         else {
             continue;
         };
-        if !matches!(name.as_str(), "search" | "open") {
+        if !matches!(name.as_str(), "search" | "open" | "expand") {
             continue;
         }
         let uid = lines::uid(agent, conversation, &lines::named(Some(turn_id), &id), 0);
@@ -2162,7 +2171,7 @@ async fn refresh_goal_tool_lines(
                      FROM talk.messages
                      WHERE conversation_id = $1
                        AND role = 'tool'
-                       AND tool_name IN ('search', 'open')",
+                       AND tool_name IN ('search', 'open', 'expand')",
                     &[&turn.conversation.to_string()],
                 )
                 .await?)
@@ -2398,7 +2407,7 @@ impl<'a> Conversing<'a, '_> {
                                     Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text, is_error: true, note: None }
                                 });
                             }
-                            Gate::Open(note) if matches!(call.tool.as_str(), "search" | "open") => {
+                            Gate::Open(note) if matches!(call.tool.as_str(), "search" | "open" | "expand") => {
                                 let pending = PendingSearch(
                                     (call.tool == "search")
                                         .then(|| (host.tools.recall(), call.call.clone())),
@@ -4376,6 +4385,21 @@ mod tests {
             format!("agent:beta:{}:{}:tr1:0", conv.simple(), turn_id.simple())
         );
 
+        let expand_line = serde_json::json!({
+            "type": "message",
+            "id": "tr_exp",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "call_exp",
+                "toolName": "expand",
+                "content": [{"type": "text", "text": "expanded body"}],
+                "isError": false
+            }
+        })
+        .to_string();
+        let (exp_uid, _) = tool_result_digest(&agent, conv, None, &expand_line).unwrap();
+        assert_eq!(exp_uid, format!("agent:beta:{}:tr_exp:0", conv.simple()));
+
         let other = serde_json::json!({
             "type": "message",
             "id": "tr2",
@@ -4476,6 +4500,12 @@ mod tests {
                 "head\n[open msg:unchanged for the full result]\ntail",
                 serde_json::json!({"kept": true}),
             ),
+            tool_line(
+                "g7",
+                "expand",
+                "expanded secret",
+                serde_json::json!({"raw": "secret"}),
+            ),
         ];
 
         let mut stored = HashMap::new();
@@ -4575,6 +4605,12 @@ mod tests {
             "This item was forgotten."
         );
         assert!(g6_after["message"].get("details").is_none());
+        let g7: serde_json::Value = serde_json::from_str(&lines[6]).unwrap();
+        assert_eq!(
+            g7["message"]["content"][0]["text"],
+            "This item was forgotten."
+        );
+        assert!(g7["message"].get("details").is_none());
     }
 
     #[test]

@@ -798,7 +798,7 @@ BEGIN
               OR (
                   contype = 'c'
                   AND (
-                      pg_get_constraintdef(oid) LIKE '%num_nonnulls(line_id, span_id, skill, rule_id, inner_id)%'
+                      pg_get_constraintdef(oid) LIKE '%num_nonnulls(line_id, span_id, skill, rule_id, inner_id, summary_id)%'
                       OR pg_get_constraintdef(oid) LIKE '%CASE via%'
                   )
               )
@@ -810,7 +810,7 @@ END $$;
 
 ALTER TABLE memory.reads
     ADD CONSTRAINT reads_item_check
-        CHECK (num_nonnulls(line_id, span_id, skill, rule_id, inner_id, finding_id) = 1),
+        CHECK (num_nonnulls(line_id, span_id, skill, rule_id, inner_id, summary_id, finding_id) = 1),
     ADD CONSTRAINT reads_finding_version_check
         CHECK ((finding_id IS NULL) = (finding_version IS NULL) AND (finding_version IS NULL OR finding_version >= 1)),
     ADD CONSTRAINT reads_finding_spans_check
@@ -823,10 +823,11 @@ ALTER TABLE memory.reads
             WHEN 'skill' THEN skill IS NOT NULL
             WHEN 'rule' THEN rule_id IS NOT NULL
             WHEN 'inner' THEN inner_id IS NOT NULL AND run_id IS NULL
+            WHEN 'summary' THEN summary_id IS NOT NULL
             ELSE false
         END),
     ADD CONSTRAINT reads_unique_item
-        UNIQUE NULLS NOT DISTINCT (turn_id, run_id, via, line_id, span_id, skill, skill_version, rule_id, rule_version, inner_id, finding_id, finding_version);
+        UNIQUE NULLS NOT DISTINCT (turn_id, run_id, via, line_id, span_id, skill, skill_version, rule_id, rule_version, inner_id, summary_id, finding_id, finding_version);
 
 CREATE INDEX reads_finding ON memory.reads (finding_id, finding_version) WHERE finding_id IS NOT NULL;
 
@@ -838,6 +839,7 @@ ALTER POLICY visible_read_items ON memory.reads TO lina_app WITH CHECK (
         WHERE r.run_id = reads.run_id AND g.agent = public.lina_current_agent()))
     AND (line_id IS NULL OR EXISTS (SELECT FROM memory.lines l WHERE l.line_id = reads.line_id))
     AND (span_id IS NULL OR EXISTS (SELECT FROM memory.spans s WHERE s.span_id = reads.span_id))
+    AND (summary_id IS NULL OR EXISTS (SELECT FROM memory.summaries s WHERE s.summary_id = reads.summary_id))
     AND (finding_id IS NULL OR EXISTS (
         SELECT FROM memory.findings f
         WHERE f.finding_id = reads.finding_id

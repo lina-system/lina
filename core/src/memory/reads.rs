@@ -48,6 +48,12 @@ const RECORD_FINDINGS: &str =
     WHERE memory.finding_readable(f.finding_id, f.finding_version)
     ON CONFLICT DO NOTHING";
 
+const RECORD_SUMMARIES: &str = "INSERT INTO memory.reads (turn_id, run_id, via, summary_id)
+    SELECT $1, $2, 'summary', s.summary_id
+    FROM memory.summaries AS s
+    WHERE s.summary_id = ANY($3::bigint[])
+    ON CONFLICT DO NOTHING";
+
 const GOAL_RULES: &str =
     "SELECT goal_id, turn_id, run_id, rule_id, rule_version, words, received_at
     FROM memory.goal_rule_reads
@@ -203,6 +209,20 @@ pub async fn record_findings(
     let ids: Vec<Uuid> = findings.iter().map(|(id, _)| *id).collect();
     let versions: Vec<i32> = findings.iter().map(|(_, v)| *v).collect();
     tx.execute(RECORD_FINDINGS, &[&turn_id, &run_id, &via, &ids, &versions])
+        .await?;
+    Ok(())
+}
+
+pub async fn record_summaries(
+    tx: &Transaction<'_>,
+    target: Target,
+    summary_ids: &[i64],
+) -> Result<(), StoreError> {
+    if summary_ids.is_empty() {
+        return Ok(());
+    }
+    let (turn_id, run_id) = target.ids();
+    tx.execute(RECORD_SUMMARIES, &[&turn_id, &run_id, &summary_ids])
         .await?;
     Ok(())
 }

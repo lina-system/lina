@@ -311,7 +311,8 @@ pub async fn write_dnd(
     });
     let patch = json!({ "dnd": dnd_value });
     let person = crate::goals::person(tx).await?;
-    let expect = current.etag_with(&person, false);
+    let areas = crate::world::responsibilities::list_areas(tx).await?;
+    let expect = current.etag_with_responsibilities(&person, false, &areas);
 
     match settings::settings_write(tx, &expect, SettingsEdit::Patch(&patch), by, false).await? {
         SettingsWrite::Written {
