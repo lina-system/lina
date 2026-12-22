@@ -115,6 +115,7 @@ pub(crate) struct AppraisalCandidate {
     pub revision: String,
     pub conversation_id: Uuid,
     pub turn_id: Uuid,
+    pub turn_state: String,
     pub speaker: String,
     pub content: String,
     pub occurred_at: std::time::SystemTime,
@@ -139,7 +140,7 @@ pub(crate) async fn eligible_owner_messages_after(
     let rows = tx
         .query(
             "SELECT m.message_id, m.uid, m.message_id::text || ':' || m.xmin::text,
-                    t.conversation_id, t.turn_id, m.speaker, coalesce(m.content, ''),
+                    t.conversation_id, t.turn_id, t.state, m.speaker, coalesce(m.content, ''),
                     coalesce(m.ts, m.observed_at), coalesce(m.native, '{}'::jsonb),
                     EXISTS (
                         SELECT 1 FROM talk.messages AS s
@@ -160,7 +161,7 @@ pub(crate) async fn eligible_owner_messages_after(
                AND m.role = 'user'
                AND m.speaker = 'owner'
                AND m.forgotten_at IS NULL
-               AND t.state = 'complete'
+               AND t.state IN ('queued', 'running', 'complete')
              ORDER BY m.message_id ASC
              LIMIT $2",
             &[&after_message_id, &limit],
@@ -179,7 +180,7 @@ pub(crate) async fn live_message_for_appraisal(
     let row = tx
         .query_opt(
             "SELECT m.message_id, m.uid, m.message_id::text || ':' || m.xmin::text,
-                    t.conversation_id, t.turn_id, m.speaker, coalesce(m.content, ''),
+                    t.conversation_id, t.turn_id, t.state, m.speaker, coalesce(m.content, ''),
                     coalesce(m.ts, m.observed_at), coalesce(m.native, '{}'::jsonb),
                     EXISTS (
                         SELECT 1 FROM talk.messages AS s
@@ -213,11 +214,12 @@ fn row_to_appraisal_candidate(row: Row) -> AppraisalCandidate {
         revision: row.get(2),
         conversation_id: row.get(3),
         turn_id: row.get(4),
-        speaker: row.get(5),
-        content: row.get(6),
-        occurred_at: row.get(7),
-        native: row.get(8),
-        has_protected_sibling: row.get(9),
+        turn_state: row.get(5),
+        speaker: row.get(6),
+        content: row.get(7),
+        occurred_at: row.get(8),
+        native: row.get(9),
+        has_protected_sibling: row.get(10),
     }
 }
 

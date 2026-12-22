@@ -1148,6 +1148,14 @@ pub async fn read_persona(tx: &Transaction<'_>) -> Result<Option<String>, StoreE
     Ok(row.map(|r| r.get(0)))
 }
 
+/// Acquires the `(agent, person)` advisory lock matching `world.bond_apply_event` so a caller can
+/// check the bond revision and apply an event atomically without racing a concurrent writer.
+pub async fn lock_pair(tx: &Transaction<'_>, person_id: &str) -> Result<(), StoreError> {
+    tx.execute("SELECT world.bond_lock_pair($1)", &[&person_id])
+        .await?;
+    Ok(())
+}
+
 /// Withdraws active `world.bond_events` citing `message_id` after an explicit reading correction
 /// (such as "I was joking") and replays surviving events with no second appraisal.
 pub async fn withdraw_for_correction(

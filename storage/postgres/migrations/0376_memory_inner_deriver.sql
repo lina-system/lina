@@ -14,6 +14,7 @@
 --         talk.inner_deriver_on_message_delete(),
 --         talk.inner_deriver_on_message_forget(),
 --         talk.inner_message_belongs_to(text, text, bigint),
+--         world.bond_lock_pair(text),
 --         world.bond_withdraw_for_correction(text, bigint, timestamptz),
 --         memory.withdraw_inner_for_correction(text, bigint, timestamptz),
 --         memory.withdraw_inner_deriver_for_message(bigint, timestamptz),
@@ -956,6 +957,25 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION memory.withdraw_inner_for_correction(text, bigint, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.withdraw_inner_for_correction(text, bigint, timestamptz) TO lina_app;
+
+-- Acquires the (agent_id, person_id) bond advisory lock (matching 0358_world_bonds.sql) so callers
+-- checking a bond revision before world.bond_apply_event serialize cleanly against concurrent writes.
+CREATE FUNCTION world.bond_lock_pair(
+    p_person_id text
+) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_agent text := public.lina_current_agent();
+    v_person text := coalesce(NULLIF(btrim(p_person_id), ''), 'owner');
+BEGIN
+    IF v_agent IS NULL OR btrim(v_agent) = '' THEN
+        RAISE EXCEPTION 'agent scope is required'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended(v_agent || E'\x1f' || v_person, 179));
+END $$;
+REVOKE ALL ON FUNCTION world.bond_lock_pair(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION world.bond_lock_pair(text) TO lina_app;
 
 -- Withdraws active bond events citing a corrected message and deterministically replays surviving
 -- events with no second appraisal. Does not touch memory.inner_notes.

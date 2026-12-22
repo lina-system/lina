@@ -388,9 +388,17 @@ pub async fn enqueue_new_owner_messages(
                 cursor,
                 ..ScanOutcome::default()
             };
+            let mut hold_cursor = false;
             for msg in candidates {
+                if msg.turn_state != "complete" {
+                    // Hold the watermark behind any queued/running turn so it is appraised once it completes.
+                    hold_cursor = true;
+                    continue;
+                }
                 outcome.scanned += 1;
-                cursor = cursor.max(msg.message_id);
+                if !hold_cursor {
+                    cursor = cursor.max(msg.message_id);
+                }
                 let is_routine = scheduler::is_routine_turn(tx, msg.turn_id).await?;
                 if is_routine || msg.has_protected_sibling || is_excluded_native(&msg.native) {
                     outcome.skipped_ineligible += 1;
@@ -499,12 +507,20 @@ pub async fn fire_due_timers(
                         outcome.mood_decay_due += 1;
                     }
                     TimerKind::AfterGap => {
+                        let source = match (timer.source_message_id, timer.source_revision.clone())
+                        {
+                            (Some(message_id), Some(revision)) => InnerSource::Message {
+                                message_id,
+                                revision,
+                            },
+                            _ => InnerSource::Timer(timer.key.clone()),
+                        };
                         let enq = inner_deriver::enqueue(
                             tx,
                             &NewDeriverJob {
                                 person_id: person_id.to_owned(),
                                 episode_key: format!("timer:{}", timer.key),
-                                source: InnerSource::Timer(timer.key.clone()),
+                                source,
                                 event_kind: DeriverEventKind::AfterGap,
                                 occurred_at: timer.due_at,
                                 observed_on: timer.due_at.date_naive(),
@@ -794,6 +810,7 @@ pub async fn run_once(
                         reason: format!("easing kind {} requires a message source", kind.as_str()),
                     }));
                 }
+                bonds::lock_pair(tx, person_id).await?;
                 let current_bond = bonds::read(tx, agent, person_id, now).await?;
                 if current_bond.revision != prior_bond_revision {
                     return Ok(Err(CommitAbort::Retry {

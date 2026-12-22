@@ -1459,3 +1459,159 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
         0
     );
 }
+
+#[tokio::test]
+async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bond_lock() {
+    let (db, owner) = open_owner("inner_deriver_codex_invariants").await;
+    seed_agent(&owner, "alpha", "Calm helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let cfg = AppraisalConfig::default();
+    let t0 = ts("2026-12-22T15:00:00Z");
+
+    // 1. Running older turn holds scan cursor back while newer completed turn is still enqueued.
+    let conv1 = seed_conv(&owner, "alpha", "owner", "app").await;
+    let (m_old, _rev_old, turn_old) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        conv1,
+        "wm-old",
+        "running",
+        "owner",
+        "Started earlier.",
+        json!({}),
+        t0,
+    )
+    .await;
+    let (m_new, rev_new, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        conv1,
+        "wm-new",
+        "complete",
+        "owner",
+        "Finished sooner.",
+        json!({}),
+        t0 + TimeDelta::seconds(5),
+    )
+    .await;
+
+    let scan1 =
+        inner_deriver::enqueue_new_owner_messages(&store, &alpha, OWNER_PERSON_ID, "app", t0, cfg)
+            .await
+            .unwrap();
+    assert_eq!(scan1.enqueued, 1);
+    assert!(scan1.cursor < m_old);
+
+    owner
+        .execute(
+            "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+            &[&turn_old],
+        )
+        .await
+        .unwrap();
+    let scan2 =
+        inner_deriver::enqueue_new_owner_messages(&store, &alpha, OWNER_PERSON_ID, "app", t0, cfg)
+            .await
+            .unwrap();
+    assert_eq!(scan2.enqueued, 1);
+    assert_eq!(scan2.deduplicated, 1);
+    assert_eq!(scan2.cursor, m_new);
+
+    // 2. AfterGap timer preserves source_message_id/revision on the derived job so forget removes it.
+    store
+        .scoped(&alpha, async |tx| {
+            deriver_store::schedule_timer(
+                tx,
+                &NewTimer {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    kind: TimerKind::AfterGap,
+                    key: "after_gap:wm-new".to_owned(),
+                    source_message_id: Some(m_new),
+                    source_revision: Some(rev_new.clone()),
+                    due_at: t0 + TimeDelta::hours(1),
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    let fired = inner_deriver::fire_due_timers(
+        &store,
+        &alpha,
+        OWNER_PERSON_ID,
+        t0 + TimeDelta::hours(1),
+        cfg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fired.after_gap_enqueued, 1);
+
+    let gap_job = store
+        .scoped(&alpha, async |tx| {
+            deriver_store::list_jobs_for_person(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|j| j.episode_key == "timer:after_gap:wm-new")
+        .expect("after_gap job created");
+    assert_eq!(
+        gap_job.source,
+        InnerSource::Message {
+            message_id: m_new,
+            revision: rev_new,
+        }
+    );
+
+    owner
+        .execute(
+            "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
+            &[&m_new],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        count_of(
+            &owner,
+            "SELECT count(*) FROM memory.inner_deriver_jobs WHERE job_id = $1",
+            &[&gap_job.job_id]
+        )
+        .await,
+        0
+    );
+
+    // 3. world.bond_lock_pair holds advisory lock 179, matching world.bond_apply_event.
+    let c1 = agent(&db, "alpha").await;
+    let c2 = agent(&db, "alpha").await;
+    c1.batch_execute("BEGIN").await.unwrap();
+    c1.execute("SELECT world.bond_lock_pair('owner')", &[])
+        .await
+        .unwrap();
+    c2.batch_execute("BEGIN").await.unwrap();
+    let got_while_held: bool = c2
+        .query_one(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended('alpha' || E'\\x1f' || 'owner', 179))",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!got_while_held);
+    c2.batch_execute("ROLLBACK").await.unwrap();
+    c1.batch_execute("COMMIT").await.unwrap();
+
+    c2.batch_execute("BEGIN").await.unwrap();
+    let got_after_commit: bool = c2
+        .query_one(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended('alpha' || E'\\x1f' || 'owner', 179))",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(got_after_commit);
+    c2.batch_execute("COMMIT").await.unwrap();
+}
