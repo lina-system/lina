@@ -362,6 +362,17 @@ components:
         target_kind: {type: string, enum: [goal, todo, task]}
         target_id: {type: string, format: uuid}
         decision: {type: string, enum: [fired, target_closed]}
+        occurrence_key: {type: string}
+        volunteered: {type: boolean}
+        promised_report_at: {type: integer}
+        promised_reported_at: {type: integer}
+        stop_condition: {type: string}
+        external_wait_reason: {type: string}
+        end_reason: {type: string, enum: [user_stopped, fulfilled, unattainable, stop_condition_met, target_closed, deadline_expired]}
+        end_evidence: {type: string}
+        end_alternatives: {type: array, items: {type: string}}
+        end_report_uid: {type: string}
+        ended_at: {type: integer}
         fires:
           type: array
           items:
@@ -737,6 +748,11 @@ components:
           description: Per-person day-start hours (0-23), keyed by person id. One person's hour does not change another's day.
           additionalProperties: {type: integer, minimum: 0, maximum: 23}
         dnd: {$ref: '#/components/schemas/DndState'}
+        notifications:
+          type: object
+          additionalProperties: false
+          properties:
+            enabled: {type: boolean}
         intake: {$ref: '#/components/schemas/IntakeSettings'}
         kits:
           type: object

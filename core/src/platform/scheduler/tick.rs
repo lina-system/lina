@@ -51,6 +51,33 @@ pub async fn tick(store: &Store, now: DateTime<Utc>) -> Batch {
             }
             continue;
         }
+        let promised_due = d
+            .promised_report_at
+            .filter(|at| d.promised_reported_at.is_none() && *at <= now);
+        let slot_due = d.next_due <= now
+            && (d.kind != RoutineKind::Monitor
+                || (d.state == "watching" && d.monitor_deadline.is_some_and(|dl| dl > now)));
+        if let Some(promised_at) = promised_due {
+            let fire = if slot_due {
+                let Some(cron) = d.cron.as_deref() else {
+                    continue;
+                };
+                let Some(fire) = latest(d.routine.0, cron, &d.zone, d.next_due, now) else {
+                    continue;
+                };
+                Some(fire)
+            } else {
+                None
+            };
+            if let Some(turn) = scoped_or(store, &d.keeper, async |tx| {
+                fire_promised(tx, &d, promised_at, fire, now).await
+            })
+            .await
+            {
+                batch.turns.push(turn);
+            }
+            continue;
+        }
         let Some(cron) = d.cron.as_deref() else {
             continue;
         };
@@ -190,6 +217,78 @@ async fn fire_follow_up(
     ))
 }
 
+/// Delivers a routine or monitor's preserved `promised_report_at` once, bypassing `recent()` and
+/// any `check_script` so interval adjustments never drop or delay the promised report.
+async fn fire_promised(
+    tx: &Transaction<'_>,
+    due: &Due,
+    promised_at: DateTime<Utc>,
+    slot_fire: Option<Fire>,
+    now: DateTime<Utc>,
+) -> Result<Option<Turn>, StoreError> {
+    let Some(row) = talk::agent(tx, &due.keeper).await? else {
+        return Ok(None);
+    };
+    let claimed = match slot_fire {
+        Some(fire) => super::routine::claim_with_promised(tx, due, fire).await?,
+        None => super::routine::claim_promised_only(tx, due, now).await?,
+    };
+    if !claimed {
+        return Ok(None);
+    }
+    let fire = slot_fire.unwrap_or(Fire {
+        at: now,
+        slot: promised_at,
+        missed: 0,
+        gap_from: None,
+        gap_to: None,
+        next_due: due.next_due,
+    });
+    let prompt = match &due.builtin_check {
+        Some(check) if due.stop_condition.is_none() => {
+            super::builtin::fire(tx, due, fire, check).await?;
+            return Ok(None);
+        }
+        Some(check) => {
+            let line =
+                super::builtin::evaluate(tx, &due.keeper, &due.name, check, &due.zone, fire.at)
+                    .await?;
+            format!("Built-in check result: {line}\n{}", due.promised_prompt)
+        }
+        None => due.promised_prompt.clone(),
+    };
+    let turn = Uuid::new_v4();
+    let gap_from = fire.gap_from.map(SystemTime::from);
+    let gap_to = fire.gap_to.map(SystemTime::from);
+    tx.execute(
+        "INSERT INTO public.fires (routine_id, slot, missed, gap_from, gap_to, turn_id, fired_at, dispatch, routine_revision)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8)",
+        &[
+            &due.routine.0,
+            &SystemTime::from(fire.slot),
+            &fire.missed,
+            &gap_from,
+            &gap_to,
+            &turn,
+            &SystemTime::from(fire.at),
+            &due.revision,
+        ],
+    )
+    .await?;
+    Ok(Some(
+        talk::queue(
+            tx,
+            &due.keeper,
+            &row,
+            due.conversation,
+            turn,
+            Said::Core(Opener::Routine, &prompt),
+            Some(serde_json::json!({"promised_report": true})),
+        )
+        .await?,
+    ))
+}
+
 /// Moves `next_due` (taking the events lock before the conversation lock, as every domain change does) and queues
 /// the turn.
 async fn fire_once(
@@ -203,10 +302,19 @@ async fn fire_once(
     if !super::routine::claim(tx, due, fire).await? {
         return Ok(None);
     }
-    if let Some(check) = &due.builtin_check {
-        super::builtin::fire(tx, due, fire, check).await?;
-        return Ok(None);
-    }
+    let prompt = match &due.builtin_check {
+        Some(check) if due.stop_condition.is_none() => {
+            super::builtin::fire(tx, due, fire, check).await?;
+            return Ok(None);
+        }
+        Some(check) => {
+            let line =
+                super::builtin::evaluate(tx, &due.keeper, &due.name, check, &due.zone, fire.at)
+                    .await?;
+            format!("Built-in check result: {line}\n{}", due.prompt)
+        }
+        None => due.prompt.clone(),
+    };
     if let Some(name) = &due.check_script {
         return Ok(Some(Dispatch::Check(Box::new(
             Check::claim(tx, due, fire, name).await?,
@@ -237,7 +345,7 @@ async fn fire_once(
             &row,
             due.conversation,
             turn,
-            Said::Core(Opener::Routine, &due.prompt),
+            Said::Core(Opener::Routine, &prompt),
             None,
         )
         .await?,

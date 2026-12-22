@@ -3443,3 +3443,1868 @@ async fn an_expired_monitor_shows_no_new_run_and_cannot_be_resurrected_before_ti
             .all(|m| m["ref"]["kind"] != "monitor")
     );
 }
+
+#[tokio::test]
+async fn lookup_promise_and_recurring_check_scope_and_occurrence_resume() {
+    use lina_core::goals::ledger::{self, LedgerState, NewOwnerRequest};
+    use lina_core::scheduler::RoutineKind;
+
+    let (_db, s) = store("tick_promise_scope").await;
+    let now = instant("2030-01-01T00:00:00Z");
+
+    // 1. One-time status lookup closes with its direct answer and leaves no routine row.
+    let lookup_id = s
+        .scoped(&alpha(), async |tx| {
+            let entry = ledger::record_owner_request(
+                tx,
+                NewOwnerRequest {
+                    request_key: "lookup:status:1",
+                    agent: &alpha(),
+                    intake_decision_id: None,
+                    conversation_id: None,
+                    turn_id: None,
+                    owner_message_id: None,
+                    summary: "Check current build status",
+                    next_action: "read status",
+                },
+            )
+            .await?;
+            ledger::record_direct_answer(tx, entry.ledger_id, None, "Build is green.", None, true)
+                .await?;
+            Ok(entry.ledger_id)
+        })
+        .await
+        .unwrap();
+    let lookup = s
+        .scoped(&alpha(), async |tx| {
+            ledger::get_owner_request(tx, lookup_id).await
+        })
+        .await
+        .unwrap()
+        .expect("lookup entry exists");
+    assert_eq!(lookup.state, LedgerState::Done);
+    assert_eq!(
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM public.routines WHERE job IS NULL",
+            &[]
+        )
+        .await,
+        0
+    );
+
+    // 2. Promise (follow_up) and recurring check (routine) survive conversation and restart.
+    let promise_id = set(
+        &s,
+        "collect-vendor-dec",
+        RoutineChange {
+            kind: Some(RoutineKind::FollowUp),
+            zone: Some("UTC"),
+            prompt: Some("Collect December vendor quote."),
+            at: Some(instant("2030-01-01T10:00:00Z")),
+            occurrence_key: Some("vendor-quote:2026-12"),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    let recurring_jan = set(
+        &s,
+        "monthly-audit-jan",
+        RoutineChange {
+            cron: Some("0 9 1 * *"),
+            zone: Some("UTC"),
+            prompt: Some("Run January audit."),
+            occurrence_key: Some("audit:2027-01"),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+
+    // Repeating the same request for the same occurrence (even with a different name) resumes existing work.
+    let resumed_promise = set(
+        &s,
+        "collect-vendor-dec-retry",
+        RoutineChange {
+            kind: Some(RoutineKind::FollowUp),
+            zone: Some("UTC"),
+            prompt: Some("Collect December vendor quote again."),
+            at: Some(instant("2030-01-01T12:00:00Z")),
+            occurrence_key: Some("vendor-quote:2026-12"),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    assert_eq!(resumed_promise, promise_id);
+    // Due time was NOT overwritten by the repeated request.
+    let due: SystemTime = q1(
+        &s,
+        "SELECT next_due FROM public.routines WHERE routine_id = $1",
+        &[&promise_id.0],
+    )
+    .await;
+    assert_eq!(DateTime::<Utc>::from(due), instant("2030-01-01T10:00:00Z"));
+
+    // Distinct period and explicitly separate assignment stay independent.
+    let recurring_feb = set(
+        &s,
+        "monthly-audit-feb",
+        RoutineChange {
+            cron: Some("0 9 1 * *"),
+            zone: Some("UTC"),
+            prompt: Some("Run February audit."),
+            occurrence_key: Some("audit:2027-02"),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    let separate_promise = set(
+        &s,
+        "collect-vendor-dec-separate",
+        RoutineChange {
+            kind: Some(RoutineKind::FollowUp),
+            zone: Some("UTC"),
+            prompt: Some("Separate assignment for second vendor."),
+            at: Some(instant("2030-01-01T10:00:00Z")),
+            occurrence_key: Some("vendor-quote:2026-12:vendor-b"),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    assert_ne!(recurring_jan, recurring_feb);
+    assert_ne!(promise_id, separate_promise);
+
+    // Repeating an already-settled occurrence still returns the existing record without duplicating.
+    // All four entries (two promises + two monthly routines due 2030-01-01 09:00) fire once.
+    assert_eq!(
+        tick(&s, instant("2030-01-01T10:00:00Z")).await.turns.len(),
+        4
+    );
+    let after_fire = set(
+        &s,
+        "collect-vendor-dec-late",
+        RoutineChange {
+            kind: Some(RoutineKind::FollowUp),
+            zone: Some("UTC"),
+            prompt: Some("Collect December vendor quote."),
+            at: Some(instant("2030-01-02T10:00:00Z")),
+            occurrence_key: Some("vendor-quote:2026-12"),
+            ..Default::default()
+        },
+        instant("2030-01-01T11:00:00Z"),
+    )
+    .await;
+    assert_eq!(after_fire, promise_id);
+    assert_eq!(
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM public.routines WHERE job IS NULL",
+            &[]
+        )
+        .await,
+        4
+    );
+
+    // Assigning a different occurrence_key to an existing name is refused.
+    let conflict = cron::set(
+        &s,
+        &alpha(),
+        "monthly-audit-jan",
+        RoutineChange {
+            occurrence_key: Some("audit:2027-03"),
+            ..Default::default()
+        },
+        now,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(conflict, Err(RoutineError::OccurrenceConflict)));
+}
+
+#[tokio::test]
+async fn disabled_notifications_and_two_unanswered_contacts_still_record_one_report_after_restart()
+{
+    use lina_core::outgoing::{self, Kind as OutKind, NewOutgoing, NewRisk, Purpose};
+    use lina_core::scheduler::BuiltinCheck;
+    use lina_core::world::bonds::{self, BondEventInput, EventKind, SourceOrigin};
+
+    let (db, s) = store("tick_notify_off_report").await;
+    let setup_at = instant("2030-01-01T08:00:00Z");
+    let agreed = instant("2030-01-01T10:00:00Z");
+    let day = chrono::NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
+
+    // Disable global notifications, leave two social contacts unanswered, and queue alerts of every class.
+    s.scoped(&alpha(), async |tx| {
+        outgoing::write_notifications_enabled(
+            tx,
+            false,
+            &serde_json::json!({"kind": "person"}),
+            setup_at,
+        )
+        .await
+        .expect("notifications disabled");
+        for idx in [1, 2] {
+            bonds::apply(
+                tx,
+                &BondEventInput {
+                    person_id: "owner".to_owned(),
+                    kind: EventKind::NoAnswer,
+                    source_origin: SourceOrigin::RecordFact,
+                    episode_key: format!("social-unanswered-{idx}"),
+                    observed_on: day,
+                    occurred_at: setup_at + TimeDelta::minutes(idx),
+                    message_id: None,
+                    source_revision: None,
+                    goal_id: None,
+                    taste_id: None,
+                    turn_id: None,
+                    about_phrase: None,
+                    expected_phrase: None,
+                    agent_caused: false,
+                    indirect: false,
+                    strength_cap: None,
+                },
+            )
+            .await
+            .expect("no_answer recorded");
+        }
+        outgoing::record_risk(
+            tx,
+            NewRisk {
+                agent: "alpha",
+                purpose: Purpose::Answer,
+                item_kind: Some("node"),
+                item_id: Some("n1"),
+                title: "Node down",
+                body: "No heartbeat",
+                attention: None,
+                once_key: Some("risk:2215:n1"),
+            },
+            setup_at,
+        )
+        .await
+        .expect("risk recorded");
+        outgoing::record(
+            tx,
+            NewOutgoing {
+                agent: "alpha",
+                kind: OutKind::ReachOut,
+                purpose: Some(Purpose::Answer),
+                item_kind: Some("conversation"),
+                item_id: Some("c1"),
+                title: "Hello",
+                body: "Checking in",
+                attention: None,
+                due_at: None,
+                deliver_after: None,
+                once_key: Some("reach_out:2215:1"),
+                blocking: false,
+                irreversible_loss_on_wait: false,
+                monitor_exceeded: false,
+                failed_or_stopped_run: false,
+            },
+            setup_at,
+            "UTC",
+        )
+        .await
+        .expect("reach_out recorded");
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let id = set(
+        &s,
+        "ten-am-report",
+        RoutineChange {
+            cron: Some("0 10 * * *"),
+            zone: Some("UTC"),
+            prompt: Some("10:00 report"),
+            builtin_check: Some(Some(BuiltinCheck::Count)),
+            promised_report_at: Some(agreed),
+            ..Default::default()
+        },
+        setup_at,
+    )
+    .await;
+    let conv: Uuid = q1(
+        &s,
+        "SELECT conversation_id FROM public.routines WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+
+    // Restart before the agreed time.
+    drop(s);
+    let s = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    assert!(
+        !shared(&s, async |tx| outgoing::read_notifications_enabled(tx)
+            .await)
+        .await
+    );
+
+    // Tick before agreed time emits nothing.
+    assert!(
+        tick(&s, agreed - TimeDelta::seconds(1))
+            .await
+            .turns
+            .is_empty()
+    );
+    assert_eq!(
+        sq1::<i64>(
+            &s,
+            "alpha",
+            "SELECT count(*) FROM talk.messages WHERE conversation_id = $1",
+            &[&conv.to_string()],
+        )
+        .await,
+        0
+    );
+
+    // Race two ticks at the agreed time and sweep outgoing dispatch while notifications are off.
+    assert_eq!(race(&s, agreed).await, 0); // builtin check writes directly without a model turn
+    let batch = shared(&s, async |tx| {
+        outgoing::dispatch_due(tx, agreed, "UTC", None).await
+    })
+    .await;
+    assert!(batch.released.is_empty(), "{batch:?}");
+    assert!(batch.held.is_empty(), "{batch:?}");
+
+    let msgs: Vec<String> = scol1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE conversation_id = $1",
+        &[&conv.to_string()],
+    )
+    .await;
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert!(
+        msgs[0].contains("ten-am-report: 0 open to-dos."),
+        "{msgs:?}"
+    );
+
+    // Restart again and re-enable notifications: zero missed alerts or catch-up notifications.
+    drop(s);
+    let s = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let later = agreed + TimeDelta::hours(1);
+    let reenabled_batch = shared(&s, async |tx| {
+        outgoing::write_notifications_enabled(
+            tx,
+            true,
+            &serde_json::json!({"kind": "person"}),
+            later,
+        )
+        .await
+        .expect("notifications re-enabled");
+        outgoing::dispatch_due(tx, later, "UTC", None).await
+    })
+    .await;
+    assert!(reenabled_batch.released.is_empty(), "{reenabled_batch:?}");
+    assert!(
+        shared(&s, async |tx| outgoing::released_since(
+            tx, None, None, None, 100
+        )
+        .await)
+        .await
+        .is_empty()
+    );
+    assert_eq!(
+        sq1::<i64>(
+            &s,
+            "alpha",
+            "SELECT count(*) FROM talk.messages WHERE conversation_id = $1",
+            &[&conv.to_string()],
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn volunteered_check_preserves_promised_report_time_across_interval_adjustment() {
+    use lina_core::scheduler::{self, BuiltinCheck};
+
+    let (_db, s) = store("tick_volunteered_promised").await;
+    let now = instant("2030-01-01T09:00:00Z");
+    let promised = instant("2030-01-01T10:00:00Z");
+
+    let id = set(
+        &s,
+        "volunteered-check",
+        RoutineChange {
+            cron: Some("*/30 * * * *"),
+            zone: Some("UTC"),
+            prompt: Some("Volunteered count check"),
+            builtin_check: Some(Some(BuiltinCheck::Count)),
+            volunteered: Some(true),
+            promised_report_at: Some(promised),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    let conv: Uuid = q1(
+        &s,
+        "SELECT conversation_id FROM public.routines WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+
+    // Widen the check interval so next_due moves past promised_report_at (12:00 > 10:00).
+    let adjusted = set(
+        &s,
+        "volunteered-check",
+        RoutineChange {
+            cron: Some("0 12 * * *"),
+            ..Default::default()
+        },
+        now + TimeDelta::minutes(15),
+    )
+    .await;
+    assert_eq!(adjusted, id);
+    let auto = shared(&s, async |tx| scheduler::automation(tx, &alpha(), id).await)
+        .await
+        .expect("automation exists");
+    assert!(auto.volunteered);
+    assert_eq!(auto.promised_report_at, Some(promised.timestamp()));
+    assert_eq!(
+        auto.next_run,
+        Some(instant("2030-01-01T12:00:00Z").timestamp())
+    );
+
+    // At 10:00 the promised report still fires once into the originating conversation while next_run stays 12:00.
+    assert!(
+        tick(&s, promised - TimeDelta::seconds(1))
+            .await
+            .turns
+            .is_empty()
+    );
+    assert_eq!(race(&s, promised).await, 0);
+    let msgs: Vec<String> = scol1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE conversation_id = $1",
+        &[&conv.to_string()],
+    )
+    .await;
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert!(
+        msgs[0].contains("volunteered-check: 0 open to-dos."),
+        "{msgs:?}"
+    );
+    let after = shared(&s, async |tx| scheduler::automation(tx, &alpha(), id).await)
+        .await
+        .expect("automation exists");
+    assert_eq!(after.promised_reported_at, Some(promised.timestamp()));
+    assert_eq!(
+        after.next_run,
+        Some(instant("2030-01-01T12:00:00Z").timestamp())
+    );
+    // Replaying tick at 10:05 produces no second report.
+    tick(&s, promised + TimeDelta::minutes(5)).await;
+    assert_eq!(
+        sq1::<i64>(
+            &s,
+            "alpha",
+            "SELECT count(*) FROM talk.messages WHERE conversation_id = $1",
+            &[&conv.to_string()],
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn external_wait_keeps_next_check_and_distinguishes_stop_fulfilled_and_unattainable() {
+    use lina_core::scheduler::{self, EndOutcome, EndReason, EndRequest, RoutineKind};
+
+    let (_db, s) = store("tick_end_reasons").await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let due = instant("2030-01-01T09:00:00Z");
+
+    let wait_id = set(
+        &s,
+        "wait-vendor",
+        RoutineChange {
+            kind: Some(RoutineKind::FollowUp),
+            zone: Some("UTC"),
+            prompt: Some("Wait for vendor"),
+            at: Some(due),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    let stop_id = set(
+        &s,
+        "stop-me",
+        RoutineChange {
+            kind: Some(RoutineKind::FollowUp),
+            zone: Some("UTC"),
+            prompt: Some("User stops"),
+            at: Some(due),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    let fulfilled_id = set(
+        &s,
+        "fulfill-me",
+        RoutineChange {
+            kind: Some(RoutineKind::FollowUp),
+            zone: Some("UTC"),
+            prompt: Some("Fulfilled check"),
+            at: Some(due),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    let unatt_id = set(
+        &s,
+        "impossible-check",
+        RoutineChange {
+            kind: Some(RoutineKind::FollowUp),
+            zone: Some("UTC"),
+            prompt: Some("Fetch retired endpoint"),
+            at: Some(due),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    let unatt_conv: Uuid = q1(
+        &s,
+        "SELECT conversation_id FROM public.routines WHERE routine_id = $1",
+        &[&unatt_id.0],
+    )
+    .await;
+
+    // External wait preserves state and next_due.
+    let kept_due = shared(&s, async |tx| {
+        scheduler::record_external_wait(tx, &alpha(), wait_id, Some("Waiting on partner reply"))
+            .await
+    })
+    .await;
+    assert_eq!(kept_due, Some(due));
+    let wait_auto = shared(&s, async |tx| {
+        scheduler::automation(tx, &alpha(), wait_id).await
+    })
+    .await
+    .unwrap();
+    assert_eq!(wait_auto.state, "waiting");
+    assert_eq!(wait_auto.next_run, Some(due.timestamp()));
+    assert_eq!(
+        wait_auto.external_wait_reason.as_deref(),
+        Some("Waiting on partner reply")
+    );
+
+    // Ending as unattainable without evidence or without alternatives is refused.
+    for (ev, alts) in [("", &["Export CSV"][..]), ("Endpoint returns 410", &[][..])] {
+        let err = s
+            .scoped(&alpha(), async |tx| {
+                scheduler::end_check(
+                    tx,
+                    &alpha(),
+                    unatt_id,
+                    EndRequest::Unattainable {
+                        evidence: ev,
+                        alternatives: alts,
+                    },
+                )
+                .await
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(err, Err(RoutineError::UnattainableNeedsEvidence)),
+            "{err:?}"
+        );
+    }
+    assert_eq!(
+        q1::<String>(
+            &s,
+            "SELECT state FROM public.routines WHERE routine_id = $1",
+            &[&unatt_id.0],
+        )
+        .await,
+        "waiting"
+    );
+
+    // Distinct terminal transitions: user_stopped, fulfilled, unattainable (with report in original thread).
+    let stopped = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::end_check(
+                tx,
+                &alpha(),
+                stop_id,
+                EndRequest::UserStop {
+                    note: Some("Owner cancelled"),
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let fulfilled = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::end_check(
+                tx,
+                &alpha(),
+                fulfilled_id,
+                EndRequest::Fulfilled {
+                    evidence: Some("Confirmed in portal"),
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let unattainable = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::end_check(
+                tx,
+                &alpha(),
+                unatt_id,
+                EndRequest::Unattainable {
+                    evidence: "HTTP 410 Gone from API v1",
+                    alternatives: &["Use API v2 export", "Request quarterly dump"],
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stopped,
+        EndOutcome::Ended {
+            reason: EndReason::UserStopped,
+            report_uid: None,
+        }
+    );
+    assert_eq!(
+        fulfilled,
+        EndOutcome::Ended {
+            reason: EndReason::Fulfilled,
+            report_uid: None,
+        }
+    );
+    let EndOutcome::Ended {
+        reason: EndReason::Unattainable,
+        report_uid: Some(uid),
+    } = unattainable
+    else {
+        panic!("expected unattainable with report_uid");
+    };
+    let report_msgs: Vec<String> = scol1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE conversation_id = $1 AND uid = $2",
+        &[&unatt_conv.to_string(), &uid],
+    )
+    .await;
+    assert_eq!(report_msgs.len(), 1);
+    assert!(
+        report_msgs[0].contains("HTTP 410 Gone from API v1")
+            && report_msgs[0].contains("Use API v2 export"),
+        "{report_msgs:?}"
+    );
+    let unatt_auto = shared(&s, async |tx| {
+        scheduler::automation(tx, &alpha(), unatt_id).await
+    })
+    .await
+    .unwrap();
+    assert_eq!(unatt_auto.end_reason.as_deref(), Some("unattainable"));
+    assert_eq!(unatt_auto.end_report_uid.as_deref(), Some(uid.as_str()));
+
+    // None of the three ended rows fire when their due time arrives; the external-wait row still does.
+    assert_eq!(tick(&s, due).await.turns.len(), 1);
+}
+
+#[tokio::test]
+async fn closing_monthly_goal_keeps_routine_running_and_restart_after_disagreement_reports_once() {
+    use lina_core::goals;
+    use lina_core::scheduler::{self, BuiltinCheck, EndOutcome, EndReason, EndRequest};
+    use lina_core::world::bonds::{self, BondEventInput, EventKind, SourceOrigin};
+
+    let (db, s) = store("tick_monthly_disagreement").await;
+    let start = instant("2030-01-01T00:00:00Z");
+    let first_slot = instant("2030-01-01T09:00:00Z");
+    let second_slot = instant("2030-02-01T09:00:00Z");
+
+    let monthly_id = set(
+        &s,
+        "monthly-review",
+        RoutineChange {
+            cron: Some("0 9 1 * *"),
+            zone: Some("UTC"),
+            prompt: Some("Monthly review"),
+            builtin_check: Some(Some(BuiltinCheck::Count)),
+            stop_condition: Some("Owner closes account"),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+    let no_cond_id = set(
+        &s,
+        "plain-routine",
+        RoutineChange {
+            cron: Some("0 10 1 * *"),
+            zone: Some("UTC"),
+            prompt: Some("Plain check"),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+    let conv: Uuid = q1(
+        &s,
+        "SELECT conversation_id FROM public.routines WHERE routine_id = $1",
+        &[&monthly_id.0],
+    )
+    .await;
+
+    // Open and close a monthly goal in the same conversation: routine must stay 'on'.
+    s.scoped(&alpha(), async |tx| {
+        let g = goals::goal_open(tx, &alpha(), conv, "Jan report", "Close Jan", None, None).await?;
+        goals::goal_done(tx, g, Some("Jan finished"), &[], &[]).await?;
+        bonds::apply(
+            tx,
+            &BondEventInput {
+                person_id: "owner".to_owned(),
+                kind: EventKind::RoughWords,
+                source_origin: SourceOrigin::DeriverReading,
+                episode_key: "disagreement-jan".to_owned(),
+                observed_on: chrono::NaiveDate::from_ymd_opt(2030, 1, 1).unwrap(),
+                occurred_at: start + TimeDelta::hours(1),
+                message_id: None,
+                source_revision: None,
+                goal_id: None,
+                taste_id: None,
+                turn_id: None,
+                about_phrase: Some("jan review".to_owned()),
+                expected_phrase: None,
+                agent_caused: false,
+                indirect: false,
+                strength_cap: None,
+            },
+        )
+        .await
+        .expect("disagreement recorded");
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    // Closing the monthly goal cannot end the next check.
+    assert_eq!(
+        q1::<String>(
+            &s,
+            "SELECT state FROM public.routines WHERE routine_id = $1",
+            &[&monthly_id.0],
+        )
+        .await,
+        "on"
+    );
+
+    // Restart and replay racing ticks after the disagreement: exactly one fire for Jan,
+    // and because stop_condition is configured on a built-in check, it wakes with both
+    // the built-in reading and the stop condition.
+    drop(s);
+    let s = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    race(&s, first_slot).await;
+    drop(s);
+    let s = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    race(&s, first_slot + TimeDelta::minutes(1)).await;
+    assert_eq!(
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM public.fires WHERE routine_id = $1",
+            &[&monthly_id.0],
+        )
+        .await,
+        1
+    );
+    let jan_turn: Uuid = q1(
+        &s,
+        "SELECT turn_id FROM public.fires WHERE routine_id = $1",
+        &[&monthly_id.0],
+    )
+    .await;
+    let jan_msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE conversation_id = $1 AND turn_id = $2 AND role = 'user'",
+        &[&conv.to_string(), &jan_turn],
+    )
+    .await;
+    assert!(
+        jan_msg.contains("Built-in check result: monthly-review: 0 open to-dos.")
+            && jan_msg.contains("Stop condition: Owner closes account")
+            && jan_msg.contains("stop_condition_met"),
+        "{jan_msg}"
+    );
+
+    // Stopping on a condition fails when the routine has no stop_condition or no evidence.
+    let err_no_cond = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::end_check(
+                tx,
+                &alpha(),
+                no_cond_id,
+                EndRequest::StopConditionMet {
+                    evidence: "Some reason",
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(err_no_cond, Err(RoutineError::NoStopCondition)));
+
+    // Stopping the monthly routine on its own condition succeeds and prevents Feb from firing.
+    let ended = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::end_check(
+                tx,
+                &alpha(),
+                monthly_id,
+                EndRequest::StopConditionMet {
+                    evidence: "Account archived by owner",
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        ended,
+        EndOutcome::Ended {
+            reason: EndReason::StopConditionMet,
+            report_uid: None,
+        }
+    );
+    tick(&s, second_slot).await;
+    assert_eq!(
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM public.fires WHERE routine_id = $1",
+            &[&monthly_id.0],
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn record_external_wait_preserves_revision_and_in_flight_scripted_check_resolves() {
+    use lina_core::scheduler::{self, Decision};
+
+    let (_db, s) = store("tick_wait_inflight_check").await;
+    let start = instant("2030-01-01T00:00:00Z");
+    let due = instant("2030-01-01T01:00:00Z");
+    let id = set(
+        &s,
+        "scripted-wait",
+        RoutineChange {
+            cron: Some("0 * * * *"),
+            zone: Some("UTC"),
+            prompt: Some("Check."),
+            check_script: Some("check-news"),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+
+    let batch = tick(&s, due).await;
+    assert_eq!(batch.checks.len(), 1);
+    let check = batch.checks.into_iter().next().unwrap();
+    let rev_before: i64 = q1(
+        &s,
+        "SELECT routine_revision FROM public.routines WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+
+    let kept = shared(&s, async |tx| {
+        scheduler::record_external_wait(tx, &alpha(), id, Some("Waiting on partner")).await
+    })
+    .await;
+    assert_eq!(kept, Some(instant("2030-01-01T02:00:00Z")));
+    let rev_after_set: i64 = q1(
+        &s,
+        "SELECT routine_revision FROM public.routines WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+    assert_eq!(rev_after_set, rev_before);
+
+    shared(&s, async |tx| {
+        scheduler::record_external_wait(tx, &alpha(), id, None).await
+    })
+    .await;
+    let rev_after_clear: i64 = q1(
+        &s,
+        "SELECT routine_revision FROM public.routines WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+    assert_eq!(rev_after_clear, rev_before);
+
+    assert!(check.finish(&s, Decision::Skip).await.unwrap().is_none());
+    let (dispatch, outcome): (String, Option<String>) = row2(
+        &s,
+        "SELECT dispatch, outcome FROM public.fires WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+    assert_eq!(
+        (dispatch.as_str(), outcome.as_deref()),
+        ("skipped", Some("skipped_by_check"))
+    );
+}
+
+#[tokio::test]
+async fn routine_set_tool_wires_promise_metadata_wait_and_end_reasons() {
+    use lina_core::adapters::routine_set_apply;
+    use lina_core::scheduler;
+
+    let (_db, s) = store("tick_tool_promise_wire").await;
+    let now = instant("2030-01-01T09:00:00Z");
+    let promised = instant("2030-01-01T10:00:00Z");
+    let conv: Uuid = s
+        .scoped(&alpha(), async |tx| {
+            let conv = Uuid::new_v4();
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'alpha', 'app', 'Alpha.')",
+                &[&conv],
+            )
+            .await?;
+            Ok(conv)
+        })
+        .await
+        .unwrap();
+
+    let call = |args: Value| {
+        let s = &s;
+        async move {
+            s.scoped(&alpha(), async |tx| {
+                Ok(routine_set_apply(tx, &alpha(), conv, &args, now).await)
+            })
+            .await
+            .unwrap()
+        }
+    };
+
+    let created = call(json!({
+        "name": "tool-watch",
+        "cron": "*/30 * * * *",
+        "zone": "UTC",
+        "prompt": "Check count",
+        "builtin_check": {"kind": "count"},
+        "occurrence_key": "tool:occ:1",
+        "volunteered": true,
+        "promised_report_at": promised.to_rfc3339(),
+        "stop_condition": "Account closed"
+    }))
+    .await
+    .unwrap();
+    let id = scheduler::RoutineId(Uuid::parse_str(created["id"].as_str().unwrap()).unwrap());
+
+    // Repeating with same occurrence_key under another name resumes the same ID.
+    let resumed = call(json!({
+        "name": "tool-watch-dup",
+        "cron": "0 12 * * *",
+        "zone": "UTC",
+        "prompt": "Check count again",
+        "occurrence_key": "tool:occ:1"
+    }))
+    .await
+    .unwrap();
+    assert_eq!(resumed["id"], created["id"]);
+
+    // Adjusting cron preserves promised_report_at and stop_condition.
+    call(json!({
+        "name": "tool-watch",
+        "cron": "0 12 * * *"
+    }))
+    .await
+    .unwrap();
+    let auto = shared(&s, async |tx| scheduler::automation(tx, &alpha(), id).await)
+        .await
+        .unwrap();
+    assert!(auto.volunteered);
+    assert_eq!(auto.promised_report_at, Some(promised.timestamp()));
+    assert_eq!(auto.stop_condition.as_deref(), Some("Account closed"));
+
+    // External wait rejects mixing with schedule fields, otherwise preserves revision and next_run.
+    assert!(
+        call(json!({
+            "name": "tool-watch",
+            "cron": "0 13 * * *",
+            "external_wait_reason": "Partner reply"
+        }))
+        .await
+        .is_err()
+    );
+    let rev_before = auto.revision;
+    let waited = call(json!({
+        "name": "tool-watch",
+        "external_wait_reason": "Partner reply"
+    }))
+    .await
+    .unwrap();
+    assert_eq!(waited["external_wait_reason"], "Partner reply");
+    let after_wait = shared(&s, async |tx| scheduler::automation(tx, &alpha(), id).await)
+        .await
+        .unwrap();
+    assert_eq!(after_wait.revision, rev_before);
+    assert_eq!(after_wait.next_run, auto.next_run);
+
+    // Unattainable requires evidence and alternatives; once provided it posts the report and ends.
+    assert!(
+        call(json!({
+            "name": "tool-watch",
+            "end_reason": "unattainable",
+            "end_evidence": "API retired"
+        }))
+        .await
+        .is_err()
+    );
+    let ended = call(json!({
+        "name": "tool-watch",
+        "end_reason": "unattainable",
+        "end_evidence": "API retired (HTTP 410)",
+        "end_alternatives": ["Use CSV export"]
+    }))
+    .await
+    .unwrap();
+    assert_eq!(ended["end_reason"], "unattainable");
+    let uid = ended["report_uid"].as_str().unwrap();
+    let msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE conversation_id = $1 AND uid = $2",
+        &[&conv.to_string(), &uid],
+    )
+    .await;
+    assert!(msg.contains("API retired (HTTP 410)") && msg.contains("Use CSV export"));
+
+    // Ending on a routine's own stop condition works via the tool too.
+    let cond_created = call(json!({
+        "name": "tool-cond",
+        "cron": "0 9 1 * *",
+        "zone": "UTC",
+        "prompt": "Monthly check",
+        "stop_condition": "Project archived"
+    }))
+    .await
+    .unwrap();
+    assert_eq!(cond_created["set"], "tool-cond");
+    let cond_ended = call(json!({
+        "name": "tool-cond",
+        "end_reason": "stop_condition_met",
+        "end_evidence": "Project archived on 2030-01-01"
+    }))
+    .await
+    .unwrap();
+    assert_eq!(cond_ended["end_reason"], "stop_condition_met");
+}
+
+#[tokio::test]
+async fn promised_report_on_conditional_routine_and_monitor_bypasses_quiet_outcome() {
+    use lina_core::scheduler::{self, Outcome, ReadingOutcome, Recorded};
+
+    let (_db, s) = store("tick_promised_no_quiet").await;
+    let start = instant("2030-01-01T09:00:00Z");
+    let promised = instant("2030-01-01T10:00:00Z");
+
+    let cond_id = set(
+        &s,
+        "cond-promised",
+        RoutineChange {
+            cron: Some("0 12 * * *"),
+            zone: Some("UTC"),
+            condition: Some("errors > 0"),
+            prompt: Some("Alert on errors."),
+            promised_report_at: Some(promised),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+    let mon_id = set(
+        &s,
+        "mon-promised",
+        RoutineChange {
+            promised_report_at: Some(promised),
+            ..structured_monitor("0 12 * * *", "UTC", instant("2030-01-02T00:00:00Z"))
+        },
+        start,
+    )
+    .await;
+
+    let batch = tick(&s, promised).await;
+    assert_eq!(batch.turns.len(), 2);
+
+    let (cond_turn, cond_conv): (Uuid, Uuid) = row2(
+        &s,
+        "SELECT f.turn_id, r.conversation_id FROM public.fires f JOIN public.routines r USING (routine_id) WHERE r.routine_id = $1",
+        &[&cond_id.0],
+    )
+    .await;
+    let cond_msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user'",
+        &[&cond_turn],
+    )
+    .await;
+    assert!(
+        cond_msg.contains("do not call routine_no_update")
+            && !cond_msg.contains("If false, call routine_no_update")
+            && cond_msg.contains("Only if true:\nAlert on errors."),
+        "{cond_msg}"
+    );
+    let quiet_res = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::record(tx, &alpha(), cond_conv, cond_turn, &Outcome::Quiet).await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(quiet_res, Recorded::Refused));
+    let cond_quiet: bool = q1(
+        &s,
+        "SELECT quiet FROM public.fires WHERE routine_id = $1",
+        &[&cond_id.0],
+    )
+    .await;
+    assert!(!cond_quiet);
+
+    let (mon_turn, mon_conv): (Uuid, Uuid) = row2(
+        &s,
+        "SELECT f.turn_id, r.conversation_id FROM public.fires f JOIN public.routines r USING (routine_id) WHERE r.routine_id = $1",
+        &[&mon_id.0],
+    )
+    .await;
+    let mon_msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user'",
+        &[&mon_turn],
+    )
+    .await;
+    assert!(
+        mon_msg.contains("do not call routine_no_update")
+            && mon_msg.contains("even if the threshold was not crossed")
+            && mon_msg.contains(
+                "If you cannot obtain a verified reading, call routine_report_failure and still report the failure instead of performing the action below."
+            )
+            && mon_msg.contains(
+                "Only if monitor_report_reading returns crossed: true (and not already_crossed):\nAlert the person."
+            ),
+        "{mon_msg}"
+    );
+    let reading = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::record_reading(
+                tx,
+                &alpha(),
+                mon_conv,
+                mon_turn,
+                100.0,
+                Some("Checked price feed"),
+                promised,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(reading, ReadingOutcome::NotCrossed { .. }));
+    let mon_quiet: bool = q1(
+        &s,
+        "SELECT quiet FROM public.fires WHERE routine_id = $1",
+        &[&mon_id.0],
+    )
+    .await;
+    assert!(!mon_quiet);
+}
+
+#[tokio::test]
+async fn reenabling_notifications_drops_overdue_waiting_follow_up_and_keeps_future_one() {
+    use lina_core::goals;
+    use lina_core::outgoing;
+    use lina_core::scheduler::{self, RoutineKind, TargetKind};
+
+    let (_db, s) = store("tick_reenable_overdue_fu").await;
+    let start = instant("2030-01-01T09:00:00Z");
+    let overdue_at = instant("2030-01-01T10:00:00Z");
+    let reenable_at = instant("2030-01-01T10:30:00Z");
+    let future_at = instant("2030-01-01T12:00:00Z");
+
+    let task = s
+        .scoped(&alpha(), async |tx| {
+            let conv = Uuid::new_v4();
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'alpha', 'app', 'Alpha.')",
+                &[&conv],
+            )
+            .await?;
+            let goal = goals::goal_open(tx, &alpha(), conv, "Ship", "Ship it", None, None).await?;
+            let added = goals::plan_change_in(
+                tx,
+                goal,
+                &[new_task("Verify", goals::TaskKind::Other { doer: None })],
+                &[],
+                None,
+                &[None],
+            )
+            .await
+            .unwrap();
+            outgoing::write_notifications_enabled(
+                tx,
+                false,
+                &serde_json::json!({"kind": "person"}),
+                start,
+            )
+            .await
+            .unwrap();
+            Ok(added[0])
+        })
+        .await
+        .unwrap();
+
+    let overdue_id = set(
+        &s,
+        "overdue-fu",
+        RoutineChange {
+            kind: Some(RoutineKind::FollowUp),
+            zone: Some("UTC"),
+            prompt: Some("Overdue task reminder"),
+            at: Some(overdue_at),
+            target_kind: Some(TargetKind::Task),
+            target_id: Some(task.0),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+    let future_id = set(
+        &s,
+        "future-fu",
+        RoutineChange {
+            kind: Some(RoutineKind::FollowUp),
+            zone: Some("UTC"),
+            prompt: Some("Future task reminder"),
+            at: Some(future_at),
+            target_kind: Some(TargetKind::Task),
+            target_id: Some(task.0),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+
+    // Re-enable after overdue_at while the scheduler has not yet claimed overdue_id (still 'waiting').
+    shared(&s, async |tx| {
+        outgoing::write_notifications_enabled(
+            tx,
+            true,
+            &serde_json::json!({"kind": "person"}),
+            reenable_at,
+        )
+        .await
+        .unwrap();
+        Ok(())
+    })
+    .await;
+
+    let overdue_key = scheduler::follow_up_once_key(overdue_id.0, 1);
+    let future_key = scheduler::follow_up_once_key(future_id.0, 1);
+    let overdue_state: String = q1(
+        &s,
+        "SELECT state FROM public.outgoing WHERE once_key = $1",
+        &[&overdue_key],
+    )
+    .await;
+    let future_state: String = q1(
+        &s,
+        "SELECT state FROM public.outgoing WHERE once_key = $1",
+        &[&future_key],
+    )
+    .await;
+    assert_eq!(overdue_state, "dropped");
+    assert_eq!(future_state, "pending");
+
+    // Firing the overdue follow-up later must not resurrect or emit a catch-up alert.
+    assert_eq!(tick(&s, reenable_at).await.turns.len(), 1);
+    let batch = shared(&s, async |tx| {
+        outgoing::dispatch_due(tx, instant("2030-01-01T18:00:00Z"), "UTC", None).await
+    })
+    .await;
+    assert!(
+        batch
+            .released
+            .iter()
+            .all(|r| !format!("{r:?}").contains(&overdue_key)),
+        "{batch:?}"
+    );
+    let overdue_state_after: String = q1(
+        &s,
+        "SELECT state FROM public.outgoing WHERE once_key = $1",
+        &[&overdue_key],
+    )
+    .await;
+    assert_eq!(overdue_state_after, "dropped");
+    let future_state_after: String = q1(
+        &s,
+        "SELECT state FROM public.outgoing WHERE once_key = $1",
+        &[&future_key],
+    )
+    .await;
+    assert_eq!(future_state_after, "pending");
+}
+
+#[tokio::test]
+async fn overdue_promised_report_on_expired_monitor_still_delivers_once_after_restart() {
+    use lina_core::scheduler::{self, EndRequest, ReadingOutcome};
+
+    let (db, s) = store("tick_expired_mon_promise").await;
+    let start = instant("2030-01-01T08:00:00Z");
+    let first_slot = instant("2030-01-01T08:30:00Z");
+    let promised = instant("2030-01-01T09:00:00Z");
+    let deadline = instant("2030-01-01T10:00:00Z");
+    let restart_at = instant("2030-01-01T11:00:00Z");
+
+    let expired_id = set(
+        &s,
+        "mon-expired-promise",
+        RoutineChange {
+            promised_report_at: Some(promised),
+            ..structured_monitor("*/30 * * * *", "UTC", deadline)
+        },
+        start,
+    )
+    .await;
+    let stopped_id = set(
+        &s,
+        "mon-stopped-promise",
+        RoutineChange {
+            promised_report_at: Some(promised),
+            ..structured_monitor("*/30 * * * *", "UTC", deadline)
+        },
+        start,
+    )
+    .await;
+    s.scoped(&alpha(), async |tx| {
+        scheduler::end_check(
+            tx,
+            &alpha(),
+            stopped_id,
+            EndRequest::UserStop {
+                note: Some("No longer needed"),
+            },
+        )
+        .await
+    })
+    .await
+    .unwrap()
+    .unwrap();
+
+    drop(s);
+    let s = Store::connect(&db.app_dsn(), 4).await.unwrap();
+
+    let batch = tick(&s, restart_at).await;
+    assert_eq!(batch.turns.len(), 1);
+
+    let (state, end_reason): (String, Option<String>) = row2(
+        &s,
+        "SELECT state, end_reason FROM public.routines WHERE routine_id = $1",
+        &[&expired_id.0],
+    )
+    .await;
+    assert_eq!(
+        (state.as_str(), end_reason.as_deref()),
+        ("ended", Some("deadline_expired"))
+    );
+    let (next_due, reported_at): (SystemTime, Option<SystemTime>) = row2(
+        &s,
+        "SELECT next_due, promised_reported_at FROM public.routines WHERE routine_id = $1",
+        &[&expired_id.0],
+    )
+    .await;
+    assert_eq!(DateTime::<Utc>::from(next_due), first_slot);
+    assert_eq!(reported_at.map(DateTime::<Utc>::from), Some(promised));
+
+    let (stopped_reason, stopped_reported): (Option<String>, Option<SystemTime>) = row2(
+        &s,
+        "SELECT end_reason, promised_reported_at FROM public.routines WHERE routine_id = $1",
+        &[&stopped_id.0],
+    )
+    .await;
+    assert_eq!(stopped_reason.as_deref(), Some("user_stopped"));
+    assert!(stopped_reported.is_none());
+    let stopped_fires: i64 = q1(
+        &s,
+        "SELECT count(*) FROM public.fires WHERE routine_id = $1",
+        &[&stopped_id.0],
+    )
+    .await;
+    assert_eq!(stopped_fires, 0);
+
+    let (fire_slot, missed): (SystemTime, i32) = row2(
+        &s,
+        "SELECT slot, missed FROM public.fires WHERE routine_id = $1",
+        &[&expired_id.0],
+    )
+    .await;
+    assert_eq!(DateTime::<Utc>::from(fire_slot), promised);
+    assert_eq!(missed, 0);
+
+    let (turn, conv): (Uuid, Uuid) = row2(
+        &s,
+        "SELECT f.turn_id, r.conversation_id FROM public.fires f JOIN public.routines r USING (routine_id) WHERE r.routine_id = $1",
+        &[&expired_id.0],
+    )
+    .await;
+    let reading = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::record_reading(
+                tx,
+                &alpha(),
+                conv,
+                turn,
+                100.0,
+                Some("Post-restart check"),
+                restart_at,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(reading, ReadingOutcome::Ended));
+    let quiet: bool = q1(
+        &s,
+        "SELECT quiet FROM public.fires WHERE routine_id = $1",
+        &[&expired_id.0],
+    )
+    .await;
+    assert!(!quiet);
+
+    assert!(
+        tick(&s, restart_at + TimeDelta::minutes(5))
+            .await
+            .turns
+            .is_empty()
+    );
+    let fires: i64 = q1(
+        &s,
+        "SELECT count(*) FROM public.fires WHERE routine_id = $1",
+        &[&expired_id.0],
+    )
+    .await;
+    assert_eq!(fires, 1);
+}
+
+#[tokio::test]
+async fn stop_condition_reaches_scheduled_promised_manual_and_scripted_turns() {
+    use lina_core::scheduler::{self, BuiltinCheck, Decision, ManualRun};
+
+    let (_db, s) = store("tick_stop_cond_exec").await;
+    let start = instant("2030-01-01T09:00:00Z");
+    let due = instant("2030-01-01T10:00:00Z");
+    let promised = instant("2030-01-01T09:30:00Z");
+
+    let plain_id = set(
+        &s,
+        "stop-plain",
+        RoutineChange {
+            cron: Some("0 10 * * *"),
+            zone: Some("UTC"),
+            prompt: Some("Check status."),
+            stop_condition: Some("Account closed"),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+    let promised_id = set(
+        &s,
+        "stop-promised",
+        RoutineChange {
+            cron: Some("0 12 * * *"),
+            zone: Some("UTC"),
+            prompt: Some("Check status."),
+            promised_report_at: Some(promised),
+            stop_condition: Some("Contract signed"),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+    let scripted_id = set(
+        &s,
+        "stop-scripted",
+        RoutineChange {
+            cron: Some("0 10 * * *"),
+            zone: Some("UTC"),
+            prompt: Some("Check status."),
+            check_script: Some("check-news"),
+            stop_condition: Some("Feed retired"),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+    let builtin_id = set(
+        &s,
+        "stop-builtin",
+        RoutineChange {
+            cron: Some("0 12 * * *"),
+            zone: Some("UTC"),
+            prompt: Some("Check open count."),
+            builtin_check: Some(Some(BuiltinCheck::Count)),
+            stop_condition: Some("Zero todos forever"),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+
+    let promised_batch = tick(&s, promised).await;
+    assert_eq!(promised_batch.turns.len(), 1);
+    let promised_turn: Uuid = q1(
+        &s,
+        "SELECT turn_id FROM public.fires WHERE routine_id = $1",
+        &[&promised_id.0],
+    )
+    .await;
+    let promised_msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user'",
+        &[&promised_turn],
+    )
+    .await;
+    assert!(
+        promised_msg.contains("Stop condition: Contract signed")
+            && promised_msg.contains("name=\"stop-promised\"")
+            && promised_msg.contains("stop_condition_met"),
+        "{promised_msg}"
+    );
+
+    let due_batch = tick(&s, due).await;
+    assert_eq!(due_batch.turns.len(), 1);
+    assert_eq!(due_batch.checks.len(), 1);
+    let plain_turn: Uuid = q1(
+        &s,
+        "SELECT turn_id FROM public.fires WHERE routine_id = $1",
+        &[&plain_id.0],
+    )
+    .await;
+    let plain_msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user'",
+        &[&plain_turn],
+    )
+    .await;
+    assert!(
+        plain_msg.contains("Stop condition: Account closed")
+            && plain_msg.contains("name=\"stop-plain\"")
+            && plain_msg.contains("stop_condition_met"),
+        "{plain_msg}"
+    );
+
+    let check = due_batch.checks.into_iter().next().unwrap();
+    assert!(check.finish(&s, Decision::Wake).await.unwrap().is_some());
+    let scripted_turn: Uuid = q1(
+        &s,
+        "SELECT turn_id FROM public.fires WHERE routine_id = $1",
+        &[&scripted_id.0],
+    )
+    .await;
+    let scripted_msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user'",
+        &[&scripted_turn],
+    )
+    .await;
+    assert!(
+        scripted_msg.contains("Stop condition: Feed retired")
+            && scripted_msg.contains("name=\"stop-scripted\"")
+            && scripted_msg.contains("stop_condition_met"),
+        "{scripted_msg}"
+    );
+
+    let manual = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::routine_run_or_report(tx, &alpha(), builtin_id, Uuid::new_v4(), due).await
+        })
+        .await
+        .unwrap();
+    let Some(ManualRun::Turn(_, manual_prompt)) = manual else {
+        panic!("expected manual turn for builtin routine with stop_condition");
+    };
+    assert!(
+        manual_prompt.contains("Built-in check result: stop-builtin: 0 open to-dos.")
+            && manual_prompt.contains("Stop condition: Zero todos forever")
+            && manual_prompt.contains("name=\"stop-builtin\"")
+            && manual_prompt.contains("stop_condition_met"),
+        "{manual_prompt}"
+    );
+}
+
+#[tokio::test]
+async fn late_monitor_reading_records_deadline_expired_and_preserves_promised_report() {
+    use lina_core::scheduler::{self, ReadingOutcome};
+
+    let (_db, s) = store("tick_late_reading_expire").await;
+    let start = instant("2030-01-01T08:00:00Z");
+    let first_slot = instant("2030-01-01T08:30:00Z");
+    let promised = instant("2030-01-01T09:00:00Z");
+    let deadline = instant("2030-01-01T10:00:00Z");
+    let late_read_at = instant("2030-01-01T10:05:00Z");
+
+    let mon_id = set(
+        &s,
+        "mon-late-reading",
+        RoutineChange {
+            promised_report_at: Some(promised),
+            ..structured_monitor("*/30 * * * *", "UTC", deadline)
+        },
+        start,
+    )
+    .await;
+
+    let initial = tick(&s, first_slot).await;
+    assert_eq!(initial.turns.len(), 1);
+    let (turn, conv): (Uuid, Uuid) = row2(
+        &s,
+        "SELECT f.turn_id, r.conversation_id FROM public.fires f JOIN public.routines r USING (routine_id) WHERE r.routine_id = $1",
+        &[&mon_id.0],
+    )
+    .await;
+
+    let reading = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::record_reading(
+                tx,
+                &alpha(),
+                conv,
+                turn,
+                100.0,
+                Some("Delayed reading"),
+                late_read_at,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(reading, ReadingOutcome::Ended));
+
+    let (state, end_reason): (String, Option<String>) = row2(
+        &s,
+        "SELECT state, end_reason FROM public.routines WHERE routine_id = $1",
+        &[&mon_id.0],
+    )
+    .await;
+    assert_eq!(
+        (state.as_str(), end_reason.as_deref()),
+        ("ended", Some("deadline_expired"))
+    );
+
+    let after = tick(&s, late_read_at + TimeDelta::minutes(5)).await;
+    assert_eq!(after.turns.len(), 1);
+    let reported_at: Option<SystemTime> = q1(
+        &s,
+        "SELECT promised_reported_at FROM public.routines WHERE routine_id = $1",
+        &[&mon_id.0],
+    )
+    .await;
+    assert_eq!(reported_at.map(DateTime::<Utc>::from), Some(promised));
+    assert!(
+        tick(&s, late_read_at + TimeDelta::minutes(10))
+            .await
+            .turns
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn cancelling_waiting_follow_up_with_external_wait_clears_wait_and_removes() {
+    use lina_core::scheduler::{self, RoutineKind};
+
+    let (_db, s) = store("tick_cancel_wait_fu").await;
+    let start = instant("2030-01-01T08:00:00Z");
+    let due = instant("2030-01-01T12:00:00Z");
+    let fu_id = set(
+        &s,
+        "fu-with-wait",
+        RoutineChange {
+            kind: Some(RoutineKind::FollowUp),
+            zone: Some("UTC"),
+            prompt: Some("Check back"),
+            at: Some(due),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+
+    let kept = shared(&s, async |tx| {
+        scheduler::record_external_wait(tx, &alpha(), fu_id, Some("Waiting on partner")).await
+    })
+    .await;
+    assert_eq!(kept, Some(due));
+
+    let cancelled = shared(&s, async |tx| {
+        scheduler::cancel_waiting_follow_up(tx, fu_id).await
+    })
+    .await;
+    assert!(cancelled);
+
+    let (state, wait_reason): (String, Option<String>) = row2(
+        &s,
+        "SELECT state, external_wait_reason FROM public.routines WHERE routine_id = $1",
+        &[&fu_id.0],
+    )
+    .await;
+    assert_eq!(state, "removed");
+    assert!(wait_reason.is_none());
+}
+
+#[tokio::test]
+async fn promised_report_still_delivers_once_after_monitor_crosses_and_restart() {
+    use lina_core::scheduler::{self, ReadingOutcome};
+
+    let (db, s) = store("tick_crossed_mon_promise").await;
+    let start = instant("2030-01-01T08:00:00Z");
+    let first_slot = instant("2030-01-01T08:30:00Z");
+    let cross_at = instant("2030-01-01T08:35:00Z");
+    let promised = instant("2030-01-01T09:00:00Z");
+    let deadline = instant("2030-01-01T12:00:00Z");
+
+    let mon_id = set(
+        &s,
+        "mon-crossed-promise",
+        RoutineChange {
+            promised_report_at: Some(promised),
+            ..structured_monitor("*/30 * * * *", "UTC", deadline)
+        },
+        start,
+    )
+    .await;
+
+    let initial = tick(&s, first_slot).await;
+    assert_eq!(initial.turns.len(), 1);
+    let (first_turn, conv): (Uuid, Uuid) = row2(
+        &s,
+        "SELECT f.turn_id, r.conversation_id FROM public.fires f JOIN public.routines r USING (routine_id) WHERE r.routine_id = $1",
+        &[&mon_id.0],
+    )
+    .await;
+
+    let crossed = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::record_reading(
+                tx,
+                &alpha(),
+                conv,
+                first_turn,
+                5.0,
+                Some("Stock fell to 5"),
+                cross_at,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(crossed, ReadingOutcome::Crossed { .. }));
+
+    drop(s);
+    let s = Store::connect(&db.app_dsn(), 4).await.unwrap();
+
+    let promised_batch = tick(&s, promised).await;
+    assert_eq!(promised_batch.turns.len(), 1);
+
+    let (state, next_due, reported_at): (String, SystemTime, Option<SystemTime>) = s
+        .shared(async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT state, next_due, promised_reported_at FROM public.routines WHERE routine_id = $1",
+                    &[&mon_id.0],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1), row.get(2)))
+        })
+        .await
+        .unwrap();
+    assert_eq!(state, "crossed");
+    assert_eq!(DateTime::<Utc>::from(next_due), promised);
+    assert_eq!(reported_at.map(DateTime::<Utc>::from), Some(promised));
+
+    let promised_turn: Uuid = q1(
+        &s,
+        "SELECT turn_id FROM public.fires WHERE routine_id = $1 AND slot = $2",
+        &[&mon_id.0, &SystemTime::from(promised)],
+    )
+    .await;
+    let promised_msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user'",
+        &[&promised_turn],
+    )
+    .await;
+    assert!(
+        promised_msg.contains("already crossed")
+            && promised_msg.contains(
+                "Only if monitor_report_reading returns crossed: true (and not already_crossed):"
+            ),
+        "{promised_msg}"
+    );
+
+    let second_reading = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::record_reading(
+                tx,
+                &alpha(),
+                conv,
+                promised_turn,
+                4.0,
+                Some("Still below threshold"),
+                promised,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(second_reading, ReadingOutcome::AlreadyCrossed));
+    let promised_quiet: bool = q1(
+        &s,
+        "SELECT quiet FROM public.fires WHERE routine_id = $1 AND slot = $2",
+        &[&mon_id.0, &SystemTime::from(promised)],
+    )
+    .await;
+    assert!(!promised_quiet);
+
+    assert!(
+        tick(&s, promised + TimeDelta::minutes(30))
+            .await
+            .turns
+            .is_empty()
+    );
+}

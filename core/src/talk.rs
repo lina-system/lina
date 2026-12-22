@@ -1312,6 +1312,23 @@ pub(crate) async fn kind(tx: &Transaction<'_>, turn: &Turn) -> Result<Kind, Stor
     )
 }
 
+/// True when `turn` was queued to deliver a routine or monitor's unconditional promised report.
+pub(crate) async fn is_promised_report_turn(
+    tx: &Transaction<'_>,
+    turn: Uuid,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (
+                 SELECT 1 FROM talk.messages
+                 WHERE turn_id = $1 AND role = 'user' AND native -> 'promised_report' = 'true'::jsonb
+             )",
+            &[&turn],
+        )
+        .await?
+        .get(0))
+}
+
 pub(crate) async fn pending_routines(
     tx: &Transaction<'_>,
     agent: &AgentId,

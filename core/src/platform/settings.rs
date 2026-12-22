@@ -551,6 +551,8 @@ pub async fn settings_write(
         });
     }
     let rev = newest.rev + 1;
+    let was_notifications_enabled = crate::outgoing::notifications_enabled(&newest.settings);
+    let now_notifications_enabled = crate::outgoing::notifications_enabled(&settings);
     let row = tx
         .query_one(
             INSERT,
@@ -564,6 +566,10 @@ pub async fn settings_write(
             ],
         )
         .await?;
+    if !was_notifications_enabled && now_notifications_enabled {
+        // Re-enabling alerts via PATCH /settings or rollback must not replay missed notices.
+        crate::outgoing::drop_due_for_reenable(tx, crate::outgoing::now_utc()).await?;
+    }
     tx.execute(EVENT, &[&kind, &format!("r{rev}")]).await?;
     let revision = SettingsRevision::from_row(&row);
     let etag = revision.etag_with_responsibilities(&person, picture, &areas);

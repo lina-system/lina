@@ -118,13 +118,51 @@ pub struct DispatchBatch {
     pub dnd_active: bool,
 }
 
+/// Global notification switch stored at `public.settings.settings["notifications"]["enabled"]`.
+/// Defaults to `true` when omitted so existing installs preserve current behavior.
+pub fn notifications_enabled(settings: &Value) -> bool {
+    settings
+        .pointer("/notifications/enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+/// Drops all due `pending` or `held` outgoing rows (respecting follow-up gating so future waiting
+/// follow-ups stay intact). Used both while notifications are off and when turning them back on
+/// so suppressed alerts never replay as catch-up notifications.
+pub async fn drop_due_for_reenable(
+    tx: &Transaction<'_>,
+    now: DateTime<Utc>,
+) -> Result<u64, StoreError> {
+    drop_due_active(tx, SystemTime::from(now)).await
+}
+
+async fn drop_due_active(tx: &Transaction<'_>, now_sys: SystemTime) -> Result<u64, StoreError> {
+    let active: Vec<OutgoingRow> = tx
+        .query(SELECT_ACTIVE_DUE, &[&now_sys])
+        .await?
+        .iter()
+        .map(row_from_pg)
+        .collect();
+    // Do not skip waiting follow-ups here: any row already due (deliver_after <= now) must be
+    // suppressed so re-enabling notifications after downtime cannot emit a catch-up alert.
+    let mut dropped = 0;
+    for row in active {
+        dropped += tx.execute(MARK_DROPPED, &[&row.id.0, &now_sys]).await?;
+    }
+    Ok(dropped)
+}
+
 /// Runs one deterministic dispatcher pass inside `tx` at `now` in `zone`.
 ///
-/// 1. Promotes `later` blocking items that are now due today to `now` (upgrade-only).
-/// 2. Under active DND: allows only `risk` and due-today blocking `question`/`approval`/`hand_over`
+/// 1. When `notifications.enabled` is `false`, suppresses and drops every due outgoing row across
+///    all classes (including `risk`, blocking items, `reach_out`, and `report`) with no alerts and
+///    no catch-up backlog.
+/// 2. Promotes `later` blocking items that are now due today to `now` (upgrade-only).
+/// 3. Under active DND: allows only `risk` and due-today blocking `question`/`approval`/`hand_over`
 ///    (plus borderline `now` items if `notify_or_wait` judge explicitly says `"notify"`, defaulting
 ///    to `"wait"`); marks all other non-listed due rows as `held`.
-/// 3. Outside DND: flushes any `held` rows as one title-list summary, immediately releases `now`
+/// 4. Outside DND: flushes any `held` rows as one title-list summary, immediately releases `now`
 ///    and `reach_out` rows, and releases `later` rows in one silent title+agent digest at each
 ///    `todos.times` slot. `listed` rows are never pushed.
 pub async fn dispatch_due(
@@ -133,23 +171,28 @@ pub async fn dispatch_due(
     zone: &str,
     judge: Option<&Judge>,
 ) -> Result<DispatchBatch, StoreError> {
-    let mut batch = DispatchBatch {
-        promoted: super::promote_due_today(tx, now, zone).await?,
-        ..Default::default()
-    };
-
     let settings_rev = settings::settings_revision(tx, None).await?;
     let settings_val = settings_rev
         .as_ref()
         .map(|r| r.settings.clone())
         .unwrap_or_else(|| json!({}));
+    let now_sys = SystemTime::from(now);
+    if !notifications_enabled(&settings_val) {
+        // Suppress every due row immediately so re-enabling notifications emits no catch-up.
+        drop_due_active(tx, now_sys).await?;
+        return Ok(DispatchBatch::default());
+    }
+
+    let mut batch = DispatchBatch {
+        promoted: super::promote_due_today(tx, now, zone).await?,
+        ..Default::default()
+    };
+
     let dnd = DndState::from_settings(&settings_val);
     let day_start_hour = settings::day_start_hour_from(&settings_val);
     let tz = dnd.resolved_zone(zone);
     let dnd_active = dnd.is_active(now, zone);
     batch.dnd_active = dnd_active;
-
-    let now_sys = SystemTime::from(now);
 
     if dnd_active {
         // Evaluate both `pending` and `held` rows so items promoted to due-today `now` while held
