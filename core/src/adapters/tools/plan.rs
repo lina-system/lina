@@ -180,7 +180,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     let mut task = obj!({
                     "title": {"type": "string", "description": "A short title of the task"},
                     "purpose": {"type": "string", "description": "What the task is for, in the person's words, apart from the check in done_when"},
-                    "done_when": {"type": "string", "description": "A condition for review or one JSON check as text, e.g. {\"nonempty_files\":[\"report.md\"]} or {\"command\":{\"argv\":[\"make\",\"test\"],\"then\":[[\"make\",\"lint\"]],\"timeout_secs\":30}}. Put every additional check in then, one argument list per test proof in order. Omit then for one command. Optional stdout pattern applies to the first command. Also forge_checks (names), file (path, optional sha256 and json with field and value), or url (url, status, optional body pattern)."},
+                    "done_when": {"type": "string", "description": "A condition for review or one JSON check as text, e.g. {\"nonempty_files\":[\"report.md\"]} or {\"command\":{\"argv\":[\"make\",\"test\"],\"then\":[[\"make\",\"lint\"]],\"timeout_secs\":30}}. Put every additional check in then, one argument list per test proof in order. Omit then for one command. Optional stdout pattern applies to the first command. Also forge_checks (names), file (path, optional sha256 and json with field and value), url (url, status, optional body pattern), or all (2 to 4 file or url checks that must all pass)."},
                     "proof": {
                         "type": "array",
                         "minItems": 1,
@@ -915,6 +915,10 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
                     Ok(Some(goals::check::Condition::File { path, .. })) => {
                         !required.iter().any(|name| name == &path)
                     }
+                    Ok(Some(goals::check::Condition::All(items))) => items.iter().any(|item| {
+                        matches!(item, goals::check::Condition::File { path, .. }
+                            if !required.iter().any(|name| name == path))
+                    }),
                     _ => false,
                 };
                 ensure!(
@@ -1304,6 +1308,10 @@ mod tests {
             json!({"url":{"url":"https://example.org"}}),
             json!({"url":{"url":"https://example.org","status":200,"body":"["}}),
             json!({"url":{"url":"https://example.org","status":200,"body":"a*"}}),
+            json!({"all":[{"file":{"path":"a"}}]}),
+            json!({"all":[{"file":{"path":"../a"}},{"url":{"url":"https://example.org","status":200}}]}),
+            json!({"all":[{"file":{"path":"a"}},{"nonempty_files":["a"]}]}),
+            json!({"all":[{"file":{"path":"a"}},{"all":[{"file":{"path":"b"}},{"file":{"path":"c"}}]}]}),
         ] {
             let tasks_in: Vec<Add> = serde_json::from_value(json!([
                 task("Review the report"),
@@ -1312,6 +1320,11 @@ mod tests {
             .unwrap();
             assert!(tasks(&tasks_in).is_err(), "{invalid}");
         }
+        let valid: Vec<Add> = serde_json::from_value(json!([task(
+            r#"{"all":[{"file":{"path":"report.json","json":{"field":"ready","value":true}}},{"url":{"url":"https://example.org/status","status":200,"body":"ready"}}]}"#,
+        )]))
+        .unwrap();
+        assert!(tasks(&valid).is_ok());
     }
 
     #[test]
