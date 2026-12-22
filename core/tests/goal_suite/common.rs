@@ -637,7 +637,19 @@ pub async fn end_run(s: &Store, run: RunId, claim: Claim, result: Option<&str>) 
         result,
         head: None,
     };
-    shared(s, async |tx| goals::run_end(tx, run, claim, e).await).await
+    shared(s, async |tx| {
+        let ended = goals::run_end(tx, run, claim, e).await?;
+        if ended {
+            // Unrelated tests do not sleep through the 5-minute review window; review_window.rs calls run_end/run_end_at directly.
+            tx.execute(
+                "UPDATE goals.runs SET review_deadline = now() - interval '1 second' WHERE run_id = $1 AND review_deadline IS NOT NULL",
+                &[&run.0],
+            )
+            .await?;
+        }
+        Ok(ended)
+    })
+    .await
 }
 pub struct GoalBox {
     pub db: Database,

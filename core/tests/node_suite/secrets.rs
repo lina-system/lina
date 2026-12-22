@@ -180,6 +180,31 @@ impl SecretCtx {
     ) -> (String, Option<i32>, Option<String>, Option<String>) {
         reaches(&self.store, run, state).await
     }
+    /// `vault_core` serves in-process without `LINA_REVIEW_WINDOW_SECS=0`, so expire the deadline once the run enters `checking`.
+    async fn reaches_proven(&self, run: RunId) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let state = super::run_state(&self.store, run).await;
+            if state == "proven" {
+                return;
+            }
+            if state == "checking" {
+                shared(&self.store, async |tx| {
+                    tx.execute(
+                        "UPDATE goals.runs SET review_deadline = now() - interval '1 second' WHERE run_id = $1 AND review_deadline IS NOT NULL",
+                        &[&run.0],
+                    )
+                    .await?;
+                    Ok(())
+                })
+                .await;
+                self.reaches(run, "proven").await;
+                return;
+            }
+            assert!(Instant::now() < deadline, "the run is still {state}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
     fn task_dir(&self, task: TaskId) -> PathBuf {
         self.folder.join("tasks").join(task.0.to_string())
     }
@@ -293,7 +318,7 @@ async fn a_run_gets_its_value_in_a_variable_and_no_file_holds_it_while_it_runs_o
         .queue(SecretCtx::other(), &format!("{LOOKS}{PRINTS}"))
         .await;
     c.start().await;
-    c.reaches(run, "proven").await;
+    c.reaches_proven(run).await;
     let stored = shared(&c.store, async |tx| {
         goals::artifact(tx, run, "notes.md").await
     })
@@ -363,7 +388,7 @@ async fn a_task_that_asks_for_a_file_does_not_start_and_its_value_is_never_read(
         "the runner was given the run"
     );
 
-    c.reaches(old_run, "proven").await;
+    c.reaches_proven(old_run).await;
     assert_eq!(
         printed(&log_of(&c, old_task), "password: "),
         Some("[secret MAIL_PASSWORD]")

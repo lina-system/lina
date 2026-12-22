@@ -365,6 +365,11 @@ impl Ctx {
                     )
                     .await?
                 );
+                tx.execute(
+                    "UPDATE goals.runs SET review_deadline = now() - interval '1 second' WHERE run_id = $1 AND review_deadline IS NOT NULL",
+                    &[&run.0],
+                )
+                .await?;
                 Ok(run)
             })
             .await;

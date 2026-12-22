@@ -918,6 +918,18 @@ async fn cleanup_failure_is_recorded_separately_from_verification_outcome() {
         "free_gpus": [],
         "room": 0,
         "claims": [],
+        "facts": {
+            "os": "linux",
+            "arch": "x86_64",
+            "cpus": 4,
+            "memory": 16000,
+            "gpus": [],
+            "permissions": [],
+            "slots": 1,
+            "gpu_slots": 1,
+            "steady": true,
+            "fast_link": true
+        },
         "reclaims": [{
             "run_id": cl.run.0,
             "claim_generation": cl.claim_generation,
@@ -935,7 +947,9 @@ async fn cleanup_failure_is_recorded_separately_from_verification_outcome() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let status = resp.status();
+    let body = resp.text().await.unwrap();
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
 
     let during = run_row(&s, cl.run).await;
     assert_eq!(during["state"], json!("checking"));
