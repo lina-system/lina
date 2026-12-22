@@ -424,6 +424,7 @@ fn compute_due(claim_due: &MilestoneDue, lead: TimeDelta, default_zone: &str) ->
             let at_utc = DateTime::<Utc>::from(*at);
             let tz = parse_zone(zone);
             let shifted = match whole_days(lead) {
+                Some(0) => at_utc,
                 Some(days) => {
                     let local = at_utc.with_timezone(&tz);
                     resolve_local(
@@ -471,6 +472,7 @@ fn compute_reminder(
         TaskDue::Time { at, zone } => {
             let tz = parse_zone(zone);
             let rem_at = match whole_days(reminder_lead) {
+                Some(0) if reminder_at.is_none() => *at,
                 Some(days) => {
                     let local = at.with_timezone(&tz);
                     let time = reminder_at.unwrap_or_else(|| local.time());
@@ -826,4 +828,30 @@ pub(crate) async fn read_many(
         out.insert(row.task_id.0, row.into_deadline(reminder));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_lead_preserves_second_dst_fallback_instant() {
+        let second = DateTime::parse_from_rfc3339("2030-11-03T06:30:00Z")
+            .unwrap()
+            .to_utc();
+        let claim = MilestoneDue::Time {
+            at: SystemTime::from(second),
+            zone: "America/New_York".into(),
+        };
+        let due = compute_due(&claim, TimeDelta::zero(), "UTC");
+        assert_eq!(
+            due,
+            TaskDue::Time {
+                at: second,
+                zone: "America/New_York".into(),
+            }
+        );
+        let reminder = compute_reminder(&due, TimeDelta::zero(), None);
+        assert_eq!(reminder, Some((second, "America/New_York".into())));
+    }
 }
