@@ -102,7 +102,7 @@ export class HttpSource implements Source {
   }
 
   reportImage = (id: string, position: number, shownVersion: number, signal?: AbortSignal) => this.loadImage(reportImagePath(id, position, shownVersion), signal);
-  talkImage = (agent: string, message: string, position: number, signal?: AbortSignal) => this.loadImage(talkImagePath(agent, message, position), signal);
+  talkImage = (agent: string, message: string, position: number, signal?: AbortSignal, version?: number) => this.loadImage(talkImagePath(agent, message, position, version), signal);
   picture = (path: string, signal?: AbortSignal) => this.loadImage(path, signal);
   goalSources = (goal: string, instruction?: string, signal?: AbortSignal) => this.get<GoalSources>(`${ITEMS_PATH}/${encodeURIComponent(goal)}/sources${instruction ? `?${new URLSearchParams({ instruction })}` : ""}`, signal, false);
   deskLookup = (repo: string, path: string, signal?: AbortSignal) => this.get<Lookup>(`${BOARD_BASE}/desk/lookup?${new URLSearchParams({ repo, path })}`, signal, false);

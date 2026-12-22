@@ -13,7 +13,9 @@ use uuid::Uuid;
 use crate::memory::briefing;
 use crate::store::{AgentId, StoreError, Transaction};
 
-pub(crate) use super::history::entries as history_entries;
+pub(crate) use super::history::{
+    entries as history_entries, entries_before as history_entries_before,
+};
 pub(crate) use super::input::Input;
 pub(crate) use super::point::card as point_card;
 pub(crate) use super::speech::speech;
@@ -48,6 +50,13 @@ const TAKE_SAID: &str = "WITH told AS (UPDATE talk.messages SET native = native 
             AND o.message_id = (SELECT min(n.message_id) FROM talk.messages n
                 WHERE n.turn_id = told.turn_id AND n.message_id > told.message_id))
     FROM told ORDER BY told.message_id";
+const SAID_FOR_TURN: &str = "SELECT m.message_id, m.content,
+        (SELECT o.content FROM talk.messages o WHERE o.speaker = 'outside' AND o.native ?| array['forwarded', 'pasted']
+            AND o.message_id = (SELECT min(n.message_id) FROM talk.messages n
+                WHERE n.turn_id = m.turn_id AND n.message_id > m.message_id))
+    FROM talk.messages m
+    WHERE m.agent_id = $1 AND m.native ->> 'told' = $2::text
+    ORDER BY m.message_id";
 
 /// Interrupted turns wait for the next turn so owner stop doesn't re-wake; failed turns wake until last `$4` all failed/interrupted,
 /// limited ones aside. Words told before wake nothing once the waits are spent (`$5`) or the goal was stopped after them (`$6`).
@@ -191,6 +200,20 @@ pub(crate) async fn take_said(
             TAKE_SAID,
             &[&agent.as_str(), &goal_id, &conversation, &turn],
         )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect())
+}
+
+pub(crate) async fn said_for_turn(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    turn: Uuid,
+) -> Result<Vec<(i64, String, Option<String>)>, StoreError> {
+    let rows = tx
+        .query(SAID_FOR_TURN, &[&agent.as_str(), &turn.to_string()])
         .await?;
     Ok(rows
         .iter()

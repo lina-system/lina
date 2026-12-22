@@ -119,6 +119,7 @@ macro_rules! owed {
     () => {
         "m.role = 'user' AND m.speaker = 'owner' AND t.state IN ('complete', 'failed', 'interrupted')
          AND NOT coalesce(m.native ? 'carried', false)
+         AND NOT EXISTS (SELECT 1 FROM talk.queued_edits AS qe WHERE qe.turn_id = t.turn_id AND qe.state = 'held')
          AND t.seq > coalesce((SELECT max(r.seq) FROM talk.turns AS r WHERE r.conversation_id = $1 AND r.state = 'complete'
              AND NOT talk.routine_turn(r.turn_id)
              AND (coalesce((SELECT a.content <> '' AND a.tool_calls IS NULL FROM talk.messages AS a

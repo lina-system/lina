@@ -61,6 +61,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents/{agent}/talk/messages/{message}/edit/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                /** @description The id of a held queued owner message. */
+                message: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Cancel an active edit hold and restore dispatch eligibility. Repeating a completed cancel with the same edit_id is idempotent. Cancelling a completed save returns 409 edit_saved. */
+        post: operations["cancelQueuedTalkEdit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent}/talk/messages/{message}/edit/hold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                /** @description The id of a queued owner message. */
+                message: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Place an atomic edit hold on a queued owner message so it cannot dispatch while being edited. Repeating with the same active edit_id is idempotent. Another edit_id while held returns 409 edit_held. */
+        post: operations["holdQueuedTalkEdit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent}/talk/messages/{message}/edit/save": {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The client that sends the message. A client names itself once per build. */
+                "X-Lina-Client": components["parameters"]["Client"];
+            };
+            path: {
+                agent: string;
+                /** @description The id of a held queued owner message. */
+                message: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Replace the held queued owner message and release its hold in one DB transaction. Repeating a finished save with the same edit_id is idempotent. Saving after a completed cancel returns 409 edit_cancelled. */
+        post: operations["saveQueuedTalkEdit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents/{agent}/talk/messages/{message}/images/{position}": {
         parameters: {
             query?: never;
@@ -271,52 +337,13 @@ export interface components {
             agent: string;
             /** @description Opening message ID to stop while waiting for one answer after a model limit resets. Absent when no wait can be cancelled. */
             awaiting_reset?: string;
-            messages: {
-                answers?: string;
-                /** @enum {string} */
-                cause?: "refused" | "unreachable" | "limit" | "ended_early" | "repeated" | "store";
-                /** @enum {string} */
-                code?: "delete_in_root" | "recursive_delete" | "world_writable" | "chown_root" | "format_filesystem" | "disk_copy" | "block_device" | "sql_drop" | "sql_delete" | "sql_truncate" | "system_config" | "system_service" | "kill_all" | "force_kill" | "kill_by_regex" | "fork_bomb" | "pipe_to_shell" | "process_substitution" | "command_substitution" | "cloud_metadata" | "obfuscated_shell" | "secret_upload" | "hidden_unicode" | "overwrite_system_file" | "overwrite_project_config" | "xargs_rm" | "find_exec_rm" | "find_dynamic" | "find_delete" | "dynamic_exec" | "kill_expansion" | "copy_system_config" | "sensitive_path" | "edit_sensitive" | "edit_system_config" | "shell_heredoc" | "git_reset_hard" | "git_force_push" | "git_remote_delete" | "repo_delete" | "cloud_delete" | "data_send" | "package_publish" | "remote_copy" | "git_clean" | "git_branch_force" | "chmod_execute" | "sudo_privilege" | "package_uninstall" | "mail_send" | "secret_delete" | "secret_share" | "message_send" | "post_publish" | "comment_post" | "order_place" | "payment" | "delete_for_good";
-                content: string;
-                data?: {
-                    [key: string]: unknown;
-                };
-                /** @description On the row that holds the forwarded text of a message only: each piece with where it came from. content is the quoted block the model reads. */
-                forwarded?: {
-                    date: string | null;
-                    from: string;
-                    text: string;
-                }[];
-                id: string;
-                kind_label?: components["schemas"]["KindLabel"];
-                outcome?: components["schemas"]["GoalOutcome"];
-                /** @description On the owner's message only: its pictures, files and references in the order they were sent. Its text is text and its forwarded text is on its own row. Absent on a message stored before the core kept them. */
-                parts?: components["schemas"]["MessagePart"][];
-                question?: {
-                    answer: string | null;
-                    answered_at: number | null;
-                    /** @enum {string|null} */
-                    answered_by: "person" | null;
-                    options: string[];
-                    recommend: string | null;
-                    /** @enum {string} */
-                    state: "open" | "answered" | "unanswered";
-                };
-                ref?: components["schemas"]["MessageRef"];
-                resets_at?: number;
-                /** @enum {string} */
-                role: "user" | "assistant" | "clarify" | "approval";
-                /** @enum {string} */
-                state?: "queued" | "running" | "complete" | "failed" | "interrupted";
-                target?: string;
-                /** @description On the owner's message only: what the person typed, masked, without the first line and without anything the core added to it. Absent on a message stored before the core kept it. */
-                text?: string;
-                timestamp: number | null;
-                /** @description On the person's message to one of the agent's goals only (lina#793): it is stored in that goal's conversation, so it opens no turn of the chat and ends no reply of one. */
-                to_goal?: boolean;
-                tools?: components["schemas"]["UsedTool"][];
-                words?: components["schemas"]["ApprovalWords"];
-            }[];
+            messages: components["schemas"]["TalkHistoryMessage"][];
+            /** @description Oldest message id in this page when older messages exist beyond limit. */
+            next_before?: string;
+            /** @description Live messages or cards referenced by entries in messages (via reply_to, retry_of, answers, or item pointer) that lie outside the returned page. */
+            references?: {
+                [key: string]: components["schemas"]["TalkHistoryMessage"];
+            };
             reply?: {
                 content: string;
                 id: string;
@@ -576,6 +603,15 @@ export interface components {
             /** @enum {string} */
             event: "tool.progress" | "assistant.commentary";
         };
+        QueuedEditResult: {
+            content?: string;
+            edit_id: string;
+            message_id: string;
+            replayed?: boolean;
+            /** @enum {string} */
+            state: "held" | "saved" | "cancelled";
+            text?: string;
+        };
         ReportCardEvent: {
             data: components["schemas"]["GatewayFrame"] & {
                 call_id: string;
@@ -652,6 +688,58 @@ export interface components {
              * @enum {string}
              */
             type: "forwarded";
+        };
+        TalkHistoryMessage: {
+            answers?: string;
+            /** @enum {string} */
+            cause?: "refused" | "unreachable" | "limit" | "ended_early" | "repeated" | "store";
+            /** @enum {string} */
+            code?: "delete_in_root" | "recursive_delete" | "world_writable" | "chown_root" | "format_filesystem" | "disk_copy" | "block_device" | "sql_drop" | "sql_delete" | "sql_truncate" | "system_config" | "system_service" | "kill_all" | "force_kill" | "kill_by_regex" | "fork_bomb" | "pipe_to_shell" | "process_substitution" | "command_substitution" | "cloud_metadata" | "obfuscated_shell" | "secret_upload" | "hidden_unicode" | "overwrite_system_file" | "overwrite_project_config" | "xargs_rm" | "find_exec_rm" | "find_dynamic" | "find_delete" | "dynamic_exec" | "kill_expansion" | "copy_system_config" | "sensitive_path" | "edit_sensitive" | "edit_system_config" | "shell_heredoc" | "git_reset_hard" | "git_force_push" | "git_remote_delete" | "repo_delete" | "cloud_delete" | "data_send" | "package_publish" | "remote_copy" | "git_clean" | "git_branch_force" | "chmod_execute" | "sudo_privilege" | "package_uninstall" | "mail_send" | "secret_delete" | "secret_share" | "message_send" | "post_publish" | "comment_post" | "order_place" | "payment" | "delete_for_good";
+            content: string;
+            data?: {
+                [key: string]: unknown;
+            };
+            /** @description True while a queued owner message is held for editing. */
+            edit_held?: boolean;
+            /** @description Monotonic counter incremented on each saved edit to a queued message; pass as v on image fetches to bust caches. */
+            edit_version?: number;
+            /** @description On the row that holds the forwarded text of a message only: each piece with where it came from. content is the quoted block the model reads. */
+            forwarded?: {
+                date: string | null;
+                from: string;
+                text: string;
+            }[];
+            id: string;
+            kind_label?: components["schemas"]["KindLabel"];
+            outcome?: components["schemas"]["GoalOutcome"];
+            /** @description On the owner's message only: its pictures, files and references in the order they were sent. Its text is text and its forwarded text is on its own row. Absent on a message stored before the core kept them. */
+            parts?: components["schemas"]["MessagePart"][];
+            question?: {
+                answer: string | null;
+                answered_at: number | null;
+                /** @enum {string|null} */
+                answered_by: "person" | null;
+                options: string[];
+                recommend: string | null;
+                /** @enum {string} */
+                state: "open" | "answered" | "unanswered";
+            };
+            ref?: components["schemas"]["MessageRef"];
+            reply_to?: string;
+            resets_at?: number;
+            retry_of?: string;
+            /** @enum {string} */
+            role: "user" | "assistant" | "clarify" | "approval";
+            /** @enum {string} */
+            state?: "queued" | "running" | "complete" | "failed" | "interrupted";
+            target?: string;
+            /** @description On the owner's message only: what the person typed, masked, without the first line and without anything the core added to it. Absent on a message stored before the core kept it. */
+            text?: string;
+            timestamp: number | null;
+            /** @description On the person's message to one of the agent's goals only (lina#793): it is stored in that goal's conversation, so it opens no turn of the chat and ends no reply of one. */
+            to_goal?: boolean;
+            tools?: components["schemas"]["UsedTool"][];
+            words?: components["schemas"]["ApprovalWords"];
         };
         TalkImage: {
             /**
@@ -876,7 +964,12 @@ export interface operations {
     };
     agentTalkHistory: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Exclusive cursor naming the oldest message id already loaded. */
+                before?: string;
+                /** @description Return at most this many most recent messages (before `before` if set). Omit to return the full conversation. */
+                limit?: number;
+            };
             header?: never;
             path: {
                 agent: string;
@@ -893,6 +986,7 @@ export interface operations {
                     "application/json": components["schemas"]["AgentTalkHistory"];
                 };
             };
+            400: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
         };
     };
@@ -931,9 +1025,118 @@ export interface operations {
             503: components["responses"]["ErrorResponse"];
         };
     };
-    getTalkMessageImage: {
+    cancelQueuedTalkEdit: {
         parameters: {
             query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                /** @description The id of a held queued owner message. */
+                message: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    edit_id: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueuedEditResult"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+        };
+    };
+    holdQueuedTalkEdit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                /** @description The id of a queued owner message. */
+                message: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /** @description Optional opaque edit session id (visible ASCII, no spaces). Generated by the core when omitted. */
+                    edit_id?: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueuedEditResult"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+        };
+    };
+    saveQueuedTalkEdit: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The client that sends the message. A client names itself once per build. */
+                "X-Lina-Client": components["parameters"]["Client"];
+            };
+            path: {
+                agent: string;
+                /** @description The id of a held queued owner message. */
+                message: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    edit_id: string;
+                    parts: components["schemas"]["TalkPart"][];
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueuedEditResult"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            413: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+        };
+    };
+    getTalkMessageImage: {
+        parameters: {
+            query?: {
+                /** @description Optional edit_version from history to bypass cached copies after a queued message edit. */
+                v?: number;
+            };
             header?: {
                 "If-None-Match"?: components["parameters"]["IfNoneMatch"];
             };
@@ -950,7 +1153,7 @@ export interface operations {
         responses: {
             200: {
                 headers: {
-                    "Cache-Control"?: "private" | "max-age=3600";
+                    "Cache-Control"?: "private, max-age=3600" | "private, no-cache";
                     ETag?: string;
                     [name: string]: unknown;
                 };
@@ -1054,7 +1257,12 @@ export interface operations {
     };
     itemTalkHistory: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Exclusive cursor naming the oldest message id already loaded. */
+                before?: string;
+                /** @description Return at most this many most recent messages (before `before` if set). Omit to return the full conversation. */
+                limit?: number;
+            };
             header?: never;
             path: {
                 item_id: string;
@@ -1071,6 +1279,7 @@ export interface operations {
                     "application/json": components["schemas"]["AgentTalkHistory"];
                 };
             };
+            400: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
         };
     };

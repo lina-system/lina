@@ -24,6 +24,9 @@ impl History {
         for entry in &mut self.messages {
             entry.redact_stored_fields();
         }
+        for entry in self.references.values_mut() {
+            entry.redact_stored_fields();
+        }
         for draft in self.reply.iter_mut().flatten() {
             draft.content = stored(&draft.content);
         }

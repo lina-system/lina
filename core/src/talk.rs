@@ -29,6 +29,8 @@ pub(crate) mod picture;
 pub mod point;
 pub mod presend;
 pub mod queries;
+pub(crate) mod queued_edit;
+pub use queued_edit::recover_interrupted_holds;
 mod questions;
 pub(crate) mod records;
 pub(crate) mod references;
@@ -93,7 +95,7 @@ const LOCK_CONVERSATION: &str =
 const QUEUE_TURN: &str =
     "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, created_at)
      VALUES ($1, $2, $3, 'queued', $4, $5, clock_timestamp())";
-const FIRST_LINE: &str = "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI') || ' ' || $2";
+pub(super) const FIRST_LINE: &str = "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI') || ' ' || $2";
 const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts, native)
      VALUES ($1, 'agent', $2, $3, $3, $4, 'user', $5, 'agent', $6, encode(sha256(convert_to($6, 'UTF8')), 'hex'), now(), $7)";
@@ -112,6 +114,8 @@ const COMPACTED: &str =
      WHERE c.conversation_id = ANY($1) AND t.at > $2 AND t.at <= $3";
 const SET_PROMPT_RULES: &str =
     "UPDATE talk.conversations SET prompt_rules = $2 WHERE conversation_id = $1";
+const LOCK_QUEUED_TURN: &str =
+    "SELECT 1 FROM talk.turns WHERE turn_id = $1 AND state = 'queued' FOR UPDATE";
 const SETTLE_TURN_CALLS: &str = "SELECT talk.settle_turn_calls($1)";
 const START_TURN: &str =
     "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1 AND state = 'queued'";
@@ -196,6 +200,7 @@ impl Target {
     }
 }
 
+#[derive(Clone)]
 pub struct Turn {
     pub agent: AgentId,
     pub conversation: Uuid,
@@ -340,6 +345,8 @@ pub(crate) fn uid(agent: &AgentId) -> String {
 /// The person's message of this conversation a new try names by its client id (crate::talk::attempts).
 const RETRIED: &str = "SELECT message_id FROM talk.messages
     WHERE agent_id = $1 AND uid = $2 AND conversation_id = $3 AND role = 'user' AND speaker = 'owner'";
+const REPLIED: &str = "SELECT 1 FROM talk.messages
+    WHERE agent_id = $1 AND conversation_id = $2 AND uid = $3 AND forgotten_at IS NULL LIMIT 1";
 
 pub(crate) fn opening(agent: &AgentId, id: Uuid) -> String {
     format!("agent:{}:{}", agent.as_str(), id.simple())
@@ -743,7 +750,7 @@ pub(crate) async fn queue(
     Ok(turn)
 }
 
-async fn add_user_msg(
+pub(super) async fn add_user_msg(
     tx: &Transaction<'_>,
     uid: &str,
     turn: &Turn,
@@ -976,6 +983,7 @@ pub(crate) async fn admit(
     id: Uuid,
     input: &Input,
     retry_of: Option<Uuid>,
+    reply_to: Option<&str>,
 ) -> Result<Admission, StoreError> {
     admit_with(
         store,
@@ -984,11 +992,16 @@ pub(crate) async fn admit(
         id,
         input,
         retry_of,
+        reply_to,
         briefing::Options::default(),
     )
     .await
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "matches the store, agent, target, ids, input, and briefing options"
+)]
 pub(crate) async fn admit_with(
     store: &Store,
     agent: &AgentId,
@@ -996,6 +1009,7 @@ pub(crate) async fn admit_with(
     id: Uuid,
     input: &Input,
     retry_of: Option<Uuid>,
+    reply_to: Option<&str>,
     briefing: briefing::Options,
 ) -> Result<Admission, StoreError> {
     store
@@ -1046,6 +1060,17 @@ pub(crate) async fn admit_with(
             let mut native = native;
             if let Some(earlier) = retried {
                 native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
+            }
+            if let Some(replied) = reply_to
+                && tx
+                    .query_opt(
+                        REPLIED,
+                        &[&agent.as_str(), &conversation.to_string(), &replied],
+                    )
+                    .await?
+                    .is_some()
+            {
+                native.get_or_insert_with(|| json!({}))["reply_to"] = json!(replied);
             }
             if target.clarification
                 && let Some(item) = target.item
@@ -1105,6 +1130,10 @@ pub(crate) async fn admit_owner_turn(
         reply.as_deref().unwrap_or_else(|| input.words()),
     )
     .await?;
+    let mut native = native;
+    if !answered.is_empty() {
+        native.get_or_insert_with(|| json!({}))["admission_effect"] = json!(true);
+    }
     for (keeper, key, answer) in answered {
         let act = match &key {
             Some(crate::permissions::ask::todo::Key::Question {
@@ -1172,6 +1201,12 @@ pub(crate) async fn pending_routines(
 }
 
 pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {
+    if tx.query_opt(LOCK_QUEUED_TURN, &[&turn.id]).await?.is_none() {
+        return Ok(false);
+    }
+    if queued_edit::turn_is_held(tx, turn.id).await? {
+        return Ok(false);
+    }
     Ok(tx.execute(START_TURN, &[&turn.id]).await? == 1)
 }
 
@@ -1717,11 +1752,18 @@ pub async fn test_run_turn(
 }
 
 #[cfg(feature = "test-tools")]
+pub async fn test_begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {
+    begin(tx, turn).await
+}
+
+#[cfg(feature = "test-tools")]
 pub async fn test_history_json(
     services: &TestServices,
     agent: &AgentId,
 ) -> Result<Option<Value>, StoreError> {
-    Ok(history::history(&services.0, agent)
-        .await?
-        .map(|h| serde_json::to_value(h).expect("history serializes")))
+    Ok(
+        history::history_windowed(&services.0, agent, history::Window::default())
+            .await?
+            .map(|h| serde_json::to_value(h).expect("history serializes")),
+    )
 }

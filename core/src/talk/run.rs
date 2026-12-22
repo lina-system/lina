@@ -352,6 +352,7 @@ fn noted(verdict: frame::Verdict, note: Option<String>) -> (frame::Verdict, Opti
 
 struct Setup {
     kind: Kind,
+    content: String,
     // A goal starts fresh on every wake. Only this turn can reopen these lines.
     goal_lines: Vec<String>,
     rounds: u32,
@@ -857,23 +858,28 @@ impl<'a> Stream<'a> {
 pub async fn run(
     services: &Services,
     engine: &Engine,
-    turn: Turn,
+    mut turn: Turn,
     frames: UnboundedSender<Frame>,
     stop: impl Future<Output = ()>,
     finished: impl FnOnce(),
-) {
+) -> Option<String> {
     let mut stop = pin!(stop);
     let started = tokio::select! {
         biased;
         () = &mut stop => None,
-        started = async {
-            send(&frames, Frame::RunStarted { content: turn.content.clone() });
-            start(services, engine, &turn, &frames).await
-        } => match started.transpose() {
+        started = start(services, engine, &turn, &frames) => match started.transpose() {
             Some(start) => Some(start),
-            None => return finished(),
+            None => {
+                finished();
+                return None;
+            }
         },
     };
+    let mut started_content = None;
+    if let Some(Ok((ref setup, ..))) = started {
+        turn.content = setup.content.clone();
+        started_content = Some(setup.content.clone());
+    }
     let mut stream = Stream::new(&frames, &services.running, &turn);
     let (mut usage, mut stderr, mut said, mut kept) = (None, String::new(), None, None);
     let (
@@ -1188,6 +1194,7 @@ pub async fn run(
         }
     }
     services.running.ended(turn.conversation);
+    started_content
 }
 
 async fn start(
@@ -1213,17 +1220,49 @@ async fn start(
             if !super::begin(tx, turn).await? {
                 return Ok(None);
             }
-            // No client owns the quiet reply's stream. Publish its running state with the opener.
-            if turn.reset_for.is_some() {
-                events::append(tx, &turn.agent).await?;
+            // Refresh message content under the turn lock so a hold+save racing after
+            // dispatch_state() cannot leave RunStarted or transfer_show on stale text.
+            let content: String = tx
+                .query_opt(
+                    "SELECT content FROM talk.messages WHERE agent_id = $1 AND uid = $2",
+                    &[&turn.agent.as_str(), &turn.message],
+                )
+                .await?
+                .map_or_else(|| turn.content.clone(), |r| r.get(0));
+            let mut fresh_turn = turn.clone();
+            fresh_turn.content = content;
+            if matches!(fresh_turn.mode, Mode::Goal { .. })
+                && let Some(row) = tx
+                    .query_opt(
+                        "SELECT message_id, content, native->'parts' FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND native ? 'digest_refreshed' ORDER BY message_id LIMIT 1",
+                        &[&turn.id],
+                    )
+                    .await?
+            {
+                fresh_turn.mode = Mode::Goal {
+                    digest: words(&row).text,
+                };
             }
-            setup(tx, services, turn).await.map(Some)
+            // No client owns the quiet reply's stream. Publish its running state with the opener.
+            if fresh_turn.reset_for.is_some() {
+                events::append(tx, &fresh_turn.agent).await?;
+            }
+            setup(tx, services, &fresh_turn).await.map(Some)
         })
         .await
         .map_err(Failure::store)?
     else {
         return Ok(None);
     };
+    let mut fresh_turn = turn.clone();
+    fresh_turn.content = setup.content.clone();
+    let turn = &fresh_turn;
+    send(
+        frames,
+        Frame::RunStarted {
+            content: turn.content.clone(),
+        },
+    );
     let mut base = 0;
     if super::transfer_show::review(turn) {
         setup.prompt.clear();
@@ -1873,6 +1912,7 @@ async fn setup(
     };
     Ok(Setup {
         kind,
+        content: turn.content.clone(),
         goal_lines: Vec::new(),
         rounds: 0,
         subagent_budget: super::background::TurnBudget::new(subagent::LIMITS.turn_requests),
