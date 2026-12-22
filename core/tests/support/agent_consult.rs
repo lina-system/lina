@@ -1635,3 +1635,166 @@ async fn consultation_schema_constraints_block_invalid_states_and_same_agent() {
         .unwrap_err();
     assert_eq!(del_err.code().unwrap().code(), "42501");
 }
+
+#[tokio::test]
+async fn cli_consult_commands_drive_open_revise_answer_status_cancel_and_recheck() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha", "beta"]).await;
+    let alpha_app = seed_app_conv(&store, "alpha").await;
+    let beta_app = seed_app_conv(&store, "beta").await;
+    let (goal, goal_conv) = seed_goal(&store, "alpha", "CLI consult goal").await;
+
+    let tmp_dir = std::env::temp_dir().join(format!("lina-consult-cli-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let sources_path = tmp_dir.join("sources.json");
+    let reply_path = tmp_dir.join("reply.json");
+    let sources = vec![source(
+        "agreement-cli",
+        "agreement-cli",
+        "v1",
+        "CLI signed agreement",
+        &["alpha", "beta"],
+    )];
+    std::fs::write(&sources_path, serde_json::to_string(&sources).unwrap()).unwrap();
+    let reply = SpecialistReply {
+        author: "beta".into(),
+        finding: "Consent verified in CLI agreement".into(),
+        cited_sources: vec![CitedSource {
+            source_id: "agreement-cli".into(),
+            version: "v1".into(),
+        }],
+        missing_facts: vec![],
+        limits: vec!["Read-only check".into()],
+        outcome: ReplyOutcome::VerifiedFinding,
+    };
+    std::fs::write(&reply_path, serde_json::to_string(&reply).unwrap()).unwrap();
+
+    // Open consultation through `lina-core consult open`.
+    let open_out: serde_json::Value = serde_json::from_str(&db.lina_core(&[
+        "consult",
+        "open",
+        "beta",
+        "--sender",
+        "alpha",
+        "--from-conversation",
+        &goal_conv.to_string(),
+        "--thread",
+        "cli-thread-1",
+        "--key",
+        "cli-open-1",
+        "--reason",
+        "specialist_expertise",
+        "--question",
+        "Check consent clause",
+        "--criterion",
+        "Cite clause and version",
+        "--stop",
+        "Read-only; no external contact",
+        "--sources",
+        sources_path.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let cid = open_out["consultation"]["consultation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(open_out["consultation"]["state"], "open");
+    assert_eq!(open_out["consultation"]["revision"], 1);
+    assert!(
+        open_out["brief"]["permitted_sources"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("content of agreement-cli v1")
+    );
+
+    // Revise through `lina-core consult revise`.
+    let rev_out: serde_json::Value = serde_json::from_str(&db.lina_core(&[
+        "consult",
+        "revise",
+        &cid,
+        "--expected-revision",
+        "1",
+        "--key",
+        "cli-rev-2",
+        "--question",
+        "Check consent clause for v1 copy",
+        "--criterion",
+        "Cite clause and version",
+        "--stop",
+        "Read-only; no external contact",
+        "--sources",
+        sources_path.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let q2_id = rev_out["decision"]["decision_id"].as_str().unwrap();
+    assert_eq!(rev_out["consultation"]["revision"], 2);
+
+    // Answer through `lina-core consult answer`.
+    let ans_out: serde_json::Value = serde_json::from_str(&db.lina_core(&[
+        "consult",
+        "answer",
+        &cid,
+        "--question-id",
+        q2_id,
+        "--sender",
+        "beta",
+        "--from-conversation",
+        &beta_app.to_string(),
+        "--reply",
+        reply_path.to_str().unwrap(),
+        "--key",
+        "cli-ans-1",
+    ]))
+    .unwrap();
+    assert_eq!(ans_out["consultation"]["state"], "answered");
+    assert_eq!(ans_out["decision"]["target_id"], goal_conv.to_string());
+
+    // Read status and recheck through CLI.
+    let status_out: serde_json::Value =
+        serde_json::from_str(&db.lina_core(&["consult", "status", "--id", &cid])).unwrap();
+    assert_eq!(status_out["state"], "answered");
+    let recheck_out: serde_json::Value =
+        serde_json::from_str(&db.lina_core(&["consult", "recheck", &cid])).unwrap();
+    assert_eq!(recheck_out["current_owner"], "alpha");
+    assert_eq!(recheck_out["goal_transferred"], false);
+
+    // Open and cancel a second consultation through CLI.
+    let open2_out: serde_json::Value = serde_json::from_str(&db.lina_core(&[
+        "consult",
+        "open",
+        "beta",
+        "--sender",
+        "alpha",
+        "--from-conversation",
+        &alpha_app.to_string(),
+        "--thread",
+        "cli-thread-2",
+        "--key",
+        "cli-open-2",
+        "--question",
+        "Slot check",
+        "--criterion",
+        "Check free hour",
+        "--stop",
+        "Read-only",
+    ]))
+    .unwrap();
+    let cid2 = open2_out["consultation"]["consultation_id"]
+        .as_str()
+        .unwrap();
+    let cancel_out: serde_json::Value = serde_json::from_str(&db.lina_core(&[
+        "consult",
+        "cancel",
+        cid2,
+        "--reason",
+        "no longer needed",
+    ]))
+    .unwrap();
+    assert_eq!(cancel_out["state"], "cancelled");
+    assert_eq!(
+        goal_owner_and_state(&store, goal).await,
+        ("alpha".into(), "open".into())
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

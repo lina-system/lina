@@ -79,6 +79,13 @@ const USAGE: &str = "usage: lina-core --version
        lina-core goal receipt <goal-id>
        lina-core intake file <agent> [--source owner|agent|outside] [--from-conversation <uuid>] [--key <request-key>] [--sender <sender>] [--text <text>] [--file <path>] [--thread <thread-key>] [--reply-to <uuid>] [--channel <channel>] [--when <rfc3339>] [--source-id <id>]
        lina-core intake eval --sample <file> [--model <name>]... [--reasoning-effort <effort>] [--config <file>] [--output <dir>] [--agent <id>]
+       lina-core consult open <specialist> --sender <asker> --from-conversation <uuid> --thread <key> --question <text> --criterion <text> --stop <text> [--key <request-key>] [--reason self_verifiable|different_evidence|specialist_expertise|independent_check|shared_constraint] [--sources <json file>] [--deadline-secs <epoch>]
+       lina-core consult revise <consultation-id> --expected-revision <n> --question <text> --criterion <text> --stop <text> [--key <request-key>] [--sources <json file>] [--deadline-secs <epoch>]
+       lina-core consult follow-up <consultation-id> --sender <agent> --from-conversation <uuid> --text <text> [--key <request-key>]
+       lina-core consult answer <consultation-id> --question-id <uuid> --sender <specialist> --from-conversation <uuid> --reply <json file> [--key <request-key>]
+       lina-core consult cancel <consultation-id> --reason <text>
+       lina-core consult status --id <uuid> | --thread <key>
+       lina-core consult recheck <consultation-id>
        lina-core turn failure <turn-id>
        lina-core reembed
        lina-core serve --listen <addr> --engine <lina-agent-runtime> [--cors-origin <origin>]
@@ -1330,6 +1337,442 @@ async fn intake_status(args: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+async fn consult_open(specialist: &str, flags: &[&str]) -> Result<(), Error> {
+    use lina_core::intake;
+    use lina_core::talk::consult::{self, ConsultReason, ConsultSource, ConsultationTrigger};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let mut sender: Option<String> = None;
+    let mut from_conversation: Option<Uuid> = None;
+    let mut thread_key: Option<String> = None;
+    let mut request_key: Option<String> = None;
+    let mut question: Option<String> = None;
+    let mut criterion: Option<String> = None;
+    let mut stop_boundary: Option<String> = None;
+    let mut trigger = ConsultationTrigger::Consult(ConsultReason::SpecialistExpertise);
+    let mut sources_path: Option<String> = None;
+    let mut deadline_at = None;
+
+    parse_pairs(flags, |flag, value| match flag {
+        "--sender" => {
+            sender = Some(value.to_owned());
+            Ok(())
+        }
+        "--from-conversation" => {
+            from_conversation = Some(Uuid::parse_str(value).map_err(|_| Error::Usage)?);
+            Ok(())
+        }
+        "--thread" => {
+            thread_key = Some(value.to_owned());
+            Ok(())
+        }
+        "--key" => {
+            request_key = Some(value.to_owned());
+            Ok(())
+        }
+        "--question" => {
+            question = Some(value.to_owned());
+            Ok(())
+        }
+        "--criterion" => {
+            criterion = Some(value.to_owned());
+            Ok(())
+        }
+        "--stop" => {
+            stop_boundary = Some(value.to_owned());
+            Ok(())
+        }
+        "--reason" => {
+            trigger = match value {
+                "self_verifiable" => ConsultationTrigger::SelfVerifiable,
+                "different_evidence" => {
+                    ConsultationTrigger::Consult(ConsultReason::DifferentEvidence)
+                }
+                "specialist_expertise" => {
+                    ConsultationTrigger::Consult(ConsultReason::SpecialistExpertise)
+                }
+                "independent_check" => {
+                    ConsultationTrigger::Consult(ConsultReason::IndependentCheck)
+                }
+                "shared_constraint" => {
+                    ConsultationTrigger::Consult(ConsultReason::SharedConstraint)
+                }
+                _ => return Err(Error::Usage),
+            };
+            Ok(())
+        }
+        "--sources" => {
+            sources_path = Some(value.to_owned());
+            Ok(())
+        }
+        "--deadline-secs" => {
+            let secs: u64 = value.parse().map_err(|_| Error::Usage)?;
+            deadline_at = Some(UNIX_EPOCH + Duration::from_secs(secs));
+            Ok(())
+        }
+        _ => Err(Error::Usage),
+    })?;
+
+    let sources: Vec<ConsultSource> = match sources_path {
+        Some(path) => {
+            let raw = std::fs::read_to_string(&path)
+                .map_err(|e| Error::Storage(format!("could not read {path}: {e}")))?;
+            serde_json::from_str(&raw).map_err(|e| Error::Storage(e.to_string()))?
+        }
+        None => Vec::new(),
+    };
+    let asker = sender.ok_or(Error::Usage)?;
+    let origin_conversation = from_conversation.ok_or(Error::Usage)?;
+    let thread_key = thread_key.ok_or(Error::Usage)?;
+    let request_key = request_key.unwrap_or_else(|| format!("consult:{}", Uuid::new_v4()));
+    let question = question.ok_or(Error::Usage)?;
+    let criterion = criterion.ok_or(Error::Usage)?;
+    let stop_boundary = stop_boundary.ok_or(Error::Usage)?;
+
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
+    let config = store
+        .shared(async |tx| intake::load_config(tx).await)
+        .await?;
+    let (consultation, brief, decision) = consult::open(
+        &store,
+        &config,
+        &consult::OpenRequest {
+            trigger,
+            request_key: &request_key,
+            thread_key: &thread_key,
+            asker: &asker,
+            specialist,
+            origin_conversation,
+            question: &question,
+            criterion: &criterion,
+            stop_boundary: &stop_boundary,
+            sources: &sources,
+            deadline_at,
+        },
+    )
+    .await
+    .map_err(|e| Error::Storage(e.to_string()))?;
+    let out = serde_json::json!({
+        "consultation": consultation,
+        "brief": brief,
+        "decision": decision,
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&out).map_err(|e| Error::Storage(e.to_string()))?
+    );
+    Ok(())
+}
+
+async fn consult_revise(id: &str, flags: &[&str]) -> Result<(), Error> {
+    use lina_core::intake;
+    use lina_core::talk::consult::{self, ConsultSource};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let consultation_id = Uuid::parse_str(id).map_err(|_| Error::Usage)?;
+    let mut expected_revision: Option<i32> = None;
+    let mut request_key: Option<String> = None;
+    let mut question: Option<String> = None;
+    let mut criterion: Option<String> = None;
+    let mut stop_boundary: Option<String> = None;
+    let mut sources_path: Option<String> = None;
+    let mut deadline_at = None;
+
+    parse_pairs(flags, |flag, value| match flag {
+        "--expected-revision" => {
+            expected_revision = Some(value.parse().map_err(|_| Error::Usage)?);
+            Ok(())
+        }
+        "--key" => {
+            request_key = Some(value.to_owned());
+            Ok(())
+        }
+        "--question" => {
+            question = Some(value.to_owned());
+            Ok(())
+        }
+        "--criterion" => {
+            criterion = Some(value.to_owned());
+            Ok(())
+        }
+        "--stop" => {
+            stop_boundary = Some(value.to_owned());
+            Ok(())
+        }
+        "--sources" => {
+            sources_path = Some(value.to_owned());
+            Ok(())
+        }
+        "--deadline-secs" => {
+            let secs: u64 = value.parse().map_err(|_| Error::Usage)?;
+            deadline_at = Some(UNIX_EPOCH + Duration::from_secs(secs));
+            Ok(())
+        }
+        _ => Err(Error::Usage),
+    })?;
+
+    let sources: Vec<ConsultSource> = match sources_path {
+        Some(path) => {
+            let raw = std::fs::read_to_string(&path)
+                .map_err(|e| Error::Storage(format!("could not read {path}: {e}")))?;
+            serde_json::from_str(&raw).map_err(|e| Error::Storage(e.to_string()))?
+        }
+        None => Vec::new(),
+    };
+    let expected_revision = expected_revision.ok_or(Error::Usage)?;
+    let request_key = request_key.unwrap_or_else(|| format!("consult-rev:{}", Uuid::new_v4()));
+    let question = question.ok_or(Error::Usage)?;
+    let criterion = criterion.ok_or(Error::Usage)?;
+    let stop_boundary = stop_boundary.ok_or(Error::Usage)?;
+
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
+    let config = store
+        .shared(async |tx| intake::load_config(tx).await)
+        .await?;
+    let (consultation, brief, decision) = consult::revise(
+        &store,
+        &config,
+        &consult::ReviseRequest {
+            consultation_id,
+            expected_revision,
+            request_key: &request_key,
+            question: &question,
+            criterion: &criterion,
+            stop_boundary: &stop_boundary,
+            sources: &sources,
+            deadline_at,
+        },
+    )
+    .await
+    .map_err(|e| Error::Storage(e.to_string()))?;
+    let out = serde_json::json!({
+        "consultation": consultation,
+        "brief": brief,
+        "decision": decision,
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&out).map_err(|e| Error::Storage(e.to_string()))?
+    );
+    Ok(())
+}
+
+async fn consult_follow_up(id: &str, flags: &[&str]) -> Result<(), Error> {
+    use lina_core::intake;
+    use lina_core::talk::consult;
+
+    let consultation_id = Uuid::parse_str(id).map_err(|_| Error::Usage)?;
+    let mut sender: Option<String> = None;
+    let mut from_conversation: Option<Uuid> = None;
+    let mut text: Option<String> = None;
+    let mut request_key: Option<String> = None;
+    parse_pairs(flags, |flag, value| match flag {
+        "--sender" => {
+            sender = Some(value.to_owned());
+            Ok(())
+        }
+        "--from-conversation" => {
+            from_conversation = Some(Uuid::parse_str(value).map_err(|_| Error::Usage)?);
+            Ok(())
+        }
+        "--text" => {
+            text = Some(value.to_owned());
+            Ok(())
+        }
+        "--key" => {
+            request_key = Some(value.to_owned());
+            Ok(())
+        }
+        _ => Err(Error::Usage),
+    })?;
+    let sender = sender.ok_or(Error::Usage)?;
+    let from_conversation = from_conversation.ok_or(Error::Usage)?;
+    let text = text.ok_or(Error::Usage)?;
+    let request_key = request_key.unwrap_or_else(|| format!("consult-fu:{}", Uuid::new_v4()));
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
+    let config = store
+        .shared(async |tx| intake::load_config(tx).await)
+        .await?;
+    let (consultation, decision) = consult::follow_up(
+        &store,
+        &config,
+        consultation_id,
+        &request_key,
+        &sender,
+        from_conversation,
+        &text,
+    )
+    .await
+    .map_err(|e| Error::Storage(e.to_string()))?;
+    let out = serde_json::json!({
+        "consultation": consultation,
+        "decision": decision,
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&out).map_err(|e| Error::Storage(e.to_string()))?
+    );
+    Ok(())
+}
+
+async fn consult_answer(id: &str, flags: &[&str]) -> Result<(), Error> {
+    use lina_core::intake;
+    use lina_core::talk::consult::{self, SpecialistReply};
+
+    let consultation_id = Uuid::parse_str(id).map_err(|_| Error::Usage)?;
+    let mut question_id: Option<Uuid> = None;
+    let mut sender: Option<String> = None;
+    let mut from_conversation: Option<Uuid> = None;
+    let mut reply_path: Option<String> = None;
+    let mut request_key: Option<String> = None;
+    parse_pairs(flags, |flag, value| match flag {
+        "--question-id" => {
+            question_id = Some(Uuid::parse_str(value).map_err(|_| Error::Usage)?);
+            Ok(())
+        }
+        "--sender" => {
+            sender = Some(value.to_owned());
+            Ok(())
+        }
+        "--from-conversation" => {
+            from_conversation = Some(Uuid::parse_str(value).map_err(|_| Error::Usage)?);
+            Ok(())
+        }
+        "--reply" => {
+            reply_path = Some(value.to_owned());
+            Ok(())
+        }
+        "--key" => {
+            request_key = Some(value.to_owned());
+            Ok(())
+        }
+        _ => Err(Error::Usage),
+    })?;
+    let question_id = question_id.ok_or(Error::Usage)?;
+    let sender = sender.ok_or(Error::Usage)?;
+    let from_conversation = from_conversation.ok_or(Error::Usage)?;
+    let reply_path = reply_path.ok_or(Error::Usage)?;
+    let raw = std::fs::read_to_string(&reply_path)
+        .map_err(|e| Error::Storage(format!("could not read {reply_path}: {e}")))?;
+    let reply: SpecialistReply =
+        serde_json::from_str(&raw).map_err(|e| Error::Storage(e.to_string()))?;
+    if reply.author.trim() != sender.trim() {
+        return Err(Error::Storage(
+            "reply author must match --sender".to_owned(),
+        ));
+    }
+    let request_key = request_key.unwrap_or_else(|| format!("consult-ans:{}", Uuid::new_v4()));
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
+    let config = store
+        .shared(async |tx| intake::load_config(tx).await)
+        .await?;
+    let (consultation, decision) = consult::answer(
+        &store,
+        &config,
+        consultation_id,
+        question_id,
+        &request_key,
+        from_conversation,
+        &reply,
+    )
+    .await
+    .map_err(|e| Error::Storage(e.to_string()))?;
+    let out = serde_json::json!({
+        "consultation": consultation,
+        "decision": decision,
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&out).map_err(|e| Error::Storage(e.to_string()))?
+    );
+    Ok(())
+}
+
+async fn consult_cancel(id: &str, flags: &[&str]) -> Result<(), Error> {
+    use lina_core::talk::consult;
+
+    let consultation_id = Uuid::parse_str(id).map_err(|_| Error::Usage)?;
+    let mut reason: Option<String> = None;
+    parse_pairs(flags, |flag, value| match flag {
+        "--reason" => {
+            reason = Some(value.to_owned());
+            Ok(())
+        }
+        _ => Err(Error::Usage),
+    })?;
+    let reason = reason.ok_or(Error::Usage)?;
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
+    let consultation = consult::cancel(&store, consultation_id, &reason)
+        .await
+        .map_err(|e| Error::Storage(e.to_string()))?
+        .ok_or_else(|| Error::Storage("open consultation not found".into()))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&consultation).map_err(|e| Error::Storage(e.to_string()))?
+    );
+    Ok(())
+}
+
+async fn consult_status(flags: &[&str]) -> Result<(), Error> {
+    use lina_core::talk::consult;
+
+    let mut id: Option<Uuid> = None;
+    let mut thread: Option<String> = None;
+    parse_pairs(flags, |flag, value| match flag {
+        "--id" => {
+            id = Some(Uuid::parse_str(value).map_err(|_| Error::Usage)?);
+            Ok(())
+        }
+        "--thread" => {
+            thread = Some(value.to_owned());
+            Ok(())
+        }
+        _ => Err(Error::Usage),
+    })?;
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
+    let consultation = store
+        .shared(async |tx| {
+            if let Some(cid) = id {
+                consult::load(tx, cid).await
+            } else if let Some(tk) = thread.as_deref() {
+                consult::load_by_thread(tx, tk).await
+            } else {
+                Ok(None)
+            }
+        })
+        .await?
+        .ok_or_else(|| Error::Storage("consultation not found".into()))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&consultation).map_err(|e| Error::Storage(e.to_string()))?
+    );
+    Ok(())
+}
+
+async fn consult_recheck(id: &str) -> Result<(), Error> {
+    use lina_core::talk::consult;
+
+    let consultation_id = Uuid::parse_str(id).map_err(|_| Error::Usage)?;
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
+    let recheck = consult::recheck_for_current_owner(&store, consultation_id, |_, _| true)
+        .await
+        .map_err(|e| Error::Storage(e.to_string()))?;
+    let out = serde_json::json!({
+        "consultation_id": recheck.consultation_id,
+        "goal_id": recheck.goal_id,
+        "former_owner": recheck.former_owner,
+        "current_owner": recheck.current_owner,
+        "goal_transferred": recheck.goal_transferred,
+        "readable_sources": recheck.readable_sources,
+        "missing_checks": recheck.missing_checks,
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&out).map_err(|e| Error::Storage(e.to_string()))?
+    );
+    Ok(())
+}
+
 async fn intake_eval(flags: &[&str]) -> Result<(), Error> {
     use lina_core::intake::{IntakeConfig, eval};
 
@@ -1522,6 +1965,13 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["intake", "file", agent, flags @ ..] => intake_file(agent, flags).await,
         ["intake", "status", flags @ ..] => intake_status(flags).await,
         ["intake", "eval", flags @ ..] => intake_eval(flags).await,
+        ["consult", "open", specialist, flags @ ..] => consult_open(specialist, flags).await,
+        ["consult", "revise", id, flags @ ..] => consult_revise(id, flags).await,
+        ["consult", "follow-up", id, flags @ ..] => consult_follow_up(id, flags).await,
+        ["consult", "answer", id, flags @ ..] => consult_answer(id, flags).await,
+        ["consult", "cancel", id, flags @ ..] => consult_cancel(id, flags).await,
+        ["consult", "status", flags @ ..] => consult_status(flags).await,
+        ["consult", "recheck", id] => consult_recheck(id).await,
         ["turn", "failure", id] => turn_failure(&owner_client().await?, id).await,
         ["review", "validate", args @ ..] => review_validate(args).await,
         ["review", "score", args @ ..] => review_score(args).await,
