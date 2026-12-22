@@ -9,7 +9,7 @@
 //! - Deferred to Moirai research & `#1954`: prompt and intensity tuning, experience-dependent
 //!   reading (`#2166`), and live conversation wiring (`serve.rs` stays `Disabled`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, TimeDelta, TimeZone as _, Timelike as _, Utc};
 use chrono_tz::Tz;
@@ -559,8 +559,8 @@ pub async fn fire_due_timers(
 enum PreparedContext {
     Ready {
         prior_bond_revision: i32,
+        prior_held_revisions: BTreeMap<Uuid, i32>,
         source_turn_id: Option<Uuid>,
-        held_ids: BTreeSet<Uuid>,
         input_json: String,
     },
     Withdrawn,
@@ -571,19 +571,31 @@ enum CommitAbort {
     Withdraw,
 }
 
-fn build_held_inputs(notes: &[InnerNoteRecord]) -> (Vec<HeldLineInput>, BTreeSet<Uuid>) {
+fn is_active_held_note(note: &InnerNoteRecord) -> bool {
+    note.state == InnerState::Held && !note.let_go && !note.held.trim().is_empty()
+}
+
+fn build_held_inputs(notes: &[InnerNoteRecord]) -> (Vec<HeldLineInput>, BTreeMap<Uuid, i32>) {
     let mut lines = Vec::new();
-    let mut ids = BTreeSet::new();
+    let mut revs = BTreeMap::new();
     for note in notes {
-        if note.state == InnerState::Held && !note.let_go && !note.held.trim().is_empty() {
-            ids.insert(note.note_id);
+        if is_active_held_note(note) {
+            revs.insert(note.note_id, note.revision);
             lines.push(HeldLineInput {
                 note_id: note.note_id,
                 held: note.held.clone(),
             });
         }
     }
-    (lines, ids)
+    (lines, revs)
+}
+
+fn held_note_revisions(notes: &[InnerNoteRecord], exclude: Option<Uuid>) -> BTreeMap<Uuid, i32> {
+    notes
+        .iter()
+        .filter(|note| Some(note.note_id) != exclude && is_active_held_note(note))
+        .map(|note| (note.note_id, note.revision))
+        .collect()
 }
 
 async fn prepare_context(
@@ -599,7 +611,7 @@ async fn prepare_context(
             let persona = bonds::read_persona(tx).await?;
             let bond_state = bonds::read(tx, agent, person_id, now).await?;
             let notes = inner::list_for_person(tx, person_id).await?;
-            let (held_notes, held_ids) = build_held_inputs(&notes);
+            let (held_notes, prior_held_revisions) = build_held_inputs(&notes);
 
             let (source_turn_id, recent_messages, event) = match &job.source {
                 InnerSource::Message {
@@ -692,8 +704,8 @@ async fn prepare_context(
 
             Ok(PreparedContext::Ready {
                 prior_bond_revision: bond_state.revision,
+                prior_held_revisions,
                 source_turn_id,
-                held_ids,
                 input_json,
             })
         })
@@ -722,18 +734,24 @@ pub async fn run_once(
         return Ok(StepOutcome::Idle);
     };
 
-    let (prior_bond_revision, source_turn_id, held_ids, input_json) =
+    let (prior_bond_revision, prior_held_revisions, source_turn_id, input_json) =
         match prepare_context(store, agent, person_id, &job, now, config).await? {
             PreparedContext::Withdrawn => {
                 return Ok(StepOutcome::Withdrawn { job_id: job.job_id });
             }
             PreparedContext::Ready {
                 prior_bond_revision,
+                prior_held_revisions,
                 source_turn_id,
-                held_ids,
                 input_json,
-            } => (prior_bond_revision, source_turn_id, held_ids, input_json),
+            } => (
+                prior_bond_revision,
+                prior_held_revisions,
+                source_turn_id,
+                input_json,
+            ),
         };
+    let held_ids: BTreeSet<Uuid> = prior_held_revisions.keys().copied().collect();
 
     let system = appraisal_system_prompt();
     let answer = client
@@ -833,8 +851,9 @@ pub async fn run_once(
                 }
             };
 
-            // Acquire the bond advisory lock and validate the prior bond revision unconditionally
-            // (including null-kind appraisals) before releasing held notes or applying a bond event.
+            // Acquire the bond advisory lock and validate both prior bond revision and held-note
+            // revisions unconditionally (including null-kind appraisals, whose correction leaves
+            // bond revision unchanged) before releasing held notes or applying a bond event.
             bonds::lock_pair(tx, person_id).await?;
             let current_bond = bonds::read(tx, agent, person_id, now).await?;
             if current_bond.revision != prior_bond_revision {
@@ -842,9 +861,19 @@ pub async fn run_once(
                     reason: "prior bond state changed during appraisal".to_owned(),
                 }));
             }
+            let current_notes = inner::list_for_person(tx, person_id).await?;
+            if held_note_revisions(&current_notes, Some(note_id)) != prior_held_revisions {
+                return Ok(Err(CommitAbort::Retry {
+                    reason: "held inner notes changed during appraisal".to_owned(),
+                }));
+            }
 
             for release_id in &validated.let_go_ids {
-                inner::let_go(tx, *release_id, Some(now)).await?;
+                if !inner::let_go(tx, *release_id, Some(now)).await? {
+                    return Ok(Err(CommitAbort::Retry {
+                        reason: "held inner note changed before release".to_owned(),
+                    }));
+                }
             }
 
             let bond_entry_id = if let Some(kind) = validated.kind {

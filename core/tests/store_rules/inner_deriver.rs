@@ -2096,4 +2096,178 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
         .expect("still hurt after one easing step");
     assert_eq!(mood.name, MoodName::Hurt);
     assert_eq!(mood.strength, MoodStrength::Moderate);
+
+    // 9. Explicit correction of a prior null-kind held note (leaving bond revision unchanged)
+    // forces an in-flight appraisal that read that held note to abort and retry.
+    let held_t = t0 + TimeDelta::hours(6);
+    let held_alpha = AgentId::new("held_alpha");
+    seed_agent(&owner, "held_alpha", "Calm helper.").await;
+    let held_conv = seed_conv(&owner, "held_alpha", "owner", "app").await;
+    let (h1_msg, h1_rev, _) = seed_turn_and_msg(
+        &owner,
+        "held_alpha",
+        "owner",
+        held_conv,
+        "hn-1",
+        "complete",
+        "owner",
+        "Okay.",
+        json!({}),
+        held_t,
+    )
+    .await;
+    let (h2_msg, h2_rev, _) = seed_turn_and_msg(
+        &owner,
+        "held_alpha",
+        "owner",
+        held_conv,
+        "hn-2",
+        "complete",
+        "owner",
+        "Any news?",
+        json!({}),
+        held_t + TimeDelta::seconds(1),
+    )
+    .await;
+    inner_deriver::enqueue_event(
+        &store,
+        &held_alpha,
+        &NewDeriverJob {
+            person_id: OWNER_PERSON_ID.to_owned(),
+            episode_key: "msg:hn-1".to_owned(),
+            source: InnerSource::Message {
+                message_id: h1_msg,
+                revision: h1_rev,
+            },
+            event_kind: DeriverEventKind::Message,
+            occurred_at: held_t,
+            observed_on: held_t.date_naive(),
+            due_at: held_t,
+            max_attempts: 3,
+        },
+    )
+    .await
+    .unwrap();
+    let held_seed_magpie = Magpie::start(vec![Reply::Stream(
+        vec![r#"{"kind":null,"felt":"briefly unsure","plain_unsaid":"That sounded terse.","held":"wondering about the abrupt pause"}"#.into()],
+        Some(usage(0.0002)),
+    )]);
+    let held_seed_client = mock_world_client(&held_seed_magpie, store.clone());
+    assert!(matches!(
+        inner_deriver::run_once(
+            &store,
+            Some(&held_seed_client),
+            &held_alpha,
+            OWNER_PERSON_ID,
+            held_t,
+            cfg,
+        )
+        .await
+        .unwrap(),
+        StepOutcome::Committed { kind: None, .. }
+    ));
+    let bond_before_held_race = store
+        .scoped(&held_alpha, async |tx| {
+            bonds::read(tx, &held_alpha, OWNER_PERSON_ID, held_t).await
+        })
+        .await
+        .unwrap();
+
+    inner_deriver::enqueue_event(
+        &store,
+        &held_alpha,
+        &NewDeriverJob {
+            person_id: OWNER_PERSON_ID.to_owned(),
+            episode_key: "msg:hn-2".to_owned(),
+            source: InnerSource::Message {
+                message_id: h2_msg,
+                revision: h2_rev,
+            },
+            event_kind: DeriverEventKind::Message,
+            occurred_at: held_t + TimeDelta::seconds(1),
+            observed_on: held_t.date_naive(),
+            due_at: held_t + TimeDelta::seconds(1),
+            max_attempts: 3,
+        },
+    )
+    .await
+    .unwrap();
+    let (h_release, h_gate) = std::sync::mpsc::channel();
+    let held_race_magpie = Magpie::start(vec![Reply::Gated(
+        vec![r#"{"kind":null,"felt":"still uneasy after the pause","plain_unsaid":"Maybe I misread it.","held":""}"#.into()],
+        h_gate,
+    )]);
+    let held_race_client = mock_world_client(&held_race_magpie, store.clone());
+    let store_for_held = store.clone();
+    let held_alpha_task = held_alpha.clone();
+    let held_run_t = held_t + TimeDelta::seconds(2);
+    let held_task = tokio::spawn(async move {
+        inner_deriver::run_once(
+            &store_for_held,
+            Some(&held_race_client),
+            &held_alpha_task,
+            OWNER_PERSON_ID,
+            held_run_t,
+            cfg,
+        )
+        .await
+    });
+    let h_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while held_race_magpie.requests().is_empty() {
+        assert!(
+            std::time::Instant::now() < h_deadline,
+            "timed out waiting for gated held-note appraisal call"
+        );
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        held_race_magpie.requests()[0]
+            .body
+            .to_string()
+            .contains("wondering about the abrupt pause")
+    );
+    let corrected = inner_deriver::withdraw_for_correction(
+        &store,
+        &held_alpha,
+        OWNER_PERSON_ID,
+        Some(CorrectionTarget::Message { message_id: h1_msg }),
+        held_run_t,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        corrected,
+        CorrectionOutcome::Withdrawn {
+            notes: 1,
+            jobs: 1,
+            timers: 0,
+            bond_events: 0,
+        }
+    );
+    let bond_after_corr = store
+        .scoped(&held_alpha, async |tx| {
+            bonds::read(tx, &held_alpha, OWNER_PERSON_ID, held_run_t).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(bond_after_corr.revision, bond_before_held_race.revision);
+    h_release.send(()).unwrap();
+    let held_race_res = held_task.await.unwrap().unwrap();
+    assert!(matches!(
+        held_race_res,
+        StepOutcome::Refused {
+            job_state: Some(JobState::Queued),
+            ref reason,
+            ..
+        } if reason == "held inner notes changed during appraisal"
+    ));
+    let surviving_notes = store
+        .scoped(&held_alpha, async |tx| {
+            inner::list_for_person(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap();
+    assert!(surviving_notes.iter().all(
+        |n| !matches!(n.source, InnerSource::Message { message_id, .. } if message_id == h2_msg)
+    ));
 }
