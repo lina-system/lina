@@ -16,8 +16,10 @@ pub mod spend;
 pub mod words;
 pub mod write_grant;
 
+pub use ask::grant::ApprovalRef;
 #[cfg(feature = "test-tools")]
-pub use ask::grant::{ApprovalRef, grant as test_call_grant, take as test_call_grant_take};
+pub use ask::grant::{grant as test_call_grant, take as test_call_grant_take};
+pub use ask::todo::content_version;
 pub use pairing::{
     Pairing, PairingId, pairing_active, pairing_by_token, pairing_redeem, pairing_remove,
     pairing_start, pairing_still_active, pairings,

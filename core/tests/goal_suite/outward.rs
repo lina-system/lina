@@ -477,3 +477,20 @@ async fn the_card_shows_what_the_act_would_send_with_its_secrets_masked() {
         "{material}"
     );
 }
+
+#[tokio::test]
+async fn reopening_an_approved_outward_card_revokes_its_unused_grant() {
+    let (_db, s) = store("outward_reopen_revokes").await;
+    let (_, _, task) = one_task(&s).await;
+    let (_, run, claim) = running(&s, task, "Tell the vendor.").await;
+    let todo = card(ask(&s, run, claim, &draft()).await);
+    approve(&s, todo, "approve").await;
+
+    let reopened = shared(&s, async |tx| goals::todo_reopen(tx, TodoId(todo)).await).await;
+    assert_eq!(reopened, goals::Reopened::Open);
+    assert_eq!(
+        ask(&s, run, claim, &draft()).await,
+        Some(Begun::Wait { todo: TodoId(todo) })
+    );
+    assert!(acts(&s, task).await.is_empty());
+}

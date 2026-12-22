@@ -56,7 +56,7 @@ impl Owner {
         })
     }
 
-    fn anybody(&self) -> bool {
+    pub(super) fn anybody(&self) -> bool {
         !self.login.is_empty()
     }
 

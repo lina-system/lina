@@ -48,11 +48,32 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/NotOwnerDevice'}
         default: {$ref: '#/components/responses/ErrorResponse'}
+  /decisions:
+    get:
+      operationId: listDecisions
+      description: List recorded permission decisions, including ordinary allowed actions and approval answers (lina#2213, #586).
+      parameters:
+        - {name: agent, in: query, required: false, schema: {type: string}}
+        - {name: conversation, in: query, required: false, schema: {type: string, format: uuid}}
+        - {name: kind, in: query, required: false, schema: {type: string, enum: [kept, undone, removed, refused, act, routine, withdrawn, approval_answer, allowed]}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DecisionsView'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /decisions/{id}:
+    get:
+      operationId: getDecision
+      parameters: [{name: id, in: path, required: true, schema: {type: integer, format: int64}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Decision'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
   /decisions/{id}/undo:
     post:
       operationId: undoDecision
       parameters: [{name: id, in: path, required: true, schema: {type: integer, format: int64}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Undone'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /approvals/check:
+    post:
+      operationId: checkApproval
+      description: Check a specific authenticated approval answer against the current action, target, revision, and optional standing decision. When consume is true, marks the grant used once and records an allowed decision row atomically (lina#2213).
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ApprovalCheckRequest'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ApprovalCheckResult'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
   /connections:
     get: {operationId: getConnections, responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ConnectionsView'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}}
   /pairings:
@@ -123,6 +144,53 @@ components:
     OAuthCancelled: {type: object, required: [flow_id, status], properties: {flow_id: {type: string}, status: {type: string}}}
     OAuthRevoked: {type: object, required: [grant_id, revoked], properties: {grant_id: {type: string}, revoked: {type: boolean}}}
     Undone: {type: object, additionalProperties: false, required: [decision, undone_by], properties: {decision: {type: integer, format: int64}, undone_by: {type: integer, format: int64}}}
+    Decision:
+      type: object
+      additionalProperties: false
+      required: [id, agent, conversation_id, kind, what, choice, evidence, standing, at, spent_by]
+      properties:
+        id: {type: integer, format: int64}
+        agent: {type: string}
+        conversation_id: {type: string, format: uuid, nullable: true}
+        kind: {type: string, enum: [kept, undone, removed, refused, act, routine, withdrawn, approval_answer, allowed]}
+        what: {type: string}
+        choice: {type: string}
+        evidence: {type: object, additionalProperties: true}
+        standing: {type: boolean}
+        at: {type: integer}
+        spent_by: {type: integer, format: int64, nullable: true}
+    DecisionsView:
+      type: object
+      additionalProperties: false
+      required: [decisions]
+      properties:
+        decisions: {type: array, items: {$ref: '#/components/schemas/Decision'}}
+    ApprovalCheckRequest:
+      type: object
+      additionalProperties: false
+      required: [card_id, answer_id, action, target, revision]
+      properties:
+        card_id: {type: string, format: uuid}
+        answer_id: {type: integer, format: int64}
+        action: {type: string}
+        target: {type: string}
+        revision: {type: string}
+        decision_id: {type: integer, format: int64}
+        consume: {type: boolean}
+    ApprovalCheckResult:
+      type: object
+      additionalProperties: false
+      required: [allowed, consumed, card_id, answer_id, action, target, revision, decision_id, allowed_decision_id]
+      properties:
+        allowed: {type: boolean}
+        consumed: {type: boolean}
+        card_id: {type: string, format: uuid}
+        answer_id: {type: integer, format: int64}
+        action: {type: string}
+        target: {type: string}
+        revision: {type: string}
+        decision_id: {type: integer, format: int64, nullable: true}
+        allowed_decision_id: {type: integer, format: int64, nullable: true}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     PairingRequest: {type: object, required: [name], properties: {name: {type: string}}}
     PairingStarted: {type: object, additionalProperties: false, required: [ok, id, name, code, expires_in], properties: {ok: {type: boolean}, id: {type: string, format: uuid}, name: {type: string}, code: {type: string}, expires_in: {type: integer}}}

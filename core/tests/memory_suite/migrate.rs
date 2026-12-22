@@ -532,6 +532,24 @@ async fn approval_answers_preserve_existing_grants_and_decision_access() {
 }
 
 #[tokio::test]
+async fn allowed_decisions_migration_preserves_rows_and_excludes_allowed_from_standing() {
+    let (store, c) = store_below(&number_of("_approval_allowed_decisions.sql")).await;
+    batch! { c, "INSERT INTO permissions.decisions (agent_id, kind, what, choice) VALUES ('alpha','refused','fixture','refused')" };
+    let before: i64 = q1! { c, "SELECT count(*) FROM permissions.standing_decisions WHERE kind='refused' AND what='fixture'" };
+    assert_eq!(before, 1);
+    for _ in 0..2 {
+        store.migrate("lina");
+    }
+    batch! { c, "INSERT INTO permissions.decisions (agent_id, kind, what, choice, evidence) VALUES ('alpha','allowed','echo ok','allowed','{\"rule\":\"policy.bash.allowed\"}')" };
+    let (all_allowed, standing_allowed, standing_refused): (i64, i64, i64) = (
+        q1! { c, "SELECT count(*) FROM permissions.decisions WHERE kind='allowed'" },
+        q1! { c, "SELECT count(*) FROM permissions.standing_decisions WHERE kind='allowed'" },
+        q1! { c, "SELECT count(*) FROM permissions.standing_decisions WHERE kind='refused' AND what='fixture'" },
+    );
+    assert_eq!((all_allowed, standing_allowed, standing_refused), (1, 0, 1));
+}
+
+#[tokio::test]
 async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_dropped_objects() {
     let store = support::unmigrated();
     let c = connect_pg(&store.owner_dsn("lina")).await;
