@@ -89,9 +89,80 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 Some(State::Done) => ensure!(nonblank(&arguments.line), "ending the goal needs a line: one sentence for the person on what now stands"),
                 _ => {}
             }
-            Ok(ctx.tx(async |tx| set(tx, &ctx.agent, ctx.turn, ctx.conv, &arguments).await).await)
+            Ok(run_goal_set(&ctx, &arguments).await)
         },
     );
+}
+
+async fn validate_updates(
+    tx: &Transaction<'_>,
+    agent: &crate::store::AgentId,
+    conv: Uuid,
+    args: &Arguments,
+) -> Result<(Goal, bool), ToolErr> {
+    let goal = conv_goal(tx, conv).await?;
+    // Validate title, area, and state transitions before any write so a partial update does not stick on refusal.
+    if let Some(title) = args.title.as_deref() {
+        ensure_no_internal_refs(tx, agent, conv, Some(goal.id), &[("title", title)]).await?;
+    }
+    let area_changed = match args.area.as_deref() {
+        Some(area) => {
+            let known = goals::area_repos(tx).await?;
+            ensure!(known.iter().any(|o| o == area), unknown_area(area, &known));
+            let cur: Option<String> = tx.query_one(NOW, &[&goal.id.0]).await?.get(0);
+            cur.as_deref() != Some(area)
+        }
+        None => false,
+    };
+    if area_changed && goal.state != "open" {
+        return state_refusal(&goal);
+    }
+    match &args.state {
+        Some(State::Stopped) if goal.state != "open" => return state_refusal(&goal),
+        Some(State::Open) if goal.state != "stopped" => return state_refusal(&goal),
+        Some(State::Done) => check_end(tx, &goal).await?,
+        _ => {}
+    }
+    Ok((goal, area_changed))
+}
+
+async fn run_goal_set(ctx: &Ctx, args: &Arguments) -> Value {
+    if !matches!(args.state, Some(State::Done)) {
+        return ctx
+            .tx(async |tx| set(tx, &ctx.agent, ctx.turn, ctx.conv, args, None).await)
+            .await;
+    }
+    let mut preflight_refusal = None;
+    let loaded = ctx
+        .store
+        .scoped(&ctx.agent, async |tx| {
+            let goal = match validate_updates(tx, &ctx.agent, ctx.conv, args).await {
+                Ok((goal, _)) => goal,
+                Err(ToolErr::Refusal(v)) => {
+                    preflight_refusal = Some(v);
+                    return Ok(None);
+                }
+                Err(ToolErr::Store(e)) => return Err(e),
+            };
+            let targets = goals::recheck::targets(tx, goal.id).await?;
+            Ok(Some(targets))
+        })
+        .await;
+    let targets = match (loaded, preflight_refusal) {
+        (_, Some(v)) => return v,
+        (Ok(Some(targets)), None) => targets,
+        (Ok(None), None) => unreachable!("preflight returned None without refusal"),
+        (Err(e), None) => return super::store_err(e),
+    };
+    if targets.is_empty() {
+        return ctx
+            .tx(async |tx| set(tx, &ctx.agent, ctx.turn, ctx.conv, args, None).await)
+            .await;
+    }
+    // Perform live HTTP GETs outside any DB transaction so events::LOCK is never held over network I/O.
+    let observed = goals::recheck::read_all(&targets, goals::recheck::read_http).await;
+    ctx.tx(async |tx| set(tx, &ctx.agent, ctx.turn, ctx.conv, args, Some(&observed)).await)
+        .await
 }
 
 async fn check_end(tx: &Transaction<'_>, goal: &Goal) -> Result<(), ToolErr> {
@@ -128,30 +199,35 @@ async fn set(
     turn: Uuid,
     conv: Uuid,
     args: &Arguments,
+    observed: Option<&[(goals::DeliveryTarget, goals::DeliveryReadResult)]>,
 ) -> Result<Value, ToolErr> {
-    let goal = conv_goal(tx, conv).await?;
-    // Validate title, area, and state transitions before any write so a partial update does not stick on refusal.
-    if let Some(title) = args.title.as_deref() {
-        ensure_no_internal_refs(tx, agent, conv, Some(goal.id), &[("title", title)]).await?;
-    }
-    let area_changed = match args.area.as_deref() {
-        Some(area) => {
-            let known = goals::area_repos(tx).await?;
-            ensure!(known.iter().any(|o| o == area), unknown_area(area, &known));
-            let cur: Option<String> = tx.query_one(NOW, &[&goal.id.0]).await?.get(0);
-            cur.as_deref() != Some(area)
+    let (goal, area_changed) = validate_updates(tx, agent, conv, args).await?;
+    let confirmed = if matches!(args.state, Some(State::Done)) {
+        match observed {
+            Some(observed) => {
+                match goals::recheck::record_and_evaluate(tx, goal.id, observed).await? {
+                    goals::RecheckEvaluated::AllConfirmed(confirmed) => Some(confirmed),
+                    // ToolErr::Refusal commits via scoped_tx so the persisted observation survives restart.
+                    goals::RecheckEvaluated::Blocked { summary, .. } => return refuse(summary),
+                    goals::RecheckEvaluated::Stale => {
+                        return refuse(
+                            "The goal's delivery check targets changed while rechecking. Call goal_set again.",
+                        );
+                    }
+                }
+            }
+            None => {
+                if !goals::recheck::targets(tx, goal.id).await?.is_empty() {
+                    return refuse(
+                        "The goal's delivery check targets changed while closing. Call goal_set again.",
+                    );
+                }
+                None
+            }
         }
-        None => false,
+    } else {
+        None
     };
-    if area_changed && goal.state != "open" {
-        return state_refusal(&goal);
-    }
-    match &args.state {
-        Some(State::Stopped) if goal.state != "open" => return state_refusal(&goal),
-        Some(State::Open) if goal.state != "stopped" => return state_refusal(&goal),
-        Some(State::Done) => check_end(tx, &goal).await?,
-        _ => {}
-    }
     let mut answer = json!({});
     if let Some(area) = args.area.as_deref() {
         if area_changed && !goals::goal_area(tx, goal.id, area).await? {
@@ -206,7 +282,13 @@ async fn set(
             check_end(tx, &goal).await?;
             let line = one_line(args.line.as_deref().unwrap_or_default());
             let (w, f) = (&args.worked, &args.failed);
-            if !goals::goal_done(tx, goal.id, Some(&line), w, f).await? {
+            let closed = match confirmed.as_ref() {
+                Some(confirmed) => {
+                    goals::goal_done_rechecked(tx, goal.id, Some(&line), w, f, confirmed).await?
+                }
+                None => goals::goal_done(tx, goal.id, Some(&line), w, f).await?,
+            };
+            if !closed {
                 check_end(tx, &goal).await?;
                 return state_refusal(&goal);
             }

@@ -144,7 +144,9 @@ const CODE_CHECKING: &str =
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.state = 'checking' AND t.kind = 'code' AND r.head ~ $1
     AND NOT EXISTS (SELECT FROM goals.run_checks c WHERE c.run_id = r.run_id
-        AND c.observation IS NULL AND c.deadline > statement_timestamp())
+        AND (c.observation IS NULL
+             OR (c.observation->>'kind' = 'all' AND c.observation->'observations' @> '[null]'::jsonb))
+        AND c.deadline > statement_timestamp())
     ORDER BY r.state_at";
 /// The run must still be waiting for this verdict on this head: a verdict worked out before the run was stopped, taken
 /// over or ended again never lands.

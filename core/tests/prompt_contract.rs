@@ -78,6 +78,7 @@ const ALLOWED_GOAL_TOOLS: &[&str] = &[
     "open",
     "plan",
     "report",
+    "rule",
     "run_note",
     "search",
     "secrets",

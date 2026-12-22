@@ -111,22 +111,34 @@ fn check(
             "{ended}: done_when needs review by the goal session"
         ));
     };
-    let observation = match (evidence, &condition) {
-        (Evidence::Ready(reading), _) => Observation::Node(reading),
-        (_, Condition::NonemptyFiles(_)) => Observation::Uploads {
-            named: &rr.artifacts,
-            bytes: uploaded,
-        },
-        (_, Condition::Command { .. }) => {
-            Observation::Unavailable("no command result from the node")
-        }
-        (_, Condition::File { .. }) => {
-            Observation::Unavailable("no file observation from the node")
-        }
-        (_, Condition::Url { .. }) => Observation::Unavailable("no GET response from the node"),
-        (_, Condition::ForgeChecks(_)) => Observation::Unavailable("no Forge checks for this run"),
+    let outcome = if let (Evidence::ReadyAll(readings), Condition::All(_)) = (evidence, &condition)
+    {
+        let obs: Vec<_> = readings.iter().map(Observation::Node).collect();
+        check::evaluate(&condition, &Observation::All(&obs))
+    } else {
+        let observation = match (evidence, &condition) {
+            (Evidence::Ready(reading), _) => Observation::Node(reading),
+            (_, Condition::NonemptyFiles(_)) => Observation::Uploads {
+                named: &rr.artifacts,
+                bytes: uploaded,
+            },
+            (_, Condition::Command { .. }) => {
+                Observation::Unavailable("no command result from the node")
+            }
+            (_, Condition::File { .. }) => {
+                Observation::Unavailable("no file observation from the node")
+            }
+            (_, Condition::Url { .. }) => Observation::Unavailable("no GET response from the node"),
+            (_, Condition::ForgeChecks(_)) => {
+                Observation::Unavailable("no Forge checks for this run")
+            }
+            (_, Condition::All(_)) => {
+                Observation::Unavailable("no check observations from the node")
+            }
+        };
+        check::evaluate(&condition, &observation)
     };
-    match check::evaluate(&condition, &observation) {
+    match outcome {
         check::Outcome::Passed => Found::Proven,
         check::Outcome::Failed(why) => Found::Rejected(format!("{ended}: {why}")),
         check::Outcome::Unavailable(why) => Found::Unverified(format!("{ended}: {why}")),
@@ -135,21 +147,66 @@ fn check(
 
 pub(super) fn with_branch_check(found: Found, spec: &str, evidence: &Evidence) -> Found {
     if let Found::Unverified(cause) = &found
-        && let Evidence::Ready(reading) = evidence
         && let Ok(Some(condition)) = check::parse_condition(spec)
     {
-        return match check::evaluate(&condition, &Observation::Node(reading)) {
-            check::Outcome::Failed(why) => Found::Rejected(why),
-            check::Outcome::Unavailable(why) => Found::Unverified(format!("{cause}. {why}")),
-            check::Outcome::Passed => match reading {
-                check::Reading::OfflineCommand { reason, .. } => {
-                    Found::Unverified(format!("{cause}. {reason}"))
-                }
-                _ => found,
-            },
+        let outcome = match evidence {
+            Evidence::Ready(reading) => {
+                Some(check::evaluate(&condition, &Observation::Node(reading)))
+            }
+            Evidence::ReadyAll(readings) => {
+                let obs: Vec<_> = readings.iter().map(Observation::Node).collect();
+                Some(check::evaluate(&condition, &Observation::All(&obs)))
+            }
+            _ => None,
         };
+        if let Some(outcome) = outcome {
+            return match outcome {
+                check::Outcome::Failed(why) => Found::Rejected(why),
+                check::Outcome::Unavailable(why) => Found::Unverified(format!("{cause}. {why}")),
+                check::Outcome::Passed => match evidence {
+                    Evidence::Ready(check::Reading::OfflineCommand { reason, .. }) => {
+                        Found::Unverified(format!("{cause}. {reason}"))
+                    }
+                    _ => found,
+                },
+            };
+        }
     }
     found
+}
+
+async fn upload_mismatch(
+    tx: &Transaction<'_>,
+    run: RunId,
+    spec: &str,
+    evidence: &Evidence,
+) -> Result<Option<String>, StoreError> {
+    let Ok(Some(condition)) = check::parse_condition(spec) else {
+        return Ok(None);
+    };
+    let pairs: Vec<(&Condition, &check::Reading)> = match (&condition, evidence) {
+        (Condition::File { .. }, Evidence::Ready(reading)) => vec![(&condition, reading)],
+        (Condition::All(items), Evidence::ReadyAll(readings)) => {
+            items.iter().zip(readings).collect()
+        }
+        _ => return Ok(None),
+    };
+    for (item, reading) in pairs {
+        if let (Condition::File { path, .. }, check::Reading::File { sha256, .. }) = (item, reading)
+            && let Some(file) = goals::artifact(tx, run, path).await?
+            && !file
+                .sha256
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+                .eq_ignore_ascii_case(sha256)
+        {
+            return Ok(Some(format!(
+                "the uploaded {path} differs from the checked file"
+            )));
+        }
+    }
+    Ok(None)
 }
 
 /// A kit whose proof the core reruns on the uploads of a run every other check proves.
@@ -412,17 +469,9 @@ async fn one_opt(
             // The worker can change a file between upload and observation. A check of a
             // private file is valid, but must never certify different bytes under its name.
             let found = if found == Found::Proven
-                && let Evidence::Ready(check::Reading::File { sha256, .. }) = &evidence
-                && let Ok(Some(Condition::File { path, .. })) = check::parse_condition(spec)
-                && let Some(file) = goals::artifact(tx, run, &path).await?
-                && !file
-                    .sha256
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>()
-                    .eq_ignore_ascii_case(sha256)
+                && let Some(why) = upload_mismatch(tx, run, spec, &evidence).await?
             {
-                Found::Rejected(format!("the uploaded {path} differs from the checked file"))
+                Found::Rejected(why)
             } else {
                 found
             };

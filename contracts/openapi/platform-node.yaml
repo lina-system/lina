@@ -903,7 +903,7 @@ components:
       properties:
         check_id: {type: string, format: uuid}
         deadline: {type: integer, format: int64, description: Unix time in seconds.}
-        spec: {type: string, description: The validated command or file or URL condition as a JSON string.}
+        spec: {type: string, description: The validated command, file, URL, or all check condition as a JSON string.}
         fingerprint: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the UTF-8 spec.}
         head: {type: string, nullable: true}
     CheckSubmission:
@@ -914,6 +914,7 @@ components:
         check_id: {type: string, format: uuid}
         fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
         head: {type: string, nullable: true}
+        index: {type: integer, minimum: 0, description: Zero-based slot index when the request spec is an all check. Omit for a single check.}
         observation:
           oneOf:
             - type: object

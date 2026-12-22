@@ -859,7 +859,7 @@ components:
         task_id: {type: string, format: uuid, nullable: true}
         conversation_id: {type: string, format: uuid, nullable: true}
         due: {type: string, format: date, nullable: true}
-        task: {type: object, additionalProperties: false, required: [n, purpose, done_when, after, branch_holder, owner_branch, runs], properties: {n: {type: integer}, purpose: {type: string, nullable: true}, done_when: {type: string}, after: {type: array, items: {type: integer}}, branch_holder: {type: string, enum: [run, owner]}, owner_branch: {$ref: '#/components/schemas/OwnerBranch'}, runs: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
+        task: {type: object, additionalProperties: false, required: [n, purpose, done_when, after, branch_holder, owner_branch, runs], properties: {n: {type: integer}, purpose: {type: string, nullable: true}, done_when: {type: string}, after: {type: array, items: {type: integer}}, branch_holder: {type: string, enum: [run, owner]}, owner_branch: {$ref: '#/components/schemas/OwnerBranch'}, delivery_check: {description: 'Latest live delivery-time check for a mutable URL task marked at_delivery; null when absent or not applicable.', nullable: true, oneOf: [{$ref: '#/components/schemas/DeliveryCheck'}, {enum: [null]}]}, runs: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
     TodoItem:
       type: object
       additionalProperties: false
@@ -932,6 +932,25 @@ components:
         done: {type: boolean}
         requested_at: {type: integer, format: int64}
         confirmed_at: {type: integer, format: int64, nullable: true}
+    DeliveryCheck:
+      type: object
+      additionalProperties: false
+      required: [run, status, last_observation, last_observed_at, attempted_at, reason]
+      properties:
+        run: {type: string, format: uuid}
+        status: {type: string, enum: [confirmed, mismatch, unconfirmed]}
+        last_observation:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [kind, status, body_matches]
+          properties:
+            kind: {type: string, enum: [get]}
+            status: {type: integer}
+            body_matches: {type: boolean}
+        last_observed_at: {type: integer, format: int64, nullable: true}
+        attempted_at: {type: integer, format: int64}
+        reason: {type: string, nullable: true}
     StartedRuntime:
       type: object
       additionalProperties: false

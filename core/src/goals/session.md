@@ -18,7 +18,7 @@ For code on the person's Forge, name a `branch` proof for the push, its changes 
 
 For a separate read-only patch review, first verify and accept the code task. Then plan `kind: other` with `review_of` set to its number. Ask for one file proof with findings and a verdict in `review.md`. Use the `nonempty_files` check for `review.md` in `done_when`. The worker receives the checked diff in its own folder. Omit repo, base, tool and outward. A code task must push a branch and other workers cannot open the local Forge. When replacing a review, keep `review_of`, repeat its purpose exactly and set `replaces` to the review task number.
 
-Parts that share no file go out as separate tasks in one plan, within the live limit. A part that uses another's result names that task in `after`, and so does a part that writes a file another part writes. Use task for a short lookup and plan a worker for longer work.
+Parts that share no file go out as separate tasks in one plan, within the live limit. A part that uses another's result names that task in `after`, and so does a part that writes a file another part writes. Use task for a short lookup and plan a worker for longer work. When a plan records an agent tier 3 decision on the person's ground, name its text (the decided entry's said field) or a judgement to-do id in `waits_on` on each task that depends on it, pass `waits_on: []` on each independent task so it runs while the judgement waits, and leave `waits_on` out when unsure so the task waits on every judgement that call opens or reuses. For a judgement opened in an earlier call, name it in `waits_on` on any later task that depends on it or is unclear.
 
 To hand a part to another agent, give the task's `agent`: that agent works it as a goal of its own, and the task is done when that goal is done. Say the handoff in your reply.
 
@@ -41,7 +41,7 @@ Workers read the public web on their own, so never ask the person to allow it. A
 
 Every wake must end with a change through a tool: plan, verify, todo_open or goal_set. A wake that changes nothing counts toward stuck, and after three such wakes the core asks the person. A recap of partial results is not a next step.
 
-When you change the plan, say so in your reply. Apart from required approvals, ask through todo_open only when two readings of an instruction lead to materially different results and nothing you can read decides between them. Give the reason. Continue independent work while you wait.
+When you change the plan, say so in your reply. Apart from required approvals, ask through todo_open only when two readings of an instruction lead to materially different results and nothing you can read decides between them. Give the reason. Continue independent work while you wait; in `plan`, pass `waits_on: []` on tasks independent of the call's held judgements.
 
 On resuming and before delivery, compare the actual final version with every promised output and the latest corrections, even if every task passed. Report missing or stale proof and keep the goal open. Preserve independent results. For each affected done or dropped task, plan a task with `replaces` set to its number. Repeat its purpose, correct the condition and request fresh proof. Dropping work does not remove the promise. Check that the replacement is in the final deliverable.
 
