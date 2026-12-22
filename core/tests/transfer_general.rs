@@ -1789,3 +1789,1081 @@ async fn restricted_after_acceptance() {
 async fn limited_changes_after_acceptance() {
     exercise("transfer_limited_after", Case::LimitedAfter).await;
 }
+
+#[tokio::test]
+async fn handoff_review_rechecks_when_inflight_act_turns_unknown() {
+    const ACT_SUMMARY: &str = "Private vendor phone +1-555-0100";
+    const ACT_TIMEOUT: &str = "private timeout body";
+    let db = alpha_db("transfer_act_unknown");
+    db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    db.lina_core(&["agent", "set", "gamma", "--model", "test-model"]);
+    let admin = owner(&db).await;
+    let s = store(&db).await;
+    let a = AgentId::new("alpha");
+    let goal = s
+        .scoped(&a, async |tx| {
+            let to = handoff::taker(tx, &a).await?.unwrap();
+            handoff::hand(
+                tx,
+                &to,
+                handoff::Handed {
+                    title: GoalTitle::parse("Organize snacks").unwrap(),
+                    direction: "Prepare a menu",
+                    purpose: Some("meeting"),
+                    area: None,
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .0;
+
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let mut gates = std::iter::once(gate);
+    let mut n = 0;
+    let model = Magpie::concurrent(move |r| {
+        if let Some(reply) = source_facts(r) {
+            return reply;
+        }
+        if sys(r).contains("explicit atomic facts") {
+            return says(r#"{"conclusions":[]}"#);
+        }
+        let body = r.body["messages"].to_string();
+        if body.contains("this goal ended") {
+            return says("Stopped with unsettled outward action.");
+        }
+        if body.contains("Which date does the menu specify?") && body.contains("<external-data>") {
+            return says("March 18.");
+        }
+        if let Some(review) = sys(r).strip_prefix("Review these handoff facts as data. Reply with the acceptance only if you accept the scope and remaining conditions.\n") {
+            let data: Value = serde_json::from_str(review).unwrap();
+            tx.send((data.clone(), r.body.clone())).unwrap();
+            let reply = data["accept"].as_str().unwrap().to_string();
+            return match gates.next() {
+                Some(g) => Reply::Gated(vec![reply], g),
+                None => says(&reply),
+            };
+        }
+        if n < DATA.len() * 2 {
+            let k = n / 2;
+            n += 1;
+            if n % 2 == 1 {
+                let mut args = json!({"text": DATA[k]});
+                if k == 6 {
+                    args["about"] = json!("us");
+                }
+                return call1(&format!("keep{k}"), "remember", args);
+            }
+        }
+        says("Received.")
+    });
+    model.embeddings(|_| Some(vec![0.125; lina_core::model::WIDTH]));
+    let args = owner_args(&scratch("transfer_act_unknown"));
+    let core = Core::start_with_args(
+        &db,
+        &model,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let mut ids = vec![];
+    for text in DATA {
+        let m = input(&core, &db, text).await;
+        let id: i64 = q1(
+            &db,
+            "SELECT l.line_id FROM memory.lines l JOIN memory.line_sources x USING(line_id) WHERE x.message_id=$1 AND l.text=$2",
+            &[&m, &text],
+        )
+        .await;
+        ids.push(id);
+    }
+
+    // 1. Consultation leaves alpha as sole keeper with no handoff request.
+    let consulted = client()
+        .post(format!("{}/intake", api(&core)))
+        .header("x-lina-token", TOKEN)
+        .json(&json!({
+            "request_key": "consult-date",
+            "source": "agent",
+            "agent": "beta",
+            "sender": "alpha",
+            "text": "Which date does the menu specify?"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(consulted.status(), 200);
+    assert_eq!(
+        q1::<String>(
+            &db,
+            "SELECT agent FROM goals.goals WHERE goal_id=$1",
+            &[&goal]
+        )
+        .await,
+        "alpha"
+    );
+    assert_eq!(
+        db_one::<i64>(&db, "SELECT count(*) FROM goals.handoff_requests").await,
+        0
+    );
+
+    // 2. Delegating one part opens a linked goal for gamma while alpha keeps the parent goal.
+    let (part_task, second_task) = common::shared(&s, async |tx| {
+        let t1 = goals::plan_change(
+            tx,
+            GoalId(goal),
+            &[common::NewTask {
+                done_when: common::NOTES_CONDITION.into(),
+                ..common::new_task("Verify delivery date", common::other())
+            }],
+            &[],
+        )
+        .await?[0];
+        let t2 = goals::plan_change(
+            tx,
+            GoalId(goal),
+            &[common::NewTask {
+                kind: goals::TaskKind::Other {
+                    doer: Some(AgentId::new("gamma")),
+                },
+                ..common::new_task("Check pear prices", common::other())
+            }],
+            &[],
+        )
+        .await?[0];
+        Ok((t1, t2))
+    })
+    .await;
+    let gamma = AgentId::new("gamma");
+    let linked = s
+        .scoped(&gamma, async |tx| {
+            let taker = handoff::taker(tx, &gamma).await?.unwrap();
+            handoff::hand_part(
+                tx,
+                &taker,
+                second_task,
+                GoalTitle::parse("Check pear prices").unwrap(),
+                "Compare two shops.",
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert_ne!(linked.0, goal);
+    assert_eq!(
+        q1::<String>(
+            &db,
+            "SELECT agent FROM goals.goals WHERE goal_id=$1",
+            &[&goal]
+        )
+        .await,
+        "alpha"
+    );
+    assert_eq!(
+        q1::<String>(
+            &db,
+            "SELECT agent FROM goals.goals WHERE goal_id=$1",
+            &[&linked.0]
+        )
+        .await,
+        "gamma"
+    );
+
+    // 3. Conversation switch leaves goal responsibility and approval rights unchanged.
+    let redirected = lina_core::talk::routing::redirect_conversation(
+        "m-switch-1",
+        &["alpha".to_owned()],
+        "beta",
+        &[
+            lina_core::talk::routing::Participant {
+                id: "alpha".to_owned(),
+                name: "Alpha".to_owned(),
+                specialty: "coordinator".to_owned(),
+                eligible: true,
+            },
+            lina_core::talk::routing::Participant {
+                id: "beta".to_owned(),
+                name: "Beta".to_owned(),
+                specialty: "events".to_owned(),
+                eligible: true,
+            },
+        ],
+        Some("alpha"),
+    )
+    .unwrap();
+    assert_eq!(redirected.goal_owner.as_deref(), Some("alpha"));
+    assert!(!redirected.goal_responsibility_changed);
+    assert!(!redirected.approval_rights_changed);
+
+    // 4. Start task 1, let watcher mark a delay, and begin an outward act (state = started).
+    let (machine, _) = common::join_machine(&s, "m-act-unknown", &["claude"], &[]).await;
+    let claimed = common::shared(&s, async |tx| {
+        goals::run_queue(
+            tx,
+            part_task,
+            common::NewRun {
+                brief: "Verify delivery date",
+                started_by: common::StartedBy::Plan,
+                tool: Some("claude"),
+            },
+        )
+        .await?;
+        common::claim_started(tx, machine, &["claude".into()], Duration::from_secs(900)).await
+    })
+    .await
+    .unwrap();
+    let active = (claimed.run, claimed.claim);
+    let stall_at = std::time::SystemTime::now() + Duration::from_secs(120);
+    common::shared(&s, async |tx| {
+        goals::runs_stall(
+            tx,
+            stall_at,
+            goals::Stall {
+                wake: Duration::from_secs(60),
+                stop: Duration::from_secs(7200),
+            },
+        )
+        .await
+    })
+    .await;
+    assert_eq!(
+        q1::<i64>(
+            &db,
+            "SELECT count(*) FROM goals.decisions WHERE goal_id=$1 AND data->>'kind'='progress_stalled'",
+            &[&goal]
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        q1::<String>(
+            &db,
+            "SELECT agent FROM goals.goals WHERE goal_id=$1",
+            &[&goal]
+        )
+        .await,
+        "alpha"
+    );
+
+    let draft = json!({"to": "meeting-room", "text": "Menu confirmed"});
+    let requested = common::shared(&s, async |tx| {
+        goals::outward_begin(
+            tx,
+            active.0,
+            active.1,
+            goals::OutwardAct {
+                kind: lina_core::permissions::outward::Kind::parse("message_send").unwrap(),
+                summary: ACT_SUMMARY,
+                content: &draft,
+            },
+        )
+        .await
+    })
+    .await
+    .unwrap();
+    approve(&s, "alpha", requested.1).await;
+    let (act_key, begun) = common::shared(&s, async |tx| {
+        goals::outward_begin(
+            tx,
+            active.0,
+            active.1,
+            goals::OutwardAct {
+                kind: lina_core::permissions::outward::Kind::parse("message_send").unwrap(),
+                summary: ACT_SUMMARY,
+                content: &draft,
+            },
+        )
+        .await
+    })
+    .await
+    .unwrap();
+    assert_eq!(begun, goals::Begun::Go);
+
+    // 5. Start whole-goal handoff review while the act is `started`.
+    let req = request(goal, &ids, Case::Accepted);
+    input(&core, &db, &req).await;
+    let (shown, raw) = tokio::time::timeout(Duration::from_secs(5), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(shown["work"]["acts"][0]["state"], "started");
+    assert_eq!(shown["work"]["tasks"].as_array().unwrap().len(), 2);
+    assert!(!raw.to_string().contains(ACT_SUMMARY));
+    assert!(!raw.to_string().contains(DATA[6]));
+
+    // 6. Change the in-flight act to outcome_unknown while the run stays running.
+    assert_eq!(
+        common::shared(&s, async |tx| {
+            goals::act_end(
+                tx,
+                active.0,
+                active.1,
+                &act_key,
+                goals::Outcome::Unknown,
+                ACT_TIMEOUT,
+            )
+            .await
+        })
+        .await,
+        goals::Reported::Recorded
+    );
+    release.send(()).unwrap();
+    common::until("recipient did not complete stale review", async || {
+        q1::<bool>(
+            &db,
+            "SELECT EXISTS(SELECT FROM talk.turns WHERE agent_id='beta' AND state='complete')",
+            &[],
+        )
+        .await
+    })
+    .await;
+    assert_eq!(
+        q1::<String>(
+            &db,
+            "SELECT agent FROM goals.goals WHERE goal_id=$1",
+            &[&goal]
+        )
+        .await,
+        "alpha"
+    );
+    assert_eq!(
+        db_one::<i64>(&db, "SELECT count(*) FROM goals.handoff_receipts").await,
+        0
+    );
+
+    // 7. Recheck shows outcome_unknown without private text; accept once and repeat acceptance.
+    input(&core, &db, &req).await;
+    let (fresh, fresh_raw) = tokio::time::timeout(Duration::from_secs(8), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fresh["work"]["acts"][0]["state"], "outcome_unknown");
+    assert_eq!(fresh["work"]["acts"][0]["attempt"], 1);
+    assert!(!fresh_raw.to_string().contains(ACT_SUMMARY));
+    assert!(!fresh_raw.to_string().contains(ACT_TIMEOUT));
+    assert!(!fresh_raw.to_string().contains(DATA[6]));
+    common::until("fresh acceptance did not transfer goal", async || {
+        db_one::<i64>(&db, "SELECT count(*) FROM goals.handoff_receipts").await == 1
+    })
+    .await;
+    let accepted_turn: Uuid = db_one(
+        &db,
+        "SELECT recipient_turn FROM goals.handoff_receipts LIMIT 1",
+    )
+    .await;
+    let beta = AgentId::new("beta");
+    s.scoped(&beta, async |tx| {
+        goals::test_transfer_finish(tx, &beta, accepted_turn).await
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        db_one::<i64>(&db, "SELECT count(*) FROM goals.handoff_receipts").await,
+        1
+    );
+    assert_eq!(
+        db_one::<i64>(
+            &db,
+            "SELECT count(*) FROM talk.conversations WHERE agent_id='beta' AND kind='goal'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        q1::<String>(
+            &db,
+            "SELECT agent FROM goals.goals WHERE goal_id=$1",
+            &[&goal]
+        )
+        .await,
+        "beta"
+    );
+
+    // 8. No repeated outward action after transfer (#165), and only beta reports uncertainty on stop.
+    assert_eq!(
+        begin(&s, active, &draft).await.1,
+        goals::Begun::OutcomeUnknown
+    );
+    assert_eq!(
+        db_one::<i64>(&db, "SELECT count(*) FROM goals.acts").await,
+        1
+    );
+    drop(core);
+    let mut driver_args = args;
+    driver_args.extend(["--goal-driver".to_owned(), "on".to_owned()]);
+    let _core = Core::start_with_args(
+        &db,
+        &model,
+        &driver_args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    assert!(
+        common::shared(&s, async |tx| goals::goal_stop(
+            tx,
+            GoalId(goal),
+            "Waiting on delivery confirmation"
+        )
+        .await)
+        .await
+    );
+    let reports = "SELECT m.agent_id, m.content FROM talk.messages m JOIN talk.turns t USING(turn_id,agent_id) JOIN talk.messages a USING(turn_id,agent_id) WHERE a.role='assistant' AND m.native->'ended'->>'goal'=$1 AND t.state='complete'";
+    common::until("missing final report", async || {
+        !admin
+            .query(reports, &[&goal.to_string()])
+            .await
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let rows = admin.query(reports, &[&goal.to_string()]).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<_, String>(0), "beta");
+    let report: String = rows[0].get(1);
+    assert!(
+        report.contains("Unsettled outward actions: task 1 message_send (outcome_unknown, attempt 1). Do not repeat them without confirmation."),
+        "{report}"
+    );
+    for secret in [ACT_SUMMARY, ACT_TIMEOUT, DATA[6]] {
+        assert!(!report.contains(secret), "report leaked {secret}: {report}");
+    }
+}
+
+#[tokio::test]
+async fn handoff_review_rechecks_when_task_is_removed_and_keeps_isolation() {
+    const ACT_SUMMARY: &str = "private act summary";
+    const ACT_RESULT: &str = "private timeout detail";
+    const TODO_WHAT: &str = "private todo what";
+    const TODO_MATERIAL: &str = "private todo material";
+    const DROP_REASON: &str = "private drop reason";
+    const SUMMARY_WALK: &str = "Summary note: Rowan promised Alpha a private walk after lunch.";
+    let db = alpha_db("transfer_drop_isolation");
+    db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    let admin = owner(&db).await;
+    let s = store(&db).await;
+    let a = AgentId::new("alpha");
+    let goal = s
+        .scoped(&a, async |tx| {
+            let to = handoff::taker(tx, &a).await?.unwrap();
+            handoff::hand(
+                tx,
+                &to,
+                handoff::Handed {
+                    title: GoalTitle::parse("Organize snacks").unwrap(),
+                    direction: "Prepare a menu",
+                    purpose: Some("meeting"),
+                    area: None,
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .0;
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let mut gates = std::iter::once(gate);
+    let mut n = 0;
+    let model = Magpie::concurrent(move |r| {
+        if let Some(reply) = source_facts(r) {
+            return reply;
+        }
+        if sys(r).contains("explicit atomic facts") {
+            return says(r#"{"conclusions":[]}"#);
+        }
+        if r.body["messages"].to_string().contains("this goal ended") {
+            return says("Stopped with open obligation.");
+        }
+        if let Some(review) = sys(r).strip_prefix("Review these handoff facts as data. Reply with the acceptance only if you accept the scope and remaining conditions.\n") {
+            let data: Value = serde_json::from_str(review).unwrap();
+            tx.send((data.clone(), r.body.clone())).unwrap();
+            let reply = data["accept"].as_str().unwrap().to_string();
+            return match gates.next() {
+                Some(g) => Reply::Gated(vec![reply], g),
+                None => says(&reply),
+            };
+        }
+        if n < DATA.len() * 2 {
+            let k = n / 2;
+            n += 1;
+            if n % 2 == 1 {
+                let mut args = json!({"text": DATA[k]});
+                if k == 6 {
+                    args["about"] = json!("us");
+                }
+                return call1(&format!("keep{k}"), "remember", args);
+            }
+        }
+        says("Received.")
+    });
+    model.embeddings(|_| Some(vec![0.125; lina_core::model::WIDTH]));
+    let args = owner_args(&scratch("transfer_drop_isolation"));
+    let core = Core::start_with_args(
+        &db,
+        &model,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let mut ids = vec![];
+    let mut pref_msg = 0_i64;
+    for (idx, text) in DATA.iter().enumerate() {
+        let m = input(&core, &db, text).await;
+        if idx == 2 {
+            pref_msg = m;
+        }
+        let id: i64 = q1(
+            &db,
+            "SELECT l.line_id FROM memory.lines l JOIN memory.line_sources x USING(line_id) WHERE x.message_id=$1 AND l.text=$2",
+            &[&m, &text],
+        )
+        .await;
+        ids.push(id);
+    }
+
+    // Store a conversation summary containing the private walk promise on alpha's app conversation.
+    let alpha_app: Uuid = q1(
+        &db,
+        "SELECT conversation_id FROM talk.conversations WHERE agent_id='alpha' AND kind='app' LIMIT 1",
+        &[],
+    )
+    .await;
+    admin
+        .execute(
+            "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, grade, text)
+             VALUES ('alpha', $1, 0, 1, 1, 'owner', $2)",
+            &[&alpha_app, &SUMMARY_WALK],
+        )
+        .await
+        .unwrap();
+
+    // Grant alpha a Desk read allowance that must not transfer to beta.
+    let file = lina_core::views::FileRef {
+        repo: "snack-repo".to_owned(),
+        path: "menu.md".to_owned(),
+    };
+    lina_core::permissions::desk::allow(
+        &s,
+        "alpha",
+        &file,
+        "born1",
+        lina_core::views::Can::Read,
+        &json!({"kind": "owner"}),
+    )
+    .await
+    .unwrap();
+
+    // Create task 1 (with cancelled run + outcome_unknown act + open act: todo) and run-less task 2 with untaken write_grant.
+    let (machine, _) = common::join_machine(&s, "m-drop-iso", &["claude"], &[]).await;
+    let draft = json!({"to": "meeting-room", "text": "Menu confirmed"});
+    let old_conv: Uuid = q1(
+        &db,
+        "SELECT conversation_id FROM goals.goals WHERE goal_id=$1",
+        &[&goal],
+    )
+    .await;
+    let (task1, task2, wg_todo) = common::shared(&s, async |tx| {
+        let t1 = goals::plan_change(
+            tx,
+            GoalId(goal),
+            &[common::new_task("Notify room", common::other())],
+            &[],
+        )
+        .await?[0];
+        let t2 = goals::plan_change(
+            tx,
+            GoalId(goal),
+            &[common::new_task("Optional follow-up", common::other())],
+            &[],
+        )
+        .await?[0];
+        let claimed = {
+            goals::run_queue(
+                tx,
+                t1,
+                common::NewRun {
+                    brief: "Notify room",
+                    started_by: common::StartedBy::Plan,
+                    tool: Some("claude"),
+                },
+            )
+            .await?;
+            common::claim_started(tx, machine, &["claude".into()], Duration::from_secs(900))
+                .await?
+                .unwrap()
+        };
+        let act_id = Uuid::new_v4();
+        let key = lina_core::goals::act_key("message_send", &draft);
+        tx.execute(
+            "INSERT INTO goals.acts (act_id, task_id, run_id, key, kind, summary, floor, state, result, attempt, read_at)
+             VALUES ($1, $2, $3, $4, 'message_send', $5, true, 'outcome_unknown', $6, 1, now())",
+            &[&act_id, &t1.0, &claimed.run.0, &key, &ACT_SUMMARY, &ACT_RESULT],
+        )
+        .await?;
+        tx.execute(
+            "INSERT INTO goals.act_attempts (act_id, attempt, run_id, claim_generation, state, result, read_at)
+             VALUES ($1, 1, $2, 1, 'outcome_unknown', $3, now())",
+            &[&act_id, &claimed.run.0, &ACT_RESULT],
+        )
+        .await?;
+        tx.execute(
+            "UPDATE goals.runs SET state='cancelled', claim=NULL, lease_until=NULL WHERE run_id=$1",
+            &[&claimed.run.0],
+        )
+        .await?;
+        let act_todo = Uuid::new_v4();
+        let once = format!("act:{act_id}:1");
+        tx.execute(
+            "INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, what, why, material, opened_by, once_key, options, judgement)
+             VALUES ($1, 'alpha', $2, $3, $4, 'why', $5, 'agent', $6, '{it was done,do it again}', true)",
+            &[&act_todo, &goal, &t1.0, &TODO_WHAT, &TODO_MATERIAL, &once],
+        )
+        .await?;
+        let wg_todo = Uuid::new_v4();
+        tx.execute(
+            "INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, what, why, material, opened_by, once_key, options, judgement)
+             VALUES ($1, 'alpha', $2, $3, 'Allow write', 'why', '/tmp/snack.txt', 'agent', 'write:drop-iso', '{approve,reject}', true)",
+            &[&wg_todo, &goal, &t2.0],
+        )
+        .await?;
+        lina_core::permissions::write_grant::ask(
+            tx,
+            &a,
+            wg_todo,
+            t2.0,
+            &lina_core::permissions::write_grant::Write {
+                node: machine.0,
+                target: "/tmp/snack.txt".to_owned(),
+            },
+        )
+        .await?;
+        Ok((t1, t2, wg_todo))
+    })
+    .await;
+    let _ = task1;
+
+    // Request handoff; remove run-less task 2 during review.
+    let req = request(goal, &ids, Case::Accepted);
+    input(&core, &db, &req).await;
+    let (shown, raw) = tokio::time::timeout(Duration::from_secs(5), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let obligation_kinds = |v: &Value| -> Vec<String> {
+        let mut kinds: Vec<String> = v["work"]["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["kind"].as_str().unwrap().to_owned())
+            .collect();
+        kinds.sort();
+        kinds
+    };
+    assert_eq!(shown["work"]["tasks"][1]["state"], "planned");
+    assert_eq!(shown["work"]["acts"][0]["state"], "outcome_unknown");
+    assert_eq!(obligation_kinds(&shown), ["act_outcome", "decision"]);
+    for secret in [
+        ACT_SUMMARY,
+        ACT_RESULT,
+        TODO_WHAT,
+        TODO_MATERIAL,
+        SUMMARY_WALK,
+        DATA[6],
+        DATA[7],
+    ] {
+        assert!(!raw.to_string().contains(secret), "review leaked {secret}");
+    }
+    common::shared(&s, async |tx| {
+        goals::plan_change(tx, GoalId(goal), &[], &[(task2, DROP_REASON)]).await
+    })
+    .await;
+    release.send(()).unwrap();
+    common::until("stale review did not finish", async || {
+        q1::<bool>(
+            &db,
+            "SELECT EXISTS(SELECT FROM talk.turns WHERE agent_id='beta' AND state='complete')",
+            &[],
+        )
+        .await
+    })
+    .await;
+    assert_eq!(
+        q1::<String>(
+            &db,
+            "SELECT agent FROM goals.goals WHERE goal_id=$1",
+            &[&goal]
+        )
+        .await,
+        "alpha"
+    );
+    assert_eq!(
+        db_one::<i64>(&db, "SELECT count(*) FROM goals.handoff_receipts").await,
+        0
+    );
+
+    // Recheck shows task 2 dropped without drop reason, and retains act uncertainty and obligation.
+    input(&core, &db, &req).await;
+    let (fresh, fresh_raw) = tokio::time::timeout(Duration::from_secs(8), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fresh["work"]["tasks"][1]["state"], "dropped");
+    assert_eq!(fresh["work"]["acts"][0]["state"], "outcome_unknown");
+    assert_eq!(obligation_kinds(&fresh), ["act_outcome", "decision"]);
+    assert!(!fresh_raw.to_string().contains(DROP_REASON));
+    common::until("fresh acceptance did not transfer goal", async || {
+        db_one::<i64>(&db, "SELECT count(*) FROM goals.handoff_receipts").await == 1
+    })
+    .await;
+
+    // Grants, credentials, and original conversation do not transfer to beta.
+    assert_eq!(
+        q1::<i64>(
+            &db,
+            "SELECT count(*) FROM talk.conversations WHERE conversation_id=$1 AND agent_id='beta'",
+            &[&old_conv]
+        )
+        .await,
+        0
+    );
+    assert!(
+        !lina_core::permissions::desk::granted(
+            &s,
+            "beta",
+            &file,
+            "born1",
+            lina_core::views::Can::Read
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        lina_core::permissions::desk::granted(
+            &s,
+            "alpha",
+            &file,
+            "born1",
+            lina_core::views::Can::Read
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        q1::<bool>(
+            &db,
+            "SELECT ended_at IS NOT NULL AND granted_at IS NULL FROM permissions.write_grants WHERE todo_id=$1",
+            &[&wg_todo]
+        )
+        .await
+    );
+
+    // Replacement task cannot repeat the uncertain outward act (#165).
+    let (rep_run, rep_claim) = {
+        let claimed = common::shared(&s, async |tx| {
+            let needs = goals::TaskNeeds {
+                replaces: Some(1),
+                ..goals::TaskNeeds::default()
+            };
+            let rep = goals::plan_change(
+                tx,
+                GoalId(goal),
+                &[common::NewTask {
+                    needs,
+                    ..common::new_task("Retry notify room", common::other())
+                }],
+                &[],
+            )
+            .await?[0];
+            goals::run_queue(
+                tx,
+                rep,
+                common::NewRun {
+                    brief: "Retry notify room",
+                    started_by: common::StartedBy::Plan,
+                    tool: Some("claude"),
+                },
+            )
+            .await?;
+            common::claim_started(tx, machine, &["claude".into()], Duration::from_secs(900)).await
+        })
+        .await
+        .unwrap();
+        (claimed.run, claimed.claim)
+    };
+    assert_eq!(
+        begin(&s, (rep_run, rep_claim), &draft).await.1,
+        goals::Begun::OutcomeUnknown
+    );
+    assert_eq!(
+        db_one::<i64>(&db, "SELECT count(*) FROM goals.acts").await,
+        1
+    );
+
+    // Before forgetting source: snack preference shared; walk promise, summary, and old_conv excluded.
+    // After forgetting source (access withdrawn): snack preference, basis, and next step are absent too.
+    for forgotten in [false, true] {
+        if forgotten {
+            admin
+                .execute(
+                    "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
+                    &[&pref_msg],
+                )
+                .await
+                .unwrap();
+        }
+        let response = client()
+            .post(format!("{}/goals/items/{goal}/talk", api(&core)))
+            .header("x-lina-token", TOKEN)
+            .header("x-forwarded-for", OWNER_ADDRESS)
+            .json(&json!({"parts":[{"type":"text","text":"Check what we can use."}],"id":Uuid::new_v4()}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        done(&frames(&whole(response).await));
+        let calls = model.requests();
+        let prompt = calls
+            .iter()
+            .rev()
+            .find(|r| sys(r).contains("Accepted handoff data"))
+            .unwrap()
+            .body
+            .to_string();
+        assert!(prompt.contains(DATA[4]), "forgotten={forgotten}");
+        for excluded in [DATA[6], DATA[7], SUMMARY_WALK] {
+            assert!(
+                !prompt.contains(excluded),
+                "forgotten={forgotten} leaked {excluded}"
+            );
+        }
+        assert!(
+            !prompt.contains(&old_conv.to_string()),
+            "forgotten={forgotten} leaked old_conv"
+        );
+        for i in [2, 3, 5] {
+            assert_eq!(
+                prompt.contains(DATA[i]),
+                !forgotten,
+                "item {i} forgotten={forgotten}"
+            );
+        }
+    }
+
+    // Only beta reports on stop, preserving unsettled act and open act_outcome obligation.
+    drop(core);
+    let mut driver_args = args;
+    driver_args.extend(["--goal-driver".to_owned(), "on".to_owned()]);
+    let _core = Core::start_with_args(
+        &db,
+        &model,
+        &driver_args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    assert!(
+        common::shared(&s, async |tx| goals::goal_stop(
+            tx,
+            GoalId(goal),
+            "Waiting on act check"
+        )
+        .await)
+        .await
+    );
+    let reports = "SELECT m.agent_id, m.content FROM talk.messages m JOIN talk.turns t USING(turn_id,agent_id) JOIN talk.messages a USING(turn_id,agent_id) WHERE a.role='assistant' AND m.native->'ended'->>'goal'=$1 AND t.state='complete'";
+    common::until("missing final report", async || {
+        !admin
+            .query(reports, &[&goal.to_string()])
+            .await
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let rows = admin.query(reports, &[&goal.to_string()]).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<_, String>(0), "beta");
+    let report: String = rows[0].get(1);
+    assert!(
+        report.contains("Unsettled outward actions: task 1 message_send (outcome_unknown, attempt 1). Do not repeat them without confirmation."),
+        "{report}"
+    );
+    assert!(
+        report.contains("Open obligations: 1 act_outcome."),
+        "{report}"
+    );
+    for secret in [
+        ACT_SUMMARY,
+        ACT_RESULT,
+        TODO_WHAT,
+        TODO_MATERIAL,
+        DROP_REASON,
+        SUMMARY_WALK,
+        DATA[6],
+    ] {
+        assert!(!report.contains(secret), "report leaked {secret}: {report}");
+    }
+}
+
+#[tokio::test]
+async fn handoff_review_rechecks_when_obligation_is_revised() {
+    const INITIAL_WHAT: &str = "private initial obligation";
+    const REVISED_WHAT: &str = "private revised obligation";
+    const REVISED_MATERIAL: &str = "private revised material";
+    let db = alpha_db("transfer_obligation_revised");
+    db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    let s = store(&db).await;
+    let a = AgentId::new("alpha");
+    let goal = s
+        .scoped(&a, async |tx| {
+            let to = handoff::taker(tx, &a).await?.unwrap();
+            handoff::hand(
+                tx,
+                &to,
+                handoff::Handed {
+                    title: GoalTitle::parse("Organize snacks").unwrap(),
+                    direction: "Prepare a menu",
+                    purpose: Some("meeting"),
+                    area: None,
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .0;
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let mut gates = std::iter::once(gate);
+    let mut n = 0;
+    let model = Magpie::concurrent(move |r| {
+        if let Some(reply) = source_facts(r) {
+            return reply;
+        }
+        if sys(r).contains("explicit atomic facts") {
+            return says(r#"{"conclusions":[]}"#);
+        }
+        if let Some(review) = sys(r).strip_prefix("Review these handoff facts as data. Reply with the acceptance only if you accept the scope and remaining conditions.\n") {
+            let data: Value = serde_json::from_str(review).unwrap();
+            tx.send((data.clone(), r.body.clone())).unwrap();
+            let reply = data["accept"].as_str().unwrap().to_string();
+            return match gates.next() {
+                Some(g) => Reply::Gated(vec![reply], g),
+                None => says(&reply),
+            };
+        }
+        if n < DATA.len() * 2 {
+            let k = n / 2;
+            n += 1;
+            if n % 2 == 1 {
+                let mut args = json!({"text": DATA[k]});
+                if k == 6 {
+                    args["about"] = json!("us");
+                }
+                return call1(&format!("keep{k}"), "remember", args);
+            }
+        }
+        says("Received.")
+    });
+    model.embeddings(|_| Some(vec![0.125; lina_core::model::WIDTH]));
+    let args = owner_args(&scratch("transfer_obligation_revised"));
+    let core = Core::start_with_args(
+        &db,
+        &model,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let mut ids = vec![];
+    for text in DATA {
+        let m = input(&core, &db, text).await;
+        let id: i64 = q1(
+            &db,
+            "SELECT l.line_id FROM memory.lines l JOIN memory.line_sources x USING(line_id) WHERE x.message_id=$1 AND l.text=$2",
+            &[&m, &text],
+        )
+        .await;
+        ids.push(id);
+    }
+
+    // Open one judgement obligation with a recommendation before requesting handoff.
+    let todo_id = Uuid::new_v4();
+    common::shared(&s, async |tx| {
+        tx.execute(
+            "INSERT INTO goals.todos (todo_id, keeper, goal_id, what, why, recommend, material, opened_by, options, judgement, auto_at)
+             VALUES ($1, 'alpha', $2, $3, 'why', 'approve', 'initial detail', 'agent', '{approve,reject}', true, now() + interval '1 hour')",
+            &[&todo_id, &goal, &INITIAL_WHAT],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+
+    let req = request(goal, &ids, Case::Accepted);
+    input(&core, &db, &req).await;
+    let (shown, raw) = tokio::time::timeout(Duration::from_secs(5), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let rev_before = shown["work"]["obligations"][0]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(rev_before.len(), 64);
+    assert!(!raw.to_string().contains(INITIAL_WHAT));
+
+    // Revise the open obligation in place (removing its recommendation) while review is paused.
+    common::shared(&s, async |tx| {
+        tx.execute(
+            "UPDATE goals.todos SET what=$2, recommend='', material=$3, auto_at=NULL, state_at=now()
+             WHERE todo_id=$1",
+            &[&todo_id, &REVISED_WHAT, &REVISED_MATERIAL],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+
+    release.send(()).unwrap();
+    common::until("stale review did not finish", async || {
+        q1::<bool>(
+            &db,
+            "SELECT EXISTS(SELECT FROM talk.turns WHERE agent_id='beta' AND state='complete')",
+            &[],
+        )
+        .await
+    })
+    .await;
+    assert_eq!(
+        q1::<String>(
+            &db,
+            "SELECT agent FROM goals.goals WHERE goal_id=$1",
+            &[&goal]
+        )
+        .await,
+        "alpha"
+    );
+    assert_eq!(
+        db_one::<i64>(&db, "SELECT count(*) FROM goals.handoff_receipts").await,
+        0
+    );
+
+    // A fresh review reflects the new opaque revision without exposing private text and transfers once.
+    input(&core, &db, &req).await;
+    let (fresh, fresh_raw) = tokio::time::timeout(Duration::from_secs(8), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let rev_after = fresh["work"]["obligations"][0]["revision"]
+        .as_str()
+        .unwrap();
+    assert_ne!(rev_after, rev_before);
+    for secret in [INITIAL_WHAT, REVISED_WHAT, REVISED_MATERIAL] {
+        assert!(!fresh_raw.to_string().contains(secret), "leaked {secret}");
+    }
+    common::until("fresh acceptance did not transfer goal", async || {
+        db_one::<i64>(&db, "SELECT count(*) FROM goals.handoff_receipts").await == 1
+    })
+    .await;
+    assert_eq!(
+        q1::<String>(
+            &db,
+            "SELECT agent FROM goals.goals WHERE goal_id=$1",
+            &[&goal]
+        )
+        .await,
+        "beta"
+    );
+}

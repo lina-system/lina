@@ -1761,6 +1761,67 @@ pub(crate) async fn commit_prepared_with_steers(
                 pending_cross_agent: pending_cross_agent.as_ref(),
             };
             let (stored, deduplicated) = store::insert_decision(tx, &new).await?;
+            if source == Source::Owner && !deduplicated {
+                let goal_id = linked_goal_id
+                    .or_else(|| target_id.filter(|_| target_kind.as_deref() == Some("goal")));
+                let next_action = match route {
+                    Route::NewGoal | Route::AttachGoal => goal_id.map_or_else(
+                        || "open or attach goal from request".to_owned(),
+                        |gid| format!("follow goal {gid}"),
+                    ),
+                    Route::OwnerTodo => target_id.map_or_else(
+                        || "follow up owner to-do".to_owned(),
+                        |tid| format!("follow up owner to-do {tid}"),
+                    ),
+                    Route::Pass => "answer owner request".to_owned(),
+                    Route::Idea => "review captured idea".to_owned(),
+                    Route::Aside => "record aside note".to_owned(),
+                    Route::Observe => "review observed request".to_owned(),
+                    Route::RoutineProposal => "review routine proposal".to_owned(),
+                };
+                let conv_id = target_id
+                    .filter(|_| target_kind.as_deref() == Some("conversation"))
+                    .or(delivery_target_conv);
+                let turn_id = owner_turn_id.or_else(|| queued_turn.as_ref().map(|t| t.id));
+                let summary = if text.is_empty() { &title } else { &text };
+                let ledger = goals::ledger::record_owner_request(
+                    tx,
+                    goals::NewOwnerRequest {
+                        request_key: key,
+                        agent: &agent,
+                        intake_decision_id: Some(stored.decision.decision_id),
+                        conversation_id: conv_id,
+                        turn_id,
+                        owner_message_id: None,
+                        summary,
+                        next_action: &next_action,
+                    },
+                )
+                .await?;
+                if let Some(gid) = goal_id {
+                    goals::ledger::link_goal(
+                        tx,
+                        ledger.ledger_id,
+                        GoalId(gid),
+                        Some(&format!("follow goal {gid}")),
+                    )
+                    .await?;
+                    if route == Route::NewGoal
+                        || (route == Route::OwnerTodo && linked_goal_id.is_some())
+                    {
+                        goals::ledger::register_initial_goal_request(
+                            tx,
+                            GoalId(gid),
+                            Some(ledger.ledger_id),
+                            summary,
+                        )
+                        .await?;
+                    }
+                    // `Route::AttachGoal` also carries status questions, acknowledgements, withdrawals,
+                    // and corrections; keep it in `goals.request_ledger` (linked to the goal above)
+                    // rather than creating an unbound work obligation for every thread message.
+                }
+            }
             if let Some((agent_chat_conv, agent_chat_uid, _, thread)) = agent_meta {
                 let recorded_decision = delivery::decision_label(route, target_id);
                 let root_id = thread
@@ -1976,7 +2037,23 @@ async fn complete_pending_cross_agent(
             store
                 .scoped(agent, async |tx| {
                     store::lock_request_key(tx, decision.request_key.trim()).await?;
-                    store::complete_cross_agent(tx, decision.decision_id, Some(goal_id)).await
+                    store::complete_cross_agent(tx, decision.decision_id, Some(goal_id)).await?;
+                    if let Some(ledger_id) = goals::ledger::link_goal_for_intake_decision(
+                        tx,
+                        decision.decision_id,
+                        GoalId(goal_id),
+                    )
+                    .await?
+                    {
+                        goals::ledger::register_initial_goal_request(
+                            tx,
+                            GoalId(goal_id),
+                            Some(ledger_id),
+                            &direction,
+                        )
+                        .await?;
+                    }
+                    Ok(())
                 })
                 .await?;
             decision.linked_goal_id = Some(goal_id);

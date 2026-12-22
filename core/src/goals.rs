@@ -37,6 +37,7 @@ pub(crate) mod guidance;
 pub mod handoff;
 pub mod internal_refs;
 pub mod kit;
+pub mod ledger;
 pub mod lessons;
 pub mod node_tools;
 mod outward;
@@ -219,13 +220,18 @@ pub use goal::{
     goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done, goal_done_and_verified,
     goal_done_by_person, goal_done_rechecked, goal_expect, goal_folders, goal_follow, goal_known,
     goal_open, goal_pause, goal_rename, goal_rename_by_person, goal_resume, goal_set_work_plan,
-    goal_stop, goal_stop_at, goal_undo_done, goal_wake, item_has_active_run, line_set,
-    standalone_shell_run, valid_area,
+    goal_stop, goal_stop_at, goal_stop_with_reason, goal_undo_done, goal_wake, item_has_active_run,
+    line_set, standalone_shell_run, valid_area,
 };
 pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub use internal_refs::{
     FoundRef, RefKind, find_internal_refs, format_refusal, unspoken_internal_refs,
+};
+pub use ledger::{
+    BlockerKind, EndBy, EndComparison, EndGap, EndReason, EvidenceRecorded, FailureOutcome,
+    GoalRequest, LedgerEntry, LedgerState, MAX_NO_PROGRESS_FAILURES, NewGoalRequest,
+    NewOwnerRequest, OwnedRun, RequestOrigin, RequestStatus,
 };
 pub(crate) use outward::blocked_send;
 pub use outward::{OutwardAct, outward_begin, outward_begin_checked};

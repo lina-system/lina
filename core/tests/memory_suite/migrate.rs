@@ -1926,6 +1926,65 @@ async fn the_memory_inner_notes_migration_preserves_existing_rows_and_forces_rls
 }
 
 #[tokio::test]
+async fn the_goals_request_ledger_migration_backfills_end_reasons_and_last_report_at() {
+    let (store, c) = store_below(&number_of("_goals_request_ledger.sql")).await;
+    let conv_1 = Uuid::new_v4();
+    let conv_2 = Uuid::new_v4();
+    let conv_3 = Uuid::new_v4();
+    let g_agent = Uuid::new_v4();
+    let g_person = Uuid::new_v4();
+    let g_open = Uuid::new_v4();
+    let t_id = Uuid::new_v4();
+    let r_act = Uuid::new_v4();
+    let r_end = Uuid::new_v4();
+    batch! { c, &format!("
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+            ('{conv_1}', 'alpha', 'goal', 'Prompt'),
+            ('{conv_2}', 'alpha', 'goal', 'Prompt'),
+            ('{conv_3}', 'alpha', 'goal', 'Prompt');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state, state_why) VALUES
+            ('{g_agent}', 'alpha', '{conv_1}', 'Agent done', 'd', 'done', ''),
+            ('{g_person}', 'alpha', '{conv_2}', 'Person done', 'd', 'done', 'person'),
+            ('{g_open}', 'alpha', '{conv_3}', 'Open goal', 'd', 'open', '');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief)
+            VALUES ('{t_id}', '{g_open}', 1, 'Task', 'ok', 'other', 'do it');
+        INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, verified_by, activity_at) VALUES
+            ('{r_act}', '{t_id}', 1, 'b', 'plan', 'rejected', 'core', '2026-12-01T10:00:00Z'),
+            ('{r_end}', '{t_id}', 2, 'b', 'plan', 'checking', NULL, '2026-12-01T09:00:00Z');
+        INSERT INTO goals.end_reports (run_id, node_id, claim, generation, digest, state, registered_at)
+            VALUES ('{r_end}', gen_random_uuid(), gen_random_uuid(), 1, 'd', 'recorded', '2026-12-01T11:30:00Z');
+    ") };
+
+    store.migrate("lina");
+
+    let reasons: Vec<(Uuid, Option<String>)> = rows! { c,
+        "SELECT goal_id, end_reason FROM goals.goals WHERE goal_id = ANY($1) ORDER BY title",
+        vec![g_agent, g_person, g_open] => |r| (r.get(0), r.get(1))
+    };
+    eq! {
+        reasons,
+        vec![
+            (g_agent, Some("completed".to_owned())),
+            (g_open, None),
+            (g_person, Some("person_ended".to_owned())),
+        ]
+    };
+    let reports: Vec<(Uuid, String)> = rows! { c,
+        "SELECT run_id, to_char(last_report_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+         FROM goals.runs WHERE run_id = ANY($1) ORDER BY attempt",
+        vec![r_act, r_end] => |r| (r.get(0), r.get(1))
+    };
+    eq! {
+        reports,
+        vec![
+            (r_act, "2026-12-01T10:00:00Z".to_owned()),
+            (r_end, "2026-12-01T11:30:00Z".to_owned()),
+        ]
+    };
+}
+
+#[tokio::test]
 async fn the_goals_task_deadlines_migration_keeps_existing_rows_and_extends_follow_up_targets() {
     let (store, c) = store_below(&number_of("_goals_task_deadlines.sql")).await;
     let conv_id = Uuid::new_v4();
@@ -1981,6 +2040,100 @@ async fn the_goals_task_deadlines_migration_keeps_existing_rows_and_extends_foll
         "SELECT data_type FROM information_schema.columns WHERE table_schema = 'goals' AND table_name = 'items' AND column_name = 'due'"
     };
     eq! { due_col_type, "date" };
+}
+
+#[tokio::test]
+async fn the_handoff_work_obligations_migration_preserves_rows_and_tracks_uncertainty() {
+    let (store, c) = store_below(&number_of("_handoff_work_obligations.sql")).await;
+    let conv_a = Uuid::new_v4();
+    let goal_id = Uuid::new_v4();
+    let task_open = Uuid::new_v4();
+    let task_dropped = Uuid::new_v4();
+    let run_id = Uuid::new_v4();
+    let act_id = Uuid::new_v4();
+    let todo_id = Uuid::new_v4();
+    batch! { c, &format!("
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model'), ('beta', 'test-model');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES ('{conv_a}', 'alpha', 'goal', 'Prompt');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
+            VALUES ('{goal_id}', 'alpha', '{conv_a}', 'Snack table', 'Plan it');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief, tool, state, state_why) VALUES
+            ('{task_open}', '{goal_id}', 1, 'Notify room', 'Sent', 'other', 'b', 'claude', 'planned', ''),
+            ('{task_dropped}', '{goal_id}', 2, 'Old check', 'Done', 'other', 'b', 'claude', 'dropped', 'private drop reason');
+        INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, state)
+            VALUES ('{run_id}', '{task_open}', 1, 'b', 'plan', 'claude', 'cancelled');
+        INSERT INTO goals.acts (act_id, task_id, run_id, key, kind, summary, floor, state, result, attempt, read_at)
+            VALUES ('{act_id}', '{task_open}', '{run_id}', repeat('a', 64), 'message_send',
+                    'private summary text', true, 'outcome_unknown', 'private timeout body', 1, now());
+        INSERT INTO goals.act_attempts (act_id, attempt, run_id, claim_generation, state, result, read_at)
+            VALUES ('{act_id}', 1, '{run_id}', 1, 'outcome_unknown', 'private timeout body', now());
+        INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, what, why, material, opened_by, once_key, options, judgement)
+            VALUES ('{todo_id}', 'alpha', '{goal_id}', '{task_open}', 'private todo what', 'private todo why',
+                    'private todo material', 'agent', 'act:{act_id}:1', '{{it was done,do it again}}', true);
+    ") };
+    let reports = Path::new(env!("CARGO_TARGET_TMPDIR")).join("handoff_work_obligations");
+    fs::create_dir_all(&reports).unwrap();
+    let (taken, compared) = (reports.join("before.json"), reports.join("after.json"));
+    for report in [&taken, &compared] {
+        let _ = fs::remove_file(report);
+    }
+    let dsn = store.owner_dsn("lina");
+    cli_ok(&lina_cli(
+        &[("LINA_STORE_OWNER_DSN", &dsn)],
+        &["data", "report", taken.to_str().unwrap()],
+    ));
+
+    store.migrate("lina");
+
+    let out = cli_ok(&lina_cli(
+        &[("LINA_STORE_OWNER_DSN", &dsn)],
+        &[
+            "data",
+            "report",
+            compared.to_str().unwrap(),
+            "--before",
+            taken.to_str().unwrap(),
+        ],
+    ));
+    ok! { out.contains("verdict: no data lost") || out.contains("verdict: only additions"), "{out}" };
+    let work: Value = q1! { c, "SELECT goals.handoff_work($1)", goal_id };
+    let raw = work.to_string();
+    for secret in [
+        "private drop reason",
+        "private summary text",
+        "private timeout body",
+        "private todo what",
+        "private todo why",
+        "private todo material",
+    ] {
+        assert!(!raw.contains(secret), "handoff_work leaked {secret}: {raw}");
+    }
+    eq! { work["tasks"].as_array().unwrap().len(), 2 };
+    eq! { work["tasks"][0]["state"], "planned" };
+    eq! { work["tasks"][1]["state"], "dropped" };
+    eq! { work["acts"][0]["state"], "outcome_unknown" };
+    eq! { work["acts"][0]["prior_unknown"], true };
+    eq! { work["obligations"][0]["kind"], "act_outcome" };
+    eq! { work["obligations"][0]["judgement"], true };
+    let rev_before = work["obligations"][0]["revision"]
+        .as_str()
+        .expect("opaque obligation revision")
+        .to_owned();
+    eq! { rev_before.len(), 64 };
+    c.execute(
+        "UPDATE goals.todos SET what = 'revised private question', recommend = '', auto_at = NULL WHERE todo_id = $1",
+        &[&todo_id],
+    )
+    .await
+    .unwrap();
+    let revised: Value = q1! { c, "SELECT goals.handoff_work($1)", goal_id };
+    assert!(
+        !revised.to_string().contains("revised private question"),
+        "handoff_work leaked revised obligation text"
+    );
+    let rev_after = revised["obligations"][0]["revision"].as_str().unwrap();
+    assert_ne!(rev_after, rev_before);
 }
 
 #[tokio::test]

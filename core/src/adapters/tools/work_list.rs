@@ -109,7 +109,29 @@ async fn list(
         .await?;
     let total_goals: i64 = goal_rows.first().map(|r| r.get(6)).unwrap_or(0);
     let goals: Vec<String> = goal_rows.iter().map(|r| goal_line(r, every)).collect();
-    let mut value = json!({"todos": todos, "goals": goals});
+    let owned_runs = crate::goals::ledger::lead_runs(tx, agent).await?;
+    let runs: Vec<Value> = owned_runs
+        .into_iter()
+        .take(LINES as usize)
+        .map(|run| {
+            let last_report_at = run.last_report_at.map(|at| {
+                chrono::DateTime::<chrono::Utc>::from(at)
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            });
+            json!({
+                "run_id": run.run_id,
+                "goal_id": run.goal_id,
+                "goal": run.goal_title,
+                "task": run.task_n,
+                "title": run.task_title,
+                "attempt": run.attempt,
+                "state": run.state,
+                "node": run.node_name,
+                "last_report_at": last_report_at,
+            })
+        })
+        .collect();
+    let mut value = json!({"todos": todos, "goals": goals, "runs": runs});
     for (key, total) in [("more_todos", total_todos), ("more_goals", total_goals)] {
         let rest = total - LINES.min(total);
         if rest > 0 {

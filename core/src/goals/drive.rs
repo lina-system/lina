@@ -247,12 +247,20 @@ impl Cursor {
         } else {
             next.parked.clear();
             next.reconciled_at = Some(Instant::now());
-            ids.extend(
-                tx.query(QUESTIONS_ON_START, &[])
-                    .await?
-                    .iter()
-                    .map(|r| r.get::<_, Uuid>(0)),
-            );
+            // Restart recovery reads open request-ledger items first so their linked goals resume ahead of others.
+            for item in crate::goals::ledger::open_items_for_recovery(tx, None).await? {
+                for goal_id in item.goal_ids {
+                    if !ids.contains(&goal_id) {
+                        ids.push(goal_id);
+                    }
+                }
+            }
+            for row in tx.query(QUESTIONS_ON_START, &[]).await? {
+                let goal_id: Uuid = row.get(0);
+                if !ids.contains(&goal_id) {
+                    ids.push(goal_id);
+                }
+            }
             crate::world::agent::with_model(tx).await?
         };
         let include_failed = resync || self.through.is_none();
@@ -854,7 +862,16 @@ pub(crate) async fn pass(
                 next.parked.remove(id);
             }
             let skip: Vec<Uuid> = next.parked.keys().copied().collect();
-            let mut goals = Vec::new();
+            let (mut goals, mut priority) = (Vec::new(), Vec::new());
+            if resync || cursor.through.is_none() {
+                for item in crate::goals::ledger::open_items_for_recovery(tx, None).await? {
+                    for gid in item.goal_ids {
+                        if !priority.contains(&gid) {
+                            priority.push(gid);
+                        }
+                    }
+                }
+            }
             for r in tx.query(GOALS, &[&changed, &skip]).await? {
                 // A goal opened for a task handed to its agent waits while that task waits (lina#572).
                 if let Some(task) = r.get::<_, Option<Uuid>>(5)
@@ -867,6 +884,14 @@ pub(crate) async fn pass(
                     continue;
                 }
                 goals.push(session::from_row(&r));
+            }
+            if !priority.is_empty() {
+                goals.sort_by_key(|g| {
+                    priority
+                        .iter()
+                        .position(|id| *id == g.id.0)
+                        .unwrap_or(usize::MAX)
+                });
             }
             Ok((goals, changed, resync, next))
         })
@@ -1017,10 +1042,18 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         }
         slots = LIMITS.runs - runs;
     }
+    let ledger_blocked = goal.state == "open"
+        && super::ledger::blocked_reason_for_goal(tx, goal.id)
+            .await?
+            .is_some();
     if !pending && !limited {
         let wake = if session::untold(tx, goal, spent, since).await? {
             Some(SAID)
         } else if spent {
+            None
+        } else if let Some(answered) = answer_wake(tx, goal, &turns, since).await? {
+            Some(answered)
+        } else if ledger_blocked {
             None
         } else if !no_wake_shell
             && goal.state == "open"
@@ -1037,12 +1070,15 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         {
             Some(HELD_WAKE)
         } else {
-            answer_wake(tx, goal, &turns, since).await?
+            None
         };
         if let Some(why) = wake {
             return Ok(Driven::Turn(
                 session::admit_wake(tx, goal, &row, why).await?,
             ));
+        }
+        if ledger_blocked {
+            return Ok(Driven::None);
         }
         if !no_wake_shell
             && !spent
@@ -1054,7 +1090,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
             ));
         }
     }
-    if goal.state != "open" {
+    if goal.state != "open" || ledger_blocked {
         return Ok(Driven::None);
     }
     let mut live = live(tx, goal.id).await?;

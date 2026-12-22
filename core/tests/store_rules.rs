@@ -48,6 +48,8 @@ mod reads;
 mod repeated;
 #[path = "store_rules/reports.rs"]
 mod reports;
+#[path = "store_rules/request_ledger.rs"]
+mod request_ledger;
 #[path = "store_rules/request_parts.rs"]
 mod request_parts;
 #[path = "store_rules/shared_rows.rs"]
