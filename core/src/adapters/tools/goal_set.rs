@@ -5,7 +5,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::goal_open::unknown_area;
-use super::{Ctx, Needs, Step, ToolErr, Tools, conv_goal, one_line, parse_args, refuse};
+use super::{
+    Ctx, Needs, Step, ToolErr, Tools, conv_goal, ensure_no_internal_refs, one_line, parse_args,
+    refuse,
+};
 use crate::goals;
 use crate::goals::session::Goal;
 use crate::store::Transaction;
@@ -127,7 +130,10 @@ async fn set(
     args: &Arguments,
 ) -> Result<Value, ToolErr> {
     let goal = conv_goal(tx, conv).await?;
-    // Validate area and state transitions before any write so a partial title update does not stick on refusal.
+    // Validate title, area, and state transitions before any write so a partial update does not stick on refusal.
+    if let Some(title) = args.title.as_deref() {
+        ensure_no_internal_refs(tx, agent, conv, Some(goal.id), &[("title", title)]).await?;
+    }
     let area_changed = match args.area.as_deref() {
         Some(area) => {
             let known = goals::area_repos(tx).await?;
