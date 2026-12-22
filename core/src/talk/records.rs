@@ -107,6 +107,167 @@ pub(crate) async fn live_revisions(
     Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
 }
 
+/// Completed app-conversation message candidate for background inner appraisal (`lina#568`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AppraisalCandidate {
+    pub message_id: i64,
+    pub uid: String,
+    pub revision: String,
+    pub conversation_id: Uuid,
+    pub turn_id: Uuid,
+    pub speaker: String,
+    pub content: String,
+    pub occurred_at: std::time::SystemTime,
+    pub native: serde_json::Value,
+    pub has_protected_sibling: bool,
+}
+
+/// One recent non-forgotten message labelled with its speaker for appraisal context.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LabelledMessage {
+    pub speaker: String,
+    pub content: String,
+}
+
+/// Reads completed owner messages in `app` conversations after `after_message_id`, scoped to the
+/// calling agent and holder. Goal conversations, forgotten rows, and non-owner turns are excluded.
+pub(crate) async fn eligible_owner_messages_after(
+    tx: &Transaction<'_>,
+    after_message_id: i64,
+    limit: i64,
+) -> Result<Vec<AppraisalCandidate>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT m.message_id, m.uid, m.message_id::text || ':' || m.xmin::text,
+                    t.conversation_id, t.turn_id, m.speaker, coalesce(m.content, ''),
+                    coalesce(m.ts, m.observed_at), coalesce(m.native, '{}'::jsonb),
+                    EXISTS (
+                        SELECT 1 FROM talk.messages AS s
+                        WHERE s.turn_id = m.turn_id
+                          AND s.speaker = 'owner'
+                          AND (s.native ?| array['ref', 'answers', 'kind', 'digest', 'card',
+                                                 'routine', 'judgement', 'judgment', 'clean_turn',
+                                                 'urgent', 'money', 'irreversible'])
+                    )
+             FROM talk.messages AS m
+             JOIN talk.turns AS t ON t.turn_id = m.turn_id
+             JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
+             WHERE m.message_id > $1
+               AND m.agent_id = public.lina_current_agent()
+               AND m.holder = public.lina_current_person()
+               AND c.holder = public.lina_current_person()
+               AND c.kind = 'app'
+               AND m.role = 'user'
+               AND m.speaker = 'owner'
+               AND m.forgotten_at IS NULL
+               AND t.state = 'complete'
+             ORDER BY m.message_id ASC
+             LIMIT $2",
+            &[&after_message_id, &limit],
+        )
+        .await?;
+    Ok(rows.into_iter().map(row_to_appraisal_candidate).collect())
+}
+
+/// Reads one live, completed `app` conversation message matching `expected_revision` under the
+/// calling agent and holder scope.
+pub(crate) async fn live_message_for_appraisal(
+    tx: &Transaction<'_>,
+    message_id: i64,
+    expected_revision: &str,
+) -> Result<Option<AppraisalCandidate>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT m.message_id, m.uid, m.message_id::text || ':' || m.xmin::text,
+                    t.conversation_id, t.turn_id, m.speaker, coalesce(m.content, ''),
+                    coalesce(m.ts, m.observed_at), coalesce(m.native, '{}'::jsonb),
+                    EXISTS (
+                        SELECT 1 FROM talk.messages AS s
+                        WHERE s.turn_id = m.turn_id
+                          AND s.speaker = 'owner'
+                          AND (s.native ?| array['ref', 'answers', 'kind', 'digest', 'card',
+                                                 'routine', 'judgement', 'judgment', 'clean_turn',
+                                                 'urgent', 'money', 'irreversible'])
+                    )
+             FROM talk.messages AS m
+             JOIN talk.turns AS t ON t.turn_id = m.turn_id
+             JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
+             WHERE m.message_id = $1
+               AND m.agent_id = public.lina_current_agent()
+               AND m.holder = public.lina_current_person()
+               AND c.holder = public.lina_current_person()
+               AND c.kind = 'app'
+               AND m.forgotten_at IS NULL
+               AND t.state = 'complete'
+               AND (m.message_id::text || ':' || m.xmin::text) = btrim($2)",
+            &[&message_id, &expected_revision],
+        )
+        .await?;
+    Ok(row.map(row_to_appraisal_candidate))
+}
+
+fn row_to_appraisal_candidate(row: Row) -> AppraisalCandidate {
+    AppraisalCandidate {
+        message_id: row.get(0),
+        uid: row.get(1),
+        revision: row.get(2),
+        conversation_id: row.get(3),
+        turn_id: row.get(4),
+        speaker: row.get(5),
+        content: row.get(6),
+        occurred_at: row.get(7),
+        native: row.get(8),
+        has_protected_sibling: row.get(9),
+    }
+}
+
+/// Reads up to `limit` recent non-forgotten user/assistant messages from an `app` conversation,
+/// ordered oldest-first and labelled with who wrote each line.
+pub(crate) async fn recent_labelled_messages(
+    tx: &Transaction<'_>,
+    conversation_id: Uuid,
+    up_to_message_id: i64,
+    limit: i64,
+) -> Result<Vec<LabelledMessage>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT speaker, content
+             FROM (
+                 SELECT m.message_id,
+                        CASE WHEN m.role = 'assistant' THEN 'agent' ELSE m.speaker END AS speaker,
+                        coalesce(m.content, '') AS content
+                 FROM talk.messages AS m
+                 JOIN talk.turns AS t ON t.turn_id = m.turn_id
+                 JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
+                 WHERE t.conversation_id = $1
+                   AND c.kind = 'app'
+                   AND c.holder = public.lina_current_person()
+                   AND m.agent_id = public.lina_current_agent()
+                   AND m.holder = public.lina_current_person()
+                   AND (
+                       (m.role = 'user' AND m.speaker = 'owner')
+                       OR (m.role = 'assistant')
+                   )
+                   AND NOT (m.native ?| array['digest', 'card', 'routine'])
+                   AND m.message_id <= $2
+                   AND m.forgotten_at IS NULL
+                   AND coalesce(m.content, '') <> ''
+                 ORDER BY m.message_id DESC
+                 LIMIT $3
+             ) AS recent
+             ORDER BY recent.message_id ASC",
+            &[&conversation_id, &up_to_message_id, &limit],
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| LabelledMessage {
+            speaker: row.get(0),
+            content: row.get(1),
+        })
+        .collect())
+}
+
 pub(crate) struct AskMessage {
     pub message_id: i64,
     pub uid: String,

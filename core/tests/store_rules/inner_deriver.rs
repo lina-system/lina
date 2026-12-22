@@ -1,0 +1,1461 @@
+//! Integration tests for the inner deriver job foundation (`lina#568`, migration `0376`).
+//!
+//! Covers schema/RLS/holder isolation, cursor/queue/dedup/eligibility, single tool-free `WorldClient`
+//! calls recorded in `public.model_calls`, cut/invalid retry bounds, lease-based resume after
+//! interruption, no-model fallback, active-hours timers without polling, explicit correction replay
+//! (distinct from bare wishes and apologies), same-transaction correction races, and forget/delete
+//! withdrawal parity.
+
+use std::sync::Arc;
+
+use chrono::{DateTime, TimeDelta, Utc};
+use chrono_tz::Tz;
+use lina_core::application::inner_deriver::{
+    self, AppraisalConfig, CorrectionOutcome, CorrectionTarget, StepOutcome,
+};
+use lina_core::memory::inner::{self, InnerSource, InnerState, NewInnerNote, OWNER_PERSON_ID};
+use lina_core::memory::inner_deriver::{
+    self as deriver_store, DeriverEventKind, JobState, NewDeriverJob, NewTimer, TimerKind,
+};
+use lina_core::model::Magpie as Gateway;
+use lina_core::model::world::WorldClient;
+use lina_core::outgoing::dnd::DndState;
+use lina_core::store::{AgentId, Store};
+use lina_core::world::bonds::{self, BondEventInput, EventKind, MoodName, MoodPace, MoodStrength};
+use lina_core::world::models::WorldModels;
+use lina_mock_magpie::{Magpie, Reply};
+use serde_json::{Value, json};
+use tokio_postgres::Client;
+use tokio_postgres::error::SqlState;
+use uuid::Uuid;
+
+use crate::*;
+
+fn ts(rfc3339: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(rfc3339).unwrap().to_utc()
+}
+
+async fn seed_agent(owner: &Client, agent: &str, persona: &str) {
+    owner
+        .execute(
+            "INSERT INTO world.agents (agent_id, display_name, specialty, persona, model, reasoning_effort, timezone, context_window)
+             VALUES ($1, $1, 'General', $2, 'cheap-world', 'low', 'UTC', 4000)
+             ON CONFLICT (agent_id) DO NOTHING",
+            &[&agent, &persona],
+        )
+        .await
+        .unwrap();
+}
+
+async fn seed_conv(owner: &Client, agent: &str, holder: &str, kind: &str) -> Uuid {
+    let conv_id = Uuid::new_v4();
+    owner
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, holder, kind, system_prompt)
+             VALUES ($1, $2, $3, $4, 'BASE')",
+            &[&conv_id, &agent, &holder, &kind],
+        )
+        .await
+        .unwrap();
+    conv_id
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test fixture inserts one turn and message row directly"
+)]
+async fn seed_turn_and_msg(
+    owner: &Client,
+    agent: &str,
+    holder: &str,
+    conv_id: Uuid,
+    uid: &str,
+    state: &str,
+    speaker: &str,
+    content: &str,
+    native: Value,
+    at: DateTime<Utc>,
+) -> (i64, String, Uuid) {
+    let turn = Uuid::new_v4();
+    let role = if speaker == "owner" {
+        "user"
+    } else {
+        "assistant"
+    };
+    let at_sys: std::time::SystemTime = at.into();
+    owner
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, $2, $3, $4, 'cheap-world', 'low')",
+            &[&turn, &agent, &conv_id, &state],
+        )
+        .await
+        .unwrap();
+    let row = owner
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, holder, session_id, conversation_id, turn_id,
+                 role, speaker, scope, content, content_sha256, ts, native)
+             VALUES ($1, 'agent', $2, $3, $4, $4, $5, $6, $7, 'agent', $8,
+                 encode(sha256(convert_to($8, 'UTF8')), 'hex'), $9, $10)
+             RETURNING message_id, message_id::text || ':' || xmin::text",
+            &[
+                &uid,
+                &agent,
+                &holder,
+                &conv_id.to_string(),
+                &turn,
+                &role,
+                &speaker,
+                &content,
+                &at_sys,
+                &native,
+            ],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1), turn)
+}
+
+fn mock_world_client(magpie: &Magpie, store: Store) -> WorldClient {
+    let gateway = Arc::new(
+        Gateway::new(&magpie.base_url(), "synthetic-magpie-key")
+            .unwrap()
+            .recording(store),
+    );
+    WorldClient::new(
+        gateway,
+        WorldModels {
+            cheap: "cheap-world".into(),
+            strong: "strong-world".into(),
+        },
+    )
+}
+
+fn usage(cost: f64) -> Value {
+    json!({"prompt_tokens": 20, "completion_tokens": 12, "total_tokens": 32, "cost": cost})
+}
+
+#[tokio::test]
+async fn inner_deriver_schema_rls_holder_isolation_and_no_numeric_columns() {
+    let (db, owner) = open_owner("inner_deriver_isolation").await;
+    seed_agent(&owner, "alpha", "Calm and attentive.").await;
+    seed_agent(&owner, "beta", "Direct and terse.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let beta = AgentId::new("beta");
+
+    let bad_cols = q2::<String, String>(
+        &owner,
+        "SELECT table_name, column_name
+         FROM information_schema.columns
+         WHERE table_schema = 'memory'
+           AND table_name IN ('inner_deriver_jobs', 'inner_deriver_cursors', 'inner_deriver_timers')
+           AND (
+               column_name ~* '(score|strength|weight|rating|intensity|valence|content|transcript|prompt)'
+               OR data_type IN ('numeric', 'real', 'double precision')
+           )",
+        &[],
+    )
+    .await;
+    assert!(bad_cols.is_empty(), "unexpected columns: {bad_cols:?}");
+
+    let world_refs = q1::<String>(
+        &owner,
+        "SELECT p.proname
+         FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'world'
+           AND (p.prosrc ILIKE '%inner_notes%' OR p.prosrc ILIKE '%inner_deriver%')",
+        &[],
+    )
+    .await;
+    assert!(
+        world_refs.is_empty(),
+        "world must not touch inner tables: {world_refs:?}"
+    );
+
+    let alpha_client = agent(&db, "alpha").await;
+    refused! { &alpha_client, SqlState::INSUFFICIENT_PRIVILEGE =>
+        "INSERT INTO memory.inner_deriver_jobs (agent_id, person_id, episode_key, source_kind, source_timer_key, event_kind, occurred_at, observed_on) VALUES ('alpha', 'owner', 'e1', 'timer', 't1', 'after_gap', now(), current_date)";
+        "UPDATE memory.inner_deriver_jobs SET state = 'done'";
+        "DELETE FROM memory.inner_deriver_jobs";
+        "INSERT INTO memory.inner_deriver_cursors (agent_id, person_id, stream, last_message_id) VALUES ('alpha', 'owner', 'app', 1)";
+        "INSERT INTO memory.inner_deriver_timers (agent_id, person_id, timer_kind, timer_key, due_at) VALUES ('alpha', 'owner', 'no_answer', 'k1', now())";
+    }
+
+    let conv_a = seed_conv(&owner, "alpha", "owner", "app").await;
+    let at = ts("2026-12-22T10:00:00Z");
+    let (msg_a, rev_a, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        conv_a,
+        "iso-a1",
+        "complete",
+        "owner",
+        "Thanks for the careful check.",
+        json!({}),
+        at,
+    )
+    .await;
+
+    let second_pid: i64 = one(
+        &owner,
+        "INSERT INTO memory.people (name, owner) VALUES ('Other Holder', false) RETURNING person_id",
+        &[],
+    )
+    .await;
+    let roster_holder = format!("roster:{second_pid}");
+    let conv_r = seed_conv(&owner, "alpha", &roster_holder, "app").await;
+    let (msg_r, rev_r, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        &roster_holder,
+        conv_r,
+        "iso-r1",
+        "complete",
+        "owner",
+        "Hello from roster holder.",
+        json!({}),
+        at,
+    )
+    .await;
+
+    let enq = inner_deriver::enqueue_event(
+        &store,
+        &alpha,
+        &NewDeriverJob {
+            person_id: OWNER_PERSON_ID.to_owned(),
+            episode_key: "msg:iso-a1".to_owned(),
+            source: InnerSource::Message {
+                message_id: msg_a,
+                revision: rev_a.clone(),
+            },
+            event_kind: DeriverEventKind::Message,
+            occurred_at: at,
+            observed_on: at.date_naive(),
+            due_at: at,
+            max_attempts: 3,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(enq.inserted);
+
+    let beta_jobs = store
+        .scoped(&beta, async |tx| {
+            deriver_store::list_jobs_for_person(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap();
+    assert!(beta_jobs.is_empty());
+
+    let beta_corr = inner_deriver::withdraw_for_correction(
+        &store,
+        &beta,
+        OWNER_PERSON_ID,
+        Some(CorrectionTarget::Message { message_id: msg_a }),
+        at,
+    )
+    .await
+    .unwrap();
+    assert_eq!(beta_corr, CorrectionOutcome::NotVisible);
+
+    let roster_client = agent(&db, "alpha").await;
+    roster_client
+        .execute(
+            "SELECT set_config('lina.holder', $1, false)",
+            &[&roster_holder],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        count_of(
+            &roster_client,
+            "SELECT count(*) FROM memory.inner_deriver_jobs",
+            &[]
+        )
+        .await,
+        0
+    );
+    let cross_enq = roster_client
+        .execute(
+            "SELECT * FROM memory.enqueue_inner_deriver_job($1, 'cross', 'message', $2, $3, NULL, NULL, 'message', now(), current_date, now(), 3)",
+            &[&roster_holder, &msg_a, &rev_a],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(cross_enq.code(), Some(&SqlState::CHECK_VIOLATION));
+
+    let cross_corr = roster_client
+        .query_one(
+            "SELECT visible FROM memory.withdraw_inner_for_correction($1, $2, now())",
+            &[&roster_holder, &msg_a],
+        )
+        .await
+        .unwrap();
+    assert!(!cross_corr.get::<_, bool>(0));
+
+    let cross_bond = roster_client
+        .execute(
+            "SELECT world.bond_withdraw_for_correction('owner', $1, now())",
+            &[&msg_a],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(cross_bond.code(), Some(&SqlState::CHECK_VIOLATION));
+
+    // Roster holder can enqueue its own message without leaking to owner.
+    roster_client
+        .execute(
+            "SELECT * FROM memory.enqueue_inner_deriver_job($1, 'msg:iso-r1', 'message', $2, $3, NULL, NULL, 'message', now(), current_date, now(), 3)",
+            &[&roster_holder, &msg_r, &rev_r],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        count_of(
+            &alpha_client,
+            "SELECT count(*) FROM memory.inner_deriver_jobs",
+            &[]
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn inner_deriver_queue_cursor_dedup_eligibility_and_ledger_recording() {
+    let (db, owner) = open_owner("inner_deriver_queue_happy").await;
+    seed_agent(
+        &owner,
+        "alpha",
+        "Observant keeper who takes teasing lightly.",
+    )
+    .await;
+    seed_agent(&owner, "beta", "Secret sibling beta state.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let beta = AgentId::new("beta");
+    let at = ts("2026-12-22T12:00:00Z");
+
+    // Seed beta's bond phrase so we verify it never enters alpha's appraisal prompt.
+    store
+        .scoped(&beta, async |tx| {
+            let mut ev = BondEventInput::deriver_reading(
+                EventKind::RoughWords,
+                "beta-secret",
+                at.date_naive(),
+                at,
+            );
+            ev.about_phrase = Some("BETA_SECRET_MARKER".to_owned());
+            bonds::apply(tx, &ev).await.unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    // Seed one held inner note for alpha to confirm it is supplied and releasable via let_go_ids.
+    let prior_note = store
+        .scoped(&alpha, async |tx| {
+            Ok(inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Timer("seed:1".to_owned()),
+                    felt: "briefly unsure".to_owned(),
+                    plain_unsaid: "I wondered if the tone was rushed.".to_owned(),
+                    held: "kept wondering about the earlier haste".to_owned(),
+                    written_at: Some(at - TimeDelta::hours(2)),
+                },
+            )
+            .await
+            .unwrap())
+        })
+        .await
+        .unwrap();
+
+    let app_conv = seed_conv(&owner, "alpha", "owner", "app").await;
+    let goal_conv = seed_conv(&owner, "alpha", "owner", "goal").await;
+
+    // Context assistant message before owner message (labelled "agent").
+    seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        app_conv,
+        "ctx-a1",
+        "complete",
+        "agent",
+        "I lined up the notes cleanly.",
+        json!({}),
+        at - TimeDelta::minutes(5),
+    )
+    .await;
+
+    // Eligible completed owner message.
+    let (ok_msg, ok_rev, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        app_conv,
+        "ok-1#1",
+        "complete",
+        "owner",
+        "Oh sure, Mr. Perfect archivist.",
+        json!({}),
+        at,
+    )
+    .await;
+
+    // Ineligible messages that must ALL be skipped.
+    seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        app_conv,
+        "prot-1",
+        "complete",
+        "owner",
+        "Answer task ref.",
+        json!({"ref": {"kind": "item", "id": Uuid::new_v4().to_string()}}),
+        at + TimeDelta::seconds(1),
+    )
+    .await;
+    seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        goal_conv,
+        "goal-1",
+        "complete",
+        "owner",
+        "GOAL_SECRET_MARKER",
+        json!({}),
+        at + TimeDelta::seconds(2),
+    )
+    .await;
+    let (_, _, routine_turn) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        app_conv,
+        "rout-1",
+        "complete",
+        "owner",
+        "Routine wake prompt.",
+        json!({}),
+        at + TimeDelta::seconds(3),
+    )
+    .await;
+    let routine_id = Uuid::new_v4();
+    owner
+        .execute(
+            "INSERT INTO public.routines (routine_id, keeper, conversation_id, name, cron, zone, prompt, state, next_due)
+             VALUES ($1, 'alpha', $2, 'r1', '0 9 * * *', 'UTC', 'check', 'on', '2030-01-01T09:00:00Z')",
+            &[&routine_id, &app_conv],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO public.fires (routine_id, slot, missed, turn_id, fired_at, dispatch, routine_revision)
+             VALUES ($1, now(), 0, $2, now(), 'ended', 1)",
+            &[&routine_id, &routine_turn],
+        )
+        .await
+        .unwrap();
+    seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        app_conv,
+        "run-1",
+        "running",
+        "owner",
+        "Still streaming reply.",
+        json!({}),
+        at + TimeDelta::seconds(4),
+    )
+    .await;
+    let (forgotten_msg, _, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        app_conv,
+        "fgt-1",
+        "complete",
+        "owner",
+        "Forgotten message.",
+        json!({}),
+        at + TimeDelta::seconds(5),
+    )
+    .await;
+    owner
+        .execute(
+            "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
+            &[&forgotten_msg],
+        )
+        .await
+        .unwrap();
+
+    let cfg = AppraisalConfig::default();
+    let scan =
+        inner_deriver::enqueue_new_owner_messages(&store, &alpha, OWNER_PERSON_ID, "app", at, cfg)
+            .await
+            .unwrap();
+    assert_eq!(scan.enqueued, 1);
+    assert_eq!(scan.skipped_ineligible, 2); // protected + routine; goal/running/forgotten filtered in SQL
+
+    // Cross-session/restatement dedup: same canonical episode_key returns inserted=false.
+    let dup = inner_deriver::enqueue_event(
+        &store,
+        &alpha,
+        &NewDeriverJob {
+            person_id: OWNER_PERSON_ID.to_owned(),
+            episode_key: "msg:ok-1".to_owned(),
+            source: InnerSource::Message {
+                message_id: ok_msg,
+                revision: ok_rev.clone(),
+            },
+            event_kind: DeriverEventKind::Message,
+            occurred_at: at,
+            observed_on: at.date_naive(),
+            due_at: at,
+            max_attempts: 3,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!dup.inserted);
+
+    // Representative teasing response.
+    let answer_json = json!({
+        "kind": "teasing",
+        "about": "playful archivist jab",
+        "expected": "ordinary banter",
+        "felt": "briefly flustered by the teasing",
+        "plain_unsaid": "That playful jab caught me off guard.",
+        "held": "amused by the archivist nickname",
+        "let_go_ids": [prior_note],
+        "heavy_news": false,
+        "reluctance": false
+    })
+    .to_string();
+    let magpie = Magpie::start(vec![Reply::Stream(vec![answer_json], Some(usage(0.0007)))]);
+    let client = mock_world_client(&magpie, store.clone());
+
+    let step = inner_deriver::run_once(&store, Some(&client), &alpha, OWNER_PERSON_ID, at, cfg)
+        .await
+        .unwrap();
+    let (job_id, req_id, note_id, bond_entry_id) = match step {
+        StepOutcome::Committed {
+            job_id,
+            request_id,
+            note_id,
+            bond_entry_id,
+            kind,
+            released_ids,
+            ..
+        } => {
+            assert_eq!(kind, Some(EventKind::Teasing));
+            assert_eq!(released_ids, vec![prior_note]);
+            (job_id, request_id, note_id, bond_entry_id.unwrap())
+        }
+        other => panic!("expected Committed, got {other:?}"),
+    };
+
+    // Inspect request sent to mock gateway: definitions present, no tools, no other agent/goal leak.
+    let reqs = magpie.requests();
+    assert_eq!(reqs.len(), 1);
+    let dumped = reqs[0].body.to_string();
+    assert!(dumped.contains(EventKind::Teasing.spec().definition));
+    assert!(dumped.contains(EventKind::RoughWords.spec().definition));
+    assert!(dumped.contains("Observant keeper"));
+    assert!(dumped.contains("I lined up the notes cleanly."));
+    assert!(dumped.contains("Oh sure, Mr. Perfect archivist."));
+    assert!(dumped.contains("kept wondering about the earlier haste"));
+    assert!(!dumped.contains("BETA_SECRET_MARKER"));
+    assert!(!dumped.contains("GOAL_SECRET_MARKER"));
+    assert!(reqs[0].body.get("tools").is_none());
+
+    // Ledger row matches gateway request_id, selection, and activity_id.
+    let (sel, run_id, model): (String, Uuid, String) = owner
+        .query_one(
+            "SELECT selection, run_id, model FROM public.model_calls WHERE request_id = $1",
+            &[&req_id],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .unwrap();
+    assert_eq!(sel, "world:inner_judgment");
+    assert_eq!(model, "cheap-world");
+
+    let jobs = store
+        .scoped(&alpha, async |tx| {
+            deriver_store::list_jobs_for_person(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].job_id, job_id);
+    assert_eq!(jobs[0].state, JobState::Done);
+    assert_eq!(jobs[0].activity_id, Some(run_id));
+    assert_eq!(jobs[0].last_request_id, Some(req_id));
+    assert_eq!(jobs[0].created_note_id, Some(note_id));
+    assert_eq!(jobs[0].created_bond_entry_id, Some(bond_entry_id));
+
+    // Bond state updated and inner notes render cleanly on the next turn without plain_unsaid.
+    let (bond, notes) = store
+        .scoped(&alpha, async |tx| {
+            let b = bonds::read(tx, &alpha, OWNER_PERSON_ID, at).await?;
+            let n = inner::list_for_person(tx, OWNER_PERSON_ID).await?;
+            Ok((b, n))
+        })
+        .await
+        .unwrap();
+    let mood = bond.mood.expect("teasing starts flustered mood");
+    assert_eq!(mood.name, MoodName::Flustered);
+    assert_eq!(mood.strength, MoodStrength::Mild);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.note_id == prior_note && n.state == InnerState::Released)
+    );
+    let rendered = inner::render_block(&notes).expect("rendered inner block");
+    assert!(rendered.contains("briefly flustered by the teasing"));
+    assert!(rendered.contains("amused by the archivist nickname"));
+    assert!(!rendered.contains("caught me off guard"));
+    assert!(!rendered.contains("kept wondering about the earlier haste"));
+
+    // Calling run_once when nothing is due opens no model call.
+    let idle = inner_deriver::run_once(&store, Some(&client), &alpha, OWNER_PERSON_ID, at, cfg)
+        .await
+        .unwrap();
+    assert_eq!(idle, StepOutcome::Idle);
+    assert_eq!(magpie.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn inner_deriver_refuses_bad_outputs_cuts_calls_resumes_after_lease_and_supports_no_model() {
+    let (db, owner) = open_owner("inner_deriver_retries_resume").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let at = ts("2026-12-22T14:00:00Z");
+    let cfg = AppraisalConfig {
+        lease_secs: 60,
+        retry_after_secs: 10,
+        max_attempts: 3,
+        ..AppraisalConfig::default()
+    };
+
+    // No-model fallback: leaves queue untouched, record facts and continuous decay still run.
+    let conv = seed_conv(&owner, "alpha", "owner", "app").await;
+    let (msg_id, rev, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        conv,
+        "retry-1",
+        "complete",
+        "owner",
+        "Thanks for catching that.",
+        json!({}),
+        at,
+    )
+    .await;
+    inner_deriver::enqueue_event(
+        &store,
+        &alpha,
+        &NewDeriverJob {
+            person_id: OWNER_PERSON_ID.to_owned(),
+            episode_key: "msg:retry-1".to_owned(),
+            source: InnerSource::Message {
+                message_id: msg_id,
+                revision: rev.clone(),
+            },
+            event_kind: DeriverEventKind::Message,
+            occurred_at: at,
+            observed_on: at.date_naive(),
+            due_at: at,
+            max_attempts: cfg.max_attempts,
+        },
+    )
+    .await
+    .unwrap();
+
+    let no_model = inner_deriver::run_once(&store, None, &alpha, OWNER_PERSON_ID, at, cfg)
+        .await
+        .unwrap();
+    assert_eq!(no_model, StepOutcome::NoModel);
+
+    inner_deriver::apply_record_fact(
+        &store,
+        &alpha,
+        &BondEventInput::record_fact(
+            EventKind::WorkDoneTogether,
+            "goal:done-1",
+            at.date_naive(),
+            at,
+        ),
+    )
+    .await
+    .unwrap();
+    let after_fact = store
+        .scoped(&alpha, async |tx| {
+            bonds::read(tx, &alpha, OWNER_PERSON_ID, at).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(after_fact.mood.unwrap().name, MoodName::Glad);
+    let decayed = store
+        .scoped(&alpha, async |tx| {
+            bonds::read(tx, &alpha, OWNER_PERSON_ID, at + TimeDelta::hours(13)).await
+        })
+        .await
+        .unwrap();
+    assert!(decayed.mood.is_none());
+
+    // 1. Lease interruption: claim once without committing, verify no double-run before expiry,
+    //    then reclaim after lease expires under the same activity_id.
+    let first_claim = store
+        .scoped(&alpha, async |tx| {
+            deriver_store::claim_next(tx, OWNER_PERSON_ID, at, cfg.lease_secs).await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first_claim.attempts, 1);
+
+    let ok_json = json!({
+        "kind": "thanks",
+        "about": "caught a detail",
+        "expected": "ordinary review",
+        "felt": "quietly glad",
+        "plain_unsaid": "Glad that helped.",
+        "held": ""
+    })
+    .to_string();
+    let magpie = Magpie::start(vec![
+        Reply::Busy(1),
+        Reply::Stream(
+            vec![r#"{"kind":"advice_passed_over","felt":"annoyed","plain_unsaid":"u"}"#.into()],
+            Some(usage(0.0002)),
+        ),
+        Reply::Stream(vec![ok_json], Some(usage(0.0003))),
+    ]);
+    let client = mock_world_client(&magpie, store.clone());
+
+    // Before lease expiry, nothing runs.
+    let still_leased = inner_deriver::run_once(
+        &store,
+        Some(&client),
+        &alpha,
+        OWNER_PERSON_ID,
+        at + TimeDelta::seconds(30),
+        cfg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(still_leased, StepOutcome::Idle);
+    assert_eq!(magpie.requests().len(), 0);
+
+    // After lease expires: attempt 2 hits Busy(1) (simulated cut call).
+    let t2 = at + TimeDelta::seconds(61);
+    let cut = inner_deriver::run_once(&store, Some(&client), &alpha, OWNER_PERSON_ID, t2, cfg)
+        .await
+        .unwrap();
+    assert!(matches!(
+        cut,
+        StepOutcome::Refused {
+            job_state: Some(JobState::Queued),
+            ..
+        }
+    ));
+
+    // Attempt 3 gets a record-fact kind from the model -> refused and hits max_attempts -> Failed.
+    let t3 = t2 + TimeDelta::seconds(11);
+    let bad_kind = inner_deriver::run_once(&store, Some(&client), &alpha, OWNER_PERSON_ID, t3, cfg)
+        .await
+        .unwrap();
+    assert!(matches!(
+        bad_kind,
+        StepOutcome::Refused {
+            job_state: Some(JobState::Failed),
+            ..
+        }
+    ));
+    let notes_after_fail = store
+        .scoped(&alpha, async |tx| {
+            inner::list_for_person(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap();
+    assert!(notes_after_fail.is_empty());
+
+    // Fresh job proves same activity_id across cut+resume succeeds on attempt 2.
+    let (msg2, rev2, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        conv,
+        "retry-2",
+        "complete",
+        "owner",
+        "Appreciate that.",
+        json!({}),
+        t3,
+    )
+    .await;
+    inner_deriver::enqueue_event(
+        &store,
+        &alpha,
+        &NewDeriverJob {
+            person_id: OWNER_PERSON_ID.to_owned(),
+            episode_key: "msg:retry-2".to_owned(),
+            source: InnerSource::Message {
+                message_id: msg2,
+                revision: rev2,
+            },
+            event_kind: DeriverEventKind::Message,
+            occurred_at: t3,
+            observed_on: t3.date_naive(),
+            due_at: t3,
+            max_attempts: 3,
+        },
+    )
+    .await
+    .unwrap();
+    let magpie2 = Magpie::start(vec![
+        Reply::Busy(1),
+        Reply::Stream(
+            vec![
+                json!({
+                    "kind": "thanks",
+                    "about": "careful follow-up",
+                    "expected": "ordinary help",
+                    "felt": "quietly glad",
+                    "plain_unsaid": "Glad to help.",
+                    "held": ""
+                })
+                .to_string(),
+            ],
+            Some(usage(0.0004)),
+        ),
+    ]);
+    let client2 = mock_world_client(&magpie2, store.clone());
+    let r1 = inner_deriver::run_once(&store, Some(&client2), &alpha, OWNER_PERSON_ID, t3, cfg)
+        .await
+        .unwrap();
+    assert!(matches!(
+        r1,
+        StepOutcome::Refused {
+            job_state: Some(JobState::Queued),
+            ..
+        }
+    ));
+    let r2 = inner_deriver::run_once(
+        &store,
+        Some(&client2),
+        &alpha,
+        OWNER_PERSON_ID,
+        t3 + TimeDelta::seconds(11),
+        cfg,
+    )
+    .await
+    .unwrap();
+    let req2 = match r2 {
+        StepOutcome::Committed { request_id, .. } => request_id,
+        other => panic!("expected Committed on retry, got {other:?}"),
+    };
+    let job2 = store
+        .scoped(&alpha, async |tx| {
+            deriver_store::list_jobs_for_person(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|j| j.episode_key == "msg:retry-2")
+        .unwrap();
+    assert_eq!(job2.attempts, 2);
+    assert_eq!(job2.last_request_id, Some(req2));
+    // All physical attempts share one activity_id (run_id).
+    let attempt_rows: i64 = count_of(
+        &owner,
+        "SELECT count(*) FROM public.model_calls WHERE run_id = $1",
+        &[&job2.activity_id.unwrap()],
+    )
+    .await;
+    assert_eq!(attempt_rows, 2);
+}
+
+#[tokio::test]
+async fn inner_deriver_timers_respect_active_hours_and_cancel_without_polling() {
+    let (db, owner) = open_owner("inner_deriver_timers").await;
+    seed_agent(&owner, "alpha", "Calm helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let cfg = AppraisalConfig::default();
+
+    let conv = seed_conv(&owner, "alpha", "owner", "app").await;
+    let evening = ts("2026-12-22T23:30:00Z");
+    let (q_msg, q_rev, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        conv,
+        "q-1",
+        "complete",
+        "agent",
+        "Should I send the draft tomorrow?",
+        json!({}),
+        evening,
+    )
+    .await;
+
+    let read_hours = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21];
+    let due = inner_deriver::no_answer_due_at(
+        evening,
+        TimeDelta::minutes(90),
+        Tz::UTC,
+        &read_hours,
+        &DndState::default(),
+    );
+    assert_eq!(due, ts("2026-12-23T09:00:00Z"));
+
+    store
+        .scoped(&alpha, async |tx| {
+            deriver_store::schedule_timer(
+                tx,
+                &NewTimer {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    kind: TimerKind::NoAnswer,
+                    key: "no_answer:q-1".to_owned(),
+                    source_message_id: Some(q_msg),
+                    source_revision: Some(q_rev.clone()),
+                    due_at: due,
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap();
+
+    // Fake clock at 01:00 (90 min later): nothing fires, no job opened!
+    let early = inner_deriver::fire_due_timers(
+        &store,
+        &alpha,
+        OWNER_PERSON_ID,
+        ts("2026-12-23T01:00:00Z"),
+        cfg,
+    )
+    .await
+    .unwrap();
+    assert!(early.fired.is_empty());
+
+    // Cancel on reply, verify firing at 10:00 records nothing.
+    let cancelled = store
+        .scoped(&alpha, async |tx| {
+            deriver_store::cancel_timers_by_kind(
+                tx,
+                OWNER_PERSON_ID,
+                TimerKind::NoAnswer,
+                ts("2026-12-23T08:00:00Z"),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert_eq!(cancelled, 1);
+    let after_cancel = inner_deriver::fire_due_timers(
+        &store,
+        &alpha,
+        OWNER_PERSON_ID,
+        ts("2026-12-23T10:00:00Z"),
+        cfg,
+    )
+    .await
+    .unwrap();
+    assert!(after_cancel.fired.is_empty());
+
+    // Schedule a second question timer and let it fire: records `no_answer` with ZERO mood shift
+    // and ZERO model job opened.
+    store
+        .scoped(&alpha, async |tx| {
+            deriver_store::schedule_timer(
+                tx,
+                &NewTimer {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    kind: TimerKind::NoAnswer,
+                    key: "no_answer:q-2".to_owned(),
+                    source_message_id: Some(q_msg),
+                    source_revision: Some(q_rev),
+                    due_at: ts("2026-12-23T11:00:00Z"),
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    store
+        .scoped(&alpha, async |tx| {
+            deriver_store::schedule_timer(
+                tx,
+                &NewTimer {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    kind: TimerKind::MoodDecay,
+                    key: "decay:1".to_owned(),
+                    source_message_id: None,
+                    source_revision: None,
+                    due_at: ts("2026-12-23T11:00:00Z"),
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap();
+
+    let fired = inner_deriver::fire_due_timers(
+        &store,
+        &alpha,
+        OWNER_PERSON_ID,
+        ts("2026-12-23T11:00:00Z"),
+        cfg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fired.no_answer_recorded, 1);
+    assert_eq!(fired.mood_decay_due, 1);
+    assert_eq!(fired.after_gap_enqueued, 0);
+
+    let (bond, jobs) = store
+        .scoped(&alpha, async |tx| {
+            let b = bonds::read(tx, &alpha, OWNER_PERSON_ID, ts("2026-12-23T11:00:00Z")).await?;
+            let j = deriver_store::list_jobs_for_person(tx, OWNER_PERSON_ID).await?;
+            Ok((b, j))
+        })
+        .await
+        .unwrap();
+    assert!(bond.mood.is_none());
+    assert!(jobs.is_empty());
+}
+
+#[tokio::test]
+async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdrawal() {
+    let (db, owner) = open_owner("inner_deriver_withdrawal").await;
+    seed_agent(&owner, "alpha", "Even-keeled helper.").await;
+    seed_agent(&owner, "baseline", "Even-keeled helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let baseline = AgentId::new("baseline");
+    let cfg = AppraisalConfig::default();
+    let t0 = ts("2026-12-22T09:00:00Z");
+
+    let conv = seed_conv(&owner, "alpha", "owner", "app").await;
+    let (m1, rev1, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        conv,
+        "w-m1",
+        "complete",
+        "owner",
+        "That joke sounded harsh.",
+        json!({}),
+        t0,
+    )
+    .await;
+    let (m2, rev2, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        conv,
+        "w-m2",
+        "complete",
+        "owner",
+        "Thanks for fixing the table.",
+        json!({}),
+        t0 + TimeDelta::hours(1),
+    )
+    .await;
+
+    for (ep, mid, rev, at) in [
+        ("msg:w-m1", m1, rev1.clone(), t0),
+        ("msg:w-m2", m2, rev2.clone(), t0 + TimeDelta::hours(1)),
+    ] {
+        inner_deriver::enqueue_event(
+            &store,
+            &alpha,
+            &NewDeriverJob {
+                person_id: OWNER_PERSON_ID.to_owned(),
+                episode_key: ep.to_owned(),
+                source: InnerSource::Message {
+                    message_id: mid,
+                    revision: rev,
+                },
+                event_kind: DeriverEventKind::Message,
+                occurred_at: at,
+                observed_on: at.date_naive(),
+                due_at: at,
+                max_attempts: 3,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let magpie = Magpie::start(vec![
+        Reply::Stream(
+            vec![
+                json!({
+                    "kind": "rough_words",
+                    "about": "sharp remark",
+                    "expected": "lighter tone",
+                    "felt": "hurt by the sharp remark",
+                    "plain_unsaid": "That stung.",
+                    "held": "still stung by the sharp remark"
+                })
+                .to_string(),
+            ],
+            Some(usage(0.0005)),
+        ),
+        Reply::Stream(
+            vec![
+                json!({
+                    "kind": "thanks",
+                    "about": "fixed the table",
+                    "expected": "ordinary help",
+                    "felt": "quietly glad",
+                    "plain_unsaid": "Glad to fix it.",
+                    "held": ""
+                })
+                .to_string(),
+            ],
+            Some(usage(0.0005)),
+        ),
+    ]);
+    let client = mock_world_client(&magpie, store.clone());
+
+    assert!(matches!(
+        inner_deriver::run_once(&store, Some(&client), &alpha, OWNER_PERSON_ID, t0, cfg)
+            .await
+            .unwrap(),
+        StepOutcome::Committed { .. }
+    ));
+    assert!(matches!(
+        inner_deriver::run_once(
+            &store,
+            Some(&client),
+            &alpha,
+            OWNER_PERSON_ID,
+            t0 + TimeDelta::hours(1),
+            cfg
+        )
+        .await
+        .unwrap(),
+        StepOutcome::Committed { .. }
+    ));
+
+    // Bare wish ("stop being upset") with no event named withdraws nothing.
+    let no_op = inner_deriver::withdraw_for_correction(
+        &store,
+        &alpha,
+        OWNER_PERSON_ID,
+        None,
+        t0 + TimeDelta::hours(2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(no_op, CorrectionOutcome::NoEventNamed);
+    let before_corr = store
+        .scoped(&alpha, async |tx| {
+            bonds::read(tx, &alpha, OWNER_PERSON_ID, t0 + TimeDelta::hours(2)).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(before_corr.mood.as_ref().unwrap().name, MoodName::Hurt);
+
+    // Explicit correction ("I was joking" on m1) replays state with NO second appraisal call,
+    // matching a fresh baseline agent that only ever observed m2 (`thanks`).
+    let reqs_before = magpie.requests().len();
+    let corr = inner_deriver::withdraw_for_correction(
+        &store,
+        &alpha,
+        OWNER_PERSON_ID,
+        Some(CorrectionTarget::Message { message_id: m1 }),
+        t0 + TimeDelta::hours(2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        corr,
+        CorrectionOutcome::Withdrawn {
+            notes: 1,
+            jobs: 1,
+            timers: 0,
+            bond_events: 1,
+        }
+    );
+    assert_eq!(magpie.requests().len(), reqs_before);
+
+    store
+        .scoped(&baseline, async |tx| {
+            let mut ev = BondEventInput::deriver_reading(
+                EventKind::Thanks,
+                "base-m2",
+                (t0 + TimeDelta::hours(1)).date_naive(),
+                t0 + TimeDelta::hours(1),
+            );
+            ev.about_phrase = Some("fixed the table".to_owned());
+            bonds::apply(tx, &ev).await.unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let (alpha_after, base_after, alpha_notes) = (
+        store
+            .scoped(&alpha, async |tx| {
+                bonds::read(tx, &alpha, OWNER_PERSON_ID, t0 + TimeDelta::hours(2)).await
+            })
+            .await
+            .unwrap(),
+        store
+            .scoped(&baseline, async |tx| {
+                bonds::read(tx, &baseline, OWNER_PERSON_ID, t0 + TimeDelta::hours(2)).await
+            })
+            .await
+            .unwrap(),
+        store
+            .scoped(&alpha, async |tx| {
+                inner::list_for_person(tx, OWNER_PERSON_ID).await
+            })
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        alpha_after.mood.as_ref().map(|m| (m.name, m.strength)),
+        base_after.mood.as_ref().map(|m| (m.name, m.strength))
+    );
+    assert_eq!(alpha_after.affection, base_after.affection);
+    assert_eq!(alpha_after.mood_pace, MoodPace::Steady);
+    let rendered = inner::render_block(&alpha_notes).expect("m2 note remains");
+    assert!(!rendered.contains("sharp remark"));
+    assert!(rendered.contains("quietly glad"));
+
+    // True same-transaction content correction (where xmin stays identical) withdraws the claimed job.
+    let (m3, rev3, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        conv,
+        "w-m3",
+        "complete",
+        "owner",
+        "Original text.",
+        json!({}),
+        t0 + TimeDelta::hours(3),
+    )
+    .await;
+    inner_deriver::enqueue_event(
+        &store,
+        &alpha,
+        &NewDeriverJob {
+            person_id: OWNER_PERSON_ID.to_owned(),
+            episode_key: "msg:w-m3".to_owned(),
+            source: InnerSource::Message {
+                message_id: m3,
+                revision: rev3.clone(),
+            },
+            event_kind: DeriverEventKind::Message,
+            occurred_at: t0 + TimeDelta::hours(3),
+            observed_on: t0.date_naive(),
+            due_at: t0 + TimeDelta::hours(3),
+            max_attempts: 3,
+        },
+    )
+    .await
+    .unwrap();
+    let (job3, tok3) = store
+        .scoped(&alpha, async |tx| {
+            let c = deriver_store::claim_next(tx, OWNER_PERSON_ID, t0 + TimeDelta::hours(3), 120)
+                .await?
+                .unwrap();
+            Ok((c.job_id, c.claim_token))
+        })
+        .await
+        .unwrap();
+    let same_tx_owner = connect(&db.owner_dsn()).await;
+    same_tx_owner.batch_execute("BEGIN").await.unwrap();
+    same_tx_owner
+        .execute("SELECT set_config('lina.agent_id', 'alpha', true)", &[])
+        .await
+        .unwrap();
+    same_tx_owner
+        .execute(
+            "UPDATE talk.messages SET content = 'Edited in same tx.' WHERE message_id = $1",
+            &[&m3],
+        )
+        .await
+        .unwrap();
+    let completed_same_tx: bool = same_tx_owner
+        .query_one(
+            "SELECT memory.complete_inner_deriver_job($1, $2, $3, NULL, NULL, NULL, $4)",
+            &[
+                &job3,
+                &tok3,
+                &rev3,
+                &std::time::SystemTime::from(t0 + TimeDelta::hours(3)),
+            ],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!completed_same_tx);
+    let job3_state: String = same_tx_owner
+        .query_one(
+            "SELECT state FROM memory.inner_deriver_jobs WHERE job_id = $1",
+            &[&job3],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(job3_state, "withdrawn");
+    same_tx_owner.batch_execute("COMMIT").await.unwrap();
+
+    // Forget removes dependent jobs, timers, notes, and withdraws world.bond_events.
+    let (m4, rev4, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        conv,
+        "w-m4",
+        "complete",
+        "owner",
+        "Forgotten event text.",
+        json!({}),
+        t0 + TimeDelta::hours(4),
+    )
+    .await;
+    inner_deriver::enqueue_event(
+        &store,
+        &alpha,
+        &NewDeriverJob {
+            person_id: OWNER_PERSON_ID.to_owned(),
+            episode_key: "msg:w-m4".to_owned(),
+            source: InnerSource::Message {
+                message_id: m4,
+                revision: rev4.clone(),
+            },
+            event_kind: DeriverEventKind::Message,
+            occurred_at: t0 + TimeDelta::hours(4),
+            observed_on: t0.date_naive(),
+            due_at: t0 + TimeDelta::hours(4),
+            max_attempts: 3,
+        },
+    )
+    .await
+    .unwrap();
+    store
+        .scoped(&alpha, async |tx| {
+            deriver_store::schedule_timer(
+                tx,
+                &NewTimer {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    kind: TimerKind::NoAnswer,
+                    key: "no_answer:w-m4".to_owned(),
+                    source_message_id: Some(m4),
+                    source_revision: Some(rev4.clone()),
+                    due_at: t0 + TimeDelta::hours(5),
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
+            &[&m4],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        count_of(
+            &owner,
+            "SELECT count(*) FROM memory.inner_deriver_jobs WHERE source_message_id = $1",
+            &[&m4]
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count_of(
+            &owner,
+            "SELECT count(*) FROM memory.inner_deriver_timers WHERE source_message_id = $1",
+            &[&m4]
+        )
+        .await,
+        0
+    );
+
+    // Hard DELETE removes job, timer, note, and withdraws world.bond_events.
+    store
+        .scoped(&alpha, async |tx| {
+            deriver_store::schedule_timer(
+                tx,
+                &NewTimer {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    kind: TimerKind::NoAnswer,
+                    key: "no_answer:w-m2".to_owned(),
+                    source_message_id: Some(m2),
+                    source_revision: Some(rev2.clone()),
+                    due_at: t0 + TimeDelta::hours(5),
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    owner
+        .execute("DELETE FROM talk.messages WHERE message_id = $1", &[&m2])
+        .await
+        .unwrap();
+    assert_eq!(
+        count_of(
+            &owner,
+            "SELECT count(*) FROM memory.inner_deriver_jobs WHERE source_message_id = $1",
+            &[&m2]
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count_of(
+            &owner,
+            "SELECT count(*) FROM memory.inner_deriver_timers WHERE source_message_id = $1",
+            &[&m2]
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count_of(
+            &owner,
+            "SELECT count(*) FROM memory.inner_notes WHERE source_message_id = $1",
+            &[&m2]
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count_of(
+            &owner,
+            "SELECT count(*) FROM world.bond_events WHERE message_id = $1 AND state = 'active'",
+            &[&m2]
+        )
+        .await,
+        0
+    );
+}

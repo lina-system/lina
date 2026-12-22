@@ -521,6 +521,20 @@ fn format_follow_up_time(due: DateTime<Utc>, zone: &str) -> String {
 
 /// Creates or updates a routine, structured monitor, or one-time follow-up.
 /// Always computes `next_due` from `now` so resumed routines skip missed slots.
+/// Returns whether `turn_id` was opened by a scheduled routine fire.
+pub(crate) async fn is_routine_turn(
+    tx: &Transaction<'_>,
+    turn_id: Uuid,
+) -> Result<bool, StoreError> {
+    let row = tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM public.fires WHERE turn_id = $1)",
+            &[&turn_id],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
 pub async fn routine_set(
     tx: &Transaction<'_>,
     keeper: &AgentId,

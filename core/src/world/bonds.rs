@@ -1137,6 +1137,35 @@ pub async fn apply(tx: &Transaction<'_>, input: &BondEventInput) -> Result<Apply
     })
 }
 
+/// Reads the calling agent's own stored persona text for appraisal context (never another agent).
+pub async fn read_persona(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT persona FROM world.agents WHERE agent_id = public.lina_current_agent() AND deleted_at IS NULL",
+            &[],
+        )
+        .await?;
+    Ok(row.map(|r| r.get(0)))
+}
+
+/// Withdraws active `world.bond_events` citing `message_id` after an explicit reading correction
+/// (such as "I was joking") and replays surviving events with no second appraisal.
+pub async fn withdraw_for_correction(
+    tx: &Transaction<'_>,
+    person_id: &str,
+    message_id: i64,
+    at: DateTime<Utc>,
+) -> Result<i32, StoreError> {
+    let at_sys: std::time::SystemTime = at.into();
+    let row = tx
+        .query_one(
+            "SELECT world.bond_withdraw_for_correction($1, $2, $3)",
+            &[&person_id, &message_id, &at_sys],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
 /// Sets the calling agent's own pace and display rule on `world.agents`.
 /// Returns `false` if a `persona` read attempted to overwrite an existing `fixed_rule` (#89).
 pub async fn set_display_rule(tx: &Transaction<'_>, rule: &DisplayRule) -> Result<bool, BondError> {
