@@ -425,6 +425,21 @@ async fn goal_stop_inner(
     for row in tx.query(FIRST, &[&goal.0]).await? {
         touch(tx, GoalId(row.get(0))).await?;
     }
+    if let Some(reason) = reason
+        && reason != super::ledger::EndReason::Completed
+    {
+        let by = match reason {
+            super::ledger::EndReason::ExplicitWithdrawal
+            | super::ledger::EndReason::PersonEnded => super::ledger::EndBy::Person,
+            _ => super::ledger::EndBy::Core,
+        };
+        let note = if why.trim().is_empty() {
+            reason.as_str()
+        } else {
+            why
+        };
+        super::ledger::sync_goal_ended(tx, goal, reason, by, note).await?;
+    }
     if why != "person" {
         record_goal_end_outgoing(tx, goal, true).await?;
     }
@@ -463,7 +478,11 @@ pub(crate) async fn goal_resume_checked(
     tx: &Transaction<'_>,
     goal: GoalId,
 ) -> Result<bool, StoreError> {
-    lock_exec_event(tx, RESUME, &[&goal.0], Kind::Goal, goal.0).await
+    let resumed = lock_exec_event(tx, RESUME, &[&goal.0], Kind::Goal, goal.0).await?;
+    if resumed {
+        super::ledger::clear_blocker_for_goal(tx, goal).await?;
+    }
+    Ok(resumed)
 }
 
 pub async fn goal_resume(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
@@ -696,6 +715,20 @@ async fn end(
     if why == "person" {
         super::ledger::mark_request_person_ended(tx, goal).await?;
     }
+    let end_reason = if why == "person" {
+        super::ledger::EndReason::PersonEnded
+    } else {
+        super::ledger::EndReason::Completed
+    };
+    let end_by = if why == "person" {
+        super::ledger::EndBy::Person
+    } else {
+        super::ledger::EndBy::Agent
+    };
+    let outcome = line
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Goal completed.");
+    super::ledger::sync_goal_ended(tx, goal, end_reason, end_by, outcome).await?;
     exec(tx, RETRO, &[&goal.0, &worked, &failed]).await?;
     super::lessons::record_from_retro(tx, goal, worked, failed).await?;
     event(tx, Kind::Goal, goal.0).await?;

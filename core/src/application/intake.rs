@@ -1691,8 +1691,10 @@ pub(crate) async fn commit_prepared_with_steers(
             };
             let (stored, deduplicated) = store::insert_decision(tx, &new).await?;
             if source == Source::Owner && !deduplicated {
+                let goal_id = linked_goal_id
+                    .or_else(|| target_id.filter(|_| target_kind.as_deref() == Some("goal")));
                 let next_action = match route {
-                    Route::NewGoal | Route::AttachGoal => linked_goal_id.map_or_else(
+                    Route::NewGoal | Route::AttachGoal => goal_id.map_or_else(
                         || "open or attach goal from request".to_owned(),
                         |gid| format!("follow goal {gid}"),
                     ),
@@ -1709,6 +1711,8 @@ pub(crate) async fn commit_prepared_with_steers(
                 let conv_id = target_id
                     .filter(|_| target_kind.as_deref() == Some("conversation"))
                     .or(delivery_target_conv);
+                let turn_id = owner_turn_id.or_else(|| queued_turn.as_ref().map(|t| t.id));
+                let summary = if text.is_empty() { &title } else { &text };
                 let ledger = goals::ledger::record_owner_request(
                     tx,
                     goals::NewOwnerRequest {
@@ -1716,14 +1720,14 @@ pub(crate) async fn commit_prepared_with_steers(
                         agent: &agent,
                         intake_decision_id: Some(stored.decision.decision_id),
                         conversation_id: conv_id,
-                        turn_id: owner_turn_id,
+                        turn_id,
                         owner_message_id: None,
-                        summary: if text.is_empty() { &title } else { &text },
+                        summary,
                         next_action: &next_action,
                     },
                 )
                 .await?;
-                if let Some(gid) = linked_goal_id {
+                if let Some(gid) = goal_id {
                     goals::ledger::link_goal(
                         tx,
                         ledger.ledger_id,
@@ -1731,6 +1735,16 @@ pub(crate) async fn commit_prepared_with_steers(
                         Some(&format!("follow goal {gid}")),
                     )
                     .await?;
+                    if route == Route::NewGoal || (route == Route::OwnerTodo && linked_goal_id.is_some())
+                    {
+                        goals::ledger::register_initial_goal_request(
+                            tx,
+                            GoalId(gid),
+                            Some(ledger.ledger_id),
+                            summary,
+                        )
+                        .await?;
+                    }
                 }
             }
             if let Some((agent_chat_conv, agent_chat_uid, _, thread)) = agent_meta {
@@ -1924,12 +1938,21 @@ async fn complete_pending_cross_agent(
                 .scoped(agent, async |tx| {
                     store::lock_request_key(tx, decision.request_key.trim()).await?;
                     store::complete_cross_agent(tx, decision.decision_id, Some(goal_id)).await?;
-                    goals::ledger::link_goal_for_intake_decision(
+                    if let Some(ledger_id) = goals::ledger::link_goal_for_intake_decision(
                         tx,
                         decision.decision_id,
                         GoalId(goal_id),
                     )
-                    .await?;
+                    .await?
+                    {
+                        goals::ledger::register_initial_goal_request(
+                            tx,
+                            GoalId(goal_id),
+                            Some(ledger_id),
+                            &direction,
+                        )
+                        .await?;
+                    }
                     Ok(())
                 })
                 .await?;

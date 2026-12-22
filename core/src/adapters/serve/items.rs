@@ -493,7 +493,11 @@ async fn add_shell_run(State(app): AppState, _device: Device, body: Bytes) -> Re
                 area,
             };
             let goal = handoff::hand(tx, &taker, handed).await?;
-            goals::plan_change(tx, goal, &[task], &[]).await?;
+            let task_title = task.title.clone();
+            let added = goals::plan_change(tx, goal, &[task], &[]).await?;
+            if let Some(task_id) = added.first() {
+                goals::ledger::sync_added_task(tx, goal, *task_id, &task_title, false).await?;
+            }
             let run = goals::standalone_shell_run(tx, goal)
                 .await?
                 .expect("a newly created standalone shell run exists");

@@ -690,6 +690,10 @@ async fn move_run(
         },
         _ => None,
     };
+    let prev_state: Option<String> = tx
+        .query_opt("SELECT state FROM goals.runs WHERE run_id = $1", &[&run.0])
+        .await?
+        .map(|r| r.get(0));
     let Some(row) = tx
         .query_opt(
             MOVE,
@@ -729,6 +733,30 @@ async fn move_run(
         && (m.verified_by.is_none() || m.verified_by == Some(CORE))
     {
         goals::line_set(tx, row.get(1), cause.line()).await?;
+    }
+    let ledger_failure = match failure {
+        Some(Cause::Limit) => None,
+        Some(cause) => Some(cause),
+        None if m.enters == State::Unverified => Some(Cause::Other),
+        None => None,
+    };
+    if let Some(cause) = ledger_failure
+        && unread.is_none()
+        && !(m.enters == State::Rejected && prev_state.as_deref() == Some("unverified"))
+    {
+        let detail = m.cause.unwrap_or_else(|| cause.line());
+        let sig = format!("{}:{}", cause.as_str(), m.cause.unwrap_or("").trim());
+        let blockers = super::ledger::record_failure_for_goal(
+            tx,
+            GoalId(row.get(1)),
+            &sig,
+            cause.as_str(),
+            detail,
+        )
+        .await?;
+        if let Some(reason) = blockers.into_iter().next() {
+            goals::line_set(tx, row.get(1), &reason).await?;
+        }
     }
     Ok(Some(Entered {
         task: TaskId(row.get(0)),
@@ -776,6 +804,14 @@ async fn finish_run(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<boo
     }
     if matches!(entered.state, State::Proven | State::Accepted) {
         super::ledger::sync_request_evidence_for_run(tx, run).await?;
+        let goal_id: Uuid = tx
+            .query_one(
+                "SELECT goal_id FROM goals.tasks WHERE task_id = $1",
+                &[&task.0],
+            )
+            .await?
+            .get(0);
+        super::ledger::record_progress_for_goal(tx, GoalId(goal_id)).await?;
     }
     Ok(true)
 }

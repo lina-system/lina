@@ -556,6 +556,18 @@ async fn change(
     };
     recheck.retain(|n| !revised.contains(n));
     let added = goals::plan_change_in(tx, goal.id, add, &dropped, Some(ctx.turn)).await?;
+    for (task, id) in add.iter().zip(&added) {
+        if task.needs.replaces.is_none() {
+            goals::ledger::sync_added_task(
+                tx,
+                goal.id,
+                *id,
+                &task.title,
+                task.needs.instruction.is_some(),
+            )
+            .await?;
+        }
+    }
     let mut cards = HashMap::new();
     for ((task, taker), id) in add.iter().zip(&takers).zip(&added) {
         if let Some((taker, title, chat)) = taker {

@@ -514,7 +514,7 @@ pub async fn link_goal_for_turn(
     tx: &Transaction<'_>,
     turn_id: Uuid,
     goal_id: GoalId,
-) -> Result<bool, StoreError> {
+) -> Result<Option<Uuid>, StoreError> {
     let Some(row) = tx
         .query_opt(
             "SELECT ledger_id FROM goals.request_ledger
@@ -524,12 +524,45 @@ pub async fn link_goal_for_turn(
         )
         .await?
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let ledger_id: Uuid = row.get(0);
     let next = format!("follow goal {}", goal_id.0);
     link_goal(tx, ledger_id, goal_id, Some(&next)).await?;
-    Ok(true)
+    Ok(Some(ledger_id))
+}
+
+/// Records the committed reply of a turn on any open owner request item referencing that turn.
+/// Items without linked goals close as `completed`; items with linked goals keep tracking them.
+pub async fn record_direct_answer_for_turn(
+    tx: &Transaction<'_>,
+    turn_id: Uuid,
+    answer_text: &str,
+) -> Result<u64, StoreError> {
+    let text = answer_text.trim();
+    if text.is_empty() {
+        return Ok(0);
+    }
+    let rows = tx
+        .query(
+            "SELECT l.ledger_id,
+                    EXISTS (SELECT 1 FROM goals.request_ledger_goals lg
+                            WHERE lg.ledger_id = l.ledger_id) AS has_goals
+             FROM goals.request_ledger l
+             WHERE l.turn_id = $1
+               AND l.state IN ('open', 'waiting', 'blocked')",
+            &[&turn_id],
+        )
+        .await?;
+    let mut updated = 0;
+    for row in rows {
+        let ledger_id: Uuid = row.get(0);
+        let has_goals: bool = row.get(1);
+        if record_direct_answer(tx, ledger_id, Some(turn_id), text, None, !has_goals).await? {
+            updated += 1;
+        }
+    }
+    Ok(updated)
 }
 
 /// Updates the `next_action` (and non-terminal `open`/`waiting` state) of an open ledger item.
@@ -586,7 +619,10 @@ pub async fn record_failure(
     } else {
         1
     };
-    let cause = recovery::classify(None, cause_text);
+    let cause = match Cause::recorded(cause_text) {
+        Cause::Other => recovery::classify(None, cause_text),
+        classified => classified,
+    };
     let immediate_blocker = match cause {
         Cause::Authentication => Some(BlockerKind::Authentication),
         Cause::Permission => Some(BlockerKind::Permission),
@@ -653,6 +689,144 @@ pub async fn record_failure(
         attempts: count,
         next_action,
     })
+}
+
+/// Records a run failure against every open owner request linked to `goal`.
+/// Returns blocker reasons for any item that transitioned to `blocked`.
+pub(super) async fn record_failure_for_goal(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    failure_sig: &str,
+    cause_text: &str,
+    detail: &str,
+) -> Result<Vec<String>, StoreError> {
+    let ids = tx
+        .query(
+            "SELECT l.ledger_id
+             FROM goals.request_ledger_goals lg
+             JOIN goals.request_ledger l USING (ledger_id)
+             WHERE lg.goal_id = $1
+               AND l.state IN ('open', 'waiting', 'blocked')
+             ORDER BY l.created_at, l.ledger_id",
+            &[&goal.0],
+        )
+        .await?;
+    let mut blockers = Vec::new();
+    for row in ids {
+        let ledger_id: Uuid = row.get(0);
+        if let FailureOutcome::Blocked { reason, .. } =
+            record_failure(tx, ledger_id, failure_sig, cause_text, detail).await?
+        {
+            blockers.push(reason);
+        }
+    }
+    Ok(blockers)
+}
+
+/// Resets consecutive identical failure tracking after a run on `goal` makes verified progress.
+pub(super) async fn record_progress_for_goal(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<u64, StoreError> {
+    Ok(tx
+        .execute(
+            "UPDATE goals.request_ledger l
+             SET no_progress_count = 0, last_failure_sig = NULL, updated_at = now()
+             FROM goals.request_ledger_goals lg
+             WHERE lg.ledger_id = l.ledger_id
+               AND lg.goal_id = $1
+               AND l.state IN ('open', 'waiting')",
+            &[&goal.0],
+        )
+        .await?)
+}
+
+/// Clears a surfaced blocker when a stopped goal is resumed so execution can proceed again.
+pub(super) async fn clear_blocker_for_goal(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<u64, StoreError> {
+    Ok(tx
+        .execute(
+            "UPDATE goals.request_ledger l
+             SET state = 'open',
+                 blocker_kind = NULL,
+                 blocker_reason = NULL,
+                 no_progress_count = 0,
+                 last_failure_sig = NULL,
+                 updated_at = now()
+             FROM goals.request_ledger_goals lg
+             WHERE lg.ledger_id = l.ledger_id
+               AND lg.goal_id = $1
+               AND l.state = 'blocked'",
+            &[&goal.0],
+        )
+        .await?)
+}
+
+/// Returns the first surfaced blocker reason on any owner request linked to `goal`.
+pub(super) async fn blocked_reason_for_goal(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<Option<String>, StoreError> {
+    Ok(tx
+        .query_opt(
+            "SELECT l.blocker_reason
+             FROM goals.request_ledger_goals lg
+             JOIN goals.request_ledger l USING (ledger_id)
+             WHERE lg.goal_id = $1 AND l.state = 'blocked'
+             ORDER BY l.updated_at DESC, l.ledger_id
+             LIMIT 1",
+            &[&goal.0],
+        )
+        .await?
+        .and_then(|row| row.get(0)))
+}
+
+/// Updates or closes owner request items linked to a goal that finished or stopped with a reason.
+pub(super) async fn sync_goal_ended(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    reason: EndReason,
+    by: EndBy,
+    result_or_note: &str,
+) -> Result<u64, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT l.ledger_id
+             FROM goals.request_ledger_goals lg
+             JOIN goals.request_ledger l USING (ledger_id)
+             WHERE lg.goal_id = $1
+               AND l.state IN ('open', 'waiting', 'blocked')
+             ORDER BY l.created_at, l.ledger_id",
+            &[&goal.0],
+        )
+        .await?;
+    let mut updated = 0;
+    let remaining_sql = if matches!(reason, EndReason::Completed | EndReason::PersonEnded) {
+        "SELECT g.goal_id FROM goals.request_ledger_goals lg
+         JOIN goals.goals g USING (goal_id)
+         WHERE lg.ledger_id = $1 AND lg.goal_id <> $2 AND g.state <> 'done'
+         ORDER BY lg.linked_at, g.goal_id LIMIT 1"
+    } else {
+        "SELECT g.goal_id FROM goals.request_ledger_goals lg
+         JOIN goals.goals g USING (goal_id)
+         WHERE lg.ledger_id = $1 AND lg.goal_id <> $2 AND g.state = 'open'
+         ORDER BY lg.linked_at, g.goal_id LIMIT 1"
+    };
+    for row in rows {
+        let ledger_id: Uuid = row.get(0);
+        if let Some(other) = tx.query_opt(remaining_sql, &[&ledger_id, &goal.0]).await? {
+            let other_id: Uuid = other.get(0);
+            let next = format!("follow goal {other_id}");
+            if set_next_action(tx, ledger_id, LedgerState::Open, &next).await? {
+                updated += 1;
+            }
+        } else if close_owner_request(tx, ledger_id, reason, by, result_or_note, None).await? {
+            updated += 1;
+        }
+    }
+    Ok(updated)
 }
 
 /// Closes an owner request item with an explicit reason. `ExplicitWithdrawal` and `PersonEnded`
@@ -804,7 +978,7 @@ pub async fn link_goal_for_intake_decision(
     tx: &Transaction<'_>,
     decision_id: Uuid,
     goal_id: GoalId,
-) -> Result<bool, StoreError> {
+) -> Result<Option<Uuid>, StoreError> {
     let Some(row) = tx
         .query_opt(
             "SELECT ledger_id FROM goals.request_ledger WHERE intake_decision_id = $1",
@@ -812,12 +986,130 @@ pub async fn link_goal_for_intake_decision(
         )
         .await?
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let ledger_id: Uuid = row.get(0);
     let next = format!("follow goal {}", goal_id.0);
     link_goal(tx, ledger_id, goal_id, Some(&next)).await?;
-    Ok(true)
+    Ok(Some(ledger_id))
+}
+
+/// Idempotently registers a goal's initial unbound request row so closing before any task is
+/// planned is blocked as `omitted_from_initial_plan`.
+pub async fn register_initial_goal_request(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    ledger_id: Option<Uuid>,
+    summary: &str,
+) -> Result<Option<GoalRequest>, StoreError> {
+    let exists: bool = tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM goals.goal_requests WHERE goal_id = $1 AND req_key = 'initial')",
+            &[&goal.0],
+        )
+        .await?
+        .get(0);
+    if exists {
+        return Ok(None);
+    }
+    let text = if summary.trim().is_empty() {
+        "Fulfill goal request"
+    } else {
+        summary
+    };
+    register_request(
+        tx,
+        goal,
+        NewGoalRequest {
+            ledger_id,
+            req_key: "initial",
+            origin: RequestOrigin::Initial,
+            summary: text,
+            task_id: None,
+            owner_message_id: None,
+            next_action: Some("plan initial tasks for goal"),
+        },
+    )
+    .await
+    .map(Some)
+}
+
+/// Records a newly planned non-replacement task in `goals.goal_requests`, binding the goal's
+/// unbound `initial` row first when present.
+pub async fn sync_added_task(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    task_id: TaskId,
+    summary: &str,
+    is_change: bool,
+) -> Result<GoalRequest, StoreError> {
+    let ledger_id: Option<Uuid> = tx
+        .query_opt(
+            "SELECT ledger_id FROM goals.request_ledger_goals
+             WHERE goal_id = $1 ORDER BY linked_at DESC, ledger_id LIMIT 1",
+            &[&goal.0],
+        )
+        .await?
+        .map(|row| row.get(0));
+    let next = format!("complete task {}", crate::text::one_line(summary));
+    if !is_change
+        && let Some(row) = tx
+            .query_opt(
+                "SELECT request_id FROM goals.goal_requests
+                 WHERE goal_id = $1 AND req_key = 'initial'
+                   AND status = 'open' AND task_id IS NULL
+                 ORDER BY version DESC LIMIT 1 FOR UPDATE",
+                &[&goal.0],
+            )
+            .await?
+    {
+        let request_id: Uuid = row.get(0);
+        let sql = format!(
+            "UPDATE goals.goal_requests
+             SET task_id = $2, status = 'planned', next_action = $3,
+                 ledger_id = coalesce(ledger_id, $4), updated_at = now()
+             WHERE request_id = $1
+             RETURNING {GOAL_REQ_COLS}"
+        );
+        let updated = tx
+            .query_one(&sql, &[&request_id, &task_id.0, &next, &ledger_id])
+            .await?;
+        event(tx, Kind::Goal, goal.0).await?;
+        return Ok(goal_req_from_row(&updated));
+    }
+    let has_any: bool = tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM goals.goal_requests WHERE goal_id = $1)",
+            &[&goal.0],
+        )
+        .await?
+        .get(0);
+    let origin = if is_change {
+        RequestOrigin::Change
+    } else if !has_any {
+        RequestOrigin::Initial
+    } else {
+        RequestOrigin::Independent
+    };
+    let req_key = format!("task:{}", task_id.0);
+    register_request(
+        tx,
+        goal,
+        NewGoalRequest {
+            ledger_id,
+            req_key: &req_key,
+            origin,
+            summary: if summary.trim().is_empty() {
+                &req_key
+            } else {
+                summary
+            },
+            task_id: Some(task_id),
+            owner_message_id: None,
+            next_action: Some(&next),
+        },
+    )
+    .await
 }
 
 /// Lists every run owned by `agent` with its core-recorded `last_report_at`.

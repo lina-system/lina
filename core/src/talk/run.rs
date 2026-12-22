@@ -4161,7 +4161,8 @@ async fn completed(
                     crate::talk::settle_turn_calls(tx, turn.id).await?;
                 }
             }
-            if super::complete(tx, turn, &usage).await? {
+            let completed = super::complete(tx, turn, &usage).await?;
+            if completed {
                 session::limit_over(tx, turn).await?;
                 if rounds_spent {
                     session::rounds_spent(tx, turn).await?;
@@ -4192,6 +4193,25 @@ async fn completed(
                 .map(|r| (r.get(0), r.get(2)))
                 .collect();
             super::figures::check_turn(tx, turn, &final_answers).await?;
+            if completed {
+                let answer_text = if !final_answers.is_empty() {
+                    final_answers
+                        .iter()
+                        .map(|(_, text)| text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    rows.iter()
+                        .map(|r| r.get::<_, String>(2))
+                        .filter(|t| !t.trim().is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                if !answer_text.trim().is_empty() {
+                    crate::goals::ledger::record_direct_answer_for_turn(tx, turn.id, &answer_text)
+                        .await?;
+                }
+            }
             let said: Vec<(String, String)> = rows.iter().map(|r| (r.get(1), r.get(2))).collect();
             Ok(Ok((
                 said,

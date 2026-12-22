@@ -736,3 +736,420 @@ async fn fixed_workload_reopens_only_missing_preserves_effects_and_surfaces_bloc
     assert_eq!(delayed_v2.status, RequestStatus::Planned);
     assert_eq!(delayed_v2.task_id, Some(delayed_v2_task.0));
 }
+
+#[tokio::test]
+async fn initial_request_and_plan_sync_block_omitted_and_deleted_then_close_owner_ledger() {
+    let (_db, s) = store("ledger_prod_plan_sync").await;
+    let (machine, _) = invite_join(&s, "box").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Board report", "Ship Q4 report", &[]).await;
+
+    let owner_item = shared(&s, async |tx| {
+        let entry = ledger::record_owner_request(
+            tx,
+            NewOwnerRequest {
+                request_key: "prod-plan-sync-1",
+                agent: &alpha(),
+                intake_decision_id: None,
+                conversation_id: Some(conv),
+                turn_id: None,
+                owner_message_id: Some(70),
+                summary: "Ship Q4 report",
+                next_action: "plan initial tasks for goal",
+            },
+        )
+        .await?;
+        ledger::link_goal(tx, entry.ledger_id, goal, None).await?;
+        ledger::register_initial_goal_request(tx, goal, Some(entry.ledger_id), "Ship Q4 report")
+            .await?;
+        Ok(entry)
+    })
+    .await;
+
+    // Closing before any task is planned is blocked as omitted_from_initial_plan.
+    let (cmp_empty, closed_empty) = shared(&s, async |tx| {
+        let cmp = ledger::compare_for_end(tx, goal).await?;
+        let closed = goals::goal_done(tx, goal, Some("Nothing planned"), &[], &[]).await?;
+        Ok((cmp, closed))
+    })
+    .await;
+    assert!(!cmp_empty.ready);
+    assert!(!closed_empty);
+    assert_eq!(cmp_empty.gaps[0].req_key, "initial");
+    assert_eq!(cmp_empty.gaps[0].reason, "omitted_from_initial_plan");
+
+    // First planned task binds `initial`; second gets its own `task:<id>` request row.
+    let (t1, t2) = shared(&s, async |tx| {
+        let added = goals::plan_change(
+            tx,
+            goal,
+            &[
+                new_task("Draft report", other()),
+                new_task("Verify numbers", other()),
+            ],
+            &[],
+        )
+        .await?;
+        ledger::sync_added_task(tx, goal, added[0], "Draft report", false).await?;
+        ledger::sync_added_task(tx, goal, added[1], "Verify numbers", false).await?;
+        Ok((added[0], added[1]))
+    })
+    .await;
+
+    // Dropping the second task without replacement blocks closure as task_deleted.
+    let (cmp_dropped, closed_dropped) = shared(&s, async |tx| {
+        goals::plan_change(tx, goal, &[], &[(t2, "skipped step")]).await?;
+        let cmp = ledger::compare_for_end(tx, goal).await?;
+        let closed = goals::goal_done(tx, goal, Some("Incomplete"), &[], &[]).await?;
+        Ok((cmp, closed))
+    })
+    .await;
+    assert!(!cmp_dropped.ready);
+    assert!(!closed_dropped);
+    let deleted_key = format!("task:{}", t2.0);
+    let deleted_gap = cmp_dropped
+        .gaps
+        .iter()
+        .find(|g| g.req_key == deleted_key)
+        .unwrap();
+    assert_eq!(deleted_gap.reason, "task_deleted");
+
+    // Replacing the deleted task with a new version and proving both allows closure and closes the owner ledger item.
+    let t3 = shared(&s, async |tx| {
+        let mut replacement = new_task("Verify numbers v2", other());
+        replacement.needs.replaces = Some(2);
+        let added = goals::plan_change(tx, goal, &[replacement], &[]).await?;
+        Ok(added[0])
+    })
+    .await;
+    let t0 = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    queue_and_prove(&s, machine, t1, "draft", t0).await;
+    queue_and_prove(&s, machine, t3, "verify v2", t0 + Duration::from_secs(60)).await;
+
+    let (closed, updated_owner) = shared(&s, async |tx| {
+        let closed =
+            goals::goal_done(tx, goal, Some("Report shipped and verified."), &[], &[]).await?;
+        let item = ledger::get_owner_request(tx, owner_item.ledger_id)
+            .await?
+            .unwrap();
+        Ok((closed, item))
+    })
+    .await;
+    assert!(closed);
+    assert_eq!(updated_owner.state, LedgerState::Done);
+    assert_eq!(updated_owner.end_reason, Some(EndReason::Completed));
+    assert_eq!(
+        updated_owner.result.as_deref(),
+        Some("Report shipped and verified.")
+    );
+}
+
+#[tokio::test]
+async fn direct_turn_answer_and_goal_lifecycle_update_owner_ledger_items() {
+    let (_db, s) = store("ledger_owner_lifecycle").await;
+    let (goal_done_id, conv_done, _) =
+        open_goal(&s, "alpha", "Linked done", "Finish linked goal", &[]).await;
+    let (goal_stop_id, conv_stop, _) =
+        open_goal(&s, "alpha", "Linked lost", "Fetch gated doc", &[]).await;
+
+    let direct_turn = Uuid::new_v4();
+    let spanning_turn = Uuid::new_v4();
+    let (direct, spanning, lost) = shared(&s, async |tx| {
+        let direct = ledger::record_owner_request(
+            tx,
+            NewOwnerRequest {
+                request_key: "lifecycle-direct",
+                agent: &alpha(),
+                intake_decision_id: None,
+                conversation_id: Some(conv_done),
+                turn_id: Some(direct_turn),
+                owner_message_id: Some(80),
+                summary: "Quick status check",
+                next_action: "answer owner request",
+            },
+        )
+        .await?;
+        let spanning = ledger::record_owner_request(
+            tx,
+            NewOwnerRequest {
+                request_key: "lifecycle-spanning",
+                agent: &alpha(),
+                intake_decision_id: None,
+                conversation_id: Some(conv_done),
+                turn_id: Some(spanning_turn),
+                owner_message_id: Some(81),
+                summary: "Answer and run goal",
+                next_action: "answer owner request",
+            },
+        )
+        .await?;
+        assert_eq!(
+            ledger::link_goal_for_turn(tx, spanning_turn, goal_done_id).await?,
+            Some(spanning.ledger_id)
+        );
+        let lost = ledger::record_owner_request(
+            tx,
+            NewOwnerRequest {
+                request_key: "lifecycle-lost",
+                agent: &alpha(),
+                intake_decision_id: None,
+                conversation_id: Some(conv_stop),
+                turn_id: None,
+                owner_message_id: Some(82),
+                summary: "Read private file",
+                next_action: "follow goal",
+            },
+        )
+        .await?;
+        ledger::link_goal(tx, lost.ledger_id, goal_stop_id, None).await?;
+
+        // Direct answer closes goal-less turn, keeps goal-linked turn open.
+        assert_eq!(
+            ledger::record_direct_answer_for_turn(tx, direct_turn, "All systems green.").await?,
+            1
+        );
+        assert_eq!(
+            ledger::record_direct_answer_for_turn(tx, spanning_turn, "Opened a goal for it.")
+                .await?,
+            1
+        );
+        let direct_after = ledger::get_owner_request(tx, direct.ledger_id)
+            .await?
+            .unwrap();
+        let spanning_mid = ledger::get_owner_request(tx, spanning.ledger_id)
+            .await?
+            .unwrap();
+        assert_eq!(direct_after.state, LedgerState::Done);
+        assert_eq!(direct_after.result.as_deref(), Some("All systems green."));
+        assert_eq!(spanning_mid.state, LedgerState::Open);
+        assert_eq!(
+            spanning_mid.answer_text.as_deref(),
+            Some("Opened a goal for it.")
+        );
+
+        // Finishing the linked goal closes the spanning item; loss-of-access stop records distinct reason.
+        assert!(goals::goal_done(tx, goal_done_id, Some("Goal delivered."), &[], &[]).await?);
+        assert!(
+            goals::goal_stop_with_reason(
+                tx,
+                goal_stop_id,
+                EndReason::LossOfAccess,
+                "403 access revoked",
+            )
+            .await?
+        );
+        Ok((
+            direct_after,
+            ledger::get_owner_request(tx, spanning.ledger_id)
+                .await?
+                .unwrap(),
+            ledger::get_owner_request(tx, lost.ledger_id)
+                .await?
+                .unwrap(),
+        ))
+    })
+    .await;
+
+    assert_eq!(direct.end_reason, Some(EndReason::Completed));
+    assert_eq!(spanning.state, LedgerState::Done);
+    assert_eq!(spanning.end_reason, Some(EndReason::Completed));
+    assert_eq!(spanning.result.as_deref(), Some("Goal delivered."));
+    assert_eq!(lost.state, LedgerState::AccessLost);
+    assert_eq!(lost.end_reason, Some(EndReason::LossOfAccess));
+}
+
+#[tokio::test]
+async fn run_failures_block_linked_owner_ledger_and_resume_clears_blocker() {
+    let (_db, s) = store("ledger_prod_run_failures").await;
+    let (machine, _) = invite_join(&s, "box").await;
+    let (goal, conv, tasks) = open_goal(
+        &s,
+        "alpha",
+        "Flaky job",
+        "Finish flaky task",
+        &[
+            new_task("Run flaky job", other()),
+            new_task("Run perm job", other()),
+        ],
+    )
+    .await;
+
+    let entry = shared(&s, async |tx| {
+        let entry = ledger::record_owner_request(
+            tx,
+            NewOwnerRequest {
+                request_key: "run-failure-accounting-1",
+                agent: &alpha(),
+                intake_decision_id: None,
+                conversation_id: Some(conv),
+                turn_id: None,
+                owner_message_id: Some(90),
+                summary: "Run flaky job",
+                next_action: "execute task",
+            },
+        )
+        .await?;
+        ledger::link_goal(tx, entry.ledger_id, goal, None).await?;
+        Ok(entry)
+    })
+    .await;
+
+    // Three identical non-zero exits surface BlockerKind::NoProgress via real run_end + verify::one.
+    let mut states = Vec::new();
+    for attempt in 0..MAX_NO_PROGRESS_FAILURES {
+        let brief = format!("flaky attempt {attempt}");
+        let cl = shared(&s, async |tx| {
+            goals::run_queue(
+                tx,
+                tasks[0],
+                NewRun {
+                    brief: &brief,
+                    started_by: StartedBy::Plan,
+                    tool: None,
+                },
+            )
+            .await?
+            .expect("attempt run queued");
+            Ok(goals::run_claim(
+                tx,
+                machine,
+                &["claude".into()],
+                &[],
+                Duration::from_secs(600),
+            )
+            .await?
+            .unwrap())
+        })
+        .await;
+        let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000 + (attempt as u64) * 10);
+        assert!(
+            shared(&s, async |tx| {
+                goals::run_end_at(
+                    tx,
+                    cl.run,
+                    cl.claim,
+                    End {
+                        cause: "exit",
+                        exit_code: Some(1),
+                        result: Some("result: failed\nstands: crashed\nnext: retry"),
+                        head: None,
+                    },
+                    at,
+                )
+                .await
+            })
+            .await
+        );
+        goals::verify::one_at(&s, &std::env::temp_dir(), cl.run, None, at)
+            .await
+            .unwrap();
+        let current = shared(&s, async |tx| {
+            ledger::get_owner_request(tx, entry.ledger_id).await
+        })
+        .await
+        .unwrap();
+        // Move the unverified run to rejected so the task can be re-queued; must not double-count.
+        assert!(
+            shared(&s, async |tx| {
+                goals::run_verdict_at(
+                    tx,
+                    cl.run,
+                    &alpha(),
+                    goals::Verdict::Rejected,
+                    "same exit",
+                    at,
+                )
+                .await
+            })
+            .await
+        );
+        let after_reject = shared(&s, async |tx| {
+            ledger::get_owner_request(tx, entry.ledger_id).await
+        })
+        .await
+        .unwrap();
+        assert_eq!(after_reject.no_progress_count, current.no_progress_count);
+        assert_eq!(after_reject.state, current.state);
+        states.push(after_reject);
+    }
+    assert_eq!(states[0].state, LedgerState::Open);
+    assert_eq!(states[0].no_progress_count, 1);
+    assert_eq!(states[1].state, LedgerState::Open);
+    assert_eq!(states[1].no_progress_count, 2);
+    assert_eq!(states[2].state, LedgerState::Blocked);
+    assert_eq!(states[2].blocker_kind, Some(BlockerKind::NoProgress));
+    let goal_line: String = q1(
+        &s,
+        "SELECT line FROM goals.goals WHERE goal_id = $1",
+        &[&goal.0],
+    )
+    .await;
+    assert!(
+        goal_line.contains("exit"),
+        "unexpected goal line: {goal_line}"
+    );
+
+    // Stopping and resuming the goal clears the blocker back to open.
+    let after_resume = shared(&s, async |tx| {
+        assert!(goals::goal_stop(tx, goal, "paused").await?);
+        assert!(goals::goal_resume(tx, goal).await?);
+        ledger::get_owner_request(tx, entry.ledger_id).await
+    })
+    .await
+    .unwrap();
+    assert_eq!(after_resume.state, LedgerState::Open);
+    assert_eq!(after_resume.no_progress_count, 0);
+
+    // Permission failure blocks immediately on the first attempt.
+    let cl = shared(&s, async |tx| {
+        goals::run_queue(
+            tx,
+            tasks[1],
+            NewRun {
+                brief: "perm",
+                started_by: StartedBy::Plan,
+                tool: None,
+            },
+        )
+        .await?
+        .expect("perm run queued");
+        Ok(goals::run_claim(
+            tx,
+            machine,
+            &["claude".into()],
+            &[],
+            Duration::from_secs(600),
+        )
+        .await?
+        .unwrap())
+    })
+    .await;
+    let at = UNIX_EPOCH + Duration::from_secs(1_800_000_100);
+    assert!(
+        shared(&s, async |tx| {
+            goals::run_end_at(
+                tx,
+                cl.run,
+                cl.claim,
+                End {
+                    cause: "permission denied",
+                    exit_code: Some(1),
+                    result: None,
+                    head: None,
+                },
+                at,
+            )
+            .await
+        })
+        .await
+    );
+    goals::verify::one_at(&s, &std::env::temp_dir(), cl.run, None, at)
+        .await
+        .unwrap();
+    let perm_item = shared(&s, async |tx| {
+        ledger::get_owner_request(tx, entry.ledger_id).await
+    })
+    .await
+    .unwrap();
+    assert_eq!(perm_item.state, LedgerState::Blocked);
+    assert_eq!(perm_item.blocker_kind, Some(BlockerKind::Permission));
+}
