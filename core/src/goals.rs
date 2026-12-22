@@ -15,6 +15,7 @@ macro_rules! str_enum {
 
 pub mod activity;
 mod acts;
+pub mod agent_skills;
 mod answers;
 mod artifact;
 pub mod assign;

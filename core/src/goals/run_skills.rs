@@ -67,7 +67,7 @@ pub struct Folder {
 }
 
 impl Folder {
-    pub(super) fn from_snapshot(saved: Skills) -> Self {
+    pub(crate) fn from_snapshot(saved: Skills) -> Self {
         Self {
             version: saved.version,
             all: saved
@@ -76,6 +76,17 @@ impl Folder {
                 .map(|s| (s.name, s.files))
                 .collect(),
         }
+    }
+
+    pub fn from_entries(all: BTreeMap<String, Vec<SkillFile>>) -> Self {
+        Self {
+            version: version(&all),
+            all,
+        }
+    }
+
+    pub fn entries(&self) -> &BTreeMap<String, Vec<SkillFile>> {
+        &self.all
     }
 
     pub fn read(folder: &Path) -> Result<Self, GatherError> {

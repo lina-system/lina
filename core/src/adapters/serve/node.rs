@@ -374,10 +374,37 @@ async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError>
     Ok(Read::Folder(folder))
 }
 
+async fn effective_folder_for_run(
+    tx: &Transaction<'_>,
+    run: RunId,
+    home: &FsPath,
+) -> Result<Option<goals::agent_skills::EffectiveResolution>, StoreError> {
+    let Ok(official) = Folder::read(&home.join("skills")) else {
+        return Ok(None);
+    };
+    let Some(agent) = tx
+        .query_opt(AGENT, &[&run.0])
+        .await?
+        .map(|row| row.get::<_, String>(0))
+    else {
+        return Ok(Some(goals::agent_skills::resolve_effective_for_worker(
+            &official,
+            None,
+            &[],
+        )));
+    };
+    let agent_skills = goals::agent_skills::list_active_for_agent(tx, &AgentId::new(agent)).await?;
+    Ok(Some(goals::agent_skills::resolve_effective_for_worker(
+        &official,
+        None,
+        &agent_skills,
+    )))
+}
+
 async fn give(
     tx: &Transaction<'_>,
     home: &FsPath,
-    folder: Option<&Folder>,
+    resolution: Option<&goals::agent_skills::EffectiveResolution>,
     files: Option<String>,
     mut claimed: Claimed,
 ) -> Result<
@@ -607,6 +634,7 @@ async fn give(
     } else {
         (None, None, None)
     };
+    let mut effective_for_run: Option<goals::agent_skills::EffectiveResolution> = None;
     let (skills, worker) = if let Some(ref version) = pinned_private {
         match goals::private_kits::assemble_worker(version, &claimed.skills) {
             Ok(kit) => (None, Some(Worker::new(brief.clone(), kit))),
@@ -651,9 +679,16 @@ async fn give(
                 (None, Some(worker))
             }),
         };
-        let gathered = match folder {
-            Some(f) => gather(f),
-            None => Folder::read(&home.join("skills")).and_then(|f| gather(&f)),
+        let gathered = match resolution {
+            Some(res) => gather(&res.folder),
+            None => match effective_folder_for_run(tx, claimed.run, home).await? {
+                Some(res) => {
+                    let out = gather(&res.folder);
+                    effective_for_run = Some(res);
+                    out
+                }
+                None => Folder::read(&home.join("skills")).and_then(|f| gather(&f)),
+            },
         };
         match gathered {
             Ok(delivery) => delivery,
@@ -664,6 +699,7 @@ async fn give(
             }
         }
     };
+    let active_resolution = resolution.or(effective_for_run.as_ref());
     if let Some(kit) = worker.as_ref().map(|w| &w.kit) {
         tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
             .await?;
@@ -682,12 +718,48 @@ async fn give(
         }
         if task == guidance::Task::Other
             && pinned_private.is_none()
-            && let Some(folder) = folder
+            && let Some(res) = active_resolution
         {
-            goals::verify::pin_checker(tx, claimed.run, &claimed.skills, folder).await?;
+            goals::verify::pin_checker(tx, claimed.run, &claimed.skills, &res.folder).await?;
         }
     }
     let run_skills = skills.as_ref().or_else(|| worker.as_ref().map(|w| &w.kit));
+    if let Some(kit) = run_skills
+        && !kit.skills.is_empty()
+    {
+        let agent_id = AgentId::new(agent.clone());
+        let recorded = if let Some(ref version) = pinned_private {
+            let official_opt = Folder::read(&home.join("skills")).ok();
+            let agent_skills = goals::agent_skills::list_active_for_agent(tx, &agent_id).await?;
+            let pk_res = goals::agent_skills::resolve_effective(
+                Some(goals::agent_skills::PrivateKitSource {
+                    kit_id: version.kit_id,
+                    version: version.version,
+                    skills: &version.skills,
+                }),
+                None,
+                official_opt.as_ref(),
+                &agent_skills,
+            );
+            pk_res.entries_for(kit.skills.iter().map(|s| s.name.clone()))
+        } else if let Some(res) = active_resolution {
+            res.entries_for(kit.skills.iter().map(|s| s.name.clone()))
+        } else {
+            Vec::new()
+        };
+        if !recorded.is_empty()
+            && let Err(why) = goals::agent_skills::record_run_revisions_for_agent(
+                tx,
+                &agent_id,
+                claimed.run,
+                &recorded,
+            )
+            .await?
+        {
+            goals::run_unstarted(tx, claimed.run, claimed.claim, &format!("skills: {why}")).await?;
+            return Ok(None);
+        }
+    }
     let delivered: Vec<_> = rule_receipts
         .iter()
         .map(|rule| (rule.rule_id, rule.version))
@@ -1429,16 +1501,21 @@ async fn poll(
                     return Ok(Some((Vec::new(), Vec::new(), None, None, None, None, None)));
                 }
                 RequestPoll::Start { start } => {
-                    let folder = if let Some(kit) = &start.observed.kit {
+                    let resolution = if let Some(kit) = &start.observed.kit {
                         // Validate pinned private runs against their immutable snapshot hash instead of the bundled folder.
                         let private_hash =
                             goals::private_kits::run_kit_hash(tx, RunId(start.run)).await?;
-                        let folder = if private_hash.is_none() {
-                            Folder::read(&app.services.home.join("skills")).ok()
+                        let resolution = if private_hash.is_none() {
+                            effective_folder_for_run(tx, RunId(start.run), &app.services.home)
+                                .await?
                         } else {
                             None
                         };
-                        if !start_kit_matches(kit, private_hash.as_deref(), folder.as_ref()) {
+                        if !start_kit_matches(
+                            kit,
+                            private_hash.as_deref(),
+                            resolution.as_ref().map(|r| &r.folder),
+                        ) {
                             goals::runtime::release(tx, start.run, start.claim, machine.0).await?;
                             return Ok(Some((
                                 Vec::new(),
@@ -1450,7 +1527,7 @@ async fn poll(
                                 None,
                             )));
                         }
-                        folder
+                        resolution
                     } else {
                         None
                     };
@@ -1460,7 +1537,7 @@ async fn poll(
                             give(
                                 tx,
                                 &app.services.home,
-                                folder.as_ref(),
+                                resolution.as_ref(),
                                 app.large_files.machine_origin(),
                                 c,
                             )
@@ -1636,10 +1713,13 @@ async fn poll(
                     None
                 };
                 let needs_kit = engine || !c.skills.is_empty();
-                if needs_kit && private_kit.is_none() && folder.is_none() {
-                    folder = Folder::read(&app.services.home.join("skills")).ok();
-                }
-                let kit = reserved_kit(needs_kit, private_kit.as_deref(), folder.as_ref());
+                let effective = if needs_kit && private_kit.is_none() {
+                    effective_folder_for_run(tx, c.run, &app.services.home).await?
+                } else {
+                    None
+                };
+                let effective_folder = effective.as_ref().map(|r| &r.folder).or(folder.as_ref());
+                let kit = reserved_kit(needs_kit, private_kit.as_deref(), effective_folder);
                 goals::runtime::reserve(tx, &c, kit, build, machine.0, poll.exited.is_some())
                     .await?
             } else {
