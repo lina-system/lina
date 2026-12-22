@@ -746,6 +746,7 @@ async fn a_turn_the_person_did_not_open_opens_its_floor_card_without_a_label() {
         check_script: None,
         condition: None,
         on: None,
+        ..Default::default()
     };
     let at = DateTime::<Utc>::from(SystemTime::now());
     let routine = cron::set(&store, &AgentId::new("alpha"), "yearly", change, at)

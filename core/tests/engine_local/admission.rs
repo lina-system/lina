@@ -294,6 +294,7 @@ async fn default_limit_four_handles_1_4_8_bursts_and_mixed_priority() {
             check_script: None,
             condition: None,
             on: None,
+            ..Default::default()
         };
         cron::set(&mixed_store, &AgentId::new(*name), "bench", routine, past)
             .await
