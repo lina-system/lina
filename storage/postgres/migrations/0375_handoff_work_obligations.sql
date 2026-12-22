@@ -33,7 +33,11 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
                              WHEN starts_with(coalesce(w.once_key, ''), 'outward:') THEN 'outward_approval'
                              WHEN w.judgement THEN 'decision'
                              ELSE 'todo' END,
-                'judgement', w.judgement)
+                'judgement', w.judgement,
+                'revision', encode(sha256(convert_to(jsonb_build_array(
+                    w.state, w.state_at AT TIME ZONE 'UTC', w.what, w.why, w.recommend, w.material,
+                    w.options, w.due, w.auto_at AT TIME ZONE 'UTC', w.approval, w.assigned_agent
+                )::text, 'UTF8')), 'hex'))
                 ORDER BY w.created_at, w.todo_id)
             FROM goals.todos w LEFT JOIN goals.tasks t ON t.task_id = w.task_id
             WHERE w.state = 'open' AND (w.goal_id = gid OR t.goal_id = gid)), '[]'))

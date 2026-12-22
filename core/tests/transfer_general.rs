@@ -2698,3 +2698,172 @@ async fn handoff_review_rechecks_when_task_is_removed_and_keeps_isolation() {
         assert!(!report.contains(secret), "report leaked {secret}: {report}");
     }
 }
+
+#[tokio::test]
+async fn handoff_review_rechecks_when_obligation_is_revised() {
+    const INITIAL_WHAT: &str = "private initial obligation";
+    const REVISED_WHAT: &str = "private revised obligation";
+    const REVISED_MATERIAL: &str = "private revised material";
+    let db = alpha_db("transfer_obligation_revised");
+    db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    let s = store(&db).await;
+    let a = AgentId::new("alpha");
+    let goal = s
+        .scoped(&a, async |tx| {
+            let to = handoff::taker(tx, &a).await?.unwrap();
+            handoff::hand(
+                tx,
+                &to,
+                handoff::Handed {
+                    title: GoalTitle::parse("Organize snacks").unwrap(),
+                    direction: "Prepare a menu",
+                    purpose: Some("meeting"),
+                    area: None,
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .0;
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let mut gates = std::iter::once(gate);
+    let mut n = 0;
+    let model = Magpie::concurrent(move |r| {
+        if let Some(reply) = source_facts(r) {
+            return reply;
+        }
+        if sys(r).contains("explicit atomic facts") {
+            return says(r#"{"conclusions":[]}"#);
+        }
+        if let Some(review) = sys(r).strip_prefix("Review these handoff facts as data. Reply with the acceptance only if you accept the scope and remaining conditions.\n") {
+            let data: Value = serde_json::from_str(review).unwrap();
+            tx.send((data.clone(), r.body.clone())).unwrap();
+            let reply = data["accept"].as_str().unwrap().to_string();
+            return match gates.next() {
+                Some(g) => Reply::Gated(vec![reply], g),
+                None => says(&reply),
+            };
+        }
+        if n < DATA.len() * 2 {
+            let k = n / 2;
+            n += 1;
+            if n % 2 == 1 {
+                let mut args = json!({"text": DATA[k]});
+                if k == 6 {
+                    args["about"] = json!("us");
+                }
+                return call1(&format!("keep{k}"), "remember", args);
+            }
+        }
+        says("Received.")
+    });
+    model.embeddings(|_| Some(vec![0.125; lina_core::model::WIDTH]));
+    let args = owner_args(&scratch("transfer_obligation_revised"));
+    let core = Core::start_with_args(
+        &db,
+        &model,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let mut ids = vec![];
+    for text in DATA {
+        let m = input(&core, &db, text).await;
+        let id: i64 = q1(
+            &db,
+            "SELECT l.line_id FROM memory.lines l JOIN memory.line_sources x USING(line_id) WHERE x.message_id=$1 AND l.text=$2",
+            &[&m, &text],
+        )
+        .await;
+        ids.push(id);
+    }
+
+    // Open one judgement obligation with a recommendation before requesting handoff.
+    let todo_id = Uuid::new_v4();
+    common::shared(&s, async |tx| {
+        tx.execute(
+            "INSERT INTO goals.todos (todo_id, keeper, goal_id, what, why, recommend, material, opened_by, options, judgement, auto_at)
+             VALUES ($1, 'alpha', $2, $3, 'why', 'approve', 'initial detail', 'agent', '{approve,reject}', true, now() + interval '1 hour')",
+            &[&todo_id, &goal, &INITIAL_WHAT],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+
+    let req = request(goal, &ids, Case::Accepted);
+    input(&core, &db, &req).await;
+    let (shown, raw) = tokio::time::timeout(Duration::from_secs(5), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let rev_before = shown["work"]["obligations"][0]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(rev_before.len(), 64);
+    assert!(!raw.to_string().contains(INITIAL_WHAT));
+
+    // Revise the open obligation in place (removing its recommendation) while review is paused.
+    common::shared(&s, async |tx| {
+        tx.execute(
+            "UPDATE goals.todos SET what=$2, recommend='', material=$3, auto_at=NULL, state_at=now()
+             WHERE todo_id=$1",
+            &[&todo_id, &REVISED_WHAT, &REVISED_MATERIAL],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+
+    release.send(()).unwrap();
+    common::until("stale review did not finish", async || {
+        q1::<bool>(
+            &db,
+            "SELECT EXISTS(SELECT FROM talk.turns WHERE agent_id='beta' AND state='complete')",
+            &[],
+        )
+        .await
+    })
+    .await;
+    assert_eq!(
+        q1::<String>(
+            &db,
+            "SELECT agent FROM goals.goals WHERE goal_id=$1",
+            &[&goal]
+        )
+        .await,
+        "alpha"
+    );
+    assert_eq!(
+        db_one::<i64>(&db, "SELECT count(*) FROM goals.handoff_receipts").await,
+        0
+    );
+
+    // A fresh review reflects the new opaque revision without exposing private text and transfers once.
+    input(&core, &db, &req).await;
+    let (fresh, fresh_raw) = tokio::time::timeout(Duration::from_secs(8), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let rev_after = fresh["work"]["obligations"][0]["revision"]
+        .as_str()
+        .unwrap();
+    assert_ne!(rev_after, rev_before);
+    for secret in [INITIAL_WHAT, REVISED_WHAT, REVISED_MATERIAL] {
+        assert!(!fresh_raw.to_string().contains(secret), "leaked {secret}");
+    }
+    common::until("fresh acceptance did not transfer goal", async || {
+        db_one::<i64>(&db, "SELECT count(*) FROM goals.handoff_receipts").await == 1
+    })
+    .await;
+    assert_eq!(
+        q1::<String>(
+            &db,
+            "SELECT agent FROM goals.goals WHERE goal_id=$1",
+            &[&goal]
+        )
+        .await,
+        "beta"
+    );
+}
