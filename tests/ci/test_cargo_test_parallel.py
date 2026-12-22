@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import json
 import shlex
+import sys
 import tomllib
 from pathlib import Path
 
 from ruamel.yaml import YAML
 
-from scripts.ci.cargo_test_parallel import binaries, engine_targets, finished, ignored, schedule
+from scripts.ci.cargo_test_parallel import _run, binaries, engine_targets, finished, ignored, schedule
 from tests.ci import _gha_expr as gha
 
 
@@ -152,3 +153,18 @@ def test_a_binary_that_ignored_a_test_fails_and_one_that_ran_them_all_does_not()
     assert (ignored(skipped), finished(0, skipped, [])) == (1, 1)
     # A binary's unit tests and a second harness each print a result line: every one counts.
     assert ignored(skipped + ran + skipped) == 2
+
+
+def test_run_keeps_stderr_out_of_exact_libtest_stdout(tmp_path: Path) -> None:
+    script = (
+        "import sys; "
+        "sys.stdout.write('test alpha ... '); sys.stdout.flush(); "
+        "sys.stderr.write('lina-node: took run\\n'); sys.stderr.flush(); "
+        "sys.stdout.write('ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\\n')"
+    )
+    binary = tmp_path / "fake_test"
+    binary.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -c {shlex.quote(script)}\n")
+    binary.chmod(0o755)
+    _, code, _, output = _run(("lina-core fake", str(binary), str(tmp_path), ["--exact", "alpha"]))
+    assert code == 0
+    assert b"lina-node: took run" in output
