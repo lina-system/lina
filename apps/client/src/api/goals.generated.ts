@@ -960,6 +960,23 @@ export interface components {
             task: string;
             title: string;
         };
+        DeliveryCheck: {
+            /** Format: int64 */
+            attempted_at: number;
+            last_observation: {
+                body_matches: boolean;
+                /** @enum {string} */
+                kind: "get";
+                status: number;
+            } | null;
+            /** Format: int64 */
+            last_observed_at: number | null;
+            reason: string | null;
+            /** Format: uuid */
+            run: string;
+            /** @enum {string} */
+            status: "confirmed" | "mismatch" | "unconfirmed";
+        };
         DeskAccept: {
             path: string;
             repo: string;
@@ -1601,6 +1618,8 @@ export interface components {
                 after: number[];
                 /** @enum {string} */
                 branch_holder: "run" | "owner";
+                /** @description Latest live delivery-time check for a mutable URL task marked at_delivery; null when absent or not applicable. */
+                delivery_check?: (components["schemas"]["DeliveryCheck"] | null) | null;
                 done_when: string;
                 n: number;
                 owner_branch: components["schemas"]["OwnerBranch"];

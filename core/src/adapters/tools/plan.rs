@@ -121,6 +121,8 @@ struct Add {
     outward: Vec<Outward>,
     #[serde(default)]
     paths: Vec<String>,
+    #[serde(default)]
+    at_delivery: bool,
 }
 
 #[derive(Deserialize)]
@@ -194,6 +196,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable"},
                     "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                     "paths": {"type": "array", "items": {"type": "string"}, "description": "For a code task: the only files and folders, from the repository root, its branch may change, e.g. 'src/parser/' or 'docs/parser.md'; any when left out. A branch that changes another file, or moves one in or out of them, is rejected and comes back to you"},
+                    "at_delivery": {"type": "boolean", "description": "Only with a url done_when check on a direct task: set true when the page is mutable and promised to still match at goal delivery. Leave false or omitted for snapshots, files, commands, and receipts of earlier submissions."},
                     "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
                     "skills": {"type": "array", "items": {"type": "string"}, "description": "Only for an explicit multi-model request from the [LINA skills] index: arena, swarm or interrogate."},
                     "tool": {"type": "string", "description": "A machine tool the work needs, one a joined machine offers as proven, e.g. 'transcribe'; left out, the worker engine runs it. An outside coding app named here is replaced by the engine; an external agent ('omo', for long orchestration) runs as named, on a machine that enabled it, and only when named"},
@@ -795,10 +798,15 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
         if let Some(path) = task.paths.iter().find(|p| !in_repository(p)) {
             return Err(err(format!("a path of '{}' names a file or folder from the repository root, like src/ or docs/guide.md, and '{path}' does not", task.title)));
         }
+        if task.at_delivery {
+            ensure!(task.agent.is_none(), format!("the part '{}' is handed to an agent and takes no at_delivery check", task.title));
+            ensure!(matches!(condition, Some(goals::check::Condition::Url { .. })), format!("at_delivery for '{}' applies only to a url done_when check", task.title));
+        }
         let mut needs = goals::TaskNeeds::planned(needs, tool.as_deref()).map_err(bad_n)?;
         needs.replaces = task.replaces;
         needs.review_of = task.review_of;
         needs.paths = task.paths.clone();
+        needs.at_delivery = task.at_delivery;
         let mut skills = task.skills.clone();
         let kit = match task.kind {
             AddKind::Research => Some("research"),
