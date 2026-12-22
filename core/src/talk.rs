@@ -7,6 +7,7 @@ pub(crate) mod attempts;
 pub(crate) mod awaiting;
 pub mod background;
 pub mod before;
+pub mod bond_guard;
 pub mod calculate;
 pub(crate) mod cold;
 mod compact;
@@ -1516,6 +1517,20 @@ impl TestServices {
         home: PathBuf,
         presend: std::sync::Arc<dyn presend::Boundary>,
     ) -> Self {
+        Self::with_world_state(
+            store,
+            home,
+            presend,
+            std::sync::Arc::new(crate::world::context::Disabled),
+        )
+    }
+
+    pub fn with_world_state(
+        store: Store,
+        home: PathBuf,
+        presend: std::sync::Arc<dyn presend::Boundary>,
+        world_state: std::sync::Arc<dyn crate::world::context::Provider>,
+    ) -> Self {
         let magpie = model::Magpie::new("http://127.0.0.1:9", "synthetic-key").unwrap();
         Self(std::sync::Arc::new(crate::services::Services {
             app_tools: crate::services::AppTools::All,
@@ -1535,7 +1550,7 @@ impl TestServices {
             store,
             summary_claims: crate::memory::refine::summary::Claims::default(),
             tool_limit: std::time::Duration::from_secs(5),
-            world_state: std::sync::Arc::new(crate::world::context::Disabled),
+            world_state,
         }))
     }
 }
