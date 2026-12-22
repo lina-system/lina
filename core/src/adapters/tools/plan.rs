@@ -987,8 +987,15 @@ fn join_skills(home: &Path, role: &str, add: &mut [NewTask]) -> Result<(), Value
                 TaskKind::Other { .. } => Task::Other,
             };
             worker::kit(folder, work, &t.skills).map_err(refused)?;
+            if work == Task::Other
+                && let Some(manifest) = worker::selected_kit(work, &t.skills)
+            {
+                let envs: Vec<&str> = t.secrets.iter().map(|e| e.env.as_str()).collect();
+                goals::kit::check_secrets(manifest, &envs)
+                    .map_err(|r| err(format!("the secrets of '{}': {r}", t.title)))?;
+            }
             t.needs = folder
-                .requirements(&t.skills, role, &t.needs.own, t.tool.as_deref())
+                .requirements(&t.skills, role, &t.needs.own, t.tool.as_deref(), work)
                 .map_err(|r| err(format!("the needs of '{}': {r}", t.title)))?
                 .with_metadata_from(&t.needs);
         } else if let Ok(folder) = &folder

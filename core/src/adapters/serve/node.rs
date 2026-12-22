@@ -319,8 +319,19 @@ async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError>
             continue;
         }
         let role = agent_role(tx, run.run.0).await?;
+        let task = if run.code {
+            guidance::Task::Code
+        } else {
+            guidance::Task::Other
+        };
         let joined = folder
-            .requirements(&run.skills, &role, &run.needs.own, run.tool.as_deref())
+            .requirements(
+                &run.skills,
+                &role,
+                &run.needs.own,
+                run.tool.as_deref(),
+                task,
+            )
             .map(|needs| needs.with_metadata_from(&run.needs));
         match joined {
             Ok(needs) => goals::task_needs_set(tx, run.task, &needs).await?,
@@ -359,6 +370,16 @@ async fn give(
         guidance::Task::Other
     };
     let engine = claimed.tool.as_deref() == Some(goals::node_tools::ENGINE);
+    if task == guidance::Task::Other
+        && engine
+        && let Some(manifest) = worker::selected_kit(task, &claimed.skills)
+    {
+        let envs: Vec<&str> = entries.iter().map(|e| e.env.as_str()).collect();
+        if let Err(cause) = goals::kit::check_secrets(manifest, &envs) {
+            goals::run_unstarted(tx, claimed.run, claimed.claim, &cause).await?;
+            return Ok(None);
+        }
+    }
     let shell = claimed.tool.as_deref() == Some(goals::node_tools::SHELL);
     let shell_script = shell.then(|| goals::shell_script(&claimed.task_brief, &claimed.brief));
     if let Some(script) = shell_script
@@ -612,17 +633,26 @@ async fn give(
             .await?;
     }
     let activity_after = activity::cursor(tx, claimed.run).await?;
-    let kind: String = tx.query_one(KIND, &[&claimed.run.0]).await?.get(0);
-    let hosts: Vec<String> = crate::kits::bundled()
-        .iter()
-        .find(|kit| kit.kind.as_str() == kind)
-        .map(|kit| {
-            kit.outbound
+    let hosts: Vec<String> = match worker::selected_kit(task, &claimed.skills) {
+        Some(kit) if engine => kit
+            .outbound
+            .iter()
+            .map(|host| host.as_str().to_owned())
+            .collect(),
+        _ => {
+            let kind: String = tx.query_one(KIND, &[&claimed.run.0]).await?.get(0);
+            crate::kits::bundled()
                 .iter()
-                .map(|host| host.as_str().to_owned())
-                .collect()
-        })
-        .unwrap_or_default();
+                .find(|kit| kit.kind.as_str() == kind)
+                .map(|kit| {
+                    kit.outbound
+                        .iter()
+                        .map(|host| host.as_str().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+    };
     let given = Given {
         original_input: goals::resume::hash(claimed.brief.as_bytes()),
         checkpoint: None,
