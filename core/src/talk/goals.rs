@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::memory::briefing;
 use crate::store::{AgentId, StoreError, Transaction};
 
-pub(crate) use super::history::entries as history_entries;
+pub(crate) use super::history::recent_entries as recent_history;
 pub(crate) use super::input::Input;
 pub(crate) use super::point::card as point_card;
 pub(crate) use super::speech::speech;

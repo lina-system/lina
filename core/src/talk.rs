@@ -16,6 +16,8 @@ pub mod figures;
 pub(crate) mod frames;
 pub(crate) mod goals;
 pub(crate) mod history;
+#[cfg(feature = "test-tools")]
+pub use history::{HISTORY_SQL, RECENT_HISTORY_SQL, history_pairs, recent_pairs};
 pub(crate) mod input;
 pub mod kept;
 pub(crate) mod kinds;

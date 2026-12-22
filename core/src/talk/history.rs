@@ -40,6 +40,198 @@ use crate::tools::Tools;
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message
 /// carries the state of its turn, of a failed one its cause and when its usage limit resets, and the one of a to-do's
 /// answer turn the item it answers.
+macro_rules! visible_message {
+    ($m:expr) => {
+        concat!(
+            "(",
+            $m,
+            ".native ?| array['skills', 'machines', 'hook', 'ended', 'kinds', 'awaiting']) IS NOT TRUE ",
+            "AND NOT (coalesce(",
+            $m,
+            ".native ? 'pasted', false) AND NOT coalesce(",
+            $m,
+            ".native ? 'forwarded', false))"
+        )
+    };
+}
+macro_rules! shown_turn_message {
+    ($m:expr, $t:expr) => {
+        concat!(
+            "(",
+            $m,
+            ".speaker = 'owner' OR talk.routine_hidden(",
+            $t,
+            ".turn_id, ",
+            $t,
+            ".state) IS NOT TRUE) ",
+            "AND ",
+            visible_message!($m),
+            " AND ((",
+            $m,
+            ".role = 'user' AND NOT coalesce(",
+            $m,
+            ".native ? 'note', false)) ",
+            "OR (",
+            $m,
+            ".role = 'assistant' AND ",
+            $m,
+            ".content <> '' ",
+            "AND (CASE WHEN coalesce(",
+            $m,
+            ".native ? 'reset_stopped', false) THEN 'interrupted' ",
+            "WHEN ",
+            $m,
+            ".native ? 'reset_turn' THEN coalesce((SELECT r.state FROM talk.turns r WHERE r.turn_id = (",
+            $m,
+            ".native ->> 'reset_turn')::uuid), ",
+            $t,
+            ".state) ",
+            "ELSE ",
+            $t,
+            ".state END) IN ('complete', 'interrupted')))"
+        )
+    };
+}
+
+/// Bounded tail of [`HISTORY`] for goal digests (lina#1623): preserves exact `(place, message_id, asked_at NULLS FIRST)`
+/// ordering and visibility while walking `talk.turns` backward and transferring only `(role, content)` for the last `$3` rows.
+/// Unbound rows (`turn_id IS NULL`) keep their exact `place` monotonicity: at most the latest `$3` can ever enter the tail.
+const RECENT_HISTORY: &str = concat!(
+    "WITH RECURSIVE turn_walk(seq, turn_id, state, found) AS (
+        (
+            SELECT t.seq, t.turn_id, t.state, (
+                SELECT count(*)
+                FROM talk.messages m
+                WHERE m.turn_id = t.turn_id
+                    AND m.agent_id = $1 AND m.session_id = $2::text
+                    AND ", shown_turn_message!("m", "t"), "
+            )
+            FROM talk.turns t
+            WHERE t.agent_id = $1 AND t.conversation_id = $2::uuid
+            ORDER BY t.seq DESC
+            LIMIT 1
+        )
+        UNION ALL
+        SELECT next_t.seq, next_t.turn_id, next_t.state, walk.found + next_t.cnt
+        FROM turn_walk walk
+        CROSS JOIN LATERAL (
+            SELECT t.seq, t.turn_id, t.state, (
+                SELECT count(*)
+                FROM talk.messages m
+                WHERE m.turn_id = t.turn_id
+                    AND m.agent_id = $1 AND m.session_id = $2::text
+                    AND ", shown_turn_message!("m", "t"), "
+            ) AS cnt
+            FROM talk.turns t
+            WHERE t.agent_id = $1 AND t.conversation_id = $2::uuid AND t.seq < walk.seq
+            ORDER BY t.seq DESC
+            LIMIT 1
+        ) next_t
+        WHERE walk.found < $3
+    ),
+    turn_bound AS (
+        SELECT coalesce(max(found), 0) >= $3 AS enough, min(seq) AS min_seq
+        FROM turn_walk
+    ),
+    turn_msgs AS (
+        -- OFFSET 0 keeps the planner probing messages_turn per walked turn instead of hash-joining all session rows.
+        SELECT t.seq AS place, m.message_id, NULL::timestamptz AS asked_at, m.role, m.content
+        FROM turn_walk t
+        CROSS JOIN LATERAL (
+            SELECT m.message_id, m.role, m.content
+            FROM talk.messages m
+            WHERE m.turn_id = t.turn_id
+                AND m.agent_id = $1 AND m.session_id = $2::text
+                AND ", shown_turn_message!("m", "t"), "
+            OFFSET 0
+        ) m
+    ),
+    question_rows AS (
+        SELECT t.seq AS place, carrier.message_id, c.asked_at,
+            c.question ->> 'kind' AS role, c.question ->> 'what' AS content
+        FROM talk.tool_calls AS c
+        JOIN talk.turns AS t ON t.turn_id = c.turn_id
+        CROSS JOIN turn_bound b
+        CROSS JOIN LATERAL (
+            SELECT m.message_id
+            FROM talk.messages m
+            WHERE m.turn_id = c.turn_id AND m.role = 'assistant'
+                AND m.tool_calls @> jsonb_build_array(jsonb_build_object('id', c.call_id))
+            ORDER BY m.message_id
+            LIMIT 1
+        ) AS carrier
+        WHERE c.agent_id = $1 AND c.conversation_id = $2::uuid AND c.question IS NOT NULL
+            AND (NOT b.enough OR t.seq >= b.min_seq)
+        ORDER BY t.seq DESC, carrier.message_id DESC, c.asked_at DESC NULLS LAST
+        LIMIT $3
+    ),
+    unbound_base AS (
+        SELECT m.message_id, m.role, m.content,
+            CASE WHEN m.native ? 'asked_in' THEN (
+                SELECT a.seq FROM talk.turns a WHERE a.turn_id = (m.native ->> 'asked_in')::uuid
+            ) END AS asked_seq
+        FROM talk.messages m
+        WHERE m.agent_id = $1 AND m.session_id = $2::text
+            AND m.turn_id IS NULL
+            AND ", visible_message!("m"), "
+    ),
+    asked_in_rows AS (
+        SELECT asked_seq AS place, message_id, NULL::timestamptz AS asked_at, role, content
+        FROM unbound_base
+        WHERE asked_seq IS NOT NULL
+        ORDER BY asked_seq DESC, message_id DESC
+        LIMIT $3
+    ),
+    plain_unbound_top AS (
+        SELECT message_id, role, content
+        FROM unbound_base
+        WHERE asked_seq IS NULL
+        ORDER BY message_id DESC
+        LIMIT $3
+    ),
+    plain_unbound_rows AS (
+        SELECT CASE WHEN b.enough THEN p.seq ELSE coalesce(p.seq, 0) END AS place,
+            u.message_id, NULL::timestamptz AS asked_at, u.role, u.content
+        FROM plain_unbound_top u
+        CROSS JOIN turn_bound b
+        LEFT JOIN LATERAL (
+            SELECT t2.seq
+            FROM talk.turns t2
+            WHERE t2.agent_id = $1 AND t2.conversation_id = $2::uuid
+                AND (NOT b.enough OR t2.seq >= b.min_seq)
+                AND EXISTS (
+                    SELECT 1
+                    FROM talk.messages m2
+                    WHERE m2.turn_id = t2.turn_id
+                        AND m2.agent_id = $1 AND m2.session_id = $2::text
+                        AND m2.message_id <= u.message_id
+                        AND m2.role <> 'user'
+                        AND (m2.speaker = 'owner' OR talk.routine_hidden(t2.turn_id, t2.state) IS NOT TRUE)
+                        AND ", visible_message!("m2"), "
+                )
+            ORDER BY t2.seq DESC
+            LIMIT 1
+        ) p ON true
+        WHERE NOT b.enough OR p.seq IS NOT NULL
+    ),
+    recent AS (
+        SELECT place, message_id, asked_at, role, content
+        FROM (
+            SELECT * FROM turn_msgs
+            UNION ALL
+            SELECT * FROM question_rows
+            UNION ALL
+            SELECT * FROM asked_in_rows
+            UNION ALL
+            SELECT * FROM plain_unbound_rows
+        ) AS candidates
+        ORDER BY place DESC, message_id DESC, asked_at DESC NULLS LAST
+        LIMIT $3
+    )
+    SELECT role, content
+    FROM recent
+    ORDER BY place, message_id, asked_at NULLS FIRST"
+);
 /// What the person sent from the chat to one of this agent's goals (lina#793): their own row in the goal's conversation,
 /// read in the columns of [`HISTORY`] with no turn of the chat behind it. Nothing is copied into the chat.
 const GOAL_LINES: &str = "SELECT m.message_id, NULL::uuid AS turn_id, m.uid, m.role, m.content,
@@ -467,6 +659,69 @@ async fn draft(
         );
     }
     Ok((!reply.is_empty()).then_some(reply))
+}
+
+/// One entry returned by [`recent_entries`], carrying only the role and content the goal digest renders.
+pub(crate) struct RecentEntry {
+    pub(crate) role: String,
+    pub(crate) content: String,
+}
+
+/// The final `limit` entries of `conversation` in the exact order and visibility of [`HISTORY`].
+/// Ordinary history reads stay on [`entries`].
+pub(crate) async fn recent_entries(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    limit: usize,
+) -> Result<Vec<RecentEntry>, StoreError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let session = conversation.to_string();
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    Ok(transaction
+        .query(RECENT_HISTORY, &[&agent.as_str(), &session, &limit])
+        .await?
+        .into_iter()
+        .map(|row| RecentEntry {
+            role: row.get("role"),
+            content: row.get("content"),
+        })
+        .collect())
+}
+
+#[cfg(feature = "test-tools")]
+pub const RECENT_HISTORY_SQL: &str = RECENT_HISTORY;
+
+#[cfg(feature = "test-tools")]
+pub const HISTORY_SQL: &str = HISTORY;
+
+#[cfg(feature = "test-tools")]
+pub async fn recent_pairs(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    limit: usize,
+) -> Result<Vec<(String, String)>, StoreError> {
+    Ok(recent_entries(transaction, agent, conversation, limit)
+        .await?
+        .into_iter()
+        .map(|e| (e.role, e.content))
+        .collect())
+}
+
+#[cfg(feature = "test-tools")]
+pub async fn history_pairs(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+) -> Result<Vec<(String, String)>, StoreError> {
+    Ok(entries(transaction, agent, Some(&conversation.to_string()))
+        .await?
+        .into_iter()
+        .map(|e| (e.role, e.content))
+        .collect())
 }
 
 pub(crate) async fn entries(

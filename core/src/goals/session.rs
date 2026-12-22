@@ -597,8 +597,7 @@ async fn digest(
     } else {
         crate::nodes::failing_for_tools(tx, &goal.agent, &planned).await?
     };
-    let earlier =
-        talk::history_entries(tx, &goal.agent, Some(&goal.conversation.to_string())).await?;
+    let earlier = talk::recent_history(tx, &goal.agent, goal.conversation, EARLIER).await?;
     let said = said(tx, goal, turn).await?;
     let others = tx.query(OTHERS, &[&a, g]).await?;
     let answered = match talk::last_turn_start_excluding(tx, goal.conversation, turn).await? {
@@ -681,7 +680,7 @@ async fn digest(
         "Limits used: {runs} of {} runs, {wakes} of {} wakes.",
         LIMITS.runs, LIMITS.wakes
     ));
-    let recent = earlier[earlier.len().saturating_sub(EARLIER)..]
+    let recent = earlier
         .iter()
         .map(|e| {
             if e.role == "user" {
