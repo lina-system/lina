@@ -34,6 +34,8 @@ mod memory_pages;
 mod pages;
 #[path = "store_rules/private_kits.rs"]
 mod private_kits;
+#[path = "store_rules/queued_edit.rs"]
+mod queued_edit;
 #[path = "store_rules/reads.rs"]
 mod reads;
 #[path = "store_rules/repeated.rs"]

@@ -112,7 +112,7 @@ export const talkPath = (itemId: string) => `${BOARD_BASE}/goals/items/${encodeU
 export const agentPath = (agent: string) => `${BOARD_BASE}/agents/${encodeURIComponent(agent)}`;
 export const notebookPath = (agent: string) => `${agentPath(agent)}/notebook`;
 export const agentTalkPath = (agent: string) => `${agentPath(agent)}/talk`;
-export const talkImagePath = (agent: string, message: string, position: number) => `${agentTalkPath(agent)}/messages/${encodeURIComponent(message)}/images/${position}`;
+export const talkImagePath = (agent: string, message: string, position: number, version?: number) => `${agentTalkPath(agent)}/messages/${encodeURIComponent(message)}/images/${position}${version === undefined ? "" : `?v=${version}`}`;
 export const talkReferencesPath = (agent: string, q: string) => `${agentTalkPath(agent)}/references?q=${encodeURIComponent(q)}`;
 export const talkSourcesPath = (agent: string) => `${agentTalkPath(agent)}/sources`;
 export const agentTalkStopPath = (agent: string, message?: string) => `${agentTalkPath(agent)}/stop${message === undefined ? "" : `?message_id=${encodeURIComponent(message)}`}`;

@@ -857,7 +857,10 @@ pub async fn pin_run(
     })?;
     joined = joined.with_metadata_from(&task_needs);
 
-    let row = tx.query_one(PIN_RUN, &[&run.0, &kit_id, &version]).await?;
+    // Pin the exact version whose machine and skill needs were joined above, avoiding read-committed drift.
+    let row = tx
+        .query_one(PIN_RUN, &[&run.0, &kit_id, &Some(target_version)])
+        .await?;
     let outcome: &str = row.get(0);
     match outcome {
         "pinned" => {

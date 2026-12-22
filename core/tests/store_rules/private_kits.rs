@@ -950,5 +950,101 @@ async fn verify_runs_pinned_private_kit_proofs_before_accepting_completed_runs()
     assert_eq!(ok_state, "proven", "{ok_cause}");
     assert!(ok_cause.contains("checked-kit v1 passed"), "{ok_cause}");
 
+    // A non-code private-kit run declaring `proof: [forge]` must not bypass branch verification.
+    let forge_manifest = manifest("forge-kit", "read", "", "", "none", "", "forge");
+    let forge_kit = store
+        .scoped(&alpha, async |tx| {
+            Ok(
+                private_kits::create_kit(tx, "forge-kit", &forge_manifest, &skills)
+                    .await
+                    .unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+    let forge_conv = Uuid::new_v4();
+    let forge_run = store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'Goal prompt')",
+                &[&forge_conv],
+            )
+            .await?;
+            let goal =
+                goals::goal_open(tx, &alpha, forge_conv, "Forge proof", "Verify", None, None)
+                    .await?;
+            let task = NewTask {
+                title: "Forge proof".to_owned(),
+                purpose: "Ensure forge proof is not skipped".to_owned(),
+                done_when: "{\"nonempty_files\":[\"out.txt\"]}".to_owned(),
+                kind: TaskKind::Other { doer: None },
+                brief: "Produce out.txt".to_owned(),
+                skills: Vec::new(),
+                tool: Some("lina-engine".to_owned()),
+                after: Vec::new(),
+                needs: TaskNeeds::default(),
+                secrets: Vec::new(),
+                proof: Vec::new(),
+                outward: Vec::new(),
+            };
+            let task_id = goals::plan_change(tx, goal, &[task], &[]).await?[0];
+            let run_id = goals::run_queue(
+                tx,
+                task_id,
+                NewRun {
+                    brief: "Run",
+                    started_by: StartedBy::Plan,
+                    tool: Some("lina-engine"),
+                },
+            )
+            .await?
+            .unwrap();
+            private_kits::pin_run(tx, run_id, forge_kit.kit_id, None)
+                .await
+                .unwrap();
+            Ok(run_id)
+        })
+        .await
+        .unwrap();
+    let forge_claim = Uuid::new_v4();
+    run(
+        &owner,
+        "UPDATE goals.runs SET state = 'running', claim = $2, lease_until = now() + interval '5 minutes' WHERE run_id = $1",
+        &[&forge_run.0, &forge_claim],
+    )
+    .await;
+    assert!(
+        lina_core::artifacts::keep(
+            &store,
+            &home,
+            forge_run,
+            goals::Claim(forge_claim),
+            "out.txt",
+            b"VERIFIED output\n".to_vec(),
+        )
+        .await
+        .unwrap()
+    );
+    run(
+        &owner,
+        "UPDATE goals.runs SET state = 'checking', claim = NULL, lease_until = NULL,
+            cause = 'exit', exit_code = 0, result = 'result: done\nstands: completed\nnext: none\nartifacts: out.txt\n\nDone.\n'
+         WHERE run_id = $1",
+        &[&forge_run.0],
+    )
+    .await;
+    goals::verify::one(&store, &home, forge_run, None)
+        .await
+        .unwrap();
+    let (forge_state, forge_cause) = r2::<String, String>(
+        &owner,
+        "SELECT state, coalesce(cause, '') FROM goals.runs WHERE run_id = $1",
+        &[&forge_run.0],
+    )
+    .await;
+    assert_eq!(forge_state, "unverified", "{forge_cause}");
+    assert!(forge_cause.contains("forge proof"), "{forge_cause}");
+
     let _ = std::fs::remove_dir_all(&home);
 }

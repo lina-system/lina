@@ -442,7 +442,12 @@ impl PrivateChecking {
         let mut passed_notes = Vec::new();
         for proof in &manifest.checks.proof {
             match proof {
-                Proof::Forge => {}
+                Proof::Forge => {
+                    return Ok(Found::Unverified(format!(
+                        "{ended}: private kit {} v{} declares forge proof, which requires a code task with Forge checks",
+                        self.version.kind, self.version.version
+                    )));
+                }
                 Proof::Artifacts => {
                     let missing: Vec<&str> = manifest
                         .result
