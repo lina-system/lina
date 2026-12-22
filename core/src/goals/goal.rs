@@ -107,6 +107,8 @@ const GOAL_DONE_AND_VERIFIED: &str = "SELECT EXISTS (
                         OR EXISTS (
                             SELECT 1 FROM goals.run_checks c
                             WHERE c.run_id = r.run_id AND c.observation IS NOT NULL
+                              AND (c.observation->>'kind' IS DISTINCT FROM 'all'
+                                   OR NOT (c.observation->'observations' @> '[null]'::jsonb))
                         )
                     )
               )

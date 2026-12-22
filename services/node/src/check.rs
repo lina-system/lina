@@ -109,8 +109,14 @@ pub async fn finish(
         return outbox::clear(file);
     };
     let until = Instant::now() + left.min(Duration::from_secs(150));
+    if let Ok(Some(Condition::All(items))) = parse_condition(&check.request.spec)
+        && fingerprint(&check.request.spec) == check.request.fingerprint
+    {
+        return finish_all(core, run, folder, check, file, target, &items, until).await;
+    }
     let observation = match &check.phase {
         Phase::Observed(reading) => reading.clone(),
+        Phase::ObservedAll(_) => return outbox::clear(file),
         Phase::Started => Reading::Unavailable {
             reason: "check outcome unknown after worker interruption".into(),
         },
@@ -128,6 +134,7 @@ pub async fn finish(
         check_id: request.check_id,
         fingerprint: request.fingerprint,
         head: request.head,
+        index: None,
         observation,
     };
     while let Ok(Err(error)) = time::timeout_at(until, core.submit_check(run, &result)).await {
@@ -136,6 +143,83 @@ pub async fn finish(
             break;
         }
         time::sleep_until((Instant::now() + PAUSE).min(until)).await;
+    }
+    outbox::clear(file)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_all(
+    core: &Core,
+    run: uuid::Uuid,
+    folder: &Folder,
+    mut check: Check,
+    file: Option<&Path>,
+    target: &Target,
+    items: &[Condition],
+    until: Instant,
+) -> std::io::Result<()> {
+    let mut readings = match &check.phase {
+        Phase::Ready => vec![None; items.len()],
+        Phase::ObservedAll(saved) if saved.len() == items.len() => saved.clone(),
+        Phase::ObservedAll(_) | Phase::Started | Phase::Observed(_) => return outbox::clear(file),
+    };
+    let expected_head = check.request.head.clone();
+    let same_head = || {
+        expected_head
+            .as_ref()
+            .is_none_or(|head| seal::sha(&folder.work.join(".git"), "HEAD").as_ref() == Some(head))
+    };
+    let kept = runtimes::private(folder);
+    let installed = Runtimes::installed(&kept);
+    for (index, item) in items.iter().enumerate() {
+        let reading = match &readings[index] {
+            Some(saved) => saved.clone(),
+            None => {
+                let observed = if !same_head() {
+                    Reading::Unavailable {
+                        reason: "the checkout changed during the check".into(),
+                    }
+                } else {
+                    match time::timeout_at(
+                        until,
+                        observe(&folder.work, &kept, &installed, item, target),
+                    )
+                    .await
+                    {
+                        Ok((reading, failure)) if same_head() => {
+                            reading.with_network_failure(failure)
+                        }
+                        Ok(_) => Reading::Unavailable {
+                            reason: "the checkout changed during the check".into(),
+                        },
+                        Err(_) => return outbox::clear(file),
+                    }
+                };
+                readings[index] = Some(observed.clone());
+                check.advance(file, Phase::ObservedAll(readings.clone()))?;
+                observed
+            }
+        };
+        let result = Submission {
+            check_id: check.request.check_id,
+            fingerprint: check.request.fingerprint.clone(),
+            head: check.request.head.clone(),
+            index: Some(index),
+            observation: reading,
+        };
+        loop {
+            match time::timeout_at(until, core.submit_check(run, &result)).await {
+                Ok(Ok(())) => break,
+                Ok(Err(error)) => {
+                    note(&folder.log, &error);
+                    if !error.away() {
+                        return outbox::clear(file);
+                    }
+                    time::sleep_until((Instant::now() + PAUSE).min(until)).await;
+                }
+                Err(_) => return outbox::clear(file),
+            }
+        }
     }
     outbox::clear(file)
 }
@@ -249,6 +333,7 @@ async fn observe(
         Condition::NonemptyFiles(_) | Condition::ForgeChecks(_) => {
             Err("the core handles this check")
         }
+        Condition::All(_) => Err("the node runs composite checks per item"),
     };
     let reading = result.unwrap_or_else(|reason| Reading::Unavailable {
         reason: reason.into(),
