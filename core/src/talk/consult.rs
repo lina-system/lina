@@ -26,7 +26,7 @@ const CONSULT_COLS: &str = "consultation_id, asker_agent, specialist_agent, orig
     origin_goal_id, origin_goal_owner, thread_key, root_decision_id, \
     current_question_decision_id, revision, state, question, criterion, stop_boundary, \
     source_refs, deadline_at, answered_delivery_id, answered_decision_id, answered_at, \
-    closed_at, close_reason, created_at, updated_at";
+    answer_outcome, closed_at, close_reason, created_at, updated_at";
 
 /// Lifecycle state of one consultation record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -358,7 +358,16 @@ impl SpecialistReply {
     }
 
     pub fn to_message_text(&self) -> String {
-        let mut out = format!("Finding: {}", one_line(&self.finding));
+        let outcome_tag = match self.outcome {
+            ReplyOutcome::VerifiedFinding => "verified_finding",
+            ReplyOutcome::VerifiedConflict => "verified_conflict",
+            ReplyOutcome::MissingEvidence => "missing_evidence",
+            ReplyOutcome::AvailabilityOnly { .. } => "availability_only",
+        };
+        let mut out = format!(
+            "Outcome: {outcome_tag}\nFinding: {}",
+            one_line(&self.finding)
+        );
         if !self.cited_sources.is_empty() {
             let cites: Vec<String> = self
                 .cited_sources
@@ -864,28 +873,38 @@ pub struct Consultation {
     pub answered_delivery_id: Option<Uuid>,
     pub answered_decision_id: Option<Uuid>,
     pub answered_at: Option<i64>,
+    #[serde(default)]
+    pub answer_outcome: Option<ReplyOutcome>,
     pub closed_at: Option<i64>,
     pub close_reason: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
-/// Distinguishes a pending or timed-out missing answer from a verified conflict or finding.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Distinguishes a pending or timed-out missing answer from a verified conflict, missing evidence,
+/// or finding using the persisted consultation record alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AnswerStatus {
     Pending,
     TimedOutMissing,
     AnsweredFinding,
     AnsweredConflict,
+    AnsweredMissingEvidence,
     Cancelled,
     Exhausted,
 }
 
 impl Consultation {
-    pub fn status_at(&self, now_epoch_secs: i64, verified_conflict: bool) -> AnswerStatus {
+    pub fn status_at(&self, now_epoch_secs: i64) -> AnswerStatus {
         match self.state {
-            ConsultationState::Answered if verified_conflict => AnswerStatus::AnsweredConflict,
-            ConsultationState::Answered => AnswerStatus::AnsweredFinding,
+            ConsultationState::Answered => match self.answer_outcome {
+                Some(ReplyOutcome::VerifiedConflict) => AnswerStatus::AnsweredConflict,
+                Some(ReplyOutcome::MissingEvidence) => AnswerStatus::AnsweredMissingEvidence,
+                Some(ReplyOutcome::VerifiedFinding)
+                | Some(ReplyOutcome::AvailabilityOnly { .. })
+                | None => AnswerStatus::AnsweredFinding,
+            },
             ConsultationState::Cancelled => AnswerStatus::Cancelled,
             ConsultationState::Exhausted => AnswerStatus::Exhausted,
             ConsultationState::Open => {
@@ -940,6 +959,7 @@ pub(crate) enum ConsultOp {
     Answer {
         consultation_id: Uuid,
         question_decision_id: Uuid,
+        outcome: ReplyOutcome,
     },
 }
 
@@ -972,10 +992,13 @@ fn consultation_from_row(row: &Row) -> Consultation {
         answered_delivery_id: row.get(16),
         answered_decision_id: row.get(17),
         answered_at: row.get::<_, Option<SystemTime>>(18).map(epoch_secs),
-        closed_at: row.get::<_, Option<SystemTime>>(19).map(epoch_secs),
-        close_reason: row.get(20),
-        created_at: epoch_secs(row.get::<_, SystemTime>(21)),
-        updated_at: epoch_secs(row.get::<_, SystemTime>(22)),
+        answer_outcome: row
+            .get::<_, Option<Json<ReplyOutcome>>>(19)
+            .map(|Json(outcome)| outcome),
+        closed_at: row.get::<_, Option<SystemTime>>(20).map(epoch_secs),
+        close_reason: row.get(21),
+        created_at: epoch_secs(row.get::<_, SystemTime>(22)),
+        updated_at: epoch_secs(row.get::<_, SystemTime>(23)),
     }
 }
 
@@ -1146,6 +1169,7 @@ pub(crate) async fn validate_op_in_tx(
         ConsultOp::Answer {
             consultation_id,
             question_decision_id,
+            ..
         } => {
             let sql = format!(
                 "SELECT {CONSULT_COLS} FROM public.agent_consultations WHERE consultation_id = $1 FOR UPDATE"
@@ -1336,24 +1360,28 @@ pub(crate) async fn apply_on_commit(
         ConsultOp::Answer {
             consultation_id,
             question_decision_id,
+            outcome,
         } => {
+            let outcome_json = Json(outcome);
             tx.execute(
                 "UPDATE public.agent_consultations
                  SET state = 'answered',
                      answered_delivery_id = $2,
                      answered_decision_id = $3,
                      answered_at = now(),
+                     answer_outcome = $5,
                      closed_at = now(),
                      close_reason = 'answered',
                      updated_at = now()
                  WHERE consultation_id = $1
                    AND current_question_decision_id = $4
-                   AND state = 'open'",
+                   AND (state = 'open' OR (state = 'answered' AND answered_decision_id = $3))",
                 &[
                     &consultation_id,
                     &delivery_id,
                     &decision_id,
                     &question_decision_id,
+                    &outcome_json,
                 ],
             )
             .await?;
@@ -1710,6 +1738,7 @@ pub async fn answer(
         ConsultOp::Answer {
             consultation_id,
             question_decision_id,
+            outcome: reply.outcome.clone(),
         },
     )
     .await?;

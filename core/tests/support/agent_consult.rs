@@ -1159,8 +1159,7 @@ async fn obsolete_replies_fail_closed_after_cancel_closed_goal_transfer_revoked_
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    assert_eq!(cc.status_at(now_secs, false), AnswerStatus::TimedOutMissing);
-    assert_ne!(cc.status_at(now_secs, true), AnswerStatus::AnsweredConflict);
+    assert_eq!(cc.status_at(now_secs), AnswerStatus::TimedOutMissing);
 
     let cancelled = consult::cancel(&store, cc.consultation_id, "owner changed plan")
         .await
@@ -1586,6 +1585,14 @@ async fn obsolete_replies_fail_closed_after_cancel_closed_goal_transfer_revoked_
     assert_eq!(co_answered.state, ConsultationState::Answered);
     assert!(co_answered.answered_at.is_some());
     assert_eq!(
+        co_answered.answer_outcome,
+        Some(ReplyOutcome::VerifiedConflict)
+    );
+    assert_eq!(
+        co_answered.status_at(now_secs),
+        AnswerStatus::AnsweredConflict
+    );
+    assert_eq!(
         turn_count(&store, "alpha", goal_off_conv).await,
         off_turns_before + 1
     );
@@ -1624,6 +1631,9 @@ async fn consultation_schema_constraints_block_invalid_states_and_same_agent() {
         // cancelled missing close_reason
         "INSERT INTO public.agent_consultations (asker_agent, specialist_agent, origin_conversation, thread_key, root_decision_id, current_question_decision_id, state, question, criterion, stop_boundary, closed_at)
          VALUES ('alpha', 'beta', $1, 'tk-cancel-empty', $2, $2, 'cancelled', 'q', 'c', 's', now())",
+        // open carrying answer_outcome
+        "INSERT INTO public.agent_consultations (asker_agent, specialist_agent, origin_conversation, thread_key, root_decision_id, current_question_decision_id, state, question, criterion, stop_boundary, answer_outcome)
+         VALUES ('alpha', 'beta', $1, 'tk-open-outcome', $2, $2, 'open', 'q', 'c', 's', '{\"kind\":\"verified_conflict\"}'::jsonb)",
     ] {
         let err = owner.execute(sql, &[&alpha_app, &dec.decision_id]).await.unwrap_err();
         assert_eq!(err.code().unwrap().code(), "23514", "{sql}: {err}");
@@ -1753,6 +1763,8 @@ async fn cli_consult_commands_drive_open_revise_answer_status_cancel_and_recheck
     let status_out: serde_json::Value =
         serde_json::from_str(&db.lina_core(&["consult", "status", "--id", &cid])).unwrap();
     assert_eq!(status_out["state"], "answered");
+    assert_eq!(status_out["status"], "answered_finding");
+    assert_eq!(status_out["answer_outcome"]["kind"], "verified_finding");
     let recheck_out: serde_json::Value =
         serde_json::from_str(&db.lina_core(&["consult", "recheck", &cid])).unwrap();
     assert_eq!(recheck_out["current_owner"], "alpha");

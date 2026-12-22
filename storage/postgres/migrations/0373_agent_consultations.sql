@@ -24,6 +24,7 @@ CREATE TABLE public.agent_consultations (
     answered_delivery_id uuid REFERENCES public.agent_deliveries (delivery_id),
     answered_decision_id uuid REFERENCES public.intake_decisions (decision_id),
     answered_at timestamptz,
+    answer_outcome jsonb,
     closed_at timestamptz,
     close_reason text,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -33,6 +34,8 @@ CREATE TABLE public.agent_consultations (
     CHECK (origin_goal_owner IS NULL OR btrim(origin_goal_owner) <> ''),
     CHECK ((state = 'open') = (closed_at IS NULL)),
     CHECK (state <> 'answered' OR (answered_decision_id IS NOT NULL AND answered_at IS NOT NULL)),
+    CHECK (answer_outcome IS NULL OR jsonb_typeof(answer_outcome) = 'object'),
+    CHECK (answer_outcome IS NULL OR state = 'answered'),
     CHECK (state <> 'cancelled' OR (close_reason IS NOT NULL AND btrim(close_reason) <> '')),
     CHECK (state <> 'exhausted' OR (close_reason IS NOT NULL AND btrim(close_reason) <> '')),
     FOREIGN KEY (origin_conversation, asker_agent)

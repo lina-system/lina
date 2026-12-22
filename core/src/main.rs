@@ -1742,9 +1742,17 @@ async fn consult_status(flags: &[&str]) -> Result<(), Error> {
         })
         .await?
         .ok_or_else(|| Error::Storage("consultation not found".into()))?;
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default();
+    let mut payload =
+        serde_json::to_value(&consultation).map_err(|e| Error::Storage(e.to_string()))?;
+    payload["status"] = serde_json::to_value(consultation.status_at(now_secs))
+        .map_err(|e| Error::Storage(e.to_string()))?;
     println!(
         "{}",
-        serde_json::to_string_pretty(&consultation).map_err(|e| Error::Storage(e.to_string()))?
+        serde_json::to_string_pretty(&payload).map_err(|e| Error::Storage(e.to_string()))?
     );
     Ok(())
 }
