@@ -41,6 +41,13 @@ const RECORD_INNER: &str =
     FROM unnest($2::text[], $3::text[], $4::bigint[]) AS n(inner_id, words, source_message_id)
     ON CONFLICT DO NOTHING";
 
+const RECORD_FINDINGS: &str =
+    "INSERT INTO memory.reads (turn_id, run_id, via, finding_id, finding_version)
+    SELECT $1, $2, $3, f.finding_id, f.finding_version
+    FROM unnest($4::uuid[], $5::integer[]) AS f(finding_id, finding_version)
+    WHERE memory.finding_readable(f.finding_id, f.finding_version)
+    ON CONFLICT DO NOTHING";
+
 const RECORD_SUMMARIES: &str = "INSERT INTO memory.reads (turn_id, run_id, via, summary_id)
     SELECT $1, $2, 'summary', s.summary_id
     FROM memory.summaries AS s
@@ -185,6 +192,23 @@ pub async fn record_inner(
     let words: Vec<&str> = notes.iter().map(|n| n.words.as_str()).collect();
     let sources: Vec<Option<i64>> = notes.iter().map(|n| n.source_message).collect();
     tx.execute(RECORD_INNER, &[&turn, &ids, &words, &sources])
+        .await?;
+    Ok(())
+}
+
+pub async fn record_findings(
+    tx: &Transaction<'_>,
+    target: Target,
+    via: &str,
+    findings: &[(Uuid, i32)],
+) -> Result<(), StoreError> {
+    if findings.is_empty() {
+        return Ok(());
+    }
+    let (turn_id, run_id) = target.ids();
+    let ids: Vec<Uuid> = findings.iter().map(|(id, _)| *id).collect();
+    let versions: Vec<i32> = findings.iter().map(|(_, v)| *v).collect();
+    tx.execute(RECORD_FINDINGS, &[&turn_id, &run_id, &via, &ids, &versions])
         .await?;
     Ok(())
 }

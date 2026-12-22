@@ -18,6 +18,8 @@ use super::{
 
 #[path = "turn/figure_checks.rs"]
 mod figure_checks;
+#[path = "turn/learned_findings.rs"]
+mod learned_findings;
 #[path = "turn/node_undo.rs"]
 mod node_undo;
 #[path = "notebook.rs"]

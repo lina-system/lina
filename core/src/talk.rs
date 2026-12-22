@@ -1821,6 +1821,7 @@ impl TestServices {
             embed: magpie.embedding(),
             forge: None,
             home,
+            learned_findings: false,
             mcp_oauth: None,
             model: magpie,
             presend,

@@ -31,6 +31,7 @@ pub struct Services {
     pub embed: Embedding,
     pub forge: Option<Arc<Git>>,
     pub home: PathBuf,
+    pub learned_findings: bool,
     pub mcp_oauth: Option<Arc<McpOAuthRuntime>>,
     pub model: Magpie,
     pub presend: Arc<dyn PreSendBoundary>,

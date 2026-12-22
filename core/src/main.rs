@@ -93,7 +93,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
-       lina-core voice check --engine <lina-agent-runtime> [--briefing none|before|after] [--briefing-cap <chars>] [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]
+       lina-core voice check --engine <lina-agent-runtime> [--briefing none|before|after] [--briefing-cap <chars>] [--learned-findings on|off] [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]
        lina-core voice blind prepare [--comparison model|state] [--seed <u64>] <set folder> <replies folder> <output folder>
        lina-core voice blind score <set folder> <replies folder> <key file> <scores file> <output folder>
        lina-core review validate <set folder>
@@ -764,12 +764,14 @@ async fn voice_blind_score(args: &[&str]) -> Result<(), Error> {
 async fn voice_check(args: &[&str]) -> Result<(), Error> {
     let (mut engine, mut vault_name, mut transcripts, mut all_tools) = (None, None, false, false);
     let mut briefing = lina_core::memory::briefing::Options::default();
+    let mut learned_findings = lina_core::memory::learn::findings::delivery_enabled();
     let mut folders = Vec::new();
     let mut it = args.iter().copied();
     while let Some(arg) = it.next() {
         match arg {
             "--transcripts" => transcripts = true,
             "--all-tools" => all_tools = switch(it.next().ok_or(Error::Usage)?)?,
+            "--learned-findings" => learned_findings = switch(it.next().ok_or(Error::Usage)?)?,
             "--briefing" => {
                 briefing.place = match it.next().ok_or(Error::Usage)? {
                     "none" => lina_core::memory::briefing::Place::None,
@@ -814,6 +816,7 @@ async fn voice_check(args: &[&str]) -> Result<(), Error> {
         secrets,
         transcripts,
         briefing,
+        learned_findings,
     };
     Ok(voice::check(run).await?)
 }
