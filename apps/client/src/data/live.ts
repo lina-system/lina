@@ -20,7 +20,10 @@ export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "re
         // A run event names the run, not its task: a new attempt reaches an open task's detail only by reading it again.
         ...(event.kind === "run" ? store.wantedIds("item").map((id) => ["item", id] as const) : []));
     } else if (event.source === "settings") routes.push(...SETTINGS_REVISED);
-    else if (event.source === "talk" || event.source === "agents") routes.push(["agents"]);
+    else if (event.source === "talk" || event.source === "agents") {
+      routes.push(["agents"]);
+      if (event.source === "agents" && event.kind === "responsibilities") routes.push(...SETTINGS_ROUTES);
+    }
     else if (event.source === "reports") {
       routes.push(["report", event.id], ...store.readIds("report").filter((k) => k.startsWith(`${event.id}@`)).map((k) => ["report", k] as const), ...store.readIds("reports").map((item) => ["reports", item] as const));
     }

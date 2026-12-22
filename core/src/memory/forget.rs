@@ -26,6 +26,7 @@ const FORGET_SPAN: &str = "SELECT outcome, affected_pages FROM memory.forget_spa
 const FORGET_PAGE: &str =
     "SELECT outcome, page_id, page_path FROM memory.forget_page($1, $2, $3, $4)";
 const FORGET_RULE: &str = "SELECT memory.forget_rule($1, $2, $3)";
+const FORGET_STYLE: &str = "SELECT memory.forget_style($1, $2, $3)";
 const FORGET_CHAN: &str = "SELECT outcome, affected_pages FROM memory.forget_channel($1, $2, $3)";
 const ENQUEUE_REPO_PURGE: &str = "SELECT memory.enqueue_repo_purge($1, $2, $3, $4, $5)";
 const MARK: &str =
@@ -171,6 +172,7 @@ pub enum TargetRef {
     Source(i64),
     Span(i64),
     Rule(Uuid),
+    Style(Uuid),
     Channel(i64),
 }
 
@@ -213,6 +215,12 @@ impl TargetRef {
                 .map_err(|_| format!("invalid rule reference {trimmed:?}"))?;
             return Ok(Self::Rule(id));
         }
+        if let Some(rest) = trimmed.strip_prefix("style:") {
+            let id = rest
+                .parse::<Uuid>()
+                .map_err(|_| format!("invalid style reference {trimmed:?}"))?;
+            return Ok(Self::Style(id));
+        }
         if let Some(rest) = trimmed.strip_prefix("chan:") {
             let id = rest
                 .parse::<i64>()
@@ -220,7 +228,7 @@ impl TargetRef {
             return Ok(Self::Channel(id));
         }
         Err(format!(
-            "unsupported reference {trimmed:?}: expected line:, msg:, page:, source:, span:, rule:, or chan:"
+            "unsupported reference {trimmed:?}: expected line:, msg:, page:, source:, span:, rule:, style:, or chan:"
         ))
     }
 
@@ -232,6 +240,7 @@ impl TargetRef {
             Self::Source(id) => format!("source:{id}"),
             Self::Span(id) => format!("span:{id}"),
             Self::Rule(id) => format!("rule:{id}"),
+            Self::Style(id) => format!("style:{id}"),
             Self::Channel(id) => format!("chan:{id}"),
         }
     }
@@ -410,7 +419,7 @@ async fn run_tx(
     plan.sort_by_key(|(_, target)| match target {
         TargetRef::Line(_) => 0,
         TargetRef::Span(_) => 1,
-        TargetRef::Source(_) | TargetRef::Rule(_) => 2,
+        TargetRef::Source(_) | TargetRef::Rule(_) | TargetRef::Style(_) => 2,
         TargetRef::Message(_) | TargetRef::Page(_) | TargetRef::Channel(_) => 3,
     });
     let mut removed = vec![false; refs.len()];
@@ -431,6 +440,7 @@ async fn run_tx(
                     .await?
             }
             TargetRef::Rule(id) => tx.query_one(FORGET_RULE, &[id, message, person]).await?,
+            TargetRef::Style(id) => tx.query_one(FORGET_STYLE, &[id, message, person]).await?,
             TargetRef::Channel(id) => tx.query_one(FORGET_CHAN, &[id, message, person]).await?,
         };
         match row.get::<_, &str>(0) {
@@ -476,7 +486,7 @@ async fn run_tx(
             | TargetRef::Channel(_) => {
                 repo_work.sync_refinements |= !row.get::<_, Vec<i64>>("affected_pages").is_empty();
             }
-            TargetRef::Rule(_) => {}
+            TargetRef::Rule(_) | TargetRef::Style(_) => {}
         }
     }
     let mut forgotten = Vec::new();
@@ -658,6 +668,25 @@ async fn authorize_target(
         {
             return Ok(Some(row.get(1)));
         }
+    } else if let TargetRef::Style(id) = target
+        && !terms.is_empty()
+        && !asks_source(&lower)
+        && !asks_page(&lower)
+    {
+        let styles = crate::memory::style::list_for_agent(tx, "owner").await?;
+        let mut matches = styles.iter().filter(|line| {
+            let text = style_match_text(line);
+            terms.iter().all(|term| {
+                text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+                    .any(|word| word == term)
+            })
+        });
+        if let Some(line) = matches.next()
+            && line.style_id == *id
+            && matches.next().is_none()
+        {
+            return Ok(None);
+        }
     }
     Err(ForgetError::refuse(
         "Ask which item the person wants to forget.",
@@ -771,17 +800,20 @@ fn asks_history(text: &str) -> bool {
 }
 
 fn asks_source(lower: &str) -> bool {
-    [
-        "message",
-        "source",
-        "turn",
-        "conversation",
-        "what i said",
-        "what i just said",
-        "attachment",
-    ]
-    .iter()
-    .any(|p| lower.contains(p))
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    // Match whole words so "conversational" does not trigger the "conversation" source guard.
+    ["message", "source", "turn", "conversation", "attachment"]
+        .iter()
+        .any(|p| {
+            words
+                .iter()
+                .any(|w| *w == *p || w.strip_suffix('s') == Some(*p))
+        })
+        || lower.contains("what i said")
+        || lower.contains("what i just said")
 }
 
 fn asks_page(lower: &str) -> bool {
@@ -815,6 +847,23 @@ fn is_deictic(lower: &str) -> bool {
                 | "that message"
         )
     })
+}
+
+fn style_match_text(line: &crate::memory::style::StyleLine) -> String {
+    let body = line
+        .statement
+        .as_deref()
+        .or_else(|| line.behavior_code.map(|c| c.fixed_sentence()))
+        .unwrap_or("");
+    let code = line.behavior_code.map_or("", |c| c.as_str());
+    format!(
+        "{body} {code} {} {} {} {}",
+        line.context.fixed_phrase(),
+        line.context.goal.as_str(),
+        line.context.time.as_str(),
+        line.context.state.as_str()
+    )
+    .to_ascii_lowercase()
 }
 
 fn significant_terms(lower: &str) -> Vec<String> {

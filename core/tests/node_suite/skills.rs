@@ -1527,3 +1527,504 @@ async fn an_operations_retry_after_an_upload_refusal_runs_the_same_pinned_check(
     );
     assert_eq!(fs::read_to_string(&marker).unwrap(), "A");
 }
+
+#[tokio::test]
+async fn a_transcribe_engine_run_applies_manifest_needs_and_waits_on_unsuitable_nodes() {
+    let c = SkillCtx::new("transcribe_manifest_needs", None).await;
+    let skills = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
+    let copied = Command::new("cp")
+        .arg("-R")
+        .arg(&skills)
+        .arg(c.home.join("skills"))
+        .status()
+        .unwrap();
+    assert!(copied.success());
+
+    let (task, run) = c.queue(SkillCtx::other(), &["transcribe"]).await;
+    shared(&c.store, async |tx| {
+        tx.execute(
+            "UPDATE goals.tasks SET tool = 'lina-engine' WHERE task_id = $1",
+            &[&task.0],
+        )
+        .await?;
+        tx.execute(
+            "UPDATE goals.runs SET tool = 'lina-engine' WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+
+    let poll_with = |m: &ScriptedRunner, steady: bool, gpus: Value, free_gpus: Value| {
+        let mut f = facts();
+        f["steady"] = json!(steady);
+        f["gpus"] = gpus;
+        let poll = m
+            .client
+            .post(format!("{}/poll", m.base))
+            .bearer_auth(&m.token)
+            .header("x-lina-write-policy", "1");
+        let body = json!({
+            "room": 1,
+            "tools": ["lina-engine"],
+            "claims": [],
+            "facts": f,
+            "free_gpus": free_gpus,
+        });
+        async move {
+            let reply = super::runner::poll_and_start(poll, body).await;
+            reply.get("run").cloned().unwrap_or(Value::Null)
+        }
+    };
+
+    let cpu = c.scripted(&c.join("cpu").await);
+    let small = c.scripted(&c.join("small").await);
+    let unsteady = c.scripted(&c.join("unsteady").await);
+    let good = c.scripted(&c.join("good").await);
+
+    // Unsuitable nodes: CPU-only, 4000 MiB GPU, and unsteady 8192 MiB GPU must all leave it queued.
+    assert_eq!(
+        poll_with(&cpu, true, json!([]), json!([])).await,
+        Value::Null
+    );
+    assert_eq!(
+        poll_with(
+            &small,
+            true,
+            json!([{"index": 0, "memory": 4000, "vendor": "nvidia"}]),
+            json!([0]),
+        )
+        .await,
+        Value::Null
+    );
+    assert_eq!(
+        poll_with(
+            &unsteady,
+            false,
+            json!([{"index": 0, "memory": 8192, "vendor": "nvidia"}]),
+            json!([0]),
+        )
+        .await,
+        Value::Null
+    );
+    let (state, needs): (String, Value) = shared(&c.store, async |tx| {
+        let row = tx
+            .query_one(
+                "SELECT r.state, t.needs->'joined' FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1",
+                &[&run.0],
+            )
+            .await?;
+        Ok((row.get(0), row.get(1)))
+    })
+    .await;
+    assert_eq!(state, "queued");
+    assert_eq!(needs["gpu_memory"], json!(8000), "{needs}");
+    assert_eq!(needs["steady"], json!(true), "{needs}");
+
+    let given = poll_with(
+        &good,
+        true,
+        json!([{"index": 0, "memory": 8192, "vendor": "nvidia"}]),
+        json!([0]),
+    )
+    .await;
+    assert_ne!(
+        given,
+        Value::Null,
+        "matching GPU node must claim transcribe"
+    );
+    assert_eq!(given["gpu"], json!(0));
+    assert_eq!(given["outbound"]["hosts"], json!([]));
+    assert!(
+        given["brief"]
+            .as_str()
+            .unwrap()
+            .starts_with("Kind of work: transcribe"),
+        "{}",
+        given["brief"]
+    );
+    let names: Vec<&str> = given["worker"]["kit"]["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["transcribe"]);
+    assert!(
+        given["worker"]["system_prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Turn every recording a task hands over into text")
+    );
+    let _ = good
+        .end(
+            given["run"].as_str().unwrap(),
+            given["claim"].as_str().unwrap(),
+            "result: blocked\nstands: done\nnext: none",
+        )
+        .await;
+
+    // A queued run whose cached needs.skills already matches the current folder hash (e.g. from before
+    // this upgrade, where toolbox/skills did not change) must still rejoin manifest machine needs.
+    let folder_version = lina_core::goals::run_skills::Folder::read(&c.home.join("skills"))
+        .unwrap()
+        .version;
+    let (pre_task, pre_run) = c.queue(SkillCtx::other(), &["transcribe"]).await;
+    shared(&c.store, async |tx| {
+        tx.execute(
+            "UPDATE goals.tasks SET tool = 'lina-engine', needs = jsonb_build_object('own', '{}'::jsonb, 'joined', '{}'::jsonb, 'skills', $2::text) WHERE task_id = $1",
+            &[&pre_task.0, &folder_version],
+        )
+        .await?;
+        tx.execute(
+            "UPDATE goals.runs SET tool = 'lina-engine' WHERE run_id = $1",
+            &[&pre_run.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    assert_eq!(
+        poll_with(&cpu, true, json!([]), json!([])).await,
+        Value::Null
+    );
+    let pre_given = poll_with(
+        &good,
+        true,
+        json!([{"index": 0, "memory": 8192, "vendor": "nvidia"}]),
+        json!([0]),
+    )
+    .await;
+    assert_ne!(
+        pre_given,
+        Value::Null,
+        "matching GPU node must claim upgraded transcribe run"
+    );
+    assert_eq!(pre_given["gpu"], json!(0));
+}
+
+#[tokio::test]
+async fn an_image_run_uses_its_manifest_hosts_and_refuses_undeclared_secrets() {
+    let c = SkillCtx::new("image_manifest_scope", None).await;
+    let skills = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
+    let copied = Command::new("cp")
+        .arg("-R")
+        .arg(&skills)
+        .arg(c.home.join("skills"))
+        .status()
+        .unwrap();
+    assert!(copied.success());
+
+    let poll_engine = |m: &ScriptedRunner, write_policy: bool| {
+        let mut poll = m
+            .client
+            .post(format!("{}/poll", m.base))
+            .bearer_auth(&m.token);
+        if write_policy {
+            poll = poll.header("x-lina-write-policy", "1");
+        }
+        let body = json!({
+            "room": 1,
+            "tools": ["lina-engine"],
+            "claims": [],
+            "facts": facts(),
+        });
+        async move {
+            let reply = super::runner::poll_and_start(poll, body).await;
+            reply.get("run").cloned().unwrap_or(Value::Null)
+        }
+    };
+
+    // Image selected via entry skill gets its declared host under write policy, and none without it.
+    for write_policy in [true, false] {
+        let (task, run) = c.queue(SkillCtx::other(), &["image-generate"]).await;
+        shared(&c.store, async |tx| {
+            tx.execute(
+                "UPDATE goals.tasks SET tool = 'lina-engine' WHERE task_id = $1",
+                &[&task.0],
+            )
+            .await?;
+            tx.execute(
+                "UPDATE goals.runs SET tool = 'lina-engine' WHERE run_id = $1",
+                &[&run.0],
+            )
+            .await?;
+            Ok(())
+        })
+        .await;
+        let m = c.scripted(
+            &c.join(if write_policy { "img_wp" } else { "img_old" })
+                .await,
+        );
+        let given = poll_engine(&m, write_policy).await;
+        assert_ne!(given, Value::Null);
+        assert_eq!(
+            given["outbound"]["hosts"],
+            if write_policy {
+                json!(["rental.example"])
+            } else {
+                json!([])
+            }
+        );
+        assert!(
+            given["brief"]
+                .as_str()
+                .unwrap()
+                .starts_with("Kind of work: image"),
+            "{}",
+            given["brief"]
+        );
+        let mut names: Vec<&str> = given["worker"]["kit"]["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["image-generate", "image-judge", "image-rent-gpu"]);
+        let _ = m
+            .end(
+                given["run"].as_str().unwrap(),
+                given["claim"].as_str().unwrap(),
+                "result: blocked\nstands: done\nnext: none",
+            )
+            .await;
+    }
+
+    // A research task with stale work_kit="image" must still receive no image outbound host.
+    let (res_task, res_run) = c.queue(SkillCtx::other(), &["research-report"]).await;
+    shared(&c.store, async |tx| {
+        tx.execute(
+            "UPDATE goals.tasks SET tool = 'lina-engine', needs = needs || '{\"work_kit\":\"image\"}'::jsonb WHERE task_id = $1",
+            &[&res_task.0],
+        )
+        .await?;
+        tx.execute(
+            "UPDATE goals.runs SET tool = 'lina-engine' WHERE run_id = $1",
+            &[&res_run.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    let m = c.scripted(&c.join("res_box").await);
+    let given = poll_engine(&m, true).await;
+    assert_eq!(given["outbound"]["hosts"], json!([]));
+    let _ = m
+        .end(
+            given["run"].as_str().unwrap(),
+            given["claim"].as_str().unwrap(),
+            "result: blocked\nstands: done\nnext: none",
+        )
+        .await;
+
+    // An image run requesting an undeclared secret env name fails unstarted before any vault read.
+    let secret = json!([{"item": "other", "field": "key", "env": "OTHER_KEY", "file": false}]);
+    let (sec_task, sec_run) = c.queue(SkillCtx::other(), &["image-generate"]).await;
+    shared(&c.store, async |tx| {
+        tx.execute(
+            "UPDATE goals.tasks SET tool = 'lina-engine', secrets = $2 WHERE task_id = $1",
+            &[&sec_task.0, &secret],
+        )
+        .await?;
+        tx.execute(
+            "UPDATE goals.runs SET tool = 'lina-engine' WHERE run_id = $1",
+            &[&sec_run.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    let m = c.scripted(&c.join("sec_box").await);
+    assert_eq!(poll_engine(&m, true).await, Value::Null);
+    let (cause, _, _, _) = c.reaches(sec_run, "unverified").await;
+    assert!(cause.contains("OTHER_KEY"), "{cause}");
+}
+
+#[tokio::test]
+async fn a_generic_task_stays_plain_and_research_entry_and_proof_share_one_revision() {
+    use lina_core::{artifacts, goals};
+
+    let c = SkillCtx::new("kit_revision_and_plain", None).await;
+    let skills = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
+    let copied = Command::new("cp")
+        .arg("-R")
+        .arg(&skills)
+        .arg(c.home.join("skills"))
+        .status()
+        .unwrap();
+    assert!(copied.success());
+
+    let poll_engine = |m: &ScriptedRunner| {
+        let poll = m
+            .client
+            .post(format!("{}/poll", m.base))
+            .bearer_auth(&m.token)
+            .header("x-lina-write-policy", "1");
+        let body = json!({
+            "room": 1,
+            "tools": ["lina-engine"],
+            "claims": [],
+            "facts": facts(),
+        });
+        async move {
+            let reply = super::runner::poll_and_start(poll, body).await;
+            reply.get("run").cloned().unwrap_or(Value::Null)
+        }
+    };
+
+    // Generic task acquires no specialized kit, no entry skill, and no outbound hosts.
+    let (plain_task, _) = c.queue(SkillCtx::other(), &[]).await;
+    shared(&c.store, async |tx| {
+        tx.execute(
+            "UPDATE goals.tasks SET tool = 'lina-engine' WHERE task_id = $1",
+            &[&plain_task.0],
+        )
+        .await?;
+        tx.execute(
+            "UPDATE goals.runs SET tool = 'lina-engine' WHERE task_id = $1",
+            &[&plain_task.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    let m = c.scripted(&c.join("plain_box").await);
+    let plain = poll_engine(&m).await;
+    assert_eq!(plain["outbound"]["hosts"], json!([]));
+    assert!(
+        plain["brief"]
+            .as_str()
+            .unwrap()
+            .starts_with("Kind of work: other"),
+        "{}",
+        plain["brief"]
+    );
+    let plain_names: Vec<&str> = plain["worker"]["kit"]["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    for entry in [
+        "follow-playbook",
+        "research-report",
+        "operations-change",
+        "image-generate",
+        "image-rent-gpu",
+        "image-judge",
+        "transcribe",
+    ] {
+        assert!(!plain_names.contains(&entry), "plain leaked {entry}");
+    }
+    let _ = m
+        .end(
+            plain["run"].as_str().unwrap(),
+            plain["claim"].as_str().unwrap(),
+            "result: blocked\nstands: done\nnext: none",
+        )
+        .await;
+
+    // Research entry and proof refer to the same kit revision; a mismatch refuses verification.
+    let (res_task, res_run) = c
+        .queue_needs(SkillCtx::other(), &["research-report"], Needs::default())
+        .await;
+    shared(&c.store, async |tx| {
+        tx.execute(
+            "UPDATE goals.tasks SET tool = 'lina-engine', done_when = $2 WHERE task_id = $1",
+            &[
+                &res_task.0,
+                &r#"{"nonempty_files":["report.md","sources.json"]}"#,
+            ],
+        )
+        .await?;
+        tx.execute(
+            "UPDATE goals.runs SET tool = 'lina-engine' WHERE run_id = $1",
+            &[&res_run.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    let rm = c.scripted(&c.join("res_rev_box").await);
+    let given = poll_engine(&rm).await;
+    let claim = uuid::Uuid::parse_str(given["claim"].as_str().unwrap()).unwrap();
+    let pkg_rev = given["worker"]["kit"]["version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (runtime_rev, checker_rev, read_revs): (String, String, Vec<String>) =
+        shared(&c.store, async |tx| {
+            let r = tx
+                .query_one(
+                    "SELECT started_runtime->>'kit', kit_checker->>'version' FROM goals.runs WHERE run_id = $1",
+                    &[&res_run.0],
+                )
+                .await?;
+            tx.query_one("SELECT set_config('lina.agent_id', 'alpha', true)", &[])
+                .await?;
+            let reads: Vec<String> = tx
+                .query(
+                    "SELECT DISTINCT skill_version FROM memory.reads WHERE run_id = $1 AND via = 'skill'",
+                    &[&res_run.0],
+                )
+                .await?
+                .into_iter()
+                .map(|row| row.get(0))
+                .collect();
+            Ok((r.get(0), r.get(1), reads))
+        })
+        .await;
+    assert_eq!(runtime_rev, pkg_rev);
+    assert_eq!(checker_rev, pkg_rev);
+    assert_eq!(read_revs, vec![pkg_rev.clone()]);
+
+    for (name, bytes) in [
+        ("report.md", b"ok\n".to_vec()),
+        ("sources.json", b"{\"sources\":[],\"claims\":[]}".to_vec()),
+    ] {
+        assert!(
+            artifacts::keep(&c.store, &c.home, res_run, goals::Claim(claim), name, bytes)
+                .await
+                .unwrap()
+        );
+    }
+    shared(&c.store, async |tx| {
+        tx.execute(
+            "UPDATE goals.runs SET kit_checker = jsonb_set(kit_checker, '{version}', '\"stale-rev\"'::jsonb) WHERE run_id = $1",
+            &[&res_run.0],
+        )
+        .await?;
+        goals::run_end(
+            tx,
+            res_run,
+            goals::Claim(claim),
+            goals::End {
+                cause: "exit",
+                exit_code: Some(0),
+                result: Some("result: done\nstands: Done.\nnext: Read.\nartifacts: report.md, sources.json"),
+                head: None,
+            },
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    goals::verify::one(&c.store, &c.home, res_run, None)
+        .await
+        .unwrap();
+    let (state, cause): (String, String) = shared(&c.store, async |tx| {
+        let r = tx
+            .query_one(
+                "SELECT state, cause FROM goals.runs WHERE run_id = $1",
+                &[&res_run.0],
+            )
+            .await?;
+        Ok((r.get(0), r.get(1)))
+    })
+    .await;
+    assert_eq!(state, "unverified", "{cause}");
+    assert!(cause.contains(&pkg_rev), "{cause}");
+    assert!(cause.contains("is unavailable"), "{cause}");
+}

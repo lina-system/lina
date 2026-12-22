@@ -29,6 +29,15 @@ pub struct WorldEventRecall {
     pub sources: Vec<SourceRef>,
 }
 
+/// Bond state and ephemeral per-turn situational facts restricted to eligible social requests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BondSlot {
+    pub state: crate::world::bonds::BondState,
+    pub display_override: Option<crate::world::bonds::DisplayRule>,
+    pub heavy_news: bool,
+    pub reluctant_reply: bool,
+}
+
 /// Private feeling state restricted to eligible social requests of the owning agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrivateFeeling {
@@ -36,6 +45,7 @@ pub struct PrivateFeeling {
     pub held_lines: Vec<String>,
     pub inner_text: Option<String>,
     pub sources: Vec<SourceRef>,
+    pub bond: Option<BondSlot>,
 }
 
 /// World state snapshot supplied for one agent at request assembly time.
@@ -137,6 +147,18 @@ pub fn render_slot(
     request: RequestKind,
     is_current: impl Fn(&SourceRef) -> bool,
 ) -> Option<String> {
+    render_slot_with_mood(snapshot, reader, request, false, is_current)
+}
+
+/// Renders the ephemeral World slot, optionally omitting held mood lines (used when `bond_reply`
+/// retries a turn once with the mood left out).
+pub fn render_slot_with_mood(
+    snapshot: &Snapshot,
+    reader: &str,
+    request: RequestKind,
+    omit_mood: bool,
+    is_current: impl Fn(&SourceRef) -> bool,
+) -> Option<String> {
     if !snapshot.enabled || snapshot.agent != reader {
         return None;
     }
@@ -150,7 +172,7 @@ pub fn render_slot(
     if include_feeling
         && let Some(feeling) = &snapshot.private_feeling
         && feeling.sources.iter().all(&is_current)
-        && let Some(block) = render_feeling(feeling)
+        && let Some(block) = render_feeling(feeling, omit_mood)
     {
         sections.push(block);
     }
@@ -179,13 +201,25 @@ pub fn append_slot(base_prompt: &str, slot: Option<&str>) -> String {
     }
 }
 
-fn render_feeling(feeling: &PrivateFeeling) -> Option<String> {
+fn render_feeling(feeling: &PrivateFeeling, omit_mood: bool) -> Option<String> {
     let mut lines = Vec::new();
-    if let Some(mood) = feeling
-        .mood
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if let Some(bond) = &feeling.bond
+        && let Some(rendered) = crate::world::bonds::render_bond_state(
+            &bond.state,
+            bond.display_override.as_ref(),
+            bond.heavy_news,
+            bond.reluctant_reply,
+            omit_mood,
+        )
+    {
+        lines.push(rendered);
+    }
+    if !omit_mood
+        && let Some(mood) = feeling
+            .mood
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     {
         lines.push(format!("Mood: {mood}"));
     }
@@ -256,6 +290,7 @@ mod tests {
                 held_lines: vec!["Did not mention the brushed-off warning.".to_owned()],
                 inner_text: Some("Felt sidelined when the note went unread.".to_owned()),
                 sources: vec![src(1, "1:10")],
+                bond: None,
             }),
         }
     }

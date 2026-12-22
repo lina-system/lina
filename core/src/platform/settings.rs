@@ -77,6 +77,15 @@ impl SettingsRevision {
     }
 
     pub fn etag_with(&self, person: &Person, picture: bool) -> String {
+        self.etag_with_responsibilities(person, picture, &[])
+    }
+
+    pub fn etag_with_responsibilities(
+        &self,
+        person: &Person,
+        picture: bool,
+        responsibilities: &[crate::world::responsibilities::AreaView],
+    ) -> String {
         let mut hasher = DefaultHasher::new();
         self.settings.to_string().hash(&mut hasher);
         let Person {
@@ -89,6 +98,9 @@ impl SettingsRevision {
             name.hash(&mut hasher);
             picture.hash(&mut hasher);
             watch_agent.hash(&mut hasher);
+        }
+        if !responsibilities.is_empty() {
+            crate::world::responsibilities::areas_hash(responsibilities).hash(&mut hasher);
         }
         format!("\"r{}-{:016x}\"", self.rev, hasher.finish())
     }
@@ -419,7 +431,8 @@ pub async fn write_day_start_hour_for(
 ) -> Result<SettingsWrite, StoreError> {
     let current = newest(tx).await?;
     let current_person = person(tx).await?;
-    let expect = current.etag_with(&current_person, false);
+    let areas = crate::world::responsibilities::list_areas(tx).await?;
+    let expect = current.etag_with_responsibilities(&current_person, false, &areas);
     let value = hour.map_or(Value::Null, |h| json!(h));
     let patch = if person_id == crate::day::OWNER_PERSON {
         // Clear any redundant per-person owner entry so top-level `day_start_hour` is the single value for owner.
@@ -474,7 +487,8 @@ pub async fn settings_write(
     tx.execute(events::LOCK, &[]).await?;
     let newest = newest(tx).await?;
     let person = person(tx).await?;
-    let etag = newest.etag_with(&person, picture);
+    let areas = crate::world::responsibilities::list_areas(tx).await?;
+    let etag = newest.etag_with_responsibilities(&person, picture, &areas);
     if expect != etag {
         return Ok(SettingsWrite::Stale {
             revision: newest,
@@ -552,7 +566,7 @@ pub async fn settings_write(
         .await?;
     tx.execute(EVENT, &[&kind, &format!("r{rev}")]).await?;
     let revision = SettingsRevision::from_row(&row);
-    let etag = revision.etag_with(&person, picture);
+    let etag = revision.etag_with_responsibilities(&person, picture, &areas);
     Ok(SettingsWrite::Written {
         revision,
         changes,

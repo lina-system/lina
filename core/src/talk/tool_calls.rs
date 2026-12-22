@@ -3,30 +3,34 @@
 use std::time::SystemTime;
 
 use serde_json::Value;
+use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::goals;
 use crate::store::{StoreError, Transaction};
 
-/// A call id comes from the model. One the conversation has already keeps its first row.
-const STAGE: &str =
-    "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
-    VALUES ($1, $2, $3, $4, 'staged', $5) ON CONFLICT DO NOTHING";
+/// A call id comes from the model. For mutating calls, an insert conflict grants no execution right.
+const STAGE: &str = "INSERT INTO talk.tool_calls
+        (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes, dispatch, request_ref, act_id)
+    VALUES ($1, $2, $3, $4, 'staged', $5, $6, $7, $8, $9)
+    ON CONFLICT DO NOTHING
+    RETURNING call_id";
 
 const STAGE_APPROVED: &str = "INSERT INTO talk.tool_calls
-        (conversation_id, call_id, agent_id, turn_id, state, tool_name)
+        (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes, dispatch, request_ref)
     VALUES ($1, CASE WHEN EXISTS (
         SELECT FROM talk.tool_calls WHERE conversation_id = $1 AND call_id = $2 AND turn_id <> $4
             AND question ->> 'version' = $6 AND question ->> 'kind' = 'approval'
-        ) THEN $2 || ':' || $4::uuid::text ELSE $2 END, $3, $4, 'staged', $5)
+        ) THEN $2 || ':' || $4::uuid::text ELSE $2 END, $3, $4, 'staged', $5, $7, 'not_sent', $2)
+    ON CONFLICT DO NOTHING
     RETURNING call_id";
 
 /// What the call asked the person, with the content version its to-do is keyed by ([`answered`]).
 /// A call of the engine's own tools has no row yet and gets one that is done: it did not run. The time is the
 /// statement's, never before the creation of the to-do that was open for it.
 const QUESTION: &str = "INSERT INTO talk.tool_calls AS calls
-        (conversation_id, call_id, agent_id, turn_id, state, tool_name, question, asked_at)
-    VALUES ($1, $2, $3, $4, 'done', $5, $6, clock_timestamp())
+        (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes, dispatch, question, asked_at)
+    VALUES ($1, $2, $3, $4, 'done', $5, $6, 'not_sent', $7, clock_timestamp())
     ON CONFLICT (conversation_id, call_id)
         DO UPDATE SET question = excluded.question, asked_at = excluded.asked_at
         WHERE calls.turn_id = excluded.turn_id";
@@ -34,9 +38,10 @@ const QUESTION: &str = "INSERT INTO talk.tool_calls AS calls
 const DONE: &str = "UPDATE talk.tool_calls SET state = 'done'
     WHERE conversation_id = $1 AND call_id = $2 AND turn_id = $3 AND state = 'staged'";
 
-/// A call a stopped or failed turn left with no result.
-const UNKNOWN: &str =
-    "UPDATE talk.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
+/// Monotonic dispatch transition: once `sent` is recorded, neither a refusal nor a lost reply downgrades it.
+const DISPATCH: &str = "UPDATE talk.tool_calls
+    SET dispatch = CASE WHEN dispatch = 'sent' THEN 'sent' ELSE $4 END
+    WHERE conversation_id = $1 AND call_id = $2 AND turn_id = $3 AND state = 'staged'";
 
 const AGENT_OF: &str =
     "SELECT agent_id FROM talk.tool_calls WHERE conversation_id = $1 AND call_id = $2";
@@ -61,6 +66,10 @@ const WITHDRAWN: &str = "SELECT calls.question ->> 'what'
                 AND later.seq < mine.seq AND later.state <> 'interrupted')
     ORDER BY stopped.seq, calls.asked_at, calls.call_id";
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "maps the staged talk.tool_calls row columns directly"
+)]
 pub(crate) async fn stage(
     tx: &Transaction<'_>,
     conversation: Uuid,
@@ -68,12 +77,34 @@ pub(crate) async fn stage(
     agent: &str,
     turn: Uuid,
     tool_name: &str,
-) -> Result<(), StoreError> {
-    tx.execute(STAGE, &[&conversation, &call_id, &agent, &turn, &tool_name])
-        .await?;
-    Ok(())
+    writes: bool,
+    dispatch: &str,
+    request_ref: &str,
+    act_id: Option<Uuid>,
+) -> Result<Option<String>, StoreError> {
+    Ok(tx
+        .query_opt(
+            STAGE,
+            &[
+                &conversation,
+                &call_id,
+                &agent,
+                &turn,
+                &tool_name,
+                &writes,
+                &dispatch,
+                &request_ref,
+                &act_id,
+            ],
+        )
+        .await?
+        .map(|r| r.get(0)))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "maps the approved staged talk.tool_calls row columns directly"
+)]
 pub(crate) async fn stage_approved(
     tx: &Transaction<'_>,
     conversation: Uuid,
@@ -82,16 +113,29 @@ pub(crate) async fn stage_approved(
     turn: Uuid,
     tool_name: &str,
     version: &str,
-) -> Result<String, StoreError> {
+    writes: bool,
+) -> Result<Option<String>, StoreError> {
     Ok(tx
-        .query_one(
+        .query_opt(
             STAGE_APPROVED,
-            &[&conversation, &call_id, &agent, &turn, &tool_name, &version],
+            &[
+                &conversation,
+                &call_id,
+                &agent,
+                &turn,
+                &tool_name,
+                &version,
+                &writes,
+            ],
         )
         .await?
-        .get(0))
+        .map(|r| r.get(0)))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "maps the talk.tool_calls question columns directly"
+)]
 pub(crate) async fn record_question(
     tx: &Transaction<'_>,
     conversation: Uuid,
@@ -99,11 +143,20 @@ pub(crate) async fn record_question(
     agent: &str,
     turn: Uuid,
     tool_name: &str,
+    writes: bool,
     question: &Value,
 ) -> Result<(), StoreError> {
     tx.execute(
         QUESTION,
-        &[&conversation, &call_id, &agent, &turn, &tool_name, question],
+        &[
+            &conversation,
+            &call_id,
+            &agent,
+            &turn,
+            &tool_name,
+            &writes,
+            &Json(question),
+        ],
     )
     .await?;
     Ok(())
@@ -134,13 +187,19 @@ pub(crate) async fn mark_done(
     conversation: Uuid,
     call_id: &str,
     turn: Uuid,
-) -> Result<(), StoreError> {
-    tx.execute(DONE, &[&conversation, &call_id, &turn]).await?;
-    Ok(())
+) -> Result<u64, StoreError> {
+    Ok(tx.execute(DONE, &[&conversation, &call_id, &turn]).await?)
 }
 
-pub(crate) async fn mark_unknown(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
-    tx.execute(UNKNOWN, &[&turn]).await?;
+pub(crate) async fn record_dispatch(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    call_id: &str,
+    turn: Uuid,
+    dispatch: &str,
+) -> Result<(), StoreError> {
+    tx.execute(DISPATCH, &[&conversation, &call_id, &turn, &dispatch])
+        .await?;
     Ok(())
 }
 

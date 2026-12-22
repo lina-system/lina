@@ -294,13 +294,8 @@ impl Handoff {
         };
         let (Json(proof), Json(outward)) = (row.get(5), row.get(6));
         let skills: Vec<String> = row.get(7);
-        let kit = if super::kit::research::asked(&skills) {
-            Some("research")
-        } else if super::kit::operations::asked(&skills) {
-            Some("operations")
-        } else {
-            None
-        };
+        let kit =
+            super::kit::selected(super::guidance::Task::Other, &skills).map(|m| m.kind.as_str());
         Ok(Handoff {
             kind,
             kit,

@@ -1,4 +1,5 @@
 mod cards;
+mod judgment;
 use crate::permissions::spend as manifest;
 mod settlement;
 
@@ -7,6 +8,9 @@ use crate::goals::{self, GoalId, TodoId};
 use crate::store::{Store, StoreError, Transaction};
 pub use cards::{Caps, DEFAULT_BUDGET, Proposal, propose};
 pub(crate) use cards::{answered, is_card};
+pub use judgment::{
+    JUDGMENT_PREFIX, JudgmentGate, JudgmentPrices, judgment_service, reconcile_judgment,
+};
 pub use manifest::Manifest;
 use manifest::{Funding, Room};
 use manifest::{Kind, Quote};
@@ -71,6 +75,11 @@ pub async fn execute(
         Ok(q) => q,
         Err(message) => return Ok(Outcome::Refused(message)),
     };
+    if quote.service.starts_with(JUDGMENT_PREFIX) {
+        return Ok(Outcome::Refused(
+            "This service is reserved for core judgments".into(),
+        ));
+    }
     let Ok(ms) = i32::try_from(timeout.as_millis()) else {
         return Ok(Outcome::Refused("Invalid paid run timeout".into()));
     };

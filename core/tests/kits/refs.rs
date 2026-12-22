@@ -214,7 +214,15 @@ fn a_look_at_health_is_given_no_way_to_change_a_service() {
 #[test]
 fn other_preview_rejects_a_skill_the_worker_cannot_take() {
     let library = library();
-    for name in ["recall", "operations-change", "research-report"] {
+    for name in [
+        "recall",
+        "operations-change",
+        "research-report",
+        "image-generate",
+        "image-rent-gpu",
+        "image-judge",
+        "transcribe",
+    ] {
         let opened = [name.to_owned()];
         assert!(library.offer("other", &opened, kits::bundled()).is_none());
     }
