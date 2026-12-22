@@ -51,9 +51,10 @@ def _run(binary: Run) -> tuple[str, int, float, bytes]:
     label, executable, folder, extra = binary
     start = time.monotonic()
     # Bytes, never decoded: the macOS job runs with no locale.
-    done = subprocess.run([executable, *extra], check=False, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    # Keep stderr separate so child logs cannot split libtest's `test ... ok` lines.
+    done = subprocess.run([executable, *extra], check=False, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           env={**os.environ, "CARGO_MANIFEST_DIR": folder})
-    return label, finished(done.returncode, done.stdout, extra), time.monotonic() - start, done.stdout
+    return label, finished(done.returncode, done.stdout, extra), time.monotonic() - start, done.stdout + done.stderr
 
 def finished(code: int, output: bytes, extra: list[str]) -> int:
     if code == 0 and extra[:1] == ["--exact"]:
