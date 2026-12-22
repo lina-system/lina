@@ -2,6 +2,8 @@
 //! constraints, triggers, views, and a migration body run twice or over existing rows. One module for each group of
 //! migrations; every test gets a fresh database of the migrated store.
 
+#[path = "store_rules/ask_cache.rs"]
+mod ask_cache;
 #[path = "store_rules/channel_confirmation.rs"]
 mod channel_confirmation;
 #[path = "store_rules/channel_search.rs"]
@@ -32,12 +34,16 @@ mod line_states;
 mod memory_pages;
 #[path = "store_rules/pages.rs"]
 mod pages;
+#[path = "store_rules/queued_edit.rs"]
+mod queued_edit;
 #[path = "store_rules/reads.rs"]
 mod reads;
 #[path = "store_rules/repeated.rs"]
 mod repeated;
 #[path = "store_rules/reports.rs"]
 mod reports;
+#[path = "store_rules/request_parts.rs"]
+mod request_parts;
 #[path = "store_rules/shared_rows.rs"]
 mod shared_rows;
 #[path = "store_rules/sources.rs"]

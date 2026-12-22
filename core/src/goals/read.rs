@@ -803,6 +803,63 @@ pub async fn todos_raised(tx: &Transaction<'_>, prefix: &str) -> Result<Vec<Todo
     query_map(tx, OPEN_RAISED, &[&prefix], |row| TodoId(row.get(0))).await
 }
 
+pub async fn goal_belongs(
+    tx: &Transaction<'_>,
+    goal_id: Uuid,
+    agent: &AgentId,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT FROM goals.goals WHERE goal_id = $1 AND agent = $2)",
+            &[&goal_id, &agent.as_str()],
+        )
+        .await?
+        .get(0))
+}
+
+pub async fn todo_belongs(
+    tx: &Transaction<'_>,
+    todo_id: Uuid,
+    agent: &AgentId,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT FROM goals.todos WHERE todo_id = $1 AND (keeper = $2 OR assigned_agent = $2))",
+            &[&todo_id, &agent.as_str()],
+        )
+        .await?
+        .get(0))
+}
+
+pub async fn question_todo_in(
+    tx: &Transaction<'_>,
+    todo_id: Uuid,
+    conversation: Uuid,
+) -> Result<bool, StoreError> {
+    let prefix = format!("question:{conversation}:");
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT FROM goals.todos WHERE todo_id = $1 AND starts_with(once_key, $2))",
+            &[&todo_id, &prefix],
+        )
+        .await?
+        .get(0))
+}
+
+pub async fn decision_belongs(
+    tx: &Transaction<'_>,
+    decision_id: i64,
+    agent: &AgentId,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT FROM goals.decisions d JOIN goals.goals g USING (goal_id) WHERE d.decision_id = $1 AND g.agent = $2)",
+            &[&decision_id, &agent.as_str()],
+        )
+        .await?
+        .get(0))
+}
+
 /// Returns whether `agent` currently has any open (non-done, non-stopped) goal.
 pub(crate) async fn has_running_goal(
     tx: &Transaction<'_>,

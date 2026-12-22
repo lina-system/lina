@@ -119,6 +119,7 @@ macro_rules! owed {
     () => {
         "m.role = 'user' AND m.speaker = 'owner' AND t.state IN ('complete', 'failed', 'interrupted')
          AND NOT coalesce(m.native ? 'carried', false)
+         AND NOT EXISTS (SELECT 1 FROM talk.queued_edits AS qe WHERE qe.turn_id = t.turn_id AND qe.state = 'held')
          AND t.seq > coalesce((SELECT max(r.seq) FROM talk.turns AS r WHERE r.conversation_id = $1 AND r.state = 'complete'
              AND NOT talk.routine_turn(r.turn_id)
              AND (coalesce((SELECT a.content <> '' AND a.tool_calls IS NULL FROM talk.messages AS a
@@ -180,24 +181,38 @@ pub(crate) async fn carry(
             text,
         })
         .collect();
-    Ok((!items.is_empty()).then(|| quoted::block_noted(NOTE, &items)))
+    let mut blocks = Vec::new();
+    if !items.is_empty() {
+        blocks.push(quoted::block_noted(NOTE, &items));
+    }
+    if let Some(parts) = super::request_parts::carry(tx, turn, timezone).await? {
+        blocks.push(parts);
+    }
+    Ok((!blocks.is_empty()).then(|| blocks.join("\n\n")))
 }
 
 pub(crate) async fn stopped(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
     tx.execute(STOPPED, &[&turn.id]).await?;
+    super::request_parts::stopped(tx, turn).await?;
     Ok(())
+}
+
+async fn is_owed(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    ended: Uuid,
+) -> Result<bool, StoreError> {
+    if tx.query_one(OWED, &[&conversation, &ended]).await?.get(0) {
+        return Ok(true);
+    }
+    super::request_parts::has_owed(tx, conversation, ended).await
 }
 
 /// Whether `ended`, the last turn of `conversation`, completed and left a message awaiting: a read only, so the caller
 /// may run it with the message queue open.
 pub(crate) async fn owed(store: &Store, agent: &AgentId, conversation: Uuid, ended: Uuid) -> bool {
     store
-        .scoped(agent, async |tx| {
-            Ok(tx
-                .query_one(OWED, &[&conversation, &ended])
-                .await?
-                .get::<_, bool>(0))
-        })
+        .scoped(agent, async |tx| is_owed(tx, conversation, ended).await)
         .await
         .unwrap_or_else(|error: StoreError| {
             report(&error);
@@ -214,11 +229,7 @@ pub(crate) async fn extra(
 ) -> Option<Turn> {
     let queued = store
         .scoped(agent, async |tx| {
-            if !tx
-                .query_one(OWED, &[&conversation, &ended])
-                .await?
-                .get::<_, bool>(0)
-            {
+            if !is_owed(tx, conversation, ended).await? {
                 return Ok(None);
             }
             let Some(row) = super::agent(tx, agent).await? else {

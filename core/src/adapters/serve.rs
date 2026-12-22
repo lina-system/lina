@@ -23,6 +23,7 @@ mod oauth;
 mod outgoing;
 mod preview;
 mod push;
+mod queued_edit;
 mod receipt;
 mod settings;
 pub(crate) mod talk;
@@ -120,6 +121,7 @@ pub struct Core {
 pub(crate) struct App {
     prompts: device_sign_in::Prompts,
     engine: Engine,
+    edit_released: watch::Sender<u64>,
     /// Random id made in memory at each core start so event cursors from before a restart resync.
     events_boot: String,
     hold: Duration,
@@ -311,6 +313,7 @@ pub async fn serve_with_routine_clock(
             program: core.engine,
             home,
         },
+        edit_released: watch::Sender::new(0),
         events_boot: Uuid::new_v4().simple().to_string(),
         hold: core.hold,
         large_files: core.large_files,
@@ -332,6 +335,7 @@ pub async fn serve_with_routine_clock(
             embed: model.embedding(),
             forge: core.forge.map(Arc::new),
             home: core.home,
+            learned_findings: crate::memory::learn::findings::delivery_enabled(),
             mcp_oauth: Some(mcp_oauth),
             model,
             presend: Arc::new(crate::talk::presend::Disabled),
@@ -378,6 +382,7 @@ pub async fn serve_with_routine_clock(
         .merge(outgoing::routes())
         .merge(preview::routes())
         .merge(push::routes())
+        .merge(queued_edit::routes())
         .merge(settings::routes())
         .merge(talk::routes())
         .merge(crate::talk::routes::routes())
@@ -412,6 +417,15 @@ pub async fn serve_with_routine_clock(
     {
         let mut waiting = app.waiting.lock().await;
         for turn in pending {
+            talk::push_quiet(&app, &mut waiting, turn);
+        }
+    }
+    let recovered = crate::intake::recover_pending_deliveries(&app.services.store)
+        .await
+        .map_err(io::Error::other)?;
+    if !recovered.is_empty() {
+        let mut waiting = app.waiting.lock().await;
+        for turn in recovered {
             talk::push_quiet(&app, &mut waiting, turn);
         }
     }

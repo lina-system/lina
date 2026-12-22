@@ -133,7 +133,7 @@ const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note
         AND NOT starts_with(coalesce(once_key, ''), 'intake:routine_proposal:')
         AND approval->>'code' IS DISTINCT FROM 'mcp_connect'
         AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))
-    RETURNING goal_id, CASE WHEN once_key LIKE 'question:%:approval:%' THEN keeper END, once_key, what";
+    RETURNING goal_id, CASE WHEN once_key LIKE 'question:%:approval:%' OR once_key LIKE 'outward:%' THEN keeper END, once_key, what";
 const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
 const PLANNED: &str = "SELECT EXISTS (SELECT FROM goals.todos w JOIN goals.tasks t USING (task_id)
     WHERE w.todo_id = $1 AND t.state = 'planned')";
@@ -1355,6 +1355,44 @@ async fn person_close(
         }
     }
     Ok(None)
+}
+
+const CARD_META: &str = "SELECT keeper, once_key, state, ended_by, answer, what, approval,
+        CASE WHEN approval #> '{data,valid_until}' IS NULL THEN false
+             WHEN jsonb_typeof(approval #> '{data,valid_until}') = 'number'
+                  THEN (approval #> '{data,valid_until}')::numeric <= extract(epoch FROM clock_timestamp())
+             ELSE true END
+    FROM goals.todos WHERE todo_id = $1 FOR SHARE";
+
+#[derive(Clone, Debug)]
+pub struct ApprovalCardMeta {
+    pub keeper: AgentId,
+    pub once_key: Option<String>,
+    pub state: String,
+    pub ended_by: Option<String>,
+    pub answer: Option<String>,
+    pub what: String,
+    pub approval: Option<Value>,
+    pub expired: bool,
+}
+
+pub async fn approval_card_meta(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+) -> Result<Option<ApprovalCardMeta>, StoreError> {
+    Ok(tx
+        .query_opt(CARD_META, &[&todo.0])
+        .await?
+        .map(|r| ApprovalCardMeta {
+            keeper: AgentId::new(r.get::<_, String>(0)),
+            once_key: r.get(1),
+            state: r.get(2),
+            ended_by: r.get(3),
+            answer: r.get(4),
+            what: r.get(5),
+            approval: r.get(6),
+            expired: r.get(7),
+        }))
 }
 
 pub(crate) async fn approved_mcp(

@@ -237,6 +237,7 @@ async fn secrets_share_reject_and_delete_approve_cards() {
         let db = alpha_db("talk_secrets_delete");
         let h = home("talk_secrets_delete");
         let del = json!({"action": "delete", "title": "mail"});
+        let del_rev = lina_core::permissions::content_version("secrets", &del);
         let r = rs! { rcall!("call_kind", kind {"how": "proceed", "what": "operations"}), sec("call_delete", del.clone()), says("Done."), sec("call_again", del), sec("call_after", json!({"action": "list"})), says("Done.") };
         let m = Magpie::start(r);
         let core = core_vault(&db, &m, &h, &items);
@@ -248,7 +249,7 @@ async fn secrets_share_reject_and_delete_approve_cards() {
         assert!(
             cards[0]["title"] == "secret_delete"
                 && cards[0]["todo"]["approval"]
-                    == json!({"target": "mail", "code": "secret_delete", "data": data,
+                    == json!({"action": "secret_delete", "target": "mail", "revision": del_rev, "code": "secret_delete", "data": data,
                         "words": {"action": "비밀 정보 삭제", "about": "mail", "command": false, "beside": [VAULT], "text": format!("비밀 정보 삭제 · mail · {VAULT}")}})
         );
         assert!(uses(&db).await.is_empty());

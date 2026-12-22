@@ -639,6 +639,99 @@ pub(crate) async fn target_status(
         }))
 }
 
+/// Counts open to-dos owned by or assigned to `agent` (read-only snapshot for built-in routine checks).
+pub(crate) async fn open_todo_count(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<i64, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT count(*)::bigint FROM goals.todos WHERE state = 'open' AND (keeper = $1 OR assigned_agent = $1)",
+            &[&agent.as_str()],
+        )
+        .await?
+        .get(0))
+}
+
+/// Returns `(state, title)` for a goal or to-do visible to `agent`, or `None` when absent.
+pub(crate) async fn target_state(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    kind: &str,
+    id: Uuid,
+) -> Result<Option<(String, String)>, StoreError> {
+    let sql = match kind {
+        "goal" => "SELECT state, title FROM goals.goals WHERE goal_id = $1 AND agent = $2",
+        "todo" => {
+            "SELECT state, what FROM goals.todos WHERE todo_id = $1 AND (keeper = $2 OR assigned_agent = $2)"
+        }
+        _ => return Ok(None),
+    };
+    Ok(tx
+        .query_opt(sql, &[&id, &agent.as_str()])
+        .await?
+        .map(|row| (row.get(0), row.get(1))))
+}
+
+/// Returns `(state, title, due)` for a goal or to-do visible to `agent`, or `None` when absent.
+pub(crate) async fn target_deadline(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    kind: &str,
+    id: Uuid,
+) -> Result<Option<(String, String, Option<chrono::NaiveDate>)>, StoreError> {
+    let sql = match kind {
+        "goal" => {
+            "SELECT state, title, to_char(due, 'YYYY-MM-DD') FROM goals.goals WHERE goal_id = $1 AND agent = $2"
+        }
+        "todo" => {
+            "SELECT state, what, to_char(due, 'YYYY-MM-DD') FROM goals.todos WHERE todo_id = $1 AND (keeper = $2 OR assigned_agent = $2)"
+        }
+        _ => return Ok(None),
+    };
+    Ok(tx
+        .query_opt(sql, &[&id, &agent.as_str()])
+        .await?
+        .map(|row| {
+            let due = row
+                .get::<_, Option<String>>(2)
+                .and_then(|s| chrono::NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok());
+            (row.get(0), row.get(1), due)
+        }))
+}
+
+/// Returns the earliest due open goal or to-do for `agent` and how many open items are overdue on `today`.
+pub(crate) async fn next_deadline(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    today: chrono::NaiveDate,
+) -> Result<(Option<(String, String, chrono::NaiveDate)>, i64), StoreError> {
+    const SQL: &str = "WITH upcoming AS (
+            SELECT 'todo' AS kind, what AS title, due FROM goals.todos
+            WHERE state = 'open' AND due IS NOT NULL AND (keeper = $1 OR assigned_agent = $1)
+            UNION ALL
+            SELECT 'goal' AS kind, title, due FROM goals.goals
+            WHERE state = 'open' AND due IS NOT NULL AND agent = $1
+        )
+        SELECT kind, title, to_char(due, 'YYYY-MM-DD'),
+               (SELECT count(*)::bigint FROM upcoming WHERE due < $2::text::date)
+        FROM upcoming
+        ORDER BY due ASC, kind ASC, title ASC
+        LIMIT 1";
+    let today_s = today.format("%Y-%m-%d").to_string();
+    Ok(
+        match tx.query_opt(SQL, &[&agent.as_str(), &today_s]).await? {
+            Some(row) => {
+                let due_s: String = row.get(2);
+                let due = chrono::NaiveDate::parse_from_str(&due_s, "%Y-%m-%d")
+                    .expect("to_char YYYY-MM-DD parses as NaiveDate");
+                (Some((row.get(0), row.get(1), due)), row.get(3))
+            }
+            None => (None, 0),
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::corrects;

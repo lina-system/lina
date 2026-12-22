@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 const RECORDS: usize = 6;
-const RECORD_CHARS: usize = 2_400;
+pub const RECORD_CHARS: usize = 2_400;
 const SUMMARY_CHARS: usize = 500;
 const PACK_CHARS: usize = 9_000;
 

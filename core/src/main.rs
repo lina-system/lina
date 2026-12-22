@@ -67,7 +67,8 @@ const USAGE: &str = "usage: lina-core --version
        lina-core responsibility set <area> <agent> [--scope <scope>] [--label <text>] [--keywords <a,b>] [--default | --backup]
        lina-core responsibility remove <area> <agent> [--scope <scope>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
-                                             [--check-script <filename>] [--state on|off]
+                                             [--check-script <filename>] [--builtin-check <spec>]
+                                             [--state on|off]
        lina-core roster answer <pair> same|different|later
        lina-core roster split <channel> <account>
        lina-core node invite <name> --keeper <agent> --core <url>
@@ -93,7 +94,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
-       lina-core voice check --engine <lina-agent-runtime> [--briefing none|before|after] [--briefing-cap <chars>] [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]
+       lina-core voice check --engine <lina-agent-runtime> [--briefing none|before|after] [--briefing-cap <chars>] [--learned-findings on|off] [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]
        lina-core voice blind prepare [--comparison model|state] [--seed <u64>] <set folder> <replies folder> <output folder>
        lina-core voice blind score <set folder> <replies folder> <key file> <scores file> <output folder>
        lina-core review validate <set folder>
@@ -494,6 +495,19 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let mut lost = std::pin::pin!(lock.lost());
     let startup = async {
         let store = Store::connect(&dsn, pool).await?.with_queue(queue);
+        match store
+            .shared(async |tx| lina_core::goals::agents(tx).await)
+            .await
+        {
+            Ok(agents) => {
+                let ids: Vec<_> = agents
+                    .into_iter()
+                    .map(|a| lina_core::store::AgentId::new(a.id))
+                    .collect();
+                lina_core::talk::recover_interrupted_holds(&store, &ids).await;
+            }
+            Err(error) => lina_core::store::report(&error),
+        }
         let owner_store = OwnerStore::connect(owner_config()?, 2).await?;
         let model = {
             let client = owner_store.client().await?;
@@ -751,12 +765,14 @@ async fn voice_blind_score(args: &[&str]) -> Result<(), Error> {
 async fn voice_check(args: &[&str]) -> Result<(), Error> {
     let (mut engine, mut vault_name, mut transcripts, mut all_tools) = (None, None, false, false);
     let mut briefing = lina_core::memory::briefing::Options::default();
+    let mut learned_findings = lina_core::memory::learn::findings::delivery_enabled();
     let mut folders = Vec::new();
     let mut it = args.iter().copied();
     while let Some(arg) = it.next() {
         match arg {
             "--transcripts" => transcripts = true,
             "--all-tools" => all_tools = switch(it.next().ok_or(Error::Usage)?)?,
+            "--learned-findings" => learned_findings = switch(it.next().ok_or(Error::Usage)?)?,
             "--briefing" => {
                 briefing.place = match it.next().ok_or(Error::Usage)? {
                     "none" => lina_core::memory::briefing::Place::None,
@@ -801,6 +817,7 @@ async fn voice_check(args: &[&str]) -> Result<(), Error> {
         secrets,
         transcripts,
         briefing,
+        learned_findings,
     };
     Ok(voice::check(run).await?)
 }
@@ -1113,6 +1130,9 @@ async fn routine_set(agent: &str, name: &str, flags: &[&str]) -> Result<(), Erro
             "--cron" => change.cron = Some(value),
             "--zone" => change.zone = Some(value),
             "--check-script" => change.check_script = Some(value),
+            "--builtin-check" => {
+                change.builtin_check = Some(lina_core::scheduler::BuiltinCheck::parse_cli(value)?);
+            }
             "--prompt" => change.prompt = Some(value),
             "--state" => change.on = Some(switch(value)?),
             _ => return Err(Error::Usage),
@@ -1263,6 +1283,56 @@ async fn intake_file(agent: &str, flags: &[&str]) -> Result<(), Error> {
     println!(
         "{}",
         serde_json::to_string_pretty(&decision).map_err(|e| Error::Storage(e.to_string()))?
+    );
+    Ok(())
+}
+
+async fn intake_status(args: &[&str]) -> Result<(), Error> {
+    use lina_core::intake;
+
+    let (target, flags) = match args {
+        [first, rest @ ..] if !first.starts_with("--") => (Some(*first), rest),
+        rest => (None, rest),
+    };
+    let mut id: Option<Uuid> = None;
+    let mut key: Option<String> = None;
+    let mut timezone = "UTC".to_owned();
+    parse_pairs(flags, |flag, value| match flag {
+        "--id" => {
+            id = Some(Uuid::parse_str(value).map_err(|_| Error::Usage)?);
+            Ok(())
+        }
+        "--key" => {
+            key = Some(value.to_owned());
+            Ok(())
+        }
+        "--timezone" => {
+            timezone = value.to_owned();
+            Ok(())
+        }
+        _ => Err(Error::Usage),
+    })?;
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
+    let delivery = store
+        .shared(async |tx| {
+            if let Some(lookup_id) = id {
+                intake::delivery_status(tx, lookup_id).await
+            } else if let (Some(target_agent), Some(message_id)) = (target, key.as_deref()) {
+                intake::delivery_status_by_message(tx, target_agent, message_id).await
+            } else {
+                Ok(None)
+            }
+        })
+        .await?;
+    let Some(delivery) = delivery else {
+        return Err(Error::Storage("delivery not found".into()));
+    };
+    let status_line = delivery.status_line(&timezone);
+    let mut payload = serde_json::to_value(&delivery).map_err(|e| Error::Storage(e.to_string()))?;
+    payload["status_line"] = serde_json::Value::String(status_line);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&payload).map_err(|e| Error::Storage(e.to_string()))?
     );
     Ok(())
 }
@@ -1457,6 +1527,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(())
         }
         ["intake", "file", agent, flags @ ..] => intake_file(agent, flags).await,
+        ["intake", "status", flags @ ..] => intake_status(flags).await,
         ["intake", "eval", flags @ ..] => intake_eval(flags).await,
         ["turn", "failure", id] => turn_failure(&owner_client().await?, id).await,
         ["review", "validate", args @ ..] => review_validate(args).await,

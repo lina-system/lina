@@ -97,6 +97,7 @@ pub struct Run {
     pub secrets: Option<Vault>,
     pub transcripts: bool,
     pub briefing: briefing::Options,
+    pub learned_findings: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -679,6 +680,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         embed: model.embedding(),
         forge: None,
         home: run.home,
+        learned_findings: run.learned_findings,
         mcp_oauth: None,
         model,
         presend: Arc::new(crate::talk::presend::Disabled),
@@ -1182,6 +1184,7 @@ async fn ask(
             target,
             Uuid::new_v4(),
             &owner,
+            None,
             None,
             services.briefing,
         )

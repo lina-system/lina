@@ -23,8 +23,64 @@ use crate::wire::frame::{Ask, Tier};
 use crate::wire::landlock;
 use crate::wire::servers::Access;
 
+/// Stable id and reason for each ordinary allow path (lina#586, lina#2213).
+/// Adding a variant requires updating `ALL`, `id`, and `reason`, which a unit test verifies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllowRule {
+    FreeTool,
+    BashAllowed,
+    BashReadOnly,
+    BashScratchHeld,
+    CopyOwnHost,
+    ReadAllowed,
+    WriteAllowed,
+    McpRead,
+}
+
+impl AllowRule {
+    #[cfg(test)]
+    pub const ALL: [Self; 8] = [
+        Self::FreeTool,
+        Self::BashAllowed,
+        Self::BashReadOnly,
+        Self::BashScratchHeld,
+        Self::CopyOwnHost,
+        Self::ReadAllowed,
+        Self::WriteAllowed,
+        Self::McpRead,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::FreeTool => "policy.free_tool",
+            Self::BashAllowed => "policy.bash.allowed",
+            Self::BashReadOnly => "policy.bash.read_only",
+            Self::BashScratchHeld => "policy.bash.scratch_held",
+            Self::CopyOwnHost => "policy.ssh.own_host_copy",
+            Self::ReadAllowed => "policy.read.allowed",
+            Self::WriteAllowed => "policy.write.allowed",
+            Self::McpRead => "policy.mcp.read",
+        }
+    }
+
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::FreeTool => "tool is internal or read-only and requires no approval",
+            Self::BashAllowed => "command matches no hard-line or danger rule",
+            Self::BashReadOnly => "command only reads permitted paths",
+            Self::BashScratchHeld => "command is confined to the conversation scratch folder",
+            Self::CopyOwnHost => "copy targets a joined own machine without deletion",
+            Self::ReadAllowed => "read target passed path, secret, skill, and network checks",
+            Self::WriteAllowed => {
+                "write target passed system, credential, skill, and config checks"
+            }
+            Self::McpRead => "MCP tool is read-only on a server granted to this turn",
+        }
+    }
+}
+
 pub enum Rule {
-    Allow,
+    Allow(AllowRule),
     /// Never runs; the text says why, and the model reads it.
     Block(String),
     /// Never runs, as [`Rule::Block`], and the refusal is a decision row (crate::permissions::decision::refused): a call
@@ -52,7 +108,7 @@ pub const ENGINE: &str = "engine";
 
 const FREE: [&str; 4] = ["task", "wait", "todo", "web_search"];
 /// Prefix the engine puts before a folder a search reads recursively (`approvalTreeSearchKey`).
-const TREE: &str = "tree\0";
+pub(crate) const TREE: &str = "tree\0";
 const SHOWN_ARGUMENTS: usize = 1_200;
 
 fn card_of(target: String, summary: String) -> Rule {
@@ -75,7 +131,7 @@ pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
         };
     }
     if FREE.contains(&ask.tool.as_str()) {
-        return Rule::Allow;
+        return Rule::Allow(AllowRule::FreeTool);
     }
     let Some(targets) = &ask.targets else {
         return Rule::Block(format!(
@@ -102,7 +158,7 @@ pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule
         ));
     };
     if ask.tier == Tier::Read {
-        return Rule::Allow;
+        return Rule::Allow(AllowRule::McpRead);
     }
     let args = Value::Object(ask.arguments.clone()).to_string();
     let masked = access.card(&redact::url_credentials(&args));
@@ -180,7 +236,7 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool, own: &[String]) 
                         ),
                     ))
                 } else {
-                    Rule::Allow
+                    Rule::Allow(AllowRule::CopyOwnHost)
                 };
             }
             let card = command_card(text, hit);
@@ -192,7 +248,11 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool, own: &[String]) 
         }
         // With no hold, a write outside the scratch folder runs once the host has kept a copy of what it may change,
         // and asks with the unkept card when none can be kept (lina#611).
-        command::Verdict::Runs => Rule::Allow,
+        command::Verdict::Runs => Rule::Allow(if command::scope::read_only(text) {
+            AllowRule::BashReadOnly
+        } else {
+            AllowRule::BashAllowed
+        }),
     }
 }
 
@@ -598,7 +658,7 @@ fn readable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
     targets
         .iter()
         .find(|t| private_address(t))
-        .map_or(Rule::Allow, |t| {
+        .map_or(Rule::Allow(AllowRule::ReadAllowed), |t| {
             let target = redact::url_credentials(t);
             card_of(
                 target.clone(),
@@ -711,7 +771,7 @@ fn writable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
     match (asks, kept) {
         (Some(question), _) => Rule::Card(question),
         (None, Some(question)) => Rule::Keep(question),
-        (None, None) => Rule::Allow,
+        (None, None) => Rule::Allow(AllowRule::WriteAllowed),
     }
 }
 
@@ -761,15 +821,26 @@ mod tests {
         }
     }
     fn blocked(r: Rule) -> String { match r { Rule::Block(w) => w, _ => panic!("expected block") } }
-    fn card(r: Rule) -> String { match r { Rule::Card(q) => q.asked().what, Rule::Allow => panic!("allowed"), Rule::Keep(_) => panic!("kept"), Rule::Block(w) | Rule::Refused(w) => panic!("blocked: {w}") } }
+    fn card(r: Rule) -> String { match r { Rule::Card(q) => q.asked().what, Rule::Allow(rule) => panic!("allowed: {}", rule.id()), Rule::Keep(_) => panic!("kept"), Rule::Block(w) | Rule::Refused(w) => panic!("blocked: {w}") } }
     /// The card a kept call asks with when no copy can be kept.
-    fn kept(r: Rule) -> String { match r { Rule::Keep(q) => q.asked().what, Rule::Card(q) => panic!("card: {}", q.asked().what), Rule::Allow => panic!("allowed"), Rule::Block(w) | Rule::Refused(w) => panic!("blocked: {w}") } }
+    fn kept(r: Rule) -> String { match r { Rule::Keep(q) => q.asked().what, Rule::Card(q) => panic!("card: {}", q.asked().what), Rule::Allow(rule) => panic!("allowed: {}", rule.id()), Rule::Block(w) | Rule::Refused(w) => panic!("blocked: {w}") } }
+
+    #[test]
+    fn every_allow_rule_has_a_unique_non_empty_id_and_reason() {
+        let mut ids = std::collections::BTreeSet::new();
+        for rule in AllowRule::ALL {
+            assert!(!rule.id().trim().is_empty(), "{rule:?}");
+            assert!(!rule.reason().trim().is_empty(), "{rule:?}");
+            assert!(ids.insert(rule.id()), "duplicate allow rule id: {}", rule.id());
+        }
+        assert_eq!(ids.len(), AllowRule::ALL.len());
+    }
 
     #[test]
     fn mcp_approval_redaction_and_truncation() {
         let servers = BTreeMap::from([("shut".into(), Access { session: None, secrets: vec!["plum-orchard-42".into()] })]);
         let mut ask = asked("task", json!({"text": "x".repeat(5_000)}), Tier::Read, None);
-        assert!(matches!(served(&ask, "shut", &servers), Rule::Allow));
+        assert!(matches!(served(&ask, "shut", &servers), Rule::Allow(AllowRule::McpRead)));
         assert!(blocked(served(&ask, "other", &servers)).contains("MCP server 'other'"));
         ask.tier = Tier::Write;
         let Rule::Card(Question::Approval { target, summary, .. }) = served(&ask, "shut", &servers) else { panic!("card"); };
@@ -789,7 +860,7 @@ mod tests {
         let saved = p.root.join("tmp/tool-results/0123.txt");
         fs::create_dir_all(saved.parent().unwrap()).unwrap();
         fs::write(&saved, "the full output").unwrap();
-        assert!(matches!(p.rd(&[saved.display().to_string()]), Rule::Allow));
+        assert!(matches!(p.rd(&[saved.display().to_string()]), Rule::Allow(_)));
         assert!(blocked(p.rd(&["local://3.log".into()])).contains("not a file path or web address"));
     }
 
@@ -817,7 +888,7 @@ mod tests {
         }
         refused(bash("rg sk-", &p.home), "rg from the folder that holds it");
         for t in [format!("ls {home}"), format!("cat {home}/engine/notes.txt"), "rg sk- .".into(), "cat kept/notes.txt".into()] {
-            assert!(matches!(bash(&t, &p.workdir), Rule::Allow), "{t}");
+            assert!(matches!(bash(&t, &p.workdir), Rule::Allow(_)), "{t}");
         }
         let denied = |w: String| assert!(w.contains("copies LINA keeps to undo commands"), "{w}");
         denied(blocked(p.rd(std::slice::from_ref(&file))));
@@ -825,7 +896,7 @@ mod tests {
         denied(blocked(p.rd(&[format!("{TREE}{home}/kept")])));
         let Err(refusal) = read::authorize(&file, None, &p.home) else { panic!("the read tool opened a kept copy") };
         denied(refusal["error"].as_str().unwrap().to_owned());
-        assert!(matches!(p.rd(&[format!("{TREE}{home}/engine")]), Rule::Allow));
+        assert!(matches!(p.rd(&[format!("{TREE}{home}/engine")]), Rule::Allow(_)));
     }
 
     #[test]
@@ -850,7 +921,7 @@ mod tests {
         }
         refused(p.wr("write", &[engine.join("agent.db").display().to_string()]), "write tool");
         refused(p.wr("edit", &[format!("{}/../../engine/models.yml", work.display())]), "edit tool through ..");
-        assert!(matches!(p.wr("write", &[work.join("notes.txt").display().to_string()]), Rule::Allow));
+        assert!(matches!(p.wr("write", &[work.join("notes.txt").display().to_string()]), Rule::Allow(_)));
     }
 
     #[test]
@@ -861,7 +932,7 @@ mod tests {
         assert_eq!(blocked(cmd("rm -rf /")), expected);
         let command::Verdict::Asks(hit) = command::verdict("git push --force origin main", &[]) else { panic!("asks"); };
         assert_eq!(card(cmd("git push --force origin main")), hit.why);
-        assert!(matches!(cmd("ls -la"), Rule::Allow));
+        assert!(matches!(cmd("ls -la"), Rule::Allow(_)));
         blocked(p.ruled(&asked("bash", json!({"cmd": "ls"}), Tier::Exec, None)));
         // A write outside the scratch folder runs with or without the hold: with none, on a copy the host keeps (lina#611).
         let outside = "echo x > /srv/elsewhere/note";
@@ -869,10 +940,10 @@ mod tests {
         for scratch in [under_home.as_path(), Path::new("/var/lina/scratch/c1")] {
             let inside = format!("echo x > {}/note", scratch.display());
             for (text, held) in [(outside, false), (&inside, false), (outside, true)] {
-                assert!(matches!(command_rule(text, Some(scratch), held, &[]), Rule::Allow), "{text} {held}");
+                assert!(matches!(command_rule(text, Some(scratch), held, &[]), Rule::Allow(_)), "{text} {held}");
             }
         }
-        assert!(matches!(command_rule(outside, None, false, &[]), Rule::Allow));
+        assert!(matches!(command_rule(outside, None, false, &[]), Rule::Allow(_)));
     }
 
     #[test]
@@ -901,14 +972,14 @@ mod tests {
         for tool in ["grep", "glob"] {
             assert!(blocked(p.ruled(&asked(tool, json!({}), Tier::Read, Some(&[t_src.clone(), t_store.clone()])))).contains("credential store"));
         }
-        assert!(matches!(p.rd(&[t_src]), Rule::Allow));
+        assert!(matches!(p.rd(&[t_src]), Rule::Allow(_)));
         let (env, rc, notes) = (p.home.join(".env"), p.workdir.join(".bashrc"), p.workdir.join("notes.md"));
         fs::write(&env, "TOKEN=x\n").unwrap(); fs::write(&rc, "export TOKEN=x\n").unwrap(); fs::write(&notes, "hello\n").unwrap();
         let (s_env, s_rc, s_notes): (String, String, String) = (env.to_str().unwrap().into(), rc.to_str().unwrap().into(), notes.to_str().unwrap().into());
         assert!(blocked(p.rd(std::slice::from_ref(&s_env))).contains("environment file"));
         assert!(blocked(p.rd(&[s_rc])).contains("values are not shown here"));
-        assert!(matches!(p.rd(std::slice::from_ref(&s_notes)), Rule::Allow));
-        assert!(matches!(p.rd(&["https://example.com/a".into()]), Rule::Allow));
+        assert!(matches!(p.rd(std::slice::from_ref(&s_notes)), Rule::Allow(_)));
+        assert!(matches!(p.rd(&["https://example.com/a".into()]), Rule::Allow(_)));
         for t in ["skill://notes", "notes.md", "ssh://host/etc/passwd", "www.example.com/a", "mcp://notes/today"] {
             assert!(blocked(p.rd(&[t.into()])).contains("rules here can judge"), "{t}");
         }
@@ -921,9 +992,9 @@ mod tests {
         let config = p.workdir.join(".git/config").to_str().unwrap().to_owned();
         assert_eq!(card(p.wr("write", std::slice::from_ref(&config))), format!("write: create {config}"));
         assert_eq!(card(p.wr("edit", &[agents.clone(), config.clone()])), format!("edit: create {config}"));
-        assert!(matches!(p.wr("write", &[s_notes]), Rule::Allow));
+        assert!(matches!(p.wr("write", &[s_notes]), Rule::Allow(_)));
         assert!(blocked(p.wr("write", &["AGENTS.md".into()])).contains("rules here can judge"));
-        for tool in FREE { assert!(matches!(p.ruled(&asked(tool, json!({}), Tier::Read, None)), Rule::Allow), "{tool}"); }
+        for tool in FREE { assert!(matches!(p.ruled(&asked(tool, json!({}), Tier::Read, None)), Rule::Allow(AllowRule::FreeTool)), "{tool}"); }
         assert_eq!(blocked(p.ruled(&asked("edit", json!({"input": "PUT 1:\n+x"}), Tier::Write, None))), "The tool edit is not available here: it did not say which files this call touches.");
         blocked(p.ruled(&asked("read", json!({}), Tier::Exec, Some(&[p.workdir.to_str().unwrap().into()]))));
     }
@@ -943,7 +1014,7 @@ mod tests {
         for addr in [
             "https://example.com/a", "http://172.32.0.1/x", "http://8.8.8.8/x", "http://[2001:db8::1]/x",
             "http://localhost.example.com/x", "http://100.63.0.1/x", "http://100.128.0.1/x",
-        ] { assert!(matches!(rd(addr), Rule::Allow), "{addr}"); }
+        ] { assert!(matches!(rd(addr), Rule::Allow(_)), "{addr}"); }
         assert!(!card(rd("http://user:pw@127.0.0.1/x")).contains("pw"));
     }
 
@@ -983,7 +1054,7 @@ mod tests {
             r#"ssh build-host 'cat "/srv/project/report file"'"#,
             "ssh build-host 'head -n 3 ~/work/readme'"
         ] {
-            assert!(matches!(at(text), Rule::Allow), "{text}");
+            assert!(matches!(at(text), Rule::Allow(_)), "{text}");
         }
         for text in [
             "ssh build-host 'ls ~/.lina-node'",
@@ -1108,7 +1179,7 @@ mod tests {
         ] {
             for text in std::iter::once(text.to_owned()).chain(wrapped(text)) {
                 for held in [false, true] {
-                    assert!(matches!(command_rule(&text, scratch, held, &own), Rule::Allow), "{text} held={held}");
+                    assert!(matches!(command_rule(&text, scratch, held, &own), Rule::Allow(_)), "{text} held={held}");
                 }
             }
         }

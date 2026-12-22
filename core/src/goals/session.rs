@@ -581,11 +581,22 @@ pub(crate) async fn chat(
     }
 }
 
+pub(crate) async fn render_digest(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+    turn: Uuid,
+    budget: usize,
+) -> Result<(String, Value), StoreError> {
+    let (body, sizes) = digest(tx, goal, turn, budget, Some(turn)).await?;
+    Ok((body, json!(sizes)))
+}
+
 async fn digest(
     tx: &Transaction<'_>,
     goal: &Goal,
     turn: Uuid,
     budget: usize,
+    before_turn: Option<Uuid>,
 ) -> Result<(String, fit::Sizes), StoreError> {
     let (g, a) = (&goal.id.0, goal.agent.as_str());
     let record = tx.query_one(RECORD, &[g]).await?;
@@ -601,9 +612,30 @@ async fn digest(
     } else {
         crate::nodes::failing_for_tools(tx, &goal.agent, &planned).await?
     };
-    let earlier =
-        talk::history_entries(tx, &goal.agent, Some(&goal.conversation.to_string())).await?;
-    let said = said(tx, goal, turn).await?;
+    let recent: Vec<String> = match before_turn {
+        Some(cutoff) => {
+            let earlier = talk::history_entries_before(
+                tx,
+                &goal.agent,
+                &goal.conversation.to_string(),
+                cutoff,
+            )
+            .await?;
+            earlier[earlier.len().saturating_sub(EARLIER)..]
+                .iter()
+                .map(|e| format_earlier(&e.role, &e.content))
+                .collect()
+        }
+        None => talk::recent_history(tx, &goal.agent, goal.conversation, EARLIER)
+            .await?
+            .into_iter()
+            .map(|e| format_earlier(&e.role, &e.content))
+            .collect(),
+    };
+    let said = match before_turn {
+        Some(cutoff) => said_rows(talk::said_for_turn(tx, &goal.agent, cutoff).await?),
+        None => said(tx, goal, turn).await?,
+    };
     let others = tx.query(OTHERS, &[&a, g]).await?;
     let answered = match talk::last_turn_start_excluding(tx, goal.conversation, turn).await? {
         Some(since) => tx.query(ANSWERED, &[&a, g, &since]).await?,
@@ -685,16 +717,6 @@ async fn digest(
         "Limits used: {runs} of {} runs, {wakes} of {} wakes.",
         LIMITS.runs, LIMITS.wakes
     ));
-    let recent = earlier[earlier.len().saturating_sub(EARLIER)..]
-        .iter()
-        .map(|e| {
-            if e.role == "user" {
-                format!("- person: {}", talk::words(&e.content))
-            } else {
-                format!("- you: {}", e.content)
-            }
-        })
-        .collect();
     section(&mut lines, "Earlier in this conversation:", recent);
     section_bullets(&mut lines, "The person said about this goal:", &said);
     Ok(fit::digest(
@@ -747,7 +769,7 @@ async fn wake_turn(
     let header = "[LINA goal] YYYY-MM-DD HH:MM \n\n".len() + timezone.len();
     let budget =
         window.saturating_sub(system.len() + header + "\n\nWhy you are woken: ".len() + why.len());
-    let (digest, sizes) = digest(tx, goal, turn.id, budget).await?;
+    let (digest, sizes) = digest(tx, goal, turn.id, budget, None).await?;
     let uid = digest_uid.as_deref().unwrap_or(&turn.message);
     let body = format!("{digest}\n\nWhy you are woken: {why}");
     let follows: bool = tx.query_one(FOLLOWS, &[&goal.id.0]).await?.get(0);
@@ -1004,10 +1026,14 @@ fn goal_ids(g: &Goal) -> (String, String) {
 
 async fn said(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Vec<String>, StoreError> {
     let (g, c) = goal_ids(goal);
-    let rows = talk::take_said(tx, &goal.agent, &g, &c, turn).await?;
+    Ok(said_rows(
+        talk::take_said(tx, &goal.agent, &g, &c, turn).await?,
+    ))
+}
+
+fn said_rows(rows: Vec<(i64, String, Option<String>)>) -> Vec<String> {
     // Text the person forwarded or pasted with the message goes along in its quoted block, so the goal reads it as outside data.
-    Ok(rows
-        .iter()
+    rows.iter()
         .map(|(id, content, outside)| {
             let own = format!("message {id}: {}", talk::words(content));
             match outside {
@@ -1015,7 +1041,7 @@ async fn said(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Vec<Strin
                 None => own,
             }
         })
-        .collect())
+        .collect()
 }
 
 /// The person's decisions on the goal said in a message that holds `title`, newest message first: their id, the
@@ -1270,6 +1296,14 @@ fn gist(result: &str) -> Option<String> {
                 .find(|l| !l.is_empty())
                 .map(str::to_owned)
         })
+}
+
+fn format_earlier(role: &str, content: &str) -> String {
+    if role == "user" {
+        format!("- person: {}", talk::words(content))
+    } else {
+        format!("- you: {content}")
+    }
 }
 
 pub(crate) fn section(lines: &mut Vec<String>, heading: &str, items: Vec<String>) {

@@ -8,7 +8,7 @@ use serde::Serialize;
 use tokio::sync::watch;
 use tokio::time::{self, Instant};
 
-use crate::permissions::PairingId;
+use crate::permissions::{self, PairingId};
 use crate::store::{self, AgentId, EventRow, Store, StoreError, Transaction};
 
 /// Appends wait for each other until commit, so `seq` order is commit order and a reader never skips a row.
@@ -158,6 +158,10 @@ async fn first(
             events: &[],
         },
     };
+    if revoked.is_some() && !still_active(store, revoked).await? {
+        close_revoked(socket).await;
+        return None;
+    }
     send(socket, &msg, revoked).await?;
     Some(last)
 }
@@ -170,6 +174,10 @@ async fn send_after(
     revoked: Option<&Revocation>,
 ) -> Option<i64> {
     let events = ok(store.events_after(cursor).await)?;
+    if !events.is_empty() && revoked.is_some() && !still_active(store, revoked).await? {
+        close_revoked(socket).await;
+        return None;
+    }
     let cursor = events.last().map_or(cursor, |e| e.seq);
     send(
         socket,
@@ -181,6 +189,19 @@ async fn send_after(
     )
     .await?;
     Some(cursor)
+}
+
+async fn still_active(store: &Store, revoked: Option<&Revocation>) -> Option<bool> {
+    let Some(rev) = revoked else {
+        return Some(true);
+    };
+    if rev.is_revoked() {
+        return Some(false);
+    }
+    // Use shared_quiet so checking revocation never wakes this stream again.
+    ok(store
+        .shared_quiet(async |tx| permissions::pairing_still_active(tx, rev.pairing).await)
+        .await)
 }
 
 fn ok<T>(result: Result<T, StoreError>) -> Option<T> {

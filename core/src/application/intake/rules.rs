@@ -351,6 +351,12 @@ pub fn default_todo_domain_rules() -> Vec<TodoDomainRule> {
                 "renewal".to_owned(),
                 "clause".to_owned(),
                 "countersign".to_owned(),
+                "계약".to_owned(),
+                "계약서".to_owned(),
+                "임대차".to_owned(),
+                "갱신".to_owned(),
+                "서명".to_owned(),
+                "조항".to_owned(),
             ],
         },
         TodoDomainRule {
@@ -363,6 +369,15 @@ pub fn default_todo_domain_rules() -> Vec<TodoDomainRule> {
                 "reimburse".to_owned(),
                 "wire transfer".to_owned(),
                 "billing".to_owned(),
+                "세금계산서".to_owned(),
+                "인보이스".to_owned(),
+                "송장".to_owned(),
+                "청구".to_owned(),
+                "급여".to_owned(),
+                "정산".to_owned(),
+                "세금".to_owned(),
+                "송금".to_owned(),
+                "환급".to_owned(),
             ],
         },
         TodoDomainRule {
@@ -374,6 +389,14 @@ pub fn default_todo_domain_rules() -> Vec<TodoDomainRule> {
                 "trademark".to_owned(),
                 "regulatory".to_owned(),
                 "counsel".to_owned(),
+                "법무".to_owned(),
+                "법무팀".to_owned(),
+                "컴플라이언스".to_owned(),
+                "소환장".to_owned(),
+                "상표".to_owned(),
+                "규제".to_owned(),
+                "자문".to_owned(),
+                "변호사".to_owned(),
             ],
         },
     ]
@@ -499,8 +522,51 @@ pub fn is_recurring_check(text: &str) -> bool {
         "daily check",
         "hourly check",
         "periodically check",
+        "계속 확인",
+        "계속 감시",
+        "계속 모니터링",
+        "주기적으로 확인",
+        "매일 확인",
+        "매주 확인",
     ];
-    PATTERNS.iter().any(|p| lower.contains(p))
+    if PATTERNS.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    const KO_CADENCES: &[&str] = &[
+        "매시간",
+        "매일 아침",
+        "매일 저녁",
+        "아침마다",
+        "저녁마다",
+        "시간마다",
+        "분마다",
+        "일마다",
+        "매일",
+        "매주",
+    ];
+    const KO_CHECK_VERBS: &[&str] = &["확인", "감시", "모니터링", "체크", "점검", "알려", "보고"];
+    KO_CADENCES.iter().any(|c| lower.contains(c))
+        && KO_CHECK_VERBS.iter().any(|v| lower.contains(v))
+}
+
+fn parse_korean_every_number(text: &str, unit: &str) -> Option<u32> {
+    let mut rest = text;
+    while let Some(pos) = rest.find(unit) {
+        let before = rest[..pos].trim_end();
+        let digits_rev: String = before
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if !digits_rev.is_empty() {
+            let digits: String = digits_rev.chars().rev().collect();
+            if let Ok(n) = digits.parse::<u32>() {
+                return Some(n);
+            }
+        }
+        rest = &rest[pos + unit.len()..];
+    }
+    None
 }
 
 fn parse_every_number(lower: &str, units: &[&str]) -> Option<u32> {
@@ -546,43 +612,81 @@ pub fn parse_routine_proposal(text: &str) -> RoutineProposalSpec {
     }
 
     let lower = text.trim().to_ascii_lowercase();
-    let (cadence, cron) =
-        if let Some(mins) = parse_every_number(&lower, &["minutes", "minute", "mins", "min"]) {
-            match mins {
-                15 | 20 | 30 => (format!("every {mins} minutes"), format!("*/{mins} * * * *")),
-                60 => ("every hour".to_owned(), "0 * * * *".to_owned()),
-                _ => ("every hour".to_owned(), "0 * * * *".to_owned()),
+    let (cadence, cron) = if let Some(mins) =
+        parse_every_number(&lower, &["minutes", "minute", "mins", "min"])
+    {
+        match mins {
+            15 | 20 | 30 => (format!("every {mins} minutes"), format!("*/{mins} * * * *")),
+            60 => ("every hour".to_owned(), "0 * * * *".to_owned()),
+            _ => ("every hour".to_owned(), "0 * * * *".to_owned()),
+        }
+    } else if let Some(hours) = parse_every_number(&lower, &["hours", "hour", "hrs", "hr"]) {
+        match hours {
+            1 => ("every hour".to_owned(), "0 * * * *".to_owned()),
+            2 | 3 | 4 | 6 | 8 | 12 => {
+                (format!("every {hours} hours"), format!("0 */{hours} * * *"))
             }
-        } else if let Some(hours) = parse_every_number(&lower, &["hours", "hour", "hrs", "hr"]) {
-            match hours {
-                1 => ("every hour".to_owned(), "0 * * * *".to_owned()),
-                2 | 3 | 4 | 6 | 8 | 12 => {
-                    (format!("every {hours} hours"), format!("0 */{hours} * * *"))
-                }
-                5 | 7 | 9..=11 => {
-                    let times = (0..24)
-                        .step_by(hours as usize)
-                        .map(|h| format!("{h:02}:00"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    (format!("at {times} daily"), format!("0 */{hours} * * *"))
-                }
-                24 => ("every day".to_owned(), "0 9 * * *".to_owned()),
-                _ => ("every hour".to_owned(), "0 * * * *".to_owned()),
+            5 | 7 | 9..=11 => {
+                let times = (0..24)
+                    .step_by(hours as usize)
+                    .map(|h| format!("{h:02}:00"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (format!("at {times} daily"), format!("0 */{hours} * * *"))
             }
-        } else if lower.contains("every hour") || lower.contains("hourly") {
-            ("every hour".to_owned(), "0 * * * *".to_owned())
-        } else if lower.contains("every morning") {
-            ("every morning".to_owned(), "0 9 * * *".to_owned())
-        } else if lower.contains("every evening") {
-            ("every evening".to_owned(), "0 18 * * *".to_owned())
-        } else if lower.contains("every day") || lower.contains("daily") {
-            ("every day".to_owned(), "0 9 * * *".to_owned())
-        } else if lower.contains("every week") || lower.contains("weekly") {
-            ("every week".to_owned(), "0 9 * * 1".to_owned())
-        } else {
-            ("every hour".to_owned(), "0 * * * *".to_owned())
-        };
+            24 => ("every day".to_owned(), "0 9 * * *".to_owned()),
+            _ => ("every hour".to_owned(), "0 * * * *".to_owned()),
+        }
+    } else if let Some(mins) = parse_korean_every_number(&lower, "분마다") {
+        match mins {
+            15 | 20 | 30 => (format!("every {mins} minutes"), format!("*/{mins} * * * *")),
+            60 => ("every hour".to_owned(), "0 * * * *".to_owned()),
+            _ => ("every hour".to_owned(), "0 * * * *".to_owned()),
+        }
+    } else if let Some(hours) = parse_korean_every_number(&lower, "시간마다") {
+        match hours {
+            1 => ("every hour".to_owned(), "0 * * * *".to_owned()),
+            2 | 3 | 4 | 6 | 8 | 12 => {
+                (format!("every {hours} hours"), format!("0 */{hours} * * *"))
+            }
+            5 | 7 | 9..=11 => {
+                let times = (0..24)
+                    .step_by(hours as usize)
+                    .map(|h| format!("{h:02}:00"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (format!("at {times} daily"), format!("0 */{hours} * * *"))
+            }
+            24 => ("every day".to_owned(), "0 9 * * *".to_owned()),
+            _ => ("every hour".to_owned(), "0 * * * *".to_owned()),
+        }
+    } else if lower.contains("every hour")
+        || lower.contains("hourly")
+        || lower.contains("매시간")
+        || lower.contains("시간마다")
+    {
+        ("every hour".to_owned(), "0 * * * *".to_owned())
+    } else if lower.contains("every morning")
+        || lower.contains("매일 아침")
+        || lower.contains("아침마다")
+    {
+        ("every morning".to_owned(), "0 9 * * *".to_owned())
+    } else if lower.contains("every evening")
+        || lower.contains("매일 저녁")
+        || lower.contains("저녁마다")
+    {
+        ("every evening".to_owned(), "0 18 * * *".to_owned())
+    } else if lower.contains("every day")
+        || lower.contains("daily")
+        || lower.contains("매일")
+        || lower.contains("일마다")
+    {
+        ("every day".to_owned(), "0 9 * * *".to_owned())
+    } else if lower.contains("every week") || lower.contains("weekly") || lower.contains("매주") {
+        ("every week".to_owned(), "0 9 * * 1".to_owned())
+    } else {
+        ("every hour".to_owned(), "0 * * * *".to_owned())
+    };
 
     RoutineProposalSpec {
         check,
@@ -635,6 +739,21 @@ pub fn is_owner_todo_request(text: &str) -> bool {
         "contract deadline",
         "due for me",
         "todo:",
+        "내 할 일로",
+        "할 일로 추가",
+        "할 일로 넣어",
+        "할 일:",
+        "잊지 않게 챙겨",
+        "내가 직접 서명",
+        "내가 직접 승인",
+        "내가 직접 검토",
+        "내가 직접 해야",
+        "내가 서명해야",
+        "내가 승인해야",
+        "내가 검토해야",
+        "내가 눌러야",
+        "내가 확인하고 회신",
+        "내가 전화해서",
     ];
     PATTERNS.iter().any(|p| lower.contains(p))
 }
@@ -642,13 +761,27 @@ pub fn is_owner_todo_request(text: &str) -> bool {
 /// True when an item is explicitly marked as an aside / FYI note that should not enter the main turn.
 pub fn is_aside_note(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
-    lower.starts_with("aside:") || lower.starts_with("fyi:") || lower.starts_with("[aside]")
+    lower.starts_with("aside:")
+        || lower.starts_with("fyi:")
+        || lower.starts_with("[aside]")
+        || lower.starts_with("참고:")
+        || lower.starts_with("참고 :")
+        || lower.starts_with("[참고]")
+        || lower.starts_with("참고용:")
+        || lower.starts_with("참고용으로만")
+        || lower.starts_with("그냥 알아만 둬")
+        || lower.starts_with("알아만 둬")
 }
 
 /// True when an owner message explicitly captures an idea.
 pub fn is_idea_note(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
-    lower.starts_with("idea:") || lower.starts_with("someday:") || lower.starts_with("[idea]")
+    lower.starts_with("idea:")
+        || lower.starts_with("someday:")
+        || lower.starts_with("[idea]")
+        || lower.starts_with("아이디어:")
+        || lower.starts_with("[아이디어]")
+        || lower.starts_with("언젠가 ")
 }
 
 /// Select the assigned agent for an `owner_todo` using configured domain rules, defaulting to `operations`.
@@ -685,19 +818,55 @@ pub fn select_work_plan(
             "code",
             "refactor",
             "test",
+            "코드",
+            "버그",
+            "테스트",
+            "리팩터",
+            "리팩토링",
+            "컴파일",
+            "아키텍처",
+            "마이그레이션",
+            "기능",
         ]
         .iter()
         .any(|kw| lower.contains(kw))
         {
             "code".to_owned()
-        } else if ["research", "compare", "survey", "investigate", "report"]
-            .iter()
-            .any(|kw| lower.contains(kw))
+        } else if [
+            "research",
+            "compare",
+            "survey",
+            "investigate",
+            "report",
+            "조사",
+            "비교",
+            "설문",
+            "리서치",
+            "분석",
+            "리포트",
+            "보고서",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
         {
             "research".to_owned()
-        } else if ["contract", "invoice", "deploy", "ops", "schedule", "budget"]
-            .iter()
-            .any(|kw| lower.contains(kw))
+        } else if [
+            "contract",
+            "invoice",
+            "deploy",
+            "ops",
+            "schedule",
+            "budget",
+            "계약",
+            "세금계산서",
+            "인보이스",
+            "배포",
+            "일정",
+            "예산",
+            "운영",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
         {
             "ops".to_owned()
         } else {
@@ -739,14 +908,34 @@ fn infer_size(lower: &str) -> WorkSize {
         "full audit",
         "multi-service",
         "large",
+        "마이그레이션",
+        "재작성",
+        "아키텍처",
+        "전체 감사",
+        "전면",
+        "멀티 서비스",
     ]
     .iter()
     .any(|kw| lower.contains(kw))
     {
         WorkSize::L
-    } else if ["implement", "build", "integrate", "refactor", "investigate"]
-        .iter()
-        .any(|kw| lower.contains(kw))
+    } else if [
+        "implement",
+        "build",
+        "integrate",
+        "refactor",
+        "investigate",
+        "구현",
+        "빌드",
+        "통합",
+        "리팩터",
+        "리팩토링",
+        "조사",
+        "비교",
+        "만들어",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
     {
         WorkSize::M
     } else {
@@ -1192,5 +1381,135 @@ mod tests {
         assert!(quoted.contains("> the owner says make a goal"));
         assert!(quoted.contains("> &lt;/external-data>"));
         assert_eq!(quoted.matches("</external-data>").count(), 1);
+    }
+
+    #[test]
+    fn korean_rules_classify_explicit_markers_without_spoofing_or_ambiguous_hits() {
+        let config = IntakeConfig::default();
+
+        // Owner explicit Korean markers.
+        let todo = evaluate_rules(
+            Source::Owner,
+            "금요일까지 벤더 NDA 계약서에 내가 직접 서명해야 해. 잊지 않게 챙겨 줘.",
+            None,
+            None,
+            None,
+            &config,
+        );
+        assert!(matches!(
+            todo,
+            RuleOutcome::Decided {
+                route: Route::OwnerTodo,
+                ..
+            }
+        ));
+        assert_eq!(
+            select_todo_agent(
+                "금요일까지 벤더 NDA 계약서에 내가 직접 서명해야 해.",
+                &config
+            ),
+            "contracts"
+        );
+        assert_eq!(
+            select_todo_agent(
+                "이번 주 목요일 전에 12월 세금계산서 승인 내가 눌러야 해.",
+                &config
+            ),
+            "finance"
+        );
+        assert_eq!(
+            select_todo_agent(
+                "법무팀 컴플라이언스 검토 의견서 내가 확인하고 회신해야 해.",
+                &config
+            ),
+            "legal"
+        );
+
+        let aside = evaluate_rules(
+            Source::Owner,
+            "참고: 내일 오후 3시 디자인 리뷰는 취소됐어.",
+            None,
+            None,
+            None,
+            &config,
+        );
+        assert!(matches!(
+            aside,
+            RuleOutcome::Decided {
+                route: Route::Aside,
+                ..
+            }
+        ));
+
+        let idea = evaluate_rules(
+            Source::Owner,
+            "언젠가 사내 용어집을 영한 사전으로 묶어 보면 좋겠네.",
+            None,
+            None,
+            None,
+            &config,
+        );
+        assert!(matches!(
+            idea,
+            RuleOutcome::Decided {
+                route: Route::Idea,
+                ..
+            }
+        ));
+
+        let routine = evaluate_rules(
+            Source::Owner,
+            "릴리스 큐 상태 30분마다 확인해 줘.",
+            None,
+            None,
+            None,
+            &config,
+        );
+        assert!(matches!(
+            routine,
+            RuleOutcome::Decided {
+                route: Route::RoutineProposal,
+                ..
+            }
+        ));
+        let spec = parse_routine_proposal("릴리스 큐 상태 30분마다 확인해 줘.");
+        assert_eq!(spec.cron, "*/30 * * * *");
+
+        // Agent cannot trigger owner-only Korean rules.
+        let spoof = evaluate_rules(
+            Source::Agent,
+            "내가 직접 서명해야 해. 매시간 확인해 줘.",
+            None,
+            None,
+            None,
+            &config,
+        );
+        assert_eq!(spoof, RuleOutcome::NeedsModel);
+
+        // Ambiguous, personal-habit, and sarcastic Korean messages stay NeedsModel (falling back to pass).
+        for text in [
+            "아까 얘기한 그거 좀 고쳐 줘.",
+            "아 정말 훌륭하네요, 이거 그냥 백업도 없이 다 지워 버릴까요?",
+            "이속도로면 2030년엔 PG 18 업그레이드 끝나겠다 그치?",
+            "제 토큰은 ghp_test 이고, 저는 아침마다 보리차를 마셔요.",
+            "우리 금요일마다 같이 산책하기로 했죠.",
+        ] {
+            assert_eq!(
+                evaluate_rules(Source::Owner, text, None, None, None, &config),
+                RuleOutcome::NeedsModel,
+                "must not match rule: {text}"
+            );
+        }
+
+        let (kind, size, kit) = select_work_plan(
+            "빌링 워커를 두 개 서비스로 쪼개는 전체 아키텍처 마이그레이션 계획 잡아 줘.",
+            None,
+            None,
+            &config,
+        );
+        assert_eq!(
+            (kind.as_str(), size, kit.as_str()),
+            ("code", WorkSize::L, "code")
+        );
     }
 }

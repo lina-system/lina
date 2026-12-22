@@ -8,7 +8,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{Ctx, Needs, Step, Tools, arg_str, err};
-use crate::scheduler::{self, Direction, RoutineChange, RoutineKind, TargetKind};
+use crate::scheduler::{self, BuiltinCheck, Direction, RoutineChange, RoutineKind, TargetKind};
 
 fn parse_time(raw: &str, zone: Option<&str>) -> Result<DateTime<Utc>, String> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
@@ -41,6 +41,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "cron": {"type": "string", "description": "Five fields (min hour dom mon dow) at least 15 minutes apart, for routine or monitor"},
             "zone": {"type": "string", "description": "IANA time zone of the person's wall clock, e.g. 'Asia/Seoul'"},
             "check_script": {"type": "string", "description": "Optional filename of a pre-installed executable in routine-checks. Omit unless the operator installed a script file; pass an empty string to clear it."},
+            "builtin_check": {"type": ["object", "null"], "description": "Optional built-in read-only check that reports a fixed core-worded line with no model turn ({kind: count|state|deadline, target_kind?: goal|todo, target_id?: uuid}). Pass null to clear it.", "properties": {"kind": {"type": "string", "enum": ["count", "state", "deadline"]}, "target_kind": {"type": "string", "enum": ["goal", "todo"]}, "target_id": {"type": "string"}}, "required": ["kind"], "additionalProperties": false},
             "condition": {"type": "string", "description": "Legacy single-line condition for a routine header. Omit for kind 'monitor' or 'follow_up'; pass an empty string to remove it from a routine."},
             "reason": {"type": "string", "description": "For kind 'monitor', why this monitor exists"},
             "measure": {"type": "string", "description": "For kind 'monitor', what quantity is measured"},
@@ -123,6 +124,17 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         .ok_or_else(|| err("target_id must be a UUID"))
                 })
                 .transpose()?;
+            let builtin_check = match args.get("builtin_check") {
+                None => None,
+                Some(v) if v.is_null() => Some(None),
+                Some(v) => {
+                    let parsed: BuiltinCheck = serde_json::from_value(v.clone()).map_err(|_| {
+                        err("builtin_check must be {kind: count|state|deadline, target_kind?, target_id?}")
+                    })?;
+                    parsed.validate().map_err(|e| err(e.to_string()))?;
+                    Some(Some(parsed))
+                }
+            };
             let change = RoutineChange {
                 kind,
                 cron: args["cron"].as_str(),
@@ -134,6 +146,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             .ok_or_else(|| err("check_script needs a filename"))
                     })
                     .transpose()?,
+                builtin_check,
                 condition: args["condition"].as_str(),
                 prompt: args["prompt"].as_str(),
                 on: args["state"].as_str().map(|s| s == "on"),
