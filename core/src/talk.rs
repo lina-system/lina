@@ -69,6 +69,7 @@ use crate::permissions::ask::todo;
 use crate::prompt;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::world::others::others;
+use crate::world::responsibilities;
 use failure::Failure;
 use frames::Frame;
 use input::Input;
@@ -494,7 +495,7 @@ async fn system_with_tastes(
         briefing::render_with(tx, agent, options.caps).await?
     };
     let others = others(tx, agent).await?;
-    let mut text = prompt::system_with_briefing(
+    let text = prompt::system_with_briefing(
         agent.as_str(),
         row.get("display_name"),
         row.get("specialty"),
@@ -503,6 +504,8 @@ async fn system_with_tastes(
         &others,
         options.place,
     );
+    let note = responsibilities::prompt_note(tx, agent).await?;
+    let mut text = responsibilities::apply_note(text, note.as_deref());
     if let Some(tastes) = tastes
         && !tastes.is_empty()
     {
@@ -1122,7 +1125,10 @@ pub(crate) async fn keep_prompt_with(
     let Some(stored) = tx.query_opt(PAUSED, &[&turn.conversation, &life]).await? else {
         if let Some(row) = tx.query_opt(STORED_PROMPT, &[&turn.conversation]).await? {
             let prompt: String = row.get(0);
-            if !briefing::fresh_with(tx, &turn.agent, &prompt, options).await? {
+            let note = responsibilities::prompt_note(tx, &turn.agent).await?;
+            if !briefing::fresh_with(tx, &turn.agent, &prompt, options).await?
+                || !responsibilities::prompt_matches(&prompt, note.as_deref())
+            {
                 if let Some(agent_row) = agent(tx, &turn.agent).await? {
                     let existing = crate::world::tastes::extract_frozen_block(&prompt);
                     let (new_system, rules) =
@@ -1169,7 +1175,10 @@ pub(crate) async fn refresh_prompt_if_stale_with(
     stored: &str,
     options: briefing::Options,
 ) -> Result<Option<(String, Vec<briefing::RuleReceipt>)>, StoreError> {
-    if briefing::fresh_with(tx, &turn.agent, stored, options).await? {
+    let note = responsibilities::prompt_note(tx, &turn.agent).await?;
+    if briefing::fresh_with(tx, &turn.agent, stored, options).await?
+        && responsibilities::prompt_matches(stored, note.as_deref())
+    {
         return Ok(None);
     }
     let agent_row = required_agent(tx, &turn.agent).await?;

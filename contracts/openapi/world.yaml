@@ -29,6 +29,24 @@ paths:
       parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AgentChange'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/AgentCard'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /responsibilities:
+    get:
+      operationId: listResponsibilities
+      summary: Standing area-of-responsibility assignments for new work
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ResponsibilityList'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+    put:
+      operationId: setResponsibility
+      summary: Assign or promote an agent for a responsibility area without changing persona or grants
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ResponsibilityChange'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ResponsibilityArea'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+    delete:
+      operationId: removeResponsibility
+      summary: Remove an agent from a responsibility area
+      parameters:
+        - {name: area, in: query, required: true, schema: {type: string, minLength: 1}}
+        - {name: agent, in: query, required: true, schema: {type: string, minLength: 1}}
+        - {name: scope, in: query, required: false, schema: {type: string, minLength: 1}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ResponsibilityRemoved'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
 components:
   parameters:
     IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
@@ -53,4 +71,39 @@ components:
       required: [id, name, specialty, model, reasoning_effort, color]
       properties: {id: {type: string}, name: {type: string}, specialty: {type: string}, model: {type: string, nullable: true}, reasoning_effort: {type: string, nullable: true}, color: {type: string, nullable: true, pattern: '^#[0-9A-Fa-f]{6}$'}, last_message_at: {type: number}}
     AgentChange: {type: object, additionalProperties: false, properties: {display_name: {type: string, minLength: 1}, color: {type: string, pattern: '^#[0-9A-Fa-f]{6}$'}, specialty: {type: string}, model: {type: string}, reasoning_effort: {type: string}, timezone: {type: string}}}
+    ResponsibilityArea:
+      type: object
+      additionalProperties: false
+      required: [area, scope, label, keywords, default_agent, agents]
+      properties:
+        area: {type: string, minLength: 1}
+        scope: {type: string, minLength: 1}
+        label: {type: string, minLength: 1}
+        keywords: {type: array, items: {type: string}}
+        default_agent: {type: string, nullable: true}
+        agents: {type: array, items: {type: string}}
+    ResponsibilityList:
+      type: object
+      additionalProperties: false
+      required: [areas]
+      properties:
+        areas: {type: array, items: {$ref: '#/components/schemas/ResponsibilityArea'}}
+    ResponsibilityChange:
+      type: object
+      additionalProperties: false
+      required: [area, agent]
+      properties:
+        area: {type: string, minLength: 1}
+        scope: {type: string, minLength: 1}
+        label: {type: string, minLength: 1}
+        keywords: {type: array, items: {type: string}}
+        agent: {type: string, minLength: 1}
+        default: {type: boolean}
+    ResponsibilityRemoved:
+      type: object
+      additionalProperties: false
+      required: [ok, removed]
+      properties:
+        ok: {type: boolean, enum: [true]}
+        removed: {type: boolean}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}

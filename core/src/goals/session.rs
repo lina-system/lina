@@ -23,6 +23,7 @@ use crate::quoted;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::goals::{self as talk, Input, Kind, Opener, Said, Turn};
 use crate::world::others::{Other, others};
+use crate::world::responsibilities;
 
 const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE conversation_id = $1";
 const OF_GOAL: &str =
@@ -231,7 +232,11 @@ async fn system(
     let b = briefing::render(tx, agent).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
-    Ok((text, b.rule_receipts().to_vec()))
+    let note = responsibilities::prompt_note(tx, agent).await?;
+    Ok((
+        responsibilities::apply_note(text, note.as_deref()),
+        b.rule_receipts().to_vec(),
+    ))
 }
 
 async fn system_for_goal(
@@ -243,7 +248,11 @@ async fn system_for_goal(
     let b = briefing::render_for_goal(tx, agent, goal).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
-    Ok((text, b.rule_receipts().to_vec()))
+    let note = responsibilities::prompt_note(tx, agent).await?;
+    Ok((
+        responsibilities::apply_note(text, note.as_deref()),
+        b.rule_receipts().to_vec(),
+    ))
 }
 
 pub(crate) fn render_prompt(
@@ -277,7 +286,11 @@ pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), 
         Some(goal_id) => briefing::fresh_for_goal(tx, &turn.agent, &stored, goal_id).await?,
         None => briefing::fresh(tx, &turn.agent, &stored).await?,
     };
-    if !briefing::holds_rules(&stored, &rules) || !is_fresh {
+    let note = responsibilities::prompt_note(tx, &turn.agent).await?;
+    if !briefing::holds_rules(&stored, &rules)
+        || !is_fresh
+        || !responsibilities::prompt_matches(&stored, note.as_deref())
+    {
         if let Some(agent_row) = talk::agent(tx, &turn.agent).await? {
             let (sys, receipts) = match goal {
                 Some(goal_id) => system_for_goal(tx, &turn.agent, &agent_row, goal_id).await?,
@@ -317,7 +330,11 @@ pub(crate) async fn refresh_prompt_if_stale(
         Some(goal_id) => briefing::fresh_for_goal(tx, &turn.agent, stored, goal_id).await?,
         None => briefing::fresh(tx, &turn.agent, stored).await?,
     };
-    if briefing::holds_rules(stored, &rules) && is_fresh {
+    let note = responsibilities::prompt_note(tx, &turn.agent).await?;
+    if briefing::holds_rules(stored, &rules)
+        && is_fresh
+        && responsibilities::prompt_matches(stored, note.as_deref())
+    {
         return Ok(None);
     }
     let agent_row = talk::required_agent(tx, &turn.agent).await?;
