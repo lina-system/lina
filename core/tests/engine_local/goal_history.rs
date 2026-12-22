@@ -836,19 +836,15 @@ async fn end_to_end_wake_preserves_owner_words_transfer_ledger_and_ordinary_hist
     let first_turn: Uuid = wait_until("the goal wake did not complete", async || {
         owner
             .query_opt(
-                "SELECT turn_id FROM talk.turns WHERE conversation_id = $1 AND state = 'complete' ORDER BY seq DESC LIMIT 1",
+                "SELECT t.turn_id FROM talk.turns t
+                 WHERE t.conversation_id = $1 AND t.state = 'complete'
+                   AND EXISTS (SELECT 1 FROM talk.messages m WHERE m.turn_id = t.turn_id AND m.role = 'user' AND m.native ? 'digest')
+                 ORDER BY t.seq DESC LIMIT 1",
                 &[&conv],
             )
             .await
             .unwrap()
             .map(|r| r.get(0))
-            .filter(|t: &Uuid| {
-                // Ensure it is the new wake turn rather than one of the seeded turns.
-                *t != Uuid::nil()
-            })
-            .filter(|_| {
-                !stand_in.of("say").is_empty()
-            })
     })
     .await;
 
