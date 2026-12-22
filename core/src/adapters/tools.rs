@@ -35,6 +35,7 @@ mod open;
 mod plan;
 mod remember;
 mod report;
+mod request_parts;
 mod routine_outcome;
 mod routine_set;
 mod rule;
@@ -408,6 +409,7 @@ impl Tools {
                 if app == AppTools::All {
                     if !needs.turn.routine {
                         mcp::register(&mut t, needs);
+                        request_parts::register(&mut t, needs);
                     }
                     reg!(t, needs; cache_breaks, day_start, goal_tell, notebook, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
                 }

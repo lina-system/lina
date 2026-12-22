@@ -132,8 +132,9 @@ pub use pull_request::{
     merge_ready, merge_record, pull_request, pull_request_link, pull_request_record,
 };
 pub use read::{
-    Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
-    stand, todo_keeper, todo_told, todo_went, todos_raised,
+    Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, decision_belongs,
+    goal_belongs, item, items, person, question_todo_in, stand, todo_belongs, todo_keeper,
+    todo_told, todo_went, todos_raised,
 };
 pub(crate) use read::{has_running_goal, item_for_board, items_with_contacts};
 pub use recheck::{

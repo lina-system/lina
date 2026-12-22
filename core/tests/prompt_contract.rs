@@ -56,6 +56,7 @@ const ALLOWED_APP_TOOLS: &[&str] = &[
     "open",
     "remember",
     "report",
+    "request_parts",
     "routine_no_update",
     "routine_report_failure",
     "routine_set",
