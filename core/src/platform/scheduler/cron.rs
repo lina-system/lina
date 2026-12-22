@@ -43,7 +43,7 @@ pub enum RoutineError {
     InvalidThreshold,
     #[error("a follow-up needs a future time, a time zone, and a prompt")]
     PastTime,
-    #[error("a follow-up target must name an existing goal or to-do owned by this agent")]
+    #[error("a follow-up target must name an existing goal, to-do, or task owned by this agent")]
     Target,
     #[error("a follow-up cannot specify cron, check_script, condition, or monitor fields")]
     FollowUpFields,

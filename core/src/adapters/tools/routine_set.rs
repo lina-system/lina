@@ -49,8 +49,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "unit": {"type": "string", "description": "For kind 'monitor', unit of measure"},
             "deadline": {"type": "string", "description": "For kind 'monitor', RFC 3339 or local timestamp in zone when watching ends"},
             "at": {"type": "string", "description": "For kind 'follow_up', future RFC 3339 or local timestamp in zone to look again once"},
-            "target_kind": {"type": "string", "enum": ["goal", "todo"], "description": "Optional target kind for a follow-up"},
-            "target_id": {"type": "string", "description": "Optional UUID of the goal or to-do a follow-up is about"},
+            "target_kind": {"type": "string", "enum": ["goal", "todo", "task"], "description": "Optional target kind for a follow-up"},
+            "target_id": {"type": "string", "description": "Optional UUID of the goal, to-do, or task a follow-up is about"},
             "prompt": {"type": "string", "description": "What to do at each run, when a monitor crosses, or when a follow-up fires"},
             "state": {"type": "string", "enum": ["on", "off"], "description": "'off' pauses a routine, 'on' resumes it"}
         }, "name"),
@@ -112,7 +112,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 .map(|v| {
                     v.as_str()
                         .and_then(TargetKind::parse)
-                        .ok_or_else(|| err("target_kind must be goal or todo"))
+                        .ok_or_else(|| err("target_kind must be goal, todo, or task"))
                 })
                 .transpose()?;
             let target_id = args

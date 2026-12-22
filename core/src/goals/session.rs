@@ -71,8 +71,12 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
         coalesce(t.needs -> 'at_delivery' = 'true'::jsonb, false),
         CASE WHEN t.needs -> 'at_delivery' = 'true'::jsonb
                 AND t.needs #>> '{{delivery_check,run_id}}' = r.run_id::text
-             THEN t.needs -> 'delivery_check' END
+             THEN t.needs -> 'delivery_check' END,
+        d.task_id IS NOT NULL,
+        CASE WHEN d.due_date IS NOT NULL THEN to_char(d.due_date, 'YYYY-MM-DD')
+             WHEN d.due_at IS NOT NULL THEN to_char(d.due_at AT TIME ZONE d.zone, 'YYYY-MM-DD\"T\"HH24:MI:SS') || ' ' || d.zone END
     FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
+        LEFT JOIN goals.task_deadlines d ON d.task_id = t.task_id
         LEFT JOIN goals.pull_requests p ON r.pull_request = '/forge/pulls/' || p.pull_request_id::text
         LEFT JOIN {} m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1 AND ($2::int IS NULL OR t.n = $2) ORDER BY t.n, r.attempt",
@@ -1165,6 +1169,14 @@ fn task_item(rows: &[Row]) -> fit::Item {
     }
     if row.get::<_, bool>(28) {
         line.push_str("; rechecked at delivery");
+    }
+    if row.get::<_, bool>(30) {
+        match row.get::<_, Option<&str>>(31) {
+            Some(due) => {
+                let _ = write!(line, "; due {due}");
+            }
+            None => line.push_str("; due unknown"),
+        }
     }
     let short = format!("{n}. {} [{state}]", fit::clip(title));
     let mut lines = vec![line];

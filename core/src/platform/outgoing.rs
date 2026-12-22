@@ -427,6 +427,12 @@ const DROP_FOR_ITEM: &str = "UPDATE public.outgoing
     WHERE item_kind = $1 AND item_id = $2
       AND (state IN ('pending', 'held') OR (state = 'sent' AND resolved_at IS NULL))";
 
+const DROP_BY_ONCE_KEY: &str = "UPDATE public.outgoing
+    SET state = 'dropped',
+        resolved_at = now(),
+        updated_at = now()
+    WHERE once_key = $1 AND state IN ('pending', 'held')";
+
 const DROP_FOR_AGENT_TALK: &str = "UPDATE public.outgoing
     SET state = CASE WHEN state IN ('pending', 'held') THEN 'dropped' ELSE state END,
         resolved_at = coalesce(resolved_at, now()),
@@ -771,6 +777,12 @@ pub async fn drop_for_item(
     item_id: &str,
 ) -> Result<u64, StoreError> {
     Ok(tx.execute(DROP_FOR_ITEM, &[&item_kind, &item_id]).await?)
+}
+
+/// Drops pending or held outgoing rows matching the exact `once_key` without touching other rows
+/// of the same item (used when a one-time follow-up version is superseded or cancelled).
+pub async fn drop_by_once_key(tx: &Transaction<'_>, once_key: &str) -> Result<u64, StoreError> {
+    Ok(tx.execute(DROP_BY_ONCE_KEY, &[&once_key]).await?)
 }
 
 /// Marks unsent conversation or `reach_out` outgoing rows for `agent` as `dropped` when the

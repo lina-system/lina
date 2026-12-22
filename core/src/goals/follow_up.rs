@@ -611,7 +611,7 @@ fn closes(word: &str, particles: bool) -> bool {
 }
 
 /// Returns `None` if the target does not exist for `agent`, `Some(None)` if it is still open,
-/// or `Some(Some(closed_at))` when it has ended (`state = 'done'`).
+/// or `Some(Some(closed_at))` when it has ended (`state = 'done'`, or `'dropped'` for a task).
 pub(crate) async fn target_status(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -624,6 +624,9 @@ pub(crate) async fn target_status(
         }
         "todo" => {
             "SELECT CASE WHEN state = 'done' THEN state_at END FROM goals.todos WHERE todo_id = $1 AND (keeper = $2 OR assigned_agent = $2)"
+        }
+        "task" => {
+            "SELECT CASE WHEN t.state IN ('done', 'dropped') THEN t.state_at END FROM goals.tasks t JOIN goals.goals g USING (goal_id) WHERE t.task_id = $1 AND (g.agent = $2 OR t.doer = $2)"
         }
         _ => return Ok(None),
     };
