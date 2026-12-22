@@ -24,6 +24,7 @@ mod area_page;
 mod ask;
 mod budget;
 mod cache_breaks;
+mod check_review;
 mod day_start;
 mod expand;
 mod forget;
@@ -403,7 +404,7 @@ impl Tools {
         }
         match (needs.kind, needs.services.app_tools) {
             (Kind::Goal, _) => {
-                reg!(t, needs; area_page, goal_set, notebook, notice, plan, report, run_note, todo_close, todo_prepare, verify, work_list)
+                reg!(t, needs; area_page, check_review, goal_set, notebook, notice, plan, report, run_note, todo_close, todo_prepare, verify, work_list)
             }
             (Kind::App, app) => {
                 clarify::register(&mut t);
@@ -416,7 +417,7 @@ impl Tools {
                         mcp::register(&mut t, needs);
                         request_parts::register(&mut t, needs);
                     }
-                    reg!(t, needs; cache_breaks, day_start, goal_tell, notebook, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
+                    reg!(t, needs; cache_breaks, check_review, day_start, goal_tell, notebook, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
                 }
             }
         }

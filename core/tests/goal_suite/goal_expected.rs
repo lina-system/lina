@@ -806,3 +806,193 @@ async fn due_check_on_person_ground_opens_one_judgement_without_recommend_or_def
     assert!(goals::go_ahead(&s, far_future).await.is_empty());
     assert_eq!(todo_state(&s, todo_id.0).await, "open");
 }
+
+#[tokio::test]
+async fn plan_decided_creates_person_ground_check_and_check_review_tool_enforces_rules() {
+    let (db, s, _m, core, id) =
+        opened_with("goal_check_tools", EXPECTED, vec![text("Initial.")], 1).await;
+    let conv: Uuid = q1(
+        &s,
+        "SELECT conversation_id FROM goals.goals WHERE goal_id = $1",
+        &[&id],
+    )
+    .await;
+    wait_settled(&s, conv).await;
+    let owner_msg: i64 = scoped(&s, "alpha", async |tx| {
+        Ok::<_, lina_core::store::StoreError>(
+            tx.query_one(
+                "SELECT message_id FROM talk.messages WHERE role = 'user' ORDER BY message_id LIMIT 1",
+                &[],
+            )
+            .await?
+            .get(0),
+        )
+    })
+    .await;
+    drop(core);
+
+    let m_plan = Magpie::start(vec![
+        plan(json!({
+            "decided": [
+                {
+                    "said": "Keep monthly spend below 500 dollars by 2027-01-15",
+                    "tier": 3,
+                    "by": "person",
+                    "message": owner_msg,
+                    "check": {
+                        "what": "Monthly spend",
+                        "direction": "below",
+                        "threshold": "500",
+                        "unit": "dollars",
+                        "due_date": "2027-01-15"
+                    }
+                },
+                {
+                    "said": "Signups at least 200 users by 2027-01-15",
+                    "tier": 2,
+                    "by": "agent"
+                }
+            ]
+        })),
+        text("Decisions and checks recorded."),
+    ]);
+    let core_plan = owner_core(&db, &m_plan, "goal-check-plan", true);
+    let plan_todo = open_todo(&s, "alpha", new_todo(Some(GoalId(id)), "Record decisions")).await;
+    answer_item(&core_plan, plan_todo.0, "go").await;
+    wait_asked(&m_plan, "goal", 2).await;
+    let plan_res = tool_results(&asked(&m_plan, "goal")[1]);
+    assert!(plan_res[0].get("error").is_none(), "{plan_res:?}");
+
+    let checks = scoped(&s, "alpha", async |tx| {
+        dated_checks_for_goal(tx, GoalId(id)).await
+    })
+    .await;
+    assert_eq!(checks.len(), 2, "{checks:?}");
+    let ground = checks
+        .iter()
+        .find(|c| c.on_person_ground)
+        .expect("tier 3 decision sets on_person_ground");
+    let plain = checks
+        .iter()
+        .find(|c| !c.on_person_ground)
+        .expect("tier 2 decision stays off person ground");
+    assert_eq!(ground.origin, CheckOrigin::Person);
+    assert!(ground.decision_id.is_some());
+    assert_eq!(ground.source_message_id, Some(owner_msg));
+    assert_eq!(plain.origin, CheckOrigin::Agent);
+    assert!(plain.decision_id.is_some());
+
+    wait_settled(&s, conv).await;
+    drop(core_plan);
+
+    let due = day(2027, 1, 15);
+    let turns = dated_checks_due(&s, due).await;
+    assert_eq!(turns.len(), 2);
+    assert!(
+        turns.iter().all(|t| t.content.contains("check_review")),
+        "{:?}",
+        turns.iter().map(|t| &t.content).collect::<Vec<_>>()
+    );
+    let checks_after_due = scoped(&s, "alpha", async |tx| {
+        dated_checks_for_goal(tx, GoalId(id)).await
+    })
+    .await;
+    let ground_due = checks_after_due
+        .iter()
+        .find(|c| c.check_id == ground.check_id)
+        .unwrap();
+    let plain_due = checks_after_due
+        .iter()
+        .find(|c| c.check_id == plain.check_id)
+        .unwrap();
+    assert!(plain_due.question_todo_id.is_none());
+    let todo_id = ground_due
+        .question_todo_id
+        .expect("due person-ground decision check opens one judgement");
+    let reader = owner_core(&db, &_m, "goal-check-read", false);
+    let todo = item(&reader, todo_id.0).await;
+    assert_eq!(todo["on_person"], true, "{todo}");
+    assert_eq!(todo["todo"]["judgement"], true, "{todo}");
+    assert_eq!(todo["todo"]["options"], json!([]), "{todo}");
+    assert!(todo["todo"].get("recommend").is_none(), "{todo}");
+    drop(reader);
+
+    // Exercise the real `check_review` tool on the wake queued by `dated_checks_due`.
+    let early_src = insert_source(
+        &db,
+        "alpha",
+        Some(day(2027, 1, 14)),
+        None,
+        "2027-01-20T09:00:00Z",
+    )
+    .await;
+    let ok_src = insert_source(
+        &db,
+        "alpha",
+        Some(day(2027, 1, 15)),
+        None,
+        "2027-01-15T12:00:00Z",
+    )
+    .await;
+    let m2 = Magpie::start(vec![
+        call_id(
+            "chk_early",
+            "check_review",
+            json!({
+                "check": plain.check_id.to_string(),
+                "outcome": "came_true",
+                "evidence_source": early_src,
+                "note": "too early"
+            }),
+        ),
+        call_id(
+            "chk_ok",
+            "check_review",
+            json!({
+                "check": plain.check_id.to_string(),
+                "outcome": "came_true",
+                "evidence_source": ok_src,
+                "note": "met on due date"
+            }),
+        ),
+        call_id(
+            "chk_dup",
+            "check_review",
+            json!({
+                "check": plain.check_id.to_string(),
+                "outcome": "did_not",
+                "evidence_source": ok_src
+            }),
+        ),
+        text("Reviewed."),
+        text("Noted."),
+    ]);
+    let _core2 = owner_core(&db, &m2, "goal-check-review", true);
+    let review_todo = open_todo(
+        &s,
+        "alpha",
+        new_todo(Some(GoalId(id)), "Trigger review wake"),
+    )
+    .await;
+    answer_item(&_core2, review_todo.0, "ok").await;
+    wait_asked(&m2, "goal", 4).await;
+
+    let goal_reqs = asked(&m2, "goal");
+    let early_res = tool_result(&goal_reqs[1], "chk_early");
+    assert!(
+        early_res["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("before the check's due date")),
+        "{early_res}"
+    );
+    let ok_res = tool_result(&goal_reqs[2], "chk_ok");
+    assert_eq!(ok_res["outcome"], "came_true", "{ok_res}");
+    assert_eq!(ok_res["evidence_date"], "2027-01-15", "{ok_res}");
+    let dup_res = tool_result(&goal_reqs[3], "chk_dup");
+    assert!(
+        dup_res["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("already has a recorded outcome")),
+        "{dup_res}"
+    );
+}

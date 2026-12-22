@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -20,8 +21,8 @@ use crate::goals::run_skills::{self, GatherError};
 use crate::goals::session;
 use crate::goals::worker;
 use crate::goals::{
-    self, Content, Decision, GoalId, GoalTitle, NewTask, NewTodo, OpenedBy, Origin, Outward, Proof,
-    TaskKind, TodoId,
+    self, CheckDirection, CheckOrigin, Content, Decision, GoalId, GoalTitle, NewDatedCheck,
+    NewTask, NewTodo, OpenedBy, Origin, Outward, Proof, TaskKind, TodoId,
 };
 use crate::memory::briefing;
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
@@ -154,6 +155,74 @@ struct Decided {
     #[serde(default)]
     by: By,
     message: Option<i64>,
+    check: Option<CheckSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckSpec {
+    what: String,
+    direction: DirectionArg,
+    threshold: String,
+    unit: String,
+    due_date: String,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DirectionArg {
+    Above,
+    Below,
+    AtLeast,
+    AtMost,
+    Equals,
+}
+
+impl DirectionArg {
+    fn into_direction(self) -> CheckDirection {
+        match self {
+            Self::Above => CheckDirection::Above,
+            Self::Below => CheckDirection::Below,
+            Self::AtLeast => CheckDirection::AtLeast,
+            Self::AtMost => CheckDirection::AtMost,
+            Self::Equals => CheckDirection::Equals,
+        }
+    }
+}
+
+fn parse_check_spec(spec: &CheckSpec) -> Result<goals::ParsedCheck, Value> {
+    let what = spec.what.trim();
+    ensure!(!what.is_empty(), "decided check needs a non-empty what");
+    let unit = spec.unit.trim();
+    ensure!(!unit.is_empty(), "decided check needs a non-empty unit");
+    let threshold = spec.threshold.trim();
+    let digits = threshold.strip_prefix('-').unwrap_or(threshold);
+    let mut parts = digits.split('.');
+    let int_part = parts.next().unwrap_or("");
+    let frac_part = parts.next();
+    let valid_num = !int_part.is_empty()
+        && int_part.bytes().all(|b| b.is_ascii_digit())
+        && frac_part.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
+        && parts.next().is_none()
+        && threshold.parse::<f64>().is_ok_and(f64::is_finite);
+    ensure!(
+        valid_num,
+        "decided check threshold must be a finite decimal number"
+    );
+    let raw_date = spec.due_date.trim();
+    ensure!(
+        !raw_date.starts_with("0000"),
+        "decided check due_date must be a valid YYYY-MM-DD date"
+    );
+    let due_date = NaiveDate::parse_from_str(raw_date, "%Y-%m-%d")
+        .map_err(|_| err("decided check due_date must be a valid YYYY-MM-DD date"))?;
+    Ok(goals::ParsedCheck {
+        what: what.to_owned(),
+        direction: spec.direction.into_direction(),
+        threshold: threshold.to_owned(),
+        unit: unit.to_owned(),
+        due_date,
+    })
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq)]
@@ -263,7 +332,14 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "tier": {"type": "integer", "enum": [1, 2, 3], "description": "1: yours by itself (wording, small fixes, the how); 2: proxy judgment worth noting and easy to undo, and the core tells the person `said` as a notice; 3: the approval floor (spending money, what reaches other people or public channels, what a backup cannot undo) and what a thing is"},
                     "why": {"type": "string", "description": "What your decision on the approval floor or on what a thing is rests on and what changes if it is wrong, in one or two sentences; the person reads it when the goal ends. Required for those, none otherwise"},
                     "by": {"type": "string", "enum": ["agent", "person"], "description": "agent, the default: your choice. person: the person said it"},
-                    "message": {"type": "integer", "description": "With by person, the id of the person's message it was said in, as the digest gives it; left out, their message of this turn"}
+                    "message": {"type": "integer", "description": "With by person, the id of the person's message it was said in, as the digest gives it; left out, their message of this turn"},
+                    "check": obj!({
+                        "what": {"type": "string", "description": "What outcome to check on the due date"},
+                        "direction": {"type": "string", "enum": ["above", "below", "at_least", "at_most", "equals"], "description": "Comparison direction"},
+                        "threshold": {"type": "string", "description": "Finite decimal threshold, e.g. '200' or '82.5'"},
+                        "unit": {"type": "string", "description": "Unit for the threshold, e.g. 'users', 'dollars', or '%'"},
+                        "due_date": {"type": "string", "description": "ISO date YYYY-MM-DD when the check becomes due"}
+                    }, "what", "direction", "threshold", "unit", "due_date")
                 }, "said", "tier")
             },
             "read": {"type": "integer", "minimum": 1, "description": "Task number in this goal. Read the next page by passing next as at."},
@@ -306,6 +382,11 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             ensure!(dec_ok, "every decided entry needs said and a tier of 1, 2 or 3");
             let miss_why = arguments.decided.iter().any(|d| d.by == By::Agent && d.tier == 3 && d.why.as_deref().is_none_or(|w| w.trim().is_empty()));
             ensure!(!miss_why, "a decided entry on the approval floor or on what a thing is needs why: what the decision rests on and what changes if it is wrong, in one or two sentences");
+            let dec_checks: Vec<Option<goals::ParsedCheck>> = arguments
+                .decided
+                .iter()
+                .map(|d| d.check.as_ref().map(parse_check_spec).transpose())
+                .collect::<Result<_, _>>()?;
             ensure!(arguments.drop.iter().all(|r| !r.why.trim().is_empty()), "every dropped task needs a why");
             join_skills(&home, &role, &mut add)?;
             let mut asked: Vec<&str> = Vec::new();
@@ -315,7 +396,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 let v = vault.as_deref().ok_or_else(|| err(SecretsError::Off.to_string()))?;
                 v.list(Some(&entry.item)).await.map_err(|e| err(e.to_string()))?;
             }
-            Ok(ctx.tx(async |tx| change(tx, &ctx, &arguments, &add, playbook, forge.as_deref()).await).await)
+            Ok(ctx.tx(async |tx| change(tx, &ctx, &arguments, &add, &dec_checks, playbook, forge.as_deref()).await).await)
         },
     );
 }
@@ -325,6 +406,7 @@ async fn change(
     ctx: &Ctx,
     args: &Arguments,
     add: &[NewTask],
+    dec_checks: &[Option<goals::ParsedCheck>],
     playbook: Option<(Pair, &[i32])>,
     forge: Option<&Git>,
 ) -> Result<Value, ToolErr> {
@@ -672,7 +754,7 @@ async fn change(
             .then_some(d.why.as_deref())
             .flatten();
         let dec = decision(Content::Sentence(&d.said), origin, Some(d.tier), msg, why);
-        goals::decision_add(
+        let decision_id = goals::decision_add_id(
             tx,
             goal.id,
             Decision {
@@ -681,6 +763,37 @@ async fn change(
             },
         )
         .await?;
+        if let Some(decision_id) = decision_id {
+            let check = dec_checks[i]
+                .as_ref()
+                .cloned()
+                .map(|c| (c, None))
+                .or_else(|| goals::parse_expected(&d.said).map(|c| (c, Some(d.said.trim()))));
+            if let Some((parsed, source_expected)) = check {
+                let check_origin = if msg.is_some() {
+                    CheckOrigin::Person
+                } else {
+                    CheckOrigin::Agent
+                };
+                goals::dated_check_add(
+                    tx,
+                    NewDatedCheck {
+                        goal: goal.id,
+                        decision: Some(decision_id),
+                        what: &parsed.what,
+                        direction: parsed.direction,
+                        threshold: &parsed.threshold,
+                        unit: &parsed.unit,
+                        due_date: parsed.due_date,
+                        origin: check_origin,
+                        source_message_id: msg,
+                        source_expected,
+                        on_person_ground: d.tier == 3,
+                    },
+                )
+                .await?;
+            }
+        }
         // A decision on the person's ground that they did not say is theirs to answer; each task holds on the
         // judgements it names in waits_on, on none for waits_on: [], or on all of this call's when omitted (lina#2171).
         if msg.is_none() && d.tier == 3 {

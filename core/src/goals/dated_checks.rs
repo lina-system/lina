@@ -333,6 +333,17 @@ fn check_from_row(row: &Row) -> DatedCheck {
     }
 }
 
+pub async fn dated_check_goal(
+    tx: &Transaction<'_>,
+    check_id: Uuid,
+) -> Result<Option<GoalId>, StoreError> {
+    const SQL: &str = "SELECT goal_id FROM goals.dated_checks WHERE check_id = $1";
+    Ok(tx
+        .query_opt(SQL, &[&check_id])
+        .await?
+        .map(|r| GoalId(r.get(0))))
+}
+
 pub async fn dated_checks_for_goal(
     tx: &Transaction<'_>,
     goal: GoalId,
@@ -394,7 +405,7 @@ async fn enter_one(
     };
     let mut words = format!(
         "Dated check {check_id} is due ({due_date}): {what} ({} {threshold} {unit}; origin: {}{scope}). \
-         Review it once against evidence dated on or after {due_date}.",
+         Review it once with check_review against evidence dated on or after {due_date}.",
         direction.phrase(),
         origin.as_str(),
     );
