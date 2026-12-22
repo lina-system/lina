@@ -119,12 +119,16 @@ async fn failed_save(name: &str, checks: bool, stop: bool) {
         (i64::from(!stop), i64::from(!stop && checks))
     );
     if checks && !stop {
+        let log_path = h.task_dir("worker", task).join("log.txt");
         let count = fs::read_to_string(work.join("checks")).unwrap_or_else(|err| {
-            let log =
-                fs::read_to_string(h.task_dir("worker", task).join("log.txt")).unwrap_or_default();
+            let log = fs::read_to_string(&log_path).unwrap_or_default();
             panic!("missing checks ({err}); observation={observation:?}; log={log}");
         });
-        assert_eq!(count, "checked\n", "observation={observation:?}");
+        assert!(
+            count == "checked\n",
+            "unexpected checks: got {count:?}, expected \"checked\\n\"; observation={observation:?}; log={}",
+            fs::read_to_string(&log_path).unwrap_or_default()
+        );
     } else {
         assert!(!work.join("checks").exists());
     }

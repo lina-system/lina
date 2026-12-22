@@ -267,14 +267,18 @@ async fn worker_recovers_exact_bytes_after_either_reply_is_lost() {
             "once\n"
         );
         if checks {
+            let log_path = h.task_dir("slot", task).join("log.txt");
             let count = fs::read_to_string(work.join("check-count")).unwrap_or_else(|err| {
-                let log = fs::read_to_string(h.task_dir("slot", task).join("log.txt"))
-                    .unwrap_or_default();
+                let log = fs::read_to_string(&log_path).unwrap_or_default();
                 panic!(
                     "missing check-count ({err}) for {name}; observation={observation:?}; log={log}"
                 );
             });
-            assert_eq!(count, "checked\n", "observation={observation:?}");
+            assert!(
+                count == "checked\n",
+                "unexpected check-count for {name}: got {count:?}, expected \"checked\\n\"; observation={observation:?}; log={}",
+                fs::read_to_string(&log_path).unwrap_or_default()
+            );
         } else {
             assert!(!work.join("check-count").exists());
         }
