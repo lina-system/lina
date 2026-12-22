@@ -64,6 +64,15 @@ const SEARCH_FINDINGS: &str = "SELECT finding_id, version, finding_key,
         title, summary, when_applies, steps, checks, limits, span_ids, source_keys
     FROM memory.search_findings($1, $2, $3)";
 
+const MATCH_NON_ASCII_TEXTS: &str = "SELECT c.finding_id
+    FROM unnest($1::uuid[], $2::text[]) AS c(finding_id, body)
+    WHERE EXISTS (
+        SELECT 1
+        FROM unnest($3::text[]) AS word
+        WHERE memory.term(word) <> ''
+          AND strpos(memory.fold(c.body), memory.term(word)) > 0
+    )";
+
 const OPEN_FINDING: &str = "SELECT finding_id, version, finding_key,
         to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         title, summary, when_applies, steps, checks, limits, span_ids, source_keys
@@ -709,8 +718,8 @@ fn turn_terms(query_text: &str) -> Vec<String> {
     terms
 }
 
-fn finding_matches_ascii_tokens(item: &FindingData, terms: &[&str]) -> bool {
-    let fields = [
+fn finding_searchable_text(item: &FindingData) -> String {
+    [
         item.title.as_str(),
         item.summary.as_str(),
         item.when_applies.as_str(),
@@ -718,9 +727,14 @@ fn finding_matches_ascii_tokens(item: &FindingData, terms: &[&str]) -> bool {
     .into_iter()
     .chain(item.steps.iter().map(String::as_str))
     .chain(item.checks.iter().map(String::as_str))
-    .chain(item.limits.iter().map(String::as_str));
-    fields
-        .flat_map(|s| s.split(|c: char| !c.is_alphanumeric()))
+    .chain(item.limits.iter().map(String::as_str))
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+fn finding_matches_ascii_tokens(item: &FindingData, terms: &[&str]) -> bool {
+    finding_searchable_text(item)
+        .split(|c: char| !c.is_alphanumeric())
         .any(|tok| {
             let lower = tok.to_lowercase();
             terms.iter().any(|term| term.is_ascii() && *term == lower)
@@ -743,10 +757,14 @@ pub async fn carry_for_turn(
         let non_ascii_hits: std::collections::HashSet<Uuid> = if non_ascii.is_empty() {
             std::collections::HashSet::new()
         } else {
-            search(tx, &non_ascii, TURN_FINDINGS_MAX, false)
+            // Check every candidate directly without an independent LIMIT so newer non-ASCII-only
+            // findings cannot crowd out an older mixed-match candidate.
+            let ids: Vec<Uuid> = items.iter().map(|f| f.finding_id).collect();
+            let bodies: Vec<String> = items.iter().map(finding_searchable_text).collect();
+            tx.query(MATCH_NON_ASCII_TEXTS, &[&ids, &bodies, &non_ascii])
                 .await?
                 .into_iter()
-                .map(|f| f.finding_id)
+                .map(|row| row.get(0))
                 .collect()
         };
         items.retain(|item| {

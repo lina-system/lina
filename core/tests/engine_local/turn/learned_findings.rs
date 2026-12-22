@@ -490,3 +490,59 @@ async fn unrelated_turn_receives_no_active_finding_and_matching_turn_delivers_it
         "matching turn must record one briefing read"
     );
 }
+
+#[tokio::test]
+async fn mixed_language_turn_keeps_older_non_ascii_match_beyond_newer_top_five() {
+    let c = TurnCtx::with_env(
+        "learned_mixed_lang",
+        &[],
+        |_| Vec::new(),
+        &[("LINA_LEARNED_FINDINGS", "on")],
+    )
+    .await;
+    // Older finding matches "정산" genuinely and "store" only as a substring of "restore".
+    let (older, _, _) = seed_finding_with(
+        &c,
+        "restore-settle",
+        "Backup restore 정산",
+        "Verify backup restore 정산 procedure.",
+    )
+    .await;
+    c.owner
+        .execute(
+            "UPDATE memory.findings SET updated_at = now() - interval '1 hour' WHERE finding_id = $1",
+            &[&older],
+        )
+        .await
+        .unwrap();
+    // Five newer findings match only "정산", which would push `older` out of a separate LIMIT 5 lookup.
+    for i in 0..5 {
+        seed_finding_with(
+            &c,
+            &format!("newer-settle-{i}"),
+            &format!("Newer 정산 {i}"),
+            "Routine 정산 summary.",
+        )
+        .await;
+    }
+
+    c.stand_in.next(&[answer_frame("a1", Some(1), "Checked.")]);
+    c.post("store 정산").await;
+    c.settled(7).await;
+
+    let say = c.of("say");
+    let notes = say[0]["notes"].as_str().unwrap_or("");
+    let older_ref = format!("finding:{older}@v1");
+    assert!(
+        notes.contains(&format!("source: {older_ref}")),
+        "older mixed-language finding must remain delivered in say.notes: {notes}"
+    );
+    assert_eq!(
+        c.scalar::<i64>(
+            "SELECT count(*) FROM memory.reads WHERE finding_id = $1 AND via = 'briefing'",
+            &[&older],
+        )
+        .await,
+        1,
+    );
+}
