@@ -1,0 +1,865 @@
+//! Private inner-layer store, RLS/holder isolation, admission lifecycle, source withdrawal,
+//! non-evidence for tastes, and non-imperative rendering contracts (lina#567).
+
+use chrono::{DateTime, TimeZone, Utc};
+use lina_core::memory::inner::{
+    self, InnerError, InnerSource, InnerState, MAX_HELD_ITEMS, NewInnerNote, OWNER_PERSON_ID,
+};
+use lina_core::store::{AgentId, Store};
+use lina_core::world::bonds::{
+    AffectionStep, BondState, DisplayReveal, DisplayRule, DisplayRuleSource, HeldMood, MoodName,
+    MoodPace, MoodStrength,
+};
+use lina_core::world::context::{self, BondSlot, PrivateFeeling, RequestKind, Snapshot};
+use lina_core::world::tastes::{
+    self, EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind, TasteKind,
+    TasteStatus, Valence,
+};
+use tokio_postgres::Client;
+use tokio_postgres::error::SqlState;
+use uuid::Uuid;
+
+use crate::*;
+
+fn ts(rfc3339: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(rfc3339).unwrap().to_utc()
+}
+
+async fn seed_agent(owner: &Client, agent: &str) {
+    owner
+        .execute(
+            "INSERT INTO world.agents (agent_id, display_name, specialty, persona, model, reasoning_effort, timezone, context_window)
+             VALUES ($1, $1, 'General', 'Quiet and plain.', 'test-model', 'medium', 'UTC', 4000)
+             ON CONFLICT (agent_id) DO NOTHING",
+            &[&agent],
+        )
+        .await
+        .unwrap();
+}
+
+async fn seed_app_msg(
+    owner: &Client,
+    agent: &str,
+    holder: &str,
+    uid: &str,
+    speaker: &str,
+    content: &str,
+) -> (i64, String, Uuid) {
+    let conv = Uuid::new_v4();
+    let turn = Uuid::new_v4();
+    let role = if speaker == "owner" {
+        "user"
+    } else {
+        "assistant"
+    };
+    owner
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, holder, kind, system_prompt)
+             VALUES ($1, $2, $3, 'app', 'BASE')
+             ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
+            &[&conv, &agent, &holder],
+        )
+        .await
+        .unwrap();
+    let conv_id: Uuid = owner
+        .query_one(
+            "SELECT conversation_id FROM talk.conversations WHERE agent_id = $1 AND holder = $2 AND kind = 'app'",
+            &[&agent, &holder],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    owner
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, $2, $3, 'complete', 'test-model', 'medium')",
+            &[&turn, &agent, &conv_id],
+        )
+        .await
+        .unwrap();
+    let row = owner
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, holder, session_id, conversation_id, turn_id,
+                 role, speaker, scope, content, content_sha256, ts, native)
+             VALUES ($1, 'agent', $2, $3, $4, $4, $5, $6, $7, 'agent', $8,
+                 encode(sha256(convert_to($8, 'UTF8')), 'hex'), now(), '{}'::jsonb)
+             RETURNING message_id, message_id::text || ':' || xmin::text",
+            &[
+                &uid,
+                &agent,
+                &holder,
+                &conv_id.to_string(),
+                &turn,
+                &role,
+                &speaker,
+                &content,
+            ],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1), turn)
+}
+
+#[tokio::test]
+async fn inner_notes_schema_has_no_numeric_scores_and_isolates_agents_holders_and_direct_writes() {
+    let (db, owner) = open_owner("inner_notes_isolation").await;
+    seed_agent(&owner, "alpha").await;
+    seed_agent(&owner, "beta").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let beta = AgentId::new("beta");
+
+    // 1. No numeric score or strength column exists on memory.inner_notes.
+    let bad_cols = q2::<String, String>(
+        &owner,
+        "SELECT column_name, data_type
+         FROM information_schema.columns
+         WHERE table_schema = 'memory' AND table_name = 'inner_notes'
+           AND (
+               column_name ~* '(score|strength|weight|rating|intensity|valence)'
+               OR data_type IN ('numeric', 'real', 'double precision')
+           )",
+        &[],
+    )
+    .await;
+    assert!(
+        bad_cols.is_empty(),
+        "unexpected numeric/score columns: {bad_cols:?}"
+    );
+
+    // 2. No world.* function writes or references memory.inner_notes.
+    let world_refs = q1::<String>(
+        &owner,
+        "SELECT p.proname
+         FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'world'
+           AND p.prosrc ILIKE '%inner_notes%'",
+        &[],
+    )
+    .await;
+    assert!(
+        world_refs.is_empty(),
+        "world functions must not touch inner_notes: {world_refs:?}"
+    );
+
+    let second_pid: i64 = one(
+        &owner,
+        "INSERT INTO memory.people (name, owner) VALUES ('Second Person', false) RETURNING person_id",
+        &[],
+    )
+    .await;
+    let roster_holder = format!("roster:{second_pid}");
+    // 3. Seed one message per agent and one for another holder; verify all 3 event source kinds.
+    let (alpha_msg, alpha_rev, _) = seed_app_msg(
+        &owner,
+        "alpha",
+        "owner",
+        "a-m1",
+        "owner",
+        "Please keep this brief.",
+    )
+    .await;
+    let (_beta_msg, _beta_rev, _) = seed_app_msg(
+        &owner,
+        "beta",
+        "owner",
+        "b-m1",
+        "owner",
+        "Thanks for checking.",
+    )
+    .await;
+    let (roster_msg, roster_rev, _) = seed_app_msg(
+        &owner,
+        "alpha",
+        &roster_holder,
+        "r-m1",
+        "owner",
+        "Different person.",
+    )
+    .await;
+    let goal_id = Uuid::new_v4();
+
+    let (msg_note, goal_note, timer_note) = store
+        .scoped(&alpha, async |tx| {
+            let n1 = inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Message {
+                        message_id: alpha_msg,
+                        revision: alpha_rev.clone(),
+                    },
+                    felt: "stung by the clipped tone".to_owned(),
+                    plain_unsaid: "That felt dismissive after the work I put in.".to_owned(),
+                    held: "kept the sting to myself".to_owned(),
+                    written_at: Some(ts("2026-12-22T09:00:00Z")),
+                },
+            )
+            .await
+            .unwrap();
+            let n2 = inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Goal(goal_id),
+                    felt: "relieved it closed cleanly".to_owned(),
+                    plain_unsaid: "Glad that deadline is behind us.".to_owned(),
+                    held: String::new(),
+                    written_at: Some(ts("2026-12-22T09:05:00Z")),
+                },
+            )
+            .await
+            .unwrap();
+            let n3 = inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Timer("morning:2026-12-22".to_owned()),
+                    felt: "still slightly uneasy".to_owned(),
+                    plain_unsaid: "I wondered if yesterday ended abruptly.".to_owned(),
+                    held: "wondering if yesterday was awkward".to_owned(),
+                    written_at: Some(ts("2026-12-22T09:10:00Z")),
+                },
+            )
+            .await
+            .unwrap();
+            Ok((n1, n2, n3))
+        })
+        .await
+        .unwrap();
+
+    let alpha_rows = store
+        .scoped(&alpha, async |tx| {
+            inner::list_for_person(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(alpha_rows.len(), 3);
+    assert_eq!(alpha_rows[0].note_id, timer_note);
+    assert_eq!(alpha_rows[1].note_id, goal_note);
+    assert_eq!(alpha_rows[2].note_id, msg_note);
+    assert_eq!(alpha_rows[2].agent_id, "alpha");
+    assert_eq!(alpha_rows[2].person_id, OWNER_PERSON_ID);
+    assert_eq!(alpha_rows[2].state, InnerState::Held);
+    assert!(!alpha_rows[2].let_go);
+    assert_eq!(alpha_rows[1].held, "");
+
+    // 4. Another agent sees zero rows, cannot cite alpha's message, and cannot mutate alpha's notes.
+    let beta_rows = store
+        .scoped(&beta, async |tx| {
+            inner::list_for_person(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap();
+    assert!(beta_rows.is_empty());
+
+    let beta_client = agent(&db, "beta").await;
+    let err = beta_client
+        .execute(
+            "SELECT memory.record_inner_note('owner', 'message', $1, $2, NULL, NULL, 'peek', 'peek', '', now())",
+            &[&alpha_msg, &alpha_rev],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Some(&SqlState::CHECK_VIOLATION));
+
+    let beta_mut = store
+        .scoped(&beta, async |tx| {
+            let lg = inner::let_go(tx, msg_note, None).await?;
+            let cl = inner::claim_admission(tx, msg_note, Uuid::new_v4(), None).await?;
+            Ok((lg, cl))
+        })
+        .await
+        .unwrap();
+    assert_eq!(beta_mut, (false, None));
+
+    // 5. Direct DML from lina_app is refused (writes go only through schema memory functions).
+    let alpha_client = agent(&db, "alpha").await;
+    refused! { &alpha_client, SqlState::INSUFFICIENT_PRIVILEGE =>
+        "INSERT INTO memory.inner_notes (agent_id, person_id, source_kind, source_timer_key, felt, plain_unsaid) VALUES ('alpha', 'owner', 'timer', 'direct', 'f', 'u')";
+        "UPDATE memory.inner_notes SET felt = 'tampered'";
+        "DELETE FROM memory.inner_notes";
+    }
+
+    // 6. Holder isolation: unregistered holder is refused; registered roster:<id> sees zero owner
+    //    notes, cannot cite owner messages, and its own note stays invisible to owner.
+    let unknown_holder = agent(&db, "alpha").await;
+    unknown_holder
+        .execute(
+            "SELECT set_config('lina.holder', 'roster:999999', false)",
+            &[],
+        )
+        .await
+        .unwrap();
+    let unknown_err = unknown_holder
+        .execute(
+            "SELECT memory.record_inner_note('roster:999999', 'timer', NULL, NULL, NULL, 't', 'f', 'u', '', now())",
+            &[],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(unknown_err.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE));
+
+    let roster_client = agent(&db, "alpha").await;
+    roster_client
+        .execute(
+            "SELECT set_config('lina.holder', $1, false)",
+            &[&roster_holder],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        count_of(
+            &roster_client,
+            "SELECT count(*) FROM memory.inner_notes",
+            &[]
+        )
+        .await,
+        0
+    );
+    let cross_holder = roster_client
+        .execute(
+            "SELECT memory.record_inner_note($1, 'message', $2, $3, NULL, NULL, 'f', 'u', '', now())",
+            &[&roster_holder, &alpha_msg, &alpha_rev],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(cross_holder.code(), Some(&SqlState::CHECK_VIOLATION));
+    roster_client
+        .execute(
+            "SELECT memory.record_inner_note($1, 'message', $2, $3, NULL, NULL, 'f', 'u', 'h', now())",
+            &[&roster_holder, &roster_msg, &roster_rev],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        count_of(
+            &alpha_client,
+            "SELECT count(*) FROM memory.inner_notes",
+            &[]
+        )
+        .await,
+        3
+    );
+
+    // 7. Invalid shapes and validation errors are rejected.
+    let bad_client = store
+        .scoped(&alpha, async |tx| {
+            Ok(inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Timer("ok".to_owned()),
+                    felt: "line1\nline2".to_owned(),
+                    plain_unsaid: "ok".to_owned(),
+                    held: String::new(),
+                    written_at: None,
+                },
+            )
+            .await)
+        })
+        .await
+        .unwrap();
+    assert!(matches!(bad_client, Err(InnerError::InvalidField("felt"))));
+
+    let bad_sql_shape = alpha_client
+        .execute(
+            "SELECT memory.record_inner_note('owner', 'timer', $1, $2, NULL, 't1', 'f', 'u', '', now())",
+            &[&alpha_msg, &alpha_rev],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(bad_sql_shape.code(), Some(&SqlState::CHECK_VIOLATION));
+
+    let bad_owner_state = owner
+        .execute(
+            "INSERT INTO memory.inner_notes (agent_id, person_id, source_kind, source_timer_key, felt, plain_unsaid, held, state, let_go)
+             VALUES ('alpha', 'owner', 'timer', 'bad-state', 'f', 'u', 'h', 'released', false)",
+            &[],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(bad_owner_state.code(), Some(&SqlState::CHECK_VIOLATION));
+
+    // 8. Speaker's permitted account stays untouched when alpha writes its private interpretation.
+    assert_eq!(
+        one::<String>(
+            &owner,
+            "SELECT content FROM talk.messages WHERE message_id = $1",
+            &[&alpha_msg],
+        )
+        .await,
+        "Please keep this brief."
+    );
+}
+
+#[tokio::test]
+async fn inner_notes_lifecycle_atomic_claim_release_and_single_admission() {
+    let (db, owner) = open_owner("inner_notes_lifecycle").await;
+    seed_agent(&owner, "alpha").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+
+    let (held_note, empty_held_note) = store
+        .scoped(&alpha, async |tx| {
+            let n1 = inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Timer("t:held".to_owned()),
+                    felt: "quietly hurt".to_owned(),
+                    plain_unsaid: "That landed harder than I showed.".to_owned(),
+                    held: "never said I felt rushed".to_owned(),
+                    written_at: Some(ts("2026-12-22T08:00:00Z")),
+                },
+            )
+            .await
+            .unwrap();
+            let n2 = inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Timer("t:empty".to_owned()),
+                    felt: "steady".to_owned(),
+                    plain_unsaid: "Nothing stayed unspoken.".to_owned(),
+                    held: String::new(),
+                    written_at: Some(ts("2026-12-22T08:01:00Z")),
+                },
+            )
+            .await
+            .unwrap();
+            Ok((n1, n2))
+        })
+        .await
+        .unwrap();
+
+    // Empty held note cannot be claimed for admission.
+    let empty_claim = store
+        .scoped(&alpha, async |tx| {
+            inner::claim_admission(tx, empty_held_note, Uuid::new_v4(), None).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(empty_claim, None);
+
+    // Let go transitions held -> released, preserving the old note for later at-most-once admission.
+    let (went, again) = store
+        .scoped(&alpha, async |tx| {
+            Ok((
+                inner::let_go(tx, held_note, Some(ts("2026-12-22T09:00:00Z"))).await?,
+                inner::let_go(tx, held_note, Some(ts("2026-12-22T09:01:00Z"))).await?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert!(went);
+    assert!(!again);
+
+    let after_let_go = store
+        .scoped(&alpha, async |tx| {
+            inner::list_for_person(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap();
+    let released = after_let_go
+        .iter()
+        .find(|n| n.note_id == held_note)
+        .unwrap();
+    assert_eq!(released.state, InnerState::Released);
+    assert!(released.let_go);
+    assert_eq!(released.held, "never said I felt rushed");
+    assert!(
+        !inner::render_block(&after_let_go)
+            .unwrap_or_default()
+            .contains("never said I felt rushed")
+    );
+
+    // Two concurrent contenders (normal reply vs chance to speak first): exactly one wins the claim.
+    let c1 = agent(&db, "alpha").await;
+    let c2 = agent(&db, "alpha").await;
+    let turn_reply = Uuid::new_v4();
+    let turn_chance = Uuid::new_v4();
+    let p1: [&(dyn tokio_postgres::types::ToSql + Sync); 2] = [&held_note, &turn_reply];
+    let p2: [&(dyn tokio_postgres::types::ToSql + Sync); 2] = [&held_note, &turn_chance];
+    let (r1, r2) = tokio::join!(
+        c1.query_one(
+            "SELECT memory.claim_inner_note_admission($1, $2, now())",
+            &p1,
+        ),
+        c2.query_one(
+            "SELECT memory.claim_inner_note_admission($1, $2, now())",
+            &p2,
+        ),
+    );
+    let t1: Option<Uuid> = r1.unwrap().get(0);
+    let t2: Option<Uuid> = r2.unwrap().get(0);
+    assert_eq!(usize::from(t1.is_some()) + usize::from(t2.is_some()), 1);
+    let first_token = t1.or(t2).unwrap();
+
+    // Failed or held-back reply releases the claim without consuming it, staying released.
+    let released_ok = store
+        .scoped(&alpha, async |tx| {
+            inner::release_admission(tx, held_note, first_token).await
+        })
+        .await
+        .unwrap();
+    assert!(released_ok);
+
+    // Retry claims and confirms admission once; later claims and let_go fail.
+    let turn_retry = Uuid::new_v4();
+    let (retry_token, confirmed, second_claim, lg_after_admit) = store
+        .scoped(&alpha, async |tx| {
+            let tok = inner::claim_admission(tx, held_note, turn_retry, None)
+                .await?
+                .expect("retry must re-claim");
+            let ok = inner::confirm_admission(tx, held_note, tok, None).await?;
+            let second = inner::claim_admission(tx, held_note, Uuid::new_v4(), None).await?;
+            let lg = inner::let_go(tx, held_note, None).await?;
+            Ok((tok, ok, second, lg))
+        })
+        .await
+        .unwrap();
+    assert_ne!(retry_token, first_token);
+    assert!(confirmed);
+    assert_eq!(second_claim, None);
+    assert!(!lg_after_admit);
+
+    let final_row = store
+        .scoped(&alpha, async |tx| {
+            inner::list_for_person(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|n| n.note_id == held_note)
+        .unwrap();
+    assert_eq!(final_row.state, InnerState::Admitted);
+    assert!(final_row.let_go);
+    assert!(final_row.admitted_at.is_some());
+}
+
+#[tokio::test]
+async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tastes() {
+    let (db, owner) = open_owner("inner_notes_withdrawal").await;
+    seed_agent(&owner, "alpha").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+
+    // Seed a person self-description page that must never be edited by source correction withdrawal.
+    owner
+        .execute(
+            "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
+             VALUES ('person:owner', '*', 'person', 'owner', 'Prefers morning check-ins.', 'owner')",
+            &[],
+        )
+        .await
+        .unwrap();
+
+    let (msg_forget, rev_forget, _) = seed_app_msg(
+        &owner,
+        "alpha",
+        "owner",
+        "w-f1",
+        "owner",
+        "Forget this remark.",
+    )
+    .await;
+    let (msg_delete, rev_delete, _) = seed_app_msg(
+        &owner,
+        "alpha",
+        "owner",
+        "w-d1",
+        "owner",
+        "Delete this remark.",
+    )
+    .await;
+    let (msg_correct, rev_correct, _) = seed_app_msg(
+        &owner,
+        "alpha",
+        "owner",
+        "w-c1",
+        "owner",
+        "Initial wording.",
+    )
+    .await;
+
+    let (note_forget, note_delete, note_correct, note_timer, claimed_token) = store
+        .scoped(&alpha, async |tx| {
+            let nf = inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Message {
+                        message_id: msg_forget,
+                        revision: rev_forget.clone(),
+                    },
+                    felt: "uneasy".to_owned(),
+                    plain_unsaid: "Unsaid forget".to_owned(),
+                    held: "held forget".to_owned(),
+                    written_at: None,
+                },
+            )
+            .await
+            .unwrap();
+            let nd = inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Message {
+                        message_id: msg_delete,
+                        revision: rev_delete.clone(),
+                    },
+                    felt: "awkward".to_owned(),
+                    plain_unsaid: "Unsaid delete".to_owned(),
+                    held: "held delete".to_owned(),
+                    written_at: None,
+                },
+            )
+            .await
+            .unwrap();
+            let nc = inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Message {
+                        message_id: msg_correct,
+                        revision: rev_correct.clone(),
+                    },
+                    felt: "hurt by wording".to_owned(),
+                    plain_unsaid: "Unsaid correct".to_owned(),
+                    held: "held correct".to_owned(),
+                    written_at: None,
+                },
+            )
+            .await
+            .unwrap();
+            let tok = inner::claim_admission(tx, nc, Uuid::new_v4(), None)
+                .await
+                .unwrap()
+                .expect("claim before correction");
+            let nt = inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Timer("keep:timer".to_owned()),
+                    felt: "calm".to_owned(),
+                    plain_unsaid: "Unsaid keep".to_owned(),
+                    held: "kept timer line".to_owned(),
+                    written_at: None,
+                },
+            )
+            .await
+            .unwrap();
+            Ok((nf, nd, nc, nt, tok))
+        })
+        .await
+        .unwrap();
+
+    // 1. Correcting a cited message withdraws dependent note and clears its live claim without
+    //    editing the message or person self-description.
+    owner
+        .execute(
+            "UPDATE talk.messages SET content = 'Corrected wording.' WHERE message_id = $1",
+            &[&msg_correct],
+        )
+        .await
+        .unwrap();
+    let (after_correct, confirm_after_withdraw) = store
+        .scoped(&alpha, async |tx| {
+            Ok((
+                inner::list_for_person(tx, OWNER_PERSON_ID).await?,
+                inner::confirm_admission(tx, note_correct, claimed_token, None).await?,
+            ))
+        })
+        .await
+        .unwrap();
+    let withdrawn = after_correct
+        .iter()
+        .find(|n| n.note_id == note_correct)
+        .unwrap();
+    assert_eq!(withdrawn.state, InnerState::Withdrawn);
+    assert_eq!(withdrawn.felt, "");
+    assert_eq!(withdrawn.plain_unsaid, "");
+    assert_eq!(withdrawn.held, "");
+    assert!(withdrawn.withdrawn_at.is_some());
+    assert!(!confirm_after_withdraw);
+    assert_eq!(
+        one::<String>(
+            &owner,
+            "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'",
+            &[],
+        )
+        .await,
+        "Prefers morning check-ins."
+    );
+    // Recording against the superseded revision is rejected.
+    let stale_err = store
+        .scoped(&alpha, async |tx| {
+            Ok(inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Message {
+                        message_id: msg_correct,
+                        revision: rev_correct.clone(),
+                    },
+                    felt: "stale".to_owned(),
+                    plain_unsaid: "stale".to_owned(),
+                    held: String::new(),
+                    written_at: None,
+                },
+            )
+            .await)
+        })
+        .await
+        .unwrap();
+    assert!(matches!(stale_err, Err(InnerError::Store(_))));
+
+    // 2. Forgetting and deleting cited messages remove dependent notes completely, leaving timer intact.
+    owner
+        .execute(
+            "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
+            &[&msg_forget],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "DELETE FROM talk.messages WHERE message_id = $1",
+            &[&msg_delete],
+        )
+        .await
+        .unwrap();
+    let remaining_ids: Vec<Uuid> = store
+        .scoped(&alpha, async |tx| {
+            inner::list_for_person(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|n| n.note_id)
+        .collect();
+    assert!(!remaining_ids.contains(&note_forget));
+    assert!(!remaining_ids.contains(&note_delete));
+    assert!(remaining_ids.contains(&note_correct));
+    assert!(remaining_ids.contains(&note_timer));
+
+    // 3. An inner note is never eligible evidence for a taste (#96).
+    let taste_out = store
+        .scoped(&alpha, async |tx| {
+            tastes::record_evidence(
+                tx,
+                &EpisodeEvidenceInput {
+                    record_kind: RecordKind::Taste,
+                    target_kind: TasteKind::Media,
+                    label: "rainy radio".to_owned(),
+                    valence: Valence::Like,
+                    reaction_valence: Valence::Like,
+                    episode_key: format!("inner:{note_timer}"),
+                    episode_kind: EpisodeKind::Conversation,
+                    observed_on: "2026-12-22".to_owned(),
+                    source_kind: SourceKind::InnerNote,
+                    source_ref: format!("inner:{note_timer}"),
+                    source_revision: "rev:1".to_owned(),
+                    message_id: None,
+                    goal_id: None,
+                    world_event_id: None,
+                    observation_id: None,
+                    origin_kind: OriginKind::Real,
+                    person_asserted: false,
+                    made_from_keys: Vec::new(),
+                    whereabouts_time: None,
+                    whereabouts_days: Vec::new(),
+                    note: None,
+                    at_rfc3339: Some("2026-12-22T10:00:00Z".to_owned()),
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(!taste_out.eligible);
+    assert_eq!(taste_out.status, TasteStatus::Candidate);
+    assert_eq!(taste_out.support_episodes, 0);
+}
+
+#[tokio::test]
+async fn rendered_inner_block_sits_beside_bond_state_only_on_eligible_social_requests() {
+    let notes: Vec<inner::InnerNoteRecord> = (1..=4_u128)
+        .map(|i| inner::InnerNoteRecord {
+            note_id: Uuid::from_u128(i),
+            agent_id: "alpha".to_owned(),
+            person_id: OWNER_PERSON_ID.to_owned(),
+            written_at: Utc.with_ymd_and_hms(2026, 12, 22, 9, i as u32, 0).unwrap(),
+            source: InnerSource::Timer(format!("t:{i}")),
+            felt: format!("feeling-{i}"),
+            plain_unsaid: format!("unsaid-{i}"),
+            held: format!("held-{i}"),
+            let_go: false,
+            state: InnerState::Held,
+            admitted_at: None,
+            withdrawn_at: None,
+            revision: 1,
+        })
+        .collect();
+    let block = inner::render_block(&notes).expect("inner block");
+    assert_eq!(block.matches("- held-").count(), MAX_HELD_ITEMS);
+    assert!(block.contains("Latest feeling: feeling-4."));
+    assert!(!block.contains("unsaid-"));
+
+    let snap = Snapshot {
+        agent: "alpha".to_owned(),
+        enabled: true,
+        events: Vec::new(),
+        private_feeling: Some(PrivateFeeling {
+            mood: None,
+            held_lines: Vec::new(),
+            inner_text: Some(block.clone()),
+            sources: Vec::new(),
+            bond: Some(BondSlot {
+                state: BondState {
+                    agent_id: "alpha".to_owned(),
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    affection: AffectionStep::Steady,
+                    mood: Some(HeldMood {
+                        name: MoodName::Annoyed,
+                        strength: MoodStrength::Mild,
+                        about: Some("brushed-off note".to_owned()),
+                        expected: Some("a direct answer".to_owned()),
+                        acknowledged: false,
+                        since: Some(ts("2026-12-22T08:00:00Z")),
+                        decayed_at: Some(ts("2026-12-22T08:00:00Z")),
+                    }),
+                    display_rule: Some(DisplayRule {
+                        pace: None,
+                        reveal: DisplayReveal::Low,
+                        covers: Vec::new(),
+                        slip_sentence: None,
+                        source: DisplayRuleSource::Persona,
+                    }),
+                    mood_pace: MoodPace::Steady,
+                    last_spoke_at: None,
+                    has_shared_history: true,
+                    revision: 1,
+                },
+                display_override: None,
+                heavy_news: false,
+                reluctant_reply: false,
+            }),
+        }),
+    };
+    let social =
+        context::render_slot(&snap, "alpha", RequestKind::EligibleSocial, |_| true).unwrap();
+    assert!(social.contains("Standing with the person is steady."));
+    assert!(social.contains("Latest feeling: feeling-4."));
+    assert!(social.contains("- held-4"));
+    for req in [
+        RequestKind::SameAgentGoal,
+        RequestKind::ProtectedWork,
+        RequestKind::Worker,
+        RequestKind::OtherAgent,
+    ] {
+        assert_eq!(context::render_slot(&snap, "alpha", req, |_| true), None);
+    }
+}
