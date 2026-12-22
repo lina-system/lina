@@ -284,7 +284,8 @@ async fn large_finding_is_bounded_for_search_and_still_full_on_open() {
     )
     .await;
     let tail_marker = "TAIL-MARKER-156";
-    let summary = format!("Longcheck procedure. {} {tail_marker}", "x".repeat(3_000));
+    // 9,000 multi-byte chars (>27 KiB) exceed both PAGE_CHARS (8,000) and OPEN_MAX_BYTES (24 KiB).
+    let summary = format!("Longcheck procedure. {} {tail_marker}", "가".repeat(9_000));
     let (fid, sp1, sp2) = seed_finding_with(&c, "longcheck-proc", "Longcheck", &summary).await;
     let finding_ref = format!("finding:{fid}@v1");
 
@@ -313,11 +314,45 @@ async fn large_finding_is_bounded_for_search_and_still_full_on_open() {
         search_ext.chars().count()
     );
 
-    let open_ans: Value =
-        serde_json::from_str(c.answer("q_open")["text"].as_str().unwrap()).unwrap();
+    let open_reply = c.answer("q_open");
+    let open_raw = open_reply["text"].as_str().unwrap();
     assert!(
-        open_ans["external"].as_str().unwrap().contains(tail_marker),
-        "open must return the full finding"
+        open_raw.len() <= 24 * 1024,
+        "open page 1 exceeded OPEN_MAX_BYTES: {}",
+        open_raw.len()
+    );
+    let open_ans: Value = serde_json::from_str(open_raw).unwrap();
+    let next = open_ans["next"]
+        .as_i64()
+        .expect("large finding open page 1 must set integer next");
+    assert!(next > 0 && next < 8_000, "unexpected next offset: {next}");
+    assert!(
+        !open_ans["external"].as_str().unwrap().contains(tail_marker),
+        "tail must arrive on the continuation page"
+    );
+
+    c.stand_in.next(&[
+        tool_call("q_open2", "open", json!({"ref": finding_ref, "at": next})),
+        answer_frame("a2", Some(2), "Read rest."),
+    ]);
+    c.post("Continue reading.").await;
+    c.settled(3).await;
+
+    let open2_reply = c.answer("q_open2");
+    let open2_raw = open2_reply["text"].as_str().unwrap();
+    assert!(
+        open2_raw.len() <= 24 * 1024,
+        "open page 2 exceeded OPEN_MAX_BYTES: {}",
+        open2_raw.len()
+    );
+    let open2_ans: Value = serde_json::from_str(open2_raw).unwrap();
+    assert!(open2_ans["next"].is_null(), "{open2_ans}");
+    assert!(
+        open2_ans["external"]
+            .as_str()
+            .unwrap()
+            .contains(tail_marker),
+        "continuation page must return the tail"
     );
 
     let vias: Vec<String> = c

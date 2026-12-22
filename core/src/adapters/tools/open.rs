@@ -259,16 +259,61 @@ pub(super) async fn open(
                 .map(|sid| format!("span:{sid}"))
                 .chain(item.source_keys.iter().cloned())
                 .collect();
-            let answer = json!({
-                "ref": formatted_ref,
-                "kind": "finding",
-                "date": item.date,
-                "grade": "external",
-                "sources": sources,
-                "external": findings::render_open_block(&item),
-                "next": null,
-            });
-            Ok(crate::permissions::redact::stored_json(&answer))
+            let origin = item.sources_label();
+            let body = item.body_text();
+            let total_chars = body.chars().count();
+            let start = (at as usize).min(total_chars);
+            let full_slice: String = body.chars().skip(start).take(PAGE_CHARS as usize).collect();
+            let build = |slice: &str| {
+                let end = start + slice.chars().count();
+                let next = (end < total_chars).then_some(end);
+                let external = quoted::block_noted(
+                    findings::FINDINGS_NOTE,
+                    &[Quoted {
+                        source: &formatted_ref,
+                        date: &item.date,
+                        origin: &origin,
+                        text: slice,
+                    }],
+                );
+                let answer = json!({
+                    "ref": formatted_ref,
+                    "kind": "finding",
+                    "date": item.date,
+                    "grade": "external",
+                    "sources": sources,
+                    "external": external,
+                    "next": next,
+                });
+                crate::permissions::redact::stored_json(&answer)
+            };
+            let mut masked = build(&full_slice);
+            let max_bytes = super::RESULT_MAX.min(OPEN_MAX_BYTES);
+            if serde_json::to_string(&masked).is_ok_and(|s| s.len() > max_bytes) {
+                let slice_chars = full_slice.chars().count();
+                let byte_at = |chars: usize| -> usize {
+                    full_slice
+                        .char_indices()
+                        .nth(chars)
+                        .map_or(full_slice.len(), |(i, _)| i)
+                };
+                let (mut lo, mut hi) = (0usize, slice_chars);
+                let mut best = build("");
+                while lo <= hi {
+                    let mid = (lo + hi) / 2;
+                    let cand = build(&full_slice[..byte_at(mid)]);
+                    if serde_json::to_string(&cand).is_ok_and(|s| s.len() <= max_bytes) {
+                        best = cand;
+                        lo = mid + 1;
+                    } else if mid == 0 {
+                        break;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                masked = best;
+            }
+            Ok(masked)
         })
         .await);
     }
