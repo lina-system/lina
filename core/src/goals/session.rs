@@ -65,7 +65,8 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
         (SELECT string_agg(n.note_id::text || ' ' || coalesce(n.outcome, 'pending'), ', ' ORDER BY n.at, n.note_id)
             FROM goals.run_notes n WHERE n.run_id = r.run_id),
         (SELECT c.detail FROM goals.pull_request_checks c
-            WHERE c.run_id = r.run_id AND c.head = r.head AND c.name = 'changed_tests')
+            WHERE c.run_id = r.run_id AND c.head = r.head AND c.name = 'changed_tests'),
+        r.review_deadline, r.verification_outcome, r.cleanup_outcome, r.cleanup_error
     FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
         LEFT JOIN goals.pull_requests p ON r.pull_request = '/forge/pulls/' || p.pull_request_id::text
         LEFT JOIN {} m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
@@ -1017,6 +1018,23 @@ fn run(row: &Row) -> Option<Run> {
         Some(notes) => format!("{line}; notes: {notes}"),
         None => line,
     };
+    let mut line = line;
+    if state == "checking"
+        && let Some(deadline) = row.get::<_, Option<SystemTime>>(28)
+    {
+        let until = chrono::DateTime::<chrono::Utc>::from(deadline)
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        if row.get::<_, Option<&str>>(29) == Some("proven") {
+            let _ = write!(line, "; verification passed, review until {until}");
+        } else {
+            let _ = write!(line, "; review until {until}");
+        }
+    }
+    if row.get::<_, Option<&str>>(30) == Some("failed")
+        && let Some(err) = row.get::<_, Option<&str>>(31)
+    {
+        let _ = write!(line, "; cleanup failed: {err}");
+    }
     Some(Run {
         id: row.get(14),
         line,

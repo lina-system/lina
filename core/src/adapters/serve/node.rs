@@ -1348,6 +1348,17 @@ async fn poll(
                 !reports.has_report(machine),
             )
             .await?;
+            for report in &poll.reclaims {
+                goals::run_cleanup_at(
+                    tx,
+                    machine,
+                    RunId(report.run_id),
+                    report.claim_generation,
+                    report.outcome(),
+                    received,
+                )
+                .await?;
+            }
             let (mut kept, mut stop) = (Vec::new(), Vec::new());
             if let Some(report) = &offer
                 && report.live.pressure == goals::sizing::capacity::Pressure::Drain

@@ -1,3 +1,5 @@
+use std::time::SystemTime;
+
 use tokio_postgres::types::Json;
 
 use super::{Condition, Reading, Request, Submission, fingerprint, parse_condition};
@@ -21,10 +23,10 @@ const TARGET: &str = "SELECT t.done_when, c.kind, c.observation, r.state FROM go
     AND c.head IS NOT DISTINCT FROM $5 AND c.head IS NOT DISTINCT FROM r.head";
 const SAVE: &str = "UPDATE goals.run_checks SET observation = $2, observed_at = clock_timestamp()
     WHERE run_id = $1 AND observation IS NULL AND deadline > clock_timestamp()";
-const STORED: &str = "SELECT c.fingerprint, c.observation, c.deadline > clock_timestamp() FROM goals.run_checks c
+const STORED: &str = "SELECT c.fingerprint, c.observation, c.deadline > coalesce($2::timestamptz, clock_timestamp()) FROM goals.run_checks c
     JOIN goals.runs r USING (run_id, node_id) WHERE c.run_id = $1 AND c.head IS NOT DISTINCT FROM r.head";
-const EXPIRE: &str = "UPDATE goals.run_checks SET observation = $2, observed_at = clock_timestamp()
-    WHERE run_id = $1 AND observation IS NULL AND deadline <= clock_timestamp()";
+const EXPIRE: &str = "UPDATE goals.run_checks SET observation = $2, observed_at = coalesce($3::timestamptz, clock_timestamp())
+    WHERE run_id = $1 AND observation IS NULL AND deadline <= coalesce($3::timestamptz, clock_timestamp())";
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -224,7 +226,16 @@ pub(in crate::goals) async fn read(
     run: RunId,
     spec: &str,
 ) -> Result<Evidence, StoreError> {
-    let Some(row) = tx.query_opt(STORED, &[&run.0]).await? else {
+    read_opt(tx, run, spec, None).await
+}
+
+pub(in crate::goals) async fn read_opt(
+    tx: &Transaction<'_>,
+    run: RunId,
+    spec: &str,
+    at: Option<SystemTime>,
+) -> Result<Evidence, StoreError> {
+    let Some(row) = tx.query_opt(STORED, &[&run.0, &at]).await? else {
         return Ok(Evidence::Absent);
     };
     if row.get::<_, &str>(0) != fingerprint(spec) {
@@ -239,6 +250,6 @@ pub(in crate::goals) async fn read(
     let expired = Reading::Unavailable {
         reason: "the node did not return the check before its deadline".into(),
     };
-    tx.execute(EXPIRE, &[&run.0, &Json(&expired)]).await?;
+    tx.execute(EXPIRE, &[&run.0, &Json(&expired), &at]).await?;
     Ok(Evidence::Ready(expired))
 }

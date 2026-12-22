@@ -4,6 +4,7 @@ pub(crate) mod code;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::time::SystemTime;
 
 use tokio_postgres::types::Json;
 
@@ -21,7 +22,7 @@ use crate::store::{Store, StoreError, Transaction};
 const RUN: &str = "SELECT t.kind, t.repo, t.done_when, t.skills, r.tool, r.cause, r.exit_code, r.result,
         r.head, coalesce(r.head ~ $2, false) AS pushed, r.started_runtime->>'kit' AS revision, r.kit_checker,
         r.started_scope->'kit_settings_rev' AS settings_rev,
-        floor(extract(epoch FROM statement_timestamp() - r.state_at))::bigint AS waited,
+        floor(extract(epoch FROM coalesce($3::timestamptz, statement_timestamp()) - r.state_at))::bigint AS waited,
         (SELECT coalesce(json_object_agg(a.name, a.bytes), '{}') FROM goals.artifacts a WHERE a.run_id = r.run_id) AS uploaded
     FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1 AND r.state = 'checking'";
 const CHECKING: &str = "SELECT run_id FROM goals.runs WHERE state = 'checking' ORDER BY state_at";
@@ -343,14 +344,34 @@ pub async fn one(
     run: RunId,
     forge: Option<&Git>,
 ) -> Result<(), StoreError> {
+    one_opt(store, home, run, forge, None).await
+}
+
+pub async fn one_at(
+    store: &Store,
+    home: &Path,
+    run: RunId,
+    forge: Option<&Git>,
+    at: SystemTime,
+) -> Result<(), StoreError> {
+    one_opt(store, home, run, forge, Some(at)).await
+}
+
+async fn one_opt(
+    store: &Store,
+    home: &Path,
+    run: RunId,
+    forge: Option<&Git>,
+    at: Option<SystemTime>,
+) -> Result<(), StoreError> {
     let rerunning = store
         .shared(async |tx| {
             goals::lock(tx).await?;
-            let Some(r) = tx.query_opt(RUN, &[&run.0, &code::FULL_HEAD]).await? else {
+            let Some(r) = tx.query_opt(RUN, &[&run.0, &code::FULL_HEAD, &at]).await? else {
                 return Ok(None);
             };
             let spec: &str = r.get("done_when");
-            let evidence = record::read(tx, run, spec).await?;
+            let evidence = record::read_opt(tx, run, spec, at).await?;
             if matches!(evidence, Evidence::Pending) {
                 return Ok(None);
             }
@@ -362,7 +383,9 @@ pub async fn one(
             };
             let found = if r.get::<_, &str>("kind") == "code" {
                 let pushed = r.get("pushed");
-                if let Some(timeout) = code::verification_timeout(tx, run, r.get("waited")).await? {
+                if let Some(timeout) =
+                    code::verification_timeout(tx, run, r.get("waited"), at).await?
+                {
                     timeout
                 } else if pushed
                     && let Some(repo) = forge.and_then(|git| git.repo_named(r.get("repo")))
@@ -443,7 +466,7 @@ pub async fn one(
                                 "{ended}: {} did not run: kit settings revision is invalid",
                                 kit.checker()
                             ));
-                            goals::run_check(tx, run, found.as_check()).await?;
+                            goals::run_check_opt(tx, run, found.as_check(), at).await?;
                             return Ok(None);
                         };
                         let Some(stored) = crate::settings::settings_revision(tx, Some(rev)).await?
@@ -452,7 +475,7 @@ pub async fn one(
                                 "{ended}: {} did not run: kit settings revision r{rev} is unavailable",
                                 kit.checker()
                             ));
-                            goals::run_check(tx, run, found.as_check()).await?;
+                            goals::run_check_opt(tx, run, found.as_check(), at).await?;
                             return Ok(None);
                         };
                         if let Err(error) = kit.check_settings(&stored.settings) {
@@ -460,7 +483,7 @@ pub async fn one(
                                 "{ended}: {} did not run: kit settings revision r{rev} is invalid: {error}",
                                 kit.checker()
                             ));
-                            goals::run_check(tx, run, found.as_check()).await?;
+                            goals::run_check_opt(tx, run, found.as_check(), at).await?;
                             return Ok(None);
                         }
                         Some(rev)
@@ -481,21 +504,29 @@ pub async fn one(
                 }
                 (found, _) => found,
             };
-            goals::run_check(tx, run, found.as_check()).await?;
+            goals::run_check_opt(tx, run, found.as_check(), at).await?;
             Ok(None)
         })
         .await?;
     if let Some(rerunning) = rerunning {
         let found = rerunning.check(store, home, run, forge).await?;
-        // `run_check` stores the verdict only while the run is still `checking`.
+        // `run_check_opt` stores the verdict only while the run is still `checking`.
         store
-            .shared(async |tx| goals::run_check(tx, run, found.as_check()).await)
+            .shared(async |tx| goals::run_check_opt(tx, run, found.as_check(), at).await)
             .await?;
     }
     Ok(())
 }
 
 pub async fn drive(store: &Store, home: &Path, forge: Option<&Git>) {
+    drive_opt(store, home, forge, None).await;
+}
+
+pub async fn drive_at(store: &Store, home: &Path, forge: Option<&Git>, at: SystemTime) {
+    drive_opt(store, home, forge, Some(at)).await;
+}
+
+async fn drive_opt(store: &Store, home: &Path, forge: Option<&Git>, at: Option<SystemTime>) {
     for run in shared_or(store, async |tx| {
         Ok(tx
             .query(CHECKING, &[])
@@ -506,6 +537,6 @@ pub async fn drive(store: &Store, home: &Path, forge: Option<&Git>) {
     })
     .await
     {
-        or_report(one(store, home, run, forge).await);
+        or_report(one_opt(store, home, run, forge, at).await);
     }
 }

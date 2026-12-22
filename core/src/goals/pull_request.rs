@@ -566,7 +566,7 @@ pub(crate) async fn pending_pull(
         .query_opt(STILL_CHECKING, &[&run.run.0, &run.head])
         .await?
         && row.get::<_, Option<String>>("pull_request").is_none()
-        && code::verification_timeout(tx, run.run, row.get("waited"))
+        && code::verification_timeout(tx, run.run, row.get("waited"), None)
             .await?
             .is_none()
     {
@@ -593,7 +593,7 @@ pub async fn pull_request_record(
     let Some(row) = tx.query_opt(STILL_CHECKING, &[&run.0, &head]).await? else {
         return Ok(false);
     };
-    if let Some(timeout) = code::verification_timeout(tx, run, row.get("waited")).await? {
+    if let Some(timeout) = code::verification_timeout(tx, run, row.get("waited"), None).await? {
         run_check(tx, run, timeout.as_check()).await?;
         return Ok(false);
     }

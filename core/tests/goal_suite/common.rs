@@ -392,17 +392,19 @@ pub async fn reviewed_goal(s: &Store, title: &str) -> (GoalId, Uuid) {
     .await;
     let report = "result: done\nstands: Work complete.\nnext: Review the work.";
     assert!(end_run(s, cl.run, cl.claim, Some(report)).await);
-    goals::verify::one(s, &std::env::temp_dir(), cl.run, None)
+    let done_at = std::time::SystemTime::now() + goals::REVIEW_WINDOW;
+    goals::verify::one_at(s, &std::env::temp_dir(), cl.run, None, done_at)
         .await
         .unwrap();
     assert!(
         shared(s, async |tx| {
-            goals::run_verdict(
+            goals::run_verdict_at(
                 tx,
                 cl.run,
                 &alpha(),
                 goals::Verdict::Accepted,
                 "Checked the work",
+                done_at,
             )
             .await
         })

@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::common::*;
 use lina_core::{artifacts, goals::verify};
@@ -278,7 +278,15 @@ async fn evidence_requires_every_file_in_the_stored_condition() {
             );
         }
         end(&s, &cl, &format!("artifacts: {files}\n{RUN_RESULT}")).await;
-        verify::one(&s, &home, run, None).await.unwrap();
+        verify::one_at(
+            &s,
+            &home,
+            run,
+            None,
+            SystemTime::now() + goals::REVIEW_WINDOW,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             states(&s, run).await.0,
             expected,
@@ -318,7 +326,15 @@ async fn a_claimed_test_pass_cannot_prove_a_task_or_allow_acceptance() {
             ),
         )
         .await;
-        verify::one(&s, &home, run, None).await.unwrap();
+        verify::one_at(
+            &s,
+            &home,
+            run,
+            None,
+            SystemTime::now() + goals::REVIEW_WINDOW,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             states(&s, run).await,
             ("unverified".into(), "planned".into())
@@ -363,7 +379,15 @@ async fn a_passing_file_check_does_not_prove_a_task_whose_named_source_or_pictur
         }
         let report = format!("artifacts: notes.md, chart.png\n{given}{RUN_RESULT}");
         end(&s, &cl, &report).await;
-        verify::one(&s, &home, run, None).await.unwrap();
+        verify::one_at(
+            &s,
+            &home,
+            run,
+            None,
+            SystemTime::now() + goals::REVIEW_WINDOW,
+        )
+        .await
+        .unwrap();
         let cause: String = q1(
             &s,
             "SELECT cause FROM goals.runs WHERE run_id = $1",
@@ -544,7 +568,9 @@ async fn verified_run(
     uploads: Vec<(&str, Vec<u8>)>,
 ) -> (String, String, Option<String>) {
     let (_, run) = checking_run(s, home, machine, skills, done_when, uploads).await;
-    verify::one(s, home, run, None).await.unwrap();
+    verify::one_at(s, home, run, None, SystemTime::now() + goals::REVIEW_WINDOW)
+        .await
+        .unwrap();
     shared(s, async |tx| {
         let sql = "SELECT state, cause, verified_by FROM goals.runs WHERE run_id = $1";
         let r = tx.query_one(sql, &[&run.0]).await?;
@@ -575,7 +601,15 @@ async fn research_review_keeps_the_unavailable_source_check_after_reopening() {
             research_uploads("1,240").to_vec(),
         )
         .await;
-        verify::one(&s, &home, run, None).await.unwrap();
+        verify::one_at(
+            &s,
+            &home,
+            run,
+            None,
+            SystemTime::now() + goals::REVIEW_WINDOW,
+        )
+        .await
+        .unwrap();
         let sql = "SELECT to_jsonb(r) FROM goals.runs r WHERE run_id=$1";
         let before: Value = q1(&s, sql, &[&run.0]).await;
         assert_eq!(before["state"], "unverified");
@@ -691,7 +725,15 @@ async fn kit_proof_check_uses_pinned_settings_revision_and_fails_closed_when_mis
         )
         .await
         .unwrap();
-    verify::one(&s, &home, run_ok, None).await.unwrap();
+    verify::one_at(
+        &s,
+        &home,
+        run_ok,
+        None,
+        SystemTime::now() + goals::REVIEW_WINDOW,
+    )
+    .await
+    .unwrap();
     let (state, cause): (String, String) = shared(&s, async |tx| {
         let r = tx
             .query_one(
@@ -974,7 +1016,15 @@ async fn an_unverified_run_shows_the_proof_that_is_missing_and_never_the_worker_
             &format!("artifacts: notes.md\n{given}{RUN_RESULT}"),
         )
         .await;
-        verify::one(&s, &home, run, None).await.unwrap();
+        verify::one_at(
+            &s,
+            &home,
+            run,
+            None,
+            SystemTime::now() + goals::REVIEW_WINDOW,
+        )
+        .await
+        .unwrap();
 
         let read = item(&core, task.0).await;
         let shown = &read["task"]["runs"][0];

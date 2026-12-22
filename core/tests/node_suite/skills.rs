@@ -486,9 +486,15 @@ async fn upload_checks_use_the_revision_that_started_each_worker() {
             (run, version.to_owned())
         };
         let verify = async |(run, revision): (RunId, String), expected: &str, markers: &str| {
-            goals::verify::one(&c.store, &c.home, run, None)
-                .await
-                .unwrap();
+            goals::verify::one_at(
+                &c.store,
+                &c.home,
+                run,
+                None,
+                std::time::SystemTime::now() + goals::REVIEW_WINDOW,
+            )
+            .await
+            .unwrap();
             let (state, cause, ..) = super::run_info(&c.store, run).await;
             assert_eq!(state, expected, "{entry}: {cause}");
             assert_eq!(fs::read_to_string(&marker).unwrap(), markers);
@@ -624,9 +630,15 @@ async fn owner_kit_settings_pin_revision_across_changes_revoke_immediately_and_s
             })
             .await
         );
-        goals::verify::one(&c.store, &c.home, run, None)
-            .await
-            .unwrap();
+        goals::verify::one_at(
+            &c.store,
+            &c.home,
+            run,
+            None,
+            std::time::SystemTime::now() + goals::REVIEW_WINDOW,
+        )
+        .await
+        .unwrap();
         let (state, cause, ..) = super::run_info(&c.store, run).await;
         assert_eq!(state, "proven", "{entry}: {cause}", entry = checker);
         let want = format!("{checker} passed (settings r{want_rev}):");
@@ -1413,9 +1425,15 @@ async fn an_operations_retry_after_an_upload_refusal_runs_the_same_pinned_check(
         })
         .await
     );
-    goals::verify::one(&c.store, &c.home, run1, None)
-        .await
-        .unwrap();
+    goals::verify::one_at(
+        &c.store,
+        &c.home,
+        run1,
+        None,
+        std::time::SystemTime::now() + goals::REVIEW_WINDOW,
+    )
+    .await
+    .unwrap();
     let run_verdict = async |run: RunId| -> (String, String, Option<String>) {
         shared(&c.store, async |tx| {
             let r = tx
@@ -1515,9 +1533,15 @@ async fn an_operations_retry_after_an_upload_refusal_runs_the_same_pinned_check(
         })
         .await
     );
-    goals::verify::one(&c.store, &c.home, run2, None)
-        .await
-        .unwrap();
+    goals::verify::one_at(
+        &c.store,
+        &c.home,
+        run2,
+        None,
+        std::time::SystemTime::now() + goals::REVIEW_WINDOW,
+    )
+    .await
+    .unwrap();
     let (state2, cause2, verified_by2) = run_verdict(run2).await;
     assert_eq!(state2, "proven", "{cause2}");
     assert_eq!(verified_by2.as_deref(), Some("core"), "{cause2}");

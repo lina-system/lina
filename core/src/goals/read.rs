@@ -157,6 +157,12 @@ macro_rules! item_select {
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'mid_state', MID_STATE, 'cause', r.cause, 'line', RUN_LINE,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name, 'started_runtime', r.started_runtime,
                                 'exit_confirmed', r.exit_confirmed,
+                                'review_deadline', CASE WHEN r.review_deadline IS NOT NULL
+                                    THEN floor(extract(epoch FROM r.review_deadline))::bigint END,
+                                'review_objection', r.review_objection,
+                                'verification_outcome', r.verification_outcome,
+                                'cleanup_outcome', r.cleanup_outcome,
+                                'cleanup_error', r.cleanup_error,
                                 'pause', CASE WHEN r.pause_wanted IS NOT NULL THEN json_build_object(
                                     'wanted', r.pause_wanted,
                                     'observed', r.pause_observed,
