@@ -33,6 +33,8 @@ const LOCK_DUE: &str = "SELECT check_id, goal_id, decision_id, what, direction,
     WHERE check_id = $1 AND entered_at IS NULL AND due_date <= $2::text::date";
 
 const DUE_DATE_OF: &str = "SELECT due_date::text FROM goals.dated_checks WHERE check_id = $1";
+const EXISTING_EXPECTED: &str = "SELECT check_id FROM goals.dated_checks
+    WHERE goal_id = $1 AND decision_id IS NULL AND source_expected = $2";
 
 const ADD: &str = "SELECT goals.dated_check_add(
         $1, $2, $3, $4, $5::text::numeric, $6, $7::text::date, $8, $9, $10, $11
@@ -252,6 +254,14 @@ pub async fn dated_check_add(
     new: NewDatedCheck<'_>,
 ) -> Result<Uuid, StoreError> {
     lock(tx).await?;
+    if new.decision.is_none()
+        && let Some(expected) = new.source_expected.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(row) = tx
+            .query_opt(EXISTING_EXPECTED, &[&new.goal.0, &expected])
+            .await?
+    {
+        return Ok(row.get(0));
+    }
     let threshold = new.threshold.trim();
     let due_date = new.due_date.to_string();
     let check_id: Uuid = tx

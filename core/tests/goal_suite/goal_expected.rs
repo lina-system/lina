@@ -1,7 +1,7 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use lina_core::goals::{
     CheckDirection, CheckOrigin, CheckOutcome, NewDatedCheck, ReviewResult, dated_check_add,
-    dated_check_review, dated_checks_due, dated_checks_for_goal,
+    dated_check_review, dated_checks_due, dated_checks_for_goal, record_from_expected,
 };
 
 use crate::common::*;
@@ -355,6 +355,26 @@ async fn a_replaced_expected_line_is_one_goal_event_and_the_same_line_is_none() 
         stored(&s, goal.0).await,
         (Some(CORRECTED.into()), vec![EXPECTED.to_owned()])
     );
+
+    let first_check = scoped(&s, "alpha", async |tx| {
+        record_from_expected(tx, goal, MEASURABLE, CheckOrigin::Agent, None).await
+    })
+    .await;
+    assert!(first_check.is_some());
+    assert_eq!(goal_events(&s, goal).await, before + 3);
+    let same_check = scoped(&s, "alpha", async |tx| {
+        record_from_expected(
+            tx,
+            goal,
+            &format!("  {MEASURABLE}  "),
+            CheckOrigin::Agent,
+            None,
+        )
+        .await
+    })
+    .await;
+    assert_eq!(same_check, first_check);
+    assert_eq!(goal_events(&s, goal).await, before + 3);
 }
 
 #[tokio::test]
