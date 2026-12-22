@@ -112,7 +112,7 @@ pub async fn finish(
     if let Ok(Some(Condition::All(items))) = parse_condition(&check.request.spec)
         && fingerprint(&check.request.spec) == check.request.fingerprint
     {
-        return finish_all(core, run, folder, check, file, target, &items, until).await;
+        return finish_all(core, run, folder, check, file, target, (&items, until)).await;
     }
     let observation = match &check.phase {
         Phase::Observed(reading) => reading.clone(),
@@ -147,7 +147,6 @@ pub async fn finish(
     outbox::clear(file)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn finish_all(
     core: &Core,
     run: uuid::Uuid,
@@ -155,8 +154,7 @@ async fn finish_all(
     mut check: Check,
     file: Option<&Path>,
     target: &Target,
-    items: &[Condition],
-    until: Instant,
+    (items, until): (&[Condition], Instant),
 ) -> std::io::Result<()> {
     let mut readings = match &check.phase {
         Phase::Ready => vec![None; items.len()],
