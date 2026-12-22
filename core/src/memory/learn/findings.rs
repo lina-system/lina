@@ -9,9 +9,9 @@ use uuid::Uuid;
 use crate::quoted::{self, Quoted};
 use crate::store::{StoreError, Transaction};
 
-/// Default state of the single switch holding learned-finding delivery off until `#157` passes.
-pub const DELIVERY_DEFAULT: bool = false;
-/// Environment variable controlling the single learned-finding delivery switch (`on` enables it).
+/// Default state of the single switch enabling learned-finding delivery after `#157` passed.
+pub const DELIVERY_DEFAULT: bool = true;
+/// Environment variable controlling the single learned-finding delivery switch (`off` disables it).
 pub const DELIVERY_SWITCH_ENV: &str = "LINA_LEARNED_FINDINGS";
 /// Character budget for the quoted findings block carried in a turn's opener notes.
 pub const TURN_FINDINGS_CAP: usize = 2_000;
@@ -24,8 +24,8 @@ no rule, preference or voice. If your answer relies on a finding, cite BOTH the 
 finding ref [finding:<full-uuid>@v<version>] (never abbreviate the UUID) AND at least one backing \
 span:<id> or source:<key> listed in the item's from: header.";
 
-/// Single switch holding learned-finding delivery off by default until `#157` passes.
-/// Only `"on"` enables delivery; unset or any other value keeps it off.
+/// Single switch controlling learned-finding delivery, enabled by default after `#157` passed.
+/// `"off"` disables delivery; `"on"`, unset, or any other value keeps `DELIVERY_DEFAULT`.
 pub fn delivery_enabled() -> bool {
     delivery_enabled_from(std::env::var(DELIVERY_SWITCH_ENV).ok().as_deref())
 }
@@ -33,6 +33,7 @@ pub fn delivery_enabled() -> bool {
 fn delivery_enabled_from(value: Option<&str>) -> bool {
     match value {
         Some("on") => true,
+        Some("off") => false,
         Some(_) | None => DELIVERY_DEFAULT,
     }
 }
@@ -1102,14 +1103,13 @@ mod tests {
     }
 
     #[test]
-    fn switch_defaults_off_and_accepts_only_on() {
-        const { assert!(!DELIVERY_DEFAULT) };
-        assert!(!delivery_enabled_from(None));
-        assert!(!delivery_enabled_from(Some("")));
-        assert!(!delivery_enabled_from(Some("off")));
-        assert!(!delivery_enabled_from(Some("true")));
-        assert!(!delivery_enabled_from(Some("ON")));
+    fn switch_defaults_on_and_off_disables_it() {
+        const { assert!(DELIVERY_DEFAULT) };
+        assert!(delivery_enabled_from(None));
         assert!(delivery_enabled_from(Some("on")));
+        assert!(!delivery_enabled_from(Some("off")));
+        assert!(delivery_enabled_from(Some("")));
+        assert!(delivery_enabled_from(Some("unexpected")));
     }
 
     #[test]
