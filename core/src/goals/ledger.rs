@@ -1052,16 +1052,15 @@ pub async fn sync_added_task(
         .await?
         .map(|row| row.get(0));
     let next = format!("complete task {}", crate::text::one_line(summary));
-    if !is_change
-        && let Some(row) = tx
-            .query_opt(
-                "SELECT request_id FROM goals.goal_requests
-                 WHERE goal_id = $1 AND req_key = 'initial'
-                   AND status = 'open' AND task_id IS NULL
-                 ORDER BY version DESC LIMIT 1 FOR UPDATE",
-                &[&goal.0],
-            )
-            .await?
+    if let Some(row) = tx
+        .query_opt(
+            "SELECT request_id FROM goals.goal_requests
+             WHERE goal_id = $1 AND req_key = 'initial'
+               AND status = 'open' AND task_id IS NULL
+             ORDER BY version DESC LIMIT 1 FOR UPDATE",
+            &[&goal.0],
+        )
+        .await?
     {
         let request_id: Uuid = row.get(0);
         let sql = format!(
@@ -1363,6 +1362,39 @@ pub(super) async fn sync_replacement_for_task(
     .is_some())
 }
 
+/// Drops the active request bound to `task_id` because the person explicitly withdrew it,
+/// without requiring a replacement.
+pub async fn withdraw_request_for_task(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    task_id: TaskId,
+    owner_message_id: i64,
+    note: &str,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let note = note.trim();
+    let updated = tx
+        .execute(
+            "UPDATE goals.goal_requests
+             SET status = 'withdrawn',
+                 end_reason = 'explicit_withdrawal',
+                 end_by = 'person',
+                 end_message_id = $3,
+                 end_note = nullif($4, ''),
+                 evidence_valid = false,
+                 next_action = NULL,
+                 updated_at = now()
+             WHERE goal_id = $1 AND task_id = $2
+               AND status IN ('open', 'planned', 'satisfied', 'access_lost', 'deleted')",
+            &[&goal.0, &task_id.0, &owner_message_id, &note],
+        )
+        .await?;
+    if updated > 0 {
+        event(tx, Kind::Goal, goal.0).await?;
+    }
+    Ok(updated > 0)
+}
+
 /// Drops a request directly because the person explicitly withdrew it, without requiring a replacement.
 pub async fn withdraw_request(
     tx: &Transaction<'_>,
@@ -1589,6 +1621,42 @@ pub(super) async fn sync_request_evidence_for_run(
         .await?)
 }
 
+/// Automatically attaches completed linked-goal evidence when `HAND_BACK` finishes a delegated
+/// parent task without running a direct worker run on the parent task.
+pub(super) async fn sync_request_evidence_for_linked_goal(
+    tx: &Transaction<'_>,
+    parent_task: TaskId,
+    child_goal: GoalId,
+) -> Result<u64, StoreError> {
+    let ev = format!("goal:{}", child_goal.0);
+    Ok(tx
+        .execute(
+            "UPDATE goals.goal_requests q
+             SET status = 'satisfied',
+                 end_reason = 'completed',
+                 end_by = 'core',
+                 evidence_run_id = NULL,
+                 evidence_ref = $3,
+                 evidence_valid = true,
+                 next_action = NULL,
+                 updated_at = now()
+             FROM goals.tasks t
+             JOIN goals.goals child ON child.task_id = t.task_id
+             WHERE t.task_id = $1
+               AND child.goal_id = $2
+               AND q.task_id = t.task_id
+               AND q.status = 'planned'
+               AND child.state = 'done'
+               AND t.state = 'done'
+               AND NOT t.recheck
+               AND NOT EXISTS (SELECT 1 FROM goals.tasks newer
+                               WHERE newer.goal_id = t.goal_id
+                                 AND newer.needs->>'replaces' = t.n::text)",
+            &[&parent_task.0, &child_goal.0, &ev],
+        )
+        .await?)
+}
+
 /// Reopens only missing or stale work on a goal, preserving validly satisfied independent effects
 /// and explicit owner withdrawals.
 pub async fn reopen_missing_for_goal(
@@ -1642,7 +1710,13 @@ pub async fn compare_for_end(
                     EXISTS (SELECT 1 FROM goals.tasks newer
                             WHERE newer.goal_id = q.goal_id
                               AND t.n IS NOT NULL
-                              AND newer.needs->>'replaces' = t.n::text) AS task_replaced
+                              AND newer.needs->>'replaces' = t.n::text) AS task_replaced,
+                    (q.evidence_run_id IS NULL AND EXISTS (
+                        SELECT 1 FROM goals.goals child
+                        WHERE child.task_id = q.task_id
+                          AND child.state = 'done'
+                          AND q.evidence_ref = 'goal:' || child.goal_id::text
+                    )) AS linked_goal_done
              FROM goals.goal_requests q
              LEFT JOIN goals.tasks t ON t.task_id = q.task_id
              LEFT JOIN goals.runs r ON r.run_id = q.evidence_run_id
@@ -1671,6 +1745,7 @@ pub async fn compare_for_end(
         let task_state: Option<String> = row.get(11);
         let recheck: bool = row.get(12);
         let task_replaced: bool = row.get(13);
+        let linked_goal_done: bool = row.get(14);
 
         match status {
             RequestStatus::Replaced => {
@@ -1686,7 +1761,8 @@ pub async fn compare_for_end(
                         .as_deref()
                         .is_some_and(|s| !s.trim().is_empty())
                     && task_id.is_some()
-                    && matches!(run_state.as_deref(), Some("proven" | "accepted"))
+                    && (matches!(run_state.as_deref(), Some("proven" | "accepted"))
+                        || linked_goal_done)
                     && task_state.as_deref() == Some("done")
                     && !recheck
                     && !task_replaced;

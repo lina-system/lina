@@ -789,7 +789,8 @@ async fn initial_request_and_plan_sync_block_omitted_and_deleted_then_close_owne
             &[],
         )
         .await?;
-        ledger::sync_added_task(tx, goal, added[0], "Draft report", false).await?;
+        // Pass is_change = true to verify an owner-attributed first plan still binds `initial`.
+        ledger::sync_added_task(tx, goal, added[0], "Draft report", true).await?;
         ledger::sync_added_task(tx, goal, added[1], "Verify numbers", false).await?;
         Ok((added[0], added[1]))
     })
@@ -1152,4 +1153,67 @@ async fn run_failures_block_linked_owner_ledger_and_resume_clears_blocker() {
     .unwrap();
     assert_eq!(perm_item.state, LedgerState::Blocked);
     assert_eq!(perm_item.blocker_kind, Some(BlockerKind::Permission));
+}
+
+#[tokio::test]
+async fn delegated_goal_hand_back_satisfies_parent_request_and_withdrawal_survives_drop() {
+    let (_db, s) = store("ledger_delegated_and_withdraw").await;
+    let (parent, _, parent_tasks) = open_goal(
+        &s,
+        "alpha",
+        "Parent goal",
+        "Delegate and trim",
+        &[
+            new_task("Delegated task", other()),
+            new_task("Withdrawn task", other()),
+        ],
+    )
+    .await;
+    let (t_delegated, t_withdrawn) = (parent_tasks[0], parent_tasks[1]);
+    let (child, _, _) = open_goal(&s, "alpha", "Child part", "Finish delegated part", &[]).await;
+
+    shared(&s, async |tx| {
+        tx.execute(
+            "UPDATE goals.goals SET task_id = $2 WHERE goal_id = $1",
+            &[&child.0, &t_delegated.0],
+        )
+        .await?;
+        ledger::sync_added_task(tx, parent, t_delegated, "Delegated task", false).await?;
+        ledger::sync_added_task(tx, parent, t_withdrawn, "Withdrawn task", false).await?;
+        // Completing the child goal marks the parent task done via HAND_BACK with no direct run.
+        assert!(goals::goal_done(tx, child, Some("Child done."), &[], &[]).await?);
+        // Validated owner withdrawal before drop preserves explicit_withdrawal instead of task_deleted.
+        assert!(
+            ledger::withdraw_request_for_task(tx, parent, t_withdrawn, 200, "owner cancelled")
+                .await?
+        );
+        goals::plan_change(tx, parent, &[], &[(t_withdrawn, "owner cancelled")]).await?;
+        Ok(())
+    })
+    .await;
+
+    let (cmp, closed, reqs) = shared(&s, async |tx| {
+        let cmp = ledger::compare_for_end(tx, parent).await?;
+        let closed = goals::goal_done(tx, parent, Some("Parent done."), &[], &[]).await?;
+        let reqs = ledger::requests_for_goal(tx, parent).await?;
+        Ok((cmp, closed, reqs))
+    })
+    .await;
+    assert!(cmp.ready, "{cmp:?}");
+    assert!(closed);
+    let delegated_key = format!("task:{}", t_delegated.0);
+    let withdrawn_key = format!("task:{}", t_withdrawn.0);
+    assert_eq!(cmp.satisfied, vec![delegated_key.clone()]);
+    assert_eq!(cmp.withdrawn, vec![withdrawn_key.clone()]);
+    let del_row = reqs.iter().find(|r| r.req_key == delegated_key).unwrap();
+    assert_eq!(del_row.status, RequestStatus::Satisfied);
+    assert_eq!(del_row.evidence_run_id, None);
+    assert_eq!(
+        del_row.evidence_ref.as_deref(),
+        Some(format!("goal:{}", child.0).as_str())
+    );
+    let w_row = reqs.iter().find(|r| r.req_key == withdrawn_key).unwrap();
+    assert_eq!(w_row.status, RequestStatus::Withdrawn);
+    assert_eq!(w_row.end_reason, Some(EndReason::ExplicitWithdrawal));
+    assert_eq!(w_row.end_by, Some(EndBy::Person));
 }

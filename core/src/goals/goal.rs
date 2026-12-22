@@ -733,7 +733,9 @@ async fn end(
     super::lessons::record_from_retro(tx, goal, worked, failed).await?;
     event(tx, Kind::Goal, goal.0).await?;
     for row in tx.query(HAND_BACK, &[&goal.0]).await? {
-        emit(tx, Kind::Task, row.get(0), Some(row.get(1))).await?;
+        let parent_task = TaskId(row.get(0));
+        super::ledger::sync_request_evidence_for_linked_goal(tx, parent_task, goal).await?;
+        emit(tx, Kind::Task, parent_task.0, Some(row.get(1))).await?;
     }
     if why != "person" {
         record_goal_end_outgoing(tx, goal, false).await?;
