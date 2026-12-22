@@ -383,7 +383,7 @@ impl Tools {
                 .recall
                 .conversation(needs.conversation),
         };
-        reg!(t, needs; calculate, expand, open, search, todo_open);
+        reg!(t, needs; calculate, expand, open, rule, search, todo_open);
         if needs.kind == Kind::Goal
             || needs.services.app_tools == AppTools::All
             || needs.services.secrets.is_some()
@@ -396,7 +396,7 @@ impl Tools {
             }
             (Kind::App, app) => {
                 clarify::register(&mut t);
-                reg!(t, needs; area_page, forget, goal_open, kind, remember, rule);
+                reg!(t, needs; area_page, forget, goal_open, kind, remember);
                 if needs.turn.routine {
                     routine_outcome::register(&mut t, needs);
                 }
