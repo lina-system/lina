@@ -9,9 +9,12 @@ use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
+use futures_util::future::join_all;
 use reqwest::header::{CACHE_CONTROL, PRAGMA};
 use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
+use tokio::time::{Instant, timeout_at};
 use tokio_postgres::types::Json;
 use url::{Host, Url};
 use uuid::Uuid;
@@ -22,6 +25,8 @@ use crate::permissions::policy::{private_host, private_ip};
 use crate::store::{Store, StoreError, Transaction};
 
 const GET_TIMEOUT: Duration = Duration::from_secs(10);
+const READ_ALL_BUDGET: Duration = Duration::from_secs(20);
+const MAX_CONCURRENT_READS: usize = 4;
 const BODY_LIMIT: usize = 64 * 1024;
 
 const TARGETS: &str = "SELECT t.task_id, t.n, t.title, t.done_when, t.needs,
@@ -420,26 +425,52 @@ pub async fn read_http(target: &Target) -> ReadResult {
     }
 }
 
-/// Reads every active delivery target outside any database transaction.
+/// Reads every active delivery target outside any database transaction with bounded concurrency
+/// and an overall time budget so slow or failing targets never exhaust the enclosing tool deadline.
 pub async fn read_all(
     targets: &[Target],
     read: impl AsyncFn(&Target) -> ReadResult,
 ) -> Vec<(Target, ReadResult)> {
-    let mut results = Vec::with_capacity(targets.len());
-    for target in targets {
-        let res = if target.run.is_none() {
-            ReadResult {
-                reading: Reading::Unavailable {
-                    reason: "the task has no proven or accepted run".into(),
-                },
-                observed_at: unix_now(),
-            }
-        } else {
-            read(target).await
-        };
-        results.push((target.clone(), res));
-    }
-    results
+    read_all_bounded(targets, read, READ_ALL_BUDGET).await
+}
+
+async fn read_all_bounded(
+    targets: &[Target],
+    read: impl AsyncFn(&Target) -> ReadResult,
+    budget: Duration,
+) -> Vec<(Target, ReadResult)> {
+    let deadline = Instant::now() + budget;
+    let semaphore = Semaphore::new(MAX_CONCURRENT_READS);
+    let read_ref = &read;
+    let futures = targets.iter().map(|target| {
+        let sem = &semaphore;
+        async move {
+            let res = if target.run.is_none() {
+                ReadResult {
+                    reading: Reading::Unavailable {
+                        reason: "the task has no proven or accepted run".into(),
+                    },
+                    observed_at: unix_now(),
+                }
+            } else {
+                let attempt = async {
+                    let _permit = sem.acquire().await.ok()?;
+                    Some(read_ref(target).await)
+                };
+                match timeout_at(deadline, attempt).await {
+                    Ok(Some(res)) => res,
+                    _ => ReadResult {
+                        reading: Reading::Unavailable {
+                            reason: "the delivery check timed out before completing".into(),
+                        },
+                        observed_at: unix_now(),
+                    },
+                }
+            };
+            (target.clone(), res)
+        }
+    });
+    join_all(futures).await
 }
 
 fn evaluate_reading(target: &Target, obs: &ReadResult) -> (DeliveryStatus, Option<String>) {
@@ -539,7 +570,6 @@ pub async fn record_and_evaluate(
                     || prev.fingerprint != record.fingerprint
                     || prev.status != record.status
                     || prev.last_observation != record.last_observation
-                    || prev.last_observed_at != record.last_observed_at
                     || prev.reason != record.reason
             });
         tx.execute(SAVE, &[&target.task.0, &Json(&record)]).await?;
@@ -780,6 +810,56 @@ mod tests {
             assert!(!reason.contains("secret"), "{reason}");
             assert!(!reason.contains("127.0.0.1"), "{reason}");
             assert!(!reason.contains("169.254.169.254"), "{reason}");
+        }
+    }
+
+    #[tokio::test]
+    async fn read_all_bounds_total_time_and_marks_unfinished_targets_unavailable() {
+        let targets: Vec<_> = (0..6)
+            .map(|i| target(&format!("https://example.org/total-{i}"), "total=42", None))
+            .collect();
+        let start = Instant::now();
+        let results = read_all_bounded(
+            &targets,
+            async |t| {
+                if t.url.ends_with("-0") {
+                    ReadResult {
+                        reading: Reading::Get {
+                            status: 200,
+                            body_matches: true,
+                        },
+                        observed_at: 1_700_000_001,
+                    }
+                } else {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    ReadResult {
+                        reading: Reading::Get {
+                            status: 200,
+                            body_matches: true,
+                        },
+                        observed_at: 1_700_000_002,
+                    }
+                }
+            },
+            Duration::from_millis(80),
+        )
+        .await;
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(results.len(), targets.len());
+        assert_eq!(
+            results[0].1.reading,
+            Reading::Get {
+                status: 200,
+                body_matches: true,
+            }
+        );
+        for (idx, (t, res)) in results.iter().enumerate().skip(1) {
+            assert_eq!(t.url, targets[idx].url);
+            assert!(
+                matches!(res.reading, Reading::Unavailable { .. }),
+                "target {idx} should time out as unavailable, got {:?}",
+                res.reading
+            );
         }
     }
 }

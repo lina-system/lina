@@ -380,6 +380,41 @@ async fn replaced_total_blocks_closure_without_invalidating_verified_file() {
     );
     eq!(page.publishes.load(Ordering::SeqCst), 1);
     eq!(act_counts(&s, ids[1]).await, (1, 1, "done".into()));
+
+    // A repeated identical mismatch updates timestamps without resetting wake_tries.
+    shared(&s, async |tx| {
+        tx.execute(
+            "UPDATE goals.goals SET wake_tries = 2 WHERE goal_id = $1",
+            &[&goal.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    let repeat = goals::recheck_with(&s, goal, async |t| {
+        let mut res = read_controlled(t).await;
+        res.observed_at = tasks[0].check.last_observed_at.unwrap() + 10;
+        res
+    })
+    .await
+    .unwrap();
+    ok!(matches!(repeat, RecheckEvaluated::Blocked { .. }));
+    let tries: i64 = q1!(
+        &s,
+        "SELECT wake_tries::bigint FROM goals.goals WHERE goal_id = $1",
+        goal.0
+    );
+    eq!(tries, 2);
+    let refreshed_needs: Value = q1!(
+        &s,
+        "SELECT needs FROM goals.tasks WHERE task_id = $1",
+        ids[1].0
+    );
+    let refreshed: TaskNeeds = serde_json::from_value(refreshed_needs).unwrap();
+    eq!(
+        refreshed.delivery_check.unwrap().last_observed_at,
+        Some(tasks[0].check.last_observed_at.unwrap() + 10)
+    );
     server.abort();
 }
 
