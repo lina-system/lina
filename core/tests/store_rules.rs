@@ -2,6 +2,8 @@
 //! constraints, triggers, views, and a migration body run twice or over existing rows. One module for each group of
 //! migrations; every test gets a fresh database of the migrated store.
 
+#[path = "store_rules/agent_skills.rs"]
+mod agent_skills;
 #[path = "store_rules/ask_cache.rs"]
 mod ask_cache;
 #[path = "store_rules/channel_confirmation.rs"]
@@ -24,6 +26,8 @@ mod heart;
 mod holder_isolation;
 #[path = "store_rules/identity.rs"]
 mod identity;
+#[path = "store_rules/inner_deriver.rs"]
+mod inner_deriver;
 #[path = "store_rules/inner_notes.rs"]
 mod inner_notes;
 #[path = "store_rules/learning.rs"]

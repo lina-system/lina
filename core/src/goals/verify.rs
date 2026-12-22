@@ -10,6 +10,7 @@ use tokio_postgres::types::Json;
 
 use crate::artifacts;
 use crate::forge::Git;
+use crate::goals::agent_skills::{self, RecordedRunSkill, SkillSource};
 use crate::goals::check::record::{self, Evidence};
 use crate::goals::check::{self, Condition, Observation};
 use crate::goals::drive::{or_report, shared_or};
@@ -316,6 +317,7 @@ struct Rerunning {
     revision: Option<String>,
     settings_rev: Option<i32>,
     snapshot: Option<Json<Skills>>,
+    recorded_checker: Option<RecordedRunSkill>,
     ended: String,
     uploads: Vec<(String, Artifact)>,
 }
@@ -353,6 +355,21 @@ impl Rerunning {
             return Ok(Found::Unverified(format!(
                 "{ended}: {checker} did not run: kit revision {revision} is unavailable"
             )));
+        }
+        if let Some(ref rec) = self.recorded_checker {
+            let checker_skill = checker.split_once('/').map(|(s, _)| s).unwrap_or(checker);
+            let actual_hash = skills
+                .entries()
+                .get(checker_skill)
+                .map(|files| agent_skills::skill_content_hash(checker_skill, files));
+            if rec.source != SkillSource::Official
+                || actual_hash.as_deref() != Some(rec.content_hash.as_str())
+            {
+                return Ok(Found::Unverified(format!(
+                    "{ended}: {checker} did not run: recorded skill revision {} disagrees with pinned checker",
+                    rec.revision_key
+                )));
+            }
         }
         let mut uploaded = BTreeMap::new();
         for (name, artifact) in self.uploads {
@@ -665,12 +682,8 @@ async fn one_opt(
                     _ => end.cause.to_owned(),
                 };
                 let agent: String = r.get("agent");
-                let version = match private_kits::load_run_kit_for_agent(
-                    tx,
-                    &AgentId::new(agent),
-                    run,
-                )
-                .await?
+                let agent_id = AgentId::new(agent);
+                let version = match private_kits::load_run_kit_for_agent(tx, &agent_id, run).await?
                 {
                     Some(Ok(version)) => version,
                     Some(Err(why)) => {
@@ -686,6 +699,27 @@ async fn one_opt(
                         return Ok(None);
                     }
                 };
+                match agent_skills::verify_run_revisions_for_agent(tx, &agent_id, run).await? {
+                    Ok(recorded) => {
+                        if let Some(bad) = recorded.iter().find(|rec| {
+                            rec.source != SkillSource::PrivateKit
+                                || rec.private_kit_id != Some(version.kit_id)
+                                || rec.private_kit_version != Some(version.version)
+                        }) {
+                            let found = Found::Unverified(format!(
+                                "{ended}: recorded skill revision {} disagrees with private kit {} v{}",
+                                bad.revision_key, version.kind, version.version
+                            ));
+                            goals::run_check_opt(tx, run, found.as_check(), at).await?;
+                            return Ok(None);
+                        }
+                    }
+                    Err(why) => {
+                        let found = Found::Unverified(format!("{ended}: {why}"));
+                        goals::run_check_opt(tx, run, found.as_check(), at).await?;
+                        return Ok(None);
+                    }
+                }
                 let Json(uploaded) = r.get::<_, Json<HashMap<String, i64>>>("uploaded");
                 let mut uploads = Vec::with_capacity(uploaded.len());
                 for name in uploaded.into_keys().filter(|n| n != "RESULT.md") {
@@ -754,15 +788,87 @@ async fn one_opt(
                         Some(rev)
                     }
                 };
+                let agent: String = r.get("agent");
+                let recorded = match agent_skills::verify_run_revisions_for_agent(
+                    tx,
+                    &AgentId::new(agent),
+                    run,
+                )
+                .await?
+                {
+                    Ok(rows) => rows,
+                    Err(why) => {
+                        let found = Found::Unverified(format!(
+                            "{ended}: {} did not run: {why}",
+                            kit.checker()
+                        ));
+                        goals::run_check_opt(tx, run, found.as_check(), at).await?;
+                        return Ok(None);
+                    }
+                };
+                let checker_skill = kit
+                    .checker()
+                    .split_once('/')
+                    .map(|(s, _)| s)
+                    .unwrap_or_else(|| kit.checker());
+                let had_recorded = !recorded.is_empty();
+                let recorded_checker = recorded
+                    .into_iter()
+                    .find(|rec| rec.skill_name == checker_skill);
+                if had_recorded && recorded_checker.is_none() {
+                    let found = Found::Unverified(format!(
+                        "{ended}: {} did not run: recorded skill revisions omit checker {checker_skill}",
+                        kit.checker()
+                    ));
+                    goals::run_check_opt(tx, run, found.as_check(), at).await?;
+                    return Ok(None);
+                }
                 return Ok(Some(PendingCheck::Bundled(Rerunning {
                     kit,
                     revision: r.get("revision"),
                     settings_rev,
                     snapshot: r.try_get("kit_checker")?,
+                    recorded_checker,
                     ended,
                     uploads,
                 })));
             }
+            let found = if found == Found::Proven {
+                let agent: String = r.get("agent");
+                match agent_skills::verify_run_revisions_for_agent(
+                    tx,
+                    &AgentId::new(agent),
+                    run,
+                )
+                .await?
+                {
+                    Ok(recorded) => {
+                        let agent_revs: Vec<String> = recorded
+                            .iter()
+                            .filter(|rec| rec.source == SkillSource::Agent)
+                            .map(|rec| {
+                                format!(
+                                    "{}@v{}",
+                                    rec.skill_name,
+                                    rec.skill_version.unwrap_or_default()
+                                )
+                            })
+                            .collect();
+                        if !agent_revs.is_empty() {
+                            Found::ProvenOn(format!(
+                                "{}: verified agent skill revisions: {}",
+                                end.cause,
+                                agent_revs.join(", ")
+                            ))
+                        } else {
+                            found
+                        }
+                    }
+                    Err(why) => Found::Unverified(format!("{}: {why}", end.cause)),
+                }
+            } else {
+                found
+            };
             let found = match (found, evidence) {
                 (Found::Proven, Evidence::Ready(check::Reading::OfflineCommand { reason, .. })) => {
                     Found::ProvenOn(format!("command passed. {reason}"))

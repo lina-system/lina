@@ -805,14 +805,18 @@ const PLATFORM_ROWS: &str = "
         SELECT routine_id, next_due, '00000000-0000-4000-8000-000000000005' FROM goals.routines WHERE name = 'tea';";
 
 const MOVED: [&str; 4] = ["fires", "node_asks", "nodes", "routines"];
-/// The constraints and indexes later migrations add to moved tables (lina#672, lina#148), left out of the comparison like later columns.
-const ADDED_AFTER_MOVE: [&str; 15] = [
+/// The constraints and indexes later migrations add to moved tables (lina#672, lina#148, lina#2215), left out of the comparison like later columns.
+const ADDED_AFTER_MOVE: [&str; 23] = [
     "fire_outcome",
     "fire_quiet",
     "fires_gap",
     "fires_reading",
     "fires_reading_value_check",
     "fires_turn",
+    "routines_end_evidence_check",
+    "routines_end_reason_check",
+    "routines_end_report_uid_check",
+    "routines_external_wait_reason_check",
     "routines_follow_up_decision_check",
     "routines_follow_up_due",
     "routines_follow_up_target_kind_check",
@@ -822,6 +826,10 @@ const ADDED_AFTER_MOVE: [&str; 15] = [
     "routines_monitor_deadline",
     "routines_monitor_direction_check",
     "routines_monitor_threshold_check",
+    "routines_occurrence_key_check",
+    "routines_occurrence_key_idx",
+    "routines_promised_report_due",
+    "routines_stop_condition_check",
 ];
 
 /// Each scheduler and node table in `schema`: its rows, the digest of its rows over `columns` (one comma-separated list
@@ -2221,4 +2229,41 @@ async fn the_routine_promises_migration_preserves_existing_rows_and_enforces_rul
         bad.is_err(),
         "unattainable without evidence/alternatives/report_uid must fail"
     );
+}
+
+#[tokio::test]
+async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_rls() {
+    let (store, c) = store_below(&number_of("_memory_inner_deriver.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES ('00000000-0000-0000-0000-000000000c76', 'alpha', 'app', 'Prompt');
+    INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+        VALUES ('00000000-0000-0000-0000-000000000d76', 'alpha', '00000000-0000-0000-0000-000000000c76', 'complete', 'test-model', 'medium');
+    INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts, turn_id)
+        VALUES ('m76', 'agent', 'alpha', 's', 'user', 'owner', 'owner', 'agent', 'Kept message.', 'x76', now(), '00000000-0000-0000-0000-000000000d76');
+    INSERT INTO memory.inner_notes (agent_id, person_id, holder, source_kind, source_timer_key, felt, plain_unsaid, held, let_go, state)
+        VALUES ('alpha', 'owner', 'owner', 'timer', 'pre-0376', 'calm', 'Kept note.', '', false, 'held');" };
+    let msg_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM talk.messages AS m" };
+    let notes_before: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(n)) FROM memory.inner_notes AS n" };
+
+    store.migrate("lina");
+
+    let msg_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM talk.messages AS m" };
+    let notes_after: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(n)) FROM memory.inner_notes AS n" };
+    eq! { msg_after, msg_before };
+    eq! { notes_after, notes_before };
+    let flags: Vec<(String, bool, bool)> = rows! { c,
+        "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'memory'
+           AND c.relname IN ('inner_deriver_cursors', 'inner_deriver_jobs', 'inner_deriver_timers')
+         ORDER BY c.relname" => |r| (r.get(0), r.get(1), r.get(2))
+    };
+    eq! { flags, vec![
+        ("inner_deriver_cursors".to_owned(), true, true),
+        ("inner_deriver_jobs".to_owned(), true, true),
+        ("inner_deriver_timers".to_owned(), true, true),
+    ] };
 }

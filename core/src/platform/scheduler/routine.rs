@@ -852,6 +852,20 @@ fn clean_occurrence_key(raw: &str) -> Result<String, RoutineError> {
     Ok(trimmed.to_owned())
 }
 
+/// Returns whether `turn_id` was opened by a scheduled routine fire.
+pub(crate) async fn is_routine_turn(
+    tx: &Transaction<'_>,
+    turn_id: Uuid,
+) -> Result<bool, StoreError> {
+    let row = tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM public.fires WHERE turn_id = $1)",
+            &[&turn_id],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
 /// Creates or updates a routine, structured monitor, or one-time follow-up.
 /// Always computes `next_due` from `now` so resumed routines skip missed slots.
 /// When `occurrence_key` matches an existing non-removed entry for `keeper`, returns that entry's
