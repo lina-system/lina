@@ -419,15 +419,14 @@ pub async fn serve_with_routine_clock(
             talk::push_quiet(&app, &mut waiting, turn);
         }
     }
-    match crate::intake::recover_pending_deliveries(&app.services.store).await {
-        Ok(turns) if !turns.is_empty() => {
-            let mut waiting = app.waiting.lock().await;
-            for turn in turns {
-                talk::push_quiet(&app, &mut waiting, turn);
-            }
+    let recovered = crate::intake::recover_pending_deliveries(&app.services.store)
+        .await
+        .map_err(io::Error::other)?;
+    if !recovered.is_empty() {
+        let mut waiting = app.waiting.lock().await;
+        for turn in recovered {
+            talk::push_quiet(&app, &mut waiting, turn);
         }
-        Ok(_) => {}
-        Err(error) => crate::store::report(&error),
     }
     match crate::talk::background::recover(&app.services.store).await {
         Ok(ready) if !ready.is_empty() => app.services.background.notify(),
