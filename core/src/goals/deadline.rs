@@ -607,12 +607,12 @@ pub async fn bind_at(
     match existing {
         None => {
             let (follow_up_id, reminder_auto_version) = match reminder_spec {
-                Some((at, zone)) => {
+                Some((at, zone)) if at > now => {
                     let (id, rev) =
                         create_follow_up(tx, &meta, task, at, &zone, &prompt, now).await?;
                     (Some(id), rev)
                 }
-                None => (None, 1),
+                _ => (None, 1),
             };
             tx.execute(
                 INSERT_DEADLINE,
@@ -634,7 +634,7 @@ pub async fn bind_at(
         }
         Some(prev) => {
             let (follow_up_id, reminder_auto_version) = match (prev.follow_up_id, reminder_spec) {
-                (Some(fid), Some((at, zone))) => {
+                (Some(fid), Some((at, zone))) if at > now => {
                     let moved = scheduler::reschedule_follow_up(
                         tx,
                         RoutineId(fid),
@@ -646,12 +646,16 @@ pub async fn bind_at(
                     .await??;
                     (Some(fid), moved.unwrap_or(prev.reminder_auto_version))
                 }
-                (None, Some((at, zone))) => {
+                (None, Some((at, zone))) if at > now => {
                     let (id, rev) =
                         create_follow_up(tx, &meta, task, at, &zone, &prompt, now).await?;
                     (Some(id), rev)
                 }
-                (fid, None) => (fid, prev.reminder_auto_version),
+                (Some(fid), _) => {
+                    scheduler::cancel_waiting_follow_up(tx, RoutineId(fid)).await?;
+                    (Some(fid), prev.reminder_auto_version)
+                }
+                (None, _) => (None, prev.reminder_auto_version),
             };
             let new_version = prev.version + 1;
             tx.execute(
@@ -723,17 +727,21 @@ pub async fn move_due_at(
     let reminder_spec = compute_reminder(&due, prev.reminder_lead, prev.reminder_at);
 
     let (follow_up_id, moved_rev) = match (prev.follow_up_id, reminder_spec) {
-        (Some(fid), Some((at, zone))) => {
+        (Some(fid), Some((at, zone))) if at > now => {
             let rev =
                 scheduler::reschedule_follow_up(tx, RoutineId(fid), at, &zone, Some(&prompt), now)
                     .await??;
             (Some(fid), rev)
         }
-        (None, Some((at, zone))) => {
+        (None, Some((at, zone))) if at > now => {
             let (id, rev) = create_follow_up(tx, &meta, task, at, &zone, &prompt, now).await?;
             (Some(id), Some(rev))
         }
-        (fid, None) => (fid, None),
+        (Some(fid), _) => {
+            scheduler::cancel_waiting_follow_up(tx, RoutineId(fid)).await?;
+            (Some(fid), None)
+        }
+        (None, _) => (None, None),
     };
 
     let new_version = prev.version + 1;

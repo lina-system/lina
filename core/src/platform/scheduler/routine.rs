@@ -108,6 +108,19 @@ const FOLLOW_UPS_BY_IDS: &str =
     "SELECT routine_id, state, next_due, zone, routine_revision, follow_up_decision, prompt
     FROM public.routines
     WHERE routine_id = ANY($1::uuid[]) AND kind = 'follow_up'";
+const CANCEL_WAITING_FOLLOW_UP: &str = "UPDATE public.routines
+    SET state = 'removed', routine_revision = routine_revision + 1, state_at = now()
+    WHERE routine_id = $1 AND kind = 'follow_up' AND state = 'waiting'
+    RETURNING follow_up_target_kind, routine_revision";
+const FOLLOW_UP_GATE: &str = "SELECT r.state, r.follow_up_decision, r.routine_revision,
+        EXISTS (
+            SELECT 1 FROM public.fires f
+            WHERE f.routine_id = r.routine_id
+              AND f.routine_revision = $2::bigint + 1
+              AND f.dispatch IS NOT NULL
+        )
+    FROM public.routines r
+    WHERE r.routine_id = $1 AND r.kind = 'follow_up'";
 const RUN: &str = "WITH live AS (
         SELECT routine_id, conversation_id, kind, prompt, routine_revision,
                monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline
@@ -267,6 +280,24 @@ impl TargetKind {
 /// Outgoing `once_key` for one scheduled version of a follow-up (`follow_up:<id>:<version>`).
 pub fn follow_up_once_key(id: Uuid, version: i64) -> String {
     format!("follow_up:{id}:{version}")
+}
+
+/// Parses a scheduled follow-up outgoing `once_key` (`follow_up:<id>:<version>`).
+pub fn parse_follow_up_once_key(once_key: &str) -> Option<(RoutineId, i64)> {
+    let rest = once_key.strip_prefix("follow_up:")?;
+    let (id, version) = rest.split_once(':')?;
+    Some((RoutineId(Uuid::parse_str(id).ok()?), version.parse().ok()?))
+}
+
+/// Dispatch eligibility of a pre-created outgoing row for a scheduled follow-up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FollowUpGate {
+    /// The scheduler atomically decided to fire this exact version.
+    Allow,
+    /// The scheduler has not yet decided whether this version fires or drops.
+    Wait,
+    /// This version was cancelled, dropped because its target closed, or superseded.
+    Drop,
 }
 
 /// Current state and version of a one-time follow-up reminder.
@@ -1137,6 +1168,49 @@ pub async fn follow_ups(
             (info.id.0, info)
         })
         .collect())
+}
+
+/// Cancels a follow-up only while it is still `waiting` (never alters fired or dropped rows)
+/// and drops its pending/held outgoing row. Returns `true` when a waiting follow-up was cancelled.
+pub async fn cancel_waiting_follow_up(
+    tx: &Transaction<'_>,
+    id: RoutineId,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let Some(row) = tx.query_opt(CANCEL_WAITING_FOLLOW_UP, &[&id.0]).await? else {
+        return Ok(false);
+    };
+    let target_kind: Option<&str> = row.get(0);
+    let new_rev: i64 = row.get(1);
+    if target_kind == Some(TargetKind::Task.as_str()) {
+        outgoing::drop_by_once_key(tx, &follow_up_once_key(id.0, new_rev - 1)).await?;
+    }
+    exec(tx, CANCEL, &[&id.0]).await?;
+    event(tx, id.0).await?;
+    Ok(true)
+}
+
+/// Gates outgoing dispatch for a scheduled follow-up version until the scheduler atomically
+/// records the `fired` decision for that exact version.
+pub async fn follow_up_dispatch_gate(
+    tx: &Transaction<'_>,
+    id: RoutineId,
+    version: i64,
+) -> Result<FollowUpGate, StoreError> {
+    let Some(row) = tx.query_opt(FOLLOW_UP_GATE, &[&id.0, &version]).await? else {
+        return Ok(FollowUpGate::Drop);
+    };
+    let state: &str = row.get(0);
+    let decision: Option<&str> = row.get(1);
+    let rev: i64 = row.get(2);
+    let has_fire: bool = row.get(3);
+    Ok(match state {
+        "waiting" if rev == version => FollowUpGate::Wait,
+        "fired" if decision == Some("fired") && (rev == version + 1 || has_fire) => {
+            FollowUpGate::Allow
+        }
+        _ => FollowUpGate::Drop,
+    })
 }
 
 /// Ends all watching monitors whose deadline is at or before `now` and cancels any checking fires.

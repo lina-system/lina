@@ -845,3 +845,313 @@ async fn reminder_fires_once_with_fake_clock_across_racing_ticks_and_restart() {
     });
     eq!(once_keys, vec![scheduler::follow_up_once_key(fid, 1)]);
 }
+
+#[tokio::test]
+async fn unknown_move_and_rebind_cancel_waiting_reminder_and_drop_outgoing() {
+    let db = db_init("deadline_unknown_cancel", &["alpha"]);
+    let s = store(&db, 4).await;
+    set_agent_zone(&db, "alpha", "Asia/Seoul").await;
+    let goal = open_goal(&s, "alpha", "Album release", None).await;
+    let (m_known, _) = seed_milestone(
+        &db,
+        &s,
+        "Original",
+        "final_delivery",
+        Some(MilestoneDue::Date("2030-01-18".into())),
+    )
+    .await;
+    let (m_unknown, _) = seed_milestone(&db, &s, "TBD", "other", None).await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let ids = sc!(&s, "alpha", |tx| {
+        goals::plan_change(
+            tx,
+            goal,
+            &[
+                new_task("Move unknown", &[]),
+                new_task("Rebind unknown", &[]),
+            ],
+            &[],
+        )
+        .await
+    });
+    let (t_move, t_rebind) = (ids[0], ids[1]);
+    let d_move = sc!(&s, "alpha", |tx| {
+        deadline::bind_at(
+            tx,
+            t_move,
+            m_known,
+            TimeDelta::days(2),
+            TimeDelta::days(1),
+            Some(time("09:00:00")),
+            now,
+        )
+        .await
+        .map_err(|e| panic!("{e}"))
+    });
+    let d_rebind = sc!(&s, "alpha", |tx| {
+        deadline::bind_at(
+            tx,
+            t_rebind,
+            m_known,
+            TimeDelta::days(2),
+            TimeDelta::days(1),
+            Some(time("09:00:00")),
+            now,
+        )
+        .await
+        .map_err(|e| panic!("{e}"))
+    });
+    let fid_move = d_move.reminder.unwrap().follow_up_id;
+    let fid_rebind = d_rebind.reminder.unwrap().follow_up_id;
+
+    let MoveOutcome::Moved(moved) = sc!(&s, "alpha", |tx| {
+        deadline::move_due_at(tx, t_move, TaskDue::Unknown, 1, EditOrigin::Person, now)
+            .await
+            .map_err(|e| panic!("{e}"))
+    }) else {
+        panic!("expected Moved");
+    };
+    eq!(moved.due, TaskDue::Unknown);
+    eq!(moved.reminder.as_ref().unwrap().state, "removed");
+    let out_move: String = q1!(
+        &s,
+        "SELECT state FROM public.outgoing WHERE once_key = $1",
+        scheduler::follow_up_once_key(fid_move, 1)
+    );
+    eq!(out_move, "dropped");
+
+    let rebound = sc!(&s, "alpha", |tx| {
+        deadline::bind_at(
+            tx,
+            t_rebind,
+            m_unknown,
+            TimeDelta::days(2),
+            TimeDelta::days(1),
+            Some(time("09:00:00")),
+            now,
+        )
+        .await
+        .map_err(|e| panic!("{e}"))
+    });
+    eq!(rebound.due, TaskDue::Unknown);
+    eq!(rebound.reminder.as_ref().unwrap().state, "removed");
+    let out_rebind: String = q1!(
+        &s,
+        "SELECT state FROM public.outgoing WHERE once_key = $1",
+        scheduler::follow_up_once_key(fid_rebind, 1)
+    );
+    eq!(out_rebind, "dropped");
+}
+
+#[tokio::test]
+async fn outgoing_dispatcher_waits_for_follow_up_decision_and_drops_when_task_closes() {
+    use lina_core::outgoing::{self, Released};
+
+    let db = db_init("deadline_dispatch_gate", &["alpha"]);
+    let s = store(&db, 4).await;
+    set_agent_zone(&db, "alpha", "Asia/Seoul").await;
+    let goal = open_goal(&s, "alpha", "Album release", None).await;
+    let (m_open, _) = seed_milestone(
+        &db,
+        &s,
+        "Open",
+        "final_delivery",
+        Some(MilestoneDue::Date("2030-01-18".into())),
+    )
+    .await;
+    let (m_done, _) = seed_milestone(
+        &db,
+        &s,
+        "Done",
+        "demo",
+        Some(MilestoneDue::Date("2030-01-18".into())),
+    )
+    .await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let ids = sc!(&s, "alpha", |tx| {
+        goals::plan_change(
+            tx,
+            goal,
+            &[new_task("Open task", &[]), new_task("Closing task", &[])],
+            &[],
+        )
+        .await
+    });
+    let (t_open, t_done) = (ids[0], ids[1]);
+    let d_open = sc!(&s, "alpha", |tx| {
+        deadline::bind_at(
+            tx,
+            t_open,
+            m_open,
+            TimeDelta::days(2),
+            TimeDelta::days(1),
+            Some(time("09:00:00")),
+            now,
+        )
+        .await
+        .map_err(|e| panic!("{e}"))
+    });
+    let d_done = sc!(&s, "alpha", |tx| {
+        deadline::bind_at(
+            tx,
+            t_done,
+            m_done,
+            TimeDelta::days(2),
+            TimeDelta::days(1),
+            Some(time("09:00:00")),
+            now,
+        )
+        .await
+        .map_err(|e| panic!("{e}"))
+    });
+    let fid_open = d_open.reminder.unwrap().follow_up_id;
+    let fid_done = d_done.reminder.unwrap().follow_up_id;
+
+    // Close t_done before reminder time.
+    sc!(&s, "alpha", |tx| {
+        goals::plan_change(tx, goal, &[], &[(t_done, "finished early")]).await
+    });
+    ex!(
+        &s,
+        "UPDATE goals.tasks SET state_at = '2030-01-10T00:00:00Z' WHERE task_id = $1",
+        t_done.0
+    );
+
+    let due = instant("2030-01-15T00:00:00Z"); // 2030-01-15 09:00 Asia/Seoul
+    // Dispatcher running before scheduler tick releases neither row.
+    let before = sh!(&s, |tx| {
+        outgoing::dispatch_due(tx, due, "Asia/Seoul", None).await
+    });
+    ok!(before.released.is_empty());
+
+    // Scheduler tick drops t_done's follow-up and fires t_open's follow-up.
+    let ticked = tick::tick(&s, due).await;
+    eq!(ticked.turns.len(), 1);
+
+    let after = sh!(&s, |tx| {
+        outgoing::dispatch_due(tx, due, "Asia/Seoul", None).await
+    });
+    eq!(after.released.len(), 1);
+    let Released::LaterDigest { entries, .. } = &after.released[0] else {
+        panic!("expected LaterDigest, got {:?}", after.released[0]);
+    };
+    eq!(entries.len(), 1);
+    let open_key = scheduler::follow_up_once_key(fid_open, 1);
+    let done_key = scheduler::follow_up_once_key(fid_done, 1);
+    let states: (String, String) = sh!(&s, |tx| {
+        let s_open: String = tx
+            .query_one(
+                "SELECT state FROM public.outgoing WHERE once_key = $1",
+                &[&open_key],
+            )
+            .await?
+            .get(0);
+        let s_done: String = tx
+            .query_one(
+                "SELECT state FROM public.outgoing WHERE once_key = $1",
+                &[&done_key],
+            )
+            .await?
+            .get(0);
+        Ok((s_open, s_done))
+    });
+    eq!(states, ("sent".to_owned(), "dropped".to_owned()));
+}
+
+#[tokio::test]
+async fn elapsed_reminder_does_not_prevent_saving_or_moving_a_future_deadline() {
+    let db = db_init("deadline_past_rem", &["alpha"]);
+    let s = store(&db, 4).await;
+    set_agent_zone(&db, "alpha", "Asia/Seoul").await;
+    let goal = open_goal(&s, "alpha", "Album release", None).await;
+    let (m1, _) = seed_milestone(
+        &db,
+        &s,
+        "Tomorrow",
+        "final_delivery",
+        Some(MilestoneDue::Date("2030-01-18".into())),
+    )
+    .await;
+    let ids = sc!(&s, "alpha", |tx| {
+        goals::plan_change(tx, goal, &[new_task("Short lead", &[])], &[]).await
+    });
+    let task = ids[0];
+    // Reminder for 2030-01-16 due date is 2030-01-15 09:00 KST (00:00Z); bind at 12:00Z (after reminder, before due).
+    let now = instant("2030-01-15T03:00:00Z");
+    let dl = sc!(&s, "alpha", |tx| {
+        deadline::bind_at(
+            tx,
+            task,
+            m1,
+            TimeDelta::days(2),
+            TimeDelta::days(1),
+            Some(time("09:00:00")),
+            now,
+        )
+        .await
+        .map_err(|e| panic!("{e}"))
+    });
+    eq!(
+        dl.due,
+        TaskDue::Date {
+            date: date("2030-01-16"),
+            zone: "Asia/Seoul".into(),
+        }
+    );
+    eq!(dl.reminder, None);
+
+    // Move further out so reminder becomes future -> follow-up is scheduled.
+    let MoveOutcome::Moved(later) = sc!(&s, "alpha", |tx| {
+        deadline::move_due_at(
+            tx,
+            task,
+            TaskDue::Date {
+                date: date("2030-01-20"),
+                zone: "Asia/Seoul".into(),
+            },
+            1,
+            EditOrigin::Person,
+            now,
+        )
+        .await
+        .map_err(|e| panic!("{e}"))
+    }) else {
+        panic!("expected Moved");
+    };
+    let rem = later.reminder.expect("future reminder scheduled");
+    eq!(rem.state, "waiting");
+    eq!(rem.due_at, Some(instant("2030-01-19T00:00:00Z")));
+
+    // Move closer so reminder is elapsed again -> deadline still updates and waiting reminder cancels.
+    let MoveOutcome::Moved(sooner) = sc!(&s, "alpha", |tx| {
+        deadline::move_due_at(
+            tx,
+            task,
+            TaskDue::Date {
+                date: date("2030-01-16"),
+                zone: "Asia/Seoul".into(),
+            },
+            2,
+            EditOrigin::Person,
+            now,
+        )
+        .await
+        .map_err(|e| panic!("{e}"))
+    }) else {
+        panic!("expected Moved");
+    };
+    eq!(
+        sooner.due,
+        TaskDue::Date {
+            date: date("2030-01-16"),
+            zone: "Asia/Seoul".into(),
+        }
+    );
+    eq!(sooner.reminder.as_ref().unwrap().state, "removed");
+    let out_state: String = q1!(
+        &s,
+        "SELECT state FROM public.outgoing WHERE once_key = $1",
+        scheduler::follow_up_once_key(rem.follow_up_id, 1)
+    );
+    eq!(out_state, "dropped");
+}
