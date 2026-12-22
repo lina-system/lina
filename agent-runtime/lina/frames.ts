@@ -130,6 +130,7 @@ export interface ToolResultFrame {
 	text: string;
 	is_error: boolean;
 	note?: string;
+	gate?: boolean;
 }
 export interface VerdictFrame {
 	type: "verdict";
@@ -146,6 +147,11 @@ export interface MaskedFrame {
 /** The core counted the call of the `unasked` frame `id` (lina#844). */
 export interface CountedFrame {
 	type: "counted";
+	id: string;
+}
+/** The core persisted and revalidated gated tool result `id`; the next model request may run. */
+export interface ContinueFrame {
+	type: "continue";
 	id: string;
 }
 /** Core accepted or refused a detached subagent requested by `detach_task`. */
@@ -176,11 +182,12 @@ export type CoreFrame =
 	| { type: "note"; note_id: string; text: string }
 	| { type: "stop" }
 	| RetryFrame
-	| { type: "hold" }
+	| { type: "hold"; hard?: boolean }
 	| ToolResultFrame
 	| VerdictFrame
 	| MaskedFrame
 	| CountedFrame
+	| ContinueFrame
 	| DetachAcceptedFrame
 	| BackgroundResultFrame;
 
@@ -573,8 +580,11 @@ export function parseCoreFrame(line: string): CoreFrame {
 			};
 		}
 		case "stop":
-		case "hold":
 			return { type: frame.type };
+		case "hold": {
+			const hard = opt(frame, "hard", isBool, "a boolean");
+			return { type: "hold", ...(hard !== undefined && { hard }) };
+		}
 		case "retry": {
 			if (frame.images !== undefined && frame.images !== false)
 				throw malformed("retry", `"images" is false when present`);
@@ -592,6 +602,7 @@ export function parseCoreFrame(line: string): CoreFrame {
 				text: str(frame, "text"),
 				is_error: bool(frame, "is_error"),
 				note: opt(frame, "note", isString, "a string"),
+				gate: opt(frame, "gate", isBool, "a boolean"),
 			};
 		case "verdict": {
 			const verdict = str(frame, "verdict");
@@ -608,6 +619,8 @@ export function parseCoreFrame(line: string): CoreFrame {
 			return { type: "masked", id: str(frame, "id"), texts: req(frame, "texts", isStringList, "a list of strings") };
 		case "counted":
 			return { type: "counted", id: str(frame, "id") };
+		case "continue":
+			return { type: "continue", id: str(frame, "id") };
 		case "detach_accepted":
 			return {
 				type: "detach_accepted",

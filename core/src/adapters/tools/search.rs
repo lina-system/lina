@@ -13,7 +13,6 @@ use crate::memory::trust;
 use crate::model::{self, Embed as _, EmbedFor, Embedding, SearchSource};
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
-use crate::talk::Kind;
 
 const DEFAULT_LIMIT: i32 = 10;
 const MAX_LIMIT: i32 = 50;
@@ -120,14 +119,7 @@ impl Line {
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
-    let session = match needs.kind {
-        Kind::Goal => Session::default(),
-        Kind::App => needs
-            .services
-            .running
-            .recall
-            .conversation(needs.conversation),
-    };
+    let session = tools.recall();
     let ctx = (
         needs.turn.agent.clone(),
         needs.turn.id,
@@ -150,8 +142,17 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         None,
         preview,
         ctx,
-        |(agent, turn, store, embed, session), args, _| async move {
-            search(&store, &embed, &agent, SearchSource::Turn(turn), &args, &session).await
+        |(agent, turn, store, embed, session), args, call_id| async move {
+            search(
+                &store,
+                &embed,
+                &agent,
+                SearchSource::Turn(turn),
+                &args,
+                &session,
+                Some(&call_id),
+            )
+            .await
         },
     );
 }
@@ -163,6 +164,7 @@ pub(super) async fn search(
     source: SearchSource,
     args: &Value,
     session: &Session,
+    call_id: Option<&str>,
 ) -> Result<Value, Value> {
     let query = arg_str(args, "query");
     let channel = opt_str(args, "channel");
@@ -172,7 +174,12 @@ pub(super) async fn search(
         .as_i64()
         .map_or(DEFAULT_LIMIT, |n| n.clamp(1, MAX_LIMIT.into()) as i32);
     if channel.is_some() || person.is_some() {
-        return search_channels(store, agent, &terms, channel, person, limit, session).await;
+        let (answer, refs) =
+            search_channels(store, agent, &terms, channel, person, limit, session).await?;
+        if let Some(id) = call_id {
+            session.remember_call(id, refs);
+        }
+        return Ok(answer);
     }
     ensure!(
         !terms.is_empty(),
@@ -210,6 +217,9 @@ pub(super) async fn search(
         Hit::Plain(hit)
     });
     let (answer, refs) = search.pack_with_refs(records, limit, missing, super::RESULT_MAX);
+    if let Some(id) = call_id {
+        session.remember_call(id, refs.clone());
+    }
     let line_ids: Vec<i64> = refs
         .iter()
         .filter_map(|r| r.strip_prefix("line:")?.parse().ok())
@@ -219,12 +229,17 @@ pub(super) async fn search(
             SearchSource::Turn(id) => reads::Target::Turn(id),
             SearchSource::Run(id) => reads::Target::Run(id),
         };
-        store
+        if let Err(err) = store
             .scoped(agent, async |tx| {
                 reads::record_lines(tx, target, "search", &line_ids).await
             })
             .await
-            .map_err(store_err)?;
+        {
+            if let Some(id) = call_id {
+                session.rollback_call(id);
+            }
+            return Err(store_err(err));
+        }
     }
     Ok(crate::permissions::redact::stored_json(&answer))
 }
@@ -448,7 +463,7 @@ async fn search_channels(
     person: Option<&str>,
     limit: i32,
     session: &Session,
-) -> Result<Value, Value> {
+) -> Result<(Value, Vec<String>), Value> {
     let search = session.begin();
     let rows = store
         .scoped(agent, async |tx| {
@@ -466,6 +481,6 @@ async fn search_channels(
             text: row.get(3),
         })
     });
-    let (answer, _) = search.pack_with_refs(records, limit, None, super::RESULT_MAX);
-    Ok(crate::permissions::redact::stored_json(&answer))
+    let (answer, refs) = search.pack_with_refs(records, limit, None, super::RESULT_MAX);
+    Ok((crate::permissions::redact::stored_json(&answer), refs))
 }

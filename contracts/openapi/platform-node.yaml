@@ -529,6 +529,10 @@ components:
         tools: {type: array, items: {type: string}}
         failing: {type: array, items: {type: object, required: [tool, kind], properties: {tool: {type: string}, kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown], default: unknown}, exit_code: {type: integer, nullable: true}, tail: {type: string}}}}
         claims: {type: array, items: {$ref: '#/components/schemas/Held'}}
+        reclaims:
+          type: array
+          description: Cleanup summaries reported over the authenticated node connection. Never submits or changes a run result.
+          items: {$ref: '#/components/schemas/CleanupReport'}
         exited:
           type: array
           description: Include an empty array to advertise exit tracking. List assignments whose worker and process group have exited. Retry until a successful poll. Missing entries never confirm exit.
@@ -580,6 +584,19 @@ components:
         fast_link: {type: boolean}
         hostname: {type: string, description: "The name the machine gives itself; an ssh target naming it or the node's name is one of the person's own machines."}
         os_only: {type: boolean, description: 'When true, the node accepts only tasks whose joined needs explicitly require its OS.'}
+    CleanupReport:
+      type: object
+      additionalProperties: false
+      description: Per-assignment local resource cleanup status reported by a node (lina#1036). Cannot submit a run result.
+      required: [run_id, claim_generation, phase, remaining_ids, reclaimed_bytes, last_checked_at]
+      properties:
+        run_id: {type: string, format: uuid}
+        claim_generation: {type: integer, format: int64, minimum: 0}
+        phase: {type: string, enum: [preparing, active, reclaiming, reclaimed]}
+        remaining_ids: {type: array, items: {type: string}}
+        reclaimed_bytes: {type: integer, minimum: 0}
+        last_checked_at: {type: integer, format: int64}
+        cleanup_error: {type: string, nullable: true}
     Held: {type: object, required: [run, claim], properties: {run: {type: string, format: uuid}, claim: {type: string, format: uuid}}}
     SignIn:
       type: object
@@ -605,6 +622,7 @@ components:
             disk_mib: {type: integer, minimum: 0}
         run: {type: string, format: uuid}
         claim: {type: string, format: uuid}
+        claim_generation: {type: integer, format: int64, minimum: 0, default: 0}
         task: {type: string, format: uuid}
         goal: {type: string, format: uuid}
         tool: {type: string, nullable: true}
@@ -665,6 +683,7 @@ components:
       properties:
         run: {type: string, format: uuid}
         claim: {type: string, format: uuid}
+        claim_generation: {type: integer, format: int64, minimum: 0, default: 0, description: 'Monotonic assignment number for this run (lina#1036).'}
         task: {type: string, format: uuid}
         goal: {type: string, format: uuid, description: 'The goal this run belongs to, attached as the lina.goal owner label on the node (lina#1035).'}
         tool: {type: string}

@@ -23,6 +23,7 @@ use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
 use lina_core::nodes;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
+use lina_core::review::{self, ReviewError};
 use lina_core::scheduler::RoutineChange;
 use lina_core::scheduler::cron::{self as routine, RoutineError};
 use lina_core::serve::{Core, Origin, Owner};
@@ -48,6 +49,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core data report <file> [--before <report>]
        lina-core goals grade <set folder> <runs folder> <output folder>
        lina-core judge check --model <name> [--reasoning-effort <effort>] <set folder> <output folder>
+       lina-core korean eval <set file> [--private] [--json] [--output <file>]
        lina-core library impact <changed path>...
        lina-core library offer <kind of work> [<opened skill>...]
        lina-core library record <results file>
@@ -88,9 +90,11 @@ const USAGE: &str = "usage: lina-core --version
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
-       lina-core voice check --engine <lina-agent-runtime> [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]
+       lina-core voice check --engine <lina-agent-runtime> [--briefing none|before|after] [--briefing-cap <chars>] [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]
        lina-core voice blind prepare [--comparison model|state] [--seed <u64>] <set folder> <replies folder> <output folder>
-       lina-core voice blind score <set folder> <replies folder> <key file> <scores file> <output folder>";
+       lina-core voice blind score <set folder> <replies folder> <key file> <scores file> <output folder>
+       lina-core review validate <set folder>
+       lina-core review score <set folder> <runs file> <output folder>";
 
 const DEFAULT_LARGE_FILES_REGION: &str = "us-east-1";
 const DEFAULT_TOOL_LIMIT: Duration = Duration::from_secs(60);
@@ -158,6 +162,8 @@ enum Error {
     Secrets(#[from] SecretsError),
     #[error(transparent)]
     Grade(#[from] GradeError),
+    #[error(transparent)]
+    Review(#[from] ReviewError),
     #[error(transparent)]
     Voice(#[from] VoiceError),
     #[error(transparent)]
@@ -592,6 +598,54 @@ fn library(args: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+fn korean_eval(args: &[&str]) -> Result<(), Error> {
+    use lina_core::application::evaluation::korean;
+
+    let mut set_path: Option<&str> = None;
+    let mut private = false;
+    let mut json_out = false;
+    let mut output_path: Option<&str> = None;
+    let mut it = args.iter().copied();
+    while let Some(arg) = it.next() {
+        match arg {
+            "--private" => private = true,
+            "--json" => json_out = true,
+            "--output" => output_path = Some(it.next().ok_or(Error::Usage)?),
+            flag if flag.starts_with('-') => return Err(Error::Usage),
+            other if set_path.is_none() => set_path = Some(other),
+            _ => return Err(Error::Usage),
+        }
+    }
+    let path = Path::new(set_path.ok_or(Error::Usage)?);
+    let set = korean::load_set(path, private).map_err(Error::Storage)?;
+    let report = korean::evaluate_korean(&set);
+    let rendered = if private {
+        let rates = report.into_rates_only();
+        if json_out {
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(&rates).map_err(|e| Error::Storage(e.to_string()))?
+            )
+        } else {
+            korean::format_rates_markdown(&rates)
+        }
+    } else if json_out {
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&report).map_err(|e| Error::Storage(e.to_string()))?
+        )
+    } else {
+        korean::format_markdown(&report)
+    };
+    if let Some(out) = output_path {
+        let partial = format!("{out}.partial");
+        std::fs::write(&partial, &rendered)?;
+        std::fs::rename(&partial, out)?;
+    }
+    print!("{rendered}");
+    Ok(())
+}
+
 async fn judge_check(args: &[&str]) -> Result<(), Error> {
     let (mut model, mut effort) = (None, "low");
     let mut folders = Vec::new();
@@ -616,6 +670,29 @@ async fn judge_check(args: &[&str]) -> Result<(), Error> {
         },
     };
     Ok(judge::check(run).await?)
+}
+
+async fn review_validate(args: &[&str]) -> Result<(), Error> {
+    let [set] = args else {
+        return Err(Error::Usage);
+    };
+    let loaded = review::read_set(Path::new(set))?;
+    println!(
+        "{}: valid ({} conditions, {} cases, matched budget {} tokens)",
+        loaded.id,
+        loaded.conditions.len(),
+        loaded.cases.len(),
+        loaded.matched_total_budget_tokens
+    );
+    Ok(())
+}
+
+async fn review_score(args: &[&str]) -> Result<(), Error> {
+    let [set, runs, output] = args else {
+        return Err(Error::Usage);
+    };
+    let _ = review::score_files(Path::new(set), Path::new(runs), Path::new(output))?;
+    Ok(())
 }
 
 async fn voice_blind_prepare(args: &[&str]) -> Result<(), Error> {
@@ -670,12 +747,32 @@ async fn voice_blind_score(args: &[&str]) -> Result<(), Error> {
 
 async fn voice_check(args: &[&str]) -> Result<(), Error> {
     let (mut engine, mut vault_name, mut transcripts, mut all_tools) = (None, None, false, false);
+    let mut briefing = lina_core::memory::briefing::Options::default();
     let mut folders = Vec::new();
     let mut it = args.iter().copied();
     while let Some(arg) = it.next() {
         match arg {
             "--transcripts" => transcripts = true,
             "--all-tools" => all_tools = switch(it.next().ok_or(Error::Usage)?)?,
+            "--briefing" => {
+                briefing.place = match it.next().ok_or(Error::Usage)? {
+                    "none" => lina_core::memory::briefing::Place::None,
+                    "before" => lina_core::memory::briefing::Place::Before,
+                    "after" => lina_core::memory::briefing::Place::After,
+                    _ => return Err(Error::Usage),
+                };
+            }
+            "--briefing-cap" => {
+                let total: usize = it
+                    .next()
+                    .ok_or(Error::Usage)?
+                    .parse()
+                    .map_err(|_| Error::Usage)?;
+                if total == 0 {
+                    return Err(Error::Usage);
+                }
+                briefing.caps = lina_core::memory::briefing::CardCaps::for_total(total);
+            }
             "--secrets" => vault_name = Some(it.next().ok_or(Error::Usage)?),
             "--engine" => engine = Some(it.next().ok_or(Error::Usage)?),
             other => folders.push(other),
@@ -700,6 +797,7 @@ async fn voice_check(args: &[&str]) -> Result<(), Error> {
         all_tools,
         secrets,
         transcripts,
+        briefing,
     };
     Ok(voice::check(run).await?)
 }
@@ -1219,6 +1317,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(people::propose(&mut owner).await?)
         }
         ["judge", "check", args @ ..] => judge_check(args).await,
+        ["korean", "eval", args @ ..] => korean_eval(args),
         ["library", args @ ..] => library(args),
         ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
         ["person", "show"] => person_show(&owner_client().await?).await,
@@ -1253,6 +1352,8 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["intake", "file", agent, flags @ ..] => intake_file(agent, flags).await,
         ["intake", "eval", flags @ ..] => intake_eval(flags).await,
         ["turn", "failure", id] => turn_failure(&owner_client().await?, id).await,
+        ["review", "validate", args @ ..] => review_validate(args).await,
+        ["review", "score", args @ ..] => review_score(args).await,
         ["voice", "blind", "prepare", args @ ..] => voice_blind_prepare(args).await,
         ["voice", "blind", "score", args @ ..] => voice_blind_score(args).await,
         ["voice", "check", args @ ..] => voice_check(args).await,

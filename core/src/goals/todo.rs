@@ -12,6 +12,7 @@ use super::{
     exec, exec_hit, exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
 };
 use crate::outgoing::{self, Attention, NewOutgoing, OutgoingError, OutgoingSync};
+use crate::permissions::ask::todo::{Key, Kind as QuestionKind, prefix as question_prefix};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str = "INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
@@ -21,6 +22,16 @@ const OPEN: &str = "INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, 
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
 const APPROVAL: &str = "UPDATE goals.todos SET approval = $2 WHERE todo_id = $1";
+/// An open clarification card of the conversation is shown (`$1` its question prefix); a secret's card is not one.
+const CARD_OPEN: &str = "SELECT EXISTS (SELECT FROM goals.todos WHERE state = 'open' AND shown_at IS NOT NULL
+    AND starts_with(once_key, $1 || 'clarify:') AND split_part(substr(once_key, length($1) + 9), ':', 2) = '')";
+const NEXT_HELD: &str = "UPDATE goals.todos SET shown_at = now() WHERE todo_id = (
+        SELECT todo_id FROM goals.todos WHERE state = 'open' AND shown_at IS NULL
+            AND starts_with(once_key, $1 || 'clarify:')
+        ORDER BY created_at, todo_id LIMIT 1)
+    RETURNING todo_id, recommend";
+const OPEN_HERE: &str = "SELECT todo_id, once_key, options, recommend, shown_at IS NOT NULL, what, keeper
+    FROM goals.todos WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
 
 macro_rules! due {
     () => {
@@ -315,6 +326,139 @@ pub async fn todo_approval(
 ) -> Result<(), StoreError> {
     exec(tx, APPROVAL, &[&todo.0, approval]).await?;
     outgoing::mark_todo_approval(tx, todo.0).await?;
+    Ok(())
+}
+
+pub struct QuestionCard<'a> {
+    pub prefix: &'a str,
+    pub once_key: &'a str,
+    pub what: &'a str,
+    pub why: &'a str,
+    pub options: &'a [String],
+    pub recommend: &'a str,
+    pub judgement: bool,
+    pub approval: Option<&'a Value>,
+    pub asking: bool,
+    pub secret: bool,
+}
+
+pub struct OpenQuestion {
+    pub todo: TodoId,
+    pub once_key: String,
+    pub options: Vec<String>,
+    pub recommend: String,
+    pub shown: bool,
+    pub what: String,
+    pub keeper: AgentId,
+}
+
+pub async fn open_questions(
+    tx: &Transaction<'_>,
+    prefix: &str,
+) -> Result<Vec<OpenQuestion>, StoreError> {
+    query_map(tx, OPEN_HERE, &[&prefix], |row| OpenQuestion {
+        todo: TodoId(row.get(0)),
+        once_key: row.get(1),
+        options: row.get(2),
+        recommend: row.get(3),
+        shown: row.get(4),
+        what: row.get(5),
+        keeper: AgentId::new(row.get::<_, &str>(6)),
+    })
+    .await
+}
+
+/// Opens a conversation question or approval card, returning its id only when it should be shown now (not held).
+pub async fn question_open(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+    card: QuestionCard<'_>,
+) -> Result<Option<TodoId>, StoreError> {
+    // Under the goals lock, so a question asked at the same time sees this one's card (todo_open).
+    lock(tx).await?;
+    let held = card.asking && query_col(tx, CARD_OPEN, &[&card.prefix]).await?;
+    let new = NewTodo {
+        goal: None,
+        task: None,
+        what: card.what,
+        why: card.why,
+        recommend: card.recommend,
+        material: "",
+        once_key: Some(card.once_key),
+        options: card.options,
+        due: None,
+        judgement: card.judgement,
+        held,
+        opened_by: OpenedBy::Agent,
+    };
+    let Some(todo) = todo_open(tx, keeper, new).await? else {
+        return Ok(None);
+    };
+    if let Some(approval) = card.approval {
+        todo_approval(tx, todo, approval).await?;
+    }
+    if held {
+        return Ok(None);
+    }
+    // Outside the gate the question goes ahead on its recommendation when nobody answers in time (lina#112).
+    if card.approval.is_none() && !card.secret && !card.recommend.is_empty() {
+        todo_wait(tx, todo, SystemTime::now() + question_wait()).await?;
+    }
+    Ok(Some(todo))
+}
+
+async fn record_question_answer(
+    tx: &Transaction<'_>,
+    once_key: &str,
+    made: SystemTime,
+    ended: SystemTime,
+    answer: &str,
+) -> Result<(), StoreError> {
+    if let Some(Key::Question {
+        conversation,
+        content_version,
+        secret,
+        ..
+    }) = Key::parse(once_key)
+    {
+        let stored = secret.is_none().then_some(answer);
+        crate::talk::goals::question_answered(
+            tx,
+            conversation,
+            &content_version,
+            stored,
+            made,
+            ended,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Once a clarification card of a conversation ends, shows the question held behind it, if any, and starts its wait
+/// (lina#112: one question card at a time, and its wait counts from when it is shown).
+async fn show_next(tx: &Transaction<'_>, once_key: &str) -> Result<(), StoreError> {
+    let Some(Key::Question {
+        kind: QuestionKind::Clarify,
+        conversation,
+        secret: None,
+        ..
+    }) = Key::parse(once_key)
+    else {
+        return Ok(());
+    };
+    let questions = question_prefix(conversation);
+    if query_col(tx, CARD_OPEN, &[&questions]).await? {
+        return Ok(());
+    }
+    let Some(row) = tx.query_opt(NEXT_HELD, &[&questions]).await? else {
+        return Ok(());
+    };
+    let (todo, recommend): (Uuid, String) = (row.get(0), row.get(1));
+    if !recommend.is_empty() {
+        todo_wait(tx, TodoId(todo), SystemTime::now() + question_wait()).await?;
+    }
+    crate::talk::goals::point_card(tx, conversation, todo, None).await?;
     Ok(())
 }
 
@@ -674,8 +818,7 @@ async fn close_checked(
         && let Some(words) = answer.filter(|w| !w.is_empty())
         && let Some(once_key) = row.get::<_, Option<&str>>(3)
     {
-        crate::permissions::ask::todo::answered(tx, once_key, row.get(4), row.get(5), words)
-            .await?;
+        record_question_answer(tx, once_key, row.get(4), row.get(5), words).await?;
         super::acts::answered(tx, once_key, words).await?;
         super::outward::answered(tx, once_key, row.get(4), words).await?;
         if let Err(reason) =
@@ -695,7 +838,7 @@ async fn close_checked(
             .await?;
     }
     if let Some(once_key) = row.get::<_, Option<&str>>(3) {
-        crate::permissions::ask::todo::show_next(tx, once_key).await?;
+        show_next(tx, once_key).await?;
     }
     if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
         let goal = GoalId(goal);
@@ -782,9 +925,8 @@ pub async fn todo_default(
     outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
     let (what, recommend): (&str, &str) = (row.get(1), row.get(2));
     if let Some(once_key) = row.get::<_, Option<&str>>(3) {
-        crate::permissions::ask::todo::answered(tx, once_key, row.get(4), row.get(5), recommend)
-            .await?;
-        crate::permissions::ask::todo::show_next(tx, once_key).await?;
+        record_question_answer(tx, once_key, row.get(4), row.get(5), recommend).await?;
+        show_next(tx, once_key).await?;
     }
     let goal = row.get::<_, Option<Uuid>>(0).map(GoalId);
     if let Some(goal) = goal {
@@ -1036,7 +1178,7 @@ const QUESTION_ANSWERED_BEFORE: &str = concat!(
 );
 
 /// The person's answer to a clarification question asked again in the conversation of `prefix` (lina#766), for
-/// [`crate::permissions::ask::todo::answered_before`], which decides which questions may take one.
+/// [`crate::permissions::ask::todo::Todo::can_reuse_answer`], which decides which questions may take one.
 pub async fn question_answered_before(
     tx: &Transaction<'_>,
     prefix: &str,
