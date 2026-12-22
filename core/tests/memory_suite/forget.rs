@@ -1258,6 +1258,157 @@ async fn check_batch_pair(name: &str, pair: impl Fn(i64, i64, String, i64) -> [T
 }
 
 #[tokio::test]
+async fn forget_concurrent_batch_lines_do_not_deadlock() {
+    const PAUSE_KEY: i64 = 91_776;
+    let db = db_init("batch_deadlock", &["a", "b"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let gate = owner(&db).await;
+
+    ex!(
+        c,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('batch-room', '*', 'concept', 'Room', '')"
+    );
+    let line_a: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, who)
+         VALUES ('*', 'batch-room', current_date, 'owner', 'Fact alpha.', 'person:owner')
+         RETURNING line_id"
+    );
+    let line_b: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, who)
+         VALUES ('*', 'batch-room', current_date, 'owner', 'Fact beta.', 'person:owner')
+         RETURNING line_id"
+    );
+    let conv_a = open_conv(&c, "a", "app").await;
+    let conv_b = open_conv(&c, "b", "app").await;
+    let (turn_a, _, _) = insert_turn_msg(
+        &c,
+        conv_a,
+        "a",
+        "running",
+        "a:batch_dl",
+        Some("person:owner"),
+        &format!("Forget line:{line_a} and line:{line_b}."),
+    )
+    .await;
+    let (turn_b, _, _) = insert_turn_msg(
+        &c,
+        conv_b,
+        "b",
+        "running",
+        "b:batch_dl",
+        Some("person:owner"),
+        &format!("Forget line:{line_b}."),
+    )
+    .await;
+
+    let m1_turn = Uuid::new_v4();
+    ex!(
+        c,
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, 'a', $2, 'complete', 'test-model', 'medium')",
+        m1_turn,
+        conv_a
+    );
+    let m1_body = serde_json::json!({
+        "hits": [{"ref": format!("line:{line_a}"), "kind": "line", "excerpt": "Fact alpha."}]
+    })
+    .to_string();
+    ex!(
+        c,
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, scope, content, content_sha256, ts, tool_call_id, tool_name)
+         VALUES ('batch:m1', 'agent', 'a', $1, $1, $2, 'tool', 'agent', $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), now(), 'call_b1', 'search')",
+        conv_a.to_string(),
+        m1_turn,
+        m1_body
+    );
+
+    c.batch_execute(
+        "CREATE FUNCTION public.pause_batch_forget_update() RETURNS trigger
+         LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NEW.uid = 'batch:m1' THEN
+                 PERFORM pg_advisory_lock_shared(91776);
+                 PERFORM pg_advisory_unlock_shared(91776);
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER trg_pause_batch_forget_update
+             AFTER UPDATE ON talk.messages
+             FOR EACH ROW EXECUTE FUNCTION public.pause_batch_forget_update();",
+    )
+    .await
+    .unwrap();
+
+    // Hold the gate so A pauses after forgetting line_a (and holding the scrub advisory lock)
+    // before advancing to line_b; B meanwhile tries to forget line_b.
+    gate.execute("SELECT pg_advisory_lock($1)", &[&PAUSE_KEY])
+        .await
+        .unwrap();
+
+    let s_a = s.clone();
+    let refs_a = vec![TargetRef::Line(line_a), TargetRef::Line(line_b)];
+    let task_a = tokio::spawn(async move {
+        forget::run(&s_a, None, &AgentId::new("a"), turn_a, &refs_a, Scope::Item).await
+    });
+
+    let wait_for_lock = async |want: i64| {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let waiting: i64 = q1!(
+                c,
+                "SELECT count(*)::bigint FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            );
+            if waiting >= want {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {want} lock waiter(s), saw {waiting}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    wait_for_lock(1).await;
+
+    let s_b = s.clone();
+    let refs_b = vec![TargetRef::Line(line_b)];
+    let task_b = tokio::spawn(async move {
+        forget::run(&s_b, None, &AgentId::new("b"), turn_b, &refs_b, Scope::Item).await
+    });
+    wait_for_lock(2).await;
+
+    gate.execute("SELECT pg_advisory_unlock($1)", &[&PAUSE_KEY])
+        .await
+        .unwrap();
+
+    let (res_a, res_b) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(task_a, task_b)
+    })
+    .await
+    .expect("concurrent batch forgets timed out");
+    let out_a = res_a.unwrap().expect("batch forget A failed");
+    let out_b = res_b.unwrap().expect("single forget B failed");
+    assert_eq!(
+        out_a.forgotten,
+        vec![format!("line:{line_a}"), format!("line:{line_b}")]
+    );
+    assert_eq!(out_b.already_forgotten, vec![format!("line:{line_b}")]);
+    assert_eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE line_id = ANY($1)",
+            vec![line_a, line_b]
+        ),
+        0
+    );
+}
+
+#[tokio::test]
 async fn forget_batch_rejects_an_absent_or_private_target_without_disclosing_which() {
     let db = db_init("batch_private", &["a", "b"]);
     let c = owner(&db).await;

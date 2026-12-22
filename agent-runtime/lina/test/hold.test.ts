@@ -262,3 +262,110 @@ describe("round_limit", () => {
 		expect(h.recorder.chatBodies).toHaveLength(4);
 	}, 90_000);
 });
+
+describe("result gate", () => {
+	test("a gated tool_result waits for continue before sending the next model request", async () => {
+		const engine = await open(await makeLayout());
+		h.recorder.script(search, { text: "Done." });
+		engine.send(say("is the build green?"));
+		const tc = await engine.nextOfType("tool_call");
+		engine.send({ ...toolResult(tc.id, "The last build passed."), gate: true });
+		await engine.nextOfType("line");
+		await Bun.sleep(400);
+		expect(h.recorder.chatBodies).toHaveLength(1);
+		engine.send({ type: "continue", id: tc.id });
+		expect(await engine.untilSettled()).toEqual({ type: "settled", says: 1, outcome: "completed" });
+		expect(h.recorder.chatBodies).toHaveLength(2);
+	}, 90_000);
+
+	test("hold releases a gated tool_result without sending the next model request", async () => {
+		const engine = await open(await makeLayout());
+		h.recorder.script(search, { text: "Never sent." });
+		engine.send(say("is the build green?"));
+		const tc = await engine.nextOfType("tool_call");
+		engine.send({ ...toolResult(tc.id, "Stale fact."), gate: true });
+		await engine.nextOfType("line");
+		await Bun.sleep(300);
+		expect(h.recorder.chatBodies).toHaveLength(1);
+		engine.send({ type: "hold" });
+		await engine.nextOfType("held");
+		await Bun.sleep(300);
+		expect(h.recorder.chatBodies).toHaveLength(1);
+	}, 90_000);
+
+	test("hold on a gated tool_result stops continuation even while a background process runs", async () => {
+		const layout = await makeLayout();
+		const engine = await open(layout);
+		h.recorder.script(
+			call("bash", { command: "nohup sh -c 'while [ ! -f go ]; do sleep 0.05; done' >/dev/null 2>&1 &" }),
+			search,
+			{ text: "Never sent." },
+		);
+		engine.send(say("run and search"));
+		const ask = await engine.nextOfType("ask");
+		engine.send({ type: "verdict", id: ask.id, verdict: "allow" });
+		const tc = await engine.nextOfType("tool_call");
+		engine.send({ ...toolResult(tc.id, "Stale fact."), gate: true });
+		await engine.nextOfType("line");
+		await Bun.sleep(300);
+		expect(h.recorder.chatBodies).toHaveLength(2);
+		engine.send({ type: "hold" });
+		try {
+			await engine.nextOfType("held");
+			await Bun.sleep(300);
+			expect(h.recorder.chatBodies).toHaveLength(2);
+		} finally {
+			await fs.writeFile(path.join(layout.project, "go"), "");
+		}
+	}, 90_000);
+
+	test("a hard hold stops continuation immediately even while a background process runs without a result gate", async () => {
+		const layout = await makeLayout();
+		const engine = await open(layout);
+		h.recorder.script(
+			call("bash", { command: "nohup sh -c 'while [ ! -f go ]; do sleep 0.05; done' >/dev/null 2>&1 &" }),
+			search,
+			{ text: "Never sent." },
+		);
+		engine.send(say("run and search"));
+		const ask = await engine.nextOfType("ask");
+		engine.send({ type: "verdict", id: ask.id, verdict: "allow" });
+		const tc = await engine.nextOfType("tool_call");
+		expect(h.recorder.chatBodies).toHaveLength(2);
+		engine.send({ type: "hold", hard: true });
+		engine.send(toolResult(tc.id, "Stale fact."));
+		try {
+			await engine.nextOfType("held");
+			await Bun.sleep(300);
+			expect(h.recorder.chatBodies).toHaveLength(2);
+		} finally {
+			await fs.writeFile(path.join(layout.project, "go"), "");
+		}
+	}, 90_000);
+
+	test("a gated tool_result received while a soft hold is armed still waits for continue", async () => {
+		const layout = await makeLayout();
+		const engine = await open(layout);
+		h.recorder.script(
+			call("bash", { command: "nohup sh -c 'while [ ! -f go ]; do sleep 0.05; done' >/dev/null 2>&1 &" }),
+			search,
+			{ text: "After continue." },
+		);
+		engine.send(say("run and search"));
+		const ask = await engine.nextOfType("ask");
+		engine.send({ type: "verdict", id: ask.id, verdict: "allow" });
+		const tc = await engine.nextOfType("tool_call");
+		try {
+			engine.send({ type: "hold" });
+			engine.send({ ...toolResult(tc.id, "Fresh fact."), gate: true });
+			await engine.nextOfType("line");
+			await Bun.sleep(300);
+			expect(h.recorder.chatBodies).toHaveLength(2);
+			engine.send({ type: "continue", id: tc.id });
+			expect(await engine.untilSettled()).toEqual({ type: "settled", says: 1, outcome: "completed" });
+			expect(h.recorder.chatBodies).toHaveLength(3);
+		} finally {
+			await fs.writeFile(path.join(layout.project, "go"), "");
+		}
+	}, 90_000);
+});

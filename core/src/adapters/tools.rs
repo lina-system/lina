@@ -276,6 +276,7 @@ pub(crate) async fn worker_read(
                 crate::model::SearchSource::Run(run),
                 args,
                 &crate::memory::recall::Session::default(),
+                None,
             )
             .await
         }
@@ -290,6 +291,7 @@ pub(crate) async fn worker_read(
             open::open(
                 &services.store,
                 agent,
+                None,
                 crate::memory::reads::Target::Run(run),
                 None,
                 args,
@@ -316,6 +318,8 @@ pub struct Tools {
     home: PathBuf,
     /// Timeout excludes any pre-call person question wait.
     limit: Duration,
+    /// The recall session shared with `search` so discarded attempts roll back in place.
+    recall: crate::memory::recall::Session,
     /// Ordered by name for deterministic request definitions.
     entries: BTreeMap<String, Entry>,
 }
@@ -326,11 +330,24 @@ impl Tools {
             entries: BTreeMap::new(),
             home,
             limit,
+            recall: crate::memory::recall::Session::default(),
         }
+    }
+
+    pub(crate) fn recall(&self) -> crate::memory::recall::Session {
+        self.recall.clone()
     }
 
     pub(crate) fn host(needs: &Needs<'_>) -> Self {
         let mut t = Self::new(needs.services.home.clone(), needs.services.tool_limit);
+        t.recall = match needs.kind {
+            Kind::Goal => crate::memory::recall::Session::default(),
+            Kind::App => needs
+                .services
+                .running
+                .recall
+                .conversation(needs.conversation),
+        };
         reg!(t, needs; calculate, open, rule, search, todo_open);
         if needs.kind == Kind::Goal
             || needs.services.app_tools == AppTools::All
@@ -629,6 +646,49 @@ mod tests {
                 assert!(desc.contains(phrase), "{label} search description missing {phrase:?}: {desc}");
             }
             assert_eq!(desc.matches("A line is on the page every agent shares or on your own page, and the hit names which.").count(), 1);
+        }
+    }
+
+    #[test]
+    fn goal_prompt_names_only_tools_offered_on_goal_turns() {
+        let home = tmp();
+        std::fs::create_dir_all(&home).unwrap();
+        let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
+        let services = Services {
+            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
+            presend: std::sync::Arc::new(crate::talk::presend::Disabled),
+            refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
+            steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
+            summary_claims: crate::memory::refine::summary::Claims::default(), tool_limit: LIMIT,
+            world_state: std::sync::Arc::new(crate::world::context::Disabled),
+        };
+        let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());
+        let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true, mode: crate::talk::Mode::App };
+        let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let needs = |kind| Needs { agent: &agent, conversation: conv, frames: &frames, kind, role: "", services: &services, turn: &turn, held_outputs: None };
+        let app = Tools::host(&needs(Kind::App));
+        let goal = Tools::host(&needs(Kind::Goal));
+        assert!(app.hosts("remember"));
+        assert!(!goal.hosts("remember"));
+
+        let b = crate::memory::briefing::Briefing::default();
+        let chat = crate::prompt::system("alpha", "Alpha", "Checks", "Alpha is brief.", &b, &[]);
+        for rule in ["report-16", "know-6"] {
+            assert!(chat.lines().any(|line| line.starts_with(&format!("- {rule}:")) && line.contains("`remember`")));
+        }
+        let goal_prompt = crate::prompt::goal_system("alpha", "Alpha", "Checks", "Alpha is brief.", &b, &[]);
+        assert!(!goal_prompt.to_ascii_lowercase().contains("remember"), "goal prompt mentions remember");
+        let plan = goal.engine_tools(Kind::Goal).into_iter().find(|t| t.name == "plan").unwrap();
+        let fields = &plan.parameters["properties"]["add"]["items"]["properties"];
+        // Inline code also includes a skill link and schema/literal words in session.md; `task` is an engine tool.
+        for name in goal_prompt.split('`').skip(1).step_by(2) {
+            if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                || fields.get(name).is_some()
+                || matches!(name, "unslop" | "timeout_secs" | "argv" | "then" | "test" | "branch" | "nonempty_files")
+            {
+                continue;
+            }
+            assert!(goal.hosts(name) || name == "task", "goal prompt names unavailable tool {name}");
         }
     }
 }

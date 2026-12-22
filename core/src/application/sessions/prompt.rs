@@ -49,6 +49,32 @@ pub fn system_with_briefing(
     others: &[Other],
     place: briefing::Place,
 ) -> String {
+    assemble(
+        BASE,
+        agent,
+        display_name,
+        specialty,
+        persona,
+        briefing,
+        others,
+        place,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shares prompt assembly across conversation, briefing placement, and goal turns"
+)]
+fn assemble(
+    base: [&str; 3],
+    agent: &str,
+    display_name: &str,
+    specialty: &str,
+    persona: &str,
+    briefing: &Briefing,
+    others: &[Other],
+    place: briefing::Place,
+) -> String {
     let name = if display_name.is_empty() {
         agent
     } else {
@@ -62,7 +88,7 @@ pub fn system_with_briefing(
     let identity = format!("You are {name}, a LINA agent.{domain}");
     let others = listed(others);
     let agent_parts = [identity.as_str(), others.as_str(), persona.trim()];
-    let base = BASE.iter().map(|p| p.trim());
+    let base = base.iter().map(|p| p.trim());
     let sections = briefing.sections();
     match place {
         briefing::Place::Before => base
@@ -93,9 +119,25 @@ pub fn goal_system(
     briefing: &Briefing,
     others: &[Other],
 ) -> String {
+    // Only a conversation has the owner message that remember requires.
+    let [how, talking, cards] = BASE;
+    let goal_rules = talking
+        .lines()
+        .filter(|line| !line.starts_with("- report-16:") && !line.starts_with("- know-6:"))
+        .collect::<Vec<_>>()
+        .join("\n");
     format!(
         "{}\n\n{}",
-        system(agent, display_name, specialty, persona, briefing, others),
+        assemble(
+            [how, &goal_rules, cards],
+            agent,
+            display_name,
+            specialty,
+            persona,
+            briefing,
+            others,
+            briefing::Place::default(),
+        ),
         GOAL.trim()
     )
 }
@@ -200,6 +242,26 @@ mod tests {
         let prompt = system("a", "Alpha", "", "", &Briefing::default(), &[]);
         assert!(prompt.contains("When a fact has two contested versions, state both versions, name the one you trust with the reason, and open no to-do for the disagreement."),
             "no rule for contested versions");
+    }
+
+    #[test]
+    fn conversation_keeps_remember_rules_and_goal_omits_them() {
+        let b = Briefing::default();
+        let others = [other("b", "Beta", "Handles deliveries.")];
+        let chat = system("a", "Alpha", "Keeps the calendar.", "Alpha answers warmly.", &b, &others);
+        for rule in ["report-16", "know-6"] {
+            assert!(chat.lines().any(|line| line.starts_with(&format!("- {rule}:")) && line.contains("`remember`")),
+                "conversation prompt missing {rule}");
+        }
+        let goal = goal_system("a", "Alpha", "Keeps the calendar.", "Alpha answers warmly.", &b, &others);
+        assert!(!goal.to_ascii_lowercase().contains("remember"), "goal prompt mentions remember");
+        assert!(goal.contains("Promise follow-up only when this turn or work recorded on the goal will carry it out."));
+        let expected_chat = chat
+            .lines()
+            .filter(|line| !line.starts_with("- report-16:") && !line.starts_with("- know-6:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(goal, format!("{expected_chat}\n\n{}", super::GOAL.trim()));
     }
 
     #[test]
