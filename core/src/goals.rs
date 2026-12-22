@@ -34,6 +34,7 @@ mod goal;
 mod grounds;
 pub(crate) mod guidance;
 pub mod handoff;
+pub mod internal_refs;
 pub mod kit;
 pub mod lessons;
 pub mod node_tools;
@@ -66,7 +67,7 @@ pub(crate) mod transfer;
 pub mod verify;
 pub mod worker;
 
-pub(crate) use goal::{goal_link, goal_resume_checked};
+pub(crate) use goal::{goal_link, goal_resume_checked, goal_resume_gate};
 pub(crate) use read::no_node;
 pub(crate) use run::Admission;
 pub(crate) use run::wake;
@@ -99,15 +100,18 @@ pub use drive::{acts_settle, acts_settle_with, go_ahead, show_held};
 pub use end::admit as ends;
 pub use evidence::{TodosChecked, todos_check};
 pub use goal::{
-    AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin, Renamed,
-    StandaloneShellRun, StandaloneShellRunAttempt, Undone, decision_add, goal_area,
-    goal_area_by_person, goal_area_kept, goal_closed, goal_done, goal_done_and_verified,
-    goal_done_by_person, goal_expect, goal_folders, goal_follow, goal_known, goal_open,
-    goal_rename, goal_rename_by_person, goal_resume, goal_set_work_plan, goal_stop, goal_undo_done,
-    goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
+    AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin,
+    PauseStatus, Renamed, StandaloneShellRun, StandaloneShellRunAttempt, Undone, decision_add,
+    goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done, goal_done_and_verified,
+    goal_done_by_person, goal_expect, goal_folders, goal_follow, goal_known, goal_open, goal_pause,
+    goal_rename, goal_rename_by_person, goal_resume, goal_set_work_plan, goal_stop, goal_stop_at,
+    goal_undo_done, goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
 };
 pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
+pub use internal_refs::{
+    FoundRef, RefKind, find_internal_refs, format_refusal, unspoken_internal_refs,
+};
 pub(crate) use outward::blocked_send;
 pub use outward::{OutwardAct, outward_begin, outward_begin_checked};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in, tasks_hold};
@@ -127,11 +131,11 @@ pub(crate) use run::{
     recover_with_contacts, run_round_limit, runs_recover_revoked, take_with_contacts,
 };
 pub use run::{
-    Check, Claimed, End, NewRun, Noted, RunNote, StartedBy, Verdict, Wait, WithSkills, run_cancel,
-    run_cancel_silent, run_check, run_claim, run_claim_without_skills, run_end, run_lost,
-    run_not_handed, run_note, run_notes_hand, run_queue, run_read, run_refused, run_renew,
-    run_take, run_unjoined, run_unstarted, run_verdict, run_waits, runs_recover_quiet,
-    runs_running, runs_with_skills, task_needs_set,
+    Check, Claimed, End, NewRun, Noted, RunNote, StartedBy, Verdict, Wait, WithSkills,
+    confirm_exit_at, run_cancel, run_cancel_at, run_cancel_silent, run_check, run_claim,
+    run_claim_without_skills, run_end, run_lost, run_not_handed, run_note, run_notes_hand,
+    run_queue, run_read, run_refused, run_renew, run_take, run_unjoined, run_unstarted,
+    run_verdict, run_waits, runs_recover_quiet, runs_running, runs_with_skills, task_needs_set,
 };
 pub use stall::{STALL, Stall, runs_stall};
 pub use todo::{

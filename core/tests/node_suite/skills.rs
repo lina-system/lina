@@ -1350,3 +1350,180 @@ async fn rejoin_preserves_task_no_wake_and_work_plan_metadata_when_skills_change
     assert_eq!(needs["work_size"], json!("S"), "{needs}");
     assert_eq!(needs["joined"]["steady"], json!(true), "{needs}");
 }
+
+#[tokio::test]
+async fn an_operations_retry_after_an_upload_refusal_runs_the_same_pinned_check() {
+    use lina_core::{artifacts, goals};
+
+    let c = SkillCtx::new("ops_retry_pinned_check", None).await;
+    for name in [
+        "operations-change",
+        "operations-health",
+        "blast-radius",
+        "principle-make-operations-idempotent",
+        "principle-prove-it-works",
+    ] {
+        c.skill(
+            &format!("{name}/SKILL.md"),
+            &format!("---\nname: {name}\n---\nCheck.\n"),
+        );
+    }
+    let marker = c.home.join("executed");
+    fs::write(&marker, "").unwrap();
+    let script = "operations-health/scripts/check.mjs";
+    let fixture = |label: &str, pass: bool| {
+        let code = u8::from(!pass);
+        let outcome = if pass { "passed" } else { "failed" };
+        format!(
+            r#"import {{appendFileSync}} from 'node:fs';
+            appendFileSync({}, '{label}');
+            console.log(JSON.stringify({{result:'{outcome}'}}));
+            process.exitCode = {code};"#,
+            json!(marker)
+        )
+    };
+    c.skill(script, &fixture("A", true));
+    let node = c.scripted(&c.join("worker").await);
+
+    // Attempt 1: passes the file condition with note.txt, but omits the operations-health artifacts.
+    let opts = TaskOpts {
+        tool: Some("lina-engine"),
+        skills: &["operations-change"],
+        done_when: r#"{"nonempty_files":["note.txt"]}"#,
+        ..Default::default()
+    };
+    let (_, task, run1) = queue_one(&c.store, "operations-change", opts).await;
+    let given1 = &poll_worker(&node).await["run"];
+    assert_eq!(given1["run"], json!(run1.0));
+    let claim1 = goals::Claim(serde_json::from_value(given1["claim"].clone()).unwrap());
+    assert!(
+        artifacts::keep(&c.store, &c.home, run1, claim1, "note.txt", b"ok".to_vec())
+            .await
+            .unwrap()
+    );
+    let end1 = goals::End {
+        cause: "exit",
+        exit_code: Some(0),
+        result: Some("result: done\nstands: Wrote note.\nnext: Read.\nartifacts: note.txt"),
+        head: None,
+    };
+    assert!(
+        shared(&c.store, async |tx| {
+            goals::run_end(tx, run1, claim1, end1).await
+        })
+        .await
+    );
+    goals::verify::one(&c.store, &c.home, run1, None)
+        .await
+        .unwrap();
+    let run_verdict = async |run: RunId| -> (String, String, Option<String>) {
+        shared(&c.store, async |tx| {
+            let r = tx
+                .query_one(
+                    "SELECT state, cause, verified_by FROM goals.runs WHERE run_id = $1",
+                    &[&run.0],
+                )
+                .await?;
+            Ok((r.get(0), r.get(1), r.get(2)))
+        })
+        .await
+    };
+    let (state1, cause1, verified_by1) = run_verdict(run1).await;
+    assert_eq!(state1, "rejected", "{cause1}");
+    assert_eq!(verified_by1.as_deref(), Some("core"), "{cause1}");
+    for missing in ["change.md", "health-before.json", "health-after.json"] {
+        assert!(cause1.contains(missing), "{missing} missing from {cause1}");
+    }
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap(),
+        "",
+        "missing required uploads must refuse before launching the checker"
+    );
+
+    // Attempt 2: retry on the same task with valid uploads runs the same pinned check.
+    let run2 = shared(&c.store, async |tx| {
+        Ok(goals::run_queue(
+            tx,
+            task,
+            goals::NewRun {
+                brief: "retry with required files",
+                started_by: goals::StartedBy::Rule,
+                tool: Some("lina-engine"),
+            },
+        )
+        .await?
+        .expect("retry queued"))
+    })
+    .await;
+    let given2 = &poll_worker(&node).await["run"];
+    assert_eq!(given2["run"], json!(run2.0));
+    let claim2 = goals::Claim(serde_json::from_value(given2["claim"].clone()).unwrap());
+    let (snap1, rev1): (Value, String) = shared(&c.store, async |tx| {
+        let r = tx
+            .query_one(
+                "SELECT kit_checker, started_runtime->>'kit' FROM goals.runs WHERE run_id = $1",
+                &[&run1.0],
+            )
+            .await?;
+        Ok((r.get(0), r.get(1)))
+    })
+    .await;
+    let (snap2, rev2): (Value, String) = shared(&c.store, async |tx| {
+        let r = tx
+            .query_one(
+                "SELECT kit_checker, started_runtime->>'kit' FROM goals.runs WHERE run_id = $1",
+                &[&run2.0],
+            )
+            .await?;
+        Ok((r.get(0), r.get(1)))
+    })
+    .await;
+    assert_eq!(rev2, rev1);
+    assert_eq!(snap2, snap1);
+
+    // Replace the on-disk script after start to verify the retry executes its pinned snapshot.
+    c.skill(script, &fixture("B", false));
+    let health = json!({"taken_at": "2026-12-15T10:00:00+09:00", "checks": [
+        {"service": "web", "check": "http", "healthy": true}
+    ]});
+    let after = json!({"taken_at": "2026-12-15T10:05:00+09:00", "rolled_back": false, "checks": [
+        {"service": "web", "check": "http", "healthy": true}
+    ]});
+    for (name, bytes) in [
+        ("note.txt", b"ok".to_vec()),
+        ("change.md", b"recorded".to_vec()),
+        ("health-before.json", health.to_string().into_bytes()),
+        ("health-after.json", after.to_string().into_bytes()),
+    ] {
+        assert!(
+            artifacts::keep(&c.store, &c.home, run2, claim2, name, bytes)
+                .await
+                .unwrap()
+        );
+    }
+    let end2 = goals::End {
+        cause: "exit",
+        exit_code: Some(0),
+        result: Some(
+            "result: done\nstands: Done.\nnext: Read.\nartifacts: note.txt, change.md, health-before.json, health-after.json",
+        ),
+        head: None,
+    };
+    assert!(
+        shared(&c.store, async |tx| {
+            goals::run_end(tx, run2, claim2, end2).await
+        })
+        .await
+    );
+    goals::verify::one(&c.store, &c.home, run2, None)
+        .await
+        .unwrap();
+    let (state2, cause2, verified_by2) = run_verdict(run2).await;
+    assert_eq!(state2, "proven", "{cause2}");
+    assert_eq!(verified_by2.as_deref(), Some("core"), "{cause2}");
+    assert!(
+        cause2.contains("operations-health/scripts/check.mjs passed"),
+        "{cause2}"
+    );
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "A");
+}

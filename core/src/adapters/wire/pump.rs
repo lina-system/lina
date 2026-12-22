@@ -1,7 +1,7 @@
 //! Engine process I/O loop: starts the engine in its own process group, streams framed lines to/from [`Session`],
 //! and kills and reaps the entire process tree when the session or core shuts down ([`end_engines`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::future;
@@ -18,7 +18,7 @@ use tokio::io::{
 };
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::signal::unix::{Signal as UnixSignal, SignalKind, signal};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 
@@ -252,8 +252,8 @@ pub enum Stop {
 #[rustfmt::skip]
 enum Order {
     Note(uuid::Uuid, String),
-    Say(Words, When, Option<String>), MayEndEmpty, Stop, Retry(Option<bool>), Hold, Counted(String),
-    ToolResult(String, String, bool, Option<String>), Verdict(String, Verdict, Option<String>),
+    Say(Words, When, Option<String>), Steer(Words, uuid::Uuid, oneshot::Sender<()>), MayEndEmpty, Stop, Retry(Option<bool>), Hold(bool), Counted(String), Continue(String),
+    ToolResult(String, String, bool, Option<String>, bool), Verdict(String, Verdict, Option<String>),
     DetachAccepted(String, Option<uuid::Uuid>, Option<String>), BackgroundResult(Vec<BackgroundItem>), End(End),
 }
 
@@ -272,13 +272,21 @@ impl Handle {
     pub fn say(&self, words: impl Into<Words>, when: When, notes: Option<String>) {
         let _ = self.commands.send(Order::Say(words.into(), when, notes));
     }
+    pub fn steer(&self, words: impl Into<Words>, ack: uuid::Uuid) -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.commands.send(Order::Steer(words.into(), ack, tx));
+        rx
+    }
     /// The turn the next `say` opens may end with no words.
     pub fn may_end_empty(&self) { let _ = self.commands.send(Order::MayEndEmpty); }
     pub fn retry(&self) { let _ = self.commands.send(Order::Retry(None)); }
     pub fn retry_without_images(&self) { let _ = self.commands.send(Order::Retry(Some(false))); }
-    pub fn hold(&self) { let _ = self.commands.send(Order::Hold); }
+    pub fn hold(&self) { let _ = self.commands.send(Order::Hold(false)); }
+    pub fn hold_now(&self) { let _ = self.commands.send(Order::Hold(true)); }
     /// Sent on the same queue as `hold`, so a hold for the count that ends the turn reaches the engine first.
     pub fn counted(&self, id: String) { let _ = self.commands.send(Order::Counted(id)); }
+    /// Release the model gate waiting on persisted and revalidated `tool_result` `id`.
+    pub fn continue_result(&self, id: String) { let _ = self.commands.send(Order::Continue(id)); }
     pub fn stop(&self) { self.stop_with(Stop::Whole); }
     pub fn stop_to_sent(&self) { self.stop_with(Stop::ToSent); }
     fn stop_with(&self, stop: Stop) {
@@ -287,7 +295,10 @@ impl Handle {
     }
     pub fn stopped(&self) -> watch::Receiver<Stop> { self.stopped.subscribe() }
     pub fn tool_result(&self, id: impl Into<String>, text: impl Into<String>, is_error: bool, note: Option<String>) {
-        let _ = self.commands.send(Order::ToolResult(id.into(), text.into(), is_error, note));
+        let _ = self.commands.send(Order::ToolResult(id.into(), text.into(), is_error, note, false));
+    }
+    pub fn tool_result_gated(&self, id: impl Into<String>, text: impl Into<String>, is_error: bool, note: Option<String>) {
+        let _ = self.commands.send(Order::ToolResult(id.into(), text.into(), is_error, note, true));
     }
     pub fn verdict(&self, id: impl Into<String>, verdict: Verdict, note: Option<String>) {
         let _ = self.commands.send(Order::Verdict(id.into(), verdict, note));
@@ -640,6 +651,7 @@ async fn run_pump(
     let mut drained: Option<Instant> = None;
     let mut lines = Lines { reader: BufReader::new(stdout), limit: FRAME_LIMIT, line: Vec::new(), complete: false };
     let mut deadline: Option<(Timer, Instant)> = None;
+    let mut awaiting_steers: HashMap<uuid::Uuid, oneshot::Sender<()>> = HashMap::new();
     let end = 'session: loop {
         for act in acts {
             match act {
@@ -647,6 +659,13 @@ async fn run_pump(
                     let mut line = serde_json::to_vec(&frame).expect("frame serializes");
                     line.push(b'\n');
                     let _ = writes.send(line);
+                }
+                Act::Emit(Event::Steered { ack }) => {
+                    if let Some(tx) = awaiting_steers.remove(&ack) {
+                        let _ = tx.send(());
+                    } else {
+                        let _ = reports.send(Report::Event(Event::Steered { ack }));
+                    }
                 }
                 Act::Emit(event) => { let _ = reports.send(Report::Event(event)); }
                 Act::Arm(timer) => {
@@ -671,13 +690,18 @@ async fn run_pump(
             () = reports.closed() => session.hang_up(),
             cmd = commands.recv() => match cmd {
                 Some(Order::Say(w, when, notes)) => session.say(w, when, notes),
+                Some(Order::Steer(w, ack, tx)) => {
+                    awaiting_steers.insert(ack, tx);
+                    session.steer(w, ack)
+                }
                 Some(Order::Note(note_id, text)) => session.turn(super::frame::ToEngine::Note { note_id, text }),
                 Some(Order::MayEndEmpty) => session.may_end_empty(),
                 Some(Order::Stop) => session.stop(),
                 Some(Order::Retry(images)) => session.retry(images),
-                Some(Order::Hold) => session.hold(),
+                Some(Order::Hold(hard)) => if hard { session.hold_now() } else { session.hold() },
                 Some(Order::Counted(id)) => session.counted(id),
-                Some(Order::ToolResult(id, text, err, note)) => session.tool_result(id, text, err, note),
+                Some(Order::Continue(id)) => session.continue_result(id),
+                Some(Order::ToolResult(id, text, err, note, gate)) => session.tool_result_gated(id, text, err, note, gate),
                 Some(Order::Verdict(id, verdict, note)) => session.verdict(id, verdict, note),
                 Some(Order::DetachAccepted(id, job_id, error)) => session.detach_accepted(id, job_id, error),
                 Some(Order::BackgroundResult(items)) => session.background_result(items),
@@ -690,6 +714,7 @@ async fn run_pump(
             }
         };
     };
+    drop(awaiting_steers);
     reap(child, listed, writes, &end, stop_time, sigchld).await;
     drop(place);
     drain(&mut lines, &reports).await;

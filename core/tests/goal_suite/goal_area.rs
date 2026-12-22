@@ -292,7 +292,7 @@ async fn goal_set_refuses_a_change_of_area_when_the_goal_is_not_open() {
         (
             "stop",
             json!({"state": "stopped", "why": "waiting"}),
-            json!({"goal": "stopped"}),
+            json!({"goal": "stopped", "pause": {"wanted": "stopped", "observed": "stopped", "done": true, "pending_runs": 0, "untracked_runs": 0}}),
         ),
         (
             "move",

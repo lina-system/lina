@@ -641,7 +641,7 @@ fn has_closing_backtick_run(
 }
 
 /// Masks quoted spans and inline/fenced code with spaces while preserving UTF-8 byte offsets.
-fn mask_quotes_and_code(text: &str) -> String {
+pub(crate) fn mask_quotes_and_code(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut in_fence = false;
