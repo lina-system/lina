@@ -69,6 +69,7 @@ const KEPT_DECISION: &str = "SELECT EXISTS (SELECT FROM goals.decisions WHERE go
 const KEPT_GROUND: &str = "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND judgement AND what = $3
     AND split_part(once_key, ':', 1) = 'ground' AND split_part(once_key, ':', 2) = ANY($2::uuid[]::text[])";
 const UNCITED: &str = "a decided entry by the person needs the message they said it in: give its id from the digest, or leave message out when it is their message of this turn; a choice they did not say is yours";
+const DROP_UNCITED: &str = "dropping a task by the person needs the message where they withdrew it: give its id from the digest, or leave message out when it is their message of this turn";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -140,6 +141,9 @@ enum AddKind {
 struct Removal {
     task: i32,
     why: String,
+    #[serde(default)]
+    by: By,
+    message: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -244,7 +248,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "drop": {
                 "type": "array",
                 "description": "Planned tasks to drop; a dropped task never runs, and its run on the way is cancelled",
-                "items": obj!({"task": {"type": "integer", "description": "The task's number"}, "why": {"type": "string", "description": "Why it is dropped"}}, "task", "why")
+                "items": obj!({
+                    "task": {"type": "integer", "description": "The task's number"},
+                    "why": {"type": "string", "description": "Why it is dropped"},
+                    "by": {"type": "string", "enum": ["agent", "person"], "description": "agent, the default: your choice. person: the person explicitly withdrew this requirement"},
+                    "message": {"type": "integer", "description": "With by person, the id of the person's message withdrawing it, as the digest gives it; left out, their message of this turn"}
+                }, "task", "why")
             },
             "decided": {
                 "type": "array",
@@ -485,6 +494,23 @@ async fn change(
         }
     }
     let (conv_s, goal_s) = (ctx.conv.to_string(), goal.id.0.to_string());
+    let mut drop_cited = Vec::new();
+    for r in &args.drop {
+        if r.by == By::Agent {
+            drop_cited.push(None);
+            continue;
+        }
+        let message_id = crate::talk::queries::cited_owner_message(
+            tx,
+            goal.agent.as_str(),
+            r.message,
+            ctx.turn,
+            &conv_s,
+            &goal_s,
+        )
+        .await?;
+        drop_cited.push(Some(message_id.ok_or_else(|| err(DROP_UNCITED))?));
+    }
     let mut cited = Vec::new();
     for d in &args.decided {
         if d.by == By::Agent {
@@ -555,12 +581,26 @@ async fn change(
         None => Vec::new(),
     };
     recheck.retain(|n| !revised.contains(n));
+    for (((task_id, why), raw), owner_message_id) in dropped.iter().zip(&args.drop).zip(&drop_cited)
+    {
+        if let Some(msg) = owner_message_id
+            && !revised.contains(&raw.task)
+        {
+            goals::ledger::withdraw_request_for_task(tx, goal.id, *task_id, *msg, why).await?;
+        }
+    }
     let added = goals::plan_change_in(tx, goal.id, add, &dropped, Some(ctx.turn), &[])
         .await
         .map_err(|e| match e {
             goals::DeadlineError::Store(s) => ToolErr::from(s),
             other => ToolErr::Refusal(err(other.to_string())),
         })?;
+    for (task, id) in add.iter().zip(&added) {
+        if task.needs.replaces.is_none() {
+            goals::ledger::sync_added_task(tx, goal.id, *id, &task.title, task.needs.instruction)
+                .await?;
+        }
+    }
     let mut cards = HashMap::new();
     for ((task, taker), id) in add.iter().zip(&takers).zip(&added) {
         if let Some((taker, title, chat)) = taker {

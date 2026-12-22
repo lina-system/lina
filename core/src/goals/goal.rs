@@ -50,7 +50,7 @@ const TO_RECHECK: &str =
     "SELECT n FROM goals.tasks t WHERE goal_id = $1 AND recheck AND state IN ('planned', 'done')
       AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
                       AND newer.needs->>'replaces' = t.n::text) ORDER BY n";
-const STOP: &str = "UPDATE goals.goals SET state = 'stopped', state_why = $2, state_at = coalesce($3::timestamptz, now()), changed_at = coalesce($3::timestamptz, now()), wake_tries = 0
+const STOP: &str = "UPDATE goals.goals SET state = 'stopped', state_why = $2, end_reason = $4, state_at = coalesce($3::timestamptz, now()), changed_at = coalesce($3::timestamptz, now()), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open'";
 const FIRST: &str = "SELECT t.goal_id FROM goals.goals g JOIN goals.tasks t USING (task_id)
     WHERE g.goal_id = $1 AND t.state = 'planned'";
@@ -58,11 +58,12 @@ const PARTS: &str = "SELECT g.goal_id FROM goals.goals g JOIN goals.tasks t USIN
     WHERE t.goal_id = $1 AND t.state = 'planned' AND g.state = 'open' ORDER BY t.n";
 const LIVE_RUNS: &str = "SELECT r.run_id FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND r.state IN ('queued','running') ORDER BY t.n";
-const RESUME: &str = "UPDATE goals.goals SET state = 'open', state_why = '', state_at = now(), changed_at = now(), wake_tries = 0, wakes = 0,
+const RESUME: &str = "UPDATE goals.goals SET state = 'open', state_why = '', end_reason = NULL, state_at = now(), changed_at = now(), wake_tries = 0, wakes = 0,
         limit_reason = NULL, final_turn = NULL
     WHERE goal_id = $1 AND state = 'stopped'";
-const DONE: &str = "UPDATE goals.goals g SET state = 'done', state_why = $3, line = coalesce($2, g.line),
-        state_at = now(), changed_at = now(), wake_tries = 0
+const DONE: &str = "UPDATE goals.goals g SET state = 'done', state_why = $3,
+        end_reason = CASE WHEN $3 = 'person' THEN 'person_ended' ELSE 'completed' END,
+        line = coalesce($2, g.line), state_at = now(), changed_at = now(), wake_tries = 0
     WHERE g.goal_id = $1 AND g.state = 'open'
       AND NOT EXISTS (SELECT FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'planned')
       AND NOT EXISTS (SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
@@ -88,7 +89,7 @@ const UNACCEPT: &str = "UPDATE goals.artifacts a SET accepted_at = NULL
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
     WHERE a.run_id = r.run_id AND g.goal_id = $1 AND a.accepted_at = g.state_at";
 const UNDO: &str =
-    "UPDATE goals.goals SET state = 'open', state_why = '', state_at = now(), changed_at = now(),
+    "UPDATE goals.goals SET state = 'open', state_why = '', end_reason = NULL, state_at = now(), changed_at = now(),
         wake_tries = 0, wakes = 0
     WHERE goal_id = $1";
 const KNOWN: &str = "SELECT FROM goals.goals WHERE goal_id = $1";
@@ -374,7 +375,17 @@ pub async fn goal_pause(
 
 /// Stops an open goal, cancels live runs, recursively stops linked sub-goals, and touches any waiting parent goal.
 pub async fn goal_stop(tx: &Transaction<'_>, goal: GoalId, why: &str) -> Result<bool, StoreError> {
-    goal_stop_at(tx, goal, why, None).await
+    goal_stop_inner(tx, goal, why, None, None).await
+}
+
+/// Stops an open goal with an explicit structured [`super::ledger::EndReason`].
+pub async fn goal_stop_with_reason(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    reason: super::ledger::EndReason,
+    why: &str,
+) -> Result<bool, StoreError> {
+    goal_stop_inner(tx, goal, why, None, Some(reason)).await
 }
 
 pub async fn goal_stop_at(
@@ -383,17 +394,51 @@ pub async fn goal_stop_at(
     why: &str,
     at: Option<SystemTime>,
 ) -> Result<bool, StoreError> {
-    if !lock_exec_event(tx, STOP, &[&goal.0, &why, &at], Kind::Goal, goal.0).await? {
+    goal_stop_inner(tx, goal, why, at, None).await
+}
+
+async fn goal_stop_inner(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    why: &str,
+    at: Option<SystemTime>,
+    reason: Option<super::ledger::EndReason>,
+) -> Result<bool, StoreError> {
+    let reason_str = reason.map(super::ledger::EndReason::as_str);
+    if !lock_exec_event(
+        tx,
+        STOP,
+        &[&goal.0, &why, &at, &reason_str],
+        Kind::Goal,
+        goal.0,
+    )
+    .await?
+    {
         return Ok(false);
     }
     for row in tx.query(LIVE_RUNS, &[&goal.0]).await? {
         run::cancel_at(tx, RunId(row.get(0)), at).await?;
     }
     for row in tx.query(PARTS, &[&goal.0]).await? {
-        Box::pin(goal_stop_at(tx, GoalId(row.get(0)), why, at)).await?;
+        Box::pin(goal_stop_inner(tx, GoalId(row.get(0)), why, at, reason)).await?;
     }
     for row in tx.query(FIRST, &[&goal.0]).await? {
         touch(tx, GoalId(row.get(0))).await?;
+    }
+    if let Some(reason) = reason
+        && reason != super::ledger::EndReason::Completed
+    {
+        let by = match reason {
+            super::ledger::EndReason::ExplicitWithdrawal
+            | super::ledger::EndReason::PersonEnded => super::ledger::EndBy::Person,
+            _ => super::ledger::EndBy::Core,
+        };
+        let note = if why.trim().is_empty() {
+            reason.as_str()
+        } else {
+            why
+        };
+        super::ledger::sync_goal_ended(tx, goal, reason, by, note).await?;
     }
     if why != "person" {
         record_goal_end_outgoing(tx, goal, true).await?;
@@ -433,7 +478,11 @@ pub(crate) async fn goal_resume_checked(
     tx: &Transaction<'_>,
     goal: GoalId,
 ) -> Result<bool, StoreError> {
-    lock_exec_event(tx, RESUME, &[&goal.0], Kind::Goal, goal.0).await
+    let resumed = lock_exec_event(tx, RESUME, &[&goal.0], Kind::Goal, goal.0).await?;
+    if resumed {
+        super::ledger::clear_blocker_for_goal(tx, goal).await?;
+    }
+    Ok(resumed)
 }
 
 pub async fn goal_resume(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
@@ -618,6 +667,12 @@ pub(crate) async fn uncovered(
            AND (t.state = 'dropped' AND t.proof <> '[]'::jsonb OR t.state = 'done' AND t.recheck)
            AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
                            AND newer.needs->>'replaces' = t.n::text)
+           AND NOT EXISTS (SELECT FROM goals.goal_requests q
+                           WHERE q.goal_id = t.goal_id
+                             AND q.task_id = t.task_id
+                             AND q.status = 'withdrawn'
+                             AND q.end_reason = 'explicit_withdrawal'
+                             AND q.end_by = 'person')
          ORDER BY t.n",
             &[&goal.0],
         )
@@ -644,6 +699,12 @@ async fn end(
     failed: &[String],
 ) -> Result<bool, StoreError> {
     lock(tx).await?;
+    if why != "person" {
+        let comparison = super::ledger::compare_for_end(tx, goal).await?;
+        if !comparison.ready {
+            return Ok(false);
+        }
+    }
     let gaps = uncovered(tx, goal).await?;
     let missing;
     let line = if gaps.is_empty() {
@@ -657,11 +718,30 @@ async fn end(
     if !exec_hit(tx, DONE, &[&goal.0, &line, &why]).await? {
         return Ok(false);
     }
+    if why == "person" {
+        super::ledger::mark_request_person_ended(tx, goal).await?;
+    }
+    let end_reason = if why == "person" {
+        super::ledger::EndReason::PersonEnded
+    } else {
+        super::ledger::EndReason::Completed
+    };
+    let end_by = if why == "person" {
+        super::ledger::EndBy::Person
+    } else {
+        super::ledger::EndBy::Agent
+    };
+    let outcome = line
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Goal completed.");
+    super::ledger::sync_goal_ended(tx, goal, end_reason, end_by, outcome).await?;
     exec(tx, RETRO, &[&goal.0, &worked, &failed]).await?;
     super::lessons::record_from_retro(tx, goal, worked, failed).await?;
     event(tx, Kind::Goal, goal.0).await?;
     for row in tx.query(HAND_BACK, &[&goal.0]).await? {
-        emit(tx, Kind::Task, row.get(0), Some(row.get(1))).await?;
+        let parent_task = TaskId(row.get(0));
+        super::ledger::sync_request_evidence_for_linked_goal(tx, parent_task, goal).await?;
+        emit(tx, Kind::Task, parent_task.0, Some(row.get(1))).await?;
     }
     if why != "person" {
         record_goal_end_outgoing(tx, goal, false).await?;
@@ -836,8 +916,16 @@ pub async fn goal_undo_done(tx: &Transaction<'_>, goal: GoalId) -> Result<Undone
     if mark.get(2) {
         return Ok(Undone::Expired);
     }
+    let done_at: SystemTime = tx
+        .query_one(
+            "SELECT state_at FROM goals.goals WHERE goal_id = $1",
+            &[&goal.0],
+        )
+        .await?
+        .get(0);
     exec(tx, UNACCEPT, &[&goal.0]).await?;
     exec(tx, UNDO, &[&goal.0]).await?;
+    super::ledger::restore_after_undo_done(tx, goal, done_at).await?;
     event(tx, Kind::Goal, goal.0).await?;
     Ok(Undone::Open)
 }

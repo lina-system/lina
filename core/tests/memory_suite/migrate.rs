@@ -1926,6 +1926,65 @@ async fn the_memory_inner_notes_migration_preserves_existing_rows_and_forces_rls
 }
 
 #[tokio::test]
+async fn the_goals_request_ledger_migration_backfills_end_reasons_and_last_report_at() {
+    let (store, c) = store_below(&number_of("_goals_request_ledger.sql")).await;
+    let conv_1 = Uuid::new_v4();
+    let conv_2 = Uuid::new_v4();
+    let conv_3 = Uuid::new_v4();
+    let g_agent = Uuid::new_v4();
+    let g_person = Uuid::new_v4();
+    let g_open = Uuid::new_v4();
+    let t_id = Uuid::new_v4();
+    let r_act = Uuid::new_v4();
+    let r_end = Uuid::new_v4();
+    batch! { c, &format!("
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+            ('{conv_1}', 'alpha', 'goal', 'Prompt'),
+            ('{conv_2}', 'alpha', 'goal', 'Prompt'),
+            ('{conv_3}', 'alpha', 'goal', 'Prompt');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state, state_why) VALUES
+            ('{g_agent}', 'alpha', '{conv_1}', 'Agent done', 'd', 'done', ''),
+            ('{g_person}', 'alpha', '{conv_2}', 'Person done', 'd', 'done', 'person'),
+            ('{g_open}', 'alpha', '{conv_3}', 'Open goal', 'd', 'open', '');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief)
+            VALUES ('{t_id}', '{g_open}', 1, 'Task', 'ok', 'other', 'do it');
+        INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, verified_by, activity_at) VALUES
+            ('{r_act}', '{t_id}', 1, 'b', 'plan', 'rejected', 'core', '2026-12-01T10:00:00Z'),
+            ('{r_end}', '{t_id}', 2, 'b', 'plan', 'checking', NULL, '2026-12-01T09:00:00Z');
+        INSERT INTO goals.end_reports (run_id, node_id, claim, generation, digest, state, registered_at)
+            VALUES ('{r_end}', gen_random_uuid(), gen_random_uuid(), 1, 'd', 'recorded', '2026-12-01T11:30:00Z');
+    ") };
+
+    store.migrate("lina");
+
+    let reasons: Vec<(Uuid, Option<String>)> = rows! { c,
+        "SELECT goal_id, end_reason FROM goals.goals WHERE goal_id = ANY($1) ORDER BY title",
+        vec![g_agent, g_person, g_open] => |r| (r.get(0), r.get(1))
+    };
+    eq! {
+        reasons,
+        vec![
+            (g_agent, Some("completed".to_owned())),
+            (g_open, None),
+            (g_person, Some("person_ended".to_owned())),
+        ]
+    };
+    let reports: Vec<(Uuid, String)> = rows! { c,
+        "SELECT run_id, to_char(last_report_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+         FROM goals.runs WHERE run_id = ANY($1) ORDER BY attempt",
+        vec![r_act, r_end] => |r| (r.get(0), r.get(1))
+    };
+    eq! {
+        reports,
+        vec![
+            (r_act, "2026-12-01T10:00:00Z".to_owned()),
+            (r_end, "2026-12-01T11:30:00Z".to_owned()),
+        ]
+    };
+}
+
+#[tokio::test]
 async fn the_goals_task_deadlines_migration_keeps_existing_rows_and_extends_follow_up_targets() {
     let (store, c) = store_below(&number_of("_goals_task_deadlines.sql")).await;
     let conv_id = Uuid::new_v4();

@@ -417,7 +417,10 @@ const MOVE: &str = concat!("UPDATE goals.runs r SET state = $3, state_at = coale
             THEN coalesce($12::timestamptz, now()) + make_interval(secs => $13)
             ELSE r.review_deadline END,
         verification_outcome = coalesce($14, r.verification_outcome),
-        verification_reason = CASE WHEN $14 IS NOT NULL THEN $15 ELSE r.verification_reason END
+        verification_reason = CASE WHEN $14 IS NOT NULL THEN $15 ELSE r.verification_reason END,
+        last_report_at = CASE WHEN $16::boolean
+            THEN greatest(r.last_report_at, coalesce($12::timestamptz, clock_timestamp()))
+            ELSE r.last_report_at END
     FROM goals.tasks t
     WHERE r.run_id = $1 AND r.state = ANY ($2) AND t.task_id = r.task_id
       AND ($9::uuid IS NULL OR r.claim = $9) AND (NOT $10 OR r.lease_until < now())
@@ -632,6 +635,24 @@ const HELD_BACK: &str = "SELECT FROM goals.runs r JOIN goals.tasks t USING (task
 const NOT_HANDED: &str =
     "the core did not record the person's branch on origin at the commit they handed it back at";
 
+fn is_unverified_execution_failure(cause: Option<&str>) -> bool {
+    let Some(c) = cause else { return false };
+    // Never count normal session-review waits ("... needs review ...") as execution failures.
+    if c.contains("needs review") {
+        return false;
+    }
+    [
+        "the run exited with code ",
+        "the run did not exit cleanly",
+        "the run has no exit code",
+        "the run says it is blocked",
+        "RESULT.md is missing or does not parse",
+        "RESULT.md names no files",
+    ]
+    .iter()
+    .any(|needle| c.contains(needle))
+}
+
 /// Every move of a run goes through here. A run that ends with an answer of the person it has not read is not
 /// accepted (lina#1058): the core rejects it, and its follow-up's brief holds the answer. A run of a hand-back the
 /// person still holds never reaches a check or a verdict, whichever way it ends (lina#600): it is cancelled, the branch
@@ -696,6 +717,20 @@ async fn move_run(
         },
         _ => None,
     };
+    let prev: Option<(String, Option<String>, Option<String>)> = tx
+        .query_opt(
+            "SELECT state, unverified_cause, failure_kind FROM goals.runs WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await?
+        .map(|r| (r.get(0), r.get(1), r.get(2)));
+    let prev_recorded_failure = prev.as_ref().is_some_and(|(state, cause, failure)| {
+        state == "unverified"
+            && (failure
+                .as_deref()
+                .is_some_and(|f| f != Cause::Limit.as_str())
+                || is_unverified_execution_failure(cause.as_deref()))
+    });
     let Some(row) = tx
         .query_opt(
             MOVE,
@@ -715,6 +750,7 @@ async fn move_run(
                 &m.review_window_secs,
                 &m.verification_outcome,
                 &m.verification_reason,
+                &m.end.is_some(),
             ],
         )
         .await?
@@ -734,6 +770,32 @@ async fn move_run(
         && (m.verified_by.is_none() || m.verified_by == Some(CORE))
     {
         goals::line_set(tx, row.get(1), cause.line()).await?;
+    }
+    let ledger_failure = match failure {
+        Some(Cause::Limit) => None,
+        Some(cause) => Some(cause),
+        None if m.enters == State::Unverified && is_unverified_execution_failure(m.cause) => {
+            Some(Cause::Other)
+        }
+        None => None,
+    };
+    if let Some(cause) = ledger_failure
+        && unread.is_none()
+        && !(m.enters == State::Rejected && prev_recorded_failure)
+    {
+        let detail = m.cause.unwrap_or_else(|| cause.line());
+        let sig = format!("{}:{}", cause.as_str(), m.cause.unwrap_or("").trim());
+        let blockers = super::ledger::record_failure_for_goal(
+            tx,
+            GoalId(row.get(1)),
+            &sig,
+            cause.as_str(),
+            detail,
+        )
+        .await?;
+        if let Some(reason) = blockers.into_iter().next() {
+            goals::line_set(tx, row.get(1), &reason).await?;
+        }
     }
     Ok(Some(Entered {
         task: TaskId(row.get(0)),
@@ -778,6 +840,17 @@ async fn finish_run(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<boo
         && let Some(goal) = query_opt_col(tx, TASK_DONE, &[&task.0]).await?
     {
         emit(tx, Kind::Task, task.0, Some(goal)).await?;
+    }
+    if matches!(entered.state, State::Proven | State::Accepted) {
+        super::ledger::sync_request_evidence_for_run(tx, run).await?;
+        let goal_id: Uuid = tx
+            .query_one(
+                "SELECT goal_id FROM goals.tasks WHERE task_id = $1",
+                &[&task.0],
+            )
+            .await?
+            .get(0);
+        super::ledger::record_progress_for_goal(tx, GoalId(goal_id)).await?;
     }
     Ok(true)
 }

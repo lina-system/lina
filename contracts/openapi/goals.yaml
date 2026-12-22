@@ -1033,6 +1033,11 @@ components:
           format: int64
           nullable: true
           description: Unix seconds when the done-report review window ends; null when no review window was started.
+        last_report_at:
+          type: integer
+          format: int64
+          nullable: true
+          description: Unix seconds of the latest activity or end report received from this run; null before any report arrives.
         review_objection:
           type: string
           nullable: true

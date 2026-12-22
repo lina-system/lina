@@ -359,6 +359,24 @@ async fn apply_plan_change(
         if !inserted {
             break;
         }
+        if let Some(old_n) = needs.replaces
+            && let Some(old_row) = transaction
+                .query_opt(
+                    "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND n = $2",
+                    &[&goal.0, &old_n],
+                )
+                .await?
+        {
+            super::ledger::sync_replacement_for_task(
+                transaction,
+                goal,
+                TaskId(old_row.get(0)),
+                id,
+                &task.purpose,
+                needs.instruction,
+            )
+            .await?;
+        }
         emit(transaction, Kind::Task, id.0, Some(goal.0)).await?;
         added.push(id);
     }
@@ -366,6 +384,7 @@ async fn apply_plan_change(
         if !exec_hit(transaction, DROP, &[&task.0, &goal.0, why, &turn]).await? {
             continue;
         }
+        super::ledger::mark_request_task_deleted(transaction, *task, why).await?;
         emit(transaction, Kind::Task, task.0, Some(goal.0)).await?;
         for row in transaction.query(LIVE_RUN, &[&task.0]).await? {
             run::cancel(transaction, RunId(row.get(0))).await?;
