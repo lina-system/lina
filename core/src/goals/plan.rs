@@ -172,6 +172,12 @@ pub struct TaskNeeds {
     /// The only files and folders a code task's branch may change, relative to the repository root; any when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
+    /// Marks a `Condition::Url` task as a mutable published result that must be rechecked at delivery (lina#1688).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub at_delivery: bool,
+    /// Latest persisted delivery-time recheck outcome for an `at_delivery` URL task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_check: Option<super::recheck::DeliveryCheck>,
 }
 
 impl TaskNeeds {
@@ -187,6 +193,8 @@ impl TaskNeeds {
             work_size: None,
             no_wake: false,
             paths: Vec::new(),
+            at_delivery: false,
+            delivery_check: None,
         }
     }
 
@@ -202,6 +210,8 @@ impl TaskNeeds {
             work_size: None,
             no_wake: false,
             paths: Vec::new(),
+            at_delivery: false,
+            delivery_check: None,
         })
     }
 
@@ -219,6 +229,8 @@ impl TaskNeeds {
         self.work_size = previous.work_size.clone();
         self.no_wake = previous.no_wake;
         self.paths = previous.paths.clone();
+        self.at_delivery = previous.at_delivery;
+        self.delivery_check = previous.delivery_check.clone();
         self
     }
 }

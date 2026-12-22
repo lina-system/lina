@@ -266,6 +266,7 @@ pub(super) async fn open(
         match target {
             Target::Line(id) => reads::record_lines(tx, receipt, "open", &[id]).await?,
             Target::Span(id) => reads::record_span(tx, receipt, "open", id).await?,
+            Target::Summary(id) => reads::record_summaries(tx, receipt, &[id]).await?,
             _ => {}
         }
         let full_text: String = row.get("text");

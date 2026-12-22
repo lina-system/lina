@@ -529,6 +529,335 @@ async fn the_settings_read_names_the_lina_agent_and_the_person() {
     eq! { (&still.body["lina_agent"], still.body.get("front_agent")), (&json!("beta"), None) };
 }
 
+fn conforms_world(op: &str, status: u16, body: &Value) {
+    static C: OnceLock<Value> = OnceLock::new();
+    let c = C.get_or_init(|| {
+        schema(
+            &serde_norway::from_str(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../contracts/openapi/world.yaml"
+            )))
+            .unwrap(),
+        )
+    });
+    let (m, p) = op.split_once(' ').unwrap();
+    let mut r = &c["paths"][p][m.to_lowercase()]["responses"][status.to_string()];
+    if let Some(name) = r["$ref"].as_str() {
+        r = &c["components"]["responses"][name.strip_prefix("#/components/responses/").unwrap()];
+    }
+    let mut s = r["content"]["application/json"]["schema"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{op} no JSON {status}: {body}"))
+        .clone();
+    s.insert("components".into(), c["components"].clone());
+    if let Err(err) = jsonschema::draft7::new(&Value::Object(s))
+        .unwrap()
+        .validate(body)
+    {
+        panic!("{op} {status}: {body} invalid: {err}");
+    }
+}
+
+#[tokio::test]
+async fn responsibilities_routes_gate_writes_update_settings_etag_and_route_unaddressed_intake() {
+    let app = App::new("settings_responsibilities").await;
+    set_agents(&app.db, &["muse", "beta"]);
+
+    let initial = app.read().await;
+    ok! { initial.body.get("responsibilities").is_none(), "{}", initial.body };
+
+    let list0 = api_req(
+        Method::GET,
+        &app.core,
+        "/responsibilities",
+        Some(TOKEN),
+        None,
+    )
+    .send()
+    .await
+    .unwrap();
+    eq! { list0.status(), 200 };
+    let list0_body: Value = list0.json().await.unwrap();
+    conforms_world("GET /responsibilities", 200, &list0_body);
+    eq! { list0_body, json!({"areas": []}) };
+
+    // Non-owner device cannot mutate responsibilities.
+    let denied = api_req(
+        Method::PUT,
+        &app.core,
+        "/responsibilities",
+        Some(TOKEN),
+        Some(OTHER_ADDRESS),
+    )
+    .json(&json!({"area": "Accounts", "keywords": ["statement"], "agent": "muse"}))
+    .send()
+    .await
+    .unwrap();
+    eq! { denied.status(), 403 };
+
+    // Unaddressed intake without a matching default or lead refuses clearly.
+    let missing = api_req(Method::POST, &app.core, "/intake", Some(TOKEN), Some(OWNER_ADDRESS))
+        .json(&json!({"request_key": "unaddr-none", "agent": "", "source": "owner", "text": "Check October statement"}))
+        .send()
+        .await
+        .unwrap();
+    eq! { missing.status(), 400 };
+
+    // Owner assigns Accounts to muse (first assignment becomes default).
+    let before_put1 = events_after(&app.s, 0).await;
+    let put1 = api_req(
+        Method::PUT,
+        &app.core,
+        "/responsibilities",
+        Some(TOKEN),
+        Some(OWNER_ADDRESS),
+    )
+    .json(&json!({"area": "Accounts", "label": "Accounts", "keywords": ["statement"], "agent": "muse"}))
+    .send()
+    .await
+    .unwrap();
+    eq! { put1.status(), 200 };
+    let put1_body: Value = put1.json().await.unwrap();
+    conforms_world("PUT /responsibilities", 200, &put1_body);
+    eq! { put1_body["default_agent"], "muse" };
+    eq! {
+        events_after(&app.s, 0).await[before_put1.len()..],
+        [("agents".into(), "responsibilities".into(), "muse".into())]
+    };
+
+    // Adding beta with default omitted leaves muse as default.
+    let put2 = api_req(
+        Method::PUT,
+        &app.core,
+        "/responsibilities",
+        Some(TOKEN),
+        Some(OWNER_ADDRESS),
+    )
+    .json(&json!({"area": "accounts", "agent": "beta"}))
+    .send()
+    .await
+    .unwrap();
+    eq! { put2.status(), 200 };
+    let put2_body: Value = put2.json().await.unwrap();
+    conforms_world("PUT /responsibilities", 200, &put2_body);
+    eq! { put2_body["default_agent"], "muse" };
+    eq! { put2_body["agents"], json!(["muse", "beta"]) };
+
+    // GET /settings includes responsibilities and rotates ETag (so PATCH /settings still accepts the fresh ETag).
+    let with_resp = app.read().await;
+    ne! { initial.etag, with_resp.etag };
+    eq! { with_resp.body["responsibilities"][0]["default_agent"], "muse" };
+    eq! { app.patch(with_resp.etag.as_deref(), &json!({"worker": {"default_runner": "claude"}})).await.status, 200 };
+
+    // Unaddressed intake routes to muse.
+    let routed = api_req(Method::POST, &app.core, "/intake", Some(TOKEN), Some(OWNER_ADDRESS))
+        .json(&json!({"request_key": "unaddr-muse", "agent": "", "source": "owner", "text": "Check October statement"}))
+        .send()
+        .await
+        .unwrap();
+    eq! { routed.status(), 200 };
+    let routed_body: Value = routed.json().await.unwrap();
+    eq! { routed_body["agent"], "muse" };
+
+    // Direct one-off, unclear, and non-owner chat messages to beta never change the standing default.
+    let talk_send = async |from: &str, text: &str| {
+        let r = api_req(
+            Method::POST,
+            &app.core,
+            "/agents/beta/talk",
+            Some(TOKEN),
+            Some(from),
+        )
+        .json(&json!({"parts": [{"type": "text", "text": text}]}))
+        .send()
+        .await
+        .unwrap();
+        eq! { r.status(), 200 };
+        let _ = r.bytes().await.unwrap();
+    };
+    talk_send(OWNER_ADDRESS, "Check just this one statement for October.").await;
+    eq! { app.read().await.body["responsibilities"][0]["default_agent"], "muse" };
+    talk_send(OWNER_ADDRESS, "Maybe handle future statements?").await;
+    eq! { app.read().await.body["responsibilities"][0]["default_agent"], "muse" };
+    talk_send(OWNER_ADDRESS, "From now on, muse handles accounts.").await;
+    eq! { app.read().await.body["responsibilities"][0]["default_agent"], "muse" };
+    talk_send(OWNER_ADDRESS, "Use larger text for future statements.").await;
+    eq! { app.read().await.body["responsibilities"][0]["default_agent"], "muse" };
+    talk_send(OTHER_ADDRESS, "Handle future statements from now on.").await;
+    eq! { app.read().await.body["responsibilities"][0]["default_agent"], "muse" };
+
+    // Explicit owner-device standing reassignment in beta's chat updates settings, leaves original words intact,
+    // and routes the next unaddressed statement to beta.
+    let before_chat = events_after(&app.s, 0).await;
+    let reassign = "Handle future statements from now on.";
+    talk_send(OWNER_ADDRESS, reassign).await;
+    let after_chat_reassign = app.read().await;
+    ne! { with_resp.etag, after_chat_reassign.etag };
+    eq! { after_chat_reassign.body["responsibilities"][0]["default_agent"], "beta" };
+    ok! {
+        events_after(&app.s, 0).await[before_chat.len()..]
+            .contains(&("agents".into(), "responsibilities".into(), "beta".into()))
+    };
+    let beta_saved = app
+        .s
+        .scoped(&lina_core::store::AgentId::new("beta"), async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT content FROM talk.messages WHERE agent_id = 'beta' AND role = 'user' AND content LIKE '%future statements from now on%' ORDER BY message_id DESC LIMIT 1",
+                    &[],
+                )
+                .await?
+                .get::<_, String>(0))
+        })
+        .await
+        .unwrap();
+    ok! { beta_saved.ends_with(reassign), "{beta_saved}" };
+
+    // Reset default back to muse via PUT, then promote beta via PUT to verify both paths agree.
+    let reset = api_req(
+        Method::PUT,
+        &app.core,
+        "/responsibilities",
+        Some(TOKEN),
+        Some(OWNER_ADDRESS),
+    )
+    .json(&json!({"area": "accounts", "agent": "muse", "default": true}))
+    .send()
+    .await
+    .unwrap();
+    eq! { reset.status(), 200 };
+    eq! { app.read().await.body["responsibilities"][0]["default_agent"], "muse" };
+
+    // Overlapping retry whose preparation finished before the winner committed must not
+    // overwrite a newer default once commit_prepared acquires lock_request_key and sees it.
+    let dup_id = uuid::Uuid::new_v4();
+    let dup_key = format!("talk:beta:{dup_id}");
+    let (mut blocker, blocker_conn) =
+        tokio_postgres::connect(&app.db.owner_dsn(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+    tokio::spawn(async move {
+        let _ = blocker_conn.await;
+    });
+    let (probe, probe_conn) = tokio_postgres::connect(&app.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        let _ = probe_conn.await;
+    });
+    let blocker_tx = blocker.transaction().await.unwrap();
+    blocker_tx
+        .execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            &[&dup_key],
+        )
+        .await
+        .unwrap();
+    let dup_req = api_req(
+        Method::POST,
+        &app.core,
+        "/agents/beta/talk",
+        Some(TOKEN),
+        Some(OWNER_ADDRESS),
+    )
+    .json(&json!({"id": dup_id, "parts": [{"type": "text", "text": reassign}]}));
+    let dup_task = tokio::spawn(async move {
+        let r = dup_req.send().await.unwrap();
+        eq! { r.status(), 200 };
+        let _ = r.bytes().await.unwrap();
+    });
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let waiting: bool = probe
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if waiting {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "overlapping retry never reached lock_request_key"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    blocker_tx
+        .execute(
+            "INSERT INTO public.intake_decisions (request_key, agent, source, speaker_kind, route, decided_by, timeline_line)
+             VALUES ($1, 'beta', 'owner', 'owner', 'pass', 'rule:pass', 'winner')",
+            &[&dup_key],
+        )
+        .await
+        .unwrap();
+    blocker_tx.commit().await.unwrap();
+    dup_task.await.unwrap();
+    eq! { app.read().await.body["responsibilities"][0]["default_agent"], "muse" };
+
+    // Promoting beta makes beta default and updates GET /settings.
+    let put3 = api_req(
+        Method::PUT,
+        &app.core,
+        "/responsibilities",
+        Some(TOKEN),
+        Some(OWNER_ADDRESS),
+    )
+    .json(&json!({"area": "accounts", "agent": "beta", "default": true}))
+    .send()
+    .await
+    .unwrap();
+    eq! { put3.status(), 200 };
+    let put3_body: Value = put3.json().await.unwrap();
+    eq! { put3_body["default_agent"], "beta" };
+    let after_promote = app.read().await;
+    ne! { with_resp.etag, after_promote.etag };
+    eq! { after_promote.body["responsibilities"][0]["default_agent"], "beta" };
+
+    let routed2 = api_req(Method::POST, &app.core, "/intake", Some(TOKEN), Some(OWNER_ADDRESS))
+        .json(&json!({"request_key": "unaddr-beta", "agent": "", "source": "owner", "text": "Check November statement"}))
+        .send()
+        .await
+        .unwrap();
+    eq! { routed2.status(), 200 };
+    let routed2_body: Value = routed2.json().await.unwrap();
+    eq! { routed2_body["agent"], "beta" };
+
+    // Non-owner cannot delete; owner deletes and GET /settings updates.
+    let del_denied = api_req(
+        Method::DELETE,
+        &app.core,
+        "/responsibilities?area=accounts&agent=beta",
+        Some(TOKEN),
+        Some(OTHER_ADDRESS),
+    )
+    .send()
+    .await
+    .unwrap();
+    eq! { del_denied.status(), 403 };
+    let before_del = events_after(&app.s, 0).await;
+    let del_ok = api_req(
+        Method::DELETE,
+        &app.core,
+        "/responsibilities?area=accounts&agent=beta",
+        Some(TOKEN),
+        Some(OWNER_ADDRESS),
+    )
+    .send()
+    .await
+    .unwrap();
+    eq! { del_ok.status(), 200 };
+    let del_body: Value = del_ok.json().await.unwrap();
+    conforms_world("DELETE /responsibilities", 200, &del_body);
+    eq! { del_body, json!({"ok": true, "removed": true}) };
+    ok! {
+        events_after(&app.s, 0).await[before_del.len()..]
+            .contains(&("agents".into(), "responsibilities".into(), "beta".into()))
+    };
+}
+
 #[tokio::test]
 async fn kit_settings_save_reset_rollback_and_reject_capabilities_or_non_owner() {
     let app = App::new("settings_kits").await;

@@ -131,6 +131,7 @@ impl Boundary for BondReplyBoundary {
             let asker = Asker {
                 agent: Some(&turn.agent),
                 turn: Some(turn.turn_id),
+                goal: None,
             };
             let ruling = self.judge.decide(&case, asker).await;
             // Fixed default on `bond_reply` is "ok", so only an authentic judge verdict may pass.

@@ -56,7 +56,31 @@ pub enum Derived {
         content: String,
         failed: bool,
         found: Option<Found>,
+        cutoff: Option<Value>,
     },
+}
+
+fn cutoff_provenance(details: &Value) -> Option<Value> {
+    let mut map = serde_json::Map::new();
+    if let Some(source) = details["source"].as_str()
+        && matches!(
+            source,
+            "cutoff"
+                | "assistant_stop_error"
+                | "assistant_stop_aborted"
+                | "assistant_stop_skipped"
+                | "assistant_stop_length"
+                | "interrupt_skipped"
+        )
+    {
+        map.insert("source".into(), Value::String(source.to_owned()));
+    }
+    for key in ["synthetic", "__synthetic", "__interrupted"] {
+        if details[key] == true {
+            map.insert(key.into(), Value::Bool(true));
+        }
+    }
+    (!map.is_empty()).then_some(Value::Object(map))
 }
 
 /// The most pages a step keeps of what it found, and of each page's title and address.
@@ -158,7 +182,8 @@ pub fn derive(line: &str, cut: Option<Cut>) -> Vec<Derived> {
             let (Some(call_id), Some(name)) = (msg["toolCallId"].as_str(), msg["toolName"].as_str()) else { return Vec::new(); };
             let failed = msg["isError"].as_bool().unwrap_or(false);
             let found = if failed { None } else { found(name, &msg["details"]) };
-            vec![Derived::Tool { id: id.to_owned(), call_id: call_id.to_owned(), name: name.to_owned(), content, failed, found }]
+            let cutoff = cutoff_provenance(&msg["details"]);
+            vec![Derived::Tool { id: id.to_owned(), call_id: call_id.to_owned(), name: name.to_owned(), content, failed, found, cutoff }]
         }
         _ => Vec::new(),
     }
@@ -284,10 +309,13 @@ pub(crate) async fn derived(tx: &Transaction<'_>, session: &Conversation, rows: 
                     lists::sent(tx, &session.agent, session.id, turn, shown).await?;
                 }
             }
-            (Derived::Tool { id, call_id, name, content, failed, found }, _) => {
+            (Derived::Tool { id, call_id, name, content, failed, found, cutoff }, _) => {
                 let u = row_uid(&id, 0);
-                let native = (failed || found.is_some()).then(|| {
-                    let mut native = serde_json::Map::new();
+                let native = (failed || found.is_some() || cutoff.is_some()).then(|| {
+                    let mut native = match cutoff {
+                        Some(Value::Object(map)) => map,
+                        _ => serde_json::Map::new(),
+                    };
                     if failed { native.insert("failed".into(), Value::Bool(true)); }
                     if let Some(found) = found { native.insert("found".into(), serde_json::json!(found)); }
                     Json(Value::Object(native))
@@ -405,4 +433,63 @@ pub(crate) async fn read_from(
     let base = i64::try_from(base).expect("a journal offset fits in a database sequence");
     let rows = tx.query(READ, &[&session.id, &base]).await?;
     Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+/// Non-outcome tool evidence already recorded in `talk.messages` for a turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ToolEvidence {
+    Failed(String),
+    HasResult,
+    None,
+}
+
+// Mirrors 0291_routine_quiet_drafts.sql's lateral match so retried call ids resolve to their latest call.
+const TOOL_EVIDENCE: &str = "SELECT call.name,
+        coalesce((result.native ->> 'failed')::boolean, false) AS failed
+    FROM talk.messages AS made
+        CROSS JOIN LATERAL jsonb_array_elements(made.tool_calls) WITH ORDINALITY AS c (value, n)
+        CROSS JOIN LATERAL (SELECT c.value ->> 'id' AS id, c.value -> 'function' ->> 'name' AS name) AS call
+        LEFT JOIN LATERAL (SELECT t.message_id, t.native FROM talk.messages AS t
+            WHERE t.turn_id = $1 AND t.role = 'tool' AND t.tool_call_id = call.id
+                AND t.message_id > made.message_id
+                AND NOT EXISTS (SELECT FROM talk.messages AS again
+                    WHERE again.turn_id = $1 AND again.role = 'assistant'
+                        AND again.message_id > made.message_id AND again.message_id < t.message_id
+                        AND again.tool_calls @> jsonb_build_array(jsonb_build_object('id', call.id)))
+            ORDER BY t.message_id LIMIT 1) AS result ON true
+    WHERE made.turn_id = $1 AND made.role = 'assistant' AND jsonb_typeof(made.tool_calls) = 'array'
+        AND call.name IS DISTINCT FROM 'routine_no_update'
+        AND call.name IS DISTINCT FROM 'routine_report_failure'
+        AND call.name IS DISTINCT FROM 'monitor_report_reading'
+        AND result.message_id IS NOT NULL
+    ORDER BY failed DESC, made.message_id, c.n
+    LIMIT 1";
+
+fn safe_tool_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && name.len() <= 64
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+pub(crate) async fn tool_evidence(
+    tx: &Transaction<'_>,
+    turn: Uuid,
+) -> Result<ToolEvidence, StoreError> {
+    let Some(row) = tx.query_opt(TOOL_EVIDENCE, &[&turn]).await? else {
+        return Ok(ToolEvidence::None);
+    };
+    let failed: bool = row.get(1);
+    if !failed {
+        return Ok(ToolEvidence::HasResult);
+    }
+    let name: Option<&str> = row.get(0);
+    let subject = match name {
+        Some(n) if safe_tool_name(n) => format!("The {n} call"),
+        _ => "A call".to_owned(),
+    };
+    Ok(ToolEvidence::Failed(format!("{subject} failed.")))
 }

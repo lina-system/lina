@@ -857,3 +857,232 @@ async fn pre_0276_ambiguous_same_day_revision_is_not_misattributed() {
         .get(0);
     assert_eq!(persisted_rules, json!([]));
 }
+
+#[tokio::test]
+async fn compacting_turn_goal_wake_fixture_and_open_sum_record_summary_receipts_until_forgotten() {
+    let db = alpha_db("talk_reads_summaries");
+    let h = home("talk_reads_summaries");
+    let window: i32 = 4_000;
+    db_exec(
+        &db,
+        "UPDATE world.agents SET context_window = $1 WHERE agent_id = 'alpha'",
+        &[&window],
+    )
+    .await;
+    db_exec(
+        &db,
+        "INSERT INTO world.agents (agent_id, model) VALUES ('beta', 'test-model')",
+        &[],
+    )
+    .await;
+    let own = owner(&db).await;
+    let app_store = store(&db).await;
+    let alpha_id = AgentId::new("alpha");
+
+    let words: Vec<String> = (1..700_u64)
+        .map(|n| format!("s{:06x}", n * 2_654_435_761 % 0xff_ffff))
+        .collect();
+    let oldest = format!("I noted the apricot jam. {}", words.join(" "));
+    let mut step = 0usize;
+    let m = Magpie::answering(move |_req| {
+        step += 1;
+        match step {
+            1 => Reply::Stream(vec![oldest.clone()], Some(usage(500, 3))),
+            2 => Reply::Stream(vec!["Second answer.".to_owned()], Some(usage(3_500, 3))),
+            3 => says("The person mentioned apricot jam and the agent noted it."),
+            _ => Reply::Stream(vec!["After compaction.".to_owned()], Some(usage(500, 3))),
+        }
+    });
+    let core = core_at(&db, &m, &h);
+    done(&say(&core, "Remember the apricot jam.").await);
+    done(&say(&core, "Second turn.").await);
+    // Turn 3 starts at prompt_tokens >= 3/4 * window, triggers compaction, and places the leaf summary.
+    done(&say(&core, "Third turn.").await);
+    drop(core);
+
+    let (summary_id, turn1_msg_id, compact_turn): (i64, i64, Uuid) = {
+        let sid: i64 = own
+            .query_one("SELECT summary_id FROM memory.summaries", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let turns: Vec<Uuid> = own
+            .query(
+                "SELECT t.turn_id FROM talk.turns t JOIN talk.conversations c USING (conversation_id)
+                 WHERE c.kind = 'app' ORDER BY t.seq",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        assert_eq!(turns.len(), 3);
+        let mid: i64 = own
+            .query_one(
+                "SELECT message_id FROM talk.messages WHERE turn_id = $1 AND role = 'user' LIMIT 1",
+                &[&turns[0]],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        (sid, mid, turns[2])
+    };
+
+    // Compacting turn recorded exactly one summary receipt.
+    let compact_receipts: Vec<i64> = own
+        .query(
+            "SELECT summary_id FROM memory.reads WHERE turn_id = $1 AND via = 'summary'",
+            &[&compact_turn],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(compact_receipts, vec![summary_id]);
+
+    // Keep an unrelated skill receipt on the compacting turn to ensure forget leaves it intact.
+    app_store
+        .scoped(&alpha_id, async |tx| {
+            reads::record_skill(tx, reads::Target::Turn(compact_turn), "notes", "v1").await
+        })
+        .await
+        .unwrap();
+
+    // Seed a second agent's summary so record_summaries proves cross-agent rows are skipped.
+    let beta_conv = Uuid::new_v4();
+    let beta_turn = Uuid::new_v4();
+    own.execute(
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+         VALUES ($1, 'beta', 'app', 'Beta')",
+        &[&beta_conv],
+    )
+    .await
+    .unwrap();
+    let beta_seq: i64 = own
+        .query_one(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, 'beta', $2, 'complete', 'test-model', 'medium') RETURNING seq",
+            &[&beta_turn, &beta_conv],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    own.execute(
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts, turn_id)
+         VALUES ('beta:m1', 'agent', 'beta', 's', 'user', 'owner', 'owner', 'agent', 'Beta secret.', 'bx', now(), $1)",
+        &[&beta_turn],
+    )
+    .await
+    .unwrap();
+    let beta_summary: i64 = own
+        .query_one(
+            "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+             VALUES ('beta', $1, 0, $2, $2, 'Beta summary.') RETURNING summary_id",
+            &[&beta_conv, &beta_seq],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    // Goal-wake fixture (until #1931 adds summaries to the goal digest).
+    let goal_conv = Uuid::new_v4();
+    let goal_turn = Uuid::new_v4();
+    own.execute(
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+         VALUES ($1, 'alpha', 'goal', 'Goal')",
+        &[&goal_conv],
+    )
+    .await
+    .unwrap();
+    own.execute(
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, 'alpha', $2, 'complete', 'test-model', 'medium')",
+        &[&goal_turn, &goal_conv],
+    )
+    .await
+    .unwrap();
+    app_store
+        .scoped(&alpha_id, async |tx| {
+            reads::record_summaries(
+                tx,
+                reads::Target::Turn(goal_turn),
+                &[summary_id, summary_id, beta_summary],
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    let goal_receipts: Vec<i64> = own
+        .query(
+            "SELECT summary_id FROM memory.reads WHERE turn_id = $1 AND via = 'summary'",
+            &[&goal_turn],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(goal_receipts, vec![summary_id]);
+
+    // Opening sum:<id> twice leaves one summary receipt; opening another agent's sum leaves none.
+    let m2 = Magpie::start(rs! {
+        rcalls! {
+            "c_open_1" => open {"ref": format!("sum:{summary_id}")};
+            "c_open_2" => open {"ref": format!("sum:{summary_id}")};
+            "c_open_other" => open {"ref": format!("sum:{beta_summary}")};
+        },
+        says("Opened the summary.")
+    });
+    let core2 = core_at(&db, &m2, &h);
+    done(&say(&core2, "Open that summary.").await);
+    let open_turn: Uuid = own
+        .query_one(
+            "SELECT t.turn_id FROM talk.turns t JOIN talk.conversations c USING (conversation_id)
+             WHERE c.kind = 'app' AND c.agent_id = 'alpha' ORDER BY t.seq DESC LIMIT 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let open_receipts: Vec<i64> = own
+        .query(
+            "SELECT summary_id FROM memory.reads WHERE turn_id = $1 AND via = 'summary'",
+            &[&open_turn],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(open_receipts, vec![summary_id]);
+
+    // Forgetting turn 1's message withdraws the summary and removes all three turns' summary receipts.
+    own.execute(
+        "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
+        &[&turn1_msg_id],
+    )
+    .await
+    .unwrap();
+    let remaining_summaries: i64 = own
+        .query_one(
+            "SELECT count(*) FROM memory.reads WHERE summary_id = $1",
+            &[&summary_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(remaining_summaries, 0);
+    let remaining_compact: Vec<String> = own
+        .query(
+            "SELECT via FROM memory.reads WHERE turn_id = $1 ORDER BY via",
+            &[&compact_turn],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(remaining_compact, vec!["skill"]);
+}
