@@ -77,7 +77,7 @@ async fn work(d: &Desk, instruction: Uuid, worker: &str) -> (TaskId, RunId, Clai
     let mut review = new_task("Write the review", &[]);
     review.done_when = json!({"nonempty_files":["notes.md", "other.md"]}).to_string();
     let tasks = [review];
-    let task = sh! { &d.s, |tx| goals::plan_change_in(tx, d.goal, &tasks, &[], Some(instruction)).await }
+    let task = sh! { &d.s, |tx| goals::plan_change_in(tx, d.goal, &tasks, &[], Some(instruction), &[]).await.map_err(|e| match e { goals::DeadlineError::Store(s) => s, other => panic!("{other}") }) }
         [0];
     let run = queue(&d.s, task, None).await.unwrap();
     sc! { &d.s, worker, |tx| {
@@ -127,8 +127,7 @@ async fn code_outputs_stay_visible_without_a_desk_commit_in_items_and_outcomes()
         base: None,
     };
     let tasks = [code, new_task("Write the notes", &[])];
-    let ids =
-        sh! { &d.s, |tx| goals::plan_change_in(tx, d.goal, &tasks, &[], Some(instruction)).await };
+    let ids = sh! { &d.s, |tx| goals::plan_change_in(tx, d.goal, &tasks, &[], Some(instruction), &[]).await.map_err(|e| match e { goals::DeadlineError::Store(s) => s, other => panic!("{other}") }) };
     for &task in &ids {
         let run = queue(&d.s, task, None).await.unwrap();
         ex! { &d.s, "INSERT INTO goals.artifacts (run_id, name, sha256, bytes)

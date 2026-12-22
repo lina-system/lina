@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
 use serde_json::json;
@@ -84,8 +84,11 @@ const NO_WAKE_SETTLE: &str = "SELECT
             ORDER BY r.state_at DESC, r.attempt DESC LIMIT 1
         ) AS proven_line";
 
+/// How often parked open goals are re-verified in one set-based query to catch lost event ranges.
+const RECONCILE_EVERY: Duration = Duration::from_secs(30);
+const MAX_EVENT_SEQ: &str = "SELECT coalesce(max(seq), 0)::bigint FROM public.events";
 const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state, task_id FROM goals.goals
-    WHERE state = 'open' OR (state = 'stopped' AND goal_id = ANY($1)) ORDER BY created_at, goal_id";
+    WHERE (state = 'open' AND NOT (goal_id = ANY($2))) OR (state = 'stopped' AND goal_id = ANY($1)) ORDER BY created_at, goal_id";
 const CHANGED: &str = "WITH changes AS (
         SELECT kind, id::uuid AS id FROM public.events WHERE seq > $1 AND seq <= $2
         AND source = 'goals' AND kind IN ('goal','task','run','act','todo'))
@@ -99,17 +102,104 @@ const CHANGED: &str = "WITH changes AS (
     UNION SELECT t.goal_id FROM changes c JOIN goals.acts a ON a.act_id = c.id
         JOIN goals.tasks t USING (task_id) WHERE c.kind = 'act'
     UNION SELECT w.goal_id FROM changes c JOIN goals.todos w ON w.todo_id = c.id
-        WHERE c.kind = 'todo' AND w.goal_id IS NOT NULL";
+        WHERE c.kind = 'todo' AND w.goal_id IS NOT NULL
+    UNION SELECT t.goal_id FROM changes c JOIN goals.todos w ON w.todo_id = c.id
+        JOIN goals.tasks t ON t.task_id = w.task_id WHERE c.kind = 'todo' AND w.task_id IS NOT NULL";
 const SPOKEN: &str =
     "SELECT DISTINCT id FROM public.events WHERE source = 'talk' AND seq > $1 AND seq <= $2";
 const QUESTIONS_ON_START: &str = "SELECT DISTINCT goal_id FROM goals.todos
     WHERE goal_id IS NOT NULL AND state IN ('open', 'done')";
+/// Set-based eligibility check and state fingerprint shared by parking a single goal and periodic reconciliation.
+const GOAL_STAMPS: &str = "WITH todos AS (
+        SELECT coalesce(w.goal_id, t.goal_id) AS gid,
+               bool_or(w.goal_id IS NOT NULL AND w.state = 'open' AND NOT goals.went_ahead(w.todo_id)) AS has_open_wait,
+               jsonb_agg(jsonb_build_array(
+                   w.todo_id, w.state, w.ended_by, w.answer_source,
+                   extract(epoch FROM w.state_at)::text, w.task_id, w.goal_id, goals.went_ahead(w.todo_id)
+               ) ORDER BY w.todo_id) AS sig
+        FROM goals.todos w
+        LEFT JOIN goals.tasks t ON w.goal_id IS NULL AND t.task_id = w.task_id
+        WHERE w.goal_id = ANY($1) OR (w.goal_id IS NULL AND t.goal_id = ANY($1))
+        GROUP BY coalesce(w.goal_id, t.goal_id)
+    ), tasks AS (
+        SELECT t.goal_id AS gid,
+               jsonb_agg(jsonb_build_array(
+                   t.task_id, t.state, extract(epoch FROM t.state_at)::text, t.doer,
+                   t.branch_holder, t.after, t.held_by, t.tool, t.needs, l.goal_id, l.state
+               ) ORDER BY t.task_id, l.goal_id NULLS FIRST) AS sig
+        FROM goals.tasks t
+        LEFT JOIN goals.goals l ON l.task_id = t.task_id
+        WHERE t.goal_id = ANY($1)
+        GROUP BY t.goal_id
+    ), runs AS (
+        SELECT t.goal_id AS gid,
+               bool_or(r.state IN ('queued', 'running', 'checking', 'unverified')) AS has_live_run,
+               jsonb_agg(jsonb_build_array(
+                   r.run_id, r.state, extract(epoch FROM r.state_at)::text,
+                   r.verified_by, r.cause, r.attempt, r.started_by
+               ) ORDER BY r.run_id) AS sig
+        FROM goals.runs r
+        JOIN goals.tasks t USING (task_id)
+        WHERE t.goal_id = ANY($1)
+        GROUP BY t.goal_id
+    ), decisions AS (
+        SELECT d.goal_id AS gid,
+               jsonb_agg(jsonb_build_array(
+                   d.decision_id, d.origin, d.todo_id,
+                   d.data #>> '{secret_grounds,verdict}', d.data->>'kind', extract(epoch FROM d.at)::text
+               ) ORDER BY d.decision_id) AS sig
+        FROM goals.decisions d
+        WHERE d.goal_id = ANY($1)
+        GROUP BY d.goal_id
+    )
+    SELECT g.goal_id,
+           (g.state = 'open'
+            AND g.limit_reason IS NULL
+            AND NOT coalesce(g.limit_until > now(), false)
+            AND coalesce(td.has_open_wait, false)
+            AND NOT coalesce(rn.has_live_run, false)) AS eligible,
+           md5(jsonb_build_array(
+               g.state,
+               extract(epoch FROM g.state_at)::text,
+               extract(epoch FROM g.changed_at)::text,
+               g.wakes,
+               g.wake_tries,
+               g.limit_reason,
+               extract(epoch FROM g.limit_until)::text,
+               extract(epoch FROM g.limit_waited)::text,
+               g.final_turn,
+               g.task_id,
+               g.title,
+               g.line,
+               CASE WHEN pt.task_id IS NOT NULL THEN jsonb_build_array(pt.state, pt.held_by) END,
+               td.sig,
+               tk.sig,
+               rn.sig,
+               dc.sig
+           )::text) AS stamp
+    FROM goals.goals g
+    LEFT JOIN goals.tasks pt ON pt.task_id = g.task_id
+    LEFT JOIN todos td ON td.gid = g.goal_id
+    LEFT JOIN tasks tk ON tk.gid = g.goal_id
+    LEFT JOIN runs rn ON rn.gid = g.goal_id
+    LEFT JOIN decisions dc ON dc.gid = g.goal_id
+    WHERE g.goal_id = ANY($1)";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Parked {
+    agent: AgentId,
+    conversation: Uuid,
+    turns: talk::TurnStamp,
+    stamp: String,
+}
 
 #[derive(Default)]
 pub(crate) struct Cursor {
     pub(crate) through: Option<i64>,
     pub(super) retry: HashSet<Uuid>,
     pending: HashMap<String, HashSet<Uuid>>,
+    parked: HashMap<Uuid, Parked>,
+    reconciled_at: Option<Instant>,
 }
 
 impl Cursor {
@@ -123,26 +213,37 @@ impl Cursor {
     async fn changed(
         &self,
         tx: &Transaction<'_>,
-        last: i64,
+        through: i64,
+        resync: bool,
         next: &mut Cursor,
     ) -> Result<Vec<Uuid>, StoreError> {
         let mut ids: Vec<_> = self.retry.iter().copied().collect();
-        let agents = if let Some(after) = self.through {
-            if after == last {
+        let reconcile = !resync
+            && self
+                .reconciled_at
+                .is_some_and(|at| at.elapsed() >= RECONCILE_EVERY);
+        let agents = if !resync && let Some(after) = self.through {
+            if after == through {
+                if reconcile {
+                    next.reconciled_at = Some(Instant::now());
+                    reconcile_parked(tx, &mut ids, next).await?;
+                }
                 return Ok(ids);
             }
             ids.extend(
-                tx.query(CHANGED, &[&after, &last])
+                tx.query(CHANGED, &[&after, &through])
                     .await?
                     .iter()
                     .map(|r| r.get::<_, Uuid>(0)),
             );
-            tx.query(SPOKEN, &[&after, &last])
+            tx.query(SPOKEN, &[&after, &through])
                 .await?
                 .iter()
                 .map(|row| AgentId::new(row.get::<_, String>(0)))
                 .collect()
         } else {
+            next.parked.clear();
+            next.reconciled_at = Some(Instant::now());
             ids.extend(
                 tx.query(QUESTIONS_ON_START, &[])
                     .await?
@@ -151,19 +252,122 @@ impl Cursor {
             );
             crate::world::agent::with_model(tx).await?
         };
+        let include_failed = resync || self.through.is_none();
         for agent in agents {
             if let Some(pending) = next.pending.remove(agent.as_str()) {
                 ids.extend(pending);
             }
-            ids.extend(
-                store::within(tx, &agent, async || {
-                    talk::pending_owner_references(tx, self.through.is_none()).await
-                })
-                .await?,
-            );
+            let convs: Vec<(Uuid, talk::TurnStamp, Uuid)> = next
+                .parked
+                .iter()
+                .filter(|(_, p)| p.agent == agent)
+                .map(|(goal_id, p)| (p.conversation, p.turns, *goal_id))
+                .collect();
+            let seen: Vec<(Uuid, talk::TurnStamp)> =
+                convs.iter().map(|(c, t, _)| (*c, *t)).collect();
+            let (refs, moved) = store::within(tx, &agent, async || {
+                let refs = talk::pending_owner_references(tx, include_failed).await?;
+                let moved = talk::changed_conversations(tx, &seen).await?;
+                Ok((refs, moved))
+            })
+            .await?;
+            ids.extend(refs);
+            if !moved.is_empty() {
+                let moved: HashSet<Uuid> = moved.into_iter().collect();
+                for (conv, _, goal_id) in convs {
+                    if moved.contains(&conv) {
+                        ids.push(goal_id);
+                    }
+                }
+            }
+        }
+        if reconcile {
+            next.reconciled_at = Some(Instant::now());
+            reconcile_parked(tx, &mut ids, next).await?;
         }
         Ok(ids)
     }
+}
+
+async fn reconcile_parked(
+    tx: &Transaction<'_>,
+    ids: &mut Vec<Uuid>,
+    next: &mut Cursor,
+) -> Result<(), StoreError> {
+    for id in ids.iter() {
+        next.parked.remove(id);
+    }
+    if next.parked.is_empty() {
+        return Ok(());
+    }
+    let parked_ids: Vec<Uuid> = next.parked.keys().copied().collect();
+    let seen: HashMap<Uuid, (bool, String)> = tx
+        .query(GOAL_STAMPS, &[&parked_ids])
+        .await?
+        .into_iter()
+        .map(|row| (row.get(0), (row.get(1), row.get(2))))
+        .collect();
+    let mut by_agent: HashMap<String, Vec<(Uuid, talk::TurnStamp, Uuid)>> = HashMap::new();
+    let mut drifted = Vec::new();
+    for (goal_id, parked) in &next.parked {
+        match seen.get(goal_id) {
+            Some((true, stamp)) if *stamp == parked.stamp => {
+                by_agent
+                    .entry(parked.agent.as_str().to_owned())
+                    .or_default()
+                    .push((parked.conversation, parked.turns, *goal_id));
+            }
+            _ => drifted.push(*goal_id),
+        }
+    }
+    for goal_id in drifted {
+        next.parked.remove(&goal_id);
+        ids.push(goal_id);
+    }
+    for (agent, convs) in by_agent {
+        let agent = AgentId::new(agent);
+        let seen: Vec<(Uuid, talk::TurnStamp)> = convs.iter().map(|(c, t, _)| (*c, *t)).collect();
+        let (refs, moved) = store::within(tx, &agent, async || {
+            let refs = talk::pending_owner_references(tx, true).await?;
+            let moved = talk::changed_conversations(tx, &seen).await?;
+            Ok((refs, moved))
+        })
+        .await?;
+        for id in refs {
+            next.parked.remove(&id);
+            ids.push(id);
+        }
+        if !moved.is_empty() {
+            let moved: HashSet<Uuid> = moved.into_iter().collect();
+            for (conv, _, goal_id) in convs {
+                if moved.contains(&conv) {
+                    next.parked.remove(&goal_id);
+                    ids.push(goal_id);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn park_if_eligible(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+    turns: talk::TurnStamp,
+) -> Result<Driven, StoreError> {
+    let ids = [goal.id.0];
+    let Some(row) = tx.query_opt(GOAL_STAMPS, &[&ids.as_slice()]).await? else {
+        return Ok(Driven::None);
+    };
+    if !row.get::<_, bool>(1) {
+        return Ok(Driven::None);
+    }
+    Ok(Driven::Parked(Parked {
+        agent: goal.agent.clone(),
+        conversation: goal.conversation,
+        turns,
+        stamp: row.get(2),
+    }))
 }
 const GOAL_STATE: &str = "SELECT state, wakes, title, limit_reason, final_turn, line, state_at,
         coalesce(limit_until > now(), false) AS limited,
@@ -260,6 +464,8 @@ enum Driven {
     Pending,
     /// A stopped goal whose session waits for a model limit: no event says the reset came, so each pass looks again.
     Limited,
+    /// An open goal proven to wait solely on an open decision with reliable event wakes.
+    Parked(Parked),
     #[default]
     None,
 }
@@ -628,18 +834,28 @@ pub(crate) async fn pass(
     super::proposals::open_pending_logged(store).await;
     let selected = store
         .shared(async |tx| {
+            let max_seq: i64 = tx.query_one(MAX_EVENT_SEQ, &[]).await?.get(0);
+            let resync = cursor.through.is_some_and(|after| max_seq < after) || max_seq < last;
+            let through = max_seq;
             let mut next = Cursor {
-                through: Some(last),
+                through: Some(through),
                 pending: cursor.pending.clone(),
+                parked: cursor.parked.clone(),
+                reconciled_at: cursor.reconciled_at,
                 ..Cursor::default()
             };
-            let changed = cursor.changed(tx, last, &mut next).await?;
+            let changed = cursor.changed(tx, through, resync, &mut next).await?;
+            for id in &changed {
+                next.parked.remove(id);
+            }
+            let skip: Vec<Uuid> = next.parked.keys().copied().collect();
             let mut goals = Vec::new();
-            for r in tx.query(GOALS, &[&changed]).await? {
+            for r in tx.query(GOALS, &[&changed, &skip]).await? {
                 // A goal opened for a task handed to its agent waits while that task waits (lina#572).
                 if let Some(task) = r.get::<_, Option<Uuid>>(5)
                     && let Some(parent) = held_by_agent(tx, TaskId(task)).await?
                 {
+                    next.parked.remove(&r.get::<_, Uuid>(0));
                     if r.get::<_, &str>(4) == "stopped" {
                         next.wait_for_turn(&parent, r.get(0));
                     }
@@ -647,11 +863,11 @@ pub(crate) async fn pass(
                 }
                 goals.push(session::from_row(&r));
             }
-            Ok((goals, changed, next))
+            Ok((goals, changed, resync, next))
         })
         .await;
     let (mut turns, mut says) = (went, Vec::new());
-    let (goals, changed, mut next) = match selected {
+    let (goals, changed, resync, mut next) = match selected {
         Ok(selection) => selection,
         Err(e) => {
             store::report(&e);
@@ -666,24 +882,42 @@ pub(crate) async fn pass(
             .await
         {
             Ok(Driven::Turn(t)) => {
+                next.parked.remove(&goal.id.0);
                 if goal.state == "stopped" {
                     next.wait_for_turn(&goal.agent, goal.id.0);
                 }
                 turns.push(t);
             }
-            Ok(Driven::Say(s)) => says.push(s),
-            Ok(Driven::Pending) => next.wait_for_turn(&goal.agent, goal.id.0),
+            Ok(Driven::Say(s)) => {
+                next.parked.remove(&goal.id.0);
+                says.push(s);
+            }
+            Ok(Driven::Pending) => {
+                next.parked.remove(&goal.id.0);
+                next.wait_for_turn(&goal.agent, goal.id.0);
+            }
             Ok(Driven::Limited) => {
+                next.parked.remove(&goal.id.0);
                 next.retry.insert(goal.id.0);
             }
-            Ok(Driven::None) => {}
+            Ok(Driven::Parked(parked)) => {
+                next.parked.insert(goal.id.0, parked);
+            }
+            Ok(Driven::None) => {
+                next.parked.remove(&goal.id.0);
+            }
             Err(e) => {
+                next.parked.remove(&goal.id.0);
                 store::report(&e);
                 next.retry.insert(goal.id.0);
             }
         }
     }
-    let targets = cursor.through.map(|_| changed.as_slice());
+    let targets = if resync {
+        None
+    } else {
+        cursor.through.map(|_| changed.as_slice())
+    };
     let ended = end::selected(store, services.forge.is_some(), targets, &mut next).await;
     if let Some(ended) = ended {
         *cursor = next;
@@ -820,6 +1054,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
     }
     let mut live = live(tx, goal.id).await?;
     let ceiling = LIMITS.live.min(live + slots);
+    let mut had_task_work = false;
     for r in tx
         .query(
             FOLLOW_UPS,
@@ -827,6 +1062,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         )
         .await?
     {
+        had_task_work = true;
         if live >= ceiling {
             break;
         }
@@ -845,6 +1081,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         live += i64::from(queue(tx, goal, &r, base, StartedBy::Rule, Some(rej), home).await?);
     }
     for r in tx.query(HELD_AGAIN, &[&goal.id.0]).await? {
+        had_task_work = true;
         if live >= ceiling {
             break;
         }
@@ -856,6 +1093,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         live += i64::from(queue(tx, goal, &r, base, StartedBy::Rule, None, home).await?);
     }
     for r in tx.query(READY, &[&goal.id.0]).await? {
+        had_task_work = true;
         if live >= ceiling {
             break;
         }
@@ -880,6 +1118,9 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         Reading::Stuck if !pending => Ok(stuck(tx, goal, &row, spent)
             .await?
             .map_or(Driven::None, Driven::Say)),
+        Reading::Waiting if !pending && !limited && !had_task_work && live == 0 => {
+            park_if_eligible(tx, goal, turns.stamp).await
+        }
         _ => Ok(Driven::None),
     }
 }

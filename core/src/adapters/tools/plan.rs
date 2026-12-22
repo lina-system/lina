@@ -555,7 +555,12 @@ async fn change(
         None => Vec::new(),
     };
     recheck.retain(|n| !revised.contains(n));
-    let added = goals::plan_change_in(tx, goal.id, add, &dropped, Some(ctx.turn)).await?;
+    let added = goals::plan_change_in(tx, goal.id, add, &dropped, Some(ctx.turn), &[])
+        .await
+        .map_err(|e| match e {
+            goals::DeadlineError::Store(s) => ToolErr::from(s),
+            other => ToolErr::Refusal(err(other.to_string())),
+        })?;
     let mut cards = HashMap::new();
     for ((task, taker), id) in add.iter().zip(&takers).zip(&added) {
         if let Some((taker, title, chat)) = taker {

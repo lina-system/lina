@@ -55,6 +55,9 @@ pub enum BuiltinCheck {
 
 impl BuiltinCheck {
     pub fn validate(&self) -> Result<(), RoutineError> {
+        if let Some((TargetKind::Task, _)) = self.target() {
+            return Err(RoutineError::BuiltinCheckInvalid);
+        }
         if let Self::Deadline {
             target_kind,
             target_id,
@@ -109,6 +112,7 @@ impl BuiltinCheck {
             },
             _ => return Err(RoutineError::BuiltinCheckInvalid),
         };
+        parsed.validate()?;
         Ok(Some(parsed))
     }
 
@@ -425,6 +429,16 @@ mod tests {
         );
         assert!(BuiltinCheck::parse_cli("state:goal:not-a-uuid").is_err());
         assert!(BuiltinCheck::parse_cli("deadline:goal").is_err());
+        assert!(BuiltinCheck::parse_cli(&format!("state:task:{id}")).is_err());
+        assert!(BuiltinCheck::parse_cli(&format!("deadline:task:{id}")).is_err());
+        assert!(
+            BuiltinCheck::State {
+                target_kind: TargetKind::Task,
+                target_id: id,
+            }
+            .validate()
+            .is_err()
+        );
         assert!(
             BuiltinCheck::Deadline {
                 target_kind: Some(TargetKind::Todo),
