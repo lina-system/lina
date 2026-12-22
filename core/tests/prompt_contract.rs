@@ -1400,8 +1400,16 @@ async fn growing_korean_supplementary_skill_isolates_other_parts_and_tool_list()
     };
 
     let first_conv = open_goal("Skill baseline").await;
-    wait_until("first goal open and say captured", async || {
-        (stand_in.of("open").len() == 1 && stand_in.of("say").len() == 1).then_some(())
+    wait_until("first goal open, say, and skills note captured", async || {
+        let has_note: bool = owner
+            .query_one(
+                "SELECT EXISTS (SELECT FROM talk.messages WHERE conversation_id = $1 AND native->'skills' = 'true'::jsonb)",
+                &[&first_conv.to_string()],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        (has_note && stand_in.of("open").len() == 1 && stand_in.of("say").len() == 1).then_some(())
     })
     .await;
     let small_open = stand_in.of("open").into_iter().next().unwrap();
@@ -1420,6 +1428,16 @@ async fn growing_korean_supplementary_skill_isolates_other_parts_and_tool_list()
     assert!(small_note.contains("- arena: Compare options."));
     assert!(small_note.contains("- swarm: 한글 요약 𐐷 😀."));
 
+    // Stop core and close the baseline goal cleanly before growing the skill and starting goal 2.
+    drop(core);
+    owner
+        .execute(
+            "UPDATE goals.goals SET state = 'stopped', state_why = 'baseline captured', state_at = now(), changed_at = now() WHERE conversation_id = $1",
+            &[&first_conv],
+        )
+        .await
+        .unwrap();
+
     let mut small_parts = split_system_parts("goal", small_open["system_prompt"].as_str().unwrap());
     small_parts.extend(split_say_notes(small_say_notes));
     let small_table = validate_assembled_parts(&small_parts);
@@ -1433,14 +1451,47 @@ async fn growing_korean_supplementary_skill_isolates_other_parts_and_tool_list()
     )
     .unwrap();
 
+    let core = stand_in.core(&db, &magpie, GOAL_DRIVER_ON);
     let second_conv = open_goal("Skill overflow").await;
-    wait_until("second goal open and say captured", async || {
-        (stand_in.of("open").len() >= 2 && stand_in.of("say").len() >= 2).then_some(())
-    })
-    .await;
-    let grown_open = stand_in.of("open").into_iter().nth(1).unwrap();
-    let grown_say = stand_in.of("say").into_iter().nth(1).unwrap();
+    let (grown_open, grown_say) =
+        wait_until("second goal open, say, and skills note captured", async || {
+            let has_note: bool = owner
+                .query_one(
+                    "SELECT EXISTS (SELECT FROM talk.messages WHERE conversation_id = $1 AND native->'skills' = 'true'::jsonb)",
+                    &[&second_conv.to_string()],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if !has_note {
+                return None;
+            }
+            let sent = stand_in.sent();
+            let mut last_open: Option<Value> = None;
+            for frame in sent {
+                match frame["type"].as_str() {
+                    Some("open") => last_open = Some(frame),
+                    Some("say")
+                        if frame["text"]
+                            .as_str()
+                            .is_some_and(|t| t.contains("Skill overflow")) =>
+                    {
+                        if let Some(open) = last_open.take()
+                            && open["system_prompt"]
+                                .as_str()
+                                .is_some_and(|s| s.contains("How a goal session works"))
+                        {
+                            return Some((open, frame));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        })
+        .await;
     let grown_say_notes = grown_say["notes"].as_str().expect("second goal say.notes");
+    let _ = core;
     assert!(grown_say_notes.contains("- arena: Compare options."));
     assert!(
         grown_say_notes.contains("1 more skill does not fit here and is not shown."),
@@ -2092,7 +2143,8 @@ async fn keeper_change_blocks_previous_keepers_private_material_and_expired_gran
         .unwrap()
         .get(0);
     // Wait for both alpha owner turns to complete, the post-turn carry turn to stamp scope_mid,
-    // and alpha's app queue to drain so nothing mutates native or holds locks mid-handoff.
+    // and alpha's app queue to drain; then stop core so stripping `carried` cannot trigger a new
+    // carry turn or NOWAIT lock contention during the direct handoff fixture checks.
     wait_until("alpha owner turns settled and carry turn drained", async || {
         let ready: bool = owner
             .query_one(
@@ -2109,6 +2161,7 @@ async fn keeper_change_blocks_previous_keepers_private_material_and_expired_gran
         ready.then_some(())
     })
     .await;
+    drop(core);
     owner
         .execute(
             "UPDATE talk.messages
@@ -2303,7 +2356,8 @@ async fn keeper_change_blocks_previous_keepers_private_material_and_expired_gran
         "old keeper call_grant must not match new keeper conversation"
     );
 
-    // Re-queue task_approved_write and poll under beta's node.
+    // Re-launch core and poll task_approved_write under beta's node.
+    let core = stand_in.core(&db, &magpie, &extra);
     let worker_run = store
         .shared(async |tx| {
             goals::run_queue(
