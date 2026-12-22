@@ -492,13 +492,15 @@ async fn expired_ssh_copy_after_decision_rollback_releases_space() {
 
 async fn abandoned_copy(case: &str, timeout: bool, core_days: &str, node_days: &str) {
     use lina_core::permissions::keep::{self, remote::Inventory};
-    let c = TurnCtx::with_env(
-        case,
-        &[],
-        crate::server::owner_args,
-        &[("LINA_KEEP_DAYS", core_days)],
-    )
-    .await;
+    let args = |folder: &Path| {
+        let mut args = crate::server::owner_args(folder);
+        // Legacy polls update public.nodes.seen_at every lease / 3 (30s by default),
+        // colliding with late_take's 30s take timeout and making try_lock_snapshot_cleanup
+        // (FOR UPDATE SKIP LOCKED) return "retry" right after ROLLBACK.
+        args.extend(["--lease".into(), "600".into()]);
+        args
+    };
+    let c = TurnCtx::with_env(case, &[], args, &[("LINA_KEEP_DAYS", core_days)]).await;
     let (node, _store, machine) = joined(&c).await;
     let folder = node.join(".lina-node");
     let kept = folder.join(keep::FOLDER);
@@ -513,8 +515,9 @@ async fn abandoned_copy(case: &str, timeout: bool, core_days: &str, node_days: &
     let start_node = || start_with_days(&node, 8, node_days);
     let mut process = start_node();
     wait_until("joined node", async || {
+        // Also wait for the startup shell-proof poll so it cannot fire during the retention check.
         c.scalar::<bool>(
-            "SELECT seen_at IS NOT NULL FROM public.nodes WHERE node_id=$1",
+            "SELECT seen_at IS NOT NULL AND (tools ? 'shell' OR failing ? 'shell') FROM public.nodes WHERE node_id=$1",
             &[&machine.0],
         )
         .await

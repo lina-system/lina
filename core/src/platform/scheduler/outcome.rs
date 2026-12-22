@@ -31,7 +31,7 @@ const ASK_QUIET: &str = "UPDATE public.fires f SET quiet = true
 const FAIL: &str = "UPDATE public.fires f SET outcome = 'failed', reason = $4
     FROM public.routines r
     WHERE r.routine_id = f.routine_id AND r.keeper = $1 AND r.conversation_id = $2
-        AND f.turn_id = $3 AND f.outcome IS NULL AND r.job IS NULL
+        AND f.turn_id = $3 AND f.outcome IS NULL AND f.reading_crossed IS DISTINCT FROM true AND r.job IS NULL
     RETURNING f.routine_id, true";
 
 pub(crate) async fn record(

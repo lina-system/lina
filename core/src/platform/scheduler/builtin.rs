@@ -27,12 +27,14 @@ const FIRE_REPORTED: &str = "INSERT INTO public.fires
 const FIND_TURN_FIRE: &str = "SELECT f.routine_id, r.name, r.zone, f.slot
     FROM public.fires f
     JOIN public.routines r USING (routine_id)
-    WHERE f.turn_id = $1 AND r.keeper = $2 AND f.outcome IS NULL AND NOT f.quiet AND r.job IS NULL
+    WHERE f.turn_id = $1 AND r.keeper = $2 AND f.outcome IS NULL AND NOT f.quiet
+        AND f.reading_crossed IS DISTINCT FROM true AND r.job IS NULL
     FOR UPDATE OF f";
 
 const MARK_FIRE_FAILED: &str = "UPDATE public.fires
     SET outcome = 'failed', reason = $3
-    WHERE routine_id = $1 AND slot = $2 AND outcome IS NULL AND NOT quiet";
+    WHERE routine_id = $1 AND slot = $2 AND outcome IS NULL AND NOT quiet
+        AND reading_crossed IS DISTINCT FROM true";
 
 /// Read-only check executed directly by the core without waking a model or running a shell script.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
