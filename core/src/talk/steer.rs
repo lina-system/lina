@@ -226,8 +226,13 @@ fn stopped(stops: &mut Stops, agent: &AgentId) -> bool {
     }
 }
 
-/// Discards stopped steers (`RunCancelled` + `Done`), commits remaining steers to the turn, then pops and closes them.
-pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Vec<Words>, Failure> {
+/// Discards stopped steers (`RunCancelled` + `Done`), commits remaining steers to the turn, then pops and returns
+/// those committed for the caller to acknowledge once queued on the engine.
+pub async fn take(
+    services: &Services,
+    turn: &Turn,
+    timezone: &str,
+) -> Result<Vec<(Steer, Words)>, Failure> {
     let mut discarded = Vec::new();
     let taken: Vec<(String, Input, Target)> = {
         let mut waiting = services.steers.waiting();
@@ -309,18 +314,19 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
         .await;
     match stored {
         Ok(stored) => {
-            for words in &stored {
+            let mut committed = Vec::new();
+            for words in stored {
                 let steer = services
                     .steers
                     .pop(turn.conversation)
                     .expect("only the conversation's task takes its steers");
-                if words.is_some() {
-                    steer.steered(turn.conversation);
+                if let Some(words) = words {
+                    committed.push((steer, words));
                 } else {
                     steer.unavailable();
                 }
             }
-            Ok(stored.into_iter().flatten().collect())
+            Ok(committed)
         }
         Err(error) => {
             let failure = Failure::store(error);
@@ -492,9 +498,9 @@ mod tests {
         let mut stopped_wait = services.steers.pending(stopped_uuid).unwrap().outcome;
         let mut active_wait = services.steers.pending(active_uuid).unwrap().outcome;
 
-        let error = take(&services, &turn, "UTC")
-            .await
-            .expect_err("active steer reaches the unconnected store");
+        let Err(error) = take(&services, &turn, "UTC").await else {
+            panic!("active steer reaches the unconnected store");
+        };
         assert_eq!(error.cause, Cause::Store);
         assert_cancelled(&mut rx_stopped, &stopped_id);
         assert!(matches!(
