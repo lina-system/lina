@@ -271,8 +271,8 @@ async fn fire_promised(
             &row,
             due.conversation,
             turn,
-            Said::Core(Opener::Routine, &due.prompt),
-            None,
+            Said::Core(Opener::Routine, &due.promised_prompt),
+            Some(serde_json::json!({"promised_report": true})),
         )
         .await?,
     ))

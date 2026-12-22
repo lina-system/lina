@@ -14,7 +14,7 @@ pub enum Outcome {
 }
 
 /// What a routine turn's report did to its run.
-pub(crate) enum Recorded {
+pub enum Recorded {
     Taken,
     /// A quiet request after a failure: the draft stays hidden and the failure stands.
     Hidden,
@@ -34,7 +34,7 @@ const FAIL: &str = "UPDATE public.fires f SET outcome = 'failed', reason = $4
         AND f.turn_id = $3 AND f.outcome IS NULL AND f.reading_crossed IS DISTINCT FROM true AND r.job IS NULL
     RETURNING f.routine_id, true";
 
-pub(crate) async fn record(
+pub async fn record(
     tx: &Transaction<'_>,
     agent: &AgentId,
     conversation: Uuid,
@@ -46,6 +46,9 @@ pub(crate) async fn record(
     let row = match outcome {
         Outcome::SkippedByCheck | Outcome::Reported => return Ok(Recorded::Refused),
         Outcome::Quiet => {
+            if crate::talk::is_promised_report_turn(tx, turn).await? {
+                return Ok(Recorded::Refused);
+            }
             tx.query_opt(ASK_QUIET, &[&agent, &conversation, &turn])
                 .await?
         }

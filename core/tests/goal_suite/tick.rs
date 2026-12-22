@@ -4503,3 +4503,250 @@ async fn routine_set_tool_wires_promise_metadata_wait_and_end_reasons() {
     .unwrap();
     assert_eq!(cond_ended["end_reason"], "stop_condition_met");
 }
+
+#[tokio::test]
+async fn promised_report_on_conditional_routine_and_monitor_bypasses_quiet_outcome() {
+    use lina_core::scheduler::{self, Outcome, ReadingOutcome, Recorded};
+
+    let (_db, s) = store("tick_promised_no_quiet").await;
+    let start = instant("2030-01-01T09:00:00Z");
+    let promised = instant("2030-01-01T10:00:00Z");
+
+    let cond_id = set(
+        &s,
+        "cond-promised",
+        RoutineChange {
+            cron: Some("0 12 * * *"),
+            zone: Some("UTC"),
+            condition: Some("errors > 0"),
+            prompt: Some("Alert on errors."),
+            promised_report_at: Some(promised),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+    let mon_id = set(
+        &s,
+        "mon-promised",
+        RoutineChange {
+            promised_report_at: Some(promised),
+            ..structured_monitor("0 12 * * *", "UTC", instant("2030-01-02T00:00:00Z"))
+        },
+        start,
+    )
+    .await;
+
+    let batch = tick(&s, promised).await;
+    assert_eq!(batch.turns.len(), 2);
+
+    let (cond_turn, cond_conv): (Uuid, Uuid) = row2(
+        &s,
+        "SELECT f.turn_id, r.conversation_id FROM public.fires f JOIN public.routines r USING (routine_id) WHERE r.routine_id = $1",
+        &[&cond_id.0],
+    )
+    .await;
+    let cond_msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user'",
+        &[&cond_turn],
+    )
+    .await;
+    assert!(
+        cond_msg.contains("do not call routine_no_update")
+            && !cond_msg.contains("If false, call routine_no_update"),
+        "{cond_msg}"
+    );
+    let quiet_res = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::record(tx, &alpha(), cond_conv, cond_turn, &Outcome::Quiet).await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(quiet_res, Recorded::Refused));
+    let cond_quiet: bool = q1(
+        &s,
+        "SELECT quiet FROM public.fires WHERE routine_id = $1",
+        &[&cond_id.0],
+    )
+    .await;
+    assert!(!cond_quiet);
+
+    let (mon_turn, mon_conv): (Uuid, Uuid) = row2(
+        &s,
+        "SELECT f.turn_id, r.conversation_id FROM public.fires f JOIN public.routines r USING (routine_id) WHERE r.routine_id = $1",
+        &[&mon_id.0],
+    )
+    .await;
+    let mon_msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user'",
+        &[&mon_turn],
+    )
+    .await;
+    assert!(
+        mon_msg.contains("do not call routine_no_update")
+            && mon_msg.contains("even if the threshold was not crossed"),
+        "{mon_msg}"
+    );
+    let reading = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::record_reading(
+                tx,
+                &alpha(),
+                mon_conv,
+                mon_turn,
+                100.0,
+                Some("Checked price feed"),
+                promised,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(reading, ReadingOutcome::NotCrossed { .. }));
+    let mon_quiet: bool = q1(
+        &s,
+        "SELECT quiet FROM public.fires WHERE routine_id = $1",
+        &[&mon_id.0],
+    )
+    .await;
+    assert!(!mon_quiet);
+}
+
+#[tokio::test]
+async fn reenabling_notifications_drops_overdue_waiting_follow_up_and_keeps_future_one() {
+    use lina_core::goals;
+    use lina_core::outgoing;
+    use lina_core::scheduler::{self, RoutineKind, TargetKind};
+
+    let (_db, s) = store("tick_reenable_overdue_fu").await;
+    let start = instant("2030-01-01T09:00:00Z");
+    let overdue_at = instant("2030-01-01T10:00:00Z");
+    let reenable_at = instant("2030-01-01T10:30:00Z");
+    let future_at = instant("2030-01-01T12:00:00Z");
+
+    let task = s
+        .scoped(&alpha(), async |tx| {
+            let conv = Uuid::new_v4();
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'alpha', 'app', 'Alpha.')",
+                &[&conv],
+            )
+            .await?;
+            let goal = goals::goal_open(tx, &alpha(), conv, "Ship", "Ship it", None, None).await?;
+            let added = goals::plan_change_in(
+                tx,
+                goal,
+                &[new_task("Verify", goals::TaskKind::Other { doer: None })],
+                &[],
+                None,
+                &[None],
+            )
+            .await
+            .unwrap();
+            outgoing::write_notifications_enabled(
+                tx,
+                false,
+                &serde_json::json!({"kind": "person"}),
+                start,
+            )
+            .await
+            .unwrap();
+            Ok(added[0])
+        })
+        .await
+        .unwrap();
+
+    let overdue_id = set(
+        &s,
+        "overdue-fu",
+        RoutineChange {
+            kind: Some(RoutineKind::FollowUp),
+            zone: Some("UTC"),
+            prompt: Some("Overdue task reminder"),
+            at: Some(overdue_at),
+            target_kind: Some(TargetKind::Task),
+            target_id: Some(task.0),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+    let future_id = set(
+        &s,
+        "future-fu",
+        RoutineChange {
+            kind: Some(RoutineKind::FollowUp),
+            zone: Some("UTC"),
+            prompt: Some("Future task reminder"),
+            at: Some(future_at),
+            target_kind: Some(TargetKind::Task),
+            target_id: Some(task.0),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+
+    // Re-enable after overdue_at while the scheduler has not yet claimed overdue_id (still 'waiting').
+    shared(&s, async |tx| {
+        outgoing::write_notifications_enabled(
+            tx,
+            true,
+            &serde_json::json!({"kind": "person"}),
+            reenable_at,
+        )
+        .await
+        .unwrap();
+        Ok(())
+    })
+    .await;
+
+    let overdue_key = scheduler::follow_up_once_key(overdue_id.0, 1);
+    let future_key = scheduler::follow_up_once_key(future_id.0, 1);
+    let overdue_state: String = q1(
+        &s,
+        "SELECT state FROM public.outgoing WHERE once_key = $1",
+        &[&overdue_key],
+    )
+    .await;
+    let future_state: String = q1(
+        &s,
+        "SELECT state FROM public.outgoing WHERE once_key = $1",
+        &[&future_key],
+    )
+    .await;
+    assert_eq!(overdue_state, "dropped");
+    assert_eq!(future_state, "pending");
+
+    // Firing the overdue follow-up later must not resurrect or emit a catch-up alert.
+    assert_eq!(tick(&s, reenable_at).await.turns.len(), 1);
+    let batch = shared(&s, async |tx| {
+        outgoing::dispatch_due(tx, instant("2030-01-01T18:00:00Z"), "UTC", None).await
+    })
+    .await;
+    assert!(
+        batch
+            .released
+            .iter()
+            .all(|r| !format!("{r:?}").contains(&overdue_key)),
+        "{batch:?}"
+    );
+    let overdue_state_after: String = q1(
+        &s,
+        "SELECT state FROM public.outgoing WHERE once_key = $1",
+        &[&overdue_key],
+    )
+    .await;
+    assert_eq!(overdue_state_after, "dropped");
+    let future_state_after: String = q1(
+        &s,
+        "SELECT state FROM public.outgoing WHERE once_key = $1",
+        &[&future_key],
+    )
+    .await;
+    assert_eq!(future_state_after, "pending");
+}

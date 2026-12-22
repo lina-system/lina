@@ -144,9 +144,10 @@ async fn drop_due_active(tx: &Transaction<'_>, now_sys: SystemTime) -> Result<u6
         .iter()
         .map(row_from_pg)
         .collect();
-    let allowed = gate_follow_ups(tx, active, now_sys).await?;
+    // Do not skip waiting follow-ups here: any row already due (deliver_after <= now) must be
+    // suppressed so re-enabling notifications after downtime cannot emit a catch-up alert.
     let mut dropped = 0;
-    for row in allowed {
+    for row in active {
         dropped += tx.execute(MARK_DROPPED, &[&row.id.0, &now_sys]).await?;
     }
     Ok(dropped)

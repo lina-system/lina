@@ -470,6 +470,7 @@ pub struct Due {
     pub cron: Option<String>,
     pub zone: String,
     pub prompt: String,
+    pub promised_prompt: String,
     pub check_script: Option<String>,
     pub builtin_check: Option<BuiltinCheck>,
     pub revision: i64,
@@ -699,6 +700,45 @@ pub(super) fn instruction_for(
         (RoutineKind::Monitor, Some(spec)) => monitor_instruction(spec, prompt),
         (RoutineKind::FollowUp, _) => prompt.to_owned(),
         _ => instruction(prompt),
+    }
+}
+
+fn promised_instruction_for(
+    kind: RoutineKind,
+    name: &str,
+    promised_at: Option<DateTime<Utc>>,
+    prompt: &str,
+    monitor: Option<&MonitorSpec<'_>>,
+) -> String {
+    let at = promised_at
+        .map(|dt| dt.to_rfc3339())
+        .unwrap_or_else(|| "scheduled time".to_owned());
+    match (kind, monitor) {
+        (RoutineKind::Monitor, Some(spec)) => {
+            let condition =
+                monitor_condition(spec.measure, spec.direction, spec.threshold, spec.unit);
+            format!(
+                "Promised report due at {at} for '{name}'.\nMonitor check for: {}\nCondition: {condition}\nDeadline: {}\nRead the current value with your tools, then call monitor_report_reading with the numeric value (and an optional short note). Report the current status visibly in this conversation even if the threshold was not crossed or already crossed; do not call routine_no_update.\n{prompt}",
+                spec.reason,
+                spec.deadline.to_rfc3339()
+            )
+        }
+        (RoutineKind::FollowUp, _) => prompt.to_owned(),
+        _ => {
+            let (_, without_builtin) = builtin::split(prompt);
+            let RoutinePrompt {
+                public_condition,
+                private_action: action,
+            } = split_monitor(without_builtin);
+            match public_condition {
+                Some(condition) => format!(
+                    "Promised report due at {at} for '{name}'.\nCheck this condition: {condition}\nReport the current status visibly in this conversation even if the condition is false or nothing changed; do not call routine_no_update. If the check fails, call routine_report_failure and still report the failure.\n{action}"
+                ),
+                None => format!(
+                    "Promised report due at {at} for '{name}'.\nReport the current status visibly in this conversation even if nothing changed; do not call routine_no_update.\n{action}"
+                ),
+            }
+        }
     }
 }
 
@@ -1621,22 +1661,27 @@ pub async fn routines_due(
             _ => None,
         };
         let (builtin_check, body) = builtin::split(raw_prompt);
+        let promised_report_at = row.get::<_, Option<SystemTime>>(19).map(Into::into);
+        let name: String = row.get(18);
+        let promised_prompt =
+            promised_instruction_for(kind, &name, promised_report_at, body, monitor.as_ref());
         Due {
             routine: RoutineId(row.get(0)),
             keeper: AgentId::new(row.get::<_, String>(1)),
             conversation: row.get(2),
-            name: row.get(18),
+            name,
             kind,
             cron: row.get(4),
             zone: row.get(5),
             prompt: instruction_for(kind, body, monitor),
+            promised_prompt,
             next_due: row.get::<_, SystemTime>(7).into(),
             check_script: row.get(8),
             builtin_check,
             revision: row.get(9),
             target_kind: row.get::<_, Option<&str>>(16).and_then(TargetKind::parse),
             target_id: row.get(17),
-            promised_report_at: row.get::<_, Option<SystemTime>>(19).map(Into::into),
+            promised_report_at,
             promised_reported_at: row.get::<_, Option<SystemTime>>(20).map(Into::into),
         }
     })
@@ -2150,6 +2195,7 @@ pub async fn record_reading(
 
     let clean_note = note.map(redact::stored).filter(|s| !s.trim().is_empty());
     let crossed = direction.crossed(value, threshold);
+    let promised = talk::is_promised_report_turn(tx, turn).await?;
 
     if state == "ended" || deadline <= now {
         if state == "watching" {
@@ -2167,10 +2213,14 @@ pub async fn record_reading(
     }
 
     if state == "crossed" {
-        exec(
+        set_reading_keep_or_quiet(
             tx,
-            SET_READING_QUIET,
-            &[&routine_id, &slot, &value, &clean_note],
+            routine_id,
+            slot,
+            value,
+            crossed,
+            clean_note.as_deref(),
+            promised,
         )
         .await?;
         event(tx, routine_id).await?;
@@ -2195,10 +2245,14 @@ pub async fn record_reading(
     }
 
     if !crossed {
-        exec(
+        set_reading_keep_or_quiet(
             tx,
-            SET_READING_QUIET,
-            &[&routine_id, &slot, &value, &clean_note],
+            routine_id,
+            slot,
+            value,
+            false,
+            clean_note.as_deref(),
+            promised,
         )
         .await?;
         event(tx, routine_id).await?;
@@ -2212,10 +2266,14 @@ pub async fn record_reading(
     )
     .await?;
     if !transitioned {
-        exec(
+        set_reading_keep_or_quiet(
             tx,
-            SET_READING_QUIET,
-            &[&routine_id, &slot, &value, &clean_note],
+            routine_id,
+            slot,
+            value,
+            crossed,
+            clean_note.as_deref(),
+            promised,
         )
         .await?;
         event(tx, routine_id).await?;
@@ -2247,6 +2305,32 @@ pub async fn record_reading(
         threshold,
         card_written,
     })
+}
+
+async fn set_reading_keep_or_quiet(
+    tx: &Transaction<'_>,
+    routine_id: Uuid,
+    slot: SystemTime,
+    value: f64,
+    crossed: bool,
+    clean_note: Option<&str>,
+    promised: bool,
+) -> Result<(), StoreError> {
+    if promised {
+        exec(
+            tx,
+            SET_READING_ONLY,
+            &[&routine_id, &slot, &value, &crossed, &clean_note],
+        )
+        .await
+    } else {
+        exec(
+            tx,
+            SET_READING_QUIET,
+            &[&routine_id, &slot, &value, &clean_note],
+        )
+        .await
+    }
 }
 
 pub async fn automations(

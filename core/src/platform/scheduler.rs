@@ -21,8 +21,7 @@ use crate::store::{StoreError, Transaction};
 pub use builtin::{BuiltinCheck, record_turn_failure};
 pub(crate) use check::pending;
 pub use check::{Check, recover};
-pub use outcome::Outcome;
-pub(crate) use outcome::{Recorded, record};
+pub use outcome::{Outcome, Recorded, record};
 pub use routine::{
     Automation, Direction, Due, EndOutcome, EndReason, EndRequest, Fire, Fired, FollowUpGate,
     FollowUpInfo, Job, JobDue, ManualRun, Move, ReadingOutcome, RoutineChange, RoutineKind,
