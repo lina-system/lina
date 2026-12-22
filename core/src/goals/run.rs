@@ -806,7 +806,7 @@ pub(crate) async fn queue_attempt(
     queue_attempt_with_kit(tx, task, new, instruction, None).await
 }
 
-async fn queue_attempt_with_kit(
+pub(crate) async fn queue_attempt_with_kit(
     tx: &Transaction<'_>,
     task: TaskId,
     new: NewRun<'_>,
@@ -1189,7 +1189,7 @@ pub async fn run_renew(
     super::runtime::renew(tx, None, run, claim, lease).await
 }
 
-fn row_kit_pin(row: &Row) -> RunKitPin {
+pub(crate) fn row_kit_pin(row: &Row) -> RunKitPin {
     match row.get::<_, &str>("kit_origin") {
         "private" => RunKitPin::Private {
             kit_id: row.get("private_kit_id"),

@@ -16,7 +16,7 @@ const UNVERIFIED: &str =
     "SELECT run_id FROM goals.runs WHERE task_id = $1 AND state = 'unverified'";
 const ATTEMPTS: &str = "SELECT count(*) FROM goals.runs WHERE task_id = $1 AND cause <> 'lost'";
 const TASK: &str = "SELECT brief, tool FROM goals.tasks WHERE task_id = $1";
-const LAST: &str = "SELECT state, cause, result, verified_by = 'core', run_id, state_at FROM goals.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
+const LAST: &str = "SELECT state, cause, result, verified_by = 'core', run_id, state_at, kit_origin, private_kit_id, private_kit_version, private_kit_hash FROM goals.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -162,7 +162,8 @@ async fn retry(
         started_by: StartedBy::Agent,
         tool: row.get(1),
     };
-    match drive::attempt(tx, goal, task, new, rejected, home).await? {
+    let carried_kit = last.as_ref().map(goals::row_kit_pin);
+    match drive::attempt(tx, goal, task, new, rejected, carried_kit.as_ref(), home).await? {
         goals::Admission::Queued(_) => {}
         goals::Admission::Unchanged(_) => {
             return Ok(

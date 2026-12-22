@@ -351,25 +351,35 @@ pub(super) fn stage(
     uploaded: &BTreeMap<String, Vec<u8>>,
 ) -> io::Result<()> {
     fs::DirBuilder::new().mode(0o700).create(root)?;
-    let place = |path: PathBuf, bytes: &[u8]| -> io::Result<()> {
+    let place = |path: PathBuf, bytes: &[u8], executable: bool| -> io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::OpenOptions::new()
+        let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(path)?
-            .write_all(bytes)
+            .open(path)?;
+        file.write_all(bytes)?;
+        if executable {
+            let mut perms = file.metadata()?.permissions();
+            perms.set_mode(perms.mode() | 0o111);
+            file.set_permissions(perms)?;
+        }
+        Ok(())
     };
     for file in skill {
-        place(root.join("skill").join(&file.path), &file.content)?;
+        place(
+            root.join("skill").join(&file.path),
+            &file.content,
+            file.executable,
+        )?;
     }
     if let Some(driver) = driver {
-        place(root.join("rerun.mjs"), driver.as_bytes())?;
+        place(root.join("rerun.mjs"), driver.as_bytes(), false)?;
     }
     fs::create_dir(root.join("result"))?;
     for (name, bytes) in uploaded {
-        place(root.join("result").join(name), bytes)?;
+        place(root.join("result").join(name), bytes, false)?;
     }
     Ok(())
 }
@@ -476,5 +486,42 @@ mod tests {
             "{no_cwd:?}"
         );
         drop(staged);
+    }
+
+    #[tokio::test]
+    async fn run_script_preserves_executable_bits_on_skill_helpers() {
+        let skill = vec![
+            SkillFile {
+                path: "scripts/check.mjs".into(),
+                executable: false,
+                content: concat!(
+                    "import { execFileSync } from 'node:child_process';\n",
+                    "import { fileURLToPath } from 'node:url';\n",
+                    "import path from 'node:path';\n",
+                    "const helper = path.join(path.dirname(fileURLToPath(import.meta.url)), 'helper.sh');\n",
+                    "const out = execFileSync(helper, [], { encoding: 'utf8' }).trim();\n",
+                    "const ok = out === 'ok';\n",
+                    "process.stdout.write(JSON.stringify({ result: ok ? 'passed' : 'failed', problems: ok ? [] : [out] }));\n",
+                    "process.exit(ok ? 0 : 1);\n",
+                )
+                .as_bytes()
+                .to_vec(),
+            },
+            SkillFile {
+                path: "scripts/helper.sh".into(),
+                executable: true,
+                content: b"#!/bin/sh\necho ok\n".to_vec(),
+            },
+        ];
+        assert_eq!(
+            run_script(
+                skill,
+                "scripts/check.mjs",
+                BTreeMap::new(),
+                Duration::from_secs(5)
+            )
+            .await,
+            Verdict::Passed
+        );
     }
 }

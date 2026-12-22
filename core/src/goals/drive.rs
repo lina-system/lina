@@ -13,7 +13,10 @@ use uuid::Uuid;
 
 use crate::events;
 use crate::goals::end;
-use crate::goals::run::{Admission, LIMIT_WAIT_TOTAL, past_limit_total, queue_attempt};
+use crate::goals::private_kits::RunKitPin;
+use crate::goals::run::{
+    Admission, LIMIT_WAIT_TOTAL, past_limit_total, queue_attempt_with_kit, row_kit_pin,
+};
 use crate::goals::session::{self, Goal};
 use crate::goals::verify;
 use crate::goals::{
@@ -187,7 +190,8 @@ const RUNS: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (
 const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
 
 /// Planned tasks whose last run was core-rejected (non-`lost`) within follow-up/attempt caps and with no open to-do.
-pub(crate) const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, r.brief, r.run_id, r.state_at
+pub(crate) const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, r.brief, r.run_id, r.state_at,
+        r.kit_origin, r.private_kit_id, r.private_kit_version, r.private_kit_hash
     FROM goals.tasks t JOIN LATERAL (SELECT * FROM goals.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
     WHERE t.goal_id = $1 AND t.state = 'planned' AND r.state = 'rejected' AND r.verified_by = 'core' AND r.cause <> 'lost'
       AND (SELECT count(*) FROM goals.runs f WHERE f.task_id = t.task_id AND f.state = 'rejected' AND f.verified_by = 'core' AND f.cause <> 'lost'
@@ -206,7 +210,8 @@ const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
 /// (crate::goals::grounds), or on a to-do in its `held_by` the person reopened or was still answering (its
 /// replacement was refused). The lost run is `cancelled` when the node went quiet, and `rejected` with cause `lost`
 /// when the node kept polling (`run_take`). Queued again as the lost run would have been, once queue_attempt admits it.
-const HELD_AGAIN: &str = "SELECT t.task_id, t.brief, coalesce(r.tool, t.tool), r.brief
+const HELD_AGAIN: &str = "SELECT t.task_id, t.brief, coalesce(r.tool, t.tool), r.brief,
+        r.kit_origin, r.private_kit_id, r.private_kit_version, r.private_kit_hash
     FROM goals.tasks t JOIN LATERAL (SELECT * FROM goals.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
     WHERE t.goal_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND t.branch_holder = 'run' AND r.cause = 'lost'
       AND r.state IN ('cancelled', 'rejected')
@@ -842,7 +847,22 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         } else {
             follow_base(r.get(1), r.get(5))
         };
-        live += i64::from(queue(tx, goal, &r, base, StartedBy::Rule, Some(rej), home).await?);
+        let carried_kit = row_kit_pin(&r);
+        live += i64::from(
+            queue(
+                tx,
+                goal,
+                &r,
+                base,
+                Retry {
+                    started_by: StartedBy::Rule,
+                    rejected: Some(rej),
+                    kit: Some(&carried_kit),
+                },
+                home,
+            )
+            .await?,
+        );
     }
     for r in tx.query(HELD_AGAIN, &[&goal.id.0]).await? {
         if live >= ceiling {
@@ -853,13 +873,42 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         } else {
             follow_base(r.get(1), r.get(3))
         };
-        live += i64::from(queue(tx, goal, &r, base, StartedBy::Rule, None, home).await?);
+        let carried_kit = row_kit_pin(&r);
+        live += i64::from(
+            queue(
+                tx,
+                goal,
+                &r,
+                base,
+                Retry {
+                    started_by: StartedBy::Rule,
+                    rejected: None,
+                    kit: Some(&carried_kit),
+                },
+                home,
+            )
+            .await?,
+        );
     }
     for r in tx.query(READY, &[&goal.id.0]).await? {
         if live >= ceiling {
             break;
         }
-        live += i64::from(queue(tx, goal, &r, r.get(1), StartedBy::Plan, None, home).await?);
+        live += i64::from(
+            queue(
+                tx,
+                goal,
+                &r,
+                r.get(1),
+                Retry {
+                    started_by: StartedBy::Plan,
+                    rejected: None,
+                    kit: None,
+                },
+                home,
+            )
+            .await?,
+        );
     }
     if no_wake_shell {
         if live == 0 {
@@ -1037,23 +1086,28 @@ async fn stuck(
     ask(tx, goal, row, &cause).await
 }
 
+struct Retry<'a> {
+    started_by: StartedBy,
+    rejected: Option<Rejected<'a>>,
+    kit: Option<&'a RunKitPin>,
+}
+
 async fn queue(
     tx: &Transaction<'_>,
     goal: &Goal,
     task: &Row,
     base: &str,
-    started_by: StartedBy,
-    rejected: Option<Rejected<'_>>,
+    retry: Retry<'_>,
     home: &Path,
 ) -> Result<bool, StoreError> {
     let id = TaskId(task.get(0));
     let new = NewRun {
         brief: base,
-        started_by,
+        started_by: retry.started_by,
         tool: task.get(2),
     };
     Ok(matches!(
-        attempt(tx, goal, id, new, rejected, home).await?,
+        attempt(tx, goal, id, new, retry.rejected, retry.kit, home).await?,
         Admission::Queued(_)
     ))
 }
@@ -1064,6 +1118,7 @@ pub(crate) async fn attempt(
     task: TaskId,
     new: NewRun<'_>,
     rejected: Option<Rejected<'_>>,
+    kit: Option<&RunKitPin>,
     home: &Path,
 ) -> Result<Admission, StoreError> {
     let Some(row) = tx.query_opt(SKILLS, &[&task.0]).await? else {
@@ -1078,8 +1133,11 @@ pub(crate) async fn attempt(
     } else {
         goals::guidance::Task::Other
     };
+    let is_private_kit = matches!(kit, Some(RunKitPin::Private { .. }));
     let folder = || goals::run_skills::Folder::read(&home.join("skills"));
-    if !skills.is_empty() {
+    // Keep the pinned private kit's joined needs and snapshot hash instead of overwriting with bundled skills.
+    if is_private_kit {
+    } else if !skills.is_empty() {
         let role = crate::world::agent::current_role(tx).await?;
         let current = folder()
             .map_err(|e| e.to_string())
@@ -1128,7 +1186,8 @@ pub(crate) async fn attempt(
         brief: if is_shell { new.brief } else { &text },
         ..new
     };
-    let admission = queue_attempt(tx, task, run, instruction.as_deref().unwrap_or(&text)).await?;
+    let admission =
+        queue_attempt_with_kit(tx, task, run, instruction.as_deref().unwrap_or(&text), kit).await?;
     if let Admission::Unchanged(Some(todo)) = &admission
         && let Some(row) = talk::agent(tx, &goal.agent).await?
     {
