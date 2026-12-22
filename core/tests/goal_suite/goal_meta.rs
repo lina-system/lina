@@ -543,7 +543,10 @@ async fn person_words_edits_and_business_identifiers_pass_internal_ref_check() {
     let (status, added) = post_json(
         &core,
         "/goals/items",
-        Some(&json!({"text": "Check 550e8400-e29b-41d4-a716-446655440000 in /tmp/work/raw.txt"})),
+        Some(&json!({
+            "agent": "alpha",
+            "text": "Check 550e8400-e29b-41d4-a716-446655440000 in /tmp/work/raw.txt"
+        })),
         true,
     )
     .await;
@@ -557,9 +560,12 @@ async fn person_words_edits_and_business_identifiers_pass_internal_ref_check() {
 #[tokio::test]
 async fn approval_target_is_shown_unchanged_by_internal_ref_check() {
     let (db, s) = store("internal_refs_approval_target").await;
-    let (goal, conv, task) = one_task(&s).await;
-    let (_node, _token) = invite_join(&s, "build-box").await;
+    let (goal, conv, _task) = one_task(&s).await;
+    let (_node, token) = invite_join(&s, "build-box").await;
     let target = "/var/tmp/work/output.txt";
+    let blocked = format!(
+        "result: blocked\nstands: The outside write was refused.\nnext: Ask for approval.\n\nProposal: write {target} on build-box."
+    );
     let ask = json!({
         "task": 1,
         "what": format!("Write {target} for task 1"),
@@ -570,13 +576,8 @@ async fn approval_target_is_shown_unchanged_by_internal_ref_check() {
         ("goal", call_id("ask_write", "todo_open", ask)),
         ("goal", text("Waiting for approval.")),
     ]);
-    let _core = owner_core(&db, &m, "internal-refs-approval", true);
-    exec(
-        &s,
-        "UPDATE goals.runs SET state = 'unverified' WHERE task_id = $1",
-        &[&task.0],
-    )
-    .await;
+    let core = owner_core(&db, &m, "internal-refs-approval", true);
+    Runner::new(&core, &token).take_exit(&blocked).await;
     wait_asked(&m, "goal", 2).await;
     wait_settled(&s, conv).await;
 
