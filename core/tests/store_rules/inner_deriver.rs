@@ -1574,7 +1574,7 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
         t0,
     )
     .await;
-    let (m_new, rev_new, _) = seed_turn_and_msg(
+    let (m_new, _, _) = seed_turn_and_msg(
         &owner,
         "alpha",
         "owner",
@@ -1594,6 +1594,49 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
             .unwrap();
     assert_eq!(scan1.enqueued, 1);
     assert!(scan1.cursor < m_old);
+
+    // Explicit correction while cursor is held back must not be re-enqueued by rescanning the
+    // unchanged revision, while a genuine content edit unlocks re-enqueueing.
+    let corr_new = inner_deriver::withdraw_for_correction(
+        &store,
+        &alpha,
+        OWNER_PERSON_ID,
+        Some(CorrectionTarget::Message { message_id: m_new }),
+        t0 + TimeDelta::seconds(6),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        corr_new,
+        CorrectionOutcome::Withdrawn { jobs: 1, .. }
+    ));
+    let rescan_unchanged =
+        inner_deriver::enqueue_new_owner_messages(&store, &alpha, OWNER_PERSON_ID, "app", t0, cfg)
+            .await
+            .unwrap();
+    assert_eq!(rescan_unchanged.enqueued, 0);
+    assert_eq!(rescan_unchanged.deduplicated, 1);
+
+    owner
+        .execute(
+            "UPDATE talk.messages SET content = 'Finished sooner, edited.' WHERE message_id = $1",
+            &[&m_new],
+        )
+        .await
+        .unwrap();
+    let rescan_edited =
+        inner_deriver::enqueue_new_owner_messages(&store, &alpha, OWNER_PERSON_ID, "app", t0, cfg)
+            .await
+            .unwrap();
+    assert_eq!(rescan_edited.enqueued, 1);
+    let rev_new: String = owner
+        .query_one(
+            "SELECT message_id::text || ':' || xmin::text FROM talk.messages WHERE message_id = $1",
+            &[&m_new],
+        )
+        .await
+        .unwrap()
+        .get(0);
 
     owner
         .execute(

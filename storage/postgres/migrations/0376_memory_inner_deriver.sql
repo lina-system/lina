@@ -86,6 +86,7 @@ CREATE TABLE memory.inner_deriver_jobs (
     last_request_id uuid,
     created_note_id uuid,
     created_bond_entry_id uuid,
+    explicitly_corrected boolean NOT NULL DEFAULT false,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     completed_at timestamptz,
@@ -120,7 +121,8 @@ CREATE TABLE memory.inner_deriver_jobs (
     CHECK (
         state <> 'withdrawn'
         OR (created_note_id IS NULL AND created_bond_entry_id IS NULL AND last_error IS NULL)
-    )
+    ),
+    CHECK (NOT explicitly_corrected OR state = 'withdrawn')
 );
 
 -- Deduplicates repeated observations across sessions, relays, or restatements while allowing a
@@ -255,6 +257,21 @@ BEGIN
         IF NOT talk.lock_inner_message_source(v_agent, v_holder, p_source_message_id, v_rev) THEN
             RAISE EXCEPTION 'stale, forgotten, or unauthorized source message %', p_source_message_id
                 USING ERRCODE = 'check_violation';
+        END IF;
+        -- Never re-enqueue a message revision that the person explicitly corrected without editing.
+        SELECT j.job_id INTO v_job_id
+        FROM memory.inner_deriver_jobs AS j
+        WHERE j.agent_id = v_agent
+          AND j.person_id = v_person
+          AND j.holder = v_holder
+          AND j.source_kind = 'message'
+          AND j.source_message_id = p_source_message_id
+          AND j.source_revision = v_rev
+          AND j.explicitly_corrected
+        LIMIT 1;
+        IF v_job_id IS NOT NULL THEN
+            RETURN QUERY SELECT v_job_id, false;
+            RETURN;
         END IF;
     ELSIF p_source_kind = 'goal' THEN
         IF p_source_goal_id IS NULL
@@ -887,10 +904,11 @@ BEGIN
         created_bond_entry_id = NULL,
         last_error = NULL,
         completed_at = NULL,
+        explicitly_corrected = false,
         withdrawn_at = v_at,
         updated_at = v_at
     WHERE source_message_id = p_message_id
-      AND state <> 'withdrawn';
+      AND (state <> 'withdrawn' OR explicitly_corrected);
     GET DIAGNOSTICS v_jobs = ROW_COUNT;
 
     UPDATE memory.inner_deriver_timers
@@ -964,13 +982,14 @@ BEGIN
         created_bond_entry_id = NULL,
         last_error = NULL,
         completed_at = NULL,
+        explicitly_corrected = true,
         withdrawn_at = v_at,
         updated_at = v_at
     WHERE agent_id = v_agent
       AND person_id = v_person
       AND holder = v_holder
       AND source_message_id = p_message_id
-      AND state <> 'withdrawn';
+      AND (state <> 'withdrawn' OR NOT explicitly_corrected);
     GET DIAGNOSTICS v_jobs = ROW_COUNT;
 
     UPDATE memory.inner_deriver_timers
