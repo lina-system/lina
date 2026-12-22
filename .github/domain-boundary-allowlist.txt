@@ -233,12 +233,8 @@ storage/postgres/migrations/0313_handoff_work.sql:goals.handoff_view read world.
 storage/postgres/migrations/0320_receipt_tokens_at_least.sql:goals.goal_receipts read talk.turns
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_check_order read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_check_order read talk.turns
-storage/postgres/migrations/0321_forget_source.sql:memory.forget_line read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_order_context read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_order_context read talk.turns
-storage/postgres/migrations/0321_forget_source.sql:memory.forget_page read talk.messages
-storage/postgres/migrations/0321_forget_source.sql:memory.forget_source read talk.messages
-storage/postgres/migrations/0321_forget_source.sql:memory.forget_span read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.line_sources_prevent_forgotten read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.lock_extraction_message read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:talk.forget_message read memory.forgotten
@@ -267,6 +263,10 @@ storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.search read 
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.shared_line_forgotten read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.span_readable read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.write_line read talk.messages
+storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_line read talk.messages
+storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_page read talk.messages
+storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_source read talk.messages
+storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_span read talk.messages
 
 # Permanent allowances. Keep each scoped to the listed operation and count.
 # In 0281, permissions.withdraw_grounds enforces the same source integrity through the transition table gone.

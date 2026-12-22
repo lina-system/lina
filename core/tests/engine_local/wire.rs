@@ -130,12 +130,13 @@ fn core_frame(kind: &str) -> ToEngine {
             images: Some(false),
             may_end_empty: false,
         },
-        "hold" => ToEngine::Hold,
+        "hold" => ToEngine::Hold { hard: false },
         "tool_result" => ToEngine::ToolResult {
             id: "c1".into(),
             text: "The last build passed.".into(),
             is_error: false,
             note: Some("Note: this is the third identical `search` call in this turn. A fourth will not run, and a fifth ends the turn.".into()),
+            gate: false,
         },
         "verdict" => ToEngine::Verdict {
             id: "a1".into(),

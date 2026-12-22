@@ -314,12 +314,27 @@ impl Session {
 
     #[rustfmt::skip]
     pub fn hold(&mut self) -> Vec<Act> {
-        if matches!(self.phase, Phase::Open) { vec![Act::Send(ToEngine::Hold)] } else { Vec::new() }
+        self.hold_mode(false)
+    }
+
+    #[rustfmt::skip]
+    pub fn hold_now(&mut self) -> Vec<Act> {
+        self.hold_mode(true)
+    }
+
+    #[rustfmt::skip]
+    fn hold_mode(&mut self, hard: bool) -> Vec<Act> {
+        if matches!(self.phase, Phase::Open) { vec![Act::Send(ToEngine::Hold { hard })] } else { Vec::new() }
     }
 
     #[rustfmt::skip]
     pub fn counted(&mut self, id: String) -> Vec<Act> {
         if matches!(self.phase, Phase::Open) { vec![Act::Send(ToEngine::Counted { id })] } else { Vec::new() }
+    }
+
+    #[rustfmt::skip]
+    pub fn continue_result(&mut self, id: String) -> Vec<Act> {
+        if matches!(self.phase, Phase::Open) { vec![Act::Send(ToEngine::Continue { id })] } else { Vec::new() }
     }
 
     #[rustfmt::skip]
@@ -341,7 +356,12 @@ impl Session {
 
     #[rustfmt::skip]
     pub fn tool_result(&mut self, id: String, text: String, is_error: bool, note: Option<String>) -> Vec<Act> {
-        self.calls.remove(&id).then(|| Act::Send(ToEngine::ToolResult { id, text, is_error, note })).into_iter().collect()
+        self.tool_result_gated(id, text, is_error, note, false)
+    }
+
+    #[rustfmt::skip]
+    pub fn tool_result_gated(&mut self, id: String, text: String, is_error: bool, note: Option<String>, gate: bool) -> Vec<Act> {
+        self.calls.remove(&id).then(|| Act::Send(ToEngine::ToolResult { id, text, is_error, note, gate })).into_iter().collect()
     }
 
     #[rustfmt::skip]

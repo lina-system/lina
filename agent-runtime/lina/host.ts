@@ -124,6 +124,8 @@ const requestBy = (options: StreamOptions, lead: string | undefined): "run" | "s
 type UsageMarks = { subagent: true; selection: string; reasoning_effort?: string } | { compaction: true };
 type CoreBackgroundEntry = BackgroundItem & { deliveredAt?: number };
 const CORE_BACKGROUND_MESSAGE_TYPE = "core-background-result";
+/** How long the next model request waits for the core to persist and revalidate a gated tool result. */
+const RESULT_GATE_WAIT_MS = 60_000;
 
 export class Engine {
 	readonly #session: AgentSession;
@@ -131,6 +133,7 @@ export class Engine {
 	readonly #verdicts: Replies<VerdictFrame>;
 	readonly #masks: Replies<MaskedFrame>;
 	readonly #detaches: Replies<DetachAcceptedFrame>;
+	readonly #gatedResults = new Map<string, PromiseWithResolvers<boolean>>();
 	readonly #queuedBackgroundIds = new Set<string>();
 	readonly #deliveredBackgroundIds = new Set<string>();
 	readonly #settle: RpcSessionSettleWatcher;
@@ -180,7 +183,7 @@ export class Engine {
 		);
 		session.subscribe(event => this.#onEvent(event));
 		// Installed upfront so no timeout bypasses hold; a hold reaches the subagents through their own gate (SubagentGate).
-		session.agent.addBeforeModelCall(() => this.#gate());
+		session.agent.addBeforeModelCall((_ctx, signal) => this.#gate(signal));
 	}
 
 	static async start(open: OpenFrame, agentDir: string, stored: readonly string[]): Promise<Engine> {
@@ -494,12 +497,33 @@ export class Engine {
 		} else if (frame.type === "stop") this.#stop();
 		else if (frame.type === "hold") {
 			if (this.#turn.phase === "running") {
-				this.#turn.hold ??= "armed";
+				// Hard holds and holds superseding an active freshness gate stop immediately even
+				// while background processes run, so an unvalidated gated result is never sent.
+				if (this.#turn.hold !== "sent" && (frame.hard === true || this.#gatedResults.size > 0)) {
+					this.#turn.hold = "reached";
+					this.#session.clearQueue();
+					this.#session.yieldQueue?.clear(CORE_BACKGROUND_MESSAGE_TYPE);
+				} else {
+					this.#turn.hold ??= "armed";
+				}
 				this.#subagents.pause();
+				this.#releaseAllGates(false);
 			}
-		} else if (frame.type === "tool_result") this.#results.deliver(frame.id, frame);
-		else if (frame.type === "verdict") this.#verdicts.deliver(frame.id, frame);
+		} else if (frame.type === "tool_result") {
+			// Install result gates while a soft hold is armed too, because a live background
+			// process allows continuation until the gate is cleared or the hold turns hard.
+			if (
+				frame.gate === true &&
+				this.#turn.phase === "running" &&
+				this.#turn.hold !== "reached" &&
+				this.#turn.hold !== "sent"
+			) {
+				this.#gatedResults.set(frame.id, Promise.withResolvers<boolean>());
+			}
+			this.#results.deliver(frame.id, frame);
+		} else if (frame.type === "verdict") this.#verdicts.deliver(frame.id, frame);
 		else if (frame.type === "counted") this.#subagents.counted(frame.id);
+		else if (frame.type === "continue") this.#releaseGate(frame.id, true);
 		else if (frame.type === "detach_accepted") this.#detaches.deliver(frame.id, frame);
 		else if (frame.type === "background_result") this.#enqueueBackground(frame.items);
 		else this.#masks.deliver(frame.id, frame);
@@ -583,23 +607,72 @@ export class Engine {
 			});
 	}
 
-	#gate(): { stop: true } | undefined {
+	#releaseGate(id: string, ok: boolean): void {
+		const entry = this.#gatedResults.get(id);
+		if (!entry) return;
+		this.#gatedResults.delete(id);
+		entry.resolve(ok);
+	}
+
+	#releaseAllGates(ok: boolean): void {
+		const entries = [...this.#gatedResults.values()];
+		this.#gatedResults.clear();
+		for (const entry of entries) entry.resolve(ok);
+	}
+
+	async #awaitResultGates(signal?: AbortSignal): Promise<boolean> {
+		const late = Promise.withResolvers<false>();
+		const timer = setTimeout(() => late.resolve(false), RESULT_GATE_WAIT_MS);
+		const cancelled = () => late.resolve(false);
+		signal?.addEventListener("abort", cancelled, { once: true });
+		try {
+			while (this.#gatedResults.size > 0 && !signal?.aborted) {
+				const pending = [...this.#gatedResults.values()].map(entry => entry.promise);
+				const all = Promise.all(pending).then(results => results.every(Boolean) && !signal?.aborted);
+				const ok = await Promise.race([all, late.promise]);
+				if (!ok) {
+					this.#releaseAllGates(false);
+					return false;
+				}
+			}
+			return !signal?.aborted;
+		} finally {
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", cancelled);
+		}
+	}
+
+	async #gate(signal?: AbortSignal): Promise<{ stop: true } | undefined> {
 		const turn = this.#turn;
 		if (turn.phase !== "running") return undefined;
 		if (this.#roundLimit !== undefined && this.#rounds >= this.#roundLimit) {
 			turn.capped = true;
 			return { stop: true };
 		}
-		if (turn.hold) {
-			if (turn.hold === "armed") {
+		if (this.#turn.hold !== "reached" && this.#turn.hold !== "sent" && this.#gatedResults.size > 0) {
+			const ok = await this.#awaitResultGates(signal);
+			if (this.#turn.phase !== "running" || this.#turn.id !== turn.id) return { stop: true };
+			if (!ok) {
+				// A rejected freshness gate stops continuation even if a background process keeps hold armed.
+				if (this.#turn.hold === "armed") {
+					this.#turn.hold = "reached";
+					this.#session.clearQueue();
+					this.#session.yieldQueue?.clear(CORE_BACKGROUND_MESSAGE_TYPE);
+				}
+				return { stop: true };
+			}
+		}
+		if (this.#turn.phase !== "running" || this.#turn.id !== turn.id) return undefined;
+		if (this.#turn.hold) {
+			if (this.#turn.hold === "armed") {
 				const sid = this.#session.sessionManager.getSessionId();
 				if (listLeftoverProcesses(sid, heldShellProcesses(sid), []).length === 0) {
-					turn.hold = "reached";
+					this.#turn.hold = "reached";
 					this.#session.clearQueue();
 					this.#session.yieldQueue?.clear(CORE_BACKGROUND_MESSAGE_TYPE);
 				}
 			}
-			if (turn.hold !== "armed") return { stop: true };
+			if (this.#turn.hold !== "armed") return { stop: true };
 		}
 		this.#rounds++;
 		return undefined;
@@ -615,6 +688,7 @@ export class Engine {
 
 	#start(): number {
 		const id = ++this.#turnCount;
+		this.#releaseAllGates(false);
 		this.#turn = { phase: "running", id, pending: [] };
 		this.#agentStarted = false;
 		this.#lastAnswer = undefined;
@@ -644,6 +718,7 @@ export class Engine {
 		this.#masks.cancelAll(err);
 		this.#detaches.cancelAll(err);
 		this.#subagents.pause();
+		this.#releaseAllGates(false);
 		if (this.#queuing.size > 0) await Promise.all(this.#queuing);
 		this.#session.clearQueue();
 		this.#session.yieldQueue?.clear(CORE_BACKGROUND_MESSAGE_TYPE);
