@@ -1065,6 +1065,42 @@ pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, Sto
     Ok(tx.execute(START_TURN, &[&turn.id]).await? == 1)
 }
 
+const PAGE_OPEN_BOUND: &str = "INSERT INTO talk.page_open_bounds
+        (conversation_id, turn_id, call_id, agent_id, page_slug, compiled_chars, entry_starts)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
+    ON CONFLICT (conversation_id, turn_id, call_id)
+    DO UPDATE SET page_slug = EXCLUDED.page_slug, compiled_chars = EXCLUDED.compiled_chars, entry_starts = EXCLUDED.entry_starts";
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "maps straight onto the columns of talk.page_open_bounds"
+)]
+pub(crate) async fn record_page_open_bound(
+    tx: &Transaction<'_>,
+    conversation: &str,
+    turn_id: Uuid,
+    call_id: &str,
+    agent: &AgentId,
+    page_slug: &str,
+    compiled_chars: i32,
+    entry_starts: &[i32],
+) -> Result<(), StoreError> {
+    tx.execute(
+        PAGE_OPEN_BOUND,
+        &[
+            &conversation,
+            &turn_id,
+            &call_id,
+            &agent.as_str(),
+            &page_slug,
+            &compiled_chars,
+            &entry_starts,
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn set_prompt_rules(
     tx: &Transaction<'_>,
     conversation: Uuid,
@@ -1504,6 +1540,39 @@ impl TestServices {
             world_state,
         }))
     }
+}
+
+/// Whether the owner sent a message targeting `goal` at or after `since` that belongs to or was delivered to `turn`.
+pub(crate) async fn owner_spoke_for_goal_turn(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    goal: Uuid,
+    conversation: Uuid,
+    turn: Uuid,
+    since: std::time::SystemTime,
+) -> Result<bool, StoreError> {
+    const SQL: &str = "SELECT EXISTS (
+            SELECT 1 FROM talk.messages m
+            WHERE m.agent_id = $1
+              AND m.role = 'user'
+              AND m.speaker = 'owner'
+              AND m.ts >= $5
+              AND (m.turn_id = $4::uuid OR m.native ->> 'told' = $4::text)
+              AND (m.conversation_id = $3::text OR m.native #>> '{ref,id}' = $2::text)
+        )";
+    Ok(tx
+        .query_one(
+            SQL,
+            &[
+                &agent.as_str(),
+                &goal.to_string(),
+                &conversation.to_string(),
+                &turn,
+                &since,
+            ],
+        )
+        .await?
+        .get(0))
 }
 
 #[cfg(feature = "test-tools")]

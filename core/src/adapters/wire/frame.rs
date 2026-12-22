@@ -368,14 +368,29 @@ pub enum ToEngine {
         #[serde(skip_serializing_if = "std::ops::Not::not")] may_end_empty: bool,
     },
     /// Pause before the next model request and emit `held`; dropped if the turn settles first.
-    Hold,
+    /// When `hard` is true, stop immediately even while background shell processes run.
+    Hold {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hard: bool,
+    },
     /// `note` is the core's own text after the result, as a part of its own.
-    ToolResult { id: String, text: String, is_error: bool, #[serde(skip_serializing_if = "Option::is_none")] note: Option<String> },
+    /// When `gate` is true, the engine waits for `continue` (or `hold`) before its next model request.
+    ToolResult {
+        id: String,
+        text: String,
+        is_error: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        gate: bool,
+    },
     /// `note` follows the result of an allowed call.
     Verdict { id: String, #[serde(flatten)] verdict: Verdict, #[serde(skip_serializing_if = "Option::is_none")] note: Option<String> },
     Masked { id: String, texts: Vec<String> },
     /// The core counted the call of the subagent's `unasked` frame `id`; the subagent's next model request waits for it.
     Counted { id: String },
+    /// The core persisted and revalidated gated `tool_result` `id`; the next model request may run.
+    Continue { id: String },
     /// Core accepted or refused a detached subagent requested by `detach_task`.
     DetachAccepted {
         id: String,
@@ -851,6 +866,23 @@ mod tests {
         let Ok(FromEngine::Unasked(u)) = decode(br#"{"type":"unasked","call":"c1","tool":"nope","arguments":{},"subagent":true,"id":"u1"}"#) else { panic!("unasked"); };
         assert_eq!(u.id.as_deref(), Some("u1"));
         assert_eq!(serde_json::to_value(ToEngine::Counted { id: "u1".into() }).unwrap(), serde_json::json!({"type": "counted", "id": "u1"}));
+        assert_eq!(serde_json::to_value(ToEngine::Continue { id: "c1".into() }).unwrap(), serde_json::json!({"type": "continue", "id": "c1"}));
+        assert_eq!(
+            serde_json::to_value(ToEngine::ToolResult { id: "c1".into(), text: "ok".into(), is_error: false, note: None, gate: true }).unwrap(),
+            serde_json::json!({"type": "tool_result", "id": "c1", "text": "ok", "is_error": false, "gate": true})
+        );
+        assert_eq!(
+            serde_json::to_value(ToEngine::ToolResult { id: "c1".into(), text: "ok".into(), is_error: false, note: None, gate: false }).unwrap(),
+            serde_json::json!({"type": "tool_result", "id": "c1", "text": "ok", "is_error": false})
+        );
+        assert_eq!(
+            serde_json::to_value(ToEngine::Hold { hard: false }).unwrap(),
+            serde_json::json!({"type": "hold"})
+        );
+        assert_eq!(
+            serde_json::to_value(ToEngine::Hold { hard: true }).unwrap(),
+            serde_json::json!({"type": "hold", "hard": true})
+        );
     }
 
     #[test]

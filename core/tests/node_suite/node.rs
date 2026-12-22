@@ -865,6 +865,104 @@ async fn cancelled_worker_exit_needs_the_original_assignment_even_after_restart(
 }
 
 #[tokio::test]
+async fn pause_over_node_poll_reports_done_only_after_matching_generation_exits() {
+    let h = Harness::new("pause_poll_confirm").await;
+    let (goal, task, run) = queued_task(&h, other(), "pause me").await;
+    let (_, token) = h.join("only").await;
+    let node = h.scripted(&token);
+    let given = node
+        .poll_and_start(json!({
+            "room":1,"claims":[],"facts":super::facts(),"tools":["claude"],"exited":[]
+        }))
+        .await;
+    let claim1: Uuid = text(&given["run"]["claim"]).parse().unwrap();
+    let t0 = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_002_000);
+    // Requeue once via run_waits so generation 2 owns the paused run.
+    assert!(
+        h.shared(async |tx| {
+            goals::run_waits(
+                tx,
+                run,
+                goals::Claim(claim1),
+                std::time::SystemTime::now() - Duration::from_secs(1),
+                goals::Wait::Unstarted("retry"),
+            )
+            .await
+        })
+        .await
+    );
+    let given2 = node
+        .poll_and_start(json!({
+            "room":1,"claims":[],"facts":super::facts(),"tools":["claude"],"exited":[]
+        }))
+        .await;
+    assert_eq!(given2["run"]["run"], json!(run.0));
+    let claim2: Uuid = text(&given2["run"]["claim"]).parse().unwrap();
+    assert!(
+        h.shared(async |tx| goals::goal_stop_at(tx, goal, "pause", Some(t0)).await)
+            .await
+    );
+    let read_goal = async || {
+        serde_json::to_value(
+            h.shared(async |tx| goals::item(tx, goal.0, Duration::ZERO).await)
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let read_task = async || {
+        serde_json::to_value(
+            h.shared(async |tx| goals::item(tx, task.0, Duration::ZERO).await)
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        read_goal().await["goal"]["pause"],
+        json!({"wanted":"stopped","observed":"running","done":false,"pending_runs":1,"untracked_runs":0})
+    );
+    assert_eq!(
+        read_task().await["task"]["runs"][0]["pause"]["claim_generation"],
+        json!(2)
+    );
+    // Late receipt from generation 1 over HTTP /poll changes nothing.
+    let stale_poll = json!({
+        "room":0,"claims":[],"facts":super::facts(),"tools":[],
+        "exited":[{"run":run.0,"claim_hash":goals::resume::hash(claim1.as_bytes())}]
+    });
+    node.poll_and_start(stale_poll).await;
+    assert_eq!(read_goal().await["goal"]["pause"]["done"], json!(false));
+    assert_eq!(
+        read_task().await["task"]["runs"][0]["pause"]["observed"],
+        json!("running")
+    );
+    // Receipt from generation 2 over HTTP /poll confirms pause done.
+    let ok_poll = json!({
+        "room":0,"claims":[],"facts":super::facts(),"tools":[],
+        "exited":[{"run":run.0,"claim_hash":goals::resume::hash(claim2.as_bytes())}]
+    });
+    node.poll_and_start(ok_poll).await;
+    assert_eq!(
+        read_goal().await["goal"]["pause"],
+        json!({"wanted":"stopped","observed":"stopped","done":true,"pending_runs":0,"untracked_runs":0})
+    );
+    assert_eq!(
+        read_task().await["task"]["runs"][0]["pause"]["observed"],
+        json!("stopped")
+    );
+    assert_eq!(
+        read_task().await["task"]["runs"][0]["pause"]["done"],
+        json!(true)
+    );
+    assert!(
+        read_task().await["task"]["runs"][0]["pause"]["confirmed_at"]
+            .as_i64()
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn a_run_past_its_wall_time_times_out_and_a_stopped_run_ends_its_tool() {
     let h = Harness::with_args("runner_stop", &["--lease", LEASE]).await;
     let (_, timed_token) = h.join("timed").await;
