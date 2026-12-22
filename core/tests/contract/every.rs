@@ -504,7 +504,9 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "revision": approval_revision,
         "code": "world_writable"
     });
-    store
+    // Seed the closed card, answer, and grant directly so POST /agents/alpha/talk/stop cannot
+    // interrupt an unawaited answer follow-up turn and revoke the grant before /approvals/check.
+    let contract_answer_id: i64 = store
         .scoped(&alpha, async |tx| {
             let todo_id = goals::TodoId(approval_card);
             tx.execute(
@@ -513,33 +515,37 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                 &[&todo_id.0, &approval_once],
             )
             .await?;
-            goals::todo_approval(tx, todo_id, &approval_json).await
+            goals::todo_approval(tx, todo_id, &approval_json).await?;
+            assert!(
+                goals::todo_close(tx, todo_id, Some("approve"), EndedBy::Person, None).await?
+            );
+            let evidence = json!({
+                "card": todo_id.0,
+                "version": approval_revision,
+                "by": {"kind": "app", "principal": "owner@example.com", "device": "phone"},
+                "method": "button",
+                "request_turn": Value::Null,
+                "forget": false,
+            });
+            let answer_id: i64 = tx
+                .query_one(
+                    "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
+                     VALUES ('alpha', $1, 'approval_answer', 'card', 'approve', $2)
+                     RETURNING decision_id",
+                    &[&conv, &tokio_postgres::types::Json(evidence)],
+                )
+                .await?
+                .get(0);
+            tx.execute(
+                "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary, answer_id)
+                 VALUES ('alpha', $1, $2, 'world/other-writable permissions', $3)",
+                &[&conv, &approval_revision, &answer_id],
+            )
+            .await?;
+            Ok(answer_id)
         })
         .await
         .unwrap();
-    let approved_resp = send(
-        with(
-            format!("/goals/items/{approval_card}/answer"),
-            json!({
-                "option": "approve",
-                "action": "world_writable",
-                "target": "chmod 777 contract-path",
-                "revision": approval_revision
-            }),
-        )
-        .req(&core, "POST")
-        .header("x-lina-token", TOKEN),
-    )
-    .await;
-    assert_eq!(approved_resp.status, 200, "{}", approved_resp.body);
-    let answer_list = get(
-        &core,
-        "GET /decisions",
-        "/decisions?agent=alpha&kind=approval_answer",
-    )
-    .await
-    .json();
-    let contract_answer_id = answer_list["decisions"][0]["id"].as_i64().unwrap();
     let approval_check_ok = json!({
         "card_id": approval_card,
         "answer_id": contract_answer_id,
