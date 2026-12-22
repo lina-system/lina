@@ -146,6 +146,7 @@ struct WorldRecheck {
     awaiting: bool,
     reset_reply: bool,
     final_record: bool,
+    omit_mood: bool,
 }
 
 impl WorldRecheck {
@@ -153,7 +154,7 @@ impl WorldRecheck {
         if self.sent.is_none() {
             return Ok(false);
         }
-        world_slot_changed(
+        world_slot_changed_for_attempt(
             &services.store,
             &*services.world_state,
             turn,
@@ -163,6 +164,7 @@ impl WorldRecheck {
             self.awaiting,
             self.reset_reply,
             self.final_record,
+            self.omit_mood,
         )
         .await
     }
@@ -372,6 +374,7 @@ struct Setup {
     /// The turn follows messages no reply has followed, and it ends with no words when nothing needs an answer.
     awaiting: bool,
     reset_reply: bool,
+    protected_work: bool,
     digest: Option<Value>,
     notes: String,
     /// Redacted World slot currently loaded into the running engine, if any.
@@ -389,6 +392,16 @@ struct Setup {
 
 impl Setup {
     fn turn_context(&self, turn: &Turn) -> TurnContext {
+        let eligible_social = crate::world::context::request_kind(
+            self.kind == Kind::Goal,
+            self.talk,
+            turn.routine,
+            self.reset_reply,
+            self.awaiting,
+            self.final_record,
+            super::transfer_show::review(turn),
+            self.protected_work,
+        ) == crate::world::context::RequestKind::EligibleSocial;
         TurnContext {
             agent: turn.agent.clone(),
             conversation: turn.conversation,
@@ -396,6 +409,7 @@ impl Setup {
             message: turn.message.clone(),
             routine: turn.routine,
             owner_talk: self.talk,
+            eligible_social,
             attempt: self.presend_attempt,
         }
     }
@@ -1360,6 +1374,7 @@ pub(super) async fn assemble_open_prompt(
         awaiting,
         reset_reply,
         final_record,
+        false,
     )
     .await?;
     Ok((prompt, redacted_slot))
@@ -1367,7 +1382,7 @@ pub(super) async fn assemble_open_prompt(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "turn prompt assembly takes the frozen prompt and independent eligibility flags"
+    reason = "turn prompt assembly takes the frozen prompt, independent eligibility flags, and retry mood omission"
 )]
 async fn assemble_open_prompt_with_slots(
     store: &crate::store::Store,
@@ -1379,6 +1394,7 @@ async fn assemble_open_prompt_with_slots(
     awaiting: bool,
     reset_reply: bool,
     final_record: bool,
+    omit_mood: bool,
 ) -> Result<(String, Option<String>, Option<String>), Failure> {
     let base = crate::permissions::redact::stored(stored_prompt);
     let slot = world_slot(
@@ -1390,6 +1406,7 @@ async fn assemble_open_prompt_with_slots(
         awaiting,
         reset_reply,
         final_record,
+        omit_mood,
     )
     .await?;
     let redacted_slot = slot.as_deref().map(crate::permissions::redact::stored);
@@ -1472,6 +1489,37 @@ pub(super) async fn world_slot_changed(
     reset_reply: bool,
     final_record: bool,
 ) -> Result<bool, Failure> {
+    world_slot_changed_for_attempt(
+        store,
+        world_state,
+        turn,
+        sent,
+        kind,
+        talk,
+        awaiting,
+        reset_reply,
+        final_record,
+        false,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the independent eligibility gates evaluated per request plus retry mood omission"
+)]
+async fn world_slot_changed_for_attempt(
+    store: &crate::store::Store,
+    world_state: &dyn crate::world::context::Provider,
+    turn: &Turn,
+    sent: Option<&str>,
+    kind: Kind,
+    talk: bool,
+    awaiting: bool,
+    reset_reply: bool,
+    final_record: bool,
+    omit_mood: bool,
+) -> Result<bool, Failure> {
     let Some(sent) = sent else {
         return Ok(false);
     };
@@ -1484,6 +1532,7 @@ pub(super) async fn world_slot_changed(
         awaiting,
         reset_reply,
         final_record,
+        omit_mood,
     )
     .await?
     .as_deref()
@@ -1504,6 +1553,7 @@ async fn world_slot(
     awaiting: bool,
     reset_reply: bool,
     final_record: bool,
+    omit_mood: bool,
 ) -> Result<Option<String>, Failure> {
     let snapshot = world_state.snapshot(turn.agent.as_str());
     if !snapshot.has_candidates() {
@@ -1530,10 +1580,11 @@ async fn world_slot(
             protected_work,
         );
         let live = super::records::live_revisions(tx, &ids).await?;
-        Ok(crate::world::context::render_slot(
+        Ok(crate::world::context::render_slot_with_mood(
             &snapshot,
             turn.agent.as_str(),
             req_kind,
+            omit_mood,
             |src| {
                 live.get(&src.message_id)
                     .is_some_and(|rev| rev == &src.revision)
@@ -1668,6 +1719,7 @@ async fn launch(
         setup.awaiting,
         setup.reset_reply,
         setup.final_record,
+        setup.presend_attempt > 0,
     )
     .await?;
     setup.world_slot_sent = slot_sent;
@@ -1820,6 +1872,9 @@ async fn setup(
         )
     };
     let talk = kind == Kind::App && row.get::<_, bool>(9);
+    if talk && !turn.routine {
+        super::observe_style_reply(tx, turn, &timezone).await?;
+    }
     let background_ids = if kind == Kind::App {
         super::background::wake_ids(tx, turn.id).await?
     } else {
@@ -1827,6 +1882,11 @@ async fn setup(
     };
     // Expanded references and attachments belong in the prompt, not the language sample.
     let typed: Option<String> = row.get(13);
+    let protected_work = if kind == Kind::App {
+        tx.query_one(PROTECTED_WORK, &[&turn.id]).await?.get(0)
+    } else {
+        false
+    };
     Ok(Setup {
         kind,
         goal_lines: Vec::new(),
@@ -1851,6 +1911,7 @@ async fn setup(
         cut: Cut::new(talk, typed.as_deref().unwrap_or_default()),
         awaiting: row.get(11),
         reset_reply: turn.reset_for.is_some(),
+        protected_work,
         digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
         world_slot_sent: None,
@@ -2831,6 +2892,7 @@ impl<'a> Conversing<'a, '_> {
             awaiting: self.setup.awaiting,
             reset_reply: self.setup.reset_reply,
             final_record: self.setup.final_record,
+            omit_mood: self.setup.presend_attempt > 0,
         }
     }
 
@@ -3279,7 +3341,7 @@ impl<'a> Conversing<'a, '_> {
         let stale_tools = self.tool_results_changed().await?;
         if stale_tools
             || refresh_setup_prompt(self.services, self.turn, &mut self.setup).await?
-            || world_slot_changed(
+            || world_slot_changed_for_attempt(
                 &self.services.store,
                 &*self.services.world_state,
                 self.turn,
@@ -3289,6 +3351,7 @@ impl<'a> Conversing<'a, '_> {
                 self.setup.awaiting,
                 self.setup.reset_reply,
                 self.setup.final_record,
+                self.setup.presend_attempt > 0,
             )
             .await?
             || term_slot_changed(
@@ -3433,6 +3496,19 @@ impl<'a> Conversing<'a, '_> {
         };
         let opening_missing = self.setup.kind == Kind::App
             && opener_missing(&self.setup.notes, &self.setup.said.text, &mut heard);
+        // Refresh protected-work classification in case a steer added `ref`/`answers`/`kind`.
+        if self.setup.kind == Kind::App {
+            self.setup.protected_work = self
+                .turn
+                .scoped(&self.services.store, async |tx| {
+                    Ok(tx
+                        .query_one(PROTECTED_WORK, &[&self.turn.id])
+                        .await?
+                        .get::<_, bool>(0))
+                })
+                .await
+                .map_err(Failure::store)?;
+        }
         let needs_check = self
             .services
             .presend
@@ -3509,7 +3585,7 @@ impl<'a> Conversing<'a, '_> {
         // A steer can turn a social turn into protected work (`ref`/`answers`/`kind`), change the
         // subject into or out of a scoped term correction, or arrive after World is disabled or a
         // source changes, so reopen without the stale slot before delivery.
-        let world_changed = world_slot_changed(
+        let world_changed = world_slot_changed_for_attempt(
             &self.services.store,
             &*self.services.world_state,
             self.turn,
@@ -3519,6 +3595,7 @@ impl<'a> Conversing<'a, '_> {
             self.setup.awaiting,
             self.setup.reset_reply,
             self.setup.final_record,
+            self.setup.presend_attempt > 0,
         )
         .await;
         let reopen = match world_changed {

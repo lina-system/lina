@@ -227,7 +227,7 @@ const ANSWERED: &str = "SELECT w.state_at, w.ended_by, w.answer_source,
 const STUCK_IF_UNCHANGED: &str = "UPDATE goals.goals SET wake_tries = $2::bigint
     WHERE goal_id = $1 AND wake_tries < $2::bigint AND changed_at <= $3";
 
-const SKILLS: &str = "SELECT skills, needs FROM goals.tasks t WHERE task_id = $1
+const SKILLS: &str = "SELECT skills, needs, kind FROM goals.tasks t WHERE task_id = $1
     AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state IN ('queued','running','checking','unverified'))";
 const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 
@@ -1073,12 +1073,17 @@ pub(crate) async fn attempt(
     let old = row
         .get::<_, tokio_postgres::types::Json<goals::TaskNeeds>>(1)
         .0;
+    let task_kind = if row.get::<_, &str>(2) == "code" {
+        goals::guidance::Task::Code
+    } else {
+        goals::guidance::Task::Other
+    };
     let folder = || goals::run_skills::Folder::read(&home.join("skills"));
     if !skills.is_empty() {
         let role = crate::world::agent::current_role(tx).await?;
         let current = folder()
             .map_err(|e| e.to_string())
-            .and_then(|folder| folder.requirements(&skills, &role, &old.own, new.tool))
+            .and_then(|folder| folder.requirements(&skills, &role, &old.own, new.tool, task_kind))
             .map(|needs| needs.with_metadata_from(&old));
         match current {
             Ok(needs) if needs != old => goals::task_needs_set(tx, task, &needs).await?,
