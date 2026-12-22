@@ -1035,6 +1035,11 @@ pub(super) async fn record_follow_up_outgoing(
 ) -> Result<(), StoreError> {
     let item_id = id.to_string();
     let once_key = follow_up_once_key(id, version);
+    let display_title = if title.starts_with("task-deadline-") && !body.trim().is_empty() {
+        body.lines().next().unwrap_or(body).trim()
+    } else {
+        title
+    };
     let res = outgoing::record(
         tx,
         NewOutgoing {
@@ -1043,7 +1048,7 @@ pub(super) async fn record_follow_up_outgoing(
             purpose: Some(outgoing::Purpose::Answer),
             item_kind: Some("follow_up"),
             item_id: Some(&item_id),
-            title,
+            title: display_title,
             body,
             attention: None,
             due_at: Some(at),

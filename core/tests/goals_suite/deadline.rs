@@ -1036,6 +1036,10 @@ async fn outgoing_dispatcher_waits_for_follow_up_decision_and_drops_when_task_cl
         panic!("expected LaterDigest, got {:?}", after.released[0]);
     };
     eq!(entries.len(), 1);
+    eq!(
+        entries[0].title,
+        "Reminder for task \"Open task\", due 2030-01-16."
+    );
     let open_key = scheduler::follow_up_once_key(fid_open, 1);
     let done_key = scheduler::follow_up_once_key(fid_done, 1);
     let states: (String, String) = sh!(&s, |tx| {
