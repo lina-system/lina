@@ -558,6 +558,214 @@ fn conforms_world(op: &str, status: u16, body: &Value) {
     }
 }
 
+fn conforms_goals(op: &str, status: u16, body: &Value) {
+    static C: OnceLock<Value> = OnceLock::new();
+    let c = C.get_or_init(|| {
+        schema(
+            &serde_norway::from_str(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../contracts/openapi/goals.yaml"
+            )))
+            .unwrap(),
+        )
+    });
+    let (m, p) = op.split_once(' ').unwrap();
+    let mut r = &c["paths"][p][m.to_lowercase()]["responses"][status.to_string()];
+    if let Some(name) = r["$ref"].as_str() {
+        r = &c["components"]["responses"][name.strip_prefix("#/components/responses/").unwrap()];
+    }
+    let mut s = r["content"]["application/json"]["schema"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{op} no JSON {status}: {body}"))
+        .clone();
+    s.insert("components".into(), c["components"].clone());
+    if let Err(err) = jsonschema::draft7::new(&Value::Object(s))
+        .unwrap()
+        .validate(body)
+    {
+        panic!("{op} {status}: {body} invalid: {err}");
+    }
+}
+
+#[tokio::test]
+async fn skill_transfer_route_requires_owner_fresh_grants_and_explicit_selection() {
+    use lina_core::goals::agent_skills::{self, RevisionDraft};
+    use lina_core::goals::run_skills::SkillFile;
+    use lina_core::store::AgentId;
+
+    let app = App::new("settings_skill_transfer").await;
+    set_agents(&app.db, &["muse", "beta"]);
+    let muse = AgentId::new("muse");
+    let beta = AgentId::new("beta");
+    let skill_md = |name: &str, body: &str| {
+        vec![SkillFile {
+            path: "SKILL.md".into(),
+            content: format!("---\nname: {name}\ndescription: Method.\n---\n{body}\n").into_bytes(),
+            executable: false,
+        }]
+    };
+    let (selected, _unselected) = app
+        .s
+        .scoped(&muse, async |tx| {
+            let a = agent_skills::create_skill(
+                tx,
+                "close-books",
+                &skill_md("close-books", "Muse v1."),
+                None,
+                "seed",
+            )
+            .await
+            .unwrap();
+            let b = agent_skills::create_skill(
+                tx,
+                "private-notes",
+                &skill_md("private-notes", "Do not copy."),
+                None,
+                "seed",
+            )
+            .await
+            .unwrap();
+            Ok((a, b))
+        })
+        .await
+        .unwrap();
+
+    // Ordinary reassignment copies no skills automatically.
+    let assign = api_req(
+        Method::PUT,
+        &app.core,
+        "/responsibilities",
+        Some(TOKEN),
+        Some(OWNER_ADDRESS),
+    )
+    .json(&json!({"area": "accounts", "agent": "beta", "default": true}))
+    .send()
+    .await
+    .unwrap();
+    eq! { assign.status(), 200 };
+    let after_assign = app
+        .s
+        .scoped(&beta, async |tx| {
+            Ok(agent_skills::list_active_skills(tx).await.unwrap())
+        })
+        .await
+        .unwrap();
+    eq! { after_assign.len(), 0 };
+
+    // Non-owner device is refused.
+    let denied = api_req(
+        Method::POST,
+        &app.core,
+        "/goals/skills/transfer",
+        Some(TOKEN),
+        Some(OTHER_ADDRESS),
+    )
+    .json(&json!({"from_agent": "muse", "to_agent": "beta", "area": "accounts", "skill_ids": [selected.skill_id]}))
+    .send()
+    .await
+    .unwrap();
+    eq! { denied.status(), 403 };
+
+    // Missing fresh Desk grant for receiving agent is refused.
+    let ungranted = api_req(
+        Method::POST,
+        &app.core,
+        "/goals/skills/transfer",
+        Some(TOKEN),
+        Some(OWNER_ADDRESS),
+    )
+    .json(&json!({
+        "from_agent": "muse",
+        "to_agent": "beta",
+        "area": "accounts",
+        "skill_ids": [selected.skill_id],
+        "required_source_grants": [{"file": {"repo": "docs", "path": "ledger.md"}, "born": "b1"}],
+    }))
+    .send()
+    .await
+    .unwrap();
+    eq! { ungranted.status(), 403 };
+
+    // Explicit owner selection copies only the chosen skill with provenance.
+    let ok = api_req(
+        Method::POST,
+        &app.core,
+        "/goals/skills/transfer",
+        Some(TOKEN),
+        Some(OWNER_ADDRESS),
+    )
+    .json(&json!({"from_agent": "muse", "to_agent": "beta", "area": "accounts", "skill_ids": [selected.skill_id]}))
+    .send()
+    .await
+    .unwrap();
+    eq! { ok.status(), 200 };
+    let body: Value = ok.json().await.unwrap();
+    conforms_goals("POST /goals/skills/transfer", 200, &body);
+    eq! { body["transferred"].as_array().unwrap().len(), 1 };
+    eq! { body["transferred"][0]["name"], "close-books" };
+
+    let beta_skills = app
+        .s
+        .scoped(&beta, async |tx| {
+            Ok(agent_skills::list_active_skills(tx).await.unwrap())
+        })
+        .await
+        .unwrap();
+    eq! { beta_skills.len(), 1 };
+    eq! { beta_skills[0].name, "close-books" };
+    eq! { beta_skills[0].origin, "transferred_copy" };
+    let prov = beta_skills[0].provenance.as_ref().unwrap();
+    eq! { prov.source_agent_id, "muse" };
+    eq! { prov.source_skill_id, selected.skill_id };
+    eq! { prov.source_version, 1 };
+
+    // Receiving agent can edit its copied skill independently without mutating the sender's copy.
+    let beta_files = skill_md("close-books", "Beta v2.");
+    let beta_ev = agent_skills::check_revision(
+        "close-books",
+        &beta_files,
+        &Default::default(),
+        None,
+        agent_skills::DEFAULT_CHECK_LIMIT,
+    )
+    .await;
+    ok! { beta_ev.passed };
+    app.s
+        .scoped(&beta, async |tx| {
+            let rev = agent_skills::draft_revision(
+                tx,
+                RevisionDraft {
+                    skill_id: beta_skills[0].skill_id,
+                    base_version: 1,
+                    files: &beta_files,
+                    summary: "Beta update",
+                    source_run_id: None,
+                },
+            )
+            .await
+            .unwrap();
+            ok! { agent_skills::record_check(tx, rev.revision_id, &beta_ev).await.unwrap() };
+            let v2 = agent_skills::promote_revision(tx, rev.revision_id)
+                .await
+                .unwrap();
+            eq! { v2.version, 2 };
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let muse_still_v1 = app
+        .s
+        .scoped(&muse, async |tx| {
+            Ok(agent_skills::get_active(tx, selected.skill_id)
+                .await
+                .unwrap()
+                .unwrap())
+        })
+        .await
+        .unwrap();
+    eq! { muse_still_v1.version, 1 };
+}
+
 #[tokio::test]
 async fn responsibilities_routes_gate_writes_update_settings_etag_and_route_unaddressed_intake() {
     let app = App::new("settings_responsibilities").await;

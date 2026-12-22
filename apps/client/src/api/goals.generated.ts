@@ -516,6 +516,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goals/skills/transfer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Owner device only. Copy only the explicitly selected active agent-maintained skills with provenance after an explicit area transfer, re-checking secrets and fresh Desk grants without transferring credentials, grants, or run history. */
+        post: operations["transferAgentSkills"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/previews": {
         parameters: {
             query?: never;
@@ -853,6 +870,16 @@ export interface components {
              */
             kind: "usage";
             seq: components["schemas"]["ActivitySeq"];
+        };
+        AgentSkillGrantCheck: {
+            born: string;
+            file: {
+                path: string;
+                repo: string;
+            };
+        };
+        AgentSkillTransferResult: {
+            transferred: components["schemas"]["TransferredAgentSkill"][];
         };
         Answer: {
             action?: string;
@@ -1781,6 +1808,23 @@ export interface components {
                 /** @description It went ahead on its recommendation and no answer of the person replaced that yet (lina#709): in its goal's session it stays open; in a conversation the core ended it. Never on an approval or a matching of accounts. */
                 went_ahead: boolean;
             };
+        };
+        TransferAgentSkills: {
+            area: string;
+            from_agent: string;
+            required_source_grants?: components["schemas"]["AgentSkillGrantCheck"][];
+            scope?: string;
+            skill_ids: string[];
+            to_agent: string;
+        };
+        TransferredAgentSkill: {
+            name: string;
+            /** Format: uuid */
+            new_skill_id: string;
+            source_content_hash: string;
+            /** Format: uuid */
+            source_skill_id: string;
+            source_version: number;
         };
         Upload: {
             expires_at: number;
@@ -3130,6 +3174,33 @@ export interface operations {
             };
             401: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    transferAgentSkills: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferAgentSkills"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSkillTransferResult"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };
