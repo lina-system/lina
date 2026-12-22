@@ -301,7 +301,23 @@ async fn agent_role(tx: &Transaction<'_>, run: Uuid) -> Result<String, StoreErro
     Ok(role)
 }
 
-/// Re-joins queued tasks joined at another skills folder version so runs receive the files they were joined at.
+fn needs_rejoin(run: &goals::WithSkills, folder_version: &str) -> bool {
+    if run.needs.skills.as_deref() != Some(folder_version) {
+        return true;
+    }
+    let task = if run.code {
+        guidance::Task::Code
+    } else {
+        guidance::Task::Other
+    };
+    run.tool.as_deref() == Some(goals::node_tools::ENGINE)
+        && worker::selected_kit(task, &run.skills).is_some_and(|manifest| {
+            run.needs.joined.with(&manifest.machine).as_ref() != Ok(&run.needs.joined)
+        })
+}
+
+/// Re-joins queued tasks joined at another skills folder version (or missing current kit manifest needs) so runs
+/// receive the files and machine requirements they belong to.
 async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError> {
     let waiting = goals::runs_with_skills(tx).await?;
     if waiting.is_empty() {
@@ -312,9 +328,9 @@ async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError>
     };
     for run in waiting
         .into_iter()
-        .filter(|run| run.needs.skills.as_deref() != Some(folder.version.as_str()))
+        .filter(|run| needs_rejoin(run, &folder.version))
     {
-        if run.resumes {
+        if run.resumes && run.needs.skills.as_deref() != Some(folder.version.as_str()) {
             goals::run_unjoined(tx, run.run, KIT_CHANGED).await?;
             continue;
         }

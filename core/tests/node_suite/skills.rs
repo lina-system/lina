@@ -1657,6 +1657,51 @@ async fn a_transcribe_engine_run_applies_manifest_needs_and_waits_on_unsuitable_
             .unwrap()
             .contains("Turn every recording a task hands over into text")
     );
+    let _ = good
+        .end(
+            given["run"].as_str().unwrap(),
+            given["claim"].as_str().unwrap(),
+            "result: blocked\nstands: done\nnext: none",
+        )
+        .await;
+
+    // A queued run whose cached needs.skills already matches the current folder hash (e.g. from before
+    // this upgrade, where toolbox/skills did not change) must still rejoin manifest machine needs.
+    let folder_version = lina_core::goals::run_skills::Folder::read(&c.home.join("skills"))
+        .unwrap()
+        .version;
+    let (pre_task, pre_run) = c.queue(SkillCtx::other(), &["transcribe"]).await;
+    shared(&c.store, async |tx| {
+        tx.execute(
+            "UPDATE goals.tasks SET tool = 'lina-engine', needs = jsonb_build_object('own', '{}'::jsonb, 'joined', '{}'::jsonb, 'skills', $2::text) WHERE task_id = $1",
+            &[&pre_task.0, &folder_version],
+        )
+        .await?;
+        tx.execute(
+            "UPDATE goals.runs SET tool = 'lina-engine' WHERE run_id = $1",
+            &[&pre_run.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    assert_eq!(
+        poll_with(&cpu, true, json!([]), json!([])).await,
+        Value::Null
+    );
+    let pre_given = poll_with(
+        &good,
+        true,
+        json!([{"index": 0, "memory": 8192, "vendor": "nvidia"}]),
+        json!([0]),
+    )
+    .await;
+    assert_ne!(
+        pre_given,
+        Value::Null,
+        "matching GPU node must claim upgraded transcribe run"
+    );
+    assert_eq!(pre_given["gpu"], json!(0));
 }
 
 #[tokio::test]
