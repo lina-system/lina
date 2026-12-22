@@ -21,19 +21,6 @@ core/src/memory/people.rs use crate::goals::cards::keeper
 core/src/memory/people.rs use crate::goals::cards::open_identity
 core/src/memory/people.rs use crate::goals::cards::update_identity
 core/src/memory/refine.rs read world.agent_list
-core/src/permissions/ask/todo.rs read goals.todos 3
-core/src/permissions/ask/todo.rs use crate::goals
-core/src/permissions/ask/todo.rs use crate::goals::EndedBy
-core/src/permissions/ask/todo.rs use crate::goals::NewTodo
-core/src/permissions/ask/todo.rs use crate::goals::OpenedBy
-core/src/permissions/ask/todo.rs use crate::talk::point
-core/src/permissions/ask/todo.rs use crate::talk::shells::Shells
-core/src/permissions/ask/todo.rs write goals.todos
-core/src/permissions/ask/todo.rs write talk.tool_calls
-core/src/permissions/secrets.rs read goals.goals
-core/src/permissions/secrets.rs read goals.runs
-core/src/permissions/secrets.rs read goals.tasks
-core/src/permissions/secrets.rs use crate::goals::RunId
 core/src/talk.rs read world.agents
 core/src/talk/compact.rs read world.agents
 core/src/talk/run.rs read world.agents
@@ -110,19 +97,6 @@ core/src/memory/channel_notice.rs use crate::talk::Notice::ChannelFailing
 core/src/memory/channel_notice.rs use crate::talk::Notice::ChannelSilent
 core/src/memory/channel_notice.rs use crate::talk::notice_add
 core/src/platform/models/model.rs read goals.goals
-core/src/permissions/ask/todo.rs use crate::goals::EndedBy::Person
-core/src/permissions/ask/todo.rs use crate::goals::Ending::Heard
-core/src/permissions/ask/todo.rs use crate::goals::OpenedBy::Agent
-core/src/permissions/ask/todo.rs use crate::goals::TodoId
-core/src/permissions/ask/todo.rs use crate::goals::question_answered_before
-core/src/permissions/ask/todo.rs use crate::goals::question_wait
-core/src/permissions/ask/todo.rs use crate::goals::todo_approval
-core/src/permissions/ask/todo.rs use crate::goals::todo_close
-core/src/permissions/ask/todo.rs use crate::goals::todo_default
-core/src/permissions/ask/todo.rs use crate::goals::todo_open
-core/src/permissions/ask/todo.rs use crate::goals::todo_wait
-core/src/permissions/ask/todo.rs use crate::talk::point::card
-core/src/permissions/ask/todo.rs use crate::talk::point::card_asked_in
 core/src/adapters/push.rs read goals.goals
 core/src/adapters/push.rs read goals.items
 core/src/adapters/push.rs read goals.todos 2
@@ -259,12 +233,8 @@ storage/postgres/migrations/0313_handoff_work.sql:goals.handoff_view read world.
 storage/postgres/migrations/0320_receipt_tokens_at_least.sql:goals.goal_receipts read talk.turns
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_check_order read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_check_order read talk.turns
-storage/postgres/migrations/0321_forget_source.sql:memory.forget_line read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_order_context read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_order_context read talk.turns
-storage/postgres/migrations/0321_forget_source.sql:memory.forget_page read talk.messages
-storage/postgres/migrations/0321_forget_source.sql:memory.forget_source read talk.messages
-storage/postgres/migrations/0321_forget_source.sql:memory.forget_span read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.line_sources_prevent_forgotten read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.lock_extraction_message read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:talk.forget_message read memory.forgotten
@@ -293,6 +263,10 @@ storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.search read 
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.shared_line_forgotten read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.span_readable read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.write_line read talk.messages
+storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_line read talk.messages
+storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_page read talk.messages
+storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_source read talk.messages
+storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_span read talk.messages
 
 # Permanent allowances. Keep each scoped to the listed operation and count.
 # In 0281, permissions.withdraw_grounds enforces the same source integrity through the transition table gone.

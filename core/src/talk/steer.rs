@@ -284,8 +284,34 @@ fn stopped(stops: &mut Stops, agent: &AgentId) -> bool {
     }
 }
 
-/// Discards stopped steers (`RunCancelled` + `Done`), commits remaining steers to the turn, then pops and closes them.
-pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Vec<Words>, Failure> {
+/// Committed steer returned to `talk::run` for engine handoff and client acknowledgement.
+pub(crate) enum Taken {
+    Owner(Box<Steer>),
+    Note(Uuid),
+}
+
+impl Taken {
+    pub(crate) fn id(&self) -> Uuid {
+        match self {
+            Self::Owner(steer) => steer.id,
+            Self::Note(delivery_id) => *delivery_id,
+        }
+    }
+
+    pub(crate) fn steered(self, conversation: Uuid) {
+        if let Self::Owner(steer) = self {
+            steer.steered(conversation);
+        }
+    }
+}
+
+/// Discards stopped steers (`RunCancelled` + `Done`), commits remaining steers to the turn, then pops and returns
+/// those committed for the caller to acknowledge once queued on the engine.
+pub async fn take(
+    services: &Services,
+    turn: &Turn,
+    timezone: &str,
+) -> Result<Vec<(Taken, Words)>, Failure> {
     enum TakenItem {
         Owner(String, Box<Input>, Target),
         Note(NoteSteer),
@@ -402,20 +428,25 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
         .await;
     match stored {
         Ok(stored) => {
-            for words in &stored {
+            let mut committed = Vec::new();
+            for words in stored {
                 match services.steers.pop_entry(turn.conversation) {
                     Some(Entry::Owner(steer)) => {
-                        if words.is_some() {
-                            steer.steered(turn.conversation);
+                        if let Some(words) = words {
+                            committed.push((Taken::Owner(steer), words));
                         } else {
                             steer.unavailable();
                         }
                     }
-                    Some(Entry::Note(_)) => {}
+                    Some(Entry::Note(note)) => {
+                        if let Some(words) = words {
+                            committed.push((Taken::Note(note.delivery_id), words));
+                        }
+                    }
                     None => panic!("only the conversation's task takes its steers"),
                 }
             }
-            Ok(stored.into_iter().flatten().collect())
+            Ok(committed)
         }
         Err(error) => {
             let failure = Failure::store(error);
@@ -604,9 +635,9 @@ mod tests {
         let mut stopped_wait = services.steers.pending(stopped_uuid).unwrap().outcome;
         let mut active_wait = services.steers.pending(active_uuid).unwrap().outcome;
 
-        let error = take(&services, &turn, "UTC")
-            .await
-            .expect_err("active steer reaches the unconnected store");
+        let Err(error) = take(&services, &turn, "UTC").await else {
+            panic!("active steer reaches the unconnected store");
+        };
         assert_eq!(error.cause, Cause::Store);
         assert_cancelled(&mut rx_stopped, &stopped_id);
         assert!(matches!(
@@ -663,9 +694,9 @@ mod tests {
         services.steers.push_note(conv, n2);
 
         let mut active_wait = services.steers.pending(active_uuid).unwrap().outcome;
-        let error = take(&services, &turn, "UTC")
-            .await
-            .expect_err("active items reach the unconnected store");
+        let Err(error) = take(&services, &turn, "UTC").await else {
+            panic!("active items reach the unconnected store");
+        };
         assert_eq!(error.cause, Cause::Store);
         assert!(matches!(
             rx_active.try_recv(),

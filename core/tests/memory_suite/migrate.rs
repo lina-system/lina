@@ -786,8 +786,24 @@ const PLATFORM_ROWS: &str = "
         SELECT routine_id, next_due, '00000000-0000-4000-8000-000000000005' FROM goals.routines WHERE name = 'tea';";
 
 const MOVED: [&str; 4] = ["fires", "node_asks", "nodes", "routines"];
-/// The constraint and index a later migration adds to a moved table (lina#672), left out of the comparison like a later column.
-const ADDED_AFTER_MOVE: [&str; 3] = ["fire_outcome", "fire_quiet", "fires_turn"];
+/// The constraints and indexes later migrations add to moved tables (lina#672, lina#148), left out of the comparison like later columns.
+const ADDED_AFTER_MOVE: [&str; 15] = [
+    "fire_outcome",
+    "fire_quiet",
+    "fires_gap",
+    "fires_reading",
+    "fires_reading_value_check",
+    "fires_turn",
+    "routines_follow_up_decision_check",
+    "routines_follow_up_due",
+    "routines_follow_up_target_kind_check",
+    "routines_kind_check",
+    "routines_kind_shape",
+    "routines_monitor_crossed_value_check",
+    "routines_monitor_deadline",
+    "routines_monitor_direction_check",
+    "routines_monitor_threshold_check",
+];
 
 /// Each scheduler and node table in `schema`: its rows, the digest of its rows over `columns` (one comma-separated list
 /// per table, as the tables had them before the move; a later migration may add one), its table constraints (excluding
@@ -865,6 +881,7 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
             "| fires_pkey |",
             "| fires_check_id_key, fires_checking, fires_pkey, fires_queued |",
         );
+    expected[3] = expected[3].replace("cron:true", "cron:false");
     eq! { platform_tables(&c, "public", &columns).await, expected };
     let legacy: i64 = q1! { c, "SELECT count(*) FROM public.fires f JOIN public.routines r USING (routine_id)
         WHERE f.turn_id = '00000000-0000-4000-8000-000000000005' AND f.dispatch IS NULL
@@ -1664,4 +1681,110 @@ async fn the_memory_holder_isolation_migration_preserves_existing_rows_and_isola
         UNION ALL SELECT holder FROM talk.conversations
         UNION ALL SELECT holder FROM talk.messages" };
     assert!(holders.iter().all(|h| h == "owner"), "{holders:?}");
+}
+
+#[tokio::test]
+async fn the_act_attempts_history_migration_backfills_existing_acts_and_preserves_retry_uncertainty()
+ {
+    let (store, c) = store_below(&number_of("_goals_act_history.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+        ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'goal', 'You drive one goal.');
+    INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES
+        ('00000000-0000-0000-0000-0000000000a1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'Chairs', 'd');
+    INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief, tool, state, state_why) VALUES
+        ('00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-0000000000a1', 1, 'Pay', 'w', 'other', 'b', 'lina-engine', 'planned', '');
+    INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, state, claim_generation) VALUES
+        ('00000000-0000-0000-0000-000000000d01', '00000000-0000-0000-0000-000000000b01', 1, 'b', 'plan', 'lina-engine', 'queued', 7);
+    INSERT INTO goals.acts (act_id, task_id, run_id, key, kind, summary, floor, state, result, read_at, attempt) VALUES
+        ('00000000-0000-0000-0000-000000000e01', '00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-000000000d01',
+            repeat('1', 64), 'payment', 'Retry unknown', true, 'failed', 'the person said to do it again', now(), 1),
+        ('00000000-0000-0000-0000-000000000e02', '00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-000000000d01',
+            repeat('2', 64), 'mail_send', 'Owner confirmed', true, 'done', 'the person said it was done', now(), 2),
+        ('00000000-0000-0000-0000-000000000e03', '00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-000000000d01',
+            repeat('3', 64), 'comment_post', 'Receiver proved', false, 'done', 'the core read that it took effect', now(), 1);" };
+
+    store.migrate("lina");
+
+    let acts: Vec<(String, Option<String>, i32)> = rows! { c,
+        "SELECT state, outcome_source, read_count FROM goals.acts ORDER BY act_id"
+        => |r| (r.get(0), r.get(1), r.get(2))
+    };
+    eq! { acts, [
+        ("failed".to_owned(), Some("retry_request".to_owned()), 1),
+        ("done".to_owned(), Some("owner_confirmation".to_owned()), 1),
+        ("done".to_owned(), Some("receiver_proof".to_owned()), 1),
+    ] };
+
+    type HistoryRow = (
+        i32,
+        i64,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let history: Vec<HistoryRow> = rows! { c,
+        "SELECT attempt, claim_generation, state, outcome_source, decision, retry_requested_by
+         FROM goals.act_attempts ORDER BY act_id, attempt"
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5))
+    };
+    eq! { history, [
+        (1, 7, "outcome_unknown".to_owned(), None, Some("retry_requested_by_person".to_owned()), Some("person".to_owned())),
+        (2, 7, "done".to_owned(), Some("owner_confirmation".to_owned()), Some("confirmed_done_by_person".to_owned()), None),
+        (1, 7, "done".to_owned(), Some("receiver_proof".to_owned()), None, None),
+    ] };
+}
+
+#[tokio::test]
+async fn the_routines_monitor_followup_migration_keeps_existing_rows_and_enforces_shapes() {
+    let (store, c) = store_below(&number_of("_routines_monitor_followup.sql")).await;
+    let conv_id = Uuid::new_v4();
+    let routine_id = Uuid::new_v4();
+    let turn_id = Uuid::new_v4();
+    batch! { c, &format!("
+        INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES ('{conv_id}', 'alpha', 'app', 'You are alpha.');
+        INSERT INTO public.routines (routine_id, keeper, conversation_id, name, cron, zone, prompt, state, next_due)
+            VALUES ('{routine_id}', 'alpha', '{conv_id}', 'daily', '0 8 * * *', 'UTC', 'Report.', 'on', '2030-01-01T08:00:00Z');
+        INSERT INTO public.fires (routine_id, slot, missed, turn_id, fired_at, dispatch, routine_revision)
+            VALUES ('{routine_id}', '2030-01-01T08:00:00Z', 0, '{turn_id}', '2030-01-01T08:00:00Z', 'ended', 1);
+    ") };
+
+    store.migrate("lina");
+
+    let r = c
+        .query_one(
+            "SELECT kind, state, cron FROM public.routines WHERE routine_id = $1",
+            &[&routine_id],
+        )
+        .await
+        .unwrap();
+    let (kind, state, cron): (String, String, Option<String>) = (r.get(0), r.get(1), r.get(2));
+    eq! { (kind.as_str(), state.as_str(), cron.as_deref()), ("routine", "on", Some("0 8 * * *")) };
+    let fire_count: i64 =
+        q1! { c, "SELECT count(*) FROM public.fires WHERE routine_id = $1", routine_id };
+    eq! { fire_count, 1 };
+
+    let bad_monitor = c
+        .execute(
+            "INSERT INTO public.routines (routine_id, keeper, conversation_id, name, kind, cron, zone, prompt, state, next_due)
+             VALUES ($1, 'alpha', $2, 'bad-mon', 'monitor', '0 * * * *', 'UTC', 'Check', 'watching', '2030-01-01T09:00:00Z')",
+            &[&Uuid::new_v4(), &conv_id],
+        )
+        .await;
+    assert!(
+        bad_monitor.is_err(),
+        "monitor without condition/deadline must fail check"
+    );
+
+    let bad_followup = c
+        .execute(
+            "INSERT INTO public.routines (routine_id, keeper, conversation_id, name, kind, cron, zone, prompt, state, next_due)
+             VALUES ($1, 'alpha', $2, 'bad-fu', 'follow_up', '0 * * * *', 'UTC', 'Look', 'waiting', '2030-01-01T09:00:00Z')",
+            &[&Uuid::new_v4(), &conv_id],
+        )
+        .await;
+    assert!(bad_followup.is_err(), "follow_up with cron must fail check");
 }

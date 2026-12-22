@@ -5,13 +5,15 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::goal_open::unknown_area;
-use super::{Ctx, Needs, Step, ToolErr, Tools, conv_goal, one_line, parse_args, refuse};
+use super::{
+    Ctx, Needs, Step, ToolErr, Tools, conv_goal, ensure_no_internal_refs, one_line, parse_args,
+    refuse,
+};
 use crate::goals;
 use crate::goals::session::Goal;
 use crate::store::Transaction;
 
 const BUDGET: usize = 4_000;
-const NOW: &str = "SELECT area FROM goals.goals WHERE goal_id = $1";
 const LEFT: &str = "SELECT n, 0, 'task ' || n || ' (' || title || ') is still planned'
     FROM goals.tasks WHERE goal_id = $1 AND state = 'planned'
     UNION ALL
@@ -20,6 +22,7 @@ const LEFT: &str = "SELECT n, 0, 'task ' || n || ' (' || title || ') is still pl
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND r.state NOT IN ('proven', 'accepted', 'rejected', 'cancelled')
     ORDER BY 1, 2";
+const NOW: &str = "SELECT area FROM goals.goals WHERE goal_id = $1";
 const VERIFIED_RUN_IN_GOAL_TREE: &str = "WITH RECURSIVE completed(task_id) AS (
         SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND state = 'done'
         UNION ALL
@@ -56,7 +59,7 @@ fn state_refusal<T>(goal: &Goal) -> Result<T, ToolErr> {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "goal_set",
-        "Stop, resume or end the goal, or give it a new title. stopped holds it with the reason and cancels its runs on the way, open resumes a stopped goal, done requires at least one proven or accepted run, every task done or dropped and every run decided. title is the goal's new title, and the earlier title stays. One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area. Before done, write your finish report to the person yourself; done takes your one line on what now stands, and what worked and what failed in how the goal went.",
+        "Stop, resume or end the goal, or give it a new title. stopped holds it with the reason and cancels its runs on the way, returning pause confirmation status; open resumes a stopped goal only on the person's word; done requires at least one proven or accepted run, every task done or dropped and every run decided. title is the goal's new title, and the earlier title stays. One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area. Before done, write your finish report to the person yourself; done takes your one line on what now stands, and what worked and what failed in how the goal went.",
         obj!({
             "state": {"type": "string", "enum": ["stopped", "open", "done"], "description": "The goal's new state"},
             "title": {"type": "string", "description": "The goal's new title. The earlier title stays."},
@@ -86,7 +89,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 Some(State::Done) => ensure!(nonblank(&arguments.line), "ending the goal needs a line: one sentence for the person on what now stands"),
                 _ => {}
             }
-            Ok(ctx.tx(async |tx| set(tx, ctx.conv, &arguments).await).await)
+            Ok(ctx.tx(async |tx| set(tx, &ctx.agent, ctx.turn, ctx.conv, &arguments).await).await)
         },
     );
 }
@@ -119,9 +122,18 @@ async fn check_end(tx: &Transaction<'_>, goal: &Goal) -> Result<(), ToolErr> {
     Ok(())
 }
 
-async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value, ToolErr> {
+async fn set(
+    tx: &Transaction<'_>,
+    agent: &crate::store::AgentId,
+    turn: Uuid,
+    conv: Uuid,
+    args: &Arguments,
+) -> Result<Value, ToolErr> {
     let goal = conv_goal(tx, conv).await?;
-    // Validate area and state transitions before any write so a partial title update does not stick on refusal.
+    // Validate title, area, and state transitions before any write so a partial update does not stick on refusal.
+    if let Some(title) = args.title.as_deref() {
+        ensure_no_internal_refs(tx, agent, conv, Some(goal.id), &[("title", title)]).await?;
+    }
     let area_changed = match args.area.as_deref() {
         Some(area) => {
             let known = goals::area_repos(tx).await?;
@@ -154,8 +166,28 @@ async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value
                 return state_refusal(&goal);
             }
             answer["goal"] = json!("stopped");
+            if let Some(pause) = goals::goal_pause(tx, goal.id).await? {
+                answer["pause"] = serde_json::to_value(pause).expect("pause status serializes");
+            }
         }
         Some(State::Open) => {
+            let Some(gate) = goals::goal_resume_gate(tx, goal.id).await? else {
+                return state_refusal(&goal);
+            };
+            let authorized = gate.person_answered_since
+                || crate::talk::owner_spoke_for_goal_turn(
+                    tx,
+                    agent,
+                    goal.id.0,
+                    gate.conversation,
+                    turn,
+                    gate.stopped_at,
+                )
+                .await?;
+            ensure!(
+                authorized,
+                "only the person can resume a stopped goal; wait for their word or answer"
+            );
             let intake_cfg = crate::intake::load_config(tx).await?;
             if let crate::intake::GroundsCheck::Invalid { reason, .. } =
                 crate::intake::check_resume_grounds(tx, goal.id, &intake_cfg).await?
