@@ -15,7 +15,8 @@ async fn restoring_writes_delivers_the_original_end_once() {
 async fn failed_save(name: &str, checks: bool, stop: bool) {
     let h = Harness::with_args(name, &["--lease", LEASE]).await;
     let (_, token) = h.join("worker").await;
-    let condition = r#"{"command":{"argv":["make","test"],"timeout_secs":15,"stdout":"ok"}}"#;
+    // Leave room on loaded macOS CI runners so make test does not time out before writing checks.
+    let condition = r#"{"command":{"argv":["make","test"],"timeout_secs":45,"stdout":"ok"}}"#;
     let finish = if checks {
         "printf 'test:\\n\\t@echo checked >> checks\\n\\t@echo ok\\n' > Makefile; printf 'result: done\\nstands: The work is ready.\\nnext: Review it.\\n' > RESULT.md"
     } else {
@@ -72,7 +73,7 @@ async fn failed_save(name: &str, checks: bool, stop: bool) {
     let envelope: Value = serde_json::from_slice(&original).unwrap();
     assert_eq!(envelope["checks"], checks);
     let digest = goals::resume::hash(&original);
-    if stop {
+    let observation = if stop {
         assert!(h.shared(async |tx| goals::run_cancel(tx, run).await).await);
         let next = h
             .queue_run(task, "echo started > next; sleep 30", None)
@@ -90,21 +91,40 @@ async fn failed_save(name: &str, checks: bool, stop: bool) {
         assert_eq!(state, "cancelled");
         assert!(result.is_none());
         assert!(h.shared(async |tx| goals::run_cancel(tx, next).await).await);
+        None
     } else {
         fs::remove_dir(&blocked).unwrap();
-        eventually("saved report did not settle",async || h.shared(async |tx| Ok(tx.query_opt("SELECT 1 FROM goals.end_reports e WHERE run_id=$1 AND digest=$2 AND state='recorded' AND (NOT $3 OR EXISTS(SELECT FROM goals.run_checks c WHERE c.run_id=e.run_id AND observation IS NOT NULL))",&[&run.0,&digest,&checks]).await?.map(|_|()))).await).await;
+        let obs = eventually("saved report did not settle", async || {
+            h.shared(async |tx| {
+                Ok(tx
+                    .query_opt(
+                        "SELECT (SELECT c.observation FROM goals.run_checks c WHERE c.run_id=e.run_id) \
+                         FROM goals.end_reports e \
+                         WHERE run_id=$1 AND digest=$2 AND state='recorded' \
+                         AND (NOT $3 OR EXISTS(SELECT FROM goals.run_checks c WHERE c.run_id=e.run_id AND observation IS NOT NULL))",
+                        &[&run.0, &digest, &checks],
+                    )
+                    .await?
+                    .map(|r| r.get::<_, Option<Value>>(0)))
+            })
+            .await
+        })
+        .await;
         assert_eq!(fs::read_to_string(work.join("started")).unwrap(), "once\n");
-    }
+        obs
+    };
     let counts=h.shared(async |tx| Ok(tx.query_one("SELECT (SELECT count(*) FROM goals.end_reports WHERE run_id=$1), (SELECT count(*) FROM goals.run_checks WHERE run_id=$1)",&[&run.0]).await?)).await;
     assert_eq!(
         (counts.get::<_, i64>(0), counts.get::<_, i64>(1)),
         (i64::from(!stop), i64::from(!stop && checks))
     );
     if checks && !stop {
-        assert_eq!(
-            fs::read_to_string(work.join("checks")).unwrap(),
-            "checked\n"
-        );
+        let count = fs::read_to_string(work.join("checks")).unwrap_or_else(|err| {
+            let log =
+                fs::read_to_string(h.task_dir("worker", task).join("log.txt")).unwrap_or_default();
+            panic!("missing checks ({err}); observation={observation:?}; log={log}");
+        });
+        assert_eq!(count, "checked\n", "observation={observation:?}");
     } else {
         assert!(!work.join("checks").exists());
     }

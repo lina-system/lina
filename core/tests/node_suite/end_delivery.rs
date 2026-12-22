@@ -155,7 +155,8 @@ async fn worker_recovers_exact_bytes_after_either_reply_is_lost() {
         } else {
             "echo once >> work-count"
         };
-        let condition = r#"{"command":{"argv":["make","test"],"timeout_secs":12,"stdout":"ok"}}"#;
+        // Leave room on loaded macOS CI runners for both make test and the restart before deadline.
+        let condition = r#"{"command":{"argv":["make","test"],"timeout_secs":45,"stdout":"ok"}}"#;
         let (_, task, run) = h
             .queue_one(
                 "work",
@@ -168,10 +169,44 @@ async fn worker_recovers_exact_bytes_after_either_reply_is_lost() {
             .await;
         let root = h.dir("slot");
         let mut runner = lina_node::Runner::start_at(&root, &gate.base, &token, 1, &h.bin, &[]);
-        tokio::time::timeout(Duration::from_secs(30), lost)
-            .await
-            .unwrap()
-            .unwrap();
+        let received = tokio::time::timeout(Duration::from_secs(60), lost).await;
+        if !matches!(received, Ok(Ok(()))) {
+            let state = h
+                .shared(async |tx| {
+                    let run_row = tx
+                        .query_one(
+                            "SELECT state, cause, start_accepted, exit_code FROM goals.runs WHERE run_id=$1",
+                            &[&run.0],
+                        )
+                        .await?;
+                    let report = tx
+                        .query_opt(
+                            "SELECT state, reason FROM goals.end_reports WHERE run_id=$1",
+                            &[&run.0],
+                        )
+                        .await?
+                        .map(|r| (r.get::<_, String>(0), r.get::<_, Option<String>>(1)));
+                    let obs = tx
+                        .query_opt(
+                            "SELECT observation FROM goals.run_checks WHERE run_id=$1",
+                            &[&run.0],
+                        )
+                        .await?
+                        .map(|r| r.get::<_, Option<Value>>(0));
+                    Ok((
+                        run_row.get::<_, String>(0),
+                        run_row.get::<_, Option<String>>(1),
+                        run_row.get::<_, bool>(2),
+                        run_row.get::<_, Option<i32>>(3),
+                        report,
+                        obs,
+                    ))
+                })
+                .await;
+            let log =
+                fs::read_to_string(h.task_dir("slot", task).join("log.txt")).unwrap_or_default();
+            panic!("lost reply did not fire for {name}: {received:?}; run={state:?}; log={log}");
+        }
         runner.kill();
         let before=h.shared(async |tx| Ok(tx.query_one("SELECT node_id,claim,digest,state,payload FROM goals.end_reports WHERE run_id=$1",&[&run.0]).await?)).await;
         let claim = goals::resume::hash(before.get::<_, Uuid>(1).as_bytes());
@@ -208,18 +243,38 @@ async fn worker_recovers_exact_bytes_after_either_reply_is_lost() {
         })
         .await;
         let work = h.task_dir("slot", task).join("work");
-        if checks {
-            eventually("check was not observed",async ||h.shared(async |tx| Ok(tx.query_opt("SELECT 1 FROM goals.run_checks WHERE run_id=$1 AND observation IS NOT NULL",&[&run.0]).await?.map(|_|()))).await).await;
-        }
+        let observation = if checks {
+            Some(
+                eventually("check was not observed", async || {
+                    h.shared(async |tx| {
+                        Ok(tx
+                            .query_opt(
+                                "SELECT observation FROM goals.run_checks WHERE run_id=$1 AND observation IS NOT NULL",
+                                &[&run.0],
+                            )
+                            .await?
+                            .map(|r| r.get::<_, Value>(0)))
+                    })
+                    .await
+                })
+                .await,
+            )
+        } else {
+            None
+        };
         assert_eq!(
             fs::read_to_string(work.join("work-count")).unwrap(),
             "once\n"
         );
         if checks {
-            assert_eq!(
-                fs::read_to_string(work.join("check-count")).unwrap(),
-                "checked\n"
-            );
+            let count = fs::read_to_string(work.join("check-count")).unwrap_or_else(|err| {
+                let log = fs::read_to_string(h.task_dir("slot", task).join("log.txt"))
+                    .unwrap_or_default();
+                panic!(
+                    "missing check-count ({err}) for {name}; observation={observation:?}; log={log}"
+                );
+            });
+            assert_eq!(count, "checked\n", "observation={observation:?}");
         } else {
             assert!(!work.join("check-count").exists());
         }
