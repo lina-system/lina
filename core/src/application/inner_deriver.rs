@@ -947,21 +947,35 @@ pub async fn withdraw_for_correction(
         return Ok(CorrectionOutcome::NoEventNamed);
     };
     store
-        .scoped(agent, async |tx| {
+        .scoped_attempt(agent, async |tx| {
+            // Acquire source-message FOR UPDATE and bond-pair lock (179) BEFORE updating
+            // memory.inner_notes so lock order matches run_once and talk.messages triggers.
+            let bond_events =
+                match bonds::withdraw_for_correction(tx, person_id, message_id, at).await {
+                    Ok(count) => count,
+                    Err(StoreError::Postgres(ref pg))
+                        if pg.code() == Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION) =>
+                    {
+                        return Ok(Err(CorrectionOutcome::NotVisible));
+                    }
+                    Err(err) => return Err(err),
+                };
             let inner_res =
                 inner_deriver::withdraw_for_correction(tx, person_id, message_id, at).await?;
             if !inner_res.visible {
-                return Ok(CorrectionOutcome::NotVisible);
+                return Ok(Err(CorrectionOutcome::NotVisible));
             }
-            let bond_events = bonds::withdraw_for_correction(tx, person_id, message_id, at).await?;
-            Ok(CorrectionOutcome::Withdrawn {
+            Ok(Ok(CorrectionOutcome::Withdrawn {
                 notes: inner_res.withdrawn_notes,
                 jobs: inner_res.withdrawn_jobs,
                 timers: inner_res.cancelled_timers,
                 bond_events,
-            })
+            }))
         })
         .await
+        .map(|res| match res {
+            Ok(outcome) | Err(outcome) => outcome,
+        })
 }
 
 #[cfg(test)]
