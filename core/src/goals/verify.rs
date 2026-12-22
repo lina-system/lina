@@ -422,22 +422,9 @@ impl PrivateChecking {
                 )));
             }
         };
-        let mut uploaded = BTreeMap::new();
-        for (name, artifact) in self.uploads {
-            if artifact.large {
-                return Ok(Found::Unverified(format!(
-                    "{ended}: private kit check did not run: {name} is a large file, which it does not read"
-                )));
-            }
-            match artifacts::read_settled(store, home, forge, run, &name, &artifact).await? {
-                Ok(bytes) => uploaded.insert(name, bytes),
-                Err(unread) => {
-                    return Ok(Found::Unverified(format!(
-                        "{ended}: private kit check did not run: {name} was not read: {unread}"
-                    )));
-                }
-            };
-        }
+        let present: std::collections::BTreeSet<&str> =
+            self.uploads.iter().map(|(name, _)| name.as_str()).collect();
+        let mut uploaded: Option<BTreeMap<String, Vec<u8>>> = None;
         let mut ran_proof = false;
         let mut passed_notes = Vec::new();
         for proof in &manifest.checks.proof {
@@ -454,7 +441,7 @@ impl PrivateChecking {
                         .artifacts
                         .iter()
                         .map(|n| n.as_str())
-                        .filter(|name| !uploaded.contains_key(*name))
+                        .filter(|name| !present.contains(*name))
                         .collect();
                     if !missing.is_empty() {
                         return Ok(Found::Rejected(format!(
@@ -472,21 +459,42 @@ impl PrivateChecking {
                             script.as_str()
                         )));
                     };
-                    for name in uploaded.keys() {
-                        if !artifacts::valid(name) || name.contains('\\') {
-                            return Ok(Found::Rejected(format!(
-                                "{ended}: {name:?} is not a path inside the result folder"
-                            )));
+                    if uploaded.is_none() {
+                        let mut loaded = BTreeMap::new();
+                        for (name, artifact) in &self.uploads {
+                            if artifact.large {
+                                return Ok(Found::Unverified(format!(
+                                    "{ended}: private kit check did not run: {name} is a large file, which it does not read"
+                                )));
+                            }
+                            match artifacts::read_settled(store, home, forge, run, name, artifact)
+                                .await?
+                            {
+                                Ok(bytes) => loaded.insert(name.clone(), bytes),
+                                Err(unread) => {
+                                    return Ok(Found::Unverified(format!(
+                                        "{ended}: private kit check did not run: {name} was not read: {unread}"
+                                    )));
+                                }
+                            };
                         }
-                        if uploaded
-                            .range(format!("{name}/")..)
-                            .next()
-                            .is_some_and(|(other, _)| other.starts_with(&format!("{name}/")))
-                        {
-                            return Ok(Found::Rejected(format!(
-                                "{ended}: {name:?} is both a file and a folder"
-                            )));
+                        for name in loaded.keys() {
+                            if !artifacts::valid(name) || name.contains('\\') {
+                                return Ok(Found::Rejected(format!(
+                                    "{ended}: {name:?} is not a path inside the result folder"
+                                )));
+                            }
+                            if loaded
+                                .range(format!("{name}/")..)
+                                .next()
+                                .is_some_and(|(other, _)| other.starts_with(&format!("{name}/")))
+                            {
+                                return Ok(Found::Rejected(format!(
+                                    "{ended}: {name:?} is both a file and a folder"
+                                )));
+                            }
                         }
+                        uploaded = Some(loaded);
                     }
                     let files = self
                         .version
@@ -498,7 +506,7 @@ impl PrivateChecking {
                     let verdict = kit::rerun::run_script(
                         files,
                         rel_path,
-                        uploaded.clone(),
+                        uploaded.as_ref().expect("loaded above").clone(),
                         private_kits::DEFAULT_VERIFY_LIMIT,
                     )
                     .await;

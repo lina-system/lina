@@ -1046,5 +1046,120 @@ async fn verify_runs_pinned_private_kit_proofs_before_accepting_completed_runs()
     assert_eq!(forge_state, "unverified", "{forge_cause}");
     assert!(forge_cause.contains("forge proof"), "{forge_cause}");
 
+    // An artifact-only private kit passes even when the declared artifact is a large-file upload
+    // (contents are not read or staged), while a rerun proof still refuses large-file uploads.
+    let artifacts_manifest = manifest("large-kit", "read", "", "", "none", "", "artifacts");
+    let artifacts_kit = store
+        .scoped(&alpha, async |tx| {
+            Ok(
+                private_kits::create_kit(tx, "large-kit", &artifacts_manifest, &skills)
+                    .await
+                    .unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+    let run_large_case = async |kit_id: Uuid, title: &str| -> (String, String) {
+        let conv = Uuid::new_v4();
+        let run_id = store
+            .scoped(&alpha, async |tx| {
+                tx.execute(
+                    "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                     VALUES ($1, 'alpha', 'goal', 'Goal prompt')",
+                    &[&conv],
+                )
+                .await?;
+                let goal = goals::goal_open(tx, &alpha, conv, title, "Verify", None, None).await?;
+                let task = NewTask {
+                    title: title.to_owned(),
+                    purpose: "Verify large artifact handling".to_owned(),
+                    done_when: "{\"nonempty_files\":[\"out.txt\"]}".to_owned(),
+                    kind: TaskKind::Other { doer: None },
+                    brief: "Produce large out.txt".to_owned(),
+                    skills: Vec::new(),
+                    tool: Some("lina-engine".to_owned()),
+                    after: Vec::new(),
+                    needs: TaskNeeds::default(),
+                    secrets: Vec::new(),
+                    proof: Vec::new(),
+                    outward: Vec::new(),
+                };
+                let task_id = goals::plan_change(tx, goal, &[task], &[]).await?[0];
+                let run_id = goals::run_queue(
+                    tx,
+                    task_id,
+                    NewRun {
+                        brief: "Run",
+                        started_by: StartedBy::Plan,
+                        tool: Some("lina-engine"),
+                    },
+                )
+                .await?
+                .unwrap();
+                private_kits::pin_run(tx, run_id, kit_id, None)
+                    .await
+                    .unwrap();
+                Ok(run_id)
+            })
+            .await
+            .unwrap();
+        let claim = Uuid::new_v4();
+        run(
+            &owner,
+            "UPDATE goals.runs SET state = 'running', claim = $2, lease_until = now() + interval '5 minutes' WHERE run_id = $1",
+            &[&run_id.0, &claim],
+        )
+        .await;
+        store
+            .shared(async |tx| {
+                assert!(
+                    goals::artifact_add(
+                        tx,
+                        run_id,
+                        Some(goals::Claim(claim)),
+                        "out.txt",
+                        &[7; 32],
+                        1_024,
+                        true
+                    )
+                    .await?
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        run(
+            &owner,
+            "UPDATE goals.runs SET state = 'checking', claim = NULL, lease_until = NULL,
+                cause = 'exit', exit_code = 0,
+                result = 'result: done\nstands: completed\nnext: none\nartifacts: out.txt\n\nDone.\n'
+             WHERE run_id = $1",
+            &[&run_id.0],
+        )
+        .await;
+        goals::verify::one(&store, &home, run_id, None)
+            .await
+            .unwrap();
+        r2::<String, String>(
+            &owner,
+            "SELECT state, coalesce(cause, '') FROM goals.runs WHERE run_id = $1",
+            &[&run_id.0],
+        )
+        .await
+    };
+    let (large_ok_state, large_ok_cause) =
+        run_large_case(artifacts_kit.kit_id, "Large artifact-only").await;
+    assert_eq!(large_ok_state, "proven", "{large_ok_cause}");
+    assert!(
+        large_ok_cause.contains("large-kit v1 passed: artifacts"),
+        "{large_ok_cause}"
+    );
+    let (large_rerun_state, large_rerun_cause) = run_large_case(kit.kit_id, "Large rerun").await;
+    assert_eq!(large_rerun_state, "unverified", "{large_rerun_cause}");
+    assert!(
+        large_rerun_cause.contains("is a large file"),
+        "{large_rerun_cause}"
+    );
+
     let _ = std::fs::remove_dir_all(&home);
 }
