@@ -111,8 +111,7 @@ const COMPACTED: &str =
      WHERE c.conversation_id = ANY($1) AND t.at > $2 AND t.at <= $3";
 const SET_PROMPT_RULES: &str =
     "UPDATE talk.conversations SET prompt_rules = $2 WHERE conversation_id = $1";
-const UNKNOWN: &str =
-    "UPDATE talk.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
+const SETTLE_TURN_CALLS: &str = "SELECT talk.settle_turn_calls($1)";
 const START_TURN: &str =
     "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1 AND state = 'queued'";
 const COMPLETE: &str = "UPDATE talk.turns SET state = 'complete', usage = $2, ended_at = now()
@@ -1205,10 +1204,15 @@ pub(crate) async fn last(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<Str
     Ok(tx.query_opt(LAST, &[&turn.id]).await?.map(|r| r.get(0)))
 }
 
+pub(crate) async fn settle_turn_calls(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
+    tx.execute(SETTLE_TURN_CALLS, &[&turn]).await?;
+    Ok(())
+}
+
 pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure, follow_up: bool) {
     let res = turn
         .scoped(store, async |tx| {
-            tx.execute(UNKNOWN, &[&turn.id]).await?;
+            settle_turn_calls(tx, turn.id).await?;
             if tx
                 .execute(
                     FAIL,
