@@ -518,9 +518,9 @@ pub fn reconcile_evidence(
     mut conditions: Vec<AnswerCondition>,
 ) -> Result<ReconciledAnswer, ConsultError> {
     specialist_reply.validate()?;
-    let source_by_id: BTreeMap<&str, &ConsultSource> = sources
+    let source_by_rev: BTreeMap<(&str, &str), &ConsultSource> = sources
         .iter()
-        .map(|s| (s.item.source_id.as_str(), s))
+        .map(|s| ((s.item.source_id.as_str(), s.item.version.as_str()), s))
         .collect();
 
     let mut raw_citation_count = 0usize;
@@ -539,14 +539,17 @@ pub fn reconcile_evidence(
         );
 
     for (agent, cite) in all_cites {
-        raw_citation_count += 1;
-        let Some(src) = source_by_id.get(cite.source_id.as_str()).copied() else {
+        let Some(src) = source_by_rev
+            .get(&(cite.source_id.as_str(), cite.version.as_str()))
+            .copied()
+        else {
             missing_facts.push(format!(
                 "missing source {}@{}",
                 cite.source_id, cite.version
             ));
             continue;
         };
+        raw_citation_count += 1;
         let canonical_id = src.item.canonical_id.clone();
         let version = cite.version.clone();
         let readable = src.item.permits(reader) && current_access(reader, src);

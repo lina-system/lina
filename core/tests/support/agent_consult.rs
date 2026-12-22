@@ -394,6 +394,45 @@ async fn narrow_consultation_reconciles_duplicate_and_revised_sources_without_tr
             .any(|m| m.contains("lacks current access"))
     );
 
+    // Unsupplied revision of an existing source_id is reported missing, never resolved to v2.
+    let only_v2 = source("doc", "doc", "v2", "Doc v2", &["alpha", "beta"]);
+    let reply_v2 = SpecialistReply {
+        author: "beta".into(),
+        finding: "Read doc v2".into(),
+        cited_sources: vec![CitedSource {
+            source_id: "doc".into(),
+            version: "v2".into(),
+        }],
+        missing_facts: vec![],
+        limits: vec![],
+        outcome: ReplyOutcome::VerifiedFinding,
+    };
+    let reconciled_missing_rev = consult::reconcile_evidence(
+        &closed,
+        "alpha",
+        &[(
+            "alpha".into(),
+            CitedSource {
+                source_id: "doc".into(),
+                version: "v1".into(),
+            },
+        )],
+        &reply_v2,
+        &[only_v2],
+        |_, _| true,
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(reconciled_missing_rev.raw_citation_count, 1);
+    assert_eq!(reconciled_missing_rev.independent_source_count, 1);
+    assert!(reconciled_missing_rev.revision_comparisons.is_empty());
+    assert!(
+        reconciled_missing_rev
+            .missing_facts
+            .iter()
+            .any(|m| m.contains("missing source doc@v1"))
+    );
+
     // Goal owner and state never moved.
     assert_eq!(
         goal_owner_and_state(&store, goal).await,
@@ -1479,6 +1518,76 @@ async fn obsolete_replies_fail_closed_after_cancel_closed_goal_transfer_revoked_
     assert_eq!(
         turn_count(&store, "alpha", goal_b_conv).await,
         b_turns_before + 1
+    );
+
+    // 6. Answer arriving while accept_mode.agent = off is filed as Aside and leaves consultation
+    //    open (and delivery unanswered); re-enabling agent intake lets the answer deliver once.
+    let (_goal_off, goal_off_conv) = seed_goal(&store, "alpha", "Intake off consult").await;
+    let (co, _, qo) = consult::open(
+        &store,
+        &config,
+        &consult::OpenRequest {
+            trigger: ConsultationTrigger::Consult(ConsultReason::SpecialistExpertise),
+            request_key: "off-open",
+            thread_key: "off-thread",
+            asker: "alpha",
+            specialist: "beta",
+            origin_conversation: goal_off_conv,
+            question: "Check clause while intake later toggles off",
+            criterion: "Cite clause",
+            stop_boundary: "Read-only",
+            sources: std::slice::from_ref(&doc),
+            deadline_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    let mut off_cfg = config.clone();
+    off_cfg.accept_mode.insert("agent".into(), AcceptMode::Off);
+    let off_turns_before = turn_count(&store, "alpha", goal_off_conv).await;
+    let (co_still_open, off_dec) = consult::answer(
+        &store,
+        &off_cfg,
+        co.consultation_id,
+        qo.decision_id,
+        "off-ans-filed",
+        beta_app,
+        &sample_reply,
+    )
+    .await
+    .unwrap();
+    assert_eq!(off_dec.route, Route::Aside);
+    assert_eq!(co_still_open.state, ConsultationState::Open);
+    assert!(co_still_open.answered_at.is_none());
+    let qo_delivery = store
+        .shared(async |tx| intake::delivery_status(tx, qo.decision_id).await)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(qo_delivery.answered_at.is_none());
+    assert_eq!(
+        turn_count(&store, "alpha", goal_off_conv).await,
+        off_turns_before
+    );
+
+    let (co_answered, on_dec) = consult::answer(
+        &store,
+        &config,
+        co.consultation_id,
+        qo.decision_id,
+        "off-ans-delivered",
+        beta_app,
+        &sample_reply,
+    )
+    .await
+    .unwrap();
+    assert_eq!(on_dec.route, Route::Pass);
+    assert_eq!(on_dec.target_id, Some(goal_off_conv));
+    assert_eq!(co_answered.state, ConsultationState::Answered);
+    assert!(co_answered.answered_at.is_some());
+    assert_eq!(
+        turn_count(&store, "alpha", goal_off_conv).await,
+        off_turns_before + 1
     );
 }
 

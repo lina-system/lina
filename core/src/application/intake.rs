@@ -1797,8 +1797,15 @@ pub(crate) async fn commit_prepared_with_steers(
                 if let Some(ref mut steer) = pending_mid_run {
                     steer.delivery_id = deliv.delivery_id;
                 }
+                let actually_delivered = matches!(
+                    delivery_state,
+                    delivery::DeliveryState::DeliveredMidRun
+                        | delivery::DeliveryState::QueuedNextTurn
+                        | delivery::DeliveryState::WokeSession
+                );
                 if let Some(question_id) = reply_to
                     && thread.is_reply_to_target_question
+                    && actually_delivered
                 {
                     delivery::mark_answered(
                         tx,
@@ -1816,7 +1823,9 @@ pub(crate) async fn commit_prepared_with_steers(
                     )
                     .await?;
                 }
-                if let Some(op) = consult_op {
+                if let Some(op) = consult_op
+                    && actually_delivered
+                {
                     talk::consult::apply_on_commit(
                         tx,
                         op,
