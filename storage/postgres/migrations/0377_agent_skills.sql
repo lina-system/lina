@@ -536,6 +536,7 @@ BEGIN
         RETURN 'missing_run';
     END IF;
 
+    -- Compare effective revision identity only so redelivery stays resumable if lower-priority shadowed sources change.
     SELECT coalesce(jsonb_agg(jsonb_build_object(
         'skill_name', skill_name,
         'source', source,
@@ -544,8 +545,7 @@ BEGIN
         'private_kit_id', private_kit_id,
         'private_kit_version', private_kit_version,
         'content_hash', content_hash,
-        'revision_key', revision_key,
-        'shadowed_sources', shadowed_sources
+        'revision_key', revision_key
     ) ORDER BY skill_name), '[]'::jsonb)
     INTO v_existing
     FROM goals.run_skill_revisions
@@ -559,11 +559,7 @@ BEGIN
         'private_kit_id', nullif(e->>'private_kit_id', '')::uuid,
         'private_kit_version', nullif(e->>'private_kit_version', '')::integer,
         'content_hash', e->>'content_hash',
-        'revision_key', e->>'revision_key',
-        'shadowed_sources', coalesce(
-            ARRAY(SELECT jsonb_array_elements_text(coalesce(e->'shadowed_sources', '[]'::jsonb)) ORDER BY 1),
-            '{}'::text[]
-        )
+        'revision_key', e->>'revision_key'
     ) ORDER BY e->>'skill_name'), '[]'::jsonb)
     INTO v_incoming
     FROM jsonb_array_elements(p_entries) AS e;

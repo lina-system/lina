@@ -20,6 +20,7 @@ macro_rules! obj {
 
 pub(crate) use {ensure, obj};
 
+mod agent_skill;
 mod area_page;
 mod ask;
 mod budget;
@@ -403,7 +404,7 @@ impl Tools {
         }
         match (needs.kind, needs.services.app_tools) {
             (Kind::Goal, _) => {
-                reg!(t, needs; area_page, goal_set, notebook, notice, plan, report, run_note, todo_close, todo_prepare, verify, work_list)
+                reg!(t, needs; agent_skill, area_page, goal_set, notebook, notice, plan, report, run_note, todo_close, todo_prepare, verify, work_list)
             }
             (Kind::App, app) => {
                 clarify::register(&mut t);
@@ -416,13 +417,14 @@ impl Tools {
                         mcp::register(&mut t, needs);
                         request_parts::register(&mut t, needs);
                     }
-                    reg!(t, needs; cache_breaks, day_start, goal_tell, notebook, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
+                    reg!(t, needs; agent_skill, cache_breaks, day_start, goal_tell, notebook, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
                 }
             }
         }
         for name in crate::talk::subagent::TOOLS {
             t.read_only(name);
         }
+        t.mutating_by("agent_skill", is_agent_skill_mutating);
         t.mutating_by("plan", is_plan_mutating);
         t.mutating_by("secrets", is_secrets_mutating);
         t.mutating_by("notebook", is_notebook_mutating);
@@ -625,6 +627,10 @@ fn is_secrets_mutating(args: &Value) -> bool {
     args["action"].as_str() != Some("list")
 }
 
+fn is_agent_skill_mutating(args: &Value) -> bool {
+    !matches!(args["action"].as_str(), Some("list" | "get"))
+}
+
 fn is_notebook_mutating(args: &Value) -> bool {
     args["action"].as_str() != Some("search")
 }
@@ -713,7 +719,7 @@ mod tests {
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
-        let pairs = "area_page=memory ask=memory cache_breaks=other calculate=other clarify=asking_the_person day_start=other expand=memory forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other monitor_report_reading=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
+        let pairs = "agent_skill=other area_page=memory ask=memory cache_breaks=other calculate=other clarify=asking_the_person day_start=other expand=memory forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other monitor_report_reading=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
         assert_eq!(found.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "), pairs);
         assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open", "todo_prepare"]);
         assert!(found.values().all(|s| contract.contains(s)));
@@ -833,6 +839,10 @@ mod tests {
         assert!(app.mutating("remember", &json!({"line": "x"})));
         assert!(app.mutating("forget", &json!({})));
         assert!(app.mutating("kind", &json!({"how": "answer"})));
+        assert!(!app.mutating("agent_skill", &json!({"action": "list"})));
+        assert!(!app.mutating("agent_skill", &json!({"action": "get", "name": "s"})));
+        assert!(app.mutating("agent_skill", &json!({"action": "draft"})));
+        assert!(goal.mutating("agent_skill", &json!({})));
         assert!(!app.mutating("notebook", &json!({"action": "search", "query": "q"})));
         assert!(app.mutating("notebook", &json!({"action": "open"})));
         assert!(app.mutating("notebook", &json!({})));

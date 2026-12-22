@@ -467,6 +467,20 @@ async fn effective_revision_agrees_under_name_collisions_and_fails_closed_on_mis
             agent_skills::record_run_revisions(tx, run, &entries)
                 .await
                 .unwrap();
+            // Redelivery stays resumable when only shadowed_sources changes, preserving the original audit row.
+            let mut shadowed_changed = entries.clone();
+            shadowed_changed
+                .iter_mut()
+                .find(|s| s.name == "shared")
+                .unwrap()
+                .shadowed_sources
+                .clear();
+            agent_skills::record_run_revisions(tx, run, &shadowed_changed)
+                .await
+                .unwrap();
+            let preserved = agent_skills::run_revisions(tx, run).await.unwrap();
+            let shared = preserved.iter().find(|r| r.skill_name == "shared").unwrap();
+            assert_eq!(shared.shadowed_sources, vec!["agent"]);
             // Conflicting source for the same run and skill name is refused.
             let mut conflicting = entries.clone();
             conflicting[0].source = SkillSource::Agent;
