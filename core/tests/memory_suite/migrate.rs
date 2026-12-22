@@ -1808,7 +1808,7 @@ async fn the_summary_reads_migration_keeps_existing_receipts_and_accepts_summary
 
     store.migrate("lina");
 
-    let kept_skill: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(r) - 'summary_id') FROM memory.reads AS r WHERE via = 'skill'" };
+    let kept_skill: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(r) - ARRAY['summary_id', 'finding_id', 'finding_version', 'finding_spans']) FROM memory.reads AS r WHERE via = 'skill' AND finding_id IS NULL AND finding_version IS NULL AND finding_spans IS NULL" };
     eq! { kept_skill, reads_before };
     batch! { c, "INSERT INTO memory.reads (agent_id, turn_id, via, summary_id)
         SELECT 'alpha', '00000000-0000-0000-0000-000000000d55', 'summary', summary_id
