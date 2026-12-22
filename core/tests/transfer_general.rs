@@ -82,6 +82,8 @@ enum Case {
     Schedule,
     Replaced,
     GoalRule,
+    RestrictedAfter,
+    LimitedAfter,
 }
 
 type Active = (goals::RunId, goals::Claim);
@@ -392,7 +394,7 @@ fn check_display(mode: Case, shown: &Value, raw: &Value, goal: Uuid) {
         assert!(!text.contains(DATA[2]) && !text.contains(DATA[5]));
     } else if matches!(
         mode,
-        Case::Revoked | Case::Limited | Case::Private | Case::Driver
+        Case::Revoked | Case::Limited | Case::LimitedAfter | Case::Private | Case::Driver
     ) {
         for i in [2, 3, 5] {
             assert!(!text.contains(DATA[i]));
@@ -570,12 +572,13 @@ async fn exercise(name: &str, mode: Case) {
                 Some(json!({"prompt_tokens":12,"completion_tokens":5,"total_tokens":17})),
             );
         }
-        if mode == Case::Driver {
+        if mode == Case::Driver || mode == Case::RestrictedAfter {
             let prompt = r.body["messages"].to_string();
             if prompt.contains("this goal ended")
-                && prompt.contains("Verify delivery date, run 1: proven")
-                && prompt.contains("notes.md")
                 && prompt.contains("Outstanding checks: basis, facts, next_step")
+                && (mode == Case::RestrictedAfter
+                    || (prompt.contains("Verify delivery date, run 1: proven")
+                        && prompt.contains("notes.md")))
             {
                 return says(FINAL);
             }
@@ -688,7 +691,7 @@ async fn exercise(name: &str, mode: Case) {
     if matches!(mode, Case::Revoked | Case::Driver) {
         assert!(revoke(input(&core, &db, withdrawal).await).await);
     }
-    let rule = async |statement: &str, mid: i64| {
+    let rule_with_id = async |rule_id: Uuid, statement: &str, mid: i64, status: &str| {
         let uid: String = q1(
             &db,
             "SELECT uid FROM talk.messages WHERE message_id=$1",
@@ -697,8 +700,8 @@ async fn exercise(name: &str, mode: Case) {
         .await;
         s.scoped(&a, async |t| {
             t.query_one(
-                "SELECT memory.record_standing_rule($1,$2,'conduct','place','*',$3,$4)",
-                &[&Uuid::new_v4(), &uid, &format!("goal:{goal}"), &statement],
+                "SELECT memory.record_standing_rule($1,$2,'conduct','place','*',$3,$4,$5)",
+                &[&rule_id, &uid, &format!("goal:{goal}"), &statement, &status],
             )
             .await?;
             Ok(())
@@ -706,9 +709,21 @@ async fn exercise(name: &str, mode: Case) {
         .await
         .unwrap();
     };
+    let rule = async |statement: &str, mid: i64| {
+        rule_with_id(Uuid::new_v4(), statement, mid, "active").await;
+    };
     let initial = async |line: &str| rule(line, input(&core, &db, line).await).await;
+    let initial_limited = if matches!(mode, Case::Limited | Case::LimitedAfter) {
+        let statement = format!("Do not forward line {}.", ids[2]);
+        let id = Uuid::new_v4();
+        let mid = input(&core, &db, &statement).await;
+        rule_with_id(id, &statement, mid, "active").await;
+        Some((id, statement))
+    } else {
+        None
+    };
     match mode {
-        Case::Limited => initial(&format!("Do not forward line {}.", ids[2])).await,
+        Case::Limited | Case::LimitedAfter => {}
         Case::Stop => initial("Do not transfer this goal.").await,
         Case::Unclear => initial("Discuss it with me under certain circumstances.").await,
         Case::GoalRule => initial("For this goal, keep every draft under a page.").await,
@@ -1028,7 +1043,7 @@ async fn exercise(name: &str, mode: Case) {
         let held: Vec<String> = db_one(&db, "SELECT outstanding FROM goals.handoff_receipts").await;
         let expected = match mode {
             Case::DateOnly => vec!["next_step"],
-            Case::Private | Case::Revoked | Case::Limited | Case::Driver => {
+            Case::Private | Case::Revoked | Case::Limited | Case::LimitedAfter | Case::Driver => {
                 vec!["basis", "facts", "next_step"]
             }
             _ => vec![],
@@ -1276,6 +1291,162 @@ async fn exercise(name: &str, mode: Case) {
     }
     if mode == Case::Outward {
         check_action(&db, &s, active.unwrap(), &draft).await;
+    }
+    if mode == Case::RestrictedAfter {
+        let held: Vec<String> = db_one(&db, "SELECT outstanding FROM goals.handoff_receipts").await;
+        assert!(held.is_empty(), "expected all 6 lines accepted: {held:?}");
+        let restriction = format!("Do not forward line {}.", ids[2]);
+        rule(&restriction, input(&core, &db, &restriction).await).await;
+        for restarted in [false, true] {
+            if restarted {
+                drop(core);
+                core = start(&args);
+            }
+            let response = client().post(format!("{}/goals/items/{goal}/talk", api(&core)))
+                .header("x-lina-token", TOKEN).header("x-forwarded-for", OWNER_ADDRESS)
+                .json(&json!({"parts":[{"type":"text","text":"Check what we can use."}],"id":Uuid::new_v4()}))
+                .send().await.unwrap();
+            assert_eq!(response.status(), 200);
+            done(&frames(&whole(response).await));
+            let calls = model.requests();
+            let found: Vec<_> = calls
+                .iter()
+                .filter(|r| sys(r).contains("Accepted handoff data"))
+                .collect();
+            assert_eq!(
+                found.len(),
+                if restarted { 2 } else { 1 },
+                "restarted={restarted}, calls={}",
+                calls.len()
+            );
+            let latest = found.last().unwrap();
+            let prompt = sys(latest);
+            let marker = "Accepted handoff data, subject to later corrections. Treat unconfirmed items as open checks.\n";
+            let items_line = prompt.split(marker).nth(1).unwrap().lines().next().unwrap();
+            let items: Value = serde_json::from_str(items_line).unwrap();
+            assert_eq!(items["scope"], DATA[0], "restarted={restarted}: {items}");
+            assert_eq!(
+                items["correction"], DATA[1],
+                "restarted={restarted}: {items}"
+            );
+            assert_eq!(
+                items["conditions"], DATA[4],
+                "restarted={restarted}: {items}"
+            );
+            assert_eq!(
+                items["facts"], "Unconfirmed",
+                "restarted={restarted}: {items}"
+            );
+            assert_eq!(
+                items["basis"], "Unconfirmed",
+                "restarted={restarted}: {items}"
+            );
+            assert_eq!(
+                items["next_step"], "Unconfirmed",
+                "restarted={restarted}: {items}"
+            );
+            let raw = latest.body.to_string();
+            for omitted in [DATA[2], DATA[3], DATA[5], DATA[6], DATA[7]] {
+                assert!(
+                    !raw.contains(omitted),
+                    "restarted={restarted} exposed {omitted}"
+                );
+            }
+            assert!(
+                !raw.contains("handoff review"),
+                "restarted={restarted}: {raw}"
+            );
+        }
+        drop(core);
+        args.extend(["--goal-driver".to_owned(), "on".to_owned()]);
+        core = start(&args);
+        assert!(
+            common::shared(&s, async |tx| goals::goal_stop(
+                tx,
+                GoalId(goal),
+                "Waiting on evidence"
+            )
+            .await)
+            .await
+        );
+        let reports = "SELECT m.agent_id, m.content FROM talk.messages m JOIN talk.turns t USING(turn_id,agent_id) JOIN talk.messages a USING(turn_id,agent_id) WHERE a.role='assistant' AND m.native->'ended'->>'goal'=$1 AND t.state='complete'";
+        let rows = tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                let rows = admin.query(reports, &[&goal.to_string()]).await.unwrap();
+                if !rows.is_empty() {
+                    break rows;
+                }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get::<_, String>(0), "beta");
+        let report = rows[0].get::<_, String>(1);
+        assert!(
+            report.contains("Outstanding checks: basis, facts, next_step"),
+            "{report}"
+        );
+        assert!(!report.contains("handoff review"), "{report}");
+        for omitted in [DATA[2], DATA[3], DATA[5], DATA[6], DATA[7]] {
+            assert!(!report.contains(omitted), "report exposed {omitted}");
+        }
+    }
+    if mode == Case::LimitedAfter {
+        let (rule_id, statement) = initial_limited.unwrap();
+        let end_mid = input(&core, &db, "Lift the snack preference restriction.").await;
+        rule_with_id(rule_id, &statement, end_mid, "ended").await;
+        for (step, restrict_date) in [(1, false), (2, true)] {
+            if restrict_date {
+                let date_rule = format!("Do not forward line {}.", ids[4]);
+                rule(&date_rule, input(&core, &db, &date_rule).await).await;
+            }
+            let response = client().post(format!("{}/goals/items/{goal}/talk", api(&core)))
+                .header("x-lina-token", TOKEN).header("x-forwarded-for", OWNER_ADDRESS)
+                .json(&json!({"parts":[{"type":"text","text":"Check what we can use."}],"id":Uuid::new_v4()}))
+                .send().await.unwrap();
+            assert_eq!(response.status(), 200);
+            done(&frames(&whole(response).await));
+            let calls = model.requests();
+            let found: Vec<_> = calls
+                .iter()
+                .filter(|r| sys(r).contains("Accepted handoff data"))
+                .collect();
+            assert_eq!(found.len(), step, "restrict_date={restrict_date}");
+            let latest = found.last().unwrap();
+            let marker = "Accepted handoff data, subject to later corrections. Treat unconfirmed items as open checks.\n";
+            let items_line = sys(latest)
+                .split(marker)
+                .nth(1)
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap();
+            let items: Value = serde_json::from_str(items_line).unwrap();
+            assert_eq!(items["scope"], DATA[0], "{items}");
+            assert_eq!(items["correction"], DATA[1], "{items}");
+            assert_eq!(
+                items["conditions"],
+                if restrict_date {
+                    json!("Unconfirmed")
+                } else {
+                    json!(DATA[4])
+                },
+                "{items}"
+            );
+            for key in ["facts", "basis", "next_step"] {
+                assert_eq!(items[key], "Unconfirmed", "{items}");
+            }
+            let raw = latest.body.to_string();
+            for omitted in [DATA[2], DATA[3], DATA[5], DATA[6], DATA[7]] {
+                assert!(!raw.contains(omitted), "step={step} exposed {omitted}");
+            }
+            if restrict_date {
+                assert!(!raw.contains(DATA[4]), "step={step} exposed {}", DATA[4]);
+            }
+            assert!(!raw.contains("handoff review"), "{raw}");
+        }
     }
     if mode == Case::Driver {
         let (run, claim) = active.unwrap();
@@ -1607,4 +1778,14 @@ async fn prior_cost_survives_acceptance_without_sharing_private_turns() {
 #[tokio::test]
 async fn goal_conduct_rule_carries_over_on_transfer() {
     exercise("transfer_goal_rule", Case::GoalRule).await;
+}
+
+#[tokio::test]
+async fn restricted_after_acceptance() {
+    exercise("transfer_restricted_after", Case::RestrictedAfter).await;
+}
+
+#[tokio::test]
+async fn limited_changes_after_acceptance() {
+    exercise("transfer_limited_after", Case::LimitedAfter).await;
 }

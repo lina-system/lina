@@ -244,8 +244,15 @@ async fn system_for_goal(
     tx: &Transaction<'_>,
     agent: &AgentId,
     row: &Row,
+    conversation: Uuid,
     goal: Uuid,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
+    if super::transfer::received(tx, conversation).await? {
+        // Keep received handoffs scoped to their accepted data instead of injecting shared person lines.
+        let b = briefing::render_rules_for_goal(tx, agent, goal).await?;
+        let text = render_prompt(prompt::goal_system, agent, row, &b, &[]);
+        return Ok((text, b.rule_receipts().to_vec()));
+    }
     let b = briefing::render_for_goal(tx, agent, goal).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
@@ -294,7 +301,9 @@ pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), 
     {
         if let Some(agent_row) = talk::agent(tx, &turn.agent).await? {
             let (sys, receipts) = match goal {
-                Some(goal_id) => system_for_goal(tx, &turn.agent, &agent_row, goal_id).await?,
+                Some(goal_id) => {
+                    system_for_goal(tx, &turn.agent, &agent_row, turn.conversation, goal_id).await?
+                }
                 None => system(tx, &turn.agent, &agent_row).await?,
             };
             talk::set_rendered_prompt(tx, turn.conversation, &sys, &receipts).await?;
@@ -340,7 +349,9 @@ pub(crate) async fn refresh_prompt_if_stale(
     }
     let agent_row = talk::required_agent(tx, &turn.agent).await?;
     let (sys, receipts) = match goal {
-        Some(goal_id) => system_for_goal(tx, &turn.agent, &agent_row, goal_id).await?,
+        Some(goal_id) => {
+            system_for_goal(tx, &turn.agent, &agent_row, turn.conversation, goal_id).await?
+        }
         None => system(tx, &turn.agent, &agent_row).await?,
     };
     talk::set_rendered_prompt(tx, turn.conversation, &sys, &receipts).await?;
