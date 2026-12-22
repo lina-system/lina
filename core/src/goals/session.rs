@@ -708,9 +708,11 @@ async fn digest(
             )
         })
         .collect();
+    let ledger_lines = super::ledger::digest_lines(tx, goal.id).await?;
     let (tasks, results) = plan(&tasks);
     let start = lines.join("\n");
     lines.clear();
+    section_bullets(&mut lines, "Request ledger:", &ledger_lines);
     section_bullets(&mut lines, "Proven tools:", &proven_lines(&proven));
     section_bullets(&mut lines, "Failing tools this plan needs:", &needed);
     section_bullets(&mut lines, "Open to-dos:", &col(4));

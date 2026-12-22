@@ -409,7 +409,10 @@ const MOVE: &str = concat!("UPDATE goals.runs r SET state = $3, state_at = coale
             THEN coalesce($12::timestamptz, now()) + make_interval(secs => $13)
             ELSE r.review_deadline END,
         verification_outcome = coalesce($14, r.verification_outcome),
-        verification_reason = CASE WHEN $14 IS NOT NULL THEN $15 ELSE r.verification_reason END
+        verification_reason = CASE WHEN $14 IS NOT NULL THEN $15 ELSE r.verification_reason END,
+        last_report_at = CASE WHEN $16::boolean
+            THEN greatest(r.last_report_at, coalesce($12::timestamptz, clock_timestamp()))
+            ELSE r.last_report_at END
     FROM goals.tasks t
     WHERE r.run_id = $1 AND r.state = ANY ($2) AND t.task_id = r.task_id
       AND ($9::uuid IS NULL OR r.claim = $9) AND (NOT $10 OR r.lease_until < now())
@@ -706,6 +709,7 @@ async fn move_run(
                 &m.review_window_secs,
                 &m.verification_outcome,
                 &m.verification_reason,
+                &m.end.is_some(),
             ],
         )
         .await?
@@ -769,6 +773,9 @@ async fn finish_run(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<boo
         && let Some(goal) = query_opt_col(tx, TASK_DONE, &[&task.0]).await?
     {
         emit(tx, Kind::Task, task.0, Some(goal)).await?;
+    }
+    if matches!(entered.state, State::Proven | State::Accepted) {
+        super::ledger::sync_request_evidence_for_run(tx, run).await?;
     }
     Ok(true)
 }

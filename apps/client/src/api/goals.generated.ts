@@ -1515,6 +1515,11 @@ export interface components {
             cleanup_outcome?: "pending" | "ok" | "failed" | null;
             /** @description False while a cancelled worker awaits exit confirmation, true after the node observes the whole process group exit. Null when no confirmation was requested or the record predates tracking. */
             exit_confirmed?: boolean | null;
+            /**
+             * Format: int64
+             * @description Unix seconds of the latest activity or end report received from this run; null before any report arrives.
+             */
+            last_report_at?: number | null;
             /** @description Usage limit reset in Unix seconds during a wait or after the wait budget runs out. */
             limit_until?: number | null;
             line: string | null;

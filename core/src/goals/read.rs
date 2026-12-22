@@ -171,6 +171,8 @@ macro_rules! item_select {
                                 'exit_confirmed', r.exit_confirmed,
                                 'review_deadline', CASE WHEN r.review_deadline IS NOT NULL
                                     THEN floor(extract(epoch FROM r.review_deadline))::bigint END,
+                                'last_report_at', CASE WHEN r.last_report_at IS NOT NULL
+                                    THEN floor(extract(epoch FROM r.last_report_at))::bigint END,
                                 'review_objection', r.review_objection,
                                 'verification_outcome', r.verification_outcome,
                                 'cleanup_outcome', r.cleanup_outcome,

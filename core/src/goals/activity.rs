@@ -338,6 +338,7 @@ pub(crate) async fn append(
         exec(
             tx,
             "UPDATE goals.runs SET activity_at = clock_timestamp(),
+            last_report_at = greatest(last_report_at, clock_timestamp()),
             line = coalesce($2, nullif(line, $3), $4) WHERE run_id = $1",
             &[&run.0, &progress, &run_line!(quiet), &run_line!(working)],
         )

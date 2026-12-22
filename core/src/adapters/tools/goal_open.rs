@@ -89,6 +89,24 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 if let Some(closed) = closed {
                     goals::goal_follow(tx, id, closed).await?;
                 }
+                if !goals::ledger::link_goal_for_turn(tx, ctx.turn, id).await? {
+                    let next = format!("follow goal {}", id.0);
+                    let entry = goals::ledger::record_owner_request(
+                        tx,
+                        goals::NewOwnerRequest {
+                            request_key: &format!("turn:{}:goal:{}", ctx.turn, id.0),
+                            agent: &ctx.agent,
+                            intake_decision_id: None,
+                            conversation_id: Some(ctx.conv),
+                            turn_id: Some(ctx.turn),
+                            owner_message_id: None,
+                            summary: title,
+                            next_action: &next,
+                        },
+                    )
+                    .await?;
+                    goals::ledger::link_goal(tx, entry.ledger_id, id, Some(&next)).await?;
+                }
                 let label = pair.label(kinds::spoken(tx, ctx.turn).await?);
                 talk::queries::append_opened_goal(tx, ctx.turn, &id.0.to_string()).await?;
                 let card = point::card(tx, ctx.conv, id.0, Some(&label)).await?;

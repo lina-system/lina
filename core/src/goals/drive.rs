@@ -143,12 +143,20 @@ impl Cursor {
                 .map(|row| AgentId::new(row.get::<_, String>(0)))
                 .collect()
         } else {
-            ids.extend(
-                tx.query(QUESTIONS_ON_START, &[])
-                    .await?
-                    .iter()
-                    .map(|r| r.get::<_, Uuid>(0)),
-            );
+            // Restart recovery reads open request-ledger items first so their linked goals resume ahead of others.
+            for item in crate::goals::ledger::open_items_for_recovery(tx, None).await? {
+                for goal_id in item.goal_ids {
+                    if !ids.contains(&goal_id) {
+                        ids.push(goal_id);
+                    }
+                }
+            }
+            for row in tx.query(QUESTIONS_ON_START, &[]).await? {
+                let goal_id: Uuid = row.get(0);
+                if !ids.contains(&goal_id) {
+                    ids.push(goal_id);
+                }
+            }
             crate::world::agent::with_model(tx).await?
         };
         for agent in agents {
@@ -634,7 +642,16 @@ pub(crate) async fn pass(
                 ..Cursor::default()
             };
             let changed = cursor.changed(tx, last, &mut next).await?;
-            let mut goals = Vec::new();
+            let (mut goals, mut priority) = (Vec::new(), Vec::new());
+            if cursor.through.is_none() {
+                for item in crate::goals::ledger::open_items_for_recovery(tx, None).await? {
+                    for gid in item.goal_ids {
+                        if !priority.contains(&gid) {
+                            priority.push(gid);
+                        }
+                    }
+                }
+            }
             for r in tx.query(GOALS, &[&changed]).await? {
                 // A goal opened for a task handed to its agent waits while that task waits (lina#572).
                 if let Some(task) = r.get::<_, Option<Uuid>>(5)
@@ -646,6 +663,14 @@ pub(crate) async fn pass(
                     continue;
                 }
                 goals.push(session::from_row(&r));
+            }
+            if !priority.is_empty() {
+                goals.sort_by_key(|g| {
+                    priority
+                        .iter()
+                        .position(|id| *id == g.id.0)
+                        .unwrap_or(usize::MAX)
+                });
             }
             Ok((goals, changed, next))
         })
