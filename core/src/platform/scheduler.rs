@@ -24,10 +24,12 @@ pub use check::{Check, recover};
 pub use outcome::Outcome;
 pub(crate) use outcome::{Recorded, record};
 pub use routine::{
-    Automation, Direction, Due, Fire, Fired, Job, JobDue, ManualRun, Move, ReadingOutcome,
-    RoutineChange, RoutineKind, TargetKind, automation, automations, end_expired_monitors,
-    job_fire, jobs_due, record_reading, routine_move, routine_run, routine_run_or_report,
-    routine_set, routine_undo, routines_due,
+    Automation, Direction, Due, Fire, Fired, FollowUpGate, FollowUpInfo, Job, JobDue, ManualRun,
+    Move, ReadingOutcome, RoutineChange, RoutineKind, TargetKind, automation, automations,
+    cancel_waiting_follow_up, end_expired_monitors, follow_up, follow_up_dispatch_gate,
+    follow_up_once_key, follow_ups, job_fire, jobs_due, parse_follow_up_once_key, record_reading,
+    reschedule_follow_up, routine_move, routine_run, routine_run_or_report, routine_set,
+    routine_undo, routines_due,
 };
 pub use script::{Decision, supervised_check};
 

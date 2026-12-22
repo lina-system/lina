@@ -149,6 +149,20 @@ async fn fire_follow_up(
     let Some(new_rev) = super::routine::claim_follow_up(tx, due).await? else {
         return Ok(None);
     };
+    if due.target_kind == Some(super::TargetKind::Task) {
+        super::routine::record_follow_up_outgoing(
+            tx,
+            &due.keeper,
+            due.routine.0,
+            due.revision,
+            &due.name,
+            &due.prompt,
+            due.next_due,
+            &due.zone,
+            now,
+        )
+        .await?;
+    }
     let turn = Uuid::new_v4();
     tx.execute(
         "INSERT INTO public.fires (routine_id, slot, missed, turn_id, fired_at, dispatch, routine_revision)

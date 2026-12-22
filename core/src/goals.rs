@@ -23,6 +23,7 @@ pub(crate) mod branch;
 pub(crate) mod cards;
 pub mod check;
 pub mod contract;
+pub mod deadline;
 pub mod delivery;
 pub mod drift;
 pub(crate) mod drive;
@@ -65,6 +66,14 @@ pub mod spend;
 mod stall;
 mod todo;
 pub(crate) mod transfer;
+#[cfg(feature = "test-tools")]
+pub async fn test_read_task(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    n: i32,
+) -> Result<Option<String>, StoreError> {
+    session::read_task(tx, goal, n).await
+}
 #[cfg(feature = "test-tools")]
 pub async fn test_transfer_finish(
     tx: &Transaction<'_>,
@@ -196,6 +205,9 @@ pub use artifact::{
     artifacts_after, result_keepers,
 };
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
+pub use deadline::{
+    Deadline, DeadlineError, DeadlineSpec, EditOrigin, MoveOutcome, Reminder, TaskDue,
+};
 pub(crate) use drive::shell_script;
 pub use drive::{acts_settle, acts_settle_with, go_ahead, show_held};
 pub use end::admit as ends;

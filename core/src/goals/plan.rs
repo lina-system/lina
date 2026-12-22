@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::{GoalId, Kind, RunId, TaskId, TodoId, emit, exec_hit, goal_stop, lock, run};
+use super::{GoalId, Kind, RunId, TaskId, TodoId, deadline, emit, exec_hit, goal_stop, lock, run};
 use crate::goals::handoff::{Outward, Proof};
 use crate::goals::node_tools;
 use crate::nodes::{GpuVendor, Grant, Os};
@@ -251,7 +251,7 @@ pub async fn plan_change(
     add: &[NewTask],
     drop: &[(TaskId, &str)],
 ) -> Result<Vec<TaskId>, StoreError> {
-    plan_change_in(transaction, goal, add, drop, None).await
+    apply_plan_change(transaction, goal, add, drop, None).await
 }
 
 /// Makes `tasks` wait on each of `todos` (lina#572): no run of theirs is queued while crate::goals::drive::task_held
@@ -268,7 +268,40 @@ pub async fn tasks_hold(
 }
 
 /// [`plan_change`] saved by the goal turn `turn`, which each added and dropped task names.
+/// `deadlines`, when non-empty, supplies an optional milestone and lead binding per added task
+/// and calls [`deadline::bind`] after each task ID exists.
 pub async fn plan_change_in(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+    add: &[NewTask],
+    drop: &[(TaskId, &str)],
+    turn: Option<Uuid>,
+    deadlines: &[Option<deadline::DeadlineSpec>],
+) -> Result<Vec<TaskId>, deadline::DeadlineError> {
+    if !deadlines.is_empty() && deadlines.len() != add.len() {
+        return Err(deadline::DeadlineError::MismatchedDeadlines {
+            expected: add.len(),
+            got: deadlines.len(),
+        });
+    }
+    let added = apply_plan_change(transaction, goal, add, drop, turn).await?;
+    for (id, spec) in added.iter().zip(deadlines) {
+        if let Some(spec) = spec {
+            deadline::bind(
+                transaction,
+                *id,
+                spec.milestone,
+                spec.lead,
+                spec.reminder_lead,
+                spec.reminder_at,
+            )
+            .await?;
+        }
+    }
+    Ok(added)
+}
+
+async fn apply_plan_change(
     transaction: &Transaction<'_>,
     goal: GoalId,
     add: &[NewTask],

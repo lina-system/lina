@@ -1894,3 +1894,61 @@ async fn the_memory_inner_notes_migration_preserves_existing_rows_and_forces_rls
         .unwrap();
     eq! { (rls, forced), (true, true) };
 }
+
+#[tokio::test]
+async fn the_goals_task_deadlines_migration_keeps_existing_rows_and_extends_follow_up_targets() {
+    let (store, c) = store_below(&number_of("_goals_task_deadlines.sql")).await;
+    let conv_id = Uuid::new_v4();
+    let goal_id = Uuid::new_v4();
+    let task_id = Uuid::new_v4();
+    let routine_id = Uuid::new_v4();
+    batch! { c, &format!("
+        INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES ('{conv_id}', 'alpha', 'goal', 'You are alpha.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state)
+            VALUES ('{goal_id}', 'alpha', '{conv_id}', 'Album launch', 'Ship it', 'open');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief)
+            VALUES ('{task_id}', '{goal_id}', 1, 'Prepare master', 'Master ready', 'other', 'Do it');
+        INSERT INTO public.routines (routine_id, keeper, conversation_id, name, kind, zone, prompt, state, next_due, follow_up_target_kind, follow_up_target_id)
+            VALUES ('{routine_id}', 'alpha', '{conv_id}', 'goal-check', 'follow_up', 'UTC', 'Check goal', 'waiting', '2030-01-15T09:00:00Z', 'goal', '{goal_id}');
+    ") };
+
+    store.migrate("lina");
+
+    let existing: (String, Option<String>) = c
+        .query_one(
+            "SELECT kind, due::text FROM goals.items WHERE item_id = $1",
+            &[&task_id],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap();
+    eq! { existing, ("task".to_owned(), None) };
+    let kept_fu: (String, String) = c
+        .query_one(
+            "SELECT state, follow_up_target_kind FROM public.routines WHERE routine_id = $1",
+            &[&routine_id],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap();
+    eq! { kept_fu, ("waiting".to_owned(), "goal".to_owned()) };
+
+    let task_fu = Uuid::new_v4();
+    let milestone_id = Uuid::new_v4();
+    batch! { c, &format!("
+        INSERT INTO public.routines (routine_id, keeper, conversation_id, name, kind, zone, prompt, state, next_due, follow_up_target_kind, follow_up_target_id)
+            VALUES ('{task_fu}', 'alpha', '{conv_id}', 'task-check', 'follow_up', 'Asia/Seoul', 'Check task', 'waiting', '2030-01-15T00:00:00Z', 'task', '{task_id}');
+        INSERT INTO goals.task_deadlines (task_id, milestone_id, due_date, zone, lead, reminder_lead, reminder_at, follow_up_id, edit_origin)
+            VALUES ('{task_id}', '{milestone_id}', '2030-01-16', 'Asia/Seoul', '2 days', '1 day', '09:00:00', '{task_fu}', 'agent');
+    ") };
+    let due_after: String =
+        q1! { c, "SELECT due::text FROM goals.items WHERE item_id = $1", task_id };
+    eq! { due_after, "2030-01-16" };
+    let due_col_type: String = q1! {
+        c,
+        "SELECT data_type FROM information_schema.columns WHERE table_schema = 'goals' AND table_name = 'items' AND column_name = 'due'"
+    };
+    eq! { due_col_type, "date" };
+}
