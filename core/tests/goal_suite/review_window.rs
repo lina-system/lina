@@ -1002,11 +1002,98 @@ async fn cleanup_failure_is_recorded_separately_from_verification_outcome() {
 }
 
 #[tokio::test]
+async fn unverified_run_waits_for_review_deadline_before_becoming_actionable() {
+    let (_db, s) = store("review_window_unverified_wait").await;
+    let home = temp_dir("review-window-unverified-wait");
+    let (machine, _) = join_machine(&s, "box", &["omo"], &[]).await;
+    let (goal, _, cl) = start_run(
+        &s,
+        &home,
+        machine,
+        TaskKind::Code {
+            repo: "example/chairs".into(),
+            base: None,
+        },
+        "omo",
+        &[],
+        "Branch review",
+        Default::default(),
+        false,
+        vec![],
+    )
+    .await;
+    let end = End {
+        cause: "exit",
+        exit_code: Some(0),
+        result: Some("result: done\nstands: Pushed.\nnext: Review.\n"),
+        head: Some(CODE_HEAD),
+    };
+    assert!(
+        shared(&s, async |tx| goals::run_end(tx, cl.run, cl.claim, end)
+            .await)
+        .await
+    );
+    verify::one(&s, &home, cl.run, None).await.unwrap();
+    assert_eq!(
+        states(&s, cl.run).await,
+        ("unverified".into(), "planned".into())
+    );
+
+    let during = shared(&s, async |tx| goals::stand(tx, goal).await)
+        .await
+        .unwrap();
+    assert_eq!(during.reading, Reading::Waiting);
+    assert!(
+        during.detail.iter().any(|d| d.starts_with("review until ")),
+        "{during:?}"
+    );
+    let waits: Value = q1(
+        &s,
+        "SELECT waits::json FROM goals.goal_stand WHERE goal_id = $1",
+        &[&goal.0],
+    )
+    .await;
+    assert_eq!(waits[0]["kind"], json!("checks"));
+    assert!(waits[0]["until"].is_i64(), "{waits}");
+    assert_eq!(
+        q1::<i32>(
+            &s,
+            "SELECT wake_tries FROM goals.goals WHERE goal_id = $1",
+            &[&goal.0]
+        )
+        .await,
+        0
+    );
+
+    // Once the deadline expires, the run becomes actionable without having consumed stuck wakes.
+    exec(
+        &s,
+        "UPDATE goals.runs SET review_deadline = now() - interval '1 second' WHERE run_id = $1",
+        &[&cl.run.0],
+    )
+    .await;
+    let after = shared(&s, async |tx| goals::stand(tx, goal).await)
+        .await
+        .unwrap();
+    assert_eq!(after.reading, Reading::Running);
+    assert_eq!(after.detail, vec!["verify: Primary task".to_owned()]);
+    assert_eq!(
+        q1::<i32>(
+            &s,
+            "SELECT wake_tries FROM goals.goals WHERE goal_id = $1",
+            &[&goal.0]
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
 async fn verify_tool_refuses_accept_while_review_window_is_open() {
     let (db, s) = store("review_window_verify_tool").await;
     let home = temp_dir("review-window-verify-tool");
     let (machine, _) = join_machine(&s, "box", &["omo"], &[]).await;
-    let (_, _, cl) = start_run(
+    let (goal, _, cl) = start_run(
         &s,
         &home,
         machine,
@@ -1039,12 +1126,16 @@ async fn verify_tool_refuses_accept_while_review_window_is_open() {
         states(&s, cl.run).await,
         ("unverified".into(), "planned".into())
     );
+    let during = shared(&s, async |tx| goals::stand(tx, goal).await)
+        .await
+        .unwrap();
+    assert_eq!(during.reading, Reading::Waiting);
 
     let m = keyed(vec![
         ("goal", ver(1, "accept", "Looks good.")),
         ("goal", text("Waiting for the review window.")),
     ]);
-    let _core = Core::launch(
+    let core = Core::launch(
         &db,
         &m,
         &[
@@ -1053,6 +1144,8 @@ async fn verify_tool_refuses_accept_while_review_window_is_open() {
         ],
         GOAL_DRIVER_ON,
     );
+    // Owner input wakes the goal turn even while the unverified run waits for its review deadline.
+    talk_item(&core, goal.0, "Can you accept it yet?").await;
     wait_asked(&m, "goal", 2).await;
     assert!(
         content(&tool_refusal(&asked(&m, "goal")[1])).contains("still in its review window"),
@@ -1062,5 +1155,14 @@ async fn verify_tool_refuses_accept_while_review_window_is_open() {
     assert_eq!(
         states(&s, cl.run).await,
         ("unverified".into(), "planned".into())
+    );
+    assert_eq!(
+        q1::<i32>(
+            &s,
+            "SELECT wake_tries FROM goals.goals WHERE goal_id = $1",
+            &[&goal.0]
+        )
+        .await,
+        0
     );
 }
