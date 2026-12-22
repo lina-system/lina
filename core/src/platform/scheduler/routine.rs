@@ -1,5 +1,6 @@
 //! Routines (on/off schedules and core jobs), structured monitors, one-time follow-ups, and their fires.
 
+use std::collections::HashMap;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
@@ -11,6 +12,7 @@ use super::builtin::{self, BuiltinCheck};
 use super::cron::{MAX_ROUTINES, MINUTES, RoutineError, checked_slot, next_slot};
 use super::{Outcome, RoutineId, event, exec, exec_hit, lock, query_col, query_map};
 use crate::goals;
+use crate::outgoing::{self, NewOutgoing, OutgoingError};
 use crate::permissions::{decision, redact};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk;
@@ -21,7 +23,7 @@ const RECENT: &str = "SELECT EXISTS(SELECT FROM public.fires WHERE routine_id = 
 
 const STORED: &str = "SELECT kind, cron, zone, prompt, state, check_script,
         monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit,
-        monitor_deadline, follow_up_target_kind, follow_up_target_id, next_due
+        monitor_deadline, follow_up_target_kind, follow_up_target_id, next_due, routine_revision
     FROM public.routines
     WHERE keeper = $1 AND name = $2 AND state <> 'removed'";
 /// Existing active rows keep their id and conversation; removed rows free their name for reuse.
@@ -47,7 +49,7 @@ const SET: &str = "INSERT INTO public.routines AS s
         follow_up_target_kind = excluded.follow_up_target_kind,
         follow_up_target_id = excluded.follow_up_target_id,
         state_at = CASE WHEN s.state = excluded.state THEN s.state_at ELSE now() END
-    RETURNING routine_id";
+    RETURNING routine_id, routine_revision";
 const DUE: &str = "SELECT routine_id, keeper, conversation_id, kind, cron, zone, prompt, next_due,
         check_script, routine_revision,
         monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline,
@@ -90,7 +92,36 @@ const RESUME_SCHEDULE: &str = "SELECT cron, zone FROM public.routines
 const RESUME: &str = "UPDATE public.routines SET state = 'on', routine_revision = routine_revision + 1, state_at = now(), next_due = $3
     WHERE routine_id = $1 AND keeper = $2 AND kind = 'routine' AND state = 'off'";
 const REMOVE: &str = "UPDATE public.routines SET state = 'removed', routine_revision = routine_revision + 1, state_at = now()
-    WHERE routine_id = $1 AND keeper = $2 AND state <> 'removed'";
+    WHERE routine_id = $1 AND keeper = $2 AND state <> 'removed'
+    RETURNING kind, follow_up_target_kind, routine_revision";
+const RESCHEDULE_FOLLOW_UP: &str = "UPDATE public.routines
+    SET next_due = $2,
+        zone = $3,
+        prompt = coalesce($4, prompt),
+        routine_revision = routine_revision + 1
+    WHERE routine_id = $1 AND kind = 'follow_up' AND state = 'waiting'
+    RETURNING keeper, name, prompt, routine_revision, follow_up_target_kind";
+const FOLLOW_UP_BY_ID: &str =
+    "SELECT routine_id, state, next_due, zone, routine_revision, follow_up_decision, prompt
+    FROM public.routines
+    WHERE routine_id = $1 AND kind = 'follow_up'";
+const FOLLOW_UPS_BY_IDS: &str =
+    "SELECT routine_id, state, next_due, zone, routine_revision, follow_up_decision, prompt
+    FROM public.routines
+    WHERE routine_id = ANY($1::uuid[]) AND kind = 'follow_up'";
+const CANCEL_WAITING_FOLLOW_UP: &str = "UPDATE public.routines
+    SET state = 'removed', routine_revision = routine_revision + 1, state_at = now()
+    WHERE routine_id = $1 AND kind = 'follow_up' AND state = 'waiting'
+    RETURNING follow_up_target_kind, routine_revision";
+const FOLLOW_UP_GATE: &str = "SELECT r.state, r.follow_up_decision, r.routine_revision,
+        EXISTS (
+            SELECT 1 FROM public.fires f
+            WHERE f.routine_id = r.routine_id
+              AND f.routine_revision = $2::bigint + 1
+              AND f.dispatch IS NOT NULL
+        )
+    FROM public.routines r
+    WHERE r.routine_id = $1 AND r.kind = 'follow_up'";
 const RUN: &str = "WITH live AS (
         SELECT routine_id, conversation_id, kind, prompt, routine_revision, name, zone,
                monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline
@@ -233,6 +264,7 @@ impl Direction {
 pub enum TargetKind {
     Goal,
     Todo,
+    Task,
 }
 
 impl TargetKind {
@@ -240,6 +272,7 @@ impl TargetKind {
         match self {
             Self::Goal => "goal",
             Self::Todo => "todo",
+            Self::Task => "task",
         }
     }
 
@@ -247,9 +280,45 @@ impl TargetKind {
         match value {
             "goal" => Some(Self::Goal),
             "todo" => Some(Self::Todo),
+            "task" => Some(Self::Task),
             _ => None,
         }
     }
+}
+
+/// Outgoing `once_key` for one scheduled version of a follow-up (`follow_up:<id>:<version>`).
+pub fn follow_up_once_key(id: Uuid, version: i64) -> String {
+    format!("follow_up:{id}:{version}")
+}
+
+/// Parses a scheduled follow-up outgoing `once_key` (`follow_up:<id>:<version>`).
+pub fn parse_follow_up_once_key(once_key: &str) -> Option<(RoutineId, i64)> {
+    let rest = once_key.strip_prefix("follow_up:")?;
+    let (id, version) = rest.split_once(':')?;
+    Some((RoutineId(Uuid::parse_str(id).ok()?), version.parse().ok()?))
+}
+
+/// Dispatch eligibility of a pre-created outgoing row for a scheduled follow-up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FollowUpGate {
+    /// The scheduler atomically decided to fire this exact version.
+    Allow,
+    /// The scheduler has not yet decided whether this version fires or drops.
+    Wait,
+    /// This version was cancelled, dropped because its target closed, or superseded.
+    Drop,
+}
+
+/// Current state and version of a one-time follow-up reminder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FollowUpInfo {
+    pub id: RoutineId,
+    pub state: String,
+    pub next_due: Option<DateTime<Utc>>,
+    pub zone: String,
+    pub version: i64,
+    pub decision: Option<String>,
+    pub prompt: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -707,32 +776,33 @@ async fn set_routine(
         Err(err) => return Ok(Err(err)),
     };
     let state = if on { "on" } else { "off" };
-    let id: Uuid = query_col(
-        tx,
-        SET,
-        &[
-            &Uuid::new_v4(),
-            &keeper.as_str(),
-            &conv,
-            &name,
-            &RoutineKind::Routine.as_str(),
-            &Some(cron.as_str()),
-            &zone,
-            &prompt,
-            &state,
-            &SystemTime::from(next_due),
-            &script,
-            &None::<&str>,
-            &None::<&str>,
-            &None::<&str>,
-            &None::<f64>,
-            &None::<&str>,
-            &None::<SystemTime>,
-            &None::<&str>,
-            &None::<Uuid>,
-        ],
-    )
-    .await?;
+    let id: Uuid = tx
+        .query_one(
+            SET,
+            &[
+                &Uuid::new_v4(),
+                &keeper.as_str(),
+                &conv,
+                &name,
+                &RoutineKind::Routine.as_str(),
+                &Some(cron.as_str()),
+                &zone,
+                &prompt,
+                &state,
+                &SystemTime::from(next_due),
+                &script,
+                &None::<&str>,
+                &None::<&str>,
+                &None::<&str>,
+                &None::<f64>,
+                &None::<&str>,
+                &None::<SystemTime>,
+                &None::<&str>,
+                &None::<Uuid>,
+            ],
+        )
+        .await?
+        .get(0);
     if stored.is_some() {
         exec(tx, CANCEL, &[&id]).await?;
     } else {
@@ -841,32 +911,33 @@ async fn set_monitor(
     if deadline <= now || deadline <= next_due {
         return Ok(Err(RoutineError::InvalidDeadline));
     }
-    let id: Uuid = query_col(
-        tx,
-        SET,
-        &[
-            &Uuid::new_v4(),
-            &keeper.as_str(),
-            &conv,
-            &name,
-            &RoutineKind::Monitor.as_str(),
-            &Some(cron.as_str()),
-            &zone,
-            &action,
-            &"watching",
-            &SystemTime::from(next_due),
-            &script,
-            &Some(reason.as_str()),
-            &Some(measure.as_str()),
-            &Some(direction.as_str()),
-            &Some(threshold),
-            &Some(unit.as_str()),
-            &Some(SystemTime::from(deadline)),
-            &None::<&str>,
-            &None::<Uuid>,
-        ],
-    )
-    .await?;
+    let id: Uuid = tx
+        .query_one(
+            SET,
+            &[
+                &Uuid::new_v4(),
+                &keeper.as_str(),
+                &conv,
+                &name,
+                &RoutineKind::Monitor.as_str(),
+                &Some(cron.as_str()),
+                &zone,
+                &action,
+                &"watching",
+                &SystemTime::from(next_due),
+                &script,
+                &Some(reason.as_str()),
+                &Some(measure.as_str()),
+                &Some(direction.as_str()),
+                &Some(threshold),
+                &Some(unit.as_str()),
+                &Some(SystemTime::from(deadline)),
+                &None::<&str>,
+                &None::<Uuid>,
+            ],
+        )
+        .await?
+        .get(0);
     if stored.is_some() {
         exec(tx, CANCEL, &[&id]).await?;
     } else {
@@ -965,32 +1036,43 @@ async fn set_follow_up(
         Some((k, id)) => (Some(k.as_str()), Some(id)),
         None => (None, None),
     };
-    let id: Uuid = query_col(
-        tx,
-        SET,
-        &[
-            &Uuid::new_v4(),
-            &keeper.as_str(),
-            &conv,
-            &name,
-            &RoutineKind::FollowUp.as_str(),
-            &None::<&str>,
-            &zone,
-            &prompt,
-            &"waiting",
-            &SystemTime::from(at),
-            &None::<&str>,
-            &None::<&str>,
-            &None::<&str>,
-            &None::<&str>,
-            &None::<f64>,
-            &None::<&str>,
-            &None::<SystemTime>,
-            &target_kind,
-            &target_id,
-        ],
-    )
-    .await?;
+    let row = tx
+        .query_one(
+            SET,
+            &[
+                &Uuid::new_v4(),
+                &keeper.as_str(),
+                &conv,
+                &name,
+                &RoutineKind::FollowUp.as_str(),
+                &None::<&str>,
+                &zone,
+                &prompt,
+                &"waiting",
+                &SystemTime::from(at),
+                &None::<&str>,
+                &None::<&str>,
+                &None::<&str>,
+                &None::<&str>,
+                &None::<f64>,
+                &None::<&str>,
+                &None::<SystemTime>,
+                &target_kind,
+                &target_id,
+            ],
+        )
+        .await?;
+    let id: Uuid = row.get(0);
+    let new_rev: i64 = row.get(1);
+    if let Some(prev) = stored
+        && prev.get::<_, Option<&str>>(12) == Some(TargetKind::Task.as_str())
+    {
+        let prev_rev: i64 = prev.get(15);
+        outgoing::drop_by_once_key(tx, &follow_up_once_key(id, prev_rev)).await?;
+    }
+    if target_kind == Some(TargetKind::Task.as_str()) {
+        record_follow_up_outgoing(tx, keeper, id, new_rev, name, &prompt, at, &zone, now).await?;
+    }
     if stored.is_some() {
         exec(tx, CANCEL, &[&id]).await?;
     } else {
@@ -1008,6 +1090,207 @@ async fn set_follow_up(
     }
     event(tx, id).await?;
     Ok(Ok(RoutineId(id)))
+}
+
+/// Records the outgoing row for one version of a task follow-up without calling `sync_for_item`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "maps the scheduled follow-up version directly onto public.outgoing"
+)]
+pub(super) async fn record_follow_up_outgoing(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+    id: Uuid,
+    version: i64,
+    title: &str,
+    body: &str,
+    at: DateTime<Utc>,
+    zone: &str,
+    now: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    let item_id = id.to_string();
+    let once_key = follow_up_once_key(id, version);
+    let display_title = if title.starts_with("task-deadline-") && !body.trim().is_empty() {
+        body.lines().next().unwrap_or(body).trim()
+    } else {
+        title
+    };
+    let res = outgoing::record(
+        tx,
+        NewOutgoing {
+            agent: keeper.as_str(),
+            kind: outgoing::Kind::FollowUp,
+            purpose: Some(outgoing::Purpose::Answer),
+            item_kind: Some("follow_up"),
+            item_id: Some(&item_id),
+            title: display_title,
+            body,
+            attention: None,
+            due_at: Some(at),
+            deliver_after: Some(at),
+            once_key: Some(&once_key),
+            blocking: false,
+            irreversible_loss_on_wait: false,
+            monitor_exceeded: false,
+            failed_or_stopped_run: false,
+        },
+        now,
+        zone,
+    )
+    .await;
+    match res {
+        Ok(_) => Ok(()),
+        Err(OutgoingError::Store(err)) => Err(err),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Reschedules a waiting follow-up in place, keeping its ID and raising `routine_revision`.
+/// Never re-arms a follow-up that has already fired, dropped, or been removed.
+/// For task reminders, drops only the superseded outgoing row by exact `once_key` and records
+/// a new outgoing row for the new version and delivery time.
+pub async fn reschedule_follow_up(
+    tx: &Transaction<'_>,
+    id: RoutineId,
+    at: DateTime<Utc>,
+    zone: &str,
+    prompt: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<Result<Option<i64>, RoutineError>, StoreError> {
+    lock(tx).await?;
+    if zone.parse::<Tz>().is_err() {
+        return Ok(Err(RoutineError::Zone(zone.to_owned())));
+    }
+    if at <= now {
+        return Ok(Err(RoutineError::PastTime));
+    }
+    if let Some(p) = prompt {
+        if p.trim().is_empty() {
+            return Ok(Err(RoutineError::PastTime));
+        }
+        if p.starts_with(MONITOR) {
+            return Ok(Err(RoutineError::Condition));
+        }
+        if redact::stored(p) != p {
+            return Ok(Err(RoutineError::Secret));
+        }
+    }
+    let Some(row) = tx
+        .query_opt(
+            RESCHEDULE_FOLLOW_UP,
+            &[&id.0, &SystemTime::from(at), &zone, &prompt],
+        )
+        .await?
+    else {
+        return Ok(Ok(None));
+    };
+    let keeper = AgentId::new(row.get::<_, String>(0));
+    let name: String = row.get(1);
+    let stored_prompt: String = row.get(2);
+    let new_rev: i64 = row.get(3);
+    let target_kind: Option<String> = row.get(4);
+    exec(tx, CANCEL, &[&id.0]).await?;
+    if target_kind.as_deref() == Some(TargetKind::Task.as_str()) {
+        outgoing::drop_by_once_key(tx, &follow_up_once_key(id.0, new_rev - 1)).await?;
+        record_follow_up_outgoing(
+            tx,
+            &keeper,
+            id.0,
+            new_rev,
+            &name,
+            &stored_prompt,
+            at,
+            zone,
+            now,
+        )
+        .await?;
+    }
+    event(tx, id.0).await?;
+    Ok(Ok(Some(new_rev)))
+}
+
+fn follow_up_from_row(row: &tokio_postgres::Row) -> FollowUpInfo {
+    FollowUpInfo {
+        id: RoutineId(row.get(0)),
+        state: row.get(1),
+        next_due: row.get::<_, Option<SystemTime>>(2).map(Into::into),
+        zone: row.get(3),
+        version: row.get(4),
+        decision: row.get(5),
+        prompt: row.get(6),
+    }
+}
+
+pub async fn follow_up(
+    tx: &Transaction<'_>,
+    id: RoutineId,
+) -> Result<Option<FollowUpInfo>, StoreError> {
+    Ok(tx
+        .query_opt(FOLLOW_UP_BY_ID, &[&id.0])
+        .await?
+        .as_ref()
+        .map(follow_up_from_row))
+}
+
+pub async fn follow_ups(
+    tx: &Transaction<'_>,
+    ids: &[RoutineId],
+) -> Result<HashMap<Uuid, FollowUpInfo>, StoreError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let raw: Vec<Uuid> = ids.iter().map(|id| id.0).collect();
+    let rows = tx.query(FOLLOW_UPS_BY_IDS, &[&raw]).await?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let info = follow_up_from_row(row);
+            (info.id.0, info)
+        })
+        .collect())
+}
+
+/// Cancels a follow-up only while it is still `waiting` (never alters fired or dropped rows)
+/// and drops its pending/held outgoing row. Returns `true` when a waiting follow-up was cancelled.
+pub async fn cancel_waiting_follow_up(
+    tx: &Transaction<'_>,
+    id: RoutineId,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let Some(row) = tx.query_opt(CANCEL_WAITING_FOLLOW_UP, &[&id.0]).await? else {
+        return Ok(false);
+    };
+    let target_kind: Option<&str> = row.get(0);
+    let new_rev: i64 = row.get(1);
+    if target_kind == Some(TargetKind::Task.as_str()) {
+        outgoing::drop_by_once_key(tx, &follow_up_once_key(id.0, new_rev - 1)).await?;
+    }
+    exec(tx, CANCEL, &[&id.0]).await?;
+    event(tx, id.0).await?;
+    Ok(true)
+}
+
+/// Gates outgoing dispatch for a scheduled follow-up version until the scheduler atomically
+/// records the `fired` decision for that exact version.
+pub async fn follow_up_dispatch_gate(
+    tx: &Transaction<'_>,
+    id: RoutineId,
+    version: i64,
+) -> Result<FollowUpGate, StoreError> {
+    let Some(row) = tx.query_opt(FOLLOW_UP_GATE, &[&id.0, &version]).await? else {
+        return Ok(FollowUpGate::Drop);
+    };
+    let state: &str = row.get(0);
+    let decision: Option<&str> = row.get(1);
+    let rev: i64 = row.get(2);
+    let has_fire: bool = row.get(3);
+    Ok(match state {
+        "waiting" if rev == version => FollowUpGate::Wait,
+        "fired" if decision == Some("fired") && (rev == version + 1 || has_fire) => {
+            FollowUpGate::Allow
+        }
+        _ => FollowUpGate::Drop,
+    })
 }
 
 /// Ends all watching monitors whose deadline is at or before `now` and cancels any checking fires.
@@ -1184,9 +1467,27 @@ pub(super) async fn drop_follow_up(
     )
     .await?;
     if dropped {
+        if due.target_kind == Some(TargetKind::Task) {
+            outgoing::drop_by_once_key(tx, &follow_up_once_key(due.routine.0, due.revision))
+                .await?;
+        }
         event(tx, due.routine.0).await?;
     }
     Ok(dropped)
+}
+
+async fn drop_removed_task_outgoing(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    row: &tokio_postgres::Row,
+) -> Result<(), StoreError> {
+    let kind: &str = row.get(0);
+    let target_kind: Option<&str> = row.get(1);
+    let new_rev: i64 = row.get(2);
+    if kind == RoutineKind::FollowUp.as_str() && target_kind == Some(TargetKind::Task.as_str()) {
+        outgoing::drop_by_once_key(tx, &follow_up_once_key(id, new_rev - 1)).await?;
+    }
+    Ok(())
 }
 
 /// Core jobs emit no fire row or event.
@@ -1208,9 +1509,13 @@ pub async fn routine_move(
     lock(tx).await?;
     let keeper = keeper.as_str();
     let moved = match change {
-        Move::Pause | Move::Remove => {
-            let sql = if change == Move::Pause { PAUSE } else { REMOVE };
-            exec_hit(tx, sql, &[&id.0, &keeper]).await?
+        Move::Pause => exec_hit(tx, PAUSE, &[&id.0, &keeper]).await?,
+        Move::Remove => {
+            let Some(row) = tx.query_opt(REMOVE, &[&id.0, &keeper]).await? else {
+                return Ok(false);
+            };
+            drop_removed_task_outgoing(tx, id.0, &row).await?;
+            true
         }
         Move::Resume => {
             let Some(stored) = tx.query_opt(RESUME_SCHEDULE, &[&id.0, &keeper]).await? else {
@@ -1250,6 +1555,13 @@ pub async fn routine_undo(
     };
     let moved = match sql {
         END_ONE_MONITOR => exec_hit(tx, sql, &[&id.0]).await?,
+        REMOVE => {
+            let Some(removed) = tx.query_opt(REMOVE, &[&id.0, &keeper]).await? else {
+                return Ok(None);
+            };
+            drop_removed_task_outgoing(tx, id.0, &removed).await?;
+            true
+        }
         _ => exec_hit(tx, sql, &[&id.0, &keeper]).await?,
     };
     if !moved {

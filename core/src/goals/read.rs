@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{GoalId, TodoId, branch, query_col, query_map, query_opt_col};
+use super::{GoalId, TaskId, TodoId, branch, query_col, query_map, query_opt_col};
 use crate::goals::run_result::{Outcome, RunResult};
 use crate::permissions::words;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -512,7 +512,8 @@ fn uuid_of(v: &Value) -> Option<Uuid> {
     v.as_str().and_then(|s| Uuid::parse_str(s).ok())
 }
 
-/// Reads rows as items, naming each worker's node through the node registry's own code.
+/// Reads rows as items, naming each worker's node through the node registry's own code and
+/// attaching task deadline bindings with their follow-up reminder states.
 async fn read_rows(tx: &Transaction<'_>, rows: Vec<Value>) -> Result<Vec<Item>, StoreError> {
     let nodes: Vec<Uuid> = rows.iter().flat_map(Item::node_ids).collect();
     let names = if nodes.is_empty() {
@@ -520,9 +521,26 @@ async fn read_rows(tx: &Transaction<'_>, rows: Vec<Value>) -> Result<Vec<Item>, 
     } else {
         crate::nodes::names(tx, &nodes).await?
     };
+    let tasks: Vec<TaskId> = rows
+        .iter()
+        .filter(|r| r.get("kind").and_then(Value::as_str) == Some("task"))
+        .filter_map(|r| r.get("id").and_then(uuid_of).map(TaskId))
+        .collect();
+    let deadlines = super::deadline::read_many(tx, &tasks).await?;
     Ok(rows
         .into_iter()
-        .map(|row| Item::read(row, &names))
+        .map(|mut row| {
+            if let Some(id) = row.get("id").and_then(uuid_of)
+                && let Some(deadline) = deadlines.get(&id)
+                && let Some(task) = row.get_mut("task").and_then(Value::as_object_mut)
+            {
+                task.insert(
+                    "deadline".into(),
+                    serde_json::to_value(deadline).expect("Deadline serializes"),
+                );
+            }
+            Item::read(row, &names)
+        })
         .collect())
 }
 

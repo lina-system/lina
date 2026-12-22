@@ -974,3 +974,136 @@ async fn a_write_in_a_goal_session_is_a_tier_2_decision_of_the_agent_that_holds_
         check!(notices["notices"][0]; "kind" => "secret_write", "agent" => "alpha", "data" => data, "item_id" => json!(goal.0));
     }
 }
+
+#[tokio::test]
+async fn a_deadline_bound_task_matches_the_openapi_contract() {
+    let (db, store, _m, core, goal, conv) = trip("contract_task_deadline").await;
+    let (owner, conn) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let line_id: i64 = owner
+        .query_one(
+            "INSERT INTO memory.lines (agent_id, at, grade, text, who)
+             VALUES ('alpha', '2030-01-01', 'owner', 'Release date', 'person:owner')
+             RETURNING line_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let (dated_task, unknown_task) = store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let slug: String = tx
+                .query_one(
+                    "SELECT memory.page_for('project', 'Album', '{}', true, true)",
+                    &[],
+                )
+                .await?
+                .get(0);
+            let page_id: i64 = tx
+                .query_one("SELECT page_id FROM memory.pages WHERE slug = $1", &[&slug])
+                .await?
+                .get(0);
+            let m_dated = lina_core::memory::milestones::milestone_for(
+                tx,
+                lina_core::memory::milestones::Milestone {
+                    project_page_id: page_id,
+                    deliverable: "Release",
+                    kind: "final_delivery",
+                    occurrence: 1,
+                },
+                true,
+            )
+            .await?
+            .unwrap();
+            lina_core::memory::milestones::correct(
+                tx,
+                m_dated,
+                lina_core::memory::milestones::Correction {
+                    due: lina_core::memory::milestones::Due::Date("2030-01-18".into()),
+                    line_id,
+                    origin_key: "owner",
+                    source_key: "src-contract-release",
+                },
+            )
+            .await?;
+            let m_unknown = lina_core::memory::milestones::milestone_for(
+                tx,
+                lina_core::memory::milestones::Milestone {
+                    project_page_id: page_id,
+                    deliverable: "TBD",
+                    kind: "other",
+                    occurrence: 1,
+                },
+                true,
+            )
+            .await?
+            .unwrap();
+            let specs = [
+                Some(goals::deadline::DeadlineSpec {
+                    milestone: m_dated,
+                    lead: chrono::TimeDelta::days(2),
+                    reminder_lead: chrono::TimeDelta::days(1),
+                    reminder_at: Some(chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap()),
+                }),
+                Some(goals::deadline::DeadlineSpec {
+                    milestone: m_unknown,
+                    lead: chrono::TimeDelta::days(2),
+                    reminder_lead: chrono::TimeDelta::days(1),
+                    reminder_at: Some(chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap()),
+                }),
+            ];
+            let ids = goals::plan_change_in(
+                tx,
+                goal,
+                &[task("Prep release", None), task("Wait on date", None)],
+                &[],
+                None,
+                &specs,
+            )
+            .await
+            .map_err(|e| match e {
+                goals::DeadlineError::Store(err) => err,
+                other => panic!("plan_change_in failed: {other}"),
+            })?;
+            Ok((ids[0], ids[1]))
+        })
+        .await
+        .unwrap();
+
+    let dated = item(&core, dated_task.0).await;
+    check!(dated; "due" => "2030-01-16");
+    check!(dated["task"]["deadline"]["due"]; "kind" => "date", "date" => "2030-01-16");
+    check!(dated["task"]["deadline"]["reminder"]; "state" => "waiting", "version" => 1);
+
+    let unknown = item(&core, unknown_task.0).await;
+    check!(unknown; "due" => Value::Null);
+    check!(unknown["task"]["deadline"]; "reminder" => Value::Null, "claim_id" => Value::Null);
+    check!(unknown["task"]["deadline"]["due"]; "kind" => "unknown");
+
+    let listed = items(&core, &format!("?conversation={conv}")).await;
+    let listed_dated = listed
+        .iter()
+        .find(|row| row["id"] == dated_task.0.to_string())
+        .unwrap();
+    let listed_unknown = listed
+        .iter()
+        .find(|row| row["id"] == unknown_task.0.to_string())
+        .unwrap();
+    eq! { listed_dated["task"]["deadline"] => dated["task"]["deadline"]; listed_unknown["task"]["deadline"] => unknown["task"]["deadline"]; }
+
+    let automations = get_ok(
+        &core,
+        "GET /agents/{agent}/automations",
+        "/agents/alpha/automations",
+    )
+    .await;
+    let task_fu = arr(&automations["automations"])
+        .iter()
+        .find(|row| row["target_id"] == dated_task.0.to_string())
+        .expect("task follow-up in automations");
+    check!(task_fu; "target_kind" => "task", "state" => "waiting");
+}

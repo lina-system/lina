@@ -15,6 +15,7 @@ use super::dnd::{DndState, dnd_allows, format_rfc3339, format_rfc3339_micros, pa
 use super::{Class, InterruptionLevel, Kind, OutgoingId, OutgoingRow, State, row_from_pg};
 use crate::events;
 use crate::judge::{Asker, Case, Judge, Point};
+use crate::scheduler::{self, FollowUpGate};
 use crate::settings;
 use crate::store::{StoreError, Transaction};
 
@@ -52,6 +53,10 @@ const MARK_SENT: &str = "UPDATE public.outgoing
 const MARK_HELD: &str = "UPDATE public.outgoing
     SET state = 'held', updated_at = $2
     WHERE id = $1 AND state = 'pending'";
+
+const MARK_DROPPED: &str = "UPDATE public.outgoing
+    SET state = 'dropped', resolved_at = coalesce(resolved_at, $2), updated_at = $2
+    WHERE id = $1 AND state IN ('pending', 'held')";
 
 const EVENT_DISPATCHED: &str =
     "INSERT INTO public.events (source, kind, id) VALUES ('outgoing', 'dispatched', $1)";
@@ -155,6 +160,7 @@ pub async fn dispatch_due(
             .iter()
             .map(row_from_pg)
             .collect();
+        let active = gate_follow_ups(tx, active, now_sys).await?;
         let quiet_ends = dnd.ends_at(now, zone).map(format_rfc3339);
         for row in active {
             if row.class == Class::Listed {
@@ -202,6 +208,7 @@ pub async fn dispatch_due(
             .iter()
             .map(row_from_pg)
             .collect();
+        let pending = gate_follow_ups(tx, pending, now_sys).await?;
 
         // 1. Flush any rows held during DND as one summary notification listing their titles.
         let held_rows: Vec<OutgoingRow> = tx
@@ -210,6 +217,7 @@ pub async fn dispatch_due(
             .iter()
             .map(row_from_pg)
             .collect();
+        let held_rows = gate_follow_ups(tx, held_rows, now_sys).await?;
         if !held_rows.is_empty() {
             let summary_tag = format!("dnd-summary:{}", now.timestamp());
             let tag_opt = Some(summary_tag.as_str());
@@ -368,6 +376,31 @@ pub fn latest_todo_slot(settings: &Value, now: DateTime<Utc>, tz: Tz) -> Option<
         .earliest()
         .or_else(|| tz.from_local_datetime(&naive).latest())
         .map(|dt| dt.with_timezone(&Utc))
+}
+
+async fn gate_follow_ups(
+    tx: &Transaction<'_>,
+    rows: Vec<OutgoingRow>,
+    now_sys: SystemTime,
+) -> Result<Vec<OutgoingRow>, StoreError> {
+    let mut allowed = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.item_kind.as_deref() == Some("follow_up")
+            && let Some(once_key) = row.once_key.as_deref()
+            && let Some((routine_id, version)) = scheduler::parse_follow_up_once_key(once_key)
+        {
+            match scheduler::follow_up_dispatch_gate(tx, routine_id, version).await? {
+                FollowUpGate::Allow => allowed.push(row),
+                FollowUpGate::Wait => {}
+                FollowUpGate::Drop => {
+                    tx.execute(MARK_DROPPED, &[&row.id.0, &now_sys]).await?;
+                }
+            }
+            continue;
+        }
+        allowed.push(row);
+    }
+    Ok(allowed)
 }
 
 fn is_blocking(row: &OutgoingRow) -> bool {
