@@ -31,6 +31,28 @@ pub enum RoutineError {
     Condition,
     #[error("check_script must be a single filename with no path or arguments")]
     CheckScript,
+    #[error(
+        "a monitor needs a reason, measure, direction, finite threshold, unit, deadline, cron, and zone"
+    )]
+    MonitorIncomplete,
+    #[error("a monitor deadline must be after now and after its first scheduled check")]
+    InvalidDeadline,
+    #[error("monitor direction must be one of above, below, at_least, or at_most")]
+    InvalidDirection,
+    #[error("monitor threshold must be a finite number")]
+    InvalidThreshold,
+    #[error("a follow-up needs a future time, a time zone, and a prompt")]
+    PastTime,
+    #[error("a follow-up target must name an existing goal or to-do owned by this agent")]
+    Target,
+    #[error("a follow-up cannot specify cron, check_script, condition, or monitor fields")]
+    FollowUpFields,
+    #[error("cannot change the kind of an existing routine, monitor, or follow-up")]
+    KindChange,
+    #[error("a completed monitor or follow-up cannot be changed")]
+    Closed,
+    #[error("invalid state for this kind of automation")]
+    State,
 }
 
 /// The first instant strictly after `after` at which `cron` matches the wall clock of `zone`.
