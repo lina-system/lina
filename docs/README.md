@@ -69,7 +69,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 
 ### Shared contracts
 
-- **Primary:** [Frame protocol](core/engine.md) · [Server API](core/README.md) · [Contracts module](../contracts/README.md)
+- **Primary:** [Frame protocol](core/engine.md) · [Server API](core/README.md) · [Event stream](core/events.md) · [Contracts module](../contracts/README.md)
 - [Architecture](ARCHITECTURE.md#shared-contracts) · [Platform](../contracts/openapi/platform.yaml) · [Permissions](../contracts/openapi/permissions.yaml) · [Goals](../contracts/openapi/goals.yaml) · [Nodes](../contracts/openapi/platform-node.yaml)
 
 ### Library

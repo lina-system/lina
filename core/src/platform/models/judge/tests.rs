@@ -688,3 +688,320 @@ async fn the_check_writes_each_points_share_of_right_answers_for_the_judge_and_t
     assert_eq!(line["judge"], message(&mock.requests()[0])["answers"][0]);
     assert!(line["ms"].is_u64() && line["right"].is_string() && line["default"].is_string());
 }
+
+#[derive(Default)]
+struct StubGate {
+    reserve: std::sync::Mutex<Option<Result<(), Fallback>>>,
+    reserved: std::sync::Mutex<Vec<(Uuid, Point)>>,
+    reconciled: std::sync::Mutex<Vec<(Uuid, Settlement)>>,
+}
+
+impl SpendGate for StubGate {
+    fn reserve<'a>(
+        &'a self,
+        call_id: Uuid,
+        point: Point,
+        _scope: CallScope,
+        _deadline: SystemTime,
+    ) -> GateFuture<'a, Result<(), Fallback>> {
+        self.reserved.lock().unwrap().push((call_id, point));
+        let res = self.reserve.lock().unwrap().unwrap_or(Ok(()));
+        Box::pin(async move { res })
+    }
+
+    fn reconcile<'a>(&'a self, call_id: Uuid, settlement: Settlement) -> GateFuture<'a, ()> {
+        self.reconciled.lock().unwrap().push((call_id, settlement));
+        Box::pin(async {})
+    }
+}
+
+#[test]
+fn cost_micros_rounds_positive_fractions_up_and_rejects_invalid_values() {
+    let parse = |v: Value| cost_micros(&json!({"cost": v}));
+    assert_eq!(parse(json!(0)), Some(0));
+    assert_eq!(parse(json!(0.0)), Some(0));
+    assert_eq!(parse(json!(0.005)), Some(5_000));
+    assert_eq!(parse(json!(1.25)), Some(1_250_000));
+    assert_eq!(parse(json!(0.000_001)), Some(1));
+    assert_eq!(parse(json!(0.000_001_1)), Some(2));
+    assert_eq!(parse(json!(1e-5)), Some(10));
+    assert_eq!(parse(json!(1.5e-6)), Some(2));
+    assert_eq!(parse(json!(1e-9)), Some(1));
+    assert_eq!(parse(json!(-0.01)), None);
+    assert_eq!(parse(json!("0.01")), None);
+    assert_eq!(parse(json!(null)), None);
+    assert_eq!(parse(json!(1e30)), None);
+    assert_eq!(cost_micros(&json!({"prompt_tokens": 10})), None);
+}
+
+#[tokio::test]
+async fn spend_gate_skips_requests_on_refusal_and_stop_and_reconciles_settled_usage() {
+    let case = Case::own(Point::Retry, json!({"error": "503"}), "lasting").unwrap();
+    for why in [
+        Fallback::UnknownPrice,
+        Fallback::Unapproved,
+        Fallback::OverCap,
+        Fallback::CoverageUnknown,
+    ] {
+        let mock = picks_last();
+        let gate = Arc::new(StubGate {
+            reserve: std::sync::Mutex::new(Some(Err(why))),
+            ..StubGate::default()
+        });
+        let ruling = judge(&mock)
+            .with_spend(gate.clone())
+            .decide(&case, Asker::default())
+            .await;
+        assert_eq!(stands(&ruling), ("lasting", By::Default(why)));
+        assert_eq!(ruling.line()["why"], why.name());
+        assert!(mock.requests().is_empty());
+        assert!(gate.reconciled.lock().unwrap().is_empty());
+    }
+
+    let (release, gate_rx) = std::sync::mpsc::channel();
+    let held_mock = Mock::start(vec![Reply::Gated(
+        vec![json!({"answer": "passing", "reason": "late"}).to_string()],
+        gate_rx,
+    )]);
+    let gate = Arc::new(StubGate::default());
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let trigger = notify.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        trigger.notify_one();
+    });
+    let ruling = tokio::time::timeout(
+        Duration::from_secs(2),
+        judge(&held_mock).with_spend(gate.clone()).decide_or_stop(
+            &case,
+            Asker::default(),
+            notify.notified(),
+        ),
+    )
+    .await
+    .expect("stop must return immediately without waiting for the gateway");
+    assert_eq!(stands(&ruling), ("lasting", By::Default(Fallback::Stopped)));
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while gate.reconciled.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        gate.reconciled.lock().unwrap()[0].1,
+        Settlement::Interrupted
+    );
+
+    // Even when a bound rejects the model's answer, reported usage cost is still reconciled.
+    let bound_case = Case::own(Point::OutwardAct, json!({}), "outward").unwrap();
+    let mock = Mock::start(vec![Reply::Stream(
+        vec![json!({"answer": "inward", "reason": "looks safe"}).to_string()],
+        Some(json!({"cost": 0.0025})),
+    )]);
+    let gate = Arc::new(StubGate::default());
+    let ruling = judge(&mock)
+        .with_spend(gate.clone())
+        .decide(&bound_case, Asker::default())
+        .await;
+    assert_eq!(stands(&ruling), ("outward", By::Default(Fallback::Bound)));
+    assert_eq!(
+        gate.reconciled.lock().unwrap()[0].1,
+        Settlement::Confirmed(2_500)
+    );
+}
+
+struct BlockingGate {
+    reserve_gate: Option<Arc<tokio::sync::Notify>>,
+    reconcile_gate: Arc<tokio::sync::Notify>,
+    reconciled: Arc<std::sync::Mutex<Vec<Settlement>>>,
+}
+
+impl SpendGate for BlockingGate {
+    fn reserve<'a>(
+        &'a self,
+        _call_id: Uuid,
+        _point: Point,
+        _scope: CallScope,
+        _deadline: SystemTime,
+    ) -> GateFuture<'a, Result<(), Fallback>> {
+        let gate = self.reserve_gate.clone();
+        Box::pin(async move {
+            if let Some(notify) = gate {
+                notify.notified().await;
+            }
+            Ok(())
+        })
+    }
+
+    fn reconcile<'a>(&'a self, _call_id: Uuid, settlement: Settlement) -> GateFuture<'a, ()> {
+        let notify = Arc::clone(&self.reconcile_gate);
+        let reconciled = Arc::clone(&self.reconciled);
+        Box::pin(async move {
+            notify.notified().await;
+            reconciled.lock().unwrap().push(settlement);
+        })
+    }
+}
+
+#[tokio::test]
+async fn spend_gate_waits_respect_deadline_and_stop_without_blocking_reconciliation() {
+    let case = Case::own(Point::Retry, json!({"error": "503"}), "lasting").unwrap();
+    let short_table = TABLE.map(|row| Row {
+        limit: Duration::from_millis(80),
+        ..row
+    });
+
+    // A hung reserve hits the decision deadline, sends zero requests, and reconciles NotSent if it commits late.
+    let reserve_mock = picks_last();
+    let reserve_notify = Arc::new(tokio::sync::Notify::new());
+    let reconcile_notify = Arc::new(tokio::sync::Notify::new());
+    let late_reconciled = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hung_reserve = Arc::new(BlockingGate {
+        reserve_gate: Some(Arc::clone(&reserve_notify)),
+        reconcile_gate: Arc::clone(&reconcile_notify),
+        reconciled: Arc::clone(&late_reconciled),
+    });
+    let ruling = tokio::time::timeout(
+        Duration::from_secs(2),
+        Judge {
+            table: short_table,
+            ..judge(&reserve_mock)
+        }
+        .with_spend(hung_reserve)
+        .decide(&case, Asker::default()),
+    )
+    .await
+    .expect("reserve wait must be bounded by the point deadline");
+    assert_eq!(
+        stands(&ruling),
+        ("lasting", By::Default(Fallback::CoverageUnknown))
+    );
+    assert!(reserve_mock.requests().is_empty());
+    reserve_notify.notify_one();
+    reconcile_notify.notify_one();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while late_reconciled.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(*late_reconciled.lock().unwrap(), [Settlement::NotSent]);
+
+    // A stop while reserve is in flight also reconciles NotSent once the late commit returns.
+    let stop_reserve_notify = Arc::new(tokio::sync::Notify::new());
+    let stop_reconcile_notify = Arc::new(tokio::sync::Notify::new());
+    let stop_reconciled = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stop_gate = Arc::new(BlockingGate {
+        reserve_gate: Some(Arc::clone(&stop_reserve_notify)),
+        reconcile_gate: Arc::clone(&stop_reconcile_notify),
+        reconciled: Arc::clone(&stop_reconciled),
+    });
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let trigger = Arc::clone(&stop);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        trigger.notify_one();
+    });
+    let stop_mock = picks_last();
+    let ruling = tokio::time::timeout(
+        Duration::from_secs(2),
+        Judge {
+            table: TABLE,
+            ..judge(&stop_mock)
+        }
+        .with_spend(stop_gate)
+        .decide_or_stop(&case, Asker::default(), stop.notified()),
+    )
+    .await
+    .expect("stop during reserve must return immediately");
+    assert_eq!(stands(&ruling), ("lasting", By::Default(Fallback::Stopped)));
+    assert!(stop_mock.requests().is_empty());
+    stop_reserve_notify.notify_one();
+    stop_reconcile_notify.notify_one();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while stop_reconciled.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(*stop_reconciled.lock().unwrap(), [Settlement::NotSent]);
+
+    // A hung reconcile after completion still returns within the deadline, and background reconcile completes.
+    let reconcile_notify = Arc::new(tokio::sync::Notify::new());
+    let reconciled = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hung_reconcile = Arc::new(BlockingGate {
+        reserve_gate: None,
+        reconcile_gate: Arc::clone(&reconcile_notify),
+        reconciled: Arc::clone(&reconciled),
+    });
+    let ok_mock = Mock::start(vec![Reply::Stream(
+        vec![json!({"answer": "passing", "reason": "transient"}).to_string()],
+        Some(json!({"cost": 0.001})),
+    )]);
+    let ruling = tokio::time::timeout(
+        Duration::from_secs(2),
+        Judge {
+            table: short_table,
+            ..judge(&ok_mock)
+        }
+        .with_spend(hung_reconcile)
+        .decide(&case, Asker::default()),
+    )
+    .await
+    .expect("reconcile wait must be bounded by the point deadline");
+    assert_eq!(stands(&ruling), ("passing", By::Judge));
+    assert!(reconciled.lock().unwrap().is_empty());
+    reconcile_notify.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while reconciled.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(*reconciled.lock().unwrap(), [Settlement::Confirmed(1_000)]);
+
+    // A stop arriving during reconciliation returns immediately while reconciliation finishes separately.
+    let reconcile_notify = Arc::new(tokio::sync::Notify::new());
+    let reconciled = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hung_reconcile = Arc::new(BlockingGate {
+        reserve_gate: None,
+        reconcile_gate: Arc::clone(&reconcile_notify),
+        reconciled: Arc::clone(&reconciled),
+    });
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let trigger = Arc::clone(&stop);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        trigger.notify_one();
+    });
+    let ok_mock = Mock::start(vec![Reply::Stream(
+        vec![json!({"answer": "passing", "reason": "transient"}).to_string()],
+        Some(json!({"cost": 0.002})),
+    )]);
+    let ruling = tokio::time::timeout(
+        Duration::from_secs(2),
+        Judge {
+            table: TABLE,
+            ..judge(&ok_mock)
+        }
+        .with_spend(hung_reconcile)
+        .decide_or_stop(&case, Asker::default(), stop.notified()),
+    )
+    .await
+    .expect("stop during reconcile must return immediately");
+    assert_eq!(stands(&ruling), ("lasting", By::Default(Fallback::Stopped)));
+    reconcile_notify.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while reconciled.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(*reconciled.lock().unwrap(), [Settlement::Confirmed(2_000)]);
+}

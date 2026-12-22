@@ -24,6 +24,7 @@ use crate::scheduler::{self, Automation, Job, Move, RoutineId, tick};
 use crate::store::{AgentId, StoreError};
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::Frame;
+use crate::talk::queued_edit::{self, DispatchState};
 use crate::talk::steer::{Candidate, Stops};
 use crate::talk::{self, Admission, Opener, Said, Turn};
 
@@ -405,7 +406,136 @@ async fn work(app: Arc<App>, conversation: Uuid) {
         } else {
             next
         };
-        ended = Some(turn(&app, next).await);
+        let (mut next_turn, next_frames, next_stops) = next;
+        // Subscribe to edit_released before reading hold state; avoid store.subscribe()
+        // because read-only Store::scoped() transactions also call notify() and would spin.
+        let mut released = app.edit_released.subscribe();
+        match queued_edit::dispatch_state(
+            &app.services.store,
+            &next_turn.agent,
+            next_turn.id,
+            &next_turn.message,
+        )
+        .await
+        {
+            Ok(DispatchState::Gone) => continue,
+            Ok(DispatchState::Held) => {
+                app.replies.begin(&next_turn, &next_stops);
+                let hold_agent = next_turn.agent.clone();
+                let hold_turn = next_turn.id;
+                let hold_msg = next_turn.message.clone();
+                let hold_frames = next_frames.clone();
+                {
+                    let mut waiting = app.waiting.lock().await;
+                    let dummy_stops = Stops {
+                        agent: app.stops.subscribe(),
+                        conversation: app.replies.subscribe(conversation),
+                    };
+                    waiting.entry(conversation).or_default().push_front((
+                        next_turn,
+                        next_frames,
+                        dummy_stops,
+                    ));
+                }
+                let was_stopped = tokio::select! {
+                    biased;
+                    () = stopped(next_stops, hold_agent.clone()) => true,
+                    _ = released.changed() => false,
+                };
+                if was_stopped {
+                    let mut waiting = app.waiting.lock().await;
+                    if let Some(queue) = waiting.get_mut(&conversation)
+                        && let Some(pos) = queue.iter().position(|w| w.0.id == hold_turn)
+                    {
+                        queue.remove(pos);
+                    }
+                    drop(waiting);
+                    app.replies.end(conversation);
+                    if let Err(err) =
+                        queued_edit::cancel_for_turn(&app.services.store, &hold_agent, hold_turn)
+                            .await
+                    {
+                        crate::store::report(&err);
+                    }
+                    let dummy = Turn {
+                        agent: hold_agent,
+                        conversation,
+                        id: hold_turn,
+                        message: hold_msg.clone(),
+                        reset_for: None,
+                        content: String::new(),
+                        routine: false,
+                        mode: talk::Mode::App,
+                    };
+                    let _ = dummy
+                        .scoped(&app.services.store, async |tx| {
+                            talk::awaiting::stopped(tx, &dummy).await?;
+                            if talk::interrupted(tx, &dummy).await? {
+                                crate::events::append(tx, &dummy.agent).await?;
+                            }
+                            Ok(())
+                        })
+                        .await;
+                    talk::end_frames(
+                        &hold_frames,
+                        Frame::RunCancelled {
+                            message_id: hold_msg,
+                        },
+                    );
+                }
+                continue;
+            }
+            Ok(DispatchState::Ready(content)) => {
+                next_turn.content = content;
+            }
+            Err(error) => {
+                crate::store::report(&error);
+            }
+        }
+        let retry_agent = next_turn.agent.clone();
+        let retry_id = next_turn.id;
+        let retry_msg = next_turn.message.clone();
+        let retry_routine = next_turn.routine;
+        let retry_reset_for = next_turn.reset_for.clone();
+        let retry_mode = next_turn.mode.clone();
+        let retry_frames = next_frames.clone();
+        let ran = turn(&app, (next_turn, next_frames, next_stops)).await;
+        // Every non-hold exit from turn() transitions state out of 'queued', so Held or Ready here
+        // means a hold raced with talk::begin() and the turn must stay at the front of the queue.
+        match queued_edit::dispatch_state(&app.services.store, &retry_agent, retry_id, &retry_msg)
+            .await
+        {
+            Ok(state @ (DispatchState::Held | DispatchState::Ready(_))) => {
+                let content = match state {
+                    DispatchState::Ready(content) => content,
+                    _ => String::new(),
+                };
+                let mut waiting = app.waiting.lock().await;
+                let retry_turn = Turn {
+                    agent: retry_agent,
+                    conversation,
+                    id: retry_id,
+                    message: retry_msg,
+                    reset_for: retry_reset_for,
+                    content,
+                    routine: retry_routine,
+                    mode: retry_mode,
+                };
+                let retry_stops = Stops {
+                    agent: app.stops.subscribe(),
+                    conversation: app.replies.subscribe(conversation),
+                };
+                waiting.entry(conversation).or_default().push_front((
+                    retry_turn,
+                    retry_frames,
+                    retry_stops,
+                ));
+                continue;
+            }
+            Ok(DispatchState::Gone) => {}
+            Err(error) => crate::store::report(&error),
+        }
+        ended = Some(ran);
     }
 }
 
@@ -465,11 +595,13 @@ async fn turn(app: &Arc<App>, (turn, frames, stops): Waiting) -> Ended {
     {
         crate::store::report(&error);
     }
-    let change = talk::words(&turn.content).starts_with(talk::transfer_show::PREFIX);
-    talk::run::run(&app.services, &app.engine, turn, frames, stop, || {
+    let started_content = talk::run::run(&app.services, &app.engine, turn, frames, stop, || {
         app.replies.end(conversation);
     })
     .await;
+    let change = started_content
+        .as_deref()
+        .is_some_and(|content| talk::words(content).starts_with(talk::transfer_show::PREFIX));
     // A notification that arrived as the turn settled could not hit a tool boundary; re-check for an idle wake.
     app.services.background.notify();
     if change {
@@ -536,6 +668,7 @@ async fn open(app: &App, conversation: Uuid, candidate: Candidate) -> Open {
         candidate.id,
         &candidate.input,
         None,
+        None,
     )
     .await;
     let steer = app
@@ -577,6 +710,18 @@ async fn stopped(mut stops: Stops, agent: AgentId) {
     tokio::select! {
         _ = stops.conversation.recv() => {}
         () = async { while stops.agent.recv().await.is_ok_and(|stopped| stopped != agent) {} } => {}
+    }
+}
+
+pub(super) async fn update_queued_content(app: &App, message_uid: &str, content: &str) {
+    let mut waiting = app.waiting.lock().await;
+    for queue in waiting.values_mut() {
+        for (turn, _, _) in queue.iter_mut() {
+            if turn.message == message_uid {
+                turn.content = content.to_owned();
+                return;
+            }
+        }
     }
 }
 

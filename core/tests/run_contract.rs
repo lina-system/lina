@@ -489,6 +489,7 @@ fn six_scopes_share_one_run_contract_and_exercise_cognition_and_world_fixtures()
                 message_id: 1,
                 revision: "1:1".into(),
             }],
+            bond: None,
         }),
     };
     let req_kind = context::request_kind(false, true, false, false, false, false, false, false);

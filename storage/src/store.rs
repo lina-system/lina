@@ -233,6 +233,34 @@ impl Store {
         self.transaction(Some(agent), work).await
     }
 
+    /// Runs `work` in an agent-scoped transaction, rolling back instead of committing on `Ok(Err(_))`.
+    pub async fn scoped_attempt<R, E>(
+        &self,
+        agent: &AgentId,
+        work: impl AsyncFnOnce(&Transaction<'_>) -> Result<Result<R, E>, StoreError>,
+    ) -> Result<Result<R, E>, StoreError> {
+        let mut lease = Lease(Some(self.pool.get().await?));
+        let client = lease
+            .0
+            .as_mut()
+            .expect("lease holds its connection until it ends");
+        let tx = client.transaction().await?;
+        scope(&tx, agent).await?;
+        match work(&tx).await? {
+            Ok(value) => {
+                tx.commit().await?;
+                drop(lease.0.take());
+                self.notify();
+                Ok(Ok(value))
+            }
+            Err(err) => {
+                tx.rollback().await?;
+                drop(lease.0.take());
+                Ok(Err(err))
+            }
+        }
+    }
+
     pub async fn shared<R>(
         &self,
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,

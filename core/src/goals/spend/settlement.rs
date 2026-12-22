@@ -58,9 +58,12 @@ pub async fn recover(
     service: &str,
     tool: &impl PaidTool,
 ) -> Result<Vec<Outcome>, StoreError> {
+    if service.starts_with(super::JUDGMENT_PREFIX) {
+        return Ok(Vec::new());
+    }
     let due = store.shared(async |tx| {
         let sql = "SELECT call_id, greatest(1, ceil(extract(epoch FROM (deadline - started_at)) * 1000))::bigint
-            FROM goals.paid_calls WHERE service = $1 AND actual IS NULL AND deadline <= clock_timestamp()";
+            FROM goals.paid_calls WHERE service = $1 AND left(service, 11) <> 'core.judge.' AND actual IS NULL AND deadline <= clock_timestamp()";
         Ok(tx.query(sql, &[&service]).await?)
     }).await?;
     let mut outcomes = Vec::new();
@@ -132,7 +135,7 @@ pub(super) async fn finish(
 async fn overrun(tx: &Transaction<'_>, goal: GoalId) -> Result<Option<String>, StoreError> {
     let margin = caps(tx).await?.margin_percent;
     let row = tx.query_opt("SELECT sum(estimate)::bigint,sum(actual)::bigint FROM goals.paid_calls
-        WHERE goal_id=$1 AND actual IS NOT NULL HAVING sum(actual)*100 > sum(estimate)*(100::numeric+$2::int)", &[&goal.0,&margin]).await?;
+        WHERE goal_id=$1 AND left(service, 11) <> 'core.judge.' AND actual IS NOT NULL HAVING sum(actual)*100 > sum(estimate)*(100::numeric+$2::int)", &[&goal.0,&margin]).await?;
     Ok(row.map(|r| {
         format!(
             "This goal cost {} against an estimate of {}. Resume the goal?",

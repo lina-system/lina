@@ -123,15 +123,22 @@ pub struct RuleReceipt {
 pub struct Briefing {
     rules: String,
     rule_receipts: Vec<RuleReceipt>,
+    style: String,
     person: String,
     relationship: String,
     self_card: String,
 }
 
 impl Briefing {
+    pub fn with_style(mut self, style: String) -> Self {
+        self.style = style;
+        self
+    }
+
     pub fn sections(&self) -> Vec<&str> {
         let parts = [
             &self.rules,
+            &self.style,
             &self.person,
             &self.relationship,
             &self.self_card,
@@ -163,6 +170,7 @@ pub async fn render_with(
     Ok(Briefing {
         rules,
         rule_receipts,
+        style: String::new(),
         person: person(tx, agent, caps.person, caps.person_compiled).await?,
         relationship: relationship(tx, caps.relationship, caps.relationship_compiled).await?,
         self_card: agent_card(tx, agent, agent).await?,
@@ -179,6 +187,7 @@ pub async fn render_for_goal(
     Ok(Briefing {
         rules,
         rule_receipts,
+        style: String::new(),
         person: person(tx, agent, caps.person, caps.person_compiled).await?,
         relationship: relationship(tx, caps.relationship, caps.relationship_compiled).await?,
         self_card: agent_card(tx, agent, agent).await?,
@@ -501,6 +510,11 @@ async fn fresh_inner(
             }
         }
     }
+    if let Some(section) = prompt_section(stored, crate::memory::style::HEADING)
+        && !crate::memory::style::section_is_fresh(tx, "owner", section).await?
+    {
+        return Ok(false);
+    }
     Ok(true)
 }
 
@@ -520,7 +534,8 @@ fn prompt_section<'a>(stored: &'a str, heading: &str) -> Option<&'a str> {
         if matches!(
             first,
             RULES_HEADING | PERSON_HEADING | RELATIONSHIP_HEADING | SELF_HEADING
-        ) {
+        ) || first == crate::memory::style::HEADING
+        {
             if start.is_some() {
                 end = offset;
                 break;
@@ -1692,6 +1707,7 @@ mod tests {
         let b = Briefing {
             rules: format!("{RULES_HEADING}\n- Short answers. (2026-12-01)"),
             rule_receipts: Vec::new(),
+            style: String::new(),
             person: format!("{PERSON_HEADING}\n\n- Prefers tea. (2026-12-01, line:1)"),
             relationship: format!(
                 "{RELATIONSHIP_HEADING}\n\n- Calls the agent Al. (2026-12-02, line:2)"
