@@ -168,7 +168,8 @@ pub(crate) fn pin_allows_claim(run: &str, task: &str, node: &str) -> String {
 
 const WITH_SKILLS: &str = "SELECT r.run_id, t.task_id, t.skills, t.needs, t.tool,
         r.limit_waited > interval '0', t.kind = 'code'
-    FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.state = 'queued' AND cardinality(t.skills) > 0";
+    FROM goals.runs r JOIN goals.tasks t USING (task_id)
+    WHERE r.state = 'queued' AND r.kit_origin = 'bundled' AND cardinality(t.skills) > 0";
 const NEEDS_SET: &str = "UPDATE goals.tasks t SET needs = $2
     FROM (SELECT needs FROM goals.tasks WHERE task_id = $1) AS was
     WHERE t.task_id = $1 AND was.needs->'joined' IS DISTINCT FROM $2::jsonb->'joined'

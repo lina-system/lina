@@ -20,6 +20,7 @@ use crate::store::{Store, StoreError, Transaction};
 
 const RUN: &str = "SELECT t.kind, t.repo, t.done_when, t.skills, r.tool, r.cause, r.exit_code, r.result,
         r.head, coalesce(r.head ~ $2, false) AS pushed, r.started_runtime->>'kit' AS revision, r.kit_checker,
+        r.kit_origin,
         r.started_scope->'kit_settings_rev' AS settings_rev,
         floor(extract(epoch FROM statement_timestamp() - r.state_at))::bigint AS waited,
         (SELECT coalesce(json_object_agg(a.name, a.bytes), '{}') FROM goals.artifacts a WHERE a.run_id = r.run_id) AS uploaded
@@ -463,6 +464,7 @@ pub async fn one(
             };
             if found == Found::Proven
                 && r.get::<_, &str>("kind") != "code"
+                && r.get::<_, &str>("kit_origin") == "bundled"
                 && r.get::<_, Option<&str>>("tool") == Some(node_tools::ENGINE)
                 && let Some(kit) = Rerun::of(&r.get::<_, Vec<String>>("skills"))
             {

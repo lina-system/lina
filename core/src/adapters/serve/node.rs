@@ -386,16 +386,6 @@ async fn give(
         guidance::Task::Other
     };
     let engine = claimed.tool.as_deref() == Some(goals::node_tools::ENGINE);
-    if task == guidance::Task::Other
-        && engine
-        && let Some(manifest) = worker::selected_kit(task, &claimed.skills)
-    {
-        let envs: Vec<&str> = entries.iter().map(|e| e.env.as_str()).collect();
-        if let Err(cause) = goals::kit::check_secrets(manifest, &envs) {
-            goals::run_unstarted(tx, claimed.run, claimed.claim, &cause).await?;
-            return Ok(None);
-        }
-    }
     let shell = claimed.tool.as_deref() == Some(goals::node_tools::SHELL);
     let shell_script = shell.then(|| goals::shell_script(&claimed.task_brief, &claimed.brief));
     if let Some(script) = shell_script
@@ -408,6 +398,57 @@ async fn give(
     let preview = super::preview::asked(tx, claimed.task.0).await?;
     let row = tx.query_one(AGENT, &[&claimed.run.0]).await?;
     let agent: String = row.get(0);
+    let pinned_private = if engine {
+        match goals::private_kits::load_run_kit_for_agent(
+            tx,
+            &AgentId::new(agent.clone()),
+            claimed.run,
+        )
+        .await?
+        {
+            Some(Ok(version)) => Some(version),
+            Some(Err(cause)) => {
+                goals::run_unstarted(tx, claimed.run, claimed.claim, &cause).await?;
+                return Ok(None);
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    let pinned_private_manifest = if let Some(ref version) = pinned_private {
+        let manifest = match version.parse_manifest() {
+            Ok(manifest) => manifest,
+            Err(cause) => {
+                goals::run_unstarted(
+                    tx,
+                    claimed.run,
+                    claimed.claim,
+                    &format!("private kit: {cause}"),
+                )
+                .await?;
+                return Ok(None);
+            }
+        };
+        let envs: Vec<&str> = entries.iter().map(|e| e.env.as_str()).collect();
+        if let Err(cause) = goals::kit::check_secrets(&manifest, &envs) {
+            goals::run_unstarted(tx, claimed.run, claimed.claim, &cause).await?;
+            return Ok(None);
+        }
+        Some(manifest)
+    } else {
+        if task == guidance::Task::Other
+            && engine
+            && let Some(manifest) = worker::selected_kit(task, &claimed.skills)
+        {
+            let envs: Vec<&str> = entries.iter().map(|e| e.env.as_str()).collect();
+            if let Err(cause) = goals::kit::check_secrets(manifest, &envs) {
+                goals::run_unstarted(tx, claimed.run, claimed.claim, &cause).await?;
+                return Ok(None);
+            }
+        }
+        None
+    };
     let review = if let Some(n) = row.get(1) {
         let Some(diff) = run_after::submitted(tx, claimed.goal, n).await? else {
             goals::run_unstarted(
@@ -481,75 +522,86 @@ async fn give(
             handoff.requires_proof(),
         )
     };
-    let (research_cfg, operations_cfg, kit_settings_rev) =
-        if !shell && engine && worker::has_owner_settings(task, &claimed.skills) {
-            let existing = goals::runtime::started_scope(tx, claimed.run).await?;
-            let loaded = match existing {
-                None => {
-                    let rev = crate::settings::settings_revision(tx, None)
-                        .await?
-                        .expect("the newest revision always exists: no row is r0");
-                    Ok((rev.settings, Some(rev.rev)))
-                }
-                Some(serde_json::Value::Object(scope)) => match scope.get("kit_settings_rev") {
-                    // Legacy run started before kit settings revisions were pinned.
-                    None => Ok((serde_json::Value::Null, None)),
-                    Some(val) => match val
-                        .as_i64()
-                        .and_then(|n| i32::try_from(n).ok())
-                        .filter(|&n| n >= 0)
-                    {
-                        Some(rev) => match crate::settings::settings_revision(tx, Some(rev)).await?
-                        {
-                            Some(found) => Ok((found.settings, Some(found.rev))),
-                            None => Err(format!("kit settings: revision r{rev} is unavailable")),
-                        },
-                        None => Err("kit settings: pinned revision is invalid".to_owned()),
+    let (research_cfg, operations_cfg, kit_settings_rev) = if !shell
+        && engine
+        && pinned_private.is_none()
+        && worker::has_owner_settings(task, &claimed.skills)
+    {
+        let existing = goals::runtime::started_scope(tx, claimed.run).await?;
+        let loaded = match existing {
+            None => {
+                let rev = crate::settings::settings_revision(tx, None)
+                    .await?
+                    .expect("the newest revision always exists: no row is r0");
+                Ok((rev.settings, Some(rev.rev)))
+            }
+            Some(serde_json::Value::Object(scope)) => match scope.get("kit_settings_rev") {
+                // Legacy run started before kit settings revisions were pinned.
+                None => Ok((serde_json::Value::Null, None)),
+                Some(val) => match val
+                    .as_i64()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .filter(|&n| n >= 0)
+                {
+                    Some(rev) => match crate::settings::settings_revision(tx, Some(rev)).await? {
+                        Some(found) => Ok((found.settings, Some(found.rev))),
+                        None => Err(format!("kit settings: revision r{rev} is unavailable")),
                     },
+                    None => Err("kit settings: pinned revision is invalid".to_owned()),
                 },
-                Some(_) => Err("kit settings: pinned scope is invalid".to_owned()),
-            };
-            let (settings_val, rev) = match loaded {
-                Ok(pair) => pair,
-                Err(cause) => {
-                    goals::run_unstarted(tx, claimed.run, claimed.claim, &cause).await?;
+            },
+            Some(_) => Err("kit settings: pinned scope is invalid".to_owned()),
+        };
+        let (settings_val, rev) = match loaded {
+            Ok(pair) => pair,
+            Err(cause) => {
+                goals::run_unstarted(tx, claimed.run, claimed.claim, &cause).await?;
+                return Ok(None);
+            }
+        };
+        let (research_cfg, operations_cfg) = if goals::kit::research::asked(&claimed.skills) {
+            match goals::kit::research::Config::from_settings(&settings_val) {
+                Ok(cfg) => (Some(cfg), None),
+                Err(err) => {
+                    goals::run_unstarted(
+                        tx,
+                        claimed.run,
+                        claimed.claim,
+                        &format!("kit settings: {err}"),
+                    )
+                    .await?;
                     return Ok(None);
                 }
-            };
-            let (research_cfg, operations_cfg) = if goals::kit::research::asked(&claimed.skills) {
-                match goals::kit::research::Config::from_settings(&settings_val) {
-                    Ok(cfg) => (Some(cfg), None),
-                    Err(err) => {
-                        goals::run_unstarted(
-                            tx,
-                            claimed.run,
-                            claimed.claim,
-                            &format!("kit settings: {err}"),
-                        )
-                        .await?;
-                        return Ok(None);
-                    }
-                }
-            } else {
-                match goals::kit::operations::Config::from_settings(&settings_val) {
-                    Ok(cfg) => (None, Some(cfg)),
-                    Err(err) => {
-                        goals::run_unstarted(
-                            tx,
-                            claimed.run,
-                            claimed.claim,
-                            &format!("kit settings: {err}"),
-                        )
-                        .await?;
-                        return Ok(None);
-                    }
-                }
-            };
-            (research_cfg, operations_cfg, rev)
+            }
         } else {
-            (None, None, None)
+            match goals::kit::operations::Config::from_settings(&settings_val) {
+                Ok(cfg) => (None, Some(cfg)),
+                Err(err) => {
+                    goals::run_unstarted(
+                        tx,
+                        claimed.run,
+                        claimed.claim,
+                        &format!("kit settings: {err}"),
+                    )
+                    .await?;
+                    return Ok(None);
+                }
+            }
         };
-    let (skills, worker) = if shell || (!engine && claimed.skills.is_empty()) {
+        (research_cfg, operations_cfg, rev)
+    } else {
+        (None, None, None)
+    };
+    let (skills, worker) = if let Some(ref version) = pinned_private {
+        match goals::private_kits::assemble_worker(version, &claimed.skills) {
+            Ok(kit) => (None, Some(Worker::new(brief.clone(), kit))),
+            Err(error) => {
+                goals::run_unstarted(tx, claimed.run, claimed.claim, &format!("skills: {error}"))
+                    .await?;
+                return Ok(None);
+            }
+        }
+    } else if shell || (!engine && claimed.skills.is_empty()) {
         (None, None)
     } else {
         let role = if engine {
@@ -614,6 +666,7 @@ async fn give(
             goals::runtime::pin_kit_settings(tx, claimed.run, claimed.claim, rev).await?;
         }
         if task == guidance::Task::Other
+            && pinned_private.is_none()
             && let Some(folder) = folder
         {
             goals::verify::pin_checker(tx, claimed.run, &claimed.skills, folder).await?;
@@ -649,24 +702,32 @@ async fn give(
             .await?;
     }
     let activity_after = activity::cursor(tx, claimed.run).await?;
-    let hosts: Vec<String> = match worker::selected_kit(task, &claimed.skills) {
-        Some(kit) if engine => kit
+    let hosts: Vec<String> = if let Some(ref manifest) = pinned_private_manifest {
+        manifest
             .outbound
             .iter()
             .map(|host| host.as_str().to_owned())
-            .collect(),
-        _ => {
-            let kind: String = tx.query_one(KIND, &[&claimed.run.0]).await?.get(0);
-            crate::kits::bundled()
+            .collect()
+    } else {
+        match worker::selected_kit(task, &claimed.skills) {
+            Some(kit) if engine => kit
+                .outbound
                 .iter()
-                .find(|kit| kit.kind.as_str() == kind)
-                .map(|kit| {
-                    kit.outbound
-                        .iter()
-                        .map(|host| host.as_str().to_owned())
-                        .collect()
-                })
-                .unwrap_or_default()
+                .map(|host| host.as_str().to_owned())
+                .collect(),
+            _ => {
+                let kind: String = tx.query_one(KIND, &[&claimed.run.0]).await?.get(0);
+                crate::kits::bundled()
+                    .iter()
+                    .find(|kit| kit.kind.as_str() == kind)
+                    .map(|kit| {
+                        kit.outbound
+                            .iter()
+                            .map(|host| host.as_str().to_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
         }
     };
     let given = Given {

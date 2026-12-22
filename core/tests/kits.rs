@@ -341,11 +341,20 @@ fn an_origin_is_lina_s_own_or_a_pinned_plugin() {
             commit: COMMIT.to_owned(),
         }
     );
+    let private = "{source: private, commit: private, approval: owner, sandbox: true}";
+    assert_eq!(
+        parse(&with(&[], "origin", private)).unwrap().origin,
+        Origin::Private
+    );
+    assert_eq!(Origin::Bundled.as_str(), "bundled");
+    assert_eq!(Origin::Private.as_str(), "private");
 
     let short = &COMMIT[..12];
     for origin in [
         "{source: lina, commit: lina, approval: owner, sandbox: true}".to_owned(),
         "{source: lina, commit: lina, approval: merge, sandbox: false}".to_owned(),
+        "{source: private, commit: private, approval: merge, sandbox: true}".to_owned(),
+        "{source: private, commit: private, approval: owner, sandbox: false}".to_owned(),
         format!("{{source: lina, commit: {COMMIT}, approval: merge, sandbox: true}}"),
         format!(
             "{{source: https://kits.example/image, commit: {COMMIT}, approval: merge, sandbox: true}}"

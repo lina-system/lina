@@ -1844,3 +1844,33 @@ async fn the_summary_reads_migration_keeps_existing_receipts_and_accepts_summary
     let total: i64 = q1! { c, "SELECT count(*) FROM memory.reads" };
     eq! { total, 2 };
 }
+
+#[tokio::test]
+async fn the_private_work_kits_migration_keeps_existing_runs_as_bundled() {
+    let (store, c) = store_below(&number_of("_private_work_kits.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES ('00000000-0000-0000-0000-000000001183', 'alpha', 'goal', 'Goal');
+    INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
+        VALUES ('00000000-0000-0000-0000-000000001184', 'alpha', '00000000-0000-0000-0000-000000001183', 'Existing', 'Keep');
+    INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief)
+        VALUES ('00000000-0000-0000-0000-000000001185', '00000000-0000-0000-0000-000000001184', 1, 'Task', 'Done', 'other', 'Run');
+    INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state)
+        VALUES ('00000000-0000-0000-0000-000000001186', '00000000-0000-0000-0000-000000001185', 1, 'Run', 'plan', 'queued');" };
+
+    store.migrate("lina");
+
+    let row = c
+        .query_one(
+            "SELECT kit_origin, private_kit_id, private_kit_version, private_kit_hash
+             FROM goals.runs WHERE run_id = '00000000-0000-0000-0000-000000001186'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let origin: String = row.get(0);
+    let kit_id: Option<Uuid> = row.get(1);
+    let version: Option<i32> = row.get(2);
+    let hash: Option<String> = row.get(3);
+    eq! { (origin.as_str(), kit_id, version, hash), ("bundled", None, None, None) };
+}
