@@ -1856,6 +1856,9 @@ async fn setup(
         )
     };
     let talk = kind == Kind::App && row.get::<_, bool>(9);
+    if talk && !turn.routine {
+        super::observe_style_reply(tx, turn, &timezone).await?;
+    }
     let background_ids = if kind == Kind::App {
         super::background::wake_ids(tx, turn.id).await?
     } else {

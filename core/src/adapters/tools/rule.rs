@@ -32,20 +32,28 @@ struct Args {
     card: Option<Uuid>,
     #[serde(default)]
     reason: String,
+    about: Option<String>,
+    context_goal: Option<String>,
+    context_time: Option<String>,
+    context_state: Option<String>,
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "rule",
-        "When the person says always, never or from now on about how to work, add their exact words now and acknowledge in one line. Use goal when the rule holds only for one goal. Use all only when they name everyone. When they correct how you just worked, call correct now, even for a one-off correction. When they correct a word or term for a subject, call correct with term so it stays scoped to this person and subject, never to voice or other subjects. List to find the id to change or end a rule, a term correction, or the card a person declined. Never ask why they declined. If they volunteer why, explain records their reason. Only add a rule if they ask.",
+        "When the person says always, never or from now on about how to work, add their exact words now and acknowledge in one line. Use goal when the rule holds only for one goal. Use all only when they name everyone. When they correct how you just worked, call correct now, even for a one-off correction. When they correct how you talked (such as length or tone), call correct with about set to style and their exact whole sentence(s). When they correct a word or term for a subject, call correct with term so it stays scoped to this person and subject, never to voice or other subjects. List to find the id to change or end a rule, a style line to forget, a term correction, or the card a person declined. Never ask why they declined. If they volunteer why, explain records their reason. Only add a rule if they ask.",
         obj!({
             "action":{"type":"string","enum":["add","list","change","end","correct","explain"]},
-            "text":{"type":"string","description":"Quote the new rule from this message."},
+            "text":{"type":"string","description":"Quote the new rule or style correction verbatim as whole sentence(s) from this message."},
             "scope":{"type":"string","enum":["agent","all","goal"],"description":"Defaults to this agent. Use goal when the rule holds only for one goal."},
             "goal":{"type":"string","description":"Goal id when scope is goal outside that goal's conversation."},
             "id":{"type":"string","description":"Rule or term correction id to change or end"},
             "card":{"type":"string","description":"Declined card correction id to explain or derive a rule from"},
             "reason":{"type":"string","description":"Quote their reason if given."},
+            "about":{"type":"string","enum":["work","style"],"description":"For correct: work (default) or style for how you talked."},
+            "context_goal":{"type":"string","enum":["any","goal_running","no_goal"],"description":"For style corrections: when it holds relative to running goals."},
+            "context_time":{"type":"string","enum":["any","morning","afternoon","evening","night"],"description":"For style corrections: time of day when it holds."},
+            "context_state":{"type":"string","enum":["any","after_hard_day"],"description":"For style corrections: state when it holds."},
             "term":{"type":"object","description":"For action correct when the person corrects a term for a subject; keeps terminology scoped to this person and subject.",
                 "properties":{"avoid":{"type":"string"},"use":{"type":"string"},"subject":{"type":"string"}},"required":["use","subject"],"additionalProperties":false},
             "filter":{"type":"object","description":"For intake, give an item type and the source, person or room it applies to.",
@@ -123,13 +131,34 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
         (None, None) => None,
     };
     if matches!(args.action, Action::List) {
-        let mut out: Value = tx.query_one("SELECT jsonb_build_object('rules', ARRAY(
+        let mut out: Value = tx
+            .query_one(
+                "SELECT jsonb_build_object('rules', ARRAY(
             SELECT jsonb_build_object('id',rule_id,'scope',CASE WHEN scope='place' AND place_ref LIKE 'goal:%' THEN 'goal' ELSE scope END,'text',statement,'filter',filter_match,'place',place_ref)
             FROM memory.standing_rules
             WHERE status='active' AND (scope IN ('all','agent') OR (scope='place' AND (place_ref NOT LIKE 'goal:%' OR place_ref=$1)))
             ORDER BY said_at DESC,rule_id),
             'cards', ARRAY(SELECT detail || jsonb_build_object('card',correction_id) FROM memory.corrections
-            WHERE about='card' ORDER BY decision_id DESC LIMIT 5))",&[&scoped_place]).await?.get(0);
+            WHERE about='card' ORDER BY decision_id DESC LIMIT 5))",
+                &[&scoped_place],
+            )
+            .await?
+            .get(0);
+        let styles: Vec<Value> = crate::memory::style::list_for_agent(tx, "owner")
+            .await?
+            .into_iter()
+            .map(|line| {
+                json!({
+                    "id": format!("style:{}", line.style_id),
+                    "kind": line.kind,
+                    "status": line.status,
+                    "statement": line.statement,
+                    "behavior_code": line.behavior_code,
+                    "context": line.context,
+                })
+            })
+            .collect();
+        out["styles"] = json!(styles);
         let rows = corrections::list_term_rows(tx).await?;
         let uids: Vec<String> = rows.iter().map(|e| e.source_uid.clone()).collect();
         let live = records::live_owner_speakers(tx, &uids).await?;
@@ -154,6 +183,57 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
         return Ok(out);
     }
     if matches!(args.action, Action::Correct) {
+        if args.about.as_deref() == Some("style") {
+            let text = args.text.as_deref().unwrap_or(words);
+            let statement =
+                crate::memory::style::validate_said_statement(words, text).map_err(err)?;
+            let context = crate::memory::style::StyleContext {
+                goal: crate::memory::style::GoalContext::parse(
+                    args.context_goal.as_deref().unwrap_or("any"),
+                )
+                .map_err(err)?,
+                time: crate::memory::style::TimeContext::parse(
+                    args.context_time.as_deref().unwrap_or("any"),
+                )
+                .map_err(err)?,
+                state: crate::memory::style::StateContext::parse(
+                    args.context_state.as_deref().unwrap_or("any"),
+                )
+                .map_err(err)?,
+            };
+            let detail = json!({
+                "statement": statement,
+                "context": context,
+            });
+            let correction_id = crate::memory::corrections::add_style(
+                tx,
+                ctx.conv,
+                &uid,
+                words,
+                &detail,
+                &args.reason,
+            )
+            .await?;
+            let recorded = crate::memory::style::record_said_evidence(
+                tx,
+                "owner",
+                ctx.conv,
+                &uid,
+                &statement,
+                context,
+                Some(correction_id),
+                1,
+                None,
+                None,
+            )
+            .await?;
+            return Ok(json!({
+                "corrected": true,
+                "about": "style",
+                "style_id": recorded.style_id,
+                "status": recorded.status,
+            }));
+        }
         if let Some(term_input) = args.term.take() {
             let valid = match terms::validate_owner_correction(words, &term_input) {
                 Ok(v) => v,
@@ -200,10 +280,9 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
     } else {
         args.text.as_deref().unwrap_or(words)
     };
-    ensure!(
-        !text.trim().is_empty() && words.contains(text),
-        "Quote the person's own words from this turn."
-    );
+    if !ending && let Err(why) = crate::memory::own_words::check_sentences(words, text) {
+        return Err(ToolErr::Refusal(err(why)));
+    }
     let mut scope = args.scope.take();
     let mut filter = args.filter.take();
     let mut place_ref: Option<String> = None;
