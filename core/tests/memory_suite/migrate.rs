@@ -1806,3 +1806,31 @@ async fn the_routines_monitor_followup_migration_keeps_existing_rows_and_enforce
         .await;
     assert!(bad_followup.is_err(), "follow_up with cron must fail check");
 }
+
+#[tokio::test]
+async fn the_summary_reads_migration_keeps_existing_receipts_and_accepts_summary_rows() {
+    let (store, c) = store_below(&number_of("_summary_reads.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES ('00000000-0000-0000-0000-000000000c55', 'alpha', 'app', 'Prompt');
+    INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+        VALUES ('00000000-0000-0000-0000-000000000d55', 'alpha', '00000000-0000-0000-0000-000000000c55', 'complete', 'test-model', 'medium');
+    INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts, turn_id)
+        VALUES ('m55', 'agent', 'alpha', 's', 'user', 'owner', 'owner', 'agent', 'Kept text.', 'x55', now(), '00000000-0000-0000-0000-000000000d55');
+    INSERT INTO memory.reads (agent_id, turn_id, via, skill, skill_version)
+        VALUES ('alpha', '00000000-0000-0000-0000-000000000d55', 'skill', 'notes', 'v1');
+    INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+        VALUES ('alpha', '00000000-0000-0000-0000-000000000c55', 0, 1, 1, 'Summary text.');" };
+    let reads_before: Value =
+        q1! { c, "SELECT jsonb_agg(to_jsonb(r) ORDER BY via) FROM memory.reads AS r" };
+
+    store.migrate("lina");
+
+    let kept_skill: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(r) - 'summary_id') FROM memory.reads AS r WHERE via = 'skill'" };
+    eq! { kept_skill, reads_before };
+    batch! { c, "INSERT INTO memory.reads (agent_id, turn_id, via, summary_id)
+        SELECT 'alpha', '00000000-0000-0000-0000-000000000d55', 'summary', summary_id
+        FROM memory.summaries;" };
+    let total: i64 = q1! { c, "SELECT count(*) FROM memory.reads" };
+    eq! { total, 2 };
+}

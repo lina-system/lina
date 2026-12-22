@@ -69,6 +69,7 @@ use crate::permissions::ask::todo;
 use crate::prompt;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::world::others::others;
+use crate::world::responsibilities;
 use failure::Failure;
 use frames::Frame;
 use input::Input;
@@ -110,8 +111,7 @@ const COMPACTED: &str =
      WHERE c.conversation_id = ANY($1) AND t.at > $2 AND t.at <= $3";
 const SET_PROMPT_RULES: &str =
     "UPDATE talk.conversations SET prompt_rules = $2 WHERE conversation_id = $1";
-const UNKNOWN: &str =
-    "UPDATE talk.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
+const SETTLE_TURN_CALLS: &str = "SELECT talk.settle_turn_calls($1)";
 const START_TURN: &str =
     "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1 AND state = 'queued'";
 const COMPLETE: &str = "UPDATE talk.turns SET state = 'complete', usage = $2, ended_at = now()
@@ -494,7 +494,7 @@ async fn system_with_tastes(
         briefing::render_with(tx, agent, options.caps).await?
     };
     let others = others(tx, agent).await?;
-    let mut text = prompt::system_with_briefing(
+    let text = prompt::system_with_briefing(
         agent.as_str(),
         row.get("display_name"),
         row.get("specialty"),
@@ -503,6 +503,8 @@ async fn system_with_tastes(
         &others,
         options.place,
     );
+    let note = responsibilities::prompt_note(tx, agent).await?;
+    let mut text = responsibilities::apply_note(text, note.as_deref());
     if let Some(tastes) = tastes
         && !tastes.is_empty()
     {
@@ -1122,7 +1124,10 @@ pub(crate) async fn keep_prompt_with(
     let Some(stored) = tx.query_opt(PAUSED, &[&turn.conversation, &life]).await? else {
         if let Some(row) = tx.query_opt(STORED_PROMPT, &[&turn.conversation]).await? {
             let prompt: String = row.get(0);
-            if !briefing::fresh_with(tx, &turn.agent, &prompt, options).await? {
+            let note = responsibilities::prompt_note(tx, &turn.agent).await?;
+            if !briefing::fresh_with(tx, &turn.agent, &prompt, options).await?
+                || !responsibilities::prompt_matches(&prompt, note.as_deref())
+            {
                 if let Some(agent_row) = agent(tx, &turn.agent).await? {
                     let existing = crate::world::tastes::extract_frozen_block(&prompt);
                     let (new_system, rules) =
@@ -1169,7 +1174,10 @@ pub(crate) async fn refresh_prompt_if_stale_with(
     stored: &str,
     options: briefing::Options,
 ) -> Result<Option<(String, Vec<briefing::RuleReceipt>)>, StoreError> {
-    if briefing::fresh_with(tx, &turn.agent, stored, options).await? {
+    let note = responsibilities::prompt_note(tx, &turn.agent).await?;
+    if briefing::fresh_with(tx, &turn.agent, stored, options).await?
+        && responsibilities::prompt_matches(stored, note.as_deref())
+    {
         return Ok(None);
     }
     let agent_row = required_agent(tx, &turn.agent).await?;
@@ -1196,10 +1204,15 @@ pub(crate) async fn last(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<Str
     Ok(tx.query_opt(LAST, &[&turn.id]).await?.map(|r| r.get(0)))
 }
 
+pub(crate) async fn settle_turn_calls(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
+    tx.execute(SETTLE_TURN_CALLS, &[&turn]).await?;
+    Ok(())
+}
+
 pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure, follow_up: bool) {
     let res = turn
         .scoped(store, async |tx| {
-            tx.execute(UNKNOWN, &[&turn.id]).await?;
+            settle_turn_calls(tx, turn.id).await?;
             if tx
                 .execute(
                     FAIL,

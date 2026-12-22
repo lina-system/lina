@@ -8,14 +8,16 @@
 //! `.git` or `.ssh`, the core keeps a copy and writes a decision row whose undo handle names it (crate::permissions::keep, crate::permissions::decision). When the call's result line comes,
 //! the row records how the kept paths looked then, which an undo compares with.
 //!
-//! Each host tool call and each engine call that opened a card or used a grant has a row of `talk.tool_calls`
-//! under the model's call id: the history reads its question from it (crate::talk::history) and the record of secret
-//! uses its agent (crate::permissions::secret_use). A row never says `writes`: the engine closes a cut-off call with a line
-//! of its own, so recovery (talk.recover_turns) must add none.
+//! Each host tool call and each mutating engine/MCP call (plus any call that opened a card or used a grant) has a row
+//! of `talk.tool_calls` under the model's call id: the history reads its question from it (crate::talk::history) and the
+//! record of secret uses its agent (crate::permissions::secret_use). Mutating calls record `writes = true` and track
+//! `dispatch`; `lina-core` (`talk.recover_turns` / `talk.settle_turn_calls`) owns `outcome_unknown` recording and replay
+//! blocking (owner decision Q14), while `lina-engine` only replays stored lines.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -36,9 +38,27 @@ use crate::talk::kinds;
 use crate::talk::lines::{self, Derived};
 use crate::talk::subagent;
 use crate::tools::Tools;
-use crate::wire::frame::{Ask, Call, Verdict};
+use crate::wire::frame::{Ask, Call, Tier, Verdict};
 use crate::wire::landlock;
 use crate::wire::servers::Access;
+
+/// Whether a mutating call's executor sent any input capable of causing the change (lina#653).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallDispatch {
+    NotSent,
+    Sent,
+    Unknown,
+}
+
+impl CallDispatch {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotSent => "not_sent",
+            Self::Sent => "sent",
+            Self::Unknown => "unknown",
+        }
+    }
+}
 
 pub const CARD: &str = "This call did not run: it needs the person's yes. A card now asks them, and their answer \
                         comes as a new message. Do not ask again, and do not try another way to the same end. End \
@@ -52,6 +72,9 @@ pub const ASKED: &str = "The question is now a card for the person, and their an
                          ask again. End the turn now.";
 
 const UNKEPT: &str = "This call did not run: the core could not store its record of it.";
+const CALL_CONFLICT: &str = "This call did not run: a call record for this call ID already exists.";
+const MUTATION_BLOCKED: &str =
+    "This call did not run: an earlier mutating call's result could not be saved in this turn.";
 
 pub struct Host<'a> {
     pub store: &'a Store,
@@ -71,6 +94,10 @@ pub struct Host<'a> {
     pub role: String,
     /// Granted calls and kept copies that await the engine's result line.
     pub settling: Mutex<Vec<Settling>>,
+    /// Non-granted mutating engine/MCP calls staged by `ask` and awaiting the engine's result line.
+    pub staged_asks: Mutex<BTreeMap<String, String>>,
+    /// Per-turn latch tripped when saving a mutating call's result or dispatch update fails.
+    pub mutations_blocked: AtomicBool,
 }
 
 pub struct Settling {
@@ -79,15 +106,63 @@ pub struct Settling {
 }
 
 enum Pending {
-    Granted(String),
+    Granted(String, bool),
     Kept(i64, keep::Handle),
     Remote(i64, decision::Remote),
     Held { command: String, folder: PathBuf },
 }
 
+enum Staged {
+    Card,
+    Ready(String),
+    Conflict,
+}
+
 impl Host<'_> {
+    /// Classifies an engine or MCP tool call as mutating, defaulting to `true` when unclassified.
+    pub fn ask_mutating(ask: &Ask) -> bool {
+        if ask.server.is_some() {
+            return ask.tier != Tier::Read;
+        }
+        if ask.tool == "bash" {
+            return !ask
+                .arguments
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(command::scope::read_only);
+        }
+        if ask.tier == Tier::Read
+            && matches!(
+                ask.tool.as_str(),
+                "read" | "grep" | "glob" | "find" | "ls" | "web_search" | "wait"
+            )
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Records dispatch evidence monotonically on a staged call row.
+    pub async fn record_dispatch(
+        &self,
+        record: &str,
+        dispatch: CallDispatch,
+    ) -> Result<(), StoreError> {
+        self.scoped(async |tx| {
+            crate::talk::tool_calls::record_dispatch(
+                tx,
+                self.conversation,
+                record,
+                self.turn,
+                dispatch.as_str(),
+            )
+            .await
+        })
+        .await
+    }
+
     /// The `tool_result` of a host tool call: its result object as JSON, and whether it has a top-level `error`.
-    /// The call's row is stored before the tool runs, which a secret use needs, and is done after its result.
+    /// The call's row is stored before the tool runs, which a secret use and crash recovery need.
     pub async fn tool_call(&self, call: &Call) -> (String, bool) {
         if call.subagent {
             let result = self.subagent_answer(call).await;
@@ -95,42 +170,76 @@ impl Host<'_> {
             return (self.tools.fit(&call.tool, result.to_string()), is_error);
         }
         let arguments = Value::Object(call.arguments.clone());
+        let mutating = self.tools.mutating(&call.tool, &arguments);
+        if mutating && self.mutations_blocked.load(Ordering::SeqCst) {
+            let result = json!({"error": MUTATION_BLOCKED});
+            return (self.tools.fit(&call.tool, result.to_string()), true);
+        }
         let question = self.tools.question(&call.tool, &arguments);
         let staged = match &question {
             Some(q @ Question::Approval { .. }) => {
-                self.stage_or_ask(&call.call, &call.tool, &arguments, &[], q)
+                self.stage_or_ask(&call.call, &call.tool, &arguments, &[], q, mutating)
                     .await
             }
             _ => {
                 self.scoped(async |tx| {
-                    crate::talk::tool_calls::stage(
+                    let row = crate::talk::tool_calls::stage(
                         tx,
                         self.conversation,
                         &call.call,
                         self.agent.as_str(),
                         self.turn,
                         &call.tool,
+                        mutating,
+                        CallDispatch::NotSent.as_str(),
+                        &call.call,
+                        None,
                     )
                     .await?;
-                    Ok(Some(call.call.clone()))
+                    Ok(match row {
+                        Some(record) => Staged::Ready(record),
+                        None if mutating => Staged::Conflict,
+                        // Read-only calls keep the first stored row when the model reuses a call id.
+                        None => Staged::Ready(call.call.clone()),
+                    })
                 })
                 .await
             }
         };
         let result = match staged {
-            Ok(None) => json!({"error": CARD}),
-            Ok(Some(record)) => {
-                let result = match question {
-                    Some(q @ Question::Clarify { .. }) => self.clarify(call, &arguments, &q).await,
-                    _ => self.tools.run(&call.tool, &arguments, &record).await,
-                };
-                self.write(async |tx| {
-                    crate::talk::tool_calls::mark_done(tx, self.conversation, &record, self.turn)
-                        .await
-                })
-                .await;
-                result
-            }
+            Ok(Staged::Card) => json!({"error": CARD}),
+            Ok(Staged::Conflict) => json!({"error": CALL_CONFLICT}),
+            Ok(Staged::Ready(record)) => match question {
+                Some(q @ Question::Clarify { .. }) => {
+                    let result = self.clarify(call, &arguments, &q, mutating).await;
+                    self.finish_call(&record, false).await;
+                    result
+                }
+                _ => {
+                    if mutating {
+                        if self.mutations_blocked.load(Ordering::SeqCst) {
+                            json!({"error": MUTATION_BLOCKED})
+                        } else if let Err(error) =
+                            self.record_dispatch(&record, CallDispatch::Unknown).await
+                        {
+                            self.mutations_blocked.store(true, Ordering::SeqCst);
+                            unkept(&error)
+                        } else {
+                            let result = self.tools.run(&call.tool, &arguments, &record).await;
+                            // Keep mutating host calls staged until their toolResult line persists.
+                            self.staged_asks
+                                .lock()
+                                .expect("staged_asks is never poisoned")
+                                .insert(call.call.clone(), record);
+                            result
+                        }
+                    } else {
+                        let result = self.tools.run(&call.tool, &arguments, &record).await;
+                        self.finish_call(&record, false).await;
+                        result
+                    }
+                }
+            },
             Err(error) => unkept(&error),
         };
         let is_error = result.get("error").is_some();
@@ -138,21 +247,65 @@ impl Host<'_> {
     }
 
     pub async fn close(&self) {
-        self.write(async |tx| crate::talk::tool_calls::mark_unknown(tx, self.turn).await)
-            .await;
+        if let Err(error) = self
+            .scoped(async |tx| crate::talk::settle_turn_calls(tx, self.turn).await)
+            .await
+        {
+            report(&error);
+        }
         self.close_detached().await;
+    }
+
+    /// Drains pending engine/MCP call records (`(wire_call_id, db_record_id)`) so a deferred
+    /// pre-send commit can mark them `done` atomically with `Held::commit_in_tx`.
+    pub(crate) fn take_pending_calls(&self) -> Vec<(String, String)> {
+        let mut pending: Vec<(String, String)> = std::mem::take(
+            &mut *self
+                .staged_asks
+                .lock()
+                .expect("staged_asks is never poisoned"),
+        )
+        .into_iter()
+        .collect();
+        let mut settling = self.settling.lock().expect("settling is never poisoned");
+        let (granted, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *settling)
+            .into_iter()
+            .partition(|s| matches!(s.pending, Pending::Granted(..)));
+        *settling = rest;
+        for s in granted {
+            if let Pending::Granted(record, _) = s.pending {
+                pending.push((s.call, record));
+            }
+        }
+        pending
     }
 
     /// Settles pending records belonging to this host without marking another turn's staged calls `unknown`.
     pub async fn close_detached(&self) {
         let mut rest =
             std::mem::take(&mut *self.settling.lock().expect("settling is never poisoned"));
-        rest.retain(|s| !matches!(s.pending, Pending::Granted(_) | Pending::Held { .. }));
+        rest.retain(|s| !matches!(s.pending, Pending::Granted(..) | Pending::Held { .. }));
         self.settle(rest, None).await;
     }
 
     /// Records the engine's result and the final state of any paths the call changed.
+    /// Synthetic or interrupted cutoff lines (`assistant_stop_*`, `interrupt_skipped`,
+    /// `core_outcome_unknown`, `synthetic`/`__synthetic`/`__interrupted: true`) cannot settle a call.
     pub async fn ended(&self, line: &str) {
+        let calls = settled_tool_calls(line);
+        if calls.is_empty() {
+            return;
+        }
+        let due_asks: Vec<String> = {
+            let mut staged = self
+                .staged_asks
+                .lock()
+                .expect("staged_asks is never poisoned");
+            calls.iter().filter_map(|id| staged.remove(id)).collect()
+        };
+        for record in due_asks {
+            self.finish_call(&record, true).await;
+        }
         if self
             .settling
             .lock()
@@ -162,22 +315,19 @@ impl Host<'_> {
             return;
         }
         let refused = scratch_refused_call(line);
-        let derived = lines::derive(line, None);
-        let calls: Vec<String> = derived
-            .iter()
-            .filter_map(|d| match d {
-                Derived::Tool { call_id, .. } => Some(call_id.clone()),
-                Derived::Assistant { .. } => None,
-            })
-            .collect();
-        let refused_content = refused.as_deref().and_then(|id| {
-            derived.iter().find_map(|d| match d {
-                Derived::Tool {
-                    call_id, content, ..
-                } if call_id == id => Some((id, content.as_str())),
-                _ => None,
-            })
-        });
+        let derived = refused.as_ref().map(|_| lines::derive(line, None));
+        let refused_content =
+            refused
+                .as_deref()
+                .zip(derived.as_deref())
+                .and_then(|(id, derived)| {
+                    derived.iter().find_map(|d| match d {
+                        Derived::Tool {
+                            call_id, content, ..
+                        } if call_id == id => Some((id, content.as_str())),
+                        _ => None,
+                    })
+                });
         let due: Vec<Settling> = {
             let mut settling = self.settling.lock().expect("settling is never poisoned");
             let (due, wait) = std::mem::take(&mut *settling)
@@ -192,17 +342,8 @@ impl Host<'_> {
     async fn settle(&self, due: Vec<Settling>, scratch_refused: Option<(&str, &str)>) {
         for s in due {
             let (decision, after) = match s.pending {
-                Pending::Granted(record) => {
-                    self.write(async |tx| {
-                        crate::talk::tool_calls::mark_done(
-                            tx,
-                            self.conversation,
-                            &record,
-                            self.turn,
-                        )
-                        .await
-                    })
-                    .await;
+                Pending::Granted(record, mutating) => {
+                    self.finish_call(&record, mutating).await;
                     continue;
                 }
                 Pending::Held { command, folder } => {
@@ -533,6 +674,7 @@ impl Host<'_> {
     }
 
     pub async fn ask(&self, ask: &Ask) -> Verdict {
+        let mutating = Self::ask_mutating(ask);
         // Only a command over `ssh` (lina#614) or a copy with `scp` or `rsync` (lina#574) needs the person's own machines.
         let text = (ask.server.is_none() && ask.tool == "bash")
             .then(|| ask.arguments.get("command").and_then(Value::as_str))
@@ -580,12 +722,13 @@ impl Host<'_> {
                         .await
                         .is_some()
                 {
-                    return Verdict::Allow;
+                    return self.allow_ask(ask, mutating).await;
                 }
                 return self
                     .asked(
                         ask,
                         &policy::unkept_card(text, "the node could not keep the affected paths"),
+                        mutating,
                     )
                     .await;
             }
@@ -617,16 +760,19 @@ impl Host<'_> {
             Rule::Keep(question) => {
                 let targets = ask.targets.as_deref().unwrap_or_default();
                 if self.keep_files(&ask.call, &ask.tool, targets).await.is_ok() {
-                    return Verdict::Allow;
+                    return self.allow_ask(ask, mutating).await;
                 }
                 (None, Some(question))
             }
         };
         let Some(text) = text else {
             return match question {
-                Some(question) => self.asked(ask, &question).await,
+                Some(question) => self.asked(ask, &question, mutating).await,
                 None => {
-                    if let Some(allowed) = allowed_rule {
+                    let verdict = self.allow_ask(ask, mutating).await;
+                    if matches!(verdict, Verdict::Allow)
+                        && let Some(allowed) = allowed_rule
+                    {
                         let targets = ask.targets.as_deref().unwrap_or_default();
                         let what = if targets.is_empty() {
                             ask.tool.clone()
@@ -635,12 +781,12 @@ impl Host<'_> {
                         };
                         self.record_allowed(ask, &what, allowed).await;
                     }
-                    Verdict::Allow
+                    verdict
                 }
             };
         };
         if let Some(question) = question {
-            let verdict = self.asked(ask, &question).await;
+            let verdict = self.asked(ask, &question, mutating).await;
             if matches!(verdict, Verdict::Allow) {
                 // The person said yes to the act itself, so it runs even where no copy can be kept.
                 let _ = self.keep(&ask.call, text).await;
@@ -676,45 +822,118 @@ impl Host<'_> {
         }
         match self.keep(&ask.call, text).await {
             Ok(kept_row) => {
-                if !kept_row && let Some(allowed) = allowed_rule {
-                    let effective =
-                        if self.held_scratch().is_some() && !command::scope::read_only(text) {
-                            policy::AllowRule::BashScratchHeld
-                        } else {
-                            allowed
-                        };
-                    self.record_allowed(ask, text, effective).await;
+                let verdict = self.allow_ask(ask, mutating).await;
+                if matches!(verdict, Verdict::Allow) {
+                    if !kept_row && let Some(allowed) = allowed_rule {
+                        let effective =
+                            if self.held_scratch().is_some() && !command::scope::read_only(text) {
+                                policy::AllowRule::BashScratchHeld
+                            } else {
+                                allowed
+                            };
+                        self.record_allowed(ask, text, effective).await;
+                    }
+                    self.watch_held(&ask.call, text);
                 }
-                self.watch_held(&ask.call, text);
-                Verdict::Allow
+                verdict
             }
             Err(unkept) => {
-                self.asked(ask, &policy::unkept_card(text, &unkept.why()))
+                self.asked(ask, &policy::unkept_card(text, &unkept.why()), mutating)
                     .await
             }
         }
     }
 
+    /// Stages a non-card mutating engine/MCP call before returning `Verdict::Allow`.
+    async fn allow_ask(&self, ask: &Ask, mutating: bool) -> Verdict {
+        if !mutating {
+            return Verdict::Allow;
+        }
+        if self.mutations_blocked.load(Ordering::SeqCst) {
+            return Verdict::Block {
+                reason: MUTATION_BLOCKED.to_owned(),
+            };
+        }
+        // A subagent's lines are not the conversation's and its call ids are not unique in it;
+        // the enclosing parent `task` call tracks the turn's staged mutation instead.
+        if ask.subagent {
+            return Verdict::Allow;
+        }
+        let staged = self
+            .scoped(async |tx| {
+                crate::talk::tool_calls::stage(
+                    tx,
+                    self.conversation,
+                    &ask.call,
+                    self.agent.as_str(),
+                    self.turn,
+                    &ask.tool,
+                    true,
+                    CallDispatch::Unknown.as_str(),
+                    &ask.call,
+                    None,
+                )
+                .await
+            })
+            .await;
+        match staged {
+            Ok(Some(record)) => {
+                self.staged_asks
+                    .lock()
+                    .expect("staged_asks is never poisoned")
+                    .insert(ask.call.clone(), record);
+                Verdict::Allow
+            }
+            Ok(None) => Verdict::Block {
+                reason: CALL_CONFLICT.to_owned(),
+            },
+            Err(error) => {
+                report(&error);
+                Verdict::Block {
+                    reason: UNKEPT.to_owned(),
+                }
+            }
+        }
+    }
+
     /// The person's answer to `question` for this call: a grant lets it run, and none yet opens its card.
-    async fn asked(&self, ask: &Ask, question: &Question) -> Verdict {
+    async fn asked(&self, ask: &Ask, question: &Question, mutating: bool) -> Verdict {
+        if mutating && self.mutations_blocked.load(Ordering::SeqCst) {
+            return Verdict::Block {
+                reason: MUTATION_BLOCKED.to_owned(),
+            };
+        }
         let args = Value::Object(ask.arguments.clone());
         let targets = ask.targets.as_deref().unwrap_or_default();
+        let track = mutating && !ask.subagent;
         match self
-            .stage_or_ask(&ask.call, &ask.tool, &args, targets, question)
+            .stage_or_ask(&ask.call, &ask.tool, &args, targets, question, track)
             .await
         {
-            Ok(Some(record)) => {
+            Ok(Staged::Ready(record)) => {
+                if track
+                    && let Err(error) = self.record_dispatch(&record, CallDispatch::Unknown).await
+                {
+                    self.mutations_blocked.store(true, Ordering::SeqCst);
+                    report(&error);
+                    return Verdict::Block {
+                        reason: UNKEPT.to_owned(),
+                    };
+                }
                 self.settling
                     .lock()
                     .expect("settling is never poisoned")
                     .push(Settling {
                         call: ask.call.clone(),
-                        pending: Pending::Granted(record),
+                        pending: Pending::Granted(record, track),
                     });
                 Verdict::Allow
             }
-            Ok(None) => Verdict::Block {
+            Ok(Staged::Card) => Verdict::Block {
                 reason: CARD.to_owned(),
+            },
+            Ok(Staged::Conflict) => Verdict::Block {
+                reason: CALL_CONFLICT.to_owned(),
             },
             Err(error) => {
                 report(&error);
@@ -738,7 +957,13 @@ impl Host<'_> {
         }
     }
 
-    async fn clarify(&self, call: &Call, arguments: &Value, question: &Question) -> Value {
+    async fn clarify(
+        &self,
+        call: &Call,
+        arguments: &Value,
+        question: &Question,
+        mutating: bool,
+    ) -> Value {
         let asked = self.scoped(async |tx| {
             let same = Todo::new(self.conversation, &call.tool, arguments, question);
             if same.can_reuse_answer()
@@ -753,8 +978,10 @@ impl Host<'_> {
             {
                 return Ok(Some(answer));
             }
-            self.card(tx, &call.call, &call.tool, arguments, question, None)
-                .await?;
+            self.card(
+                tx, &call.call, &call.tool, arguments, question, None, mutating,
+            )
+            .await?;
             Ok(None)
         });
         match asked.await {
@@ -771,10 +998,30 @@ impl Host<'_> {
         self.store.scoped(self.agent, work).await
     }
 
-    /// A change of call rows after their result is decided. One that cannot be written is only reported.
-    async fn write(&self, work: impl AsyncFnOnce(&Transaction<'_>) -> Result<(), StoreError>) {
-        if let Err(error) = self.scoped(work).await {
-            report(&error);
+    /// Marks a staged call `done`. If a mutating call's result update fails or cannot be confirmed,
+    /// trips `mutations_blocked` for this turn alone so queued mutations do not run.
+    async fn finish_call(&self, record: &str, mutating: bool) {
+        let res = self
+            .scoped(async |tx| {
+                crate::talk::tool_calls::mark_done(tx, self.conversation, record, self.turn).await
+            })
+            .await;
+        match res {
+            Ok(1) => {}
+            Ok(_) if !mutating => {}
+            Ok(_) => {
+                self.mutations_blocked.store(true, Ordering::SeqCst);
+                eprintln!(
+                    "lina-core: turn {} could not confirm completion of mutating call {record}; blocking further mutations in this turn",
+                    self.turn
+                );
+            }
+            Err(error) => {
+                if mutating {
+                    self.mutations_blocked.store(true, Ordering::SeqCst);
+                }
+                report(&error);
+            }
         }
     }
 
@@ -787,7 +1034,8 @@ impl Host<'_> {
         arguments: &Value,
         targets: &[String],
         question: &Question,
-    ) -> Result<Option<String>, StoreError> {
+        mutating: bool,
+    ) -> Result<Staged, StoreError> {
         let exact = (content_version(name, arguments), question.asked().what);
         let command = (name == "bash")
             .then(|| arguments["command"].as_str())
@@ -802,37 +1050,12 @@ impl Host<'_> {
         };
         self.scoped(async |tx| {
             for (key, what) in std::iter::once(&exact).chain(&acts) {
+                tx.batch_execute("SAVEPOINT stage_approved").await?;
                 if let Some(answer_id) =
                     crate::talk::approval::take_with_answer(tx, self.conversation, key, what, None)
                         .await?
                 {
-                    let (rule_id, reason) = if key.starts_with("act:") {
-                        (
-                            "approval.act_grant",
-                            "allowed by the owner's explicit yes to the named act",
-                        )
-                    } else {
-                        (
-                            "approval.grant",
-                            "allowed by the owner's explicit approval on its card",
-                        )
-                    };
-                    decision::allowed(
-                        tx,
-                        self.agent,
-                        Some(self.conversation),
-                        what,
-                        rule_id,
-                        reason,
-                        json!({
-                            "tool": name,
-                            "call": call,
-                            "grant_key": key,
-                            "answer_id": answer_id,
-                        }),
-                    )
-                    .await?;
-                    let record = crate::talk::tool_calls::stage_approved(
+                    let row = crate::talk::tool_calls::stage_approved(
                         tx,
                         self.conversation,
                         call,
@@ -840,23 +1063,71 @@ impl Host<'_> {
                         self.turn,
                         name,
                         key,
+                        mutating,
                     )
                     .await?;
-                    return Ok(Some(record));
+                    if let Some(record) = row {
+                        let (rule_id, reason) = if key.starts_with("act:") {
+                            (
+                                "approval.act_grant",
+                                "allowed by the owner's explicit yes to the named act",
+                            )
+                        } else {
+                            (
+                                "approval.grant",
+                                "allowed by the owner's explicit approval on its card",
+                            )
+                        };
+                        decision::allowed(
+                            tx,
+                            self.agent,
+                            Some(self.conversation),
+                            what,
+                            rule_id,
+                            reason,
+                            json!({
+                                "tool": name,
+                                "call": call,
+                                "grant_key": key,
+                                "answer_id": answer_id,
+                            }),
+                        )
+                        .await?;
+                        tx.batch_execute("RELEASE SAVEPOINT stage_approved").await?;
+                        return Ok(Staged::Ready(record));
+                    }
+                    // Preserve the single-use grant when the call row could not be inserted.
+                    tx.batch_execute("ROLLBACK TO SAVEPOINT stage_approved")
+                        .await?;
+                    tx.batch_execute("RELEASE SAVEPOINT stage_approved").await?;
+                    return Ok(Staged::Conflict);
                 }
+                tx.batch_execute("RELEASE SAVEPOINT stage_approved").await?;
             }
             let label = match on_floor {
                 true => kinds::named_label(tx, self.turn).await?,
                 false => None,
             };
-            self.card(tx, call, name, arguments, question, label.as_deref())
-                .await?;
-            Ok(None)
+            self.card(
+                tx,
+                call,
+                name,
+                arguments,
+                question,
+                label.as_deref(),
+                mutating,
+            )
+            .await?;
+            Ok(Staged::Card)
         })
         .await
     }
 
     /// The card and the question on the call's row, which commit together.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "forwards call metadata and mutating classification to record_card_with_writes"
+    )]
     async fn card(
         &self,
         tx: &Transaction<'_>,
@@ -865,8 +1136,9 @@ impl Host<'_> {
         arguments: &Value,
         question: &Question,
         label: Option<&str>,
+        mutating: bool,
     ) -> Result<(), StoreError> {
-        record_card(
+        record_card_with_writes(
             tx,
             (self.agent, self.conversation, self.turn),
             call,
@@ -874,12 +1146,59 @@ impl Host<'_> {
             arguments,
             question,
             label,
+            mutating,
         )
         .await
     }
 }
 
+pub(crate) fn settled_tool_calls(line: &str) -> Vec<String> {
+    if let Ok(entry) = serde_json::from_str::<Value>(line) {
+        let details = &entry["message"]["details"];
+        if details["synthetic"] == true
+            || details["__synthetic"] == true
+            || details["__interrupted"] == true
+            || matches!(
+                details["source"].as_str(),
+                Some(
+                    "assistant_stop_error"
+                        | "assistant_stop_aborted"
+                        | "assistant_stop_skipped"
+                        | "assistant_stop_length"
+                        | "interrupt_skipped"
+                        | "core_outcome_unknown"
+                )
+            )
+        {
+            return Vec::new();
+        }
+    }
+    lines::derive(line, None)
+        .into_iter()
+        .filter_map(|d| match d {
+            Derived::Tool { call_id, .. } => Some(call_id),
+            Derived::Assistant { .. } => None,
+        })
+        .collect()
+}
+
 pub(crate) async fn record_card(
+    tx: &Transaction<'_>,
+    scope: (&AgentId, Uuid, Uuid),
+    call: &str,
+    name: &str,
+    arguments: &Value,
+    question: &Question,
+    label: Option<&str>,
+) -> Result<(), StoreError> {
+    record_card_with_writes(tx, scope, call, name, arguments, question, label, true).await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches record_card plus the tool's mutating classification"
+)]
+async fn record_card_with_writes(
     tx: &Transaction<'_>,
     (agent, conversation, turn): (&AgentId, Uuid, Uuid),
     call: &str,
@@ -887,6 +1206,7 @@ pub(crate) async fn record_card(
     arguments: &Value,
     question: &Question,
     label: Option<&str>,
+    mutating: bool,
 ) -> Result<(), StoreError> {
     let mut card = Todo::new(conversation, name, arguments, question);
     if let Some(target) = card
@@ -923,6 +1243,7 @@ pub(crate) async fn record_card(
         agent.as_str(),
         turn,
         name,
+        mutating,
         &asked,
     )
     .await?;

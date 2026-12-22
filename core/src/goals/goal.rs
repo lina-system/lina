@@ -107,6 +107,8 @@ const GOAL_DONE_AND_VERIFIED: &str = "SELECT EXISTS (
                         OR EXISTS (
                             SELECT 1 FROM goals.run_checks c
                             WHERE c.run_id = r.run_id AND c.observation IS NOT NULL
+                              AND (c.observation->>'kind' IS DISTINCT FROM 'all'
+                                   OR NOT (c.observation->'observations' @> '[null]'::jsonb))
                         )
                     )
               )
@@ -580,6 +582,26 @@ pub async fn goal_done(
     worked: &[String],
     failed: &[String],
 ) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    if super::recheck::has_targets(tx, goal).await? {
+        return Ok(false);
+    }
+    end(tx, goal, line, "", worked, failed).await
+}
+
+/// Closes `goal` after a live delivery recheck verified every active `at_delivery` URL task in this transaction.
+pub async fn goal_done_rechecked(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    line: Option<&str>,
+    worked: &[String],
+    failed: &[String],
+    confirmed: &super::recheck::ConfirmedDelivery,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    if !confirmed.covers(tx, goal).await? {
+        return Ok(false);
+    }
     end(tx, goal, line, "", worked, failed).await
 }
 

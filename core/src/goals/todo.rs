@@ -1408,3 +1408,25 @@ pub(crate) async fn approved_mcp(
         .await?
         .is_some())
 }
+
+/// Judgement to-dos on `goal` matching `reference` by UUID or trimmed `what` (open or answered, lina#2171).
+pub(crate) async fn judgement_todos(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    reference: &str,
+) -> Result<Vec<TodoId>, StoreError> {
+    let rows = if let Ok(id) = Uuid::parse_str(reference) {
+        tx.query(
+            "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND judgement AND todo_id = $2",
+            &[&goal.0, &id],
+        )
+        .await?
+    } else {
+        tx.query(
+            "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND judgement AND btrim(what) = $2",
+            &[&goal.0, &reference],
+        )
+        .await?
+    };
+    Ok(rows.into_iter().map(|r| TodoId(r.get(0))).collect())
+}

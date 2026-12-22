@@ -16,15 +16,17 @@ use super::{
     skill_md, wait_until,
 };
 
-const GOAL_TOOLS: [&str; 16] = [
+const GOAL_TOOLS: [&str; 18] = [
     "area_page",
     "calculate",
+    "expand",
     "goal_set",
     "notebook",
     "notice",
     "open",
     "plan",
     "report",
+    "rule",
     "run_note",
     "search",
     "secrets",
@@ -128,6 +130,7 @@ fn arguments(tool: &str) -> Value {
     match tool {
         "area_page" => json!({}),
         "calculate" => super::calculation_args(),
+        "expand" => json!({"ref": "sum:999999999"}),
         "goal_set" => json!({"title": "Find office chair vendors"}),
         "notebook" => json!({"action": "search", "query": "vendors"}),
         "notice" => json!({"line": "The goal is planned."}),
@@ -138,6 +141,7 @@ fn arguments(tool: &str) -> Value {
         "report" => {
             json!({"title": "Vendors", "summary": "None yet", "body": "No vendor yet.", "line": "No vendor yet"})
         }
+        "rule" => json!({"action": "list"}),
         "run_note" => json!({"task": 1, "words": "Look at the notes first."}),
         "search" => json!({"query": "vendors"}),
         "secrets" => json!({"action": "list"}),
