@@ -126,6 +126,8 @@ pub(crate) struct AppraisalCandidate {
 /// One recent non-forgotten message labelled with its speaker for appraisal context.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LabelledMessage {
+    pub message_id: i64,
+    pub revision: String,
     pub turn_id: Uuid,
     pub speaker: String,
     pub content: String,
@@ -273,9 +275,10 @@ pub(crate) async fn recent_labelled_messages(
 ) -> Result<Vec<LabelledMessage>, StoreError> {
     let rows = tx
         .query(
-            "SELECT turn_id, speaker, content
+            "SELECT message_id, revision, turn_id, speaker, content
              FROM (
                  SELECT m.message_id,
+                        m.message_id::text || ':' || m.xmin::text AS revision,
                         m.turn_id,
                         CASE WHEN m.role = 'assistant' THEN 'agent' ELSE m.speaker END AS speaker,
                         coalesce(m.content, '') AS content
@@ -317,10 +320,45 @@ pub(crate) async fn recent_labelled_messages(
     Ok(rows
         .into_iter()
         .map(|row| LabelledMessage {
-            turn_id: row.get(0),
-            speaker: row.get(1),
-            content: row.get(2),
+            message_id: row.get(0),
+            revision: row.get(1),
+            turn_id: row.get(2),
+            speaker: row.get(3),
+            content: row.get(4),
         })
+        .collect())
+}
+
+/// Locks `message_ids` in ascending order with `FOR SHARE` under the calling agent and holder,
+/// returning `message_id -> Some(revision)` for live rows and `None` for forgotten rows.
+/// Rows missing from the map were deleted or moved out of scope.
+pub(crate) async fn lock_context_messages(
+    tx: &Transaction<'_>,
+    message_ids: &[i64],
+) -> Result<std::collections::BTreeMap<i64, Option<String>>, StoreError> {
+    if message_ids.is_empty() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let rows = tx
+        .query(
+            "SELECT m.message_id,
+                    CASE
+                        WHEN m.forgotten_at IS NULL
+                            THEN m.message_id::text || ':' || m.xmin::text
+                        ELSE NULL
+                    END
+             FROM talk.messages AS m
+             WHERE m.message_id = ANY($1)
+               AND m.agent_id = public.lina_current_agent()
+               AND m.holder = public.lina_current_person()
+             ORDER BY m.message_id ASC
+             FOR SHARE",
+            &[&message_ids],
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.get::<_, i64>(0), row.get::<_, Option<String>>(1)))
         .collect())
 }
 

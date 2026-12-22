@@ -2426,4 +2426,154 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
     .await
     .unwrap();
     assert_eq!(r_scan5.enqueued, 1);
+
+    // 11. Editing an earlier recent-context message (even with unchanged bond and held-note
+    // revisions) forces an in-flight appraisal to abort and retry.
+    let ctx_t = t0 + TimeDelta::hours(8);
+    let ctx_alpha = AgentId::new("ctx_alpha");
+    seed_agent(&owner, "ctx_alpha", "Calm helper.").await;
+    let ctx_conv = seed_conv(&owner, "ctx_alpha", "owner", "app").await;
+    let (c1_msg, c1_rev, _) = seed_turn_and_msg(
+        &owner,
+        "ctx_alpha",
+        "owner",
+        ctx_conv,
+        "ctx-1",
+        "complete",
+        "owner",
+        "Okay, fine.",
+        json!({}),
+        ctx_t,
+    )
+    .await;
+    let (c2_msg, c2_rev, _) = seed_turn_and_msg(
+        &owner,
+        "ctx_alpha",
+        "owner",
+        ctx_conv,
+        "ctx-2",
+        "complete",
+        "owner",
+        "What about tomorrow?",
+        json!({}),
+        ctx_t + TimeDelta::seconds(1),
+    )
+    .await;
+    inner_deriver::enqueue_event(
+        &store,
+        &ctx_alpha,
+        &NewDeriverJob {
+            person_id: OWNER_PERSON_ID.to_owned(),
+            episode_key: "msg:ctx-1".to_owned(),
+            source: InnerSource::Message {
+                message_id: c1_msg,
+                revision: c1_rev,
+            },
+            event_kind: DeriverEventKind::Message,
+            occurred_at: ctx_t,
+            observed_on: ctx_t.date_naive(),
+            due_at: ctx_t,
+            max_attempts: 3,
+        },
+    )
+    .await
+    .unwrap();
+    let ctx_seed_magpie = Magpie::start(vec![Reply::Stream(
+        vec![r#"{"kind":null,"felt":"calm","plain_unsaid":"Ok.","held":""}"#.into()],
+        Some(usage(0.0002)),
+    )]);
+    let ctx_seed_client = mock_world_client(&ctx_seed_magpie, store.clone());
+    assert!(matches!(
+        inner_deriver::run_once(
+            &store,
+            Some(&ctx_seed_client),
+            &ctx_alpha,
+            OWNER_PERSON_ID,
+            ctx_t,
+            cfg,
+        )
+        .await
+        .unwrap(),
+        StepOutcome::Committed { kind: None, .. }
+    ));
+
+    inner_deriver::enqueue_event(
+        &store,
+        &ctx_alpha,
+        &NewDeriverJob {
+            person_id: OWNER_PERSON_ID.to_owned(),
+            episode_key: "msg:ctx-2".to_owned(),
+            source: InnerSource::Message {
+                message_id: c2_msg,
+                revision: c2_rev,
+            },
+            event_kind: DeriverEventKind::Message,
+            occurred_at: ctx_t + TimeDelta::seconds(1),
+            observed_on: ctx_t.date_naive(),
+            due_at: ctx_t + TimeDelta::seconds(1),
+            max_attempts: 3,
+        },
+    )
+    .await
+    .unwrap();
+    let (c_release, c_gate) = std::sync::mpsc::channel();
+    let ctx_race_magpie = Magpie::start(vec![Reply::Gated(
+        vec![r#"{"kind":null,"felt":"uncertain","plain_unsaid":"Checking.","held":""}"#.into()],
+        c_gate,
+    )]);
+    let ctx_race_client = mock_world_client(&ctx_race_magpie, store.clone());
+    let store_for_ctx = store.clone();
+    let ctx_alpha_task = ctx_alpha.clone();
+    let ctx_run_t = ctx_t + TimeDelta::seconds(2);
+    let ctx_task = tokio::spawn(async move {
+        inner_deriver::run_once(
+            &store_for_ctx,
+            Some(&ctx_race_client),
+            &ctx_alpha_task,
+            OWNER_PERSON_ID,
+            ctx_run_t,
+            cfg,
+        )
+        .await
+    });
+    let c_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while ctx_race_magpie.requests().is_empty() {
+        assert!(
+            std::time::Instant::now() < c_deadline,
+            "timed out waiting for gated context-message appraisal call"
+        );
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        ctx_race_magpie.requests()[0]
+            .body
+            .to_string()
+            .contains("Okay, fine.")
+    );
+    owner
+        .execute(
+            "UPDATE talk.messages SET content = 'Wait, I meant sounds great!' WHERE message_id = $1",
+            &[&c1_msg],
+        )
+        .await
+        .unwrap();
+    c_release.send(()).unwrap();
+    let ctx_race_res = ctx_task.await.unwrap().unwrap();
+    assert!(matches!(
+        ctx_race_res,
+        StepOutcome::Refused {
+            job_state: Some(JobState::Queued),
+            ref reason,
+            ..
+        } if reason == "recent conversation context changed during appraisal"
+    ));
+    let ctx_notes = store
+        .scoped(&ctx_alpha, async |tx| {
+            inner::list_for_person(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap();
+    assert!(ctx_notes.iter().all(
+        |n| !matches!(n.source, InnerSource::Message { message_id, .. } if message_id == c2_msg)
+    ));
 }

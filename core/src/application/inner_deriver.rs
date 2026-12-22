@@ -627,6 +627,7 @@ enum PreparedContext {
     Ready {
         prior_bond_revision: i32,
         prior_held_revisions: BTreeMap<Uuid, i32>,
+        prior_context_revisions: BTreeMap<i64, String>,
         source_turn_id: Option<Uuid>,
         input_json: String,
     },
@@ -680,84 +681,97 @@ async fn prepare_context(
             let notes = inner::list_for_person(tx, person_id).await?;
             let (held_notes, prior_held_revisions) = build_held_inputs(&notes);
 
-            let (source_turn_id, recent_messages, event) = match &job.source {
-                InnerSource::Message {
-                    message_id,
-                    revision,
-                } => {
-                    let Some(msg) =
-                        records::live_message_for_appraisal(tx, *message_id, revision).await?
-                    else {
-                        inner_deriver::withdraw_claimed(tx, job.job_id, job.claim_token, now)
-                            .await?;
-                        return Ok(PreparedContext::Withdrawn);
-                    };
-                    let is_routine = scheduler::is_routine_turn(tx, msg.turn_id).await?;
-                    if is_routine
-                        || msg.speaker != "owner"
-                        || msg.has_protected_sibling
-                        || is_excluded_native(&msg.native)
-                    {
-                        inner_deriver::withdraw_claimed(tx, job.job_id, job.claim_token, now)
-                            .await?;
-                        return Ok(PreparedContext::Withdrawn);
-                    }
-                    let candidates = records::recent_labelled_messages(
-                        tx,
-                        msg.conversation_id,
-                        msg.message_id,
-                        (config.recent_messages as i64).saturating_mul(2).max(1),
-                    )
-                    .await?;
-                    let mut recent = Vec::with_capacity(config.recent_messages);
-                    for m in candidates {
-                        if scheduler::is_routine_turn(tx, m.turn_id).await? {
-                            continue;
+            let (source_turn_id, prior_context_revisions, recent_messages, event) =
+                match &job.source {
+                    InnerSource::Message {
+                        message_id,
+                        revision,
+                    } => {
+                        let Some(msg) =
+                            records::live_message_for_appraisal(tx, *message_id, revision).await?
+                        else {
+                            inner_deriver::withdraw_claimed(tx, job.job_id, job.claim_token, now)
+                                .await?;
+                            return Ok(PreparedContext::Withdrawn);
+                        };
+                        let is_routine = scheduler::is_routine_turn(tx, msg.turn_id).await?;
+                        if is_routine
+                            || msg.speaker != "owner"
+                            || msg.has_protected_sibling
+                            || is_excluded_native(&msg.native)
+                        {
+                            inner_deriver::withdraw_claimed(tx, job.job_id, job.claim_token, now)
+                                .await?;
+                            return Ok(PreparedContext::Withdrawn);
                         }
-                        recent.push(LabelledMessageInput {
-                            speaker: m.speaker,
-                            text: m.content,
-                        });
+                        let candidates = records::recent_labelled_messages(
+                            tx,
+                            msg.conversation_id,
+                            msg.message_id,
+                            (config.recent_messages as i64).saturating_mul(2).max(1),
+                        )
+                        .await?;
+                        let mut kept = Vec::with_capacity(config.recent_messages);
+                        for m in candidates {
+                            if scheduler::is_routine_turn(tx, m.turn_id).await? {
+                                continue;
+                            }
+                            kept.push((
+                                m.message_id,
+                                m.revision,
+                                LabelledMessageInput {
+                                    speaker: m.speaker,
+                                    text: m.content,
+                                },
+                            ));
+                        }
+                        if kept.len() > config.recent_messages {
+                            let drop_count = kept.len() - config.recent_messages;
+                            kept.drain(..drop_count);
+                        }
+                        let mut ctx_revs = BTreeMap::new();
+                        let mut recent = Vec::with_capacity(kept.len());
+                        for (id, rev, item) in kept {
+                            ctx_revs.insert(id, rev);
+                            recent.push(item);
+                        }
+                        let event = EventInput {
+                            source_kind: "message",
+                            source_ref: format!("msg:{message_id}@{revision}"),
+                            event_kind: job.event_kind.as_str(),
+                            occurred_at: DateTime::<Utc>::from(msg.occurred_at).to_rfc3339(),
+                            speaker: Some(msg.speaker),
+                            text: msg.content,
+                        };
+                        (Some(msg.turn_id), ctx_revs, recent, event)
                     }
-                    if recent.len() > config.recent_messages {
-                        let drop_count = recent.len() - config.recent_messages;
-                        recent.drain(..drop_count);
-                    }
-                    let event = EventInput {
-                        source_kind: "message",
-                        source_ref: format!("msg:{message_id}@{revision}"),
-                        event_kind: job.event_kind.as_str(),
-                        occurred_at: DateTime::<Utc>::from(msg.occurred_at).to_rfc3339(),
-                        speaker: Some(msg.speaker),
-                        text: msg.content,
-                    };
-                    (Some(msg.turn_id), recent, event)
-                }
-                InnerSource::Goal(goal_id) => (
-                    None,
-                    Vec::new(),
-                    EventInput {
-                        source_kind: "goal",
-                        source_ref: format!("goal:{goal_id}"),
-                        event_kind: job.event_kind.as_str(),
-                        occurred_at: job.occurred_at.to_rfc3339(),
-                        speaker: None,
-                        text: format!("goal ended: {}", job.episode_key),
-                    },
-                ),
-                InnerSource::Timer(timer_key) => (
-                    None,
-                    Vec::new(),
-                    EventInput {
-                        source_kind: "timer",
-                        source_ref: format!("timer:{timer_key}"),
-                        event_kind: job.event_kind.as_str(),
-                        occurred_at: job.occurred_at.to_rfc3339(),
-                        speaker: None,
-                        text: format!("scheduled event: {}", job.event_kind.as_str()),
-                    },
-                ),
-            };
+                    InnerSource::Goal(goal_id) => (
+                        None,
+                        BTreeMap::new(),
+                        Vec::new(),
+                        EventInput {
+                            source_kind: "goal",
+                            source_ref: format!("goal:{goal_id}"),
+                            event_kind: job.event_kind.as_str(),
+                            occurred_at: job.occurred_at.to_rfc3339(),
+                            speaker: None,
+                            text: format!("goal ended: {}", job.episode_key),
+                        },
+                    ),
+                    InnerSource::Timer(timer_key) => (
+                        None,
+                        BTreeMap::new(),
+                        Vec::new(),
+                        EventInput {
+                            source_kind: "timer",
+                            source_ref: format!("timer:{timer_key}"),
+                            event_kind: job.event_kind.as_str(),
+                            occurred_at: job.occurred_at.to_rfc3339(),
+                            speaker: None,
+                            text: format!("scheduled event: {}", job.event_kind.as_str()),
+                        },
+                    ),
+                };
 
             let payload = AppraisalPayload {
                 persona_summary: persona,
@@ -772,6 +786,7 @@ async fn prepare_context(
             Ok(PreparedContext::Ready {
                 prior_bond_revision: bond_state.revision,
                 prior_held_revisions,
+                prior_context_revisions,
                 source_turn_id,
                 input_json,
             })
@@ -801,23 +816,30 @@ pub async fn run_once(
         return Ok(StepOutcome::Idle);
     };
 
-    let (prior_bond_revision, prior_held_revisions, source_turn_id, input_json) =
-        match prepare_context(store, agent, person_id, &job, now, config).await? {
-            PreparedContext::Withdrawn => {
-                return Ok(StepOutcome::Withdrawn { job_id: job.job_id });
-            }
-            PreparedContext::Ready {
-                prior_bond_revision,
-                prior_held_revisions,
-                source_turn_id,
-                input_json,
-            } => (
-                prior_bond_revision,
-                prior_held_revisions,
-                source_turn_id,
-                input_json,
-            ),
-        };
+    let (
+        prior_bond_revision,
+        prior_held_revisions,
+        prior_context_revisions,
+        source_turn_id,
+        input_json,
+    ) = match prepare_context(store, agent, person_id, &job, now, config).await? {
+        PreparedContext::Withdrawn => {
+            return Ok(StepOutcome::Withdrawn { job_id: job.job_id });
+        }
+        PreparedContext::Ready {
+            prior_bond_revision,
+            prior_held_revisions,
+            prior_context_revisions,
+            source_turn_id,
+            input_json,
+        } => (
+            prior_bond_revision,
+            prior_held_revisions,
+            prior_context_revisions,
+            source_turn_id,
+            input_json,
+        ),
+    };
     let held_ids: BTreeSet<Uuid> = prior_held_revisions.keys().copied().collect();
 
     let system = appraisal_system_prompt();
@@ -891,6 +913,30 @@ pub async fn run_once(
 
     let commit_res = store
         .scoped_attempt(agent, async |tx| {
+            // Lock every referenced talk.messages row (recent context + source) in ascending
+            // message_id order before writing memory.inner_notes or acquiring bond lock 179.
+            if let InnerSource::Message {
+                message_id,
+                revision,
+            } = &job.source
+            {
+                let mut lock_ids: BTreeSet<i64> = prior_context_revisions.keys().copied().collect();
+                lock_ids.insert(*message_id);
+                let ids: Vec<i64> = lock_ids.into_iter().collect();
+                let current = records::lock_context_messages(tx, &ids).await?;
+                if current.get(message_id).and_then(Option::as_deref) != Some(revision.as_str()) {
+                    return Ok(Err(CommitAbort::Withdraw));
+                }
+                for (ctx_id, ctx_rev) in &prior_context_revisions {
+                    if current.get(ctx_id).and_then(Option::as_deref) != Some(ctx_rev.as_str()) {
+                        return Ok(Err(CommitAbort::Retry {
+                            reason: "recent conversation context changed during appraisal"
+                                .to_owned(),
+                        }));
+                    }
+                }
+            }
+
             let note_id = match inner::record(
                 tx,
                 &NewInnerNote {
