@@ -49,8 +49,9 @@ pub(crate) mod transfer_show;
 
 pub(crate) use notice::notice_reference;
 pub use notice::{
-    Notice, NoticeId, NoticeOwed, NoticeRead, Reference, notice_add, notice_add_with_id,
-    notice_desk_saved, notice_read, notice_say, notices_owed, notices_read_through,
+    Notice, NoticeId, NoticeOwed, NoticeRead, Reference, notice_add, notice_add_once,
+    notice_add_with_id, notice_desk_saved, notice_read, notice_say, notices_owed,
+    notices_read_through,
 };
 
 use std::path::PathBuf;
@@ -1199,6 +1200,26 @@ pub(crate) async fn last(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<Str
 pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure, follow_up: bool) {
     let res = turn
         .scoped(store, async |tx| {
+            if turn.routine {
+                tx.execute(events::LOCK, &[]).await?;
+                let active = tx
+                    .query_opt(
+                        "SELECT 1 FROM talk.turns WHERE turn_id = $1 AND state IN ('queued', 'running') FOR UPDATE",
+                        &[&turn.id],
+                    )
+                    .await?
+                    .is_some();
+                if active {
+                    // Record the specific cause before FAIL runs so talk.routine_dispatch() leaves it intact.
+                    crate::scheduler::record_turn_failure(
+                        tx,
+                        &turn.agent,
+                        turn.id,
+                        failure.cause,
+                    )
+                    .await?;
+                }
+            }
             tx.execute(UNKNOWN, &[&turn.id]).await?;
             if tx
                 .execute(

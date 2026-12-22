@@ -43,6 +43,18 @@ To skip the turn, exit with status 0 and write `{"wakeAgent": false}` as the las
 
 The scheduler reserves the occurrence before starting the script. Other routines can run while it checks. An edit, pause, resume or removal cancels a pending check. After a restart the core waits for the original 60-second deadline without repeating the script. An expired check queues the turn only if the routine still has the same revision. Once the queue transaction commits, a late check result cannot change the run or its outcome.
 
+## Built-in read-only checks
+
+A routine can use a built-in read-only check (`builtin_check` in `routine_set`, or `--builtin-check count|state:<goal|todo>:<uuid>|deadline[:<goal|todo>:<uuid>]` in `lina-core routine set`) to finish a scheduled time without a model turn or an engine session. The check cannot be combined with `check_script` or `condition`, follows the same `on`/`off` state and 15-minute spacing, and performs only read-only store queries with nothing on the approval floor.
+
+- `count` reports the agent's open to-do count.
+- `state` reports the state and title of a goal or to-do visible to the agent.
+- `deadline` reports a target item's deadline relative to the routine's time zone, or the agent's earliest open deadline and overdue count.
+
+The core stores the spec in a versioned header (`\u{1e}lina-check-v1 `) of `public.routines.prompt`. At each due slot (and on a manual run), the core evaluates the check in the same transaction that claims the schedule, records `dispatch = 'reported'` and `outcome = 'reported'` with no `turn_id` in `public.fires`, writes one fixed core-worded line through `talk.notices` and `public.outgoing` (`kind = 'report'`, `purpose = 'answer'`, deterministic `once_key`), and posts the same line in the routine's conversation. Custom `check_script` output is never passed to the person as text.
+
+When the model gateway is unavailable, a built-in check still reports once without touching any provider. A routine that needs a model is recorded as `outcome = 'failed'` with its cause (for example, `Missed: model gateway unavailable.`), and the core writes one line through `talk.notices` and `public.outgoing` (`kind = 'notice'`, `failed_or_stopped_run = true`, deterministic `once_key`). No second model provider is used to work around the outage.
+
 ## Routine limits
 
 Each agent can keep up to 20 active routines, monitors, or follow-ups, including paused routines. Terminal monitors (`crossed`, `ended`), terminal follow-ups (`fired`, `dropped`), and removed rows do not count toward the limit. Removing a row frees its name. Scheduled and manual runs of the same routine or monitor share a 15-minute minimum interval. A repeated manual request inside that interval returns the current history. After downtime, the interval starts when the routine runs, even if the scheduled time was earlier.

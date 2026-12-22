@@ -632,11 +632,12 @@ async fn automation_run(
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             };
             let run =
-                scheduler::routine_run(tx, &agent, id, turn_id, SystemTime::now().into()).await?;
+                scheduler::routine_run_or_report(tx, &agent, id, turn_id, SystemTime::now().into())
+                    .await?;
             let Some(line) = scheduler::automation(tx, &agent, id).await? else {
                 return Ok(Err(unknown_automation()));
             };
-            let Some((conversation, prompt)) = run else {
+            let Some(scheduler::ManualRun::Turn(conversation, prompt)) = run else {
                 return Ok(Ok((line, None)));
             };
             let turn = crate::talk::queue(

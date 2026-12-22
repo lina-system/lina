@@ -2385,3 +2385,514 @@ async fn a_partial_follow_up_update_keeps_its_due_time_and_monitor_instruction_g
     );
     assert!(mon_turn[0].content.ends_with("Alert the person."));
 }
+
+#[tokio::test]
+async fn a_builtin_check_reports_count_state_and_deadline_once_without_a_model_turn() {
+    use lina_core::goals::{self, NewTodo, OpenedBy};
+    use lina_core::permissions::decision;
+    use lina_core::scheduler::{BuiltinCheck, Direction, TargetKind};
+
+    let (_db, s) = store("tick_builtin_checks").await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let due = instant("2030-01-01T01:00:00Z");
+
+    let (goal_id, _todo_overdue, todo_today) = s
+        .scoped(&alpha(), async |tx| {
+            let agent = alpha();
+            let conv = Uuid::new_v4();
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'alpha', 'goal', 'Goal.')",
+                &[&conv],
+            )
+            .await?;
+            let g = goals::goal_open(tx, &agent, conv, "Ship v1", "Finish release", None, None).await?;
+            let t1 = goals::todo_open(
+                tx,
+                &agent,
+                NewTodo {
+                    goal: Some(g),
+                    task: None,
+                    what: "Fix blocker",
+                    why: "Needed",
+                    recommend: "Fix",
+                    material: "",
+                    once_key: None,
+                    options: &[],
+                    due: Some(chrono::NaiveDate::from_ymd_opt(2029, 12, 30).unwrap()),
+                    judgement: false,
+                    held: false,
+                    opened_by: OpenedBy::Agent,
+                },
+            )
+            .await?
+            .unwrap();
+            let t2 = goals::todo_open(
+                tx,
+                &agent,
+                NewTodo {
+                    goal: Some(g),
+                    task: None,
+                    what: "Tag release",
+                    why: "Ship",
+                    recommend: "Tag",
+                    material: "",
+                    once_key: None,
+                    options: &[],
+                    due: Some(chrono::NaiveDate::from_ymd_opt(2030, 1, 1).unwrap()),
+                    judgement: false,
+                    held: false,
+                    opened_by: OpenedBy::Agent,
+                },
+            )
+            .await?
+            .unwrap();
+            Ok((g, t1, t2))
+        })
+        .await
+        .unwrap();
+
+    // Refuse incompatible combinations and invalid targets.
+    assert!(matches!(
+        cron::set(
+            &s,
+            &alpha(),
+            "bad-script",
+            RoutineChange {
+                cron: Some("0 * * * *"),
+                zone: Some("UTC"),
+                check_script: Some("check.sh"),
+                builtin_check: Some(Some(BuiltinCheck::Count)),
+                ..Default::default()
+            },
+            now,
+        )
+        .await
+        .unwrap(),
+        Err(RoutineError::BuiltinCheckFields)
+    ));
+    assert!(matches!(
+        cron::set(
+            &s,
+            &alpha(),
+            "bad-cond",
+            RoutineChange {
+                cron: Some("0 * * * *"),
+                zone: Some("UTC"),
+                condition: Some("count > 0"),
+                builtin_check: Some(Some(BuiltinCheck::Count)),
+                ..Default::default()
+            },
+            now,
+        )
+        .await
+        .unwrap(),
+        Err(RoutineError::BuiltinCheckFields)
+    ));
+    assert!(matches!(
+        cron::set(
+            &s,
+            &alpha(),
+            "bad-mon",
+            RoutineChange {
+                builtin_check: Some(Some(BuiltinCheck::Count)),
+                ..structured_monitor("0 * * * *", "UTC", now + TimeDelta::days(2))
+            },
+            now,
+        )
+        .await
+        .unwrap(),
+        Err(RoutineError::KindChange)
+    ));
+    assert!(matches!(
+        cron::set(
+            &s,
+            &alpha(),
+            "bad-fu",
+            RoutineChange {
+                builtin_check: Some(Some(BuiltinCheck::Count)),
+                ..follow_up_change(due, "UTC", "Later.", None)
+            },
+            now,
+        )
+        .await
+        .unwrap(),
+        Err(RoutineError::FollowUpFields)
+    ));
+    assert!(matches!(
+        cron::set(
+            &s,
+            &alpha(),
+            "bad-target",
+            RoutineChange {
+                cron: Some("0 * * * *"),
+                zone: Some("UTC"),
+                builtin_check: Some(Some(BuiltinCheck::State {
+                    target_kind: TargetKind::Goal,
+                    target_id: Uuid::new_v4(),
+                })),
+                ..Default::default()
+            },
+            now,
+        )
+        .await
+        .unwrap(),
+        Err(RoutineError::BuiltinCheckTarget)
+    ));
+    assert!(matches!(
+        cron::set(
+            &s,
+            &alpha(),
+            "bad-deadline",
+            RoutineChange {
+                cron: Some("0 * * * *"),
+                zone: Some("UTC"),
+                builtin_check: Some(Some(BuiltinCheck::Deadline {
+                    target_kind: Some(TargetKind::Todo),
+                    target_id: None,
+                })),
+                ..Default::default()
+            },
+            now,
+        )
+        .await
+        .unwrap(),
+        Err(RoutineError::BuiltinCheckInvalid)
+    ));
+    let _ = Direction::Above;
+
+    let count_id = set(
+        &s,
+        "count-check",
+        RoutineChange {
+            cron: Some("0 * * * *"),
+            zone: Some("UTC"),
+            builtin_check: Some(Some(BuiltinCheck::Count)),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    let state_id = set(
+        &s,
+        "state-check",
+        RoutineChange {
+            cron: Some("0 * * * *"),
+            zone: Some("UTC"),
+            builtin_check: Some(Some(BuiltinCheck::State {
+                target_kind: TargetKind::Goal,
+                target_id: goal_id.0,
+            })),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    let deadline_id = set(
+        &s,
+        "deadline-check",
+        RoutineChange {
+            cron: Some("0 * * * *"),
+            zone: Some("UTC"),
+            builtin_check: Some(Some(BuiltinCheck::Deadline {
+                target_kind: Some(TargetKind::Todo),
+                target_id: Some(todo_today.0),
+            })),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    let next_due_id = set(
+        &s,
+        "next-deadline",
+        RoutineChange {
+            cron: Some("0 * * * *"),
+            zone: Some("UTC"),
+            builtin_check: Some(Some(BuiltinCheck::Deadline {
+                target_kind: None,
+                target_id: None,
+            })),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    let paused_id = set(
+        &s,
+        "paused-check",
+        RoutineChange {
+            cron: Some("0 * * * *"),
+            zone: Some("UTC"),
+            on: Some(false),
+            builtin_check: Some(Some(BuiltinCheck::Count)),
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+
+    // Enable DND to confirm reports go through the same outgoing record and respect DND.
+    shared(&s, async |tx| {
+        let dnd = lina_core::outgoing::DndState {
+            enabled: true,
+            ..Default::default()
+        };
+        lina_core::outgoing::write_dnd(tx, &dnd, &json!({"by": "test"}), now, "UTC")
+            .await
+            .unwrap();
+        Ok(())
+    })
+    .await;
+
+    // Race two ticks at the due time; zero model turns or scripts should launch.
+    let (a, b) = tokio::join!(tick(&s, due), tick(&s, due));
+    assert!(a.turns.is_empty() && b.turns.is_empty());
+    assert!(a.checks.is_empty() && b.checks.is_empty());
+
+    // Simulate a restart with a fresh store connection at the same slot.
+    let restarted = Store::connect(&_db.app_dsn(), 4).await.unwrap();
+    let c = tick(&restarted, due).await;
+    assert!(c.turns.is_empty() && c.checks.is_empty());
+
+    let fire_rows = query(
+        &restarted,
+        "SELECT routine_id, dispatch, outcome, reason, turn_id, check_id FROM public.fires ORDER BY routine_id",
+        &[],
+    )
+    .await;
+    assert_eq!(fire_rows.len(), 4);
+    for row in &fire_rows {
+        let rid: Uuid = row.get(0);
+        assert_ne!(rid, paused_id.0);
+        assert_eq!(row.get::<_, String>(1), "reported");
+        assert_eq!(row.get::<_, String>(2), "reported");
+        assert_eq!(row.get::<_, Option<String>>(3), None);
+        assert_eq!(row.get::<_, Option<Uuid>>(4), None);
+        assert_eq!(row.get::<_, Option<Uuid>>(5), None);
+    }
+
+    let notices: Vec<String> = scol1(
+        &restarted,
+        "alpha",
+        "SELECT sentence FROM talk.notices WHERE kind = 'word' ORDER BY sentence",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        notices,
+        vec![
+            "count-check: 2 open to-dos.",
+            "deadline-check: todo 'Tag release' is due today (2030-01-01).",
+            "next-deadline: next deadline is todo 'Fix blocker' due 2029-12-30 (1 overdue).",
+            "state-check: goal 'Ship v1' is open.",
+        ]
+    );
+
+    let outgoing = query(
+        &restarted,
+        "SELECT kind, purpose, class, once_key FROM public.outgoing WHERE once_key LIKE 'routine-report:%' ORDER BY once_key",
+        &[],
+    )
+    .await;
+    assert_eq!(outgoing.len(), 4);
+    for row in &outgoing {
+        assert_eq!(row.get::<_, String>(0), "report");
+        assert_eq!(row.get::<_, String>(1), "answer");
+        assert_eq!(row.get::<_, String>(2), "later");
+        assert!(row.get::<_, String>(3).starts_with("routine-report:"));
+    }
+    let dispatch = shared(&restarted, async |tx| {
+        lina_core::outgoing::dispatch_due(tx, due, "UTC", None).await
+    })
+    .await;
+    assert!(dispatch.dnd_active);
+    let released_reports = dispatch
+        .released
+        .iter()
+        .filter(|r| match r {
+            lina_core::outgoing::Released::Single { row, .. } => row
+                .once_key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("routine-report:")),
+            _ => false,
+        })
+        .count();
+    assert_eq!(released_reports, 0);
+    let report_held = query(
+        &restarted,
+        "SELECT count(*) FROM public.outgoing WHERE once_key LIKE 'routine-report:%' AND state = 'held'",
+        &[],
+    )
+    .await[0]
+        .get::<_, i64>(0);
+    assert_eq!(report_held, 4);
+
+    let core_msgs: i64 = sq1(
+        &restarted,
+        "alpha",
+        "SELECT count(*) FROM talk.messages WHERE source = 'core' AND role = 'assistant' AND turn_id IS NULL",
+        &[],
+    )
+    .await;
+    assert_eq!(core_msgs, 4);
+
+    // Nothing on the approval floor was touched: still only the 2 seeded open todos and 0 acts.
+    assert_eq!(
+        q1::<i64>(
+            &restarted,
+            "SELECT count(*) FROM goals.todos WHERE state = 'open'",
+            &[]
+        )
+        .await,
+        2
+    );
+    assert_eq!(
+        q1::<i64>(&restarted, "SELECT count(*) FROM goals.acts", &[]).await,
+        0
+    );
+
+    // Undo creation decision pauses the built-in check cleanly.
+    let dec: i64 = q1(
+        &restarted,
+        "SELECT decision_id FROM permissions.decisions WHERE kind = 'routine' AND (undo->>'routine')::uuid = $1",
+        &[&count_id.0],
+    )
+    .await;
+    decision::undo(&restarted, &std::env::temp_dir(), dec)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        q1::<String>(
+            &restarted,
+            "SELECT state FROM public.routines WHERE routine_id = $1",
+            &[&count_id.0]
+        )
+        .await,
+        "off"
+    );
+    let _ = (state_id, deadline_id, next_due_id);
+}
+
+#[tokio::test]
+async fn with_gateway_unavailable_builtin_reports_once_and_model_routine_is_missed_with_cause() {
+    use lina_core::scheduler::BuiltinCheck;
+
+    let (db, s) = store("tick_gateway_outage").await;
+    let set_at = DateTime::<Utc>::from(SystemTime::now()) - TimeDelta::days(3 * 366);
+    set(
+        &s,
+        "count-check",
+        RoutineChange {
+            cron: Some("0 0 1 1 *"),
+            zone: Some("UTC"),
+            builtin_check: Some(Some(BuiltinCheck::Count)),
+            ..Default::default()
+        },
+        set_at,
+    )
+    .await;
+    let frames = json!([{
+        "type": "settled",
+        "says": 1,
+        "outcome": "failed",
+        "error": {"message": "connection refused", "model_call": false}
+    }]);
+    let prompt = format!("send:{frames}");
+    let model_routine = set(
+        &s,
+        "morning",
+        RoutineChange {
+            cron: Some("0 0 1 1 *"),
+            zone: Some("UTC"),
+            prompt: Some(&prompt),
+            ..Default::default()
+        },
+        set_at,
+    )
+    .await;
+    let conv: Uuid = q1(
+        &s,
+        "SELECT conversation_id FROM public.routines WHERE routine_id = $1",
+        &[&model_routine.0],
+    )
+    .await;
+
+    let engine_dir = temp_dir("tick-outage-engine");
+    let engine = stand_in_engine(&engine_dir);
+    let m = Magpie::start(Vec::new());
+    let core = Core::start_with_args(&db, &m, &["--engine", engine.to_str().unwrap()]);
+    until("both routines settled", async || {
+        let count_ok = q1::<i64>(
+            &s,
+            "SELECT count(*) FROM public.fires WHERE outcome = 'reported'",
+            &[],
+        )
+        .await
+            == 1;
+        let missed_ok = turns(&s, conv).await.iter().any(|(_, st)| st == "failed");
+        count_ok && missed_ok
+    })
+    .await;
+
+    let listed = get_json(&core, "/agents/alpha/automations").await;
+    let automations = listed["automations"].as_array().unwrap();
+    let count_auto = automations
+        .iter()
+        .find(|a| a["name"] == "count-check")
+        .unwrap();
+    assert_eq!(count_auto["fires"][0]["outcome"], "reported");
+    assert!(count_auto["fires"][0].get("turn").is_none());
+    assert!(count_auto["fires"][0].get("reason").is_none());
+    let morning_auto = automations.iter().find(|a| a["name"] == "morning").unwrap();
+    assert_eq!(morning_auto["fires"][0]["outcome"], "failed");
+    assert_eq!(
+        morning_auto["fires"][0]["reason"],
+        "Missed: model gateway unavailable."
+    );
+
+    let notices = get_json(&core, "/notices").await;
+    let sentences: Vec<&str> = notices["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["sentence"].as_str().unwrap())
+        .collect();
+    assert!(
+        sentences.contains(&"count-check: 0 open to-dos."),
+        "{sentences:?}"
+    );
+    assert!(
+        sentences.contains(&"Missed routine 'morning': model gateway unavailable."),
+        "{sentences:?}"
+    );
+    assert!(m.requests().is_empty());
+
+    // Restart against the same database: neither routine reports a second time.
+    drop(core);
+    let _core = Core::start_with_args(&db, &m, &["--engine", engine.to_str().unwrap()]);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        q1::<i64>(&s, "SELECT count(*) FROM public.fires", &[]).await,
+        2
+    );
+    assert_eq!(
+        sq1::<i64>(&s, "alpha", "SELECT count(*) FROM talk.notices", &[]).await,
+        2
+    );
+    assert_eq!(
+        q1::<i64>(&s, "SELECT count(*) FROM public.outgoing", &[]).await,
+        2
+    );
+    assert_eq!(
+        sq1::<i64>(
+            &s,
+            "alpha",
+            "SELECT count(*) FROM talk.messages WHERE source = 'core' AND turn_id IS NULL",
+            &[]
+        )
+        .await,
+        1
+    );
+    assert!(m.requests().is_empty());
+}

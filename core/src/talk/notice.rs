@@ -39,6 +39,9 @@ async fn lock_exec_event(
 
 const ADD: &str = "INSERT INTO talk.notices (notice_id, agent, kind, data, sentence, item_id)
     VALUES ($1, $2, $3, $4, $5, $6)";
+const ADD_ONCE: &str = "INSERT INTO talk.notices (notice_id, agent, kind, data, sentence, item_id)
+    VALUES ($1, $2, $3, $4, $5, $6)
+    ON CONFLICT (notice_id) DO NOTHING";
 const UNCLAIMED: &str = "SELECT n.notice_id, n.kind, n.data, n.item_id,
         (SELECT left(m.content, 300) FROM talk.messages m
              JOIN talk.conversations c ON m.conversation_id = c.conversation_id::text
@@ -183,6 +186,66 @@ pub async fn notice_add_with_id(
         return Err(err);
     }
     Ok(id)
+}
+
+/// Inserts a notice at most once under a deterministic `NoticeId` and records its matching
+/// `public.outgoing` row using the caller's `outgoing_kind`, `once_key`, and failure flag.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "maps the notice row and its single outgoing notification record atomically"
+)]
+pub async fn notice_add_once(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    id: NoticeId,
+    notice: Notice<'_>,
+    item: Option<Uuid>,
+    outgoing_kind: outgoing::Kind,
+    once_key: &str,
+    zone: &str,
+    failed_or_stopped_run: bool,
+) -> Result<bool, StoreError> {
+    let (kind, data, sentence) = notice.row();
+    lock(transaction).await?;
+    let inserted = transaction
+        .execute(
+            ADD_ONCE,
+            &[&id.0, &agent.as_str(), &kind, &data, &sentence, &item],
+        )
+        .await?;
+    if inserted == 0 {
+        return Ok(false);
+    }
+    event(transaction, id.0).await?;
+    let id_str = id.0.to_string();
+    let title = sentence.unwrap_or(kind);
+    let out = outgoing::record(
+        transaction,
+        NewOutgoing {
+            agent: agent.as_str(),
+            kind: outgoing_kind,
+            purpose: Some(outgoing::Purpose::Answer),
+            item_kind: Some("notice"),
+            item_id: Some(&id_str),
+            title,
+            body: "",
+            attention: None,
+            due_at: None,
+            deliver_after: None,
+            once_key: Some(once_key),
+            blocking: false,
+            irreversible_loss_on_wait: false,
+            monitor_exceeded: false,
+            failed_or_stopped_run,
+        },
+        outgoing::now_utc(),
+        zone,
+    )
+    .await;
+    if let Err(OutgoingError::Store(err)) = out {
+        return Err(err);
+    }
+    Ok(true)
 }
 
 /// Claims owed notices without an event (`''` and `NULL` read identically); skips goals with queued/running turns.
