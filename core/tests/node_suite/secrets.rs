@@ -180,7 +180,7 @@ impl SecretCtx {
     ) -> (String, Option<i32>, Option<String>, Option<String>) {
         reaches(&self.store, run, state).await
     }
-    /// `vault_core` serves in-process without `LINA_REVIEW_WINDOW_SECS=0`, so expire the deadline once the run enters `checking`.
+    /// `vault_core` runs with `goal_driver: false` and no `LINA_REVIEW_WINDOW_SECS=0`, so expire the deadline and rerun verification once the run enters `checking`.
     async fn reaches_proven(&self, run: RunId) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -198,6 +198,9 @@ impl SecretCtx {
                     Ok(())
                 })
                 .await;
+                goals::verify::one(&self.store, &self.core_home(), run, None)
+                    .await
+                    .unwrap();
                 self.reaches(run, "proven").await;
                 return;
             }
