@@ -430,6 +430,161 @@ async fn repeated_search_with_limit_one_reaches_second_matching_finding() {
     );
 }
 
+#[tokio::test]
+async fn unrelated_turn_receives_no_active_finding_and_matching_turn_delivers_it() {
+    let c = TurnCtx::with_env(
+        "learned_unrelated",
+        &[],
+        |_| Vec::new(),
+        &[("LINA_LEARNED_FINDINGS", "on")],
+    )
+    .await;
+    let (fid, sp1, sp2) = seed_finding(&c).await;
+    let finding_ref = format!("finding:{fid}@v1");
+
+    // Turn 1: unrelated prompt (zero term overlap with the seeded finding).
+    c.stand_in
+        .next(&[answer_frame("a1", Some(1), "Twelve full, three half full.")]);
+    c.post("Twelve full, three half full, two empty — count the barrels in the store.")
+        .await;
+    c.settled(2).await;
+
+    let say1 = c.of("say");
+    let notes1 = say1[0]["notes"].as_str().unwrap_or("");
+    assert!(
+        !notes1.contains("Reconcile totals")
+            && !notes1.contains(&fid.to_string())
+            && !notes1.contains("<external-data>"),
+        "unrelated turn must not receive active finding in say.notes: {notes1}"
+    );
+    assert_eq!(
+        c.scalar::<i64>(
+            "SELECT count(*) FROM memory.reads WHERE finding_id = $1 AND via = 'briefing'",
+            &[&fid],
+        )
+        .await,
+        0,
+        "unrelated turn must not record a briefing read"
+    );
+
+    // Turn 2: matching prompt still receives the active finding and records a briefing read.
+    c.stand_in.next(&[answer_frame("a2", Some(2), "Checked.")]);
+    c.post("Please reconcile the Q4 ledger.").await;
+    c.settled(3).await;
+
+    let say2 = c.of("say");
+    let notes2 = say2[1]["notes"].as_str().unwrap_or("");
+    assert!(
+        notes2.contains("<external-data>")
+            && notes2.contains(&format!("source: {finding_ref}"))
+            && notes2.contains(&format!("span:{sp1}, span:{sp2}")),
+        "matching turn must receive the active finding in say.notes: {notes2}"
+    );
+    assert_eq!(
+        c.scalar::<i64>(
+            "SELECT count(*) FROM memory.reads WHERE finding_id = $1 AND via = 'briefing'",
+            &[&fid],
+        )
+        .await,
+        1,
+        "matching turn must record one briefing read"
+    );
+}
+
+#[tokio::test]
+async fn ascii_whole_token_filter_runs_before_turn_limit_and_mixed_query_ranks_real_hits() {
+    let c = TurnCtx::with_env(
+        "learned_whole_tok_rank",
+        &[],
+        |_| Vec::new(),
+        &[("LINA_LEARNED_FINDINGS", "on")],
+    )
+    .await;
+    // Older finding matches "store" as a whole token.
+    let (store_fid, _, _) = seed_finding_with(
+        &c,
+        "store-inventory",
+        "Store inventory",
+        "Check store shelves before ordering.",
+    )
+    .await;
+    c.owner
+        .execute(
+            "UPDATE memory.findings SET updated_at = now() - interval '2 hours' WHERE finding_id = $1",
+            &[&store_fid],
+        )
+        .await
+        .unwrap();
+    // Five newer findings match "store" only as a substring of "restore".
+    for i in 0..5 {
+        seed_finding_with(
+            &c,
+            &format!("restore-backup-{i}"),
+            &format!("Restore backups {i}"),
+            "Run a backup restore drill.",
+        )
+        .await;
+    }
+
+    c.stand_in.next(&[answer_frame("a1", Some(1), "Checked.")]);
+    c.post("What is in the store?").await;
+    c.settled(7).await;
+
+    let say1 = c.of("say");
+    let notes1 = say1[0]["notes"].as_str().unwrap_or("");
+    let store_ref = format!("finding:{store_fid}@v1");
+    assert!(
+        notes1.contains(&format!("source: {store_ref}")) && !notes1.contains("Restore backups"),
+        "older whole-token match must survive past five newer substring misses: {notes1}"
+    );
+    assert_eq!(
+        c.scalar::<i64>(
+            "SELECT count(*) FROM memory.reads WHERE finding_id = $1 AND via = 'briefing'",
+            &[&store_fid],
+        )
+        .await,
+        1,
+    );
+
+    // Mixed-language query: older finding with genuine "정산" and substring "restore" must not
+    // outrank a genuine "정산" match when both tie on real hits, and must still be kept within top 5.
+    let (older_mixed, _, _) = seed_finding_with(
+        &c,
+        "restore-settle",
+        "Backup restore 정산",
+        "Verify backup restore 정산 procedure.",
+    )
+    .await;
+    c.owner
+        .execute(
+            "UPDATE memory.findings SET updated_at = now() - interval '1 hour' WHERE finding_id = $1",
+            &[&older_mixed],
+        )
+        .await
+        .unwrap();
+    let (newer_genuine, _, _) = seed_finding_with(
+        &c,
+        "settle-store",
+        "Store 정산",
+        "Routine 정산 summary for the store.",
+    )
+    .await;
+    c.stand_in.next(&[answer_frame("a2", Some(2), "Checked.")]);
+    c.post("store 정산").await;
+    c.settled(10).await;
+
+    let say2 = c.of("say");
+    let notes2 = say2[1]["notes"].as_str().unwrap_or("");
+    let newer_ref = format!("finding:{newer_genuine}@v1");
+    let older_ref = format!("finding:{older_mixed}@v1");
+    let newer_pos = notes2.find(&newer_ref).expect("genuine mixed match");
+    let older_pos = notes2.find(&older_ref).expect("older non-ASCII match");
+    assert!(
+        newer_pos < older_pos,
+        "real two-term match must rank before one-term substring hit: {notes2}"
+    );
+}
+
 fn dir_digest(dir: &Path) -> String {
     use sha2::{Digest as _, Sha256};
 

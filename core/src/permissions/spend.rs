@@ -134,6 +134,36 @@ impl Manifest {
         self.paid_tools.is_empty()
     }
 
+    /// Describes paid tools added over `base`, or changes that alter billing service/kind or increase
+    /// (or unprice) a tool's cost. Removals and price reductions produce no entry.
+    pub fn escalations_over(&self, base: &Manifest) -> Vec<String> {
+        let mut out = Vec::new();
+        for entry in &self.paid_tools {
+            match base.paid_tools.iter().find(|prev| prev.tool == entry.tool) {
+                None => out.push(format!(
+                    "{} ({}, {}, {})",
+                    entry.tool,
+                    entry.service,
+                    kind_label(entry.kind),
+                    price_label(entry.price)
+                )),
+                Some(prev) if entry.escalates_from(prev) => out.push(format!(
+                    "{} ({}, {}, {} -> {}, {}, {})",
+                    entry.tool,
+                    prev.service,
+                    kind_label(prev.kind),
+                    price_label(prev.price),
+                    entry.service,
+                    kind_label(entry.kind),
+                    price_label(entry.price)
+                )),
+                Some(_) => {}
+            }
+        }
+        out.sort();
+        out
+    }
+
     /// Quotes `units` of `tool`. The agent supplies only the tool name and the unit count, never a price.
     pub fn quote(&self, tool: &str, units: i64) -> Result<Quote, String> {
         let Some(entry) = self.paid_tools.iter().find(|e| e.tool == tool) else {
@@ -165,6 +195,38 @@ impl Manifest {
             kind: entry.kind,
             estimate,
         })
+    }
+}
+
+impl Entry {
+    fn escalates_from(&self, prev: &Entry) -> bool {
+        if self.service != prev.service || self.kind != prev.kind {
+            return true;
+        }
+        match (prev.price, self.price) {
+            (Price::PerCall(a), Price::PerCall(b))
+            | (Price::PerImage(a), Price::PerImage(b))
+            | (Price::PerGpuMinute(a), Price::PerGpuMinute(b)) => b > a,
+            (Price::Unpriced, Price::Unpriced) => false,
+            _ => true,
+        }
+    }
+}
+
+fn kind_label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Metered => "metered",
+        Kind::Purchase => "purchase",
+        Kind::Subscription => "subscription",
+    }
+}
+
+fn price_label(price: Price) -> String {
+    match price {
+        Price::PerCall(c) => format!("per_call:{}", amount(c)),
+        Price::PerImage(c) => format!("per_image:{}", amount(c)),
+        Price::PerGpuMinute(c) => format!("per_gpu_minute:{}", amount(c)),
+        Price::Unpriced => "unpriced".to_owned(),
     }
 }
 

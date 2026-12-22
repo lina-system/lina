@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::LazyLock;
 
 use serde::de::{self, Visitor};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::goals::Needs;
 use crate::permissions::policy::private_host;
@@ -37,7 +37,7 @@ pub struct Manifest {
 }
 
 /// Operations implemented by trusted adapters. A worker cannot supply an operation label.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Write {
     GitPush,
@@ -162,6 +162,18 @@ pub enum Origin {
     Bundled,
     /// A kit from someone else: pinned, installed on the owner's approval, and sandboxed.
     Plugin { source: String, commit: String },
+    /// A user's private work kit: versioned in user-scoped storage, approved by its owner, and sandboxed.
+    Private,
+}
+
+impl Origin {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Bundled => "bundled",
+            Self::Plugin { .. } => "plugin",
+            Self::Private => "private",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -193,6 +205,7 @@ impl TryFrom<OriginText> for Origin {
         match (text.source.as_str(), text.commit.as_str(), text.approval) {
             _ if !text.sandbox => Err(Error::Origin),
             ("lina", "lina", Approval::Merge) => Ok(Origin::Bundled),
+            ("private", "private", Approval::Owner) => Ok(Origin::Private),
             (source, commit, Approval::Owner)
                 if pinned(commit)
                     && url::Url::parse(source).is_ok_and(|url| url.scheme() == "https") =>
@@ -353,8 +366,9 @@ pub enum Error {
     #[error("the check {0} is not a file of a skill the kit gives a run")]
     Check(String),
     #[error(
-        "origin is neither LINA's own (source `lina`, commit `lina`, approval `merge`, sandbox `true`) nor a plugin's \
-         (an https source, a 40-character commit, approval `owner`, sandbox `true`)"
+        "origin is neither LINA's own (source `lina`, commit `lina`, approval `merge`, sandbox `true`), \
+         a plugin's (an https source, a 40-character commit, approval `owner`, sandbox `true`), \
+         nor a private kit's (source `private`, commit `private`, approval `owner`, sandbox `true`)"
     )]
     Origin,
 }

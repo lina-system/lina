@@ -1052,3 +1052,196 @@ async fn an_unverified_run_shows_the_proof_that_is_missing_and_never_the_worker_
         assert_eq!(item(&core, task.0).await["task"]["runs"][0]["line"], line);
     }
 }
+
+#[tokio::test]
+async fn a_follow_up_after_a_rejected_private_kit_run_keeps_its_pinned_version() {
+    use lina_core::goals::private_kits::{self, Approval, CandidateDraft, RunKitPin};
+    use lina_core::goals::run_skills::{Skill, SkillFile};
+
+    let (db, s) = store("verify_private_follow_up").await;
+    let (machine, _) = join_machine(&s, "box", &["lina-engine"], &[]).await;
+    let home = temp_dir("verify-private-follow-up");
+    // Seed a bundled skills folder so the test catches accidental overwrites of task.needs.skills.
+    fs::create_dir_all(home.join("skills/bundled")).unwrap();
+    fs::write(home.join("skills/bundled/SKILL.md"), "# Bundled\n").unwrap();
+
+    let alpha = AgentId::new("alpha");
+    let yaml = "kind: follow-kit\n\
+        skills: {entry: [workflow], listed: [], on_request: [], never: []}\n\
+        tools: [read]\n\
+        machine: {}\n\
+        outbound: []\n\
+        secrets: []\n\
+        spend_limit: none\n\
+        paid_tools: []\n\
+        ask_first: []\n\
+        checks: {proof: [{rerun: workflow/scripts/check.mjs}], judged: []}\n\
+        result: {artifacts: [out.txt]}\n\
+        origin: {source: private, commit: private, approval: owner, sandbox: true}\n";
+    let check_mjs = "import fs from 'node:fs';\n\
+        const ok = fs.existsSync('out.txt') && fs.readFileSync('out.txt', 'utf8').trim() === 'good';\n\
+        process.stdout.write(JSON.stringify({ result: ok ? 'passed' : 'failed', problems: ok ? [] : ['bad output'] }));\n\
+        process.exit(ok ? 0 : 1);\n";
+    let make_skills = |note: &str| {
+        vec![Skill {
+            name: "workflow".to_owned(),
+            files: vec![
+                SkillFile {
+                    path: "SKILL.md".to_owned(),
+                    executable: false,
+                    content: format!("---\nname: workflow\n---\n# Workflow\n{note}\n").into_bytes(),
+                },
+                SkillFile {
+                    path: "scripts/check.mjs".to_owned(),
+                    executable: false,
+                    content: check_mjs.as_bytes().to_vec(),
+                },
+            ],
+        }]
+    };
+    let v1_skills = make_skills("v1");
+    let v2_skills = make_skills("v2");
+    let v1 = s
+        .scoped(&alpha, async |tx| {
+            Ok(private_kits::create_kit(tx, "follow-kit", yaml, &v1_skills)
+                .await
+                .unwrap())
+        })
+        .await
+        .unwrap();
+
+    let mut spec = new_task("Follow up private kit", other());
+    spec.done_when = r#"{"nonempty_files":["out.txt"]}"#.into();
+    spec.brief = "Produce out.txt".into();
+    spec.tool = Some("lina-engine".into());
+    let (_, _, tasks) = open_goal(&s, "alpha", "private", "do it", &[spec]).await;
+    let task = tasks[0];
+    let run1 = shared(&s, async |tx| {
+        Ok(goals::run_queue(
+            tx,
+            task,
+            NewRun {
+                brief: "Produce out.txt",
+                started_by: StartedBy::Plan,
+                tool: Some("lina-engine"),
+            },
+        )
+        .await?
+        .unwrap())
+    })
+    .await;
+    let expected_pin = RunKitPin::Private {
+        kit_id: v1.kit_id,
+        version: 1,
+        content_hash: v1.content_hash.clone(),
+    };
+    let pin1 = s
+        .scoped(&alpha, async |tx| {
+            Ok(private_kits::pin_run(tx, run1, v1.kit_id, None)
+                .await
+                .unwrap())
+        })
+        .await
+        .unwrap();
+    assert_eq!(pin1, expected_pin);
+    let skills_before: Option<String> = q1(
+        &s,
+        "SELECT needs->>'skills' FROM goals.tasks WHERE task_id = $1",
+        &[&task.0],
+    )
+    .await;
+
+    // Promote v2 before run1 is rejected so the follow-up must keep v1, not drift to active v2 or bundled.
+    let cand = s
+        .scoped(&alpha, async |tx| {
+            Ok(private_kits::draft_candidate(
+                tx,
+                CandidateDraft {
+                    kit_id: v1.kit_id,
+                    base_version: 1,
+                    manifest_yaml: yaml,
+                    skills: &v2_skills,
+                    source_run_id: None,
+                    source_finding_id: None,
+                    learning_summary: "Upgrade to v2",
+                },
+            )
+            .await
+            .unwrap())
+        })
+        .await
+        .unwrap();
+    let fixture = std::collections::BTreeMap::from([("out.txt".to_owned(), b"good\n".to_vec())]);
+    let evidence = private_kits::verify_snapshot(
+        "follow-kit",
+        yaml,
+        &v2_skills,
+        &fixture,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(evidence.passed, "{evidence:?}");
+    let v2 = s
+        .scoped(&alpha, async |tx| {
+            assert!(
+                private_kits::record_verification(tx, cand.candidate_id, &evidence)
+                    .await
+                    .unwrap()
+            );
+            Ok(private_kits::approve_candidate(
+                tx,
+                cand.candidate_id,
+                Approval {
+                    explicit_user_approval: true,
+                    confirm_escalations: false,
+                },
+            )
+            .await
+            .unwrap())
+        })
+        .await
+        .unwrap();
+    assert_eq!(v2.version, 2);
+
+    let claimed = try_claim(&s, machine, "lina-engine").await.unwrap();
+    assert_eq!(claimed.run, run1);
+    assert!(
+        artifacts::keep(&s, &home, run1, claimed.claim, "out.txt", b"bad\n".to_vec())
+            .await
+            .unwrap()
+    );
+    end(
+        &s,
+        &claimed,
+        "result: done\nstands: done\nnext: none\nartifacts: out.txt\n\nBad output.\n",
+    )
+    .await;
+    let core = driver_home(&db, &Magpie::start(Vec::new()), &home);
+    wait_run_state(&s, run1, "rejected").await;
+
+    let fsql = "SELECT run_id FROM goals.runs WHERE task_id = $1 AND attempt = 2";
+    let run2 = RunId(
+        wait_id(
+            &s,
+            "the rejected private-kit run has no follow-up",
+            fsql,
+            task.0,
+        )
+        .await,
+    );
+    let pin2 = s
+        .scoped(&alpha, async |tx| {
+            Ok(private_kits::run_kit_pin(tx, run2).await.unwrap().unwrap())
+        })
+        .await
+        .unwrap();
+    assert_eq!(pin2, expected_pin);
+    let skills_after: Option<String> = q1(
+        &s,
+        "SELECT needs->>'skills' FROM goals.tasks WHERE task_id = $1",
+        &[&task.0],
+    )
+    .await;
+    assert_eq!(skills_after, skills_before);
+    drop(core);
+}

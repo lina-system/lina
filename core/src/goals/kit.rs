@@ -3,7 +3,7 @@
 
 pub mod image;
 pub mod operations;
-mod rerun;
+pub(crate) mod rerun;
 pub mod research;
 pub mod steps;
 
@@ -158,7 +158,7 @@ pub fn code(folder: &Folder, named: &[String]) -> Result<Kit, GatherError> {
 }
 
 /// The skills a kit with `lists` gives a task that names `named`, and the prompt its entry skills open with.
-fn assemble(
+pub(crate) fn assemble(
     lists: &kits::Skills,
     folder: &Folder,
     named: &[String],

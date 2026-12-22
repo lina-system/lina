@@ -1,5 +1,7 @@
 //! Integration and regression suite for unified intake (lina#58).
 
+#[path = "support/agent_consult.rs"]
+mod agent_consult;
 #[path = "support/agent_delivery.rs"]
 mod agent_delivery;
 #[path = "support/exchange.rs"]
