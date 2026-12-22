@@ -84,6 +84,13 @@ pub(crate) fn kit(folder: &Folder, task: Task, requested: &[String]) -> Result<K
     kit_with_config(folder, task, requested, None, None)
 }
 
+pub(crate) fn selected_kit(
+    task: Task,
+    requested: &[String],
+) -> Option<&'static crate::kits::Manifest> {
+    kit::selected(task, requested)
+}
+
 pub(crate) fn kit_with_config(
     folder: &Folder,
     task: Task,
@@ -91,22 +98,25 @@ pub(crate) fn kit_with_config(
     research: Option<&kit::research::Config>,
     operations: Option<&kit::operations::Config>,
 ) -> Result<Kit, GatherError> {
-    if task == Task::Code {
-        return kit::code(folder, requested);
-    }
-    if kit::research::asked(requested) {
-        let cfg = match research {
-            Some(cfg) => cfg,
-            None => kit::research::Config::sample(),
+    if let Some(selected) = kit::selected(task, requested) {
+        return match selected.kind.as_str() {
+            "code" => kit::code(folder, requested),
+            "research" => {
+                let cfg = match research {
+                    Some(cfg) => cfg,
+                    None => kit::research::Config::sample(),
+                };
+                kit::research::research(folder, requested, cfg)
+            }
+            "operations" => {
+                let cfg = match operations {
+                    Some(cfg) => cfg,
+                    None => kit::operations::Config::sample(),
+                };
+                kit::operations::operations(folder, requested, cfg)
+            }
+            _ => kit::from_manifest(selected, folder, requested),
         };
-        return kit::research::research(folder, requested, cfg);
-    }
-    if kit::operations::asked(requested) {
-        let cfg = match operations {
-            Some(cfg) => cfg,
-            None => kit::operations::Config::sample(),
-        };
-        return kit::operations::operations(folder, requested, cfg);
     }
     let mut selected: Vec<_> = folder
         .names()
@@ -114,13 +124,7 @@ pub(crate) fn kit_with_config(
         .map(str::to_owned)
         .collect();
     selected.extend_from_slice(requested);
-    let skills = folder.gather(&selected, |name, _| {
-        !matches!(
-            name,
-            "which-skill" | "automate-me" | "ketchup-video" | "recall" | "reflect"
-        ) && (!matches!(name, "arena" | "swarm" | "interrogate")
-            || requested.iter().any(|s| s == name))
-    })?;
+    let skills = folder.gather(&selected, |name, _| kit::other_allows(name, requested))?;
     Ok(Kit {
         skills,
         agents: Vec::new(),
@@ -379,6 +383,159 @@ mod tests {
         ));
         let other = kit(&folder, Task::Other, &["tdd".into()]).unwrap();
         assert!(other.prompt.is_empty() && other.skills.skills.iter().any(|s| s.name == "tdd"));
+    }
+
+    #[test]
+    fn every_bundled_kit_selects_its_entry_and_generic_tasks_acquire_no_specialized_kit() {
+        let folder =
+            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills")).unwrap();
+        let all_entries: std::collections::BTreeSet<&str> = crate::kits::bundled()
+            .iter()
+            .flat_map(|k| k.skills.entry.iter().map(crate::kits::Name::as_str))
+            .collect();
+        struct KitCase<'a> {
+            kind: &'a str,
+            task: Task,
+            requested: &'a [&'a str],
+            expected: &'a [&'a str],
+            prompt_mark: &'a str,
+        }
+        let cases = [
+            KitCase {
+                kind: "code",
+                task: Task::Code,
+                requested: &[],
+                expected: &["follow-playbook"],
+                prompt_mark: "# Follow a playbook",
+            },
+            KitCase {
+                kind: "research",
+                task: Task::Other,
+                requested: &["research-report"],
+                expected: &["factchk", "research-report", "sourcechk"],
+                prompt_mark: "Answer a research question",
+            },
+            KitCase {
+                kind: "operations",
+                task: Task::Other,
+                requested: &["operations-change"],
+                expected: &[
+                    "blast-radius",
+                    "operations-change",
+                    "operations-health",
+                    "principle-make-operations-idempotent",
+                    "principle-prove-it-works",
+                ],
+                prompt_mark: "Change a running service and prove it came back",
+            },
+            KitCase {
+                kind: "image",
+                task: Task::Other,
+                requested: &["image-generate"],
+                expected: &["image-generate", "image-judge", "image-rent-gpu"],
+                prompt_mark: "# Generate the images",
+            },
+            KitCase {
+                kind: "transcribe",
+                task: Task::Other,
+                requested: &["transcribe"],
+                expected: &["transcribe"],
+                prompt_mark: "Turn every recording a task hands over into text",
+            },
+        ];
+        for KitCase {
+            kind,
+            task,
+            requested,
+            expected,
+            prompt_mark,
+        } in cases
+        {
+            let requested: Vec<String> = requested.iter().map(|s| (*s).to_owned()).collect();
+            let got = kit(&folder, task, &requested).unwrap();
+            let names: Vec<&str> = got.skills.skills.iter().map(|s| s.name.as_str()).collect();
+            assert!(
+                got.prompt.contains(prompt_mark),
+                "{kind} prompt missing {prompt_mark:?}: {}",
+                got.prompt
+            );
+            if kind == "code" {
+                for entry in expected {
+                    assert!(names.contains(entry), "code missing {entry}");
+                }
+            } else {
+                let mut sorted = names.clone();
+                sorted.sort_unstable();
+                assert_eq!(sorted, expected, "{kind}");
+            }
+            let own_entries: std::collections::BTreeSet<&str> = crate::kits::bundled()
+                .iter()
+                .find(|k| k.kind.as_str() == kind)
+                .unwrap()
+                .skills
+                .entry
+                .iter()
+                .map(crate::kits::Name::as_str)
+                .collect();
+            for other_entry in all_entries.difference(&own_entries) {
+                assert!(
+                    !names.contains(other_entry),
+                    "{kind} leaked unrelated entry skill {other_entry}"
+                );
+            }
+        }
+        // Selecting image via any of its entry skills refuses unrelated skills and other kits.
+        for asked in ["image-generate", "image-rent-gpu", "image-judge"] {
+            assert!(matches!(
+                kit(&folder, Task::Other, &[asked.into(), "tdd".into()]),
+                Err(GatherError::Role(name)) if name == "tdd"
+            ));
+            assert!(matches!(
+                kit(&folder, Task::Other, &[asked.into(), "transcribe".into()]),
+                Err(GatherError::Role(name)) if name == "transcribe"
+            ));
+        }
+        // Selecting transcribe refuses unrelated skills and other kits.
+        assert!(matches!(
+            kit(&folder, Task::Other, &["transcribe".into(), "tdd".into()]),
+            Err(GatherError::Role(name)) if name == "tdd"
+        ));
+        // A generic task gets no specialized kit or entry skill, even via related_skills.
+        let generic = kit(&folder, Task::Other, &[]).unwrap();
+        assert!(generic.prompt.is_empty());
+        for entry in &all_entries {
+            assert!(
+                !generic.skills.skills.iter().any(|s| s.name == *entry),
+                "generic task acquired entry skill {entry}"
+            );
+        }
+        let root =
+            std::env::temp_dir().join(format!("lina-other-{}", uuid::Uuid::new_v4().simple()));
+        let write = |skill: &str, text: &str| {
+            std::fs::create_dir_all(root.join(skill)).unwrap();
+            std::fs::write(root.join(skill).join("SKILL.md"), text).unwrap();
+        };
+        write(
+            "plain",
+            "---\nmetadata:\n  hermes:\n    related_skills: [transcribe]\n---\n",
+        );
+        write("transcribe", "# Transcribe\n");
+        let leaked = kit(
+            &Folder::read(&root).unwrap(),
+            Task::Other,
+            &["plain".into()],
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(
+            matches!(leaked, Err(GatherError::Role(ref name)) if name == "transcribe"),
+            "generic task leaked transcribe via related_skills: {:?}",
+            leaked.map(|k| k
+                .skills
+                .skills
+                .into_iter()
+                .map(|s| s.name)
+                .collect::<Vec<_>>())
+        );
     }
 
     #[test]

@@ -175,7 +175,7 @@ impl Library {
                 .map(|name| (*name).to_owned())
                 .collect()
         } else {
-            if kind != OTHER || kit::research::asked(opened) || kit::operations::asked(opened) {
+            if kind != OTHER || kit::selected(Task::Other, opened).is_some() {
                 return None;
             }
             // No manifest covers this case. Use the worker's own selection and dependency checks.
@@ -489,6 +489,8 @@ mod tests {
             (OTHER, Task::Other, &["operations-health"]),
             ("operations", Task::Other, &["operations-change"]),
             ("research", Task::Other, &["research-report"]),
+            ("image", Task::Other, &["image-generate"]),
+            ("transcribe", Task::Other, &["transcribe"]),
         ] {
             let named: Vec<String> = named.iter().map(|name| (*name).to_owned()).collect();
             let offer = library.offer(kind, &named, kits::bundled()).unwrap();

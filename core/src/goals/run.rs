@@ -167,7 +167,7 @@ pub(crate) fn pin_allows_claim(run: &str, task: &str, node: &str) -> String {
 }
 
 const WITH_SKILLS: &str = "SELECT r.run_id, t.task_id, t.skills, t.needs, t.tool,
-        r.limit_waited > interval '0'
+        r.limit_waited > interval '0', t.kind = 'code'
     FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.state = 'queued' AND cardinality(t.skills) > 0";
 const NEEDS_SET: &str = "UPDATE goals.tasks t SET needs = $2
     FROM (SELECT needs FROM goals.tasks WHERE task_id = $1) AS was
@@ -475,6 +475,7 @@ pub struct WithSkills {
     pub tool: Option<String>,
     /// A resumed run must keep the skills it started with.
     pub resumes: bool,
+    pub code: bool,
 }
 
 pub enum Wait<'a> {
@@ -1329,6 +1330,7 @@ pub async fn runs_with_skills(tx: &Transaction<'_>) -> Result<Vec<WithSkills>, S
         needs: row.get::<_, Json<TaskNeeds>>(3).0,
         tool: row.get(4),
         resumes: row.get(5),
+        code: row.get(6),
     })
     .await
 }
