@@ -425,6 +425,21 @@ impl PrivateChecking {
         };
         let present: std::collections::BTreeSet<&str> =
             self.uploads.iter().map(|(name, _)| name.as_str()).collect();
+        let missing_artifacts = || -> Option<String> {
+            let missing: Vec<&str> = manifest
+                .result
+                .artifacts
+                .iter()
+                .map(|n| n.as_str())
+                .filter(|name| !present.contains(*name))
+                .collect();
+            (!missing.is_empty()).then(|| {
+                format!(
+                    "{ended}: private kit missing declared artifact(s): {}",
+                    missing.join(", ")
+                )
+            })
+        };
         let mut uploaded: Option<BTreeMap<String, Vec<u8>>> = None;
         let mut ran_proof = false;
         let mut passed_notes = Vec::new();
@@ -437,18 +452,8 @@ impl PrivateChecking {
                     )));
                 }
                 Proof::Artifacts => {
-                    let missing: Vec<&str> = manifest
-                        .result
-                        .artifacts
-                        .iter()
-                        .map(|n| n.as_str())
-                        .filter(|name| !present.contains(*name))
-                        .collect();
-                    if !missing.is_empty() {
-                        return Ok(Found::Rejected(format!(
-                            "{ended}: private kit missing declared artifact(s): {}",
-                            missing.join(", ")
-                        )));
+                    if let Some(reason) = missing_artifacts() {
+                        return Ok(Found::Rejected(reason));
                     }
                     ran_proof = true;
                     passed_notes.push("artifacts".to_owned());
@@ -460,6 +465,9 @@ impl PrivateChecking {
                             script.as_str()
                         )));
                     };
+                    if let Some(reason) = missing_artifacts() {
+                        return Ok(Found::Rejected(reason));
+                    }
                     if uploaded.is_none() {
                         let mut loaded = BTreeMap::new();
                         for (name, artifact) in &self.uploads {

@@ -1161,6 +1161,35 @@ async fn verify_runs_pinned_private_kit_proofs_before_accepting_completed_runs()
         "{large_rerun_cause}"
     );
 
+    // Rerun-only private kits must still require every declared result.artifacts entry before running the script.
+    let rerun_only_manifest = manifest(
+        "rerun-only-kit",
+        "read",
+        "",
+        "",
+        "none",
+        "",
+        "{rerun: workflow/scripts/check.mjs}",
+    )
+    .replace("[out.txt]", "[out.txt, evidence.json]");
+    let rerun_only_kit = store
+        .scoped(&alpha, async |tx| {
+            Ok(
+                private_kits::create_kit(tx, "rerun-only-kit", &rerun_only_manifest, &skills)
+                    .await
+                    .unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+    let (missing_state, missing_cause) =
+        run_large_case(rerun_only_kit.kit_id, "Rerun missing artifact").await;
+    assert_eq!(missing_state, "rejected", "{missing_cause}");
+    assert!(
+        missing_cause.contains("missing declared artifact(s): evidence.json"),
+        "{missing_cause}"
+    );
+
     let _ = std::fs::remove_dir_all(&home);
 }
 
