@@ -14,6 +14,7 @@ use crate::store::{Store, StoreError};
 
 mod external;
 mod required;
+mod tests_diff;
 
 /// The commits the checks look at, fetched from the forge into one scratch repository.
 struct Work {
@@ -27,10 +28,15 @@ struct Work {
 const BASE_REF: &str = "refs/lina/base";
 const BRANCH_REF: &str = "refs/lina/branch";
 
+pub(crate) struct ReviewDiff {
+    pub diff: Vec<u8>,
+    pub changed_tests: Vec<goals::ChangedTest>,
+}
+
 pub(crate) async fn review_diff(
     forge: &Git,
     diff: &goals::run_after::Diff,
-) -> Result<Vec<u8>, ForgeError> {
+) -> Result<ReviewDiff, ForgeError> {
     let scratch = ScratchDir::new(&forge.scratch).await?;
     let listed = forge.branches(&diff.repo).await?;
     let dir = listed.scratch_repository(&scratch.0).await?;
@@ -41,7 +47,6 @@ pub(crate) async fn review_diff(
             "fetch",
             "--quiet",
             "--no-tags",
-            "--depth=1",
             "--",
             &url,
             &diff.base,
@@ -49,7 +54,7 @@ pub(crate) async fn review_diff(
         ],
     )
     .await?;
-    git(
+    let bytes = git(
         &dir,
         &[
             "diff",
@@ -60,7 +65,238 @@ pub(crate) async fn review_diff(
             "--",
         ],
     )
+    .await?;
+    let changed_tests =
+        changed_tests_between(&dir, &diff.base, &diff.head, diff.result.as_deref()).await;
+    Ok(ReviewDiff {
+        diff: bytes,
+        changed_tests,
+    })
+}
+
+const MAX_TEST_BLOB_BYTES: usize = 2 * 1024 * 1024;
+
+async fn read_blob(dir: &Path, commit: &str, path: &str) -> Option<String> {
+    let spec = format!("{commit}:{path}");
+    let bytes = git(dir, &["cat-file", "blob", &spec]).await.ok()?;
+    if bytes.len() > MAX_TEST_BLOB_BYTES || bytes.contains(&0) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn changed_tests_between(
+    dir: &Path,
+    base_ref: &str,
+    head: &str,
+    run_result: Option<&str>,
+) -> Vec<goals::ChangedTest> {
+    let Ok(since) = line(dir, &["merge-base", base_ref, head]).await else {
+        return Vec::new();
+    };
+    let Ok(raw) = git(
+        dir,
+        &["diff", "--no-renames", "--name-status", "-z", &since, head],
+    )
     .await
+    else {
+        return Vec::new();
+    };
+    let mut parts = raw.split(|&b| b == 0).filter(|p| !p.is_empty());
+    let mut items = Vec::new();
+    while let (Some(status), Some(path_bytes)) = (parts.next(), parts.next()) {
+        let status = String::from_utf8_lossy(status);
+        if status.starts_with('A') {
+            continue;
+        }
+        let path = String::from_utf8_lossy(path_bytes);
+        if !tests_diff::is_test_source(&path) {
+            continue;
+        }
+        let Some(base_text) = read_blob(dir, &since, &path).await else {
+            continue;
+        };
+        let head_text = if status.starts_with('D') {
+            String::new()
+        } else {
+            let Some(text) = read_blob(dir, head, &path).await else {
+                continue;
+            };
+            text
+        };
+        items.extend(tests_diff::diff_file(
+            &path, &base_text, &head_text, run_result,
+        ));
+    }
+    items
+}
+
+fn normalized_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+fn contains_lines(file: &str, needle: &[&str]) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let haystack = normalized_lines(file);
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+fn location_path(location: &str) -> Option<&str> {
+    let trimmed = location.trim();
+    let without_anchor = trimmed.split('#').next().unwrap_or(trimmed);
+    let mut path = without_anchor;
+    while let Some((prefix, suffix)) = path.rsplit_once(':') {
+        if !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) {
+            path = prefix;
+        } else {
+            break;
+        }
+    }
+    if path.is_empty() || path.starts_with('/') || path.split('/').any(|part| part == "..") {
+        return None;
+    }
+    Some(path)
+}
+
+async fn evidence_holds(
+    dir: &Path,
+    merge_base: &str,
+    head: &str,
+    location: &str,
+    evidence: &goals::BaseEvidence,
+) -> bool {
+    if merge_base == head {
+        return false;
+    }
+    match evidence {
+        goals::BaseEvidence::Check {
+            merge_base: eb,
+            head: eh,
+            check,
+            base_failure,
+            head_failure,
+        } => {
+            goals::branch::commit(eb)
+                && goals::branch::commit(eh)
+                && eb == merge_base
+                && eh == head
+                && !check.trim().is_empty()
+                && {
+                    let base_norm = normalized_lines(base_failure);
+                    !base_norm.is_empty() && base_norm == normalized_lines(head_failure)
+                }
+        }
+        goals::BaseEvidence::Quote {
+            merge_base: eb,
+            head: eh,
+            base_lines,
+            head_lines,
+        } => {
+            if !goals::branch::commit(eb)
+                || !goals::branch::commit(eh)
+                || eb != merge_base
+                || eh != head
+            {
+                return false;
+            }
+            let base_norm = normalized_lines(base_lines);
+            if base_norm.is_empty() || base_norm != normalized_lines(head_lines) {
+                return false;
+            }
+            let Some(path) = location_path(location) else {
+                return false;
+            };
+            let (Some(base_file), Some(head_file)) = (
+                read_blob(dir, merge_base, path).await,
+                read_blob(dir, head, path).await,
+            ) else {
+                return false;
+            };
+            contains_lines(&base_file, &base_norm) && contains_lines(&head_file, &base_norm)
+        }
+    }
+}
+
+async fn fetch_merge_base(
+    forge: &Git,
+    repo: &str,
+    base: &str,
+    head: &str,
+) -> Result<(ScratchDir, PathBuf, Option<String>), ForgeError> {
+    let scratch = ScratchDir::new(&forge.scratch).await?;
+    let listed = forge.branches(repo).await?;
+    let dir = listed.scratch_repository(&scratch.0).await?;
+    let url = forge.url(repo);
+    let (base_fetch, base_ref) = if goals::branch::commit(base) {
+        (base.to_owned(), base.to_owned())
+    } else {
+        (
+            format!("+refs/heads/{base}:{BASE_REF}"),
+            BASE_REF.to_owned(),
+        )
+    };
+    git(
+        &dir,
+        &[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--",
+            &url,
+            &base_fetch,
+            head,
+        ],
+    )
+    .await?;
+    let merge_base = line(&dir, &["merge-base", &base_ref, head]).await.ok();
+    Ok((scratch, dir, merge_base))
+}
+
+/// Checks each finding marked `already_present` against the real merge base on the Forge.
+/// Any finding without matching check failure or quoted lines present at both commits is
+/// marked `unsure` and kept unresolved.
+pub(crate) async fn verify_base_evidence(
+    forge: Option<&Git>,
+    repo: &str,
+    base: &str,
+    head: &str,
+    findings: &mut [goals::ForgeFinding],
+) {
+    if !findings.iter().any(|f| f.already_present == Some(true)) {
+        return;
+    }
+    let Some(forge) = forge else {
+        for f in findings.iter_mut() {
+            f.mark_unverified();
+        }
+        return;
+    };
+    let Ok((_scratch, dir, merge_base)) = fetch_merge_base(forge, repo, base, head).await else {
+        for f in findings.iter_mut() {
+            f.mark_unverified();
+        }
+        return;
+    };
+    for f in findings.iter_mut() {
+        if f.already_present != Some(true) {
+            f.mark_unverified();
+            continue;
+        }
+        let valid = match (&f.base_evidence, merge_base.as_deref()) {
+            (Some(evidence), Some(mb)) => {
+                evidence_holds(&dir, mb, head, &f.location, evidence).await
+            }
+            _ => false,
+        };
+        f.set_base_verdict(valid);
+    }
 }
 
 /// The checks of a pushed head, in the order they run. The first red one ends the run: a later check that cannot run
@@ -307,6 +543,17 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
                 red = Some(reason);
             }
             required::ResultSet::Green => (),
+        }
+    }
+    if red.is_none() && base_tip.is_some() {
+        let changed =
+            changed_tests_between(&work.dir, BASE_REF, &run.head, run.result.as_deref()).await;
+        if !changed.is_empty() {
+            checks.push(Checked {
+                name: goals::CHANGED_TESTS_CHECK.to_owned(),
+                passed: true,
+                detail: Some(serde_json::to_string(&changed).expect("changed tests serialize")),
+            });
         }
     }
     let found = code::checked_branch(run, red.as_deref());
@@ -690,5 +937,94 @@ mod tests {
             None,
             "checks of two bases"
         );
+    }
+
+    #[tokio::test]
+    async fn review_diff_includes_changed_tests_and_omits_new_tests() {
+        use std::process::Command;
+
+        let root =
+            std::env::temp_dir().join(format!("lina-review-diff-{}", Uuid::new_v4().simple()));
+        let forge_dir = root.join("forge");
+        let work = root.join("work");
+        std::fs::create_dir_all(&forge_dir).unwrap();
+        let run_git = |dir: &Path, args: &[&str]| -> String {
+            let out = Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        run_git(
+            &forge_dir,
+            &[
+                "init",
+                "--quiet",
+                "--bare",
+                "--initial-branch=main",
+                "repo.git",
+            ],
+        );
+        run_git(
+            &root,
+            &[
+                "clone",
+                "--quiet",
+                &forge_dir.join("repo.git").display().to_string(),
+                "work",
+            ],
+        );
+        run_git(&work, &["checkout", "--quiet", "-B", "main"]);
+        std::fs::write(
+            work.join("math.rs"),
+            "#[test]\nfn old_one() {\n    assert_eq!(1, 1);\n}\n",
+        )
+        .unwrap();
+        run_git(&work, &["add", "--all"]);
+        run_git(&work, &["commit", "--quiet", "-m", "base"]);
+        run_git(&work, &["push", "--quiet", "origin", "main"]);
+        let base = run_git(&work, &["rev-parse", "HEAD"]);
+        std::fs::write(
+            work.join("math.rs"),
+            "#[test]\nfn old_one() {\n    assert_eq!(1, 2);\n}\n#[test]\nfn added_one() {\n    assert_eq!(2, 2);\n}\n",
+        )
+        .unwrap();
+        run_git(&work, &["add", "--all"]);
+        run_git(&work, &["commit", "--quiet", "-m", "head"]);
+        run_git(
+            &work,
+            &["push", "--quiet", "origin", "HEAD:refs/heads/lina/1"],
+        );
+        let head = run_git(&work, &["rev-parse", "HEAD"]);
+        let forge = Git::new(
+            &format!("file://{}/{{repo}}.git", forge_dir.display()),
+            &root.join("home"),
+        );
+        let diff = goals::run_after::Diff {
+            task: 1,
+            repo: "repo".into(),
+            base,
+            head,
+            result: Some("old_one: expected 2 now.".into()),
+        };
+        let reviewed = review_diff(&forge, &diff).await.unwrap();
+        assert_eq!(reviewed.changed_tests.len(), 1);
+        assert_eq!(
+            reviewed.changed_tests[0].change,
+            goals::TestChangeKind::ExpectationChanged
+        );
+        assert_eq!(reviewed.changed_tests[0].test, "old_one");
+        assert_eq!(
+            reviewed.changed_tests[0].reason.as_deref(),
+            Some("old_one: expected 2 now.")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

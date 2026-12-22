@@ -14,6 +14,7 @@ pub(crate) mod desk_notice;
 pub mod failure;
 pub mod figures;
 pub(crate) mod frames;
+pub(crate) mod goals;
 pub(crate) mod history;
 pub(crate) mod input;
 pub mod kept;
@@ -27,11 +28,13 @@ pub(crate) mod picture;
 pub mod point;
 pub mod presend;
 pub mod queries;
+mod questions;
 pub(crate) mod records;
 pub(crate) mod references;
 pub(crate) mod repeats;
 pub mod request_parts;
 pub(crate) mod routes;
+pub mod routing;
 pub(crate) mod run;
 pub(crate) mod running;
 pub(crate) mod shells;
@@ -77,9 +80,9 @@ const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_
      FROM world.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
 const CREATE_CONVERSATION: &str =
     "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
-     VALUES ($1, $2, 'app', $3, $4) ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING";
-const CONVERSATION: &str =
-    "SELECT conversation_id FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'";
+     VALUES ($1, $2, 'app', $3, $4) ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING";
+const CONVERSATION: &str = "SELECT conversation_id FROM talk.conversations
+     WHERE agent_id = $1 AND kind = 'app' AND holder = public.lina_current_person()";
 /// Serializes turn `seq` order with commit order within a conversation.
 const LOCK_CONVERSATION: &str =
     "SELECT conversation_id FROM talk.conversations WHERE conversation_id = $1 FOR UPDATE";
@@ -168,6 +171,17 @@ pub(crate) enum Kind {
     Goal,
 }
 
+/// How `talk::run` launches a turn. Goal turns start from the digest `goals` hands them,
+/// replay no stored session lines, and never run conversation compaction.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Mode {
+    #[default]
+    App,
+    Goal {
+        digest: String,
+    },
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Target {
     pub(crate) conversation: Option<Uuid>,
@@ -191,6 +205,7 @@ pub struct Turn {
     pub(crate) reset_for: Option<String>,
     pub content: String,
     pub(crate) routine: bool,
+    pub(crate) mode: Mode,
 }
 
 impl Turn {
@@ -226,12 +241,19 @@ impl Turn {
             reset_for: None,
             content,
             routine,
+            mode: Mode::App,
         }
     }
 
     #[cfg(feature = "test-tools")]
     pub fn test_with_reset_for(mut self, message: String) -> Self {
         self.reset_for = Some(message);
+        self
+    }
+
+    #[cfg(feature = "test-tools")]
+    pub fn test_with_goal_digest(mut self, digest: String) -> Self {
+        self.mode = Mode::Goal { digest };
         self
     }
 
@@ -245,6 +267,7 @@ impl Turn {
             reset_for: self.reset_for.clone(),
             content: self.content.clone(),
             routine: self.routine,
+            mode: self.mode.clone(),
         }
     }
 }
@@ -307,17 +330,6 @@ pub(crate) async fn last_past_limits(
         at_known_limit!("t")
     );
     Ok(tx.query_one(PAST, &[&conversation]).await?.get(0))
-}
-
-/// The turn of message `{message}` in `{conversation}` has completed. `{message}` is a SQL expression for the
-/// message id, and `{conversation}` is a bound parameter or expression for the conversation.
-pub(crate) fn turn_of_message_complete(message: &str, conversation: &str) -> String {
-    format!(
-        "EXISTS (SELECT FROM talk.messages m
-            JOIN talk.turns c ON c.turn_id = m.turn_id
-            WHERE m.message_id = {message}
-              AND c.conversation_id = {conversation} AND c.state = 'complete')"
-    )
 }
 
 pub(crate) fn uid(agent: &AgentId) -> String {
@@ -438,10 +450,19 @@ pub(crate) async fn app_conversation(
     agent: &AgentId,
     row: &Row,
 ) -> Result<Uuid, StoreError> {
+    app_conversation_with(tx, agent, row, briefing::Options::default()).await
+}
+
+pub(crate) async fn app_conversation_with(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+    briefing: briefing::Options,
+) -> Result<Uuid, StoreError> {
     if let Some(found) = tx.query_opt(CONVERSATION, &[&agent.as_str()]).await? {
         return Ok(found.get(0));
     }
-    let (system, rules) = system(tx, agent, row).await?;
+    let (system, rules) = system_with(tx, agent, row, briefing).await?;
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     tx.execute(
         CREATE_CONVERSATION,
@@ -451,13 +472,14 @@ pub(crate) async fn app_conversation(
     Ok(tx.query_one(CONVERSATION, &[&agent.as_str()]).await?.get(0))
 }
 
-pub(crate) async fn system(
+pub(crate) async fn system_with(
     tx: &Transaction<'_>,
     agent: &AgentId,
     row: &Row,
+    options: briefing::Options,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
     let tastes = crate::world::tastes::frozen_block(tx).await?;
-    system_with_tastes(tx, agent, row, tastes.as_deref()).await
+    system_with_tastes(tx, agent, row, tastes.as_deref(), options).await
 }
 
 async fn system_with_tastes(
@@ -465,16 +487,22 @@ async fn system_with_tastes(
     agent: &AgentId,
     row: &Row,
     tastes: Option<&str>,
+    options: briefing::Options,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
-    let rendered = briefing::render(tx, agent).await?;
+    let rendered = if options.place == briefing::Place::None {
+        briefing::Briefing::default()
+    } else {
+        briefing::render_with(tx, agent, options.caps).await?
+    };
     let others = others(tx, agent).await?;
-    let mut text = prompt::system(
+    let mut text = prompt::system_with_briefing(
         agent.as_str(),
         row.get("display_name"),
         row.get("specialty"),
         row.get("persona"),
         &rendered,
         &others,
+        options.place,
     );
     if let Some(tastes) = tastes
         && !tastes.is_empty()
@@ -583,6 +611,7 @@ pub(crate) async fn queue_turn_with_model(
         reset_for: None,
         content: String::new(),
         routine: false,
+        mode: Mode::App,
     })
 }
 
@@ -829,7 +858,7 @@ async fn seen_in(tx: &Transaction<'_>, agent: &AgentId, id: Uuid) -> Result<Seen
     })
 }
 
-/// Admits an owner turn, settling the open questions of its conversation with the words of `input` (crate::permissions::ask::todo::heard).
+/// Admits an owner turn, settling the open questions of its conversation with the words of `input` (crate::talk::questions::heard).
 pub(crate) async fn admit(
     store: &Store,
     agent: &AgentId,
@@ -838,6 +867,27 @@ pub(crate) async fn admit(
     input: &Input,
     retry_of: Option<Uuid>,
 ) -> Result<Admission, StoreError> {
+    admit_with(
+        store,
+        agent,
+        target,
+        id,
+        input,
+        retry_of,
+        briefing::Options::default(),
+    )
+    .await
+}
+
+pub(crate) async fn admit_with(
+    store: &Store,
+    agent: &AgentId,
+    target: Target,
+    id: Uuid,
+    input: &Input,
+    retry_of: Option<Uuid>,
+    briefing: briefing::Options,
+) -> Result<Admission, StoreError> {
     store
         .scoped(agent, async |tx| {
             let Some(row) = self::agent(tx, agent).await? else {
@@ -845,7 +895,7 @@ pub(crate) async fn admit(
             };
             let conversation = match target.conversation {
                 Some(c) => c,
-                None => app_conversation(tx, agent, &row).await?,
+                None => app_conversation_with(tx, agent, &row, briefing).await?,
             };
             let retried = match retry_of {
                 Some(earlier) => {
@@ -866,31 +916,37 @@ pub(crate) async fn admit(
                 }
                 None => None,
             };
-            if let Some(destination) = target.direct_goal && !goal::lock_destination(tx, destination, conversation).await? {
-                return Ok(Admission::UnavailableGoal);
-            }
-            let mut native = pointing(target.item);
-            if let Some(source) = &input.source {
-                // Take the goal writers' lock before checking the destination. A source instruction never answers a card.
-                tx.execute(crate::events::LOCK, &[]).await?;
-                let Some(destination) = goal::of_conversation(tx, conversation).await? else {
-                    return Ok(Admission::UnavailableGoal);
-                };
-                if destination.state != "open" || destination.agent != *agent || Some(destination.id.0) != target.item {
-                    return Ok(Admission::UnavailableGoal);
-                }
-                native.get_or_insert_with(|| json!({}))["desk_source"] = json!(source);
-                let turn = goal::admit_words(tx, &destination, &row, id, input, native).await?;
-                insert_note(tx, &turn, "The person attached a saved Desk source. Workers on tasks added this turn receive it separately if allowed. Do not assume they used it.", json!({"note": {"source_attached": true}})).await?;
-                return Ok(Admission::Admitted(turn));
-            }
+            let native = match goal::receive_owner_input(
+                tx,
+                agent,
+                &row,
+                conversation,
+                target.item,
+                target.direct_goal,
+                id,
+                input,
+                pointing(target.item),
+            )
+            .await?
+            {
+                goal::Received::Admitted(turn) => return Ok(Admission::Admitted(turn)),
+                goal::Received::Unavailable => return Ok(Admission::UnavailableGoal),
+                goal::Received::Continue(native) => native,
+            };
+            let mut native = native;
             if let Some(earlier) = retried {
                 native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
             }
-            if target.clarification && let Some(item) = target.item {
+            if target.clarification
+                && let Some(item) = target.item
+            {
                 let open = crate::goals::todo_lock_reply(
-                    tx, crate::goals::TodoId(item), agent, &todo::prefix(conversation),
-                ).await?;
+                    tx,
+                    crate::goals::TodoId(item),
+                    agent,
+                    &todo::prefix(conversation),
+                )
+                .await?;
                 match seen_in(tx, agent, id).await? {
                     Seen::Owner => return Ok(Admission::Duplicate),
                     Seen::Other => return Ok(Admission::IdInUse),
@@ -932,7 +988,7 @@ pub(crate) async fn admit_owner_turn(
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let reply = item.and_then(|_| input.view_reply());
-    let (went, answered) = todo::heard(
+    let (went, answered) = questions::heard(
         tx,
         conversation,
         item,
@@ -961,7 +1017,7 @@ pub(crate) async fn admit_owner_turn(
         Some(goal) => goal::admit_words(tx, &goal, row, id, input, native).await?,
         None => queue(tx, agent, row, conversation, id, Said::Owner(input), native).await?,
     };
-    if let Some(note) = todo::went_ahead_note(&went) {
+    if let Some(note) = questions::went_ahead_note(&went) {
         let ids: Vec<Uuid> = went.iter().map(|w| w.todo.0).collect();
         insert_note(tx, &turn, &note, json!({"went_ahead": ids})).await?;
     }
@@ -1000,12 +1056,49 @@ pub(crate) async fn pending_routines(
             reset_for: None,
             content: row.get(3),
             routine: true,
+            mode: Mode::App,
         })
         .collect())
 }
 
 pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {
     Ok(tx.execute(START_TURN, &[&turn.id]).await? == 1)
+}
+
+const PAGE_OPEN_BOUND: &str = "INSERT INTO talk.page_open_bounds
+        (conversation_id, turn_id, call_id, agent_id, page_slug, compiled_chars, entry_starts)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
+    ON CONFLICT (conversation_id, turn_id, call_id)
+    DO UPDATE SET page_slug = EXCLUDED.page_slug, compiled_chars = EXCLUDED.compiled_chars, entry_starts = EXCLUDED.entry_starts";
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "maps straight onto the columns of talk.page_open_bounds"
+)]
+pub(crate) async fn record_page_open_bound(
+    tx: &Transaction<'_>,
+    conversation: &str,
+    turn_id: Uuid,
+    call_id: &str,
+    agent: &AgentId,
+    page_slug: &str,
+    compiled_chars: i32,
+    entry_starts: &[i32],
+) -> Result<(), StoreError> {
+    tx.execute(
+        PAGE_OPEN_BOUND,
+        &[
+            &conversation,
+            &turn_id,
+            &call_id,
+            &agent.as_str(),
+            &page_slug,
+            &compiled_chars,
+            &entry_starts,
+        ],
+    )
+    .await?;
+    Ok(())
 }
 
 pub(crate) async fn set_prompt_rules(
@@ -1021,16 +1114,20 @@ pub(crate) async fn set_prompt_rules(
 
 /// Refreshes the stored system prompt if the conversation has been idle longer than the prompt cache life
 /// or if any card line, compiled section, or rule in the stored briefing is no longer fresh (lina#95).
-pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
+pub(crate) async fn keep_prompt_with(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    options: briefing::Options,
+) -> Result<(), StoreError> {
     let life = model::CACHE_LIFE.as_secs_f64();
     let Some(stored) = tx.query_opt(PAUSED, &[&turn.conversation, &life]).await? else {
         if let Some(row) = tx.query_opt(STORED_PROMPT, &[&turn.conversation]).await? {
             let prompt: String = row.get(0);
-            if !briefing::fresh(tx, &turn.agent, &prompt).await? {
+            if !briefing::fresh_with(tx, &turn.agent, &prompt, options).await? {
                 if let Some(agent_row) = agent(tx, &turn.agent).await? {
                     let existing = crate::world::tastes::extract_frozen_block(&prompt);
                     let (new_system, rules) =
-                        system_with_tastes(tx, &turn.agent, &agent_row, existing).await?;
+                        system_with_tastes(tx, &turn.agent, &agent_row, existing, options).await?;
                     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
                     tx.execute(RENDERED, &[&turn.conversation, &new_system, &rules_json])
                         .await?;
@@ -1038,9 +1135,10 @@ pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(),
                 return Ok(());
             }
         }
-        if let Some(row) = tx
-            .query_opt(WARM_EMPTY_RULES, &[&turn.conversation])
-            .await?
+        if options.place != briefing::Place::None
+            && let Some(row) = tx
+                .query_opt(WARM_EMPTY_RULES, &[&turn.conversation])
+                .await?
         {
             let prompt: &str = row.get(0);
             let receipts = briefing::prompt_rule_receipts(tx, &turn.agent, prompt).await?;
@@ -1055,7 +1153,7 @@ pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(),
     };
     let old_prompt: &str = stored.get(0);
     let existing = crate::world::tastes::extract_frozen_block(old_prompt);
-    let (system, rules) = system_with_tastes(tx, &turn.agent, &row, existing).await?;
+    let (system, rules) = system_with_tastes(tx, &turn.agent, &row, existing, options).await?;
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     if system != old_prompt || rules_json != stored.get::<_, Value>(1) {
         tx.execute(RENDERED, &[&turn.conversation, &system, &rules_json])
@@ -1066,17 +1164,19 @@ pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(),
 
 /// Rechecks `stored` against live memory policy right before dispatch; on stale briefing, re-renders and
 /// stores the new system prompt in the same transaction.
-pub(crate) async fn refresh_prompt_if_stale(
+pub(crate) async fn refresh_prompt_if_stale_with(
     tx: &Transaction<'_>,
     turn: &Turn,
     stored: &str,
+    options: briefing::Options,
 ) -> Result<Option<(String, Vec<briefing::RuleReceipt>)>, StoreError> {
-    if briefing::fresh(tx, &turn.agent, stored).await? {
+    if briefing::fresh_with(tx, &turn.agent, stored, options).await? {
         return Ok(None);
     }
     let agent_row = required_agent(tx, &turn.agent).await?;
     let existing = crate::world::tastes::extract_frozen_block(stored);
-    let (new_system, rules) = system_with_tastes(tx, &turn.agent, &agent_row, existing).await?;
+    let (new_system, rules) =
+        system_with_tastes(tx, &turn.agent, &agent_row, existing, options).await?;
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     tx.execute(RENDERED, &[&turn.conversation, &new_system, &rules_json])
         .await?;
@@ -1229,6 +1329,7 @@ pub async fn test_assemble_open_prompt_with_slot(
         reset_for: None,
         content: String::new(),
         routine,
+        mode: Mode::App,
     };
     let kind = if is_goal { Kind::Goal } else { Kind::App };
     run::assemble_open_prompt(
@@ -1275,6 +1376,7 @@ pub async fn test_world_slot_changed(
         reset_for: None,
         content: String::new(),
         routine,
+        mode: Mode::App,
     };
     let kind = if is_goal { Kind::Goal } else { Kind::App };
     run::world_slot_changed(
@@ -1308,10 +1410,13 @@ pub async fn test_compact_place(
         reset_for: None,
         content: String::new(),
         routine: false,
+        mode: Mode::App,
     };
-    Ok(compact::place(tx, &turn, false)
-        .await?
-        .map(|(system, _, _)| system))
+    Ok(
+        compact::place(tx, &turn, false, briefing::Options::default())
+            .await?
+            .map(|(system, _, _)| system),
+    )
 }
 
 /// Test seam rendering a goal session prompt through `goals::session` for `agent`.
@@ -1321,7 +1426,9 @@ pub async fn test_app_system_prompt(
     agent: &AgentId,
 ) -> Result<String, StoreError> {
     let row = required_agent(tx, agent).await?;
-    Ok(system(tx, agent, &row).await?.0)
+    Ok(system_with(tx, agent, &row, briefing::Options::default())
+        .await?
+        .0)
 }
 
 #[cfg(feature = "test-tools")]
@@ -1339,7 +1446,7 @@ pub async fn test_keep_prompt(
         String::new(),
         false,
     );
-    keep_prompt(tx, &turn).await
+    keep_prompt_with(tx, &turn, briefing::Options::default()).await
 }
 
 #[cfg(feature = "test-tools")]
@@ -1358,9 +1465,11 @@ pub async fn test_refresh_prompt_if_stale(
         String::new(),
         false,
     );
-    Ok(refresh_prompt_if_stale(tx, &turn, stored)
-        .await?
-        .map(|(prompt, _)| prompt))
+    Ok(
+        refresh_prompt_if_stale_with(tx, &turn, stored, briefing::Options::default())
+            .await?
+            .map(|(prompt, _)| prompt),
+    )
 }
 
 #[cfg(feature = "test-tools")]
@@ -1399,6 +1508,7 @@ impl TestServices {
         Self(std::sync::Arc::new(crate::services::Services {
             app_tools: crate::services::AppTools::All,
             background: background::Background::default(),
+            briefing: briefing::Options::default(),
             embed: magpie.embedding(),
             forge: None,
             home,
@@ -1416,6 +1526,39 @@ impl TestServices {
             world_state: std::sync::Arc::new(crate::world::context::Disabled),
         }))
     }
+}
+
+/// Whether the owner sent a message targeting `goal` at or after `since` that belongs to or was delivered to `turn`.
+pub(crate) async fn owner_spoke_for_goal_turn(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    goal: Uuid,
+    conversation: Uuid,
+    turn: Uuid,
+    since: std::time::SystemTime,
+) -> Result<bool, StoreError> {
+    const SQL: &str = "SELECT EXISTS (
+            SELECT 1 FROM talk.messages m
+            WHERE m.agent_id = $1
+              AND m.role = 'user'
+              AND m.speaker = 'owner'
+              AND m.ts >= $5
+              AND (m.turn_id = $4::uuid OR m.native ->> 'told' = $4::text)
+              AND (m.conversation_id = $3::text OR m.native #>> '{ref,id}' = $2::text)
+        )";
+    Ok(tx
+        .query_one(
+            SQL,
+            &[
+                &agent.as_str(),
+                &goal.to_string(),
+                &conversation.to_string(),
+                &turn,
+                &since,
+            ],
+        )
+        .await?
+        .get(0))
 }
 
 #[cfg(feature = "test-tools")]

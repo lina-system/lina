@@ -4,7 +4,7 @@ use std::path::Path;
 
 use chrono::{Days, NaiveDate};
 
-use crate::memory::briefing::Briefing;
+use crate::memory::briefing::{self, Briefing};
 use crate::world::others::Other;
 
 const BASE: [&str; 3] = [
@@ -29,6 +29,52 @@ pub fn system(
     briefing: &Briefing,
     others: &[Other],
 ) -> String {
+    system_with_briefing(
+        agent,
+        display_name,
+        specialty,
+        persona,
+        briefing,
+        others,
+        briefing::Place::default(),
+    )
+}
+
+pub fn system_with_briefing(
+    agent: &str,
+    display_name: &str,
+    specialty: &str,
+    persona: &str,
+    briefing: &Briefing,
+    others: &[Other],
+    place: briefing::Place,
+) -> String {
+    assemble(
+        BASE,
+        agent,
+        display_name,
+        specialty,
+        persona,
+        briefing,
+        others,
+        place,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shares prompt assembly across conversation, briefing placement, and goal turns"
+)]
+fn assemble(
+    base: [&str; 3],
+    agent: &str,
+    display_name: &str,
+    specialty: &str,
+    persona: &str,
+    briefing: &Briefing,
+    others: &[Other],
+    place: briefing::Place,
+) -> String {
     let name = if display_name.is_empty() {
         agent
     } else {
@@ -41,13 +87,28 @@ pub fn system(
     };
     let identity = format!("You are {name}, a LINA agent.{domain}");
     let others = listed(others);
-    BASE.iter()
-        .map(|p| p.trim())
-        .chain(briefing.sections())
-        .chain([identity.as_str(), others.as_str(), persona.trim()])
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    let agent_parts = [identity.as_str(), others.as_str(), persona.trim()];
+    let base = base.iter().map(|p| p.trim());
+    let sections = briefing.sections();
+    match place {
+        briefing::Place::Before => base
+            .chain(sections)
+            .chain(agent_parts)
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        briefing::Place::After => base
+            .chain(agent_parts)
+            .chain(sections)
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        briefing::Place::None => base
+            .chain(agent_parts)
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    }
 }
 
 pub fn goal_system(
@@ -58,9 +119,25 @@ pub fn goal_system(
     briefing: &Briefing,
     others: &[Other],
 ) -> String {
+    // Only a conversation has the owner message that remember requires.
+    let [how, talking, cards] = BASE;
+    let goal_rules = talking
+        .lines()
+        .filter(|line| !line.starts_with("- report-16:") && !line.starts_with("- know-6:"))
+        .collect::<Vec<_>>()
+        .join("\n");
     format!(
         "{}\n\n{}",
-        system(agent, display_name, specialty, persona, briefing, others),
+        assemble(
+            [how, &goal_rules, cards],
+            agent,
+            display_name,
+            specialty,
+            persona,
+            briefing,
+            others,
+            briefing::Place::default(),
+        ),
         GOAL.trim()
     )
 }
@@ -168,6 +245,26 @@ mod tests {
     }
 
     #[test]
+    fn conversation_keeps_remember_rules_and_goal_omits_them() {
+        let b = Briefing::default();
+        let others = [other("b", "Beta", "Handles deliveries.")];
+        let chat = system("a", "Alpha", "Keeps the calendar.", "Alpha answers warmly.", &b, &others);
+        for rule in ["report-16", "know-6"] {
+            assert!(chat.lines().any(|line| line.starts_with(&format!("- {rule}:")) && line.contains("`remember`")),
+                "conversation prompt missing {rule}");
+        }
+        let goal = goal_system("a", "Alpha", "Keeps the calendar.", "Alpha answers warmly.", &b, &others);
+        assert!(!goal.to_ascii_lowercase().contains("remember"), "goal prompt mentions remember");
+        assert!(goal.contains("Promise follow-up only when this turn or work recorded on the goal will carry it out."));
+        let expected_chat = chat
+            .lines()
+            .filter(|line| !line.starts_with("- report-16:") && !line.starts_with("- know-6:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(goal, format!("{expected_chat}\n\n{}", super::GOAL.trim()));
+    }
+
+    #[test]
     fn setup_and_calendar_render_expected_lines() {
         assert_eq!(setup("claude/opus-5-5", "high", Some("Mira")), "Model: claude/opus-5-5. Reasoning effort: high. The person: Mira.");
         assert_eq!(setup("claude/opus-5-5", "high", None), "Model: claude/opus-5-5. Reasoning effort: high.");
@@ -176,5 +273,31 @@ mod tests {
             "Today is Friday 2026-12-04 (Asia/Seoul).\nThe next 14 days: Sat 2026-12-05, Sun 2026-12-06, \
              Mon 2026-12-07, Tue 2026-12-08, Wed 2026-12-09, Thu 2026-12-10, Fri 2026-12-11, Sat 2026-12-12, \
              Sun 2026-12-13, Mon 2026-12-14, Tue 2026-12-15, Wed 2026-12-16, Thu 2026-12-17, Fri 2026-12-18.");
+    }
+
+    #[test]
+    fn base_texts_have_no_duplicate_rule_sentences_and_leave_headroom() {
+        let base = BASE.map(str::trim).join("\n\n");
+        let chars = base.chars().count();
+        let headroom = BASE_CHARS - chars;
+        println!("base_chars={chars}/{BASE_CHARS} headroom={headroom}");
+        assert!(chars < BASE_CHARS, "expected freed headroom below {BASE_CHARS}, got {chars}");
+        let mut seen = std::collections::BTreeSet::new();
+        for text in BASE {
+            for line in text.lines().filter_map(|l| l.strip_prefix("- ")) {
+                let body = match line.split_once(": ") {
+                    Some((prefix, rest)) if prefix.split_once('-').is_some_and(|(k, n)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_lowercase()) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => rest,
+                    _ => line,
+                };
+                for raw in body.split(". ") {
+                    let sentence = raw.trim().trim_end_matches('.');
+                    if sentence.chars().count() < 40 {
+                        continue;
+                    }
+                    let normalized = sentence.split_whitespace().collect::<Vec<_>>().join(" ");
+                    assert!(seen.insert(normalized.clone()), "duplicate base rule sentence: {normalized}");
+                }
+            }
+        }
     }
 }

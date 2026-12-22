@@ -182,7 +182,8 @@ async fn launch_with_model(
     let mail = format!("http://{}", mock.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(mock, app).await.unwrap() });
     let args = server::owner_args(&home);
-    let model = model.unwrap_or_else(|| Magpie::start(replies(account, period)));
+    let model = model
+        .unwrap_or_else(|| Magpie::start_with_background(replies(account, period), source_facts));
     let items = StandIn::default();
     items
         .add(
@@ -269,6 +270,13 @@ async fn launch_with_model(
         root,
         id,
     }
+}
+
+/// Answers the extract refiner's request for a read source with no facts, so it takes no reply of a turn.
+fn source_facts(req: &crate::magpie::Request) -> Option<crate::Reply> {
+    let session = req.headers.get("session-id")?;
+    session.strip_prefix("source:")?.parse::<i64>().ok()?;
+    Some(crate::Reply::Stream(vec![r#"{"facts":[]}"#.into()], None))
 }
 
 fn replies(account: &str, period: bool) -> Vec<crate::Reply> {

@@ -26,10 +26,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
+use crate::reclaim::{ProcessIdentity, ResourcePhase};
+
 pub const RUN_LABEL: &str = "lina.run";
 pub const GOAL_LABEL: &str = "lina.goal";
 pub const EXPIRES_LABEL: &str = "lina.expires";
 pub const NODE_LABEL: &str = "lina.node";
+pub const CLAIM_GEN_LABEL: &str = "lina.claim_generation";
 
 pub const LEDGER_FILE: &str = "ledger.jsonl";
 pub const RUNS_DIR: &str = "runs";
@@ -37,7 +40,13 @@ pub const OWNER_FILE: &str = "owner.json";
 pub const TEMP_SUBDIR: &str = "tmp";
 pub const BIN_SUBDIR: &str = "bin";
 
-const RESERVED_LABELS: [&str; 4] = [RUN_LABEL, GOAL_LABEL, EXPIRES_LABEL, NODE_LABEL];
+const RESERVED_LABELS: [&str; 5] = [
+    RUN_LABEL,
+    GOAL_LABEL,
+    EXPIRES_LABEL,
+    NODE_LABEL,
+    CLAIM_GEN_LABEL,
+];
 const OCI_BINARIES: [&str; 4] = ["docker", "podman", "docker-compose", "podman-compose"];
 
 #[derive(Debug, thiserror::Error)]
@@ -70,6 +79,7 @@ pub enum ObjectKind {
     Image,
     TempDir,
     Account,
+    Process,
 }
 
 impl ObjectKind {
@@ -81,6 +91,7 @@ impl ObjectKind {
             Self::Image => "ledger_image",
             Self::TempDir => "ledger_temp_dir",
             Self::Account => "ledger_account",
+            Self::Process => "ledger_process",
         }
     }
 }
@@ -94,6 +105,7 @@ impl fmt::Display for ObjectKind {
             Self::Image => "image",
             Self::TempDir => "temp_dir",
             Self::Account => "account",
+            Self::Process => "process",
         };
         f.write_str(name)
     }
@@ -120,6 +132,17 @@ pub struct Owner {
     /// Stable node identifier restricting runtime discovery to this node's owned resources.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
+    /// Monotonic assignment number from `goals.runs.claim_generation` (lina#1036).
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub claim_generation: i64,
+}
+
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 impl Owner {
@@ -144,6 +167,7 @@ impl Owner {
             goal,
             expires,
             node: None,
+            claim_generation: 0,
         })
     }
 
@@ -164,8 +188,13 @@ impl Owner {
         self
     }
 
+    pub fn with_claim_generation(mut self, claim_generation: i64) -> Self {
+        self.claim_generation = claim_generation.max(0);
+        self
+    }
+
     pub fn labels(&self) -> Vec<(&'static str, String)> {
-        let mut out = Vec::with_capacity(4);
+        let mut out = Vec::with_capacity(5);
         out.push((RUN_LABEL, self.run.to_string()));
         out.push((GOAL_LABEL, self.goal.to_string()));
         out.push((EXPIRES_LABEL, self.expires.to_string()));
@@ -173,6 +202,9 @@ impl Owner {
             && !node.is_empty()
         {
             out.push((NODE_LABEL, node.clone()));
+        }
+        if self.claim_generation > 0 {
+            out.push((CLAIM_GEN_LABEL, self.claim_generation.to_string()));
         }
         out
     }
@@ -194,6 +226,20 @@ pub struct LedgerEntry {
     pub id: String,
     pub owner: Owner,
     pub recorded_at: i64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub bytes: u64,
+    #[serde(default)]
+    pub phase: ResourcePhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_checked_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remaining_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub reclaimed_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<ProcessIdentity>,
 }
 
 #[derive(Clone, Debug)]
@@ -219,19 +265,63 @@ impl Ledger {
         id: impl Into<String>,
         owner: &Owner,
     ) -> Result<LedgerEntry, OwnerError> {
+        self.record_full(kind, id, owner, 0, None)
+    }
+
+    /// Appends a sized resource entry and fsyncs both the ledger file and its parent directory.
+    pub fn record_with_size(
+        &self,
+        kind: ObjectKind,
+        id: impl Into<String>,
+        owner: &Owner,
+        bytes: u64,
+    ) -> Result<LedgerEntry, OwnerError> {
+        self.record_full(kind, id, owner, bytes, None)
+    }
+
+    /// Appends a native child process identity entry and fsyncs before returning.
+    pub fn record_process(
+        &self,
+        id: impl Into<String>,
+        owner: &Owner,
+        process: ProcessIdentity,
+    ) -> Result<LedgerEntry, OwnerError> {
+        self.record_full(ObjectKind::Process, id, owner, 0, Some(process))
+    }
+
+    fn record_full(
+        &self,
+        kind: ObjectKind,
+        id: impl Into<String>,
+        owner: &Owner,
+        bytes: u64,
+        process: Option<ProcessIdentity>,
+    ) -> Result<LedgerEntry, OwnerError> {
         let entry = LedgerEntry {
             kind,
             id: id.into(),
             owner: owner.clone(),
             recorded_at: unix_now(),
+            bytes,
+            phase: ResourcePhase::Preparing,
+            last_checked_at: None,
+            remaining_ids: Vec::new(),
+            reclaimed_bytes: 0,
+            cleanup_error: None,
+            process,
         };
+        self.append_synced(&entry)?;
+        Ok(entry)
+    }
+
+    fn append_synced(&self, entry: &LedgerEntry) -> Result<(), OwnerError> {
         let parent = self
             .path
             .parent()
             .ok_or_else(|| OwnerError::Ledger(io::Error::other("ledger path has no parent")))?;
         fs::create_dir_all(parent).map_err(OwnerError::Ledger)?;
 
-        let mut line = serde_json::to_vec(&entry)
+        let mut line = serde_json::to_vec(entry)
             .map_err(|e| OwnerError::Ledger(io::Error::other(e.to_string())))?;
         line.push(b'\n');
 
@@ -245,7 +335,57 @@ impl Ledger {
         file.sync_all().map_err(OwnerError::Ledger)?;
         sync_dir(parent).map_err(OwnerError::Ledger)?;
         let _ = file.unlock();
-        Ok(entry)
+        Ok(())
+    }
+
+    /// Updates matching entries in place under the ledger file lock and fsyncs.
+    pub fn mutate_entries(&self, mut f: impl FnMut(&mut LedgerEntry) -> bool) -> io::Result<()> {
+        let mut file = match OpenOptions::new().read(true).write(true).open(&self.path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        file.lock()?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        let mut out = Vec::new();
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let mut entry: LedgerEntry = serde_json::from_str(line)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            if f(&mut entry) {
+                let encoded = serde_json::to_vec(&entry)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                out.extend_from_slice(&encoded);
+                out.push(b'\n');
+            }
+        }
+        file.seek(SeekFrom::Start(0))?;
+        file.set_len(0)?;
+        file.write_all(&out)?;
+        file.sync_all()?;
+        let _ = file.unlock();
+        Ok(())
+    }
+
+    /// Advances all entries of `(run, claim_generation)` to `phase` (never regressing `Reclaiming`).
+    pub fn set_phase(
+        &self,
+        run: Uuid,
+        claim_generation: i64,
+        phase: ResourcePhase,
+    ) -> io::Result<()> {
+        self.mutate_entries(|entry| {
+            if entry.owner.run == run && entry.owner.claim_generation == claim_generation {
+                if phase == ResourcePhase::Active && entry.phase == ResourcePhase::Reclaiming {
+                    return true;
+                }
+                entry.phase = phase;
+            }
+            true
+        })
     }
 
     pub fn read_all(&self) -> io::Result<Vec<LedgerEntry>> {
@@ -572,7 +712,7 @@ impl Runtime {
             ObjectKind::Volume => &["volume", "create", "--help"],
             ObjectKind::Network => &["network", "create", "--help"],
             ObjectKind::Image => &["build", "--help"],
-            ObjectKind::TempDir | ObjectKind::Account => return Ok(()),
+            ObjectKind::TempDir | ObjectKind::Account | ObjectKind::Process => return Ok(()),
         };
         let output = Command::new(&self.binary)
             .args(help_args)
@@ -848,6 +988,105 @@ impl Drop for LedgerServer {
     }
 }
 
+/// Validates that `dir` is a direct child directory of `<node_folder>/runs`,
+/// `<node_folder>/warm/runs`, or the persisted node-bound warm root's `runs/`
+/// (`warm-root.json`, verified via `<warm_root>/node == node_id_for_folder(node_folder)`).
+/// Returns `Ok(Some(canon_dir))` when it exists and is safe to delete, `Ok(None)` when absent
+/// under an allowed parent, or `Err(...)` when the path is outside node-owned runs/ or is a symlink.
+pub(crate) fn owned_run_temp_dir(
+    node_folder: &Path,
+    dir: &Path,
+) -> Result<Option<PathBuf>, String> {
+    use std::path::Component;
+    let is_normal_leaf = dir
+        .components()
+        .next_back()
+        .is_some_and(|c| matches!(c, Component::Normal(_)));
+    if !is_normal_leaf {
+        return Err(format!(
+            "refusing temp dir outside node runs/: {}",
+            dir.display()
+        ));
+    }
+    let canon_node = fs::canonicalize(node_folder).unwrap_or_else(|_| node_folder.to_path_buf());
+    let mut raw_parents = vec![
+        node_folder.join(RUNS_DIR),
+        node_folder.join("warm").join(RUNS_DIR),
+    ];
+    let mut fallback_parents = vec![
+        canon_node.join(RUNS_DIR),
+        canon_node.join("warm").join(RUNS_DIR),
+    ];
+    if let Ok(raw) = fs::read(node_folder.join("warm-root.json"))
+        && let Ok(warm_root) = serde_json::from_slice::<PathBuf>(&raw)
+        && warm_root.is_absolute()
+        && fs::read_to_string(warm_root.join("node")).ok().as_deref()
+            == Some(node_id_for_folder(node_folder).as_str())
+    {
+        let warm_runs = warm_root.join(RUNS_DIR);
+        let not_symlink = fs::symlink_metadata(&warm_runs)
+            .map(|m| m.is_dir() && !m.file_type().is_symlink())
+            .unwrap_or(true);
+        if not_symlink {
+            if let Ok(canon_warm) = fs::canonicalize(&warm_root) {
+                fallback_parents.push(canon_warm.join(RUNS_DIR));
+            }
+            raw_parents.push(warm_runs);
+        }
+    }
+    let mut canon_parents = Vec::new();
+    for parent in &raw_parents {
+        match fs::canonicalize(parent) {
+            Ok(p) => canon_parents.push(p),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("canonicalize {}: {err}", parent.display())),
+        }
+    }
+    let parent_matches = |parent: &Path| -> bool {
+        if raw_parents.iter().any(|p| p.as_path() == parent)
+            || fallback_parents.iter().any(|p| p.as_path() == parent)
+            || canon_parents.iter().any(|p| p.as_path() == parent)
+        {
+            return true;
+        }
+        fs::canonicalize(parent)
+            .ok()
+            .is_some_and(|canon| canon_parents.contains(&canon))
+    };
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return if dir.parent().is_some_and(parent_matches) {
+                Ok(None)
+            } else {
+                Err(format!(
+                    "refusing temp dir outside node runs/: {}",
+                    dir.display()
+                ))
+            };
+        }
+        Err(err) => return Err(format!("stat {}: {err}", dir.display())),
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!(
+            "refusing non-directory or symlink temp dir: {}",
+            dir.display()
+        ));
+    }
+    let canon_dir =
+        fs::canonicalize(dir).map_err(|e| format!("canonicalize {}: {e}", dir.display()))?;
+    if !canon_dir
+        .parent()
+        .is_some_and(|p| canon_parents.iter().any(|c| c.as_path() == p))
+    {
+        return Err(format!(
+            "refusing temp dir outside node runs/: {}",
+            dir.display()
+        ));
+    }
+    Ok(Some(canon_dir))
+}
+
 async fn handle_ledger_conn(
     stream: tokio::net::TcpStream,
     node_folder: PathBuf,
@@ -874,6 +1113,21 @@ async fn handle_ledger_conn(
                         ok: true,
                         unlabelled: false,
                         error: None,
+                    }
+                } else if !matches!(
+                    req.kind,
+                    ObjectKind::Container
+                        | ObjectKind::Volume
+                        | ObjectKind::Network
+                        | ObjectKind::Image
+                ) {
+                    LedgerResponse {
+                        ok: false,
+                        unlabelled: false,
+                        error: Some(format!(
+                            "ledger IPC accepts only OCI object kinds, got {}",
+                            req.kind
+                        )),
                     }
                 } else {
                     let missing_vol = {

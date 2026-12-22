@@ -17,12 +17,17 @@ pub const EDIT_TOOLS: &[(&str, EditTool)] = &[
 ];
 
 const ACT: &str = "Declare an outward act before you do it, and report how it ended (anything sent, published, \
-ordered, posted or submitted outside this machine; a push of the branch is not one). call begin with kind, summary and \
-content. Answers: go (do it now, once; pass key to the receiver as its idempotency key when it takes one, then call \
+ordered, posted or submitted outside this machine; a push of the branch is not one). \
+For call \"begin\", pass only call, kind, summary and content (omit key, ok and result; extra fields are refused). \
+Answers: go (do it now, once; pass key to the receiver as its idempotency key when it takes one, then call \
 end), done (it was done before: do not do it again, go on from result), outcome_unknown (it may have gone out: do not \
 do it, end the run with result: blocked), wait (the person is asked on a card: do not do it now) and refused (do not \
-do it, end the run with result: blocked). call end with key, result and ok: true when it took effect, false only when \
-you know it did not happen, left out when you cannot tell.";
+do it, end the run with result: blocked). \
+For call \"end\", pass only call, key, result, and optionally ok (omit kind, summary and content; extra fields are \
+refused). Set ok: true when the act took effect (records done), ok: false only when you know it did NOT take effect \
+(records failed and allows retry, e.g. refused before acting or failed locally before leaving this machine), and OMIT \
+ok when you cannot tell (timeout, disconnect, connection reset, EOF after sending, 5xx, or any outcome_unknown — \
+records outcome_unknown). Never pass ok: false for an uncertain outcome.";
 
 #[derive(Deserialize, Serialize)]
 pub struct Worker {
@@ -60,18 +65,48 @@ pub(crate) fn kit_entries(kind: &str) -> impl Iterator<Item = &'static str> {
         .flat_map(|k| k.skills.entry.iter().map(crate::kits::Name::as_str))
 }
 
+/// The result artifacts declared by a bundled kit manifest.
+pub(crate) fn kit_artifacts(kind: &str) -> impl Iterator<Item = &'static str> {
+    crate::kits::bundled()
+        .iter()
+        .filter(move |k| k.kind.as_str() == kind)
+        .flat_map(|k| k.result.artifacts.iter().map(crate::kits::Name::as_str))
+}
+
 /// Default skills given to an `other` run beside those its task names.
 pub(crate) const OTHER_SKILLS: [&str; 2] = ["technical-writing", "principle-prove-it-works"];
 
+pub(crate) fn has_owner_settings(task: Task, requested: &[String]) -> bool {
+    task != Task::Code && (kit::research::asked(requested) || kit::operations::asked(requested))
+}
+
 pub(crate) fn kit(folder: &Folder, task: Task, requested: &[String]) -> Result<Kit, GatherError> {
+    kit_with_config(folder, task, requested, None, None)
+}
+
+pub(crate) fn kit_with_config(
+    folder: &Folder,
+    task: Task,
+    requested: &[String],
+    research: Option<&kit::research::Config>,
+    operations: Option<&kit::operations::Config>,
+) -> Result<Kit, GatherError> {
     if task == Task::Code {
         return kit::code(folder, requested);
     }
     if kit::research::asked(requested) {
-        return kit::research::research(folder, requested, kit::research::Config::sample());
+        let cfg = match research {
+            Some(cfg) => cfg,
+            None => kit::research::Config::sample(),
+        };
+        return kit::research::research(folder, requested, cfg);
     }
     if kit::operations::asked(requested) {
-        return kit::operations::operations(folder, requested, kit::operations::Config::sample());
+        let cfg = match operations {
+            Some(cfg) => cfg,
+            None => kit::operations::Config::sample(),
+        };
+        return kit::operations::operations(folder, requested, cfg);
     }
     let mut selected: Vec<_> = folder
         .names()
@@ -158,13 +193,13 @@ impl Worker {
                         kinds.join(", ")
                     ),
                     parameters: json!({"type":"object","additionalProperties":false,"required":["call"],"properties":{
-                        "call":{"type":"string","enum":["begin","end"]},
-                        "kind":{"type":"string","enum":kinds},
-                        "summary":{"type":"string","minLength":1},
-                        "content":{"type":"object","description":"Everything the act sends: the receiver, the account and the text or fields."},
-                        "key":{"type":"string","minLength":64,"maxLength":64},
-                        "ok":{"type":"boolean"},
-                        "result":{"type":"string"}
+                        "call":{"type":"string","enum":["begin","end"],"description":"begin declares an act before doing it (pass only call, kind, summary, content); end reports how it ended (pass only call, key, result, and optionally ok)."},
+                        "kind":{"type":"string","enum":kinds,"description":"begin only (omit for end): outward act kind."},
+                        "summary":{"type":"string","minLength":1,"description":"begin only (omit for end): short description of the act."},
+                        "content":{"type":"object","description":"begin only (omit for end): everything the act sends (the receiver, the account and the text or fields)."},
+                        "key":{"type":"string","minLength":64,"maxLength":64,"description":"end only (omit for begin): the 64-character lowercase hex key returned by begin."},
+                        "ok":{"type":"boolean","description":"end only (omit for begin): true when confirmed it took effect (done); false ONLY when confirmed it did NOT take effect (failed, allows retry). OMIT on timeout, disconnect, connection reset, EOF after sending, 5xx, or any uncertain/outcome_unknown outcome (records outcome_unknown)."},
+                        "result":{"type":"string","description":"end only (omit for begin): what happened or why the outcome is unknown."}
                     }}),
                 },
             ],
@@ -429,5 +464,97 @@ mod tests {
             assert!(decoded.agents.is_empty());
             assert_eq!(decoded.kit.version, folder.version);
         }
+    }
+
+    #[test]
+    fn lina_act_schema_separates_begin_and_end_fields_and_defines_the_ok_contract() {
+        let worker = Worker::new(
+            "Send invoice".into(),
+            Kit {
+                skills: Skills {
+                    version: "v1".into(),
+                    skills: Vec::new(),
+                },
+                agents: Vec::new(),
+                prompt: String::new(),
+            },
+        );
+        let tool = worker
+            .tools
+            .iter()
+            .find(|tool| tool.name == "lina_act")
+            .expect("worker ships lina_act");
+        assert_eq!(tool.load_mode, crate::wire::frame::ToolLoadMode::Essential);
+
+        let desc = tool.description.to_lowercase();
+        for kind in crate::permissions::outward::KINDS {
+            let kind = kind.as_str();
+            assert!(
+                tool.description.contains(kind),
+                "description missing outward kind {kind}"
+            );
+        }
+        assert!(desc.contains("omit key, ok and result"));
+        assert!(desc.contains("omit kind, summary and content"));
+        assert!(desc.contains("extra fields are refused"));
+        assert!(desc.contains("outcome_unknown"));
+        assert!(desc.contains("never pass ok: false for an uncertain outcome"));
+
+        let params = &tool.parameters;
+        assert_eq!(params["type"], "object");
+        assert_eq!(params["additionalProperties"], false);
+        assert_eq!(params["required"], json!(["call"]));
+        // Keep the top-level schema flat: OpenAI Responses and Moonshot reject top-level combinators.
+        for key in ["oneOf", "anyOf", "allOf", "if", "then", "else"] {
+            assert!(params.get(key).is_none(), "unexpected combinator {key}");
+        }
+
+        let props = params["properties"].as_object().unwrap();
+        let expected_keys: std::collections::BTreeSet<&str> =
+            ["call", "kind", "summary", "content", "key", "ok", "result"]
+                .into_iter()
+                .collect();
+        let actual_keys: std::collections::BTreeSet<&str> =
+            props.keys().map(String::as_str).collect();
+        assert_eq!(actual_keys, expected_keys);
+
+        assert_eq!(props["call"]["enum"], json!(["begin", "end"]));
+        let call_desc = props["call"]["description"]
+            .as_str()
+            .expect("call has description")
+            .to_lowercase();
+        assert!(call_desc.contains("begin") && call_desc.contains("end"));
+
+        for begin_field in ["kind", "summary", "content"] {
+            let field_desc = props[begin_field]["description"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{begin_field} missing description"))
+                .to_lowercase();
+            assert!(
+                field_desc.contains("begin only") && field_desc.contains("omit for end"),
+                "{begin_field} description should scope to begin: {field_desc}"
+            );
+        }
+        for end_field in ["key", "ok", "result"] {
+            let field_desc = props[end_field]["description"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{end_field} missing description"))
+                .to_lowercase();
+            assert!(
+                field_desc.contains("end only") && field_desc.contains("omit for begin"),
+                "{end_field} description should scope to end: {field_desc}"
+            );
+        }
+
+        assert_eq!(props["ok"]["type"], "boolean");
+        let ok_desc = props["ok"]["description"].as_str().unwrap().to_lowercase();
+        assert!(ok_desc.contains("true") && ok_desc.contains("done"));
+        assert!(ok_desc.contains("false") && ok_desc.contains("failed"));
+        assert!(ok_desc.contains("omit") && ok_desc.contains("outcome_unknown"));
+        assert!(
+            ok_desc.contains("timeout")
+                && ok_desc.contains("disconnect")
+                && ok_desc.contains("connection reset")
+        );
     }
 }

@@ -131,6 +131,18 @@ macro_rules! item_select {
                         'waits', i.waits, 'follows', g.follows,
                         'followed_by', ARRAY(SELECT f.goal_id FROM goals.goals f
                             WHERE f.follows = g.goal_id ORDER BY f.created_at, f.goal_id),
+                        'pause', CASE WHEN g.state = 'stopped' THEN (", super::goal::goal_pause_counts!("g.goal_id"), "
+                            SELECT json_build_object(
+                                'wanted', 'stopped',
+                                'observed', CASE
+                                    WHEN pending_runs > 0 THEN 'running'
+                                    WHEN untracked_runs > 0 THEN 'unknown'
+                                    ELSE 'stopped'
+                                END,
+                                'done', pending_runs = 0 AND untracked_runs = 0,
+                                'pending_runs', pending_runs,
+                                'untracked_runs', untracked_runs
+                            ) FROM counts) END,
                         GOAL_PROGRESS)
                     FROM goals.goals g
                     CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE t.state = 'done' AND NOT t.recheck AND EXISTS (
@@ -145,6 +157,15 @@ macro_rules! item_select {
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'mid_state', MID_STATE, 'cause', r.cause, 'line', RUN_LINE,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name, 'started_runtime', r.started_runtime,
                                 'exit_confirmed', r.exit_confirmed,
+                                'pause', CASE WHEN r.pause_wanted IS NOT NULL THEN json_build_object(
+                                    'wanted', r.pause_wanted,
+                                    'observed', r.pause_observed,
+                                    'claim_generation', r.pause_claim_generation,
+                                    'done', r.pause_observed = 'stopped',
+                                    'requested_at', floor(extract(epoch FROM r.pause_requested_at))::bigint,
+                                    'confirmed_at', CASE WHEN r.pause_confirmed_at IS NOT NULL
+                                        THEN floor(extract(epoch FROM r.pause_confirmed_at))::bigint END
+                                ) END,
                                 'silent_since', CASE WHEN r.state = 'running' AND r.node_id IS NOT NULL
                                         AND r.lease_until < now() - make_interval(secs => ",
             $hold,

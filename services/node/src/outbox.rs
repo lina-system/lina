@@ -232,7 +232,7 @@ pub fn clear(path: Option<&Path>) -> io::Result<()> {
     Ok(())
 }
 
-pub fn restore(root: &Path, core: &Core) -> io::Result<()> {
+pub fn restore(root: &Path, core: &Core, target: check::Target) -> io::Result<()> {
     let dir = root.join("end-reports");
     if !dir.try_exists()? {
         return Ok(());
@@ -242,23 +242,23 @@ pub fn restore(root: &Path, core: &Core) -> io::Result<()> {
         if entry.file_name().as_encoded_bytes().starts_with(b".") {
             continue;
         }
-        retry(root, core, entry.path());
+        retry(root, core, entry.path(), target.clone());
     }
     Ok(())
 }
 
-pub fn retry(root: &Path, core: &Core, file: PathBuf) {
+pub fn retry(root: &Path, core: &Core, file: PathBuf, target: check::Target) {
     let root = root.to_owned();
     let core = core.clone();
     tokio::spawn(async move {
-        while let Err(e) = resume(&root, &core, &file).await {
+        while let Err(e) = resume(&root, &core, &file, &target).await {
             eprintln!("lina-node: could not resume end delivery: {}", e.kind());
             sleep(PAUSE).await;
         }
     });
 }
 
-async fn resume(root: &Path, core: &Core, file: &Path) -> io::Result<()> {
+async fn resume(root: &Path, core: &Core, file: &Path, target: &check::Target) -> io::Result<()> {
     let invalid = io::ErrorKind::InvalidData;
     let name = file.file_name().unwrap().to_str().ok_or(invalid)?;
     let mut parts = name.split('.');
@@ -300,7 +300,7 @@ async fn resume(root: &Path, core: &Core, file: &Path) -> io::Result<()> {
     };
     let root = root.to_owned();
     let folder = tokio::task::spawn_blocking(move || Folder::open(&root, task)).await??;
-    check::finish(core, run, &folder, check, Some(file)).await
+    check::finish(core, run, &folder, check, Some(file), target).await
 }
 
 #[cfg(test)]
@@ -362,7 +362,9 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         assert!(pending.deliver(&core).await.unwrap().is_some());
         let file = pending.file.unwrap();
-        resume(root.path(), &core, &file).await.unwrap();
+        resume(root.path(), &core, &file, &check::Target::Host)
+            .await
+            .unwrap();
         server.abort();
         assert!(!work.join("ran").exists());
         assert!(!file.exists());

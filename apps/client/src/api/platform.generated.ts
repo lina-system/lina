@@ -707,14 +707,25 @@ export interface components {
             rollback_of?: string;
         };
         Automation: {
+            crossed_at?: number;
+            crossed_value?: number;
+            deadline?: number;
+            /** @enum {string} */
+            decision?: "fired" | "target_closed";
+            /** @enum {string} */
+            direction?: "above" | "below" | "at_least" | "at_most";
             fires: {
                 at: number;
+                crossed?: boolean;
+                gap_from?: number;
+                gap_to?: number;
                 missed: number;
                 /**
                  * @description The run's result, set when a routine reports a failure, a quiet request settles, a pre-check skips the turn or the turn after a pre-check fails. Absent otherwise.
                  * @enum {string}
                  */
                 outcome?: "quiet" | "failed" | "skipped_by_check";
+                reading?: number;
                 /** @description The reported reason, the call that failed or had no result, or a generic turn failure. Only present for failed outcomes. */
                 reason?: string;
                 slot: number;
@@ -727,15 +738,24 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            kind: "routine" | "monitor";
+            kind: "routine" | "monitor" | "follow_up";
+            measure?: string;
             name: string;
             next_run: number | null;
+            reason?: string;
             /** Format: int64 */
             revision: number;
             /** @enum {string} */
-            state: "on" | "off";
-            /** @description Cron and time zone for a routine, or the condition checked by a monitor. */
+            state: "on" | "off" | "watching" | "crossed" | "ended" | "waiting" | "fired" | "dropped";
+            /** Format: uuid */
+            target_id?: string;
+            /** @enum {string} */
+            target_kind?: "goal" | "todo";
+            threshold?: number;
+            unit?: string;
+            /** @description Cron and time zone for a routine, the condition checked by a monitor, or the scheduled time and zone for a follow-up. */
             when: string;
+            zone?: string;
         };
         By: {
             device: string;
@@ -1267,6 +1287,19 @@ export interface components {
         } | {
             os_only: boolean;
         };
+        OperationsKitConfig: {
+            machines: string[];
+            services: components["schemas"]["OperationsService"][];
+            thresholds: components["schemas"]["OperationsThresholds"];
+        };
+        OperationsService: {
+            check: string;
+            machine: string;
+            name: string;
+        };
+        OperationsThresholds: {
+            recover_within_seconds: number;
+        };
         OutgoingAttention: {
             options: string[];
             question: string;
@@ -1430,6 +1463,11 @@ export interface components {
             ok: true;
             removed: boolean;
         };
+        ResearchKitConfig: {
+            sources: {
+                preferred: string[];
+            };
+        };
         Revision: {
             at: number | null;
             base: string | null;
@@ -1513,6 +1551,11 @@ export interface components {
             };
             dnd?: components["schemas"]["DndState"];
             intake?: components["schemas"]["IntakeSettings"];
+            /** @description Owner preferences for built-in work kits, constrained to each kit's manifest ceiling. Unset kits use their sample config. */
+            kits?: {
+                operations?: components["schemas"]["OperationsKitConfig"];
+                research?: components["schemas"]["ResearchKitConfig"];
+            };
             /** @description Saved overrides. Use PATCH /settings/models/uses to change these entries. */
             model_uses?: {
                 goal?: components["schemas"]["ModelChoice"];

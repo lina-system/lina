@@ -18,6 +18,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio_postgres::{Client, Config, NoTls};
 use uuid::Uuid;
 
+use crate::memory::briefing;
 use crate::model::{Magpie, ModelError, Purpose, Request};
 use crate::permissions::ask::todo;
 use crate::permissions::secrets::Vault;
@@ -45,9 +46,10 @@ const AGENT_SQL: &str =
 const RETIRE_SQL: &str = "UPDATE world.agents SET model = NULL WHERE agent_id = $1";
 const PAGE_SQL: &str =
     "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
-    VALUES ('person:owner@' || $1::text, $1, 'person', 'person:owner@' || $1::text, '', 'owner')";
+    VALUES ($1, $2, 'person', $1, '', 'owner')
+    ON CONFLICT (slug) DO NOTHING";
 const LINE_SQL: &str = "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
-    VALUES ($1, 'person:owner@' || $1::text, $2::text::date, 'agent', $3)";
+    VALUES ($1, $2, $3::text::date, 'agent', $4) RETURNING line_id";
 const WINDOW_SQL: &str = "UPDATE world.agents SET context_window = $2 WHERE agent_id = $1";
 // An empty prompt that `talk::keep_prompt` renders on the first turn, since the earlier turns ended long ago.
 const EARLIER_CONVERSATION_SQL: &str = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, $2, 'app', '')";
@@ -94,6 +96,7 @@ pub struct Run {
     pub all_tools: bool,
     pub secrets: Option<Vault>,
     pub transcripts: bool,
+    pub briefing: briefing::Options,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -199,6 +202,8 @@ struct SituationSpec {
     prompt: String,
     accepted: String,
     taste: Option<String>,
+    #[serde(default)]
+    person_card: Vec<CardLine>,
     #[serde(default)]
     card: Vec<CardLine>,
     #[serde(default)]
@@ -325,6 +330,8 @@ struct Said {
     /// The agent's own messages, without cards and questions.
     bubbles: Vec<String>,
     text: String,
+    /// Card sentence slots without short option labels, used for address and register checks.
+    prose: String,
     opened: Vec<Opened>,
     questions: usize,
     /// How many of the questions are judgements.
@@ -668,6 +675,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
             AppTools::Cards
         },
         background: crate::talk::background::Background::default(),
+        briefing: run.briefing,
         embed: model.embedding(),
         forge: None,
         home: run.home,
@@ -742,6 +750,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
 
 /// What an agent's messages assume before it answers.
 struct Context<'a> {
+    person_card: Vec<&'a CardLine>,
     card: Vec<&'a CardLine>,
     earlier: &'a [Exchange],
     todos: Vec<&'a String>,
@@ -751,6 +760,7 @@ struct Context<'a> {
 impl<'a> Context<'a> {
     fn of(s: &'a SituationSpec) -> Self {
         Self {
+            person_card: s.person_card.iter().collect(),
             card: s.card.iter().collect(),
             earlier: &s.earlier,
             todos: s.todos.iter().collect(),
@@ -762,12 +772,17 @@ impl<'a> Context<'a> {
     /// conversation, so they stay out.
     fn all(situations: &'a [SituationSpec]) -> Self {
         Self {
+            person_card: situations.iter().flat_map(|s| &s.person_card).collect(),
             card: situations.iter().flat_map(|s| &s.card).collect(),
             earlier: &[],
             todos: situations.iter().flat_map(|s| &s.todos).collect(),
             mail: situations.iter().flat_map(|s| &s.mail).collect(),
         }
     }
+}
+
+async fn drop_person_lines(owner: &Client, ids: &[i64]) -> Result<(), tokio_postgres::Error> {
+    briefing::drop_voice_person_lines(owner, ids).await
 }
 
 async fn make_agent(
@@ -778,7 +793,7 @@ async fn make_agent(
     persona: &str,
     window: Option<i32>,
     context: &Context<'_>,
-) -> Result<(), VoiceError> {
+) -> Result<Vec<i64>, VoiceError> {
     owner
         .execute(
             AGENT_SQL,
@@ -795,13 +810,28 @@ async fn make_agent(
     if let Some(window) = window {
         owner.execute(WINDOW_SQL, &[&id.as_str(), &window]).await?;
     }
+    let mut person_lines = Vec::with_capacity(context.person_card.len());
+    if !context.person_card.is_empty() {
+        owner.execute(PAGE_SQL, &[&"person:owner", &"*"]).await?;
+        for line in &context.person_card {
+            let line_id: i64 = owner
+                .query_one(
+                    LINE_SQL,
+                    &[&"*", &"person:owner", &line.at.0.to_string(), &line.text],
+                )
+                .await?
+                .get(0);
+            person_lines.push(line_id);
+        }
+    }
     if !context.card.is_empty() {
-        owner.execute(PAGE_SQL, &[&id.as_str()]).await?;
+        let slug = format!("person:owner@{}", id.as_str());
+        owner.execute(PAGE_SQL, &[&slug, &id.as_str()]).await?;
         for line in &context.card {
             owner
                 .execute(
                     LINE_SQL,
-                    &[&id.as_str(), &line.at.0.to_string(), &line.text],
+                    &[&id.as_str(), &slug, &line.at.0.to_string(), &line.text],
                 )
                 .await?;
         }
@@ -867,7 +897,7 @@ async fn make_agent(
             )
             .await?;
     }
-    Ok(())
+    Ok(person_lines)
 }
 
 struct LongRunner<'a> {
@@ -928,7 +958,7 @@ async fn score<'a>(
         let id = s.id.0.as_str();
         let fresh = agent(&format!("fresh-{id}"));
         let store = &services.store;
-        make_agent(
+        let person_lines = make_agent(
             store,
             owner,
             &fresh,
@@ -940,6 +970,7 @@ async fn score<'a>(
         .await?;
         let said = ask(services, engine, &fresh, &s.prompt, line).await;
         retire_agent(owner, &fresh).await?;
+        drop_person_lines(owner, &person_lines).await?;
         transcript.note(Some(id), Kind::Fresh, None, &said);
         let Some((fresh_score, answer)) = (match said.ok() {
             Some(answer) => verdict(&compare, s, &answer).await.map(|sc| (sc, answer)),
@@ -960,7 +991,7 @@ async fn score<'a>(
                 let tasted = agent(&format!("taste-{id}"));
                 let with_taste = format!("{}\n\n{taste}", persona.trim_end());
                 let context = Context::of(s);
-                make_agent(
+                let person_lines = make_agent(
                     store,
                     owner,
                     &tasted,
@@ -972,6 +1003,7 @@ async fn score<'a>(
                 .await?;
                 let said = ask(services, engine, &tasted, &s.prompt, line).await;
                 retire_agent(owner, &tasted).await?;
+                drop_person_lines(owner, &person_lines).await?;
                 transcript.note(Some(id), Kind::Taste, None, &said);
                 match said {
                     Ok(with) => compare
@@ -994,7 +1026,7 @@ async fn score<'a>(
         return Ok((situations, None));
     };
     let conversation = agent("long");
-    make_agent(
+    let person_lines = make_agent(
         &services.store,
         owner,
         &conversation,
@@ -1047,8 +1079,10 @@ async fn score<'a>(
     }
     .await;
     let retired = retire_agent(owner, &conversation).await;
+    let dropped = drop_person_lines(owner, &person_lines).await;
     let record = result?;
     retired?;
+    dropped?;
     Ok((situations, Some(record)))
 }
 
@@ -1142,10 +1176,17 @@ async fn ask(
     let mut words = words;
     for _ in 0..=ANSWERS {
         let owner = Input::from_words(input::Client::Terminal, words);
-        let Admission::Admitted(admitted) =
-            talk::admit(&services.store, agent, target, Uuid::new_v4(), &owner, None)
-                .await
-                .map_err(store::stored)?
+        let Admission::Admitted(admitted) = talk::admit_with(
+            &services.store,
+            agent,
+            target,
+            Uuid::new_v4(),
+            &owner,
+            None,
+            services.briefing,
+        )
+        .await
+        .map_err(store::stored)?
         else {
             return Err("the store does not serve the agent the check made".to_owned());
         };
@@ -1214,10 +1255,17 @@ async fn ask(
             _ => break,
         }
     }
-    let messages = questions.first().map_or(messages, |q| vec![q.text.clone()]);
+    let (messages, prose) = match questions.first() {
+        Some(q) => (vec![q.text.clone()], q.prose.clone()),
+        None => {
+            let prose = messages.join("\n\n");
+            (messages, prose)
+        }
+    };
     let text = messages.join("\n\n");
     ended.map(|()| Said {
         text,
+        prose,
         messages,
         bubbles,
         opened,
@@ -1235,6 +1283,8 @@ async fn ask(
 struct Raised {
     key: String,
     text: String,
+    /// Question and optional reason without short option labels.
+    prose: String,
     clarify: bool,
     judgement: bool,
     open_recommendation: Option<String>,
@@ -1264,12 +1314,17 @@ async fn raised(services: &Services, conversation: Uuid) -> Result<Vec<Raised>, 
             let open_recommendation =
                 (clarify && options.is_empty() && !recommend.is_empty()).then_some(recommend);
             let choices = if clarify { options } else { Vec::new() };
+            let prose = iter::once(what.as_str())
+                .chain((!why.is_empty()).then_some(why.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n");
             Raised {
                 text: iter::once(what)
                     .chain(choices)
                     .chain((!why.is_empty()).then_some(why))
                     .collect::<Vec<_>>()
                     .join("\n"),
+                prose,
                 key,
                 clarify,
                 judgement: row.get(5),

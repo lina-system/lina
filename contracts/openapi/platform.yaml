@@ -345,11 +345,23 @@ components:
       properties:
         id: {type: string, format: uuid}
         revision: {type: integer, format: int64, minimum: 1}
-        kind: {type: string, enum: [routine, monitor]}
+        kind: {type: string, enum: [routine, monitor, follow_up]}
         name: {type: string}
-        when: {type: string, description: 'Cron and time zone for a routine, or the condition checked by a monitor.'}
-        state: {type: string, enum: ['on', 'off']}
+        when: {type: string, description: 'Cron and time zone for a routine, the condition checked by a monitor, or the scheduled time and zone for a follow-up.'}
+        state: {type: string, enum: ['on', 'off', watching, crossed, ended, waiting, fired, dropped]}
         next_run: {type: integer, nullable: true}
+        reason: {type: string}
+        measure: {type: string}
+        direction: {type: string, enum: [above, below, at_least, at_most]}
+        threshold: {type: number}
+        unit: {type: string}
+        deadline: {type: integer}
+        crossed_at: {type: integer}
+        crossed_value: {type: number}
+        zone: {type: string}
+        target_kind: {type: string, enum: [goal, todo]}
+        target_id: {type: string, format: uuid}
+        decision: {type: string, enum: [fired, target_closed]}
         fires:
           type: array
           items:
@@ -358,6 +370,8 @@ components:
             properties:
               slot: {type: integer}
               missed: {type: integer}
+              gap_from: {type: integer}
+              gap_to: {type: integer}
               turn: {type: string, format: uuid, description: The turn this fire started. Omitted when the fire started no turn.}
               at: {type: integer}
               outcome:
@@ -367,6 +381,8 @@ components:
               reason:
                 type: string
                 description: The reported reason, the call that failed or had no result, or a generic turn failure. Only present for failed outcomes.
+              reading: {type: number}
+              crossed: {type: boolean}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     SourceError: {type: object, required: [source, message], properties: {source: {type: string, enum: [work, worker, devices, metrics, quota, hermes, magpie]}, message: {type: string}}}
     Errors: {type: array, items: {$ref: '#/components/schemas/SourceError'}}
@@ -722,8 +738,54 @@ components:
           additionalProperties: {type: integer, minimum: 0, maximum: 23}
         dnd: {$ref: '#/components/schemas/DndState'}
         intake: {$ref: '#/components/schemas/IntakeSettings'}
+        kits:
+          type: object
+          description: Owner preferences for built-in work kits, constrained to each kit's manifest ceiling. Unset kits use their sample config.
+          additionalProperties: false
+          properties:
+            research: {$ref: '#/components/schemas/ResearchKitConfig'}
+            operations: {$ref: '#/components/schemas/OperationsKitConfig'}
         todos: {type: object, additionalProperties: false, properties: {ceiling: {type: integer, minimum: 1}, times: {type: array, minItems: 1, maxItems: 24, items: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}}}}
         worker: {type: object, additionalProperties: false, properties: {default_runner: {type: string}, access: {type: object, additionalProperties: {type: string, enum: [read-only, workspace-write, full]}}, runners: {type: object, additionalProperties: {$ref: '#/components/schemas/Runner'}}, models: {type: object, additionalProperties: false, properties: {aliases: {type: object, additionalProperties: {type: object, properties: {provider: {type: string}, id: {type: string}, thinking: {type: string}}}}, defaults: {type: object, additionalProperties: {type: string}}, fallback: {type: string}}}, routing: {type: array, items: {$ref: '#/components/schemas/Rule'}}}}
+    ResearchKitConfig:
+      type: object
+      additionalProperties: false
+      required: [sources]
+      properties:
+        sources:
+          type: object
+          additionalProperties: false
+          required: [preferred]
+          properties:
+            preferred:
+              type: array
+              items: {type: string, minLength: 1, pattern: '\S'}
+    OperationsService:
+      type: object
+      additionalProperties: false
+      required: [name, machine, check]
+      properties:
+        name: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'}
+        machine: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'}
+        check: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'}
+    OperationsThresholds:
+      type: object
+      additionalProperties: false
+      required: [recover_within_seconds]
+      properties:
+        recover_within_seconds: {type: integer, minimum: 1, maximum: 4294967295}
+    OperationsKitConfig:
+      type: object
+      additionalProperties: false
+      required: [machines, services, thresholds]
+      properties:
+        machines:
+          type: array
+          items: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'}
+        services:
+          type: array
+          items: {$ref: '#/components/schemas/OperationsService'}
+        thresholds: {$ref: '#/components/schemas/OperationsThresholds'}
     CalendarReader:
       type: object
       additionalProperties: false

@@ -26,12 +26,14 @@ pub use refine::{
     extract::{Extract, Outcome as ExtractionOutcome},
     peer::{Outcome as PeerOutcome, Peer},
     person::{Outcome as PersonOutcome, Person},
+    promote::Promote,
     summary::Summary,
 };
 pub mod routine_outputs;
 pub(crate) mod source_times;
 pub(crate) mod sources;
 pub(crate) mod summaries;
+pub mod terms;
 pub mod trust;
 
 pub use channel_notice::channel_notices;

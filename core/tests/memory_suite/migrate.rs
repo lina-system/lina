@@ -786,8 +786,24 @@ const PLATFORM_ROWS: &str = "
         SELECT routine_id, next_due, '00000000-0000-4000-8000-000000000005' FROM goals.routines WHERE name = 'tea';";
 
 const MOVED: [&str; 4] = ["fires", "node_asks", "nodes", "routines"];
-/// The constraint and index a later migration adds to a moved table (lina#672), left out of the comparison like a later column.
-const ADDED_AFTER_MOVE: [&str; 3] = ["fire_outcome", "fire_quiet", "fires_turn"];
+/// The constraints and indexes later migrations add to moved tables (lina#672, lina#148), left out of the comparison like later columns.
+const ADDED_AFTER_MOVE: [&str; 15] = [
+    "fire_outcome",
+    "fire_quiet",
+    "fires_gap",
+    "fires_reading",
+    "fires_reading_value_check",
+    "fires_turn",
+    "routines_follow_up_decision_check",
+    "routines_follow_up_due",
+    "routines_follow_up_target_kind_check",
+    "routines_kind_check",
+    "routines_kind_shape",
+    "routines_monitor_crossed_value_check",
+    "routines_monitor_deadline",
+    "routines_monitor_direction_check",
+    "routines_monitor_threshold_check",
+];
 
 /// Each scheduler and node table in `schema`: its rows, the digest of its rows over `columns` (one comma-separated list
 /// per table, as the tables had them before the move; a later migration may add one), its table constraints (excluding
@@ -865,6 +881,7 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
             "| fires_pkey |",
             "| fires_check_id_key, fires_checking, fires_pkey, fires_queued |",
         );
+    expected[3] = expected[3].replace("cron:true", "cron:false");
     eq! { platform_tables(&c, "public", &columns).await, expected };
     let legacy: i64 = q1! { c, "SELECT count(*) FROM public.fires f JOIN public.routines r USING (routine_id)
         WHERE f.turn_id = '00000000-0000-4000-8000-000000000005' AND f.dispatch IS NULL
@@ -1445,10 +1462,17 @@ async fn the_wider_vectors_migration_keeps_every_stored_vector_and_goes_on_servi
         INSERT INTO memory.embeddings (kind, item_id, agent_id, model, dim, embedding)
             SELECT 'msg', message_id, 'a', 'm', 1024, {VECTOR} FROM talk.messages;
         INSERT INTO memory.embedding_model (model) VALUES ('m')") };
-    let rows = "SELECT (SELECT md5(string_agg(m::text, '')) FROM talk.messages AS m) || (SELECT md5(string_agg(e::text, '')) FROM memory.embeddings AS e)";
-    let before: String = q1! { c, rows };
+    let rows = "SELECT (SELECT jsonb_agg(to_jsonb(m) - 'holder' ORDER BY m.message_id) FROM talk.messages AS m),
+        (SELECT jsonb_agg(to_jsonb(e) - 'holder' ORDER BY e.kind, e.item_id, e.model) FROM memory.embeddings AS e)";
+    let before: (Value, Value) = {
+        let row = c.query_one(rows, &[]).await.unwrap();
+        (row.get(0), row.get(1))
+    };
     store.migrate("lina");
-    let after: String = q1! { c, rows };
+    let after: (Value, Value) = {
+        let row = c.query_one(rows, &[]).await.unwrap();
+        (row.get(0), row.get(1))
+    };
     eq! { after, before };
     let serving: (String, Option<String>) = {
         let row = c
@@ -1482,9 +1506,9 @@ async fn the_inactive_line_vectors_migration_keeps_existing_rows_and_drops_on_st
             FROM memory.lines;" };
     let old: i64 = q1! { c, "SELECT line_id FROM memory.lines WHERE text = 'old fact'" };
     let live: i64 = q1! { c, "SELECT line_id FROM memory.lines WHERE text = 'live fact'" };
-    let snapshot = "SELECT (SELECT md5(string_agg(l::text, '' ORDER BY l.line_id)) FROM memory.lines AS l)
-        || (SELECT md5(string_agg(e::text, '' ORDER BY e.item_id)) FROM memory.embeddings AS e)
-        || (SELECT md5(string_agg(e::text, '' ORDER BY e.item_id)) FROM memory.embeddings_2048 AS e)";
+    let snapshot = "SELECT (SELECT md5(string_agg((to_jsonb(l) - 'holder')::text, '' ORDER BY l.line_id)) FROM memory.lines AS l)
+        || (SELECT md5(string_agg((to_jsonb(e) - 'holder')::text, '' ORDER BY e.item_id)) FROM memory.embeddings AS e)
+        || (SELECT md5(string_agg((to_jsonb(e) - 'holder')::text, '' ORDER BY e.item_id)) FROM memory.embeddings_2048 AS e)";
     let before: String = q1! { c, snapshot };
     store.migrate("lina");
     let after: String = q1! { c, snapshot };
@@ -1603,4 +1627,164 @@ async fn the_world_tastes_migration_keeps_existing_legacy_taste_rows_and_extends
         (row.get(0), row.get(1))
     };
     eq! { modes, ("legacy".to_owned(), true) };
+}
+
+#[tokio::test]
+async fn the_memory_holder_isolation_migration_preserves_existing_rows_and_isolates_holders() {
+    let (store, c) = store_below(&number_of("_memory_holder_isolation.sql")).await;
+    batch! { c, &format!("
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES ('00000000-0000-0000-0000-000000000144', 'alpha', 'app', 'prompt');
+        INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, grade, content, content_sha256)
+            VALUES ('alpha:keep', 'agent', 'alpha', 'agent', 'user', 'owner', 'owner', 'kept message', 'x');
+        INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+            VALUES ('kept-page', '*', 'concept', 'Kept Page', 'Kept truth');
+        INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+            VALUES ('*', 'kept-page', current_date, 'owner', 'kept line');
+        INSERT INTO memory.line_sources (line_id, message_id, agent_id)
+            SELECT l.line_id, m.message_id, '*' FROM memory.lines AS l, talk.messages AS m;
+        INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+            VALUES ('alpha', '00000000-0000-0000-0000-000000000144', 0, 1, 1, 'kept summary');
+        INSERT INTO memory.summary_inputs (summary_id, ordinal, agent_id, holder, source_kind, source_id, revision)
+            SELECT s.summary_id, 0, 'alpha', 'owner', 'message', m.message_id::text, m.message_id::text || ':1'
+            FROM memory.summaries AS s, talk.messages AS m;
+        INSERT INTO memory.embeddings (kind, item_id, agent_id, model, dim, embedding)
+            SELECT 'msg', message_id, 'alpha', 'm', 1024, {VECTOR} FROM talk.messages;
+        INSERT INTO memory.standing_rules (rule_id, version, kind, scope, agent_id, statement, source_uid, said_at, recorded_by, status)
+            VALUES (gen_random_uuid(), 1, 'conduct', 'all', '*', 'Keep data safe.', 'alpha:keep', now(), 'agent:alpha', 'active');
+    ") };
+    let pages_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(p)) FROM memory.pages AS p" };
+    let lines_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(l)) FROM memory.lines AS l" };
+    let msgs_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM talk.messages AS m" };
+    let sums_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(s)) FROM memory.summaries AS s" };
+
+    store.migrate("lina");
+
+    let pages_after: Vec<Value> = rows! { c, "SELECT to_jsonb(p) FROM memory.pages AS p" };
+    let lines_after: Vec<Value> = rows! { c, "SELECT to_jsonb(l) FROM memory.lines AS l" };
+    let msgs_after: Vec<Value> = rows! { c, "SELECT to_jsonb(m) FROM talk.messages AS m" };
+    let sums_after: Vec<Value> = rows! { c, "SELECT to_jsonb(s) FROM memory.summaries AS s" };
+    eq! { Value::Array(kept_columns(pages_before.as_array().unwrap(), pages_after)), pages_before };
+    eq! { Value::Array(kept_columns(lines_before.as_array().unwrap(), lines_after)), lines_before };
+    eq! { Value::Array(kept_columns(msgs_before.as_array().unwrap(), msgs_after)), msgs_before };
+    eq! { Value::Array(kept_columns(sums_before.as_array().unwrap(), sums_after)), sums_before };
+
+    let holders: Vec<String> = rows! { c, "
+        SELECT holder FROM memory.pages
+        UNION ALL SELECT holder FROM memory.lines
+        UNION ALL SELECT holder FROM memory.line_sources
+        UNION ALL SELECT holder FROM memory.summaries
+        UNION ALL SELECT holder FROM memory.summary_inputs
+        UNION ALL SELECT holder FROM memory.embeddings
+        UNION ALL SELECT holder FROM memory.standing_rules
+        UNION ALL SELECT holder FROM talk.conversations
+        UNION ALL SELECT holder FROM talk.messages" };
+    assert!(holders.iter().all(|h| h == "owner"), "{holders:?}");
+}
+
+#[tokio::test]
+async fn the_act_attempts_history_migration_backfills_existing_acts_and_preserves_retry_uncertainty()
+ {
+    let (store, c) = store_below(&number_of("_goals_act_history.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+        ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'goal', 'You drive one goal.');
+    INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES
+        ('00000000-0000-0000-0000-0000000000a1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'Chairs', 'd');
+    INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief, tool, state, state_why) VALUES
+        ('00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-0000000000a1', 1, 'Pay', 'w', 'other', 'b', 'lina-engine', 'planned', '');
+    INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, state, claim_generation) VALUES
+        ('00000000-0000-0000-0000-000000000d01', '00000000-0000-0000-0000-000000000b01', 1, 'b', 'plan', 'lina-engine', 'queued', 7);
+    INSERT INTO goals.acts (act_id, task_id, run_id, key, kind, summary, floor, state, result, read_at, attempt) VALUES
+        ('00000000-0000-0000-0000-000000000e01', '00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-000000000d01',
+            repeat('1', 64), 'payment', 'Retry unknown', true, 'failed', 'the person said to do it again', now(), 1),
+        ('00000000-0000-0000-0000-000000000e02', '00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-000000000d01',
+            repeat('2', 64), 'mail_send', 'Owner confirmed', true, 'done', 'the person said it was done', now(), 2),
+        ('00000000-0000-0000-0000-000000000e03', '00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-000000000d01',
+            repeat('3', 64), 'comment_post', 'Receiver proved', false, 'done', 'the core read that it took effect', now(), 1);" };
+
+    store.migrate("lina");
+
+    let acts: Vec<(String, Option<String>, i32)> = rows! { c,
+        "SELECT state, outcome_source, read_count FROM goals.acts ORDER BY act_id"
+        => |r| (r.get(0), r.get(1), r.get(2))
+    };
+    eq! { acts, [
+        ("failed".to_owned(), Some("retry_request".to_owned()), 1),
+        ("done".to_owned(), Some("owner_confirmation".to_owned()), 1),
+        ("done".to_owned(), Some("receiver_proof".to_owned()), 1),
+    ] };
+
+    type HistoryRow = (
+        i32,
+        i64,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let history: Vec<HistoryRow> = rows! { c,
+        "SELECT attempt, claim_generation, state, outcome_source, decision, retry_requested_by
+         FROM goals.act_attempts ORDER BY act_id, attempt"
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5))
+    };
+    eq! { history, [
+        (1, 7, "outcome_unknown".to_owned(), None, Some("retry_requested_by_person".to_owned()), Some("person".to_owned())),
+        (2, 7, "done".to_owned(), Some("owner_confirmation".to_owned()), Some("confirmed_done_by_person".to_owned()), None),
+        (1, 7, "done".to_owned(), Some("receiver_proof".to_owned()), None, None),
+    ] };
+}
+
+#[tokio::test]
+async fn the_routines_monitor_followup_migration_keeps_existing_rows_and_enforces_shapes() {
+    let (store, c) = store_below(&number_of("_routines_monitor_followup.sql")).await;
+    let conv_id = Uuid::new_v4();
+    let routine_id = Uuid::new_v4();
+    let turn_id = Uuid::new_v4();
+    batch! { c, &format!("
+        INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES ('{conv_id}', 'alpha', 'app', 'You are alpha.');
+        INSERT INTO public.routines (routine_id, keeper, conversation_id, name, cron, zone, prompt, state, next_due)
+            VALUES ('{routine_id}', 'alpha', '{conv_id}', 'daily', '0 8 * * *', 'UTC', 'Report.', 'on', '2030-01-01T08:00:00Z');
+        INSERT INTO public.fires (routine_id, slot, missed, turn_id, fired_at, dispatch, routine_revision)
+            VALUES ('{routine_id}', '2030-01-01T08:00:00Z', 0, '{turn_id}', '2030-01-01T08:00:00Z', 'ended', 1);
+    ") };
+
+    store.migrate("lina");
+
+    let r = c
+        .query_one(
+            "SELECT kind, state, cron FROM public.routines WHERE routine_id = $1",
+            &[&routine_id],
+        )
+        .await
+        .unwrap();
+    let (kind, state, cron): (String, String, Option<String>) = (r.get(0), r.get(1), r.get(2));
+    eq! { (kind.as_str(), state.as_str(), cron.as_deref()), ("routine", "on", Some("0 8 * * *")) };
+    let fire_count: i64 =
+        q1! { c, "SELECT count(*) FROM public.fires WHERE routine_id = $1", routine_id };
+    eq! { fire_count, 1 };
+
+    let bad_monitor = c
+        .execute(
+            "INSERT INTO public.routines (routine_id, keeper, conversation_id, name, kind, cron, zone, prompt, state, next_due)
+             VALUES ($1, 'alpha', $2, 'bad-mon', 'monitor', '0 * * * *', 'UTC', 'Check', 'watching', '2030-01-01T09:00:00Z')",
+            &[&Uuid::new_v4(), &conv_id],
+        )
+        .await;
+    assert!(
+        bad_monitor.is_err(),
+        "monitor without condition/deadline must fail check"
+    );
+
+    let bad_followup = c
+        .execute(
+            "INSERT INTO public.routines (routine_id, keeper, conversation_id, name, kind, cron, zone, prompt, state, next_due)
+             VALUES ($1, 'alpha', $2, 'bad-fu', 'follow_up', '0 * * * *', 'UTC', 'Look', 'waiting', '2030-01-01T09:00:00Z')",
+            &[&Uuid::new_v4(), &conv_id],
+        )
+        .await;
+    assert!(bad_followup.is_err(), "follow_up with cron must fail check");
 }

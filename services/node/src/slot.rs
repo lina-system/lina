@@ -27,8 +27,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::owner::{
-    ContainerOp, EXPIRES_LABEL, Ledger, NODE_LABEL, ObjectKind, ObjectSpec, Owner, OwnerError,
-    RUN_LABEL, RUNS_DIR, RunTemp, Runtime, node_id_for_folder,
+    CLAIM_GEN_LABEL, ContainerOp, EXPIRES_LABEL, Ledger, NODE_LABEL, ObjectKind, ObjectSpec, Owner,
+    OwnerError, RUN_LABEL, RUNS_DIR, RunTemp, Runtime, node_id_for_folder,
+};
+use crate::reclaim::{
+    CleanupReport, OsProcessTable, ProcSignal, ProcessIdentity, ProcessSweep, ProcessTable,
+    ResourcePhase, dir_size, signal_if_matches,
 };
 
 pub const DEFAULT_SLOT_MEMORY_MIB: u64 = 4096;
@@ -139,6 +143,14 @@ impl ContainerConfig {
 
 pub fn container_name(run: Uuid) -> String {
     format!("lina-slot-{run}")
+}
+
+pub fn container_name_for_gen(run: Uuid, claim_generation: i64) -> String {
+    if claim_generation > 1 {
+        format!("lina-slot-{run}-g{claim_generation}")
+    } else {
+        container_name(run)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -592,6 +604,34 @@ impl SlotContainer {
         spec: &SlotSpec,
         cache: Option<&str>,
     ) -> Result<Self, SlotError> {
+        Self::create_inner(node_folder, config, owner, spec, cache, &[])
+    }
+
+    pub fn create_check(
+        node_folder: &Path,
+        config: &ContainerConfig,
+        owner: &Owner,
+        spec: &SlotSpec,
+        cache: Option<&str>,
+    ) -> Result<Self, SlotError> {
+        Self::create_inner(
+            node_folder,
+            config,
+            owner,
+            spec,
+            cache,
+            &["--cap-drop", "ALL", "--security-opt", "no-new-privileges"],
+        )
+    }
+
+    fn create_inner(
+        node_folder: &Path,
+        config: &ContainerConfig,
+        owner: &Owner,
+        spec: &SlotSpec,
+        cache: Option<&str>,
+        extra_args: &[&str],
+    ) -> Result<Self, SlotError> {
         let runtime = config.resolve_runtime()?;
         let ledger = Ledger::in_folder(node_folder);
         let owned = if owner.node.is_some() {
@@ -600,8 +640,13 @@ impl SlotContainer {
             owner.clone().with_node(node_id_for_folder(node_folder))
         };
         let mut object = spec.to_object_spec();
-        if let (Some(volume), ObjectSpec::Container { args, .. }) = (cache, &mut object) {
-            args.splice(0..0, ["--mount".into(), cache_mount(volume)]);
+        if let ObjectSpec::Container { args, .. } = &mut object {
+            if let Some(volume) = cache {
+                args.splice(0..0, ["--mount".into(), cache_mount(volume)]);
+            }
+            if !extra_args.is_empty() {
+                args.splice(0..0, extra_args.iter().map(|s| (*s).to_owned()));
+            }
         }
         runtime.create_object_with_env(&ledger, &owned, &object, &spec.secret_env)?;
         Ok(Self {
@@ -669,7 +714,11 @@ pub struct SweepReport {
     pub removed_containers: Vec<String>,
     pub removed_volumes: Vec<String>,
     pub removed_networks: Vec<String>,
+    pub removed_images: Vec<String>,
     pub removed_temp_dirs: Vec<PathBuf>,
+    pub reclaimed_bytes: u64,
+    pub remaining_ids: Vec<String>,
+    pub reports: Vec<CleanupReport>,
     pub errors: Vec<String>,
 }
 
@@ -678,15 +727,23 @@ impl SweepReport {
         self.removed_containers.len()
             + self.removed_volumes.len()
             + self.removed_networks.len()
+            + self.removed_images.len()
             + self.removed_temp_dirs.len()
     }
 }
 
-/// Reclaims every container, volume, network, and per-run temp directory owned by an ended or
-/// expired run in a single sweep.
+#[derive(Default)]
+struct AssignmentOutcome {
+    reclaimed_bytes: u64,
+    remaining_ids: Vec<String>,
+    errors: Vec<String>,
+}
+
+/// Reclaims every container, volume, network, image, process, and per-run temp directory owned by
+/// an ended or expired run in a single sweep.
 ///
 /// Sources unioned:
-/// 1. `ledger.jsonl` (write-ahead owner ledger)
+/// 1. `ledger.jsonl` (write-ahead owner ledger / `RunResources`)
 /// 2. Live container runtime labelled objects (`lina.run`)
 /// 3. `runs/<run_id>` directories on disk
 ///
@@ -711,22 +768,88 @@ pub fn sweep_once_with_active<F>(
 where
     F: Fn(Uuid) -> bool,
 {
+    sweep_once_full(
+        node_folder,
+        runtime,
+        true,
+        &|run, _gen| is_active(run),
+        &OsProcessTable,
+        now,
+    )
+}
+
+/// Assignment-scoped reclaim distinguishing `(run_id, claim_generation)` so sweeping an older
+/// assignment never touches a reassigned active generation of the same run.
+pub fn sweep_once_with_assignments<F>(
+    node_folder: &Path,
+    runtime: Option<&Runtime>,
+    query_runtime: bool,
+    is_active_assignment: &F,
+    process_table: &dyn ProcessTable,
+    now: i64,
+) -> SweepReport
+where
+    F: Fn(Uuid, i64) -> bool,
+{
+    sweep_once_full(
+        node_folder,
+        runtime,
+        query_runtime,
+        is_active_assignment,
+        process_table,
+        now,
+    )
+}
+
+/// Resolves `docker` or `podman` from `PATH` when sweeping host-mode OCI leftovers.
+pub fn default_runtime() -> Option<Runtime> {
+    DEFAULT_RUNTIMES
+        .iter()
+        .find_map(|name| find_on_path(name).map(Runtime::new))
+}
+
+fn sweep_once_full<F>(
+    node_folder: &Path,
+    runtime: Option<&Runtime>,
+    query_runtime: bool,
+    is_active_assignment: &F,
+    process_table: &dyn ProcessTable,
+    now: i64,
+) -> SweepReport
+where
+    F: Fn(Uuid, i64) -> bool,
+{
     let mut report = SweepReport::default();
     let ledger = Ledger::in_folder(node_folder);
     let node_id = node_id_for_folder(node_folder);
 
-    let mut containers: BTreeMap<String, (Uuid, i64)> = BTreeMap::new();
-    let mut volumes: BTreeMap<String, (Uuid, i64)> = BTreeMap::new();
-    let mut networks: BTreeMap<String, (Uuid, i64)> = BTreeMap::new();
-    let mut temp_dirs: BTreeMap<PathBuf, (Uuid, i64)> = BTreeMap::new();
+    // Keyed by object id; value is (run_id, claim_generation, expires, recorded_bytes).
+    let mut containers: BTreeMap<String, (Uuid, i64, i64, u64)> = BTreeMap::new();
+    let mut volumes: BTreeMap<String, (Uuid, i64, i64, u64)> = BTreeMap::new();
+    let mut networks: BTreeMap<String, (Uuid, i64, i64, u64)> = BTreeMap::new();
+    let mut images: BTreeMap<String, (Uuid, i64, i64, u64)> = BTreeMap::new();
+    let mut temp_dirs: BTreeMap<PathBuf, (Uuid, i64, i64, u64)> = BTreeMap::new();
+    let mut processes: BTreeMap<String, (Uuid, i64, i64, Option<ProcessIdentity>)> =
+        BTreeMap::new();
 
     match ledger.read_all() {
         Ok(entries) => {
             for entry in entries {
-                if !should_reclaim_with(entry.owner.run, entry.owner.expires, is_active, now) {
+                if !should_reclaim_assignment(
+                    entry.owner.run,
+                    entry.owner.claim_generation,
+                    entry.owner.expires,
+                    is_active_assignment,
+                    now,
+                ) {
                     continue;
                 }
-                let meta = (entry.owner.run, entry.owner.expires);
+                let meta = (
+                    entry.owner.run,
+                    entry.owner.claim_generation,
+                    entry.owner.expires,
+                    entry.bytes,
+                );
                 match entry.kind {
                     ObjectKind::Container => {
                         containers.insert(entry.id, meta);
@@ -737,10 +860,24 @@ where
                     ObjectKind::Network => {
                         networks.insert(entry.id, meta);
                     }
+                    ObjectKind::Image => {
+                        images.insert(entry.id, meta);
+                    }
                     ObjectKind::TempDir => {
                         temp_dirs.insert(PathBuf::from(entry.id), meta);
                     }
-                    ObjectKind::Image | ObjectKind::Account => {}
+                    ObjectKind::Process => {
+                        processes.insert(
+                            entry.id,
+                            (
+                                entry.owner.run,
+                                entry.owner.claim_generation,
+                                entry.owner.expires,
+                                entry.process,
+                            ),
+                        );
+                    }
+                    ObjectKind::Account => {}
                 }
             }
         }
@@ -749,20 +886,35 @@ where
         }
     }
 
-    if let Some(rt) = runtime {
-        for (name, run, expires) in query_labelled_containers(rt, &node_id) {
-            if should_reclaim_with(run, expires, is_active, now) {
-                containers.insert(name, (run, expires));
+    if query_runtime && let Some(rt) = runtime {
+        for (name, run, expires, claim_gen) in query_labelled_containers(rt, &node_id) {
+            if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
+                containers
+                    .entry(name)
+                    .or_insert((run, claim_gen, expires, 0));
+            } else {
+                containers.remove(&name);
             }
         }
-        for (name, run, expires) in query_labelled_volumes(rt, &node_id) {
-            if should_reclaim_with(run, expires, is_active, now) {
-                volumes.insert(name, (run, expires));
+        for (name, run, expires, claim_gen) in query_labelled_volumes(rt, &node_id) {
+            if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
+                volumes.entry(name).or_insert((run, claim_gen, expires, 0));
+            } else {
+                volumes.remove(&name);
             }
         }
-        for (name, run, expires) in query_labelled_networks(rt, &node_id) {
-            if should_reclaim_with(run, expires, is_active, now) {
-                networks.insert(name, (run, expires));
+        for (name, run, expires, claim_gen) in query_labelled_networks(rt, &node_id) {
+            if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
+                networks.entry(name).or_insert((run, claim_gen, expires, 0));
+            } else {
+                networks.remove(&name);
+            }
+        }
+        for (name, run, expires, claim_gen) in query_labelled_images(rt, &node_id) {
+            if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
+                images.entry(name).or_insert((run, claim_gen, expires, 0));
+            } else {
+                images.remove(&name);
             }
         }
     }
@@ -775,105 +927,447 @@ where
                 continue;
             }
             let meta = match RunTemp::read_owner(&path) {
-                Ok(owner) => Some((owner.run, owner.expires)),
+                Ok(owner) => Some((owner.run, owner.claim_generation, owner.expires)),
                 Err(_) => path
                     .file_name()
                     .and_then(|n| n.to_str())
                     .and_then(|s| Uuid::parse_str(s).ok())
-                    .map(|run| (run, 0)),
+                    .map(|run| (run, 0, 0)),
             };
-            if let Some((run, expires)) = meta
-                && should_reclaim_with(run, expires, is_active, now)
+            if let Some((run, claim_gen, expires)) = meta
+                && should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now)
             {
-                temp_dirs.insert(fs::canonicalize(&path).unwrap_or(path), (run, expires));
+                let canon = fs::canonicalize(&path).unwrap_or(path);
+                temp_dirs
+                    .entry(canon)
+                    .or_insert((run, claim_gen, expires, 0));
             }
         }
     }
 
-    let mut reclaimed_keys: HashSet<(ObjectKind, String)> = HashSet::new();
-    let mut blocked = HashSet::new();
+    let mut reclaimed_keys: HashSet<(ObjectKind, String, Uuid, i64)> = HashSet::new();
+    let mut blocked: HashSet<(Uuid, i64)> = HashSet::new();
+    let mut outcomes: BTreeMap<(Uuid, i64), AssignmentOutcome> = BTreeMap::new();
+    let mut touched_ids: HashSet<(Uuid, i64, ObjectKind, String)> = HashSet::new();
 
-    // Remove containers first so volumes and networks attached to them can be removed in this sweep.
+    let record_remaining = |outcomes: &mut BTreeMap<(Uuid, i64), AssignmentOutcome>,
+                            remaining_all: &mut Vec<String>,
+                            errors_all: &mut Vec<String>,
+                            key: (Uuid, i64),
+                            id: String,
+                            err: Option<String>| {
+        let entry = outcomes.entry(key).or_default();
+        if !entry.remaining_ids.contains(&id) {
+            entry.remaining_ids.push(id.clone());
+        }
+        if !remaining_all.contains(&id) {
+            remaining_all.push(id);
+        }
+        if let Some(msg) = err {
+            entry.errors.push(msg.clone());
+            errors_all.push(msg);
+        }
+    };
+
+    // Reconcile native child processes via injectable ProcessTable before removing temp folders.
+    for (id, (run, claim_gen, expires, identity)) in processes {
+        if !should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
+            continue;
+        }
+        let key = (run, claim_gen);
+        touched_ids.insert((run, claim_gen, ObjectKind::Process, id.clone()));
+        outcomes.entry(key).or_default();
+        let Some(identity) = identity else {
+            let msg = format!("process {id}: missing recorded identity; retaining entry");
+            record_remaining(
+                &mut outcomes,
+                &mut report.remaining_ids,
+                &mut report.errors,
+                key,
+                id,
+                Some(msg),
+            );
+            continue;
+        };
+        match signal_if_matches(&identity, process_table, ProcSignal::Kill) {
+            Ok(ProcessSweep::Gone | ProcessSweep::Mismatched) => {
+                reclaimed_keys.insert((ObjectKind::Process, id, run, claim_gen));
+            }
+            Ok(ProcessSweep::ExecutableChanged) => {
+                record_remaining(
+                    &mut outcomes,
+                    &mut report.remaining_ids,
+                    &mut report.errors,
+                    key,
+                    id,
+                    Some(format!(
+                        "process {} executable changed while pid and start time match; retaining entry",
+                        identity.pid
+                    )),
+                );
+            }
+            Ok(ProcessSweep::LeaderGone) => {
+                match process_table.group_members_present(identity.pid) {
+                    Ok(Some(false)) => {
+                        reclaimed_keys.insert((ObjectKind::Process, id, run, claim_gen));
+                    }
+                    Ok(Some(true)) => {
+                        record_remaining(
+                            &mut outcomes,
+                            &mut report.remaining_ids,
+                            &mut report.errors,
+                            key,
+                            id,
+                            Some(format!(
+                                "process group {} still has surviving descendants",
+                                identity.pid
+                            )),
+                        );
+                    }
+                    Ok(None) => {
+                        record_remaining(
+                            &mut outcomes,
+                            &mut report.remaining_ids,
+                            &mut report.errors,
+                            key,
+                            id,
+                            Some(format!(
+                                "cannot confirm descendants of process group {} exited",
+                                identity.pid
+                            )),
+                        );
+                    }
+                    Err(err) => {
+                        record_remaining(
+                            &mut outcomes,
+                            &mut report.remaining_ids,
+                            &mut report.errors,
+                            key,
+                            id,
+                            Some(format!("check process group {}: {err}", identity.pid)),
+                        );
+                    }
+                }
+            }
+            Ok(ProcessSweep::Signaled) => {
+                // Keep in remaining_ids until a later sweep confirms exit.
+                record_remaining(
+                    &mut outcomes,
+                    &mut report.remaining_ids,
+                    &mut report.errors,
+                    key,
+                    id,
+                    None,
+                );
+            }
+            Err(err) => {
+                let msg = format!("reclaim process {id}: {err}");
+                record_remaining(
+                    &mut outcomes,
+                    &mut report.remaining_ids,
+                    &mut report.errors,
+                    key,
+                    id,
+                    Some(msg),
+                );
+            }
+        }
+    }
+
+    // Remove containers first so volumes, images, and networks attached to them can be removed in this sweep.
     if let Some(rt) = runtime {
-        for (name, (run, expires)) in containers {
-            if !should_reclaim_with(run, expires, is_active, now) {
+        for (name, (run, claim_gen, expires, bytes)) in containers {
+            if !should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 continue;
             }
-            match remove_container(rt, &name) {
-                Ok(()) => {
-                    reclaimed_keys.insert((ObjectKind::Container, name.clone()));
+            let key = (run, claim_gen);
+            touched_ids.insert((run, claim_gen, ObjectKind::Container, name.clone()));
+            outcomes.entry(key).or_default();
+            match remove_container_counted(rt, &name) {
+                Ok(existed) => {
+                    reclaimed_keys.insert((ObjectKind::Container, name.clone(), run, claim_gen));
+                    if existed {
+                        let freed = bytes;
+                        outcomes.entry(key).or_default().reclaimed_bytes += freed;
+                        report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(freed);
+                    }
                     report.removed_containers.push(name);
                 }
                 Err(err) => {
-                    blocked.insert(run);
-                    report
-                        .errors
-                        .push(format!("remove container {name}: {err}"));
+                    blocked.insert(key);
+                    record_remaining(
+                        &mut outcomes,
+                        &mut report.remaining_ids,
+                        &mut report.errors,
+                        key,
+                        name.clone(),
+                        Some(format!("remove container {name}: {err}")),
+                    );
                 }
             }
         }
-        for (name, (run, expires)) in volumes {
-            if !should_reclaim_with(run, expires, is_active, now) {
+        for (name, (run, claim_gen, expires, bytes)) in volumes {
+            if !should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 continue;
             }
-            match remove_volume(rt, &name) {
-                Ok(()) => {
-                    reclaimed_keys.insert((ObjectKind::Volume, name.clone()));
+            let key = (run, claim_gen);
+            touched_ids.insert((run, claim_gen, ObjectKind::Volume, name.clone()));
+            outcomes.entry(key).or_default();
+            match remove_volume_counted(rt, &name) {
+                Ok(existed) => {
+                    reclaimed_keys.insert((ObjectKind::Volume, name.clone(), run, claim_gen));
+                    if existed {
+                        let freed = bytes;
+                        outcomes.entry(key).or_default().reclaimed_bytes += freed;
+                        report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(freed);
+                    }
                     report.removed_volumes.push(name);
                 }
                 Err(err) => {
-                    blocked.insert(run);
-                    report.errors.push(format!("remove volume {name}: {err}"));
+                    blocked.insert(key);
+                    record_remaining(
+                        &mut outcomes,
+                        &mut report.remaining_ids,
+                        &mut report.errors,
+                        key,
+                        name.clone(),
+                        Some(format!("remove volume {name}: {err}")),
+                    );
                 }
             }
         }
-        for (name, (run, expires)) in networks {
-            if !should_reclaim_with(run, expires, is_active, now) {
+        for (name, (run, claim_gen, expires, bytes)) in images {
+            if !should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 continue;
             }
-            match remove_network(rt, &name) {
-                Ok(()) => {
-                    reclaimed_keys.insert((ObjectKind::Network, name.clone()));
+            let key = (run, claim_gen);
+            touched_ids.insert((run, claim_gen, ObjectKind::Image, name.clone()));
+            outcomes.entry(key).or_default();
+            let removed = match inspect_image_ownership(rt, &name, &node_id, run, claim_gen) {
+                Ok(ImageOwnership::Missing | ImageOwnership::Foreign) => Ok(false),
+                Ok(ImageOwnership::Owned) => remove_image_counted(rt, &name),
+                Err(err) => Err(err),
+            };
+            match removed {
+                Ok(existed) => {
+                    reclaimed_keys.insert((ObjectKind::Image, name.clone(), run, claim_gen));
+                    if existed {
+                        let freed = bytes;
+                        outcomes.entry(key).or_default().reclaimed_bytes += freed;
+                        report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(freed);
+                        report.removed_images.push(name);
+                    }
+                }
+                Err(err) => {
+                    blocked.insert(key);
+                    record_remaining(
+                        &mut outcomes,
+                        &mut report.remaining_ids,
+                        &mut report.errors,
+                        key,
+                        name.clone(),
+                        Some(format!("remove image {name}: {err}")),
+                    );
+                }
+            }
+        }
+        for (name, (run, claim_gen, expires, bytes)) in networks {
+            if !should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
+                continue;
+            }
+            let key = (run, claim_gen);
+            touched_ids.insert((run, claim_gen, ObjectKind::Network, name.clone()));
+            outcomes.entry(key).or_default();
+            match remove_network_counted(rt, &name) {
+                Ok(existed) => {
+                    reclaimed_keys.insert((ObjectKind::Network, name.clone(), run, claim_gen));
+                    if existed {
+                        let freed = bytes;
+                        outcomes.entry(key).or_default().reclaimed_bytes += freed;
+                        report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(freed);
+                    }
                     report.removed_networks.push(name);
                 }
-                Err(err) => report.errors.push(format!("remove network {name}: {err}")),
+                Err(err) => {
+                    record_remaining(
+                        &mut outcomes,
+                        &mut report.remaining_ids,
+                        &mut report.errors,
+                        key,
+                        name.clone(),
+                        Some(format!("remove network {name}: {err}")),
+                    );
+                }
+            }
+        }
+    } else {
+        // Without a container runtime, retain any recorded OCI objects as unresolved so callers
+        // keep capacity reserved and retry once a runtime is available.
+        for (kind, entries) in [
+            (ObjectKind::Container, containers),
+            (ObjectKind::Volume, volumes),
+            (ObjectKind::Image, images),
+            (ObjectKind::Network, networks),
+        ] {
+            for (name, (run, claim_gen, expires, _)) in entries {
+                if !should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
+                    continue;
+                }
+                let key = (run, claim_gen);
+                touched_ids.insert((run, claim_gen, kind, name.clone()));
+                blocked.insert(key);
+                record_remaining(
+                    &mut outcomes,
+                    &mut report.remaining_ids,
+                    &mut report.errors,
+                    key,
+                    name.clone(),
+                    Some(format!(
+                        "remove {kind} {name}: container runtime unavailable"
+                    )),
+                );
             }
         }
     }
 
-    for (dir, (run, expires)) in temp_dirs {
-        if !should_reclaim_with(run, expires, is_active, now) {
+    for (dir, (run, claim_gen, expires, _bytes)) in temp_dirs {
+        if !should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
             continue;
         }
-        if dir.ends_with(format!("warm-{run}")) && dir.exists() {
-            let Some(rt) = runtime else { continue };
-            if blocked.contains(&run) || is_active(run) {
+        let key = (run, claim_gen);
+        let id = dir.to_string_lossy().into_owned();
+        touched_ids.insert((run, claim_gen, ObjectKind::TempDir, id.clone()));
+        outcomes.entry(key).or_default();
+        let safe_dir = match crate::owner::owned_run_temp_dir(node_folder, &dir) {
+            Ok(Some(safe)) => safe,
+            Ok(None) => {
+                reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
                 continue;
             }
-            if let Err(err) = clean_layer(rt, &ledger, &dir, run) {
-                report.errors.push(format!("remove warm layer: {err}"));
+            Err(err) => {
+                // Never delete or measure paths outside <node_folder>/runs; drop the invalid entry.
+                reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
+                report.errors.push(err);
+                continue;
+            }
+        };
+        // Protect a reassigned live generation that now owns this per-run path.
+        if let Ok(disk_owner) = RunTemp::read_owner(&safe_dir)
+            && !should_reclaim_assignment(
+                disk_owner.run,
+                disk_owner.claim_generation,
+                disk_owner.expires,
+                is_active_assignment,
+                now,
+            )
+        {
+            reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
+            continue;
+        }
+        if safe_dir.ends_with(format!("warm-{run}")) && safe_dir.exists() {
+            let Some(rt) = runtime else {
+                record_remaining(
+                    &mut outcomes,
+                    &mut report.remaining_ids,
+                    &mut report.errors,
+                    key,
+                    id,
+                    Some("remove warm layer: container runtime unavailable".to_owned()),
+                );
+                continue;
+            };
+            if blocked.contains(&key) || is_active_assignment(run, claim_gen) {
+                record_remaining(
+                    &mut outcomes,
+                    &mut report.remaining_ids,
+                    &mut report.errors,
+                    key,
+                    id,
+                    Some(
+                        "remove warm layer: deferred while run or sibling resource is active"
+                            .to_owned(),
+                    ),
+                );
+                continue;
+            }
+            if let Err(err) = clean_layer(rt, &ledger, &safe_dir, run) {
+                record_remaining(
+                    &mut outcomes,
+                    &mut report.remaining_ids,
+                    &mut report.errors,
+                    key,
+                    id,
+                    Some(format!("remove warm layer: {err}")),
+                );
                 continue;
             }
         }
-        match fs::remove_dir_all(&dir) {
+        let freed = dir_size(&safe_dir);
+        match fs::remove_dir_all(&safe_dir) {
             Ok(()) => {
-                reclaimed_keys.insert((ObjectKind::TempDir, dir.to_string_lossy().into_owned()));
-                report.removed_temp_dirs.push(dir);
+                reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
+                outcomes.entry(key).or_default().reclaimed_bytes += freed;
+                report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(freed);
+                report.removed_temp_dirs.push(safe_dir);
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                reclaimed_keys.insert((ObjectKind::TempDir, dir.to_string_lossy().into_owned()));
+                reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
             }
-            Err(err) => report
-                .errors
-                .push(format!("remove temp dir {}: {err}", dir.display())),
+            Err(err) => {
+                record_remaining(
+                    &mut outcomes,
+                    &mut report.remaining_ids,
+                    &mut report.errors,
+                    key,
+                    id,
+                    Some(format!("remove temp dir {}: {err}", safe_dir.display())),
+                );
+            }
         }
     }
 
-    if !reclaimed_keys.is_empty()
-        && let Err(err) =
-            ledger.retain(|entry| !reclaimed_keys.contains(&(entry.kind, entry.id.clone())))
+    if (!reclaimed_keys.is_empty() || !outcomes.is_empty())
+        && let Err(err) = ledger.mutate_entries(|entry| {
+            let key = (entry.owner.run, entry.owner.claim_generation);
+            if reclaimed_keys.contains(&(entry.kind, entry.id.clone(), key.0, key.1)) {
+                return false;
+            }
+            if let Some(outcome) = outcomes.get(&key)
+                && touched_ids.contains(&(key.0, key.1, entry.kind, entry.id.clone()))
+                && !outcome.remaining_ids.is_empty()
+            {
+                entry.phase = ResourcePhase::Reclaiming;
+                entry.last_checked_at = Some(now);
+                entry.remaining_ids.clone_from(&outcome.remaining_ids);
+                entry.reclaimed_bytes = outcome.reclaimed_bytes;
+                entry.cleanup_error = if outcome.errors.is_empty() {
+                    None
+                } else {
+                    Some(outcome.errors.join("; "))
+                };
+            }
+            true
+        })
     {
         report.errors.push(format!("ledger compact failed: {err}"));
+    }
+
+    for ((run_id, claim_generation), outcome) in outcomes {
+        let phase = if outcome.remaining_ids.is_empty() {
+            ResourcePhase::Reclaimed
+        } else {
+            ResourcePhase::Reclaiming
+        };
+        let cleanup_error = (!outcome.errors.is_empty()).then(|| outcome.errors.join("; "));
+        report.reports.push(CleanupReport {
+            run_id,
+            claim_generation,
+            phase,
+            remaining_ids: outcome.remaining_ids,
+            reclaimed_bytes: outcome.reclaimed_bytes,
+            last_checked_at: now,
+            cleanup_error,
+        });
     }
 
     report
@@ -927,16 +1421,22 @@ pub fn unix_now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-fn should_reclaim_with<F>(run: Uuid, expires: i64, is_active: &F, now: i64) -> bool
+fn should_reclaim_assignment<F>(
+    run: Uuid,
+    claim_generation: i64,
+    expires: i64,
+    is_active_assignment: &F,
+    now: i64,
+) -> bool
 where
-    F: Fn(Uuid) -> bool,
+    F: Fn(Uuid, i64) -> bool,
 {
-    !is_active(run) || (expires > 0 && expires <= now)
+    !is_active_assignment(run, claim_generation) || (expires > 0 && expires <= now)
 }
 
-fn query_labelled_containers(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64)> {
+fn query_labelled_containers(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64, i64)> {
     let format = format!(
-        "{{{{.Names}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}"
+        "{{{{.Names}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}\t{{{{.Label \"{CLAIM_GEN_LABEL}\"}}}}"
     );
     let run_filter = format!("label={RUN_LABEL}");
     let node_filter = format!("label={NODE_LABEL}={node_id}");
@@ -956,9 +1456,9 @@ fn query_labelled_containers(runtime: &Runtime, node_id: &str) -> Vec<(String, U
     )
 }
 
-fn query_labelled_volumes(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64)> {
+fn query_labelled_volumes(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64, i64)> {
     let format = format!(
-        "{{{{.Name}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}"
+        "{{{{.Name}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}\t{{{{.Label \"{CLAIM_GEN_LABEL}\"}}}}"
     );
     let run_filter = format!("label={RUN_LABEL}");
     let node_filter = format!("label={NODE_LABEL}={node_id}");
@@ -978,9 +1478,9 @@ fn query_labelled_volumes(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid
     )
 }
 
-fn query_labelled_networks(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64)> {
+fn query_labelled_networks(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64, i64)> {
     let format = format!(
-        "{{{{.Name}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}"
+        "{{{{.Name}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}\t{{{{.Label \"{CLAIM_GEN_LABEL}\"}}}}"
     );
     let run_filter = format!("label={RUN_LABEL}");
     let node_filter = format!("label={NODE_LABEL}={node_id}");
@@ -1000,11 +1500,112 @@ fn query_labelled_networks(runtime: &Runtime, node_id: &str) -> Vec<(String, Uui
     )
 }
 
+fn query_labelled_images(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64, i64)> {
+    // Docker's `image ls --format` does not expose `.Label`, so list matching image IDs first
+    // and read labels via `image inspect --format` (supported by both Docker and Podman).
+    let run_filter = format!("label={RUN_LABEL}");
+    let node_filter = format!("label={NODE_LABEL}={node_id}");
+    let Ok(list_output) = Command::new(&runtime.binary)
+        .args([
+            "image",
+            "ls",
+            "-q",
+            "--no-trunc",
+            "--filter",
+            &run_filter,
+            "--filter",
+            &node_filter,
+        ])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !list_output.status.success() {
+        return Vec::new();
+    }
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    for line in String::from_utf8_lossy(&list_output.stdout).lines() {
+        let id = line.trim();
+        if !id.is_empty() && seen.insert(id.to_owned()) {
+            ids.push(id.to_owned());
+        }
+    }
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let format = format!(
+        "{{{{.Id}}}}\t{{{{index .Config.Labels \"{RUN_LABEL}\"}}}}\t{{{{index .Config.Labels \"{EXPIRES_LABEL}\"}}}}\t{{{{index .Config.Labels \"{NODE_LABEL}\"}}}}\t{{{{index .Config.Labels \"{CLAIM_GEN_LABEL}\"}}}}\t{{{{range .RepoTags}}}}{{{{.}}}},{{{{end}}}}"
+    );
+    let mut args = vec!["image", "inspect", "--format", &format];
+    for id in &ids {
+        args.push(id);
+    }
+    let Ok(inspect_output) = Command::new(&runtime.binary)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !inspect_output.status.success() {
+        return Vec::new();
+    }
+    parse_inspected_image_rows(&String::from_utf8_lossy(&inspect_output.stdout), node_id)
+}
+
+fn parse_inspected_image_rows(stdout: &str, expected_node: &str) -> Vec<(String, Uuid, i64, i64)> {
+    let mut rows = Vec::new();
+    for line in stdout.lines() {
+        let mut parts = line.split('\t');
+        let Some(image_id) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(run) = parts
+            .next()
+            .map(str::trim)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            continue;
+        };
+        let expires = parts
+            .next()
+            .map(str::trim)
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let node = parts.next().map(str::trim).unwrap_or_default();
+        if node != expected_node {
+            continue;
+        }
+        let claim_gen = parts
+            .next()
+            .map(str::trim)
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let tags: Vec<&str> = parts
+            .next()
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.contains("<none>"))
+            .collect();
+        if tags.is_empty() {
+            rows.push((image_id.to_owned(), run, expires, claim_gen));
+        } else {
+            for tag in tags {
+                rows.push((tag.to_owned(), run, expires, claim_gen));
+            }
+        }
+    }
+    rows
+}
+
 fn query_labelled(
     runtime: &Runtime,
     args: &[&str],
     expected_node: &str,
-) -> Vec<(String, Uuid, i64)> {
+) -> Vec<(String, Uuid, i64, i64)> {
     let Ok(output) = Command::new(&runtime.binary)
         .args(args)
         .stdin(Stdio::null())
@@ -1018,7 +1619,7 @@ fn query_labelled(
     parse_labelled_rows(&String::from_utf8_lossy(&output.stdout), expected_node)
 }
 
-fn parse_labelled_rows(stdout: &str, expected_node: &str) -> Vec<(String, Uuid, i64)> {
+fn parse_labelled_rows(stdout: &str, expected_node: &str) -> Vec<(String, Uuid, i64, i64)> {
     let mut rows = Vec::new();
     for line in stdout.lines() {
         let mut parts = line.split('\t');
@@ -1041,36 +1642,95 @@ fn parse_labelled_rows(stdout: &str, expected_node: &str) -> Vec<(String, Uuid, 
         if node != expected_node {
             continue;
         }
-        rows.push((name.to_owned(), run, expires));
+        let claim_gen = parts
+            .next()
+            .map(str::trim)
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        rows.push((name.to_owned(), run, expires, claim_gen));
     }
     rows
 }
 
 fn remove_container(runtime: &Runtime, name: &str) -> Result<(), String> {
-    run_remove(runtime, &["rm", "-f", name])
+    remove_container_counted(runtime, name).map(drop)
 }
 
-fn remove_volume(runtime: &Runtime, name: &str) -> Result<(), String> {
-    run_remove(runtime, &["volume", "rm", "-f", name])
+fn remove_container_counted(runtime: &Runtime, name: &str) -> Result<bool, String> {
+    run_remove_counted(runtime, &["rm", "-f", name])
 }
 
-fn remove_network(runtime: &Runtime, name: &str) -> Result<(), String> {
-    run_remove(runtime, &["network", "rm", name])
+fn remove_volume_counted(runtime: &Runtime, name: &str) -> Result<bool, String> {
+    run_remove_counted(runtime, &["volume", "rm", "-f", name])
 }
 
-fn run_remove(runtime: &Runtime, args: &[&str]) -> Result<(), String> {
+enum ImageOwnership {
+    Missing,
+    Owned,
+    Foreign,
+}
+
+fn inspect_image_ownership(
+    runtime: &Runtime,
+    name: &str,
+    expected_node: &str,
+    expected_run: Uuid,
+    expected_gen: i64,
+) -> Result<ImageOwnership, String> {
+    let format = format!(
+        "{{{{.Id}}}}\t{{{{index .Config.Labels \"{RUN_LABEL}\"}}}}\t{{{{index .Config.Labels \"{EXPIRES_LABEL}\"}}}}\t{{{{index .Config.Labels \"{NODE_LABEL}\"}}}}\t{{{{index .Config.Labels \"{CLAIM_GEN_LABEL}\"}}}}\t{{{{range .RepoTags}}}}{{{{.}}}},{{{{end}}}}"
+    );
+    let output = Command::new(&runtime.binary)
+        .args(["image", "inspect", "--format", &format, name])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let lower = stderr.to_ascii_lowercase();
+        if lower.contains("no such") || lower.contains("not found") {
+            return Ok(ImageOwnership::Missing);
+        }
+        return Err(if stderr.is_empty() {
+            format!("exit status {}", output.status)
+        } else {
+            stderr
+        });
+    }
+    let rows = parse_inspected_image_rows(&String::from_utf8_lossy(&output.stdout), expected_node);
+    // Delete only when the image currently behind `name` matches this node, run, and generation.
+    if rows
+        .iter()
+        .any(|(_, run, _, claim_gen)| *run == expected_run && *claim_gen == expected_gen)
+    {
+        Ok(ImageOwnership::Owned)
+    } else {
+        Ok(ImageOwnership::Foreign)
+    }
+}
+
+fn remove_image_counted(runtime: &Runtime, name: &str) -> Result<bool, String> {
+    // Do not pass `-f` so images referenced by live runs or shared layers fail cleanly and retry.
+    run_remove_counted(runtime, &["image", "rm", name])
+}
+
+fn remove_network_counted(runtime: &Runtime, name: &str) -> Result<bool, String> {
+    run_remove_counted(runtime, &["network", "rm", name])
+}
+
+fn run_remove_counted(runtime: &Runtime, args: &[&str]) -> Result<bool, String> {
     let output = Command::new(&runtime.binary)
         .args(args)
         .stdin(Stdio::null())
         .output()
         .map_err(|e| e.to_string())?;
     if output.status.success() {
-        return Ok(());
+        return Ok(true);
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     let lower = stderr.to_ascii_lowercase();
     if lower.contains("no such") || lower.contains("not found") {
-        return Ok(());
+        return Ok(false);
     }
     Err(if stderr.is_empty() {
         format!("exit status {}", output.status)

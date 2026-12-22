@@ -156,9 +156,13 @@ const REMEMBER_SOURCE: &str = "SELECT m.message_id,
 // A steer shares the original turn. As in talk::kinds, cite the person's newest message.
 const RULE_SOURCE: &str = "SELECT uid, (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
     FROM jsonb_array_elements(native #> '{input,parts}') WITH ORDINALITY AS p(part,n)
-    WHERE part->>'type'='text') FROM talk.messages
+    WHERE part->>'type'='text'),
+    coalesce(nullif(btrim(speaker_ref), ''), speaker)
+    FROM talk.messages
     WHERE turn_id=$1 AND role='user' AND speaker='owner' AND grade='owner' AND forgotten_at IS NULL
-      AND NOT native ? 'answers' ORDER BY message_id DESC LIMIT 1 FOR UPDATE";
+      AND NOT native ? 'answers'
+      AND (native ?| array['skills','machines','hook','ended','kinds','awaiting','note']) IS NOT TRUE
+    ORDER BY message_id DESC LIMIT 1 FOR UPDATE";
 
 const MESSAGE_ORIGINS: &str =
     "SELECT 'msg:' || m.uid, concat(coalesce(m.author, m.speaker_ref, m.speaker),
@@ -171,6 +175,27 @@ const MESSAGE_IDS_BY_UIDS: &str =
 const LATEST_OWNER_MESSAGE: &str = "SELECT message_id, content FROM talk.messages
     WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
     ORDER BY message_id DESC LIMIT 1";
+
+const OWNER_TEXTS_FOR_REF_CHECK: &str = "SELECT
+        m.native -> 'input' IS NULL,
+        CASE WHEN jsonb_typeof(m.native #> '{input,parts}') = 'array' THEN
+            coalesce((SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
+                      FROM jsonb_array_elements(m.native #> '{input,parts}') WITH ORDINALITY AS p(part, n)
+                      WHERE part->>'type' = 'text'), '')
+             WHEN m.native -> 'input' IS NULL THEN m.content
+             ELSE '' END
+    FROM talk.messages AS m
+    WHERE m.agent_id = $1 AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
+      AND (m.conversation_id = $2
+           OR ($3::text IS NOT NULL AND (
+               m.native #>> '{ref,id}' = $3
+               OR m.native -> 'opened' ? $3
+               OR m.conversation_id IN (
+                   SELECT c.conversation_id::text FROM talk.conversations AS c
+                   WHERE c.agent_id = $1 AND c.kind = 'app'
+                     AND c.holder = public.lina_current_person()
+               ))))
+    ORDER BY m.message_id";
 
 pub(crate) async fn first_queued(
     tx: &Transaction<'_>,
@@ -485,11 +510,11 @@ pub(crate) async fn remember_source_message(
 pub(crate) async fn rule_source_message(
     tx: &Transaction<'_>,
     turn: Uuid,
-) -> Result<Option<(String, Option<String>)>, StoreError> {
+) -> Result<Option<(String, Option<String>, String)>, StoreError> {
     Ok(tx
         .query_opt(RULE_SOURCE, &[&turn])
         .await?
-        .map(|r| (r.get(0), r.get(1))))
+        .map(|r| (r.get(0), r.get(1), r.get(2))))
 }
 
 pub(crate) async fn message_origins(
@@ -524,4 +549,28 @@ pub(crate) async fn latest_owner_message(
         .query_opt(LATEST_OWNER_MESSAGE, &[&turn])
         .await?
         .map(|r| (r.get(0), r.get(1))))
+}
+
+pub(crate) async fn owner_texts_for_ref_check(
+    tx: &Transaction<'_>,
+    agent: &str,
+    conversation: Uuid,
+    goal: Option<Uuid>,
+) -> Result<Vec<String>, StoreError> {
+    let conv_s = conversation.to_string();
+    let goal_s = goal.map(|g| g.to_string());
+    Ok(tx
+        .query(OWNER_TEXTS_FOR_REF_CHECK, &[&agent, &conv_s, &goal_s])
+        .await?
+        .into_iter()
+        .map(|r| {
+            let is_raw: bool = r.get(0);
+            let text: String = r.get(1);
+            if is_raw {
+                super::words(&text).to_owned()
+            } else {
+                text
+            }
+        })
+        .collect())
 }

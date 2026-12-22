@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    Ctx, Needs, Step, ToolErr, Tools, conv_goal, decision, err, goal_chat, goal_task, parse_args,
-    refuse, refuse_unserved,
+    Ctx, Needs, Step, ToolErr, Tools, conv_goal, decision, ensure_no_internal_refs, err, goal_chat,
+    goal_task, parse_args, refuse, refuse_unserved,
 };
 use crate::events;
 use crate::forge::Git;
@@ -189,7 +189,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         }, "kind", "what")
                     },
                     "outward": {"type": "array", "items": {"type": "string", "enum": ["push", "pull_request", "comment"]}, "description": "The outward steps the task allows; none when left out. It allows and approves nothing by itself: the rules of the run and the person's approval still decide each step. Not on a part handed to an agent"},
-                    "kind": {"type": "string", "enum": ["code", "research", "operations", "other"], "description": "Use code for a branch checked by its forge, research for a sourced report, operations for a checked operational change, other for remaining work."},
+                    "kind": {"type": "string", "enum": ["code", "research", "operations", "other"], "description": "Use code for a branch checked by its forge, research for a sourced report, operations for a checked change to a running service (requires change.md, health-before.json and health-after.json), other for remaining work including plain file tasks."},
                     "replaces": {"type": "integer", "minimum": 1, "description": "Number of the done or dropped task whose promised result needs fresh proof. Drop pending work in this call. Repeat its purpose. For an owner's file correction cite their decision in this call, use a file condition checking the corrected content, and upload that file."},
                     "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable"},
                     "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
@@ -503,6 +503,23 @@ async fn change(
     }
     let add = fresh.as_slice();
     let takers = takers(tx, goal.id, &goal.agent, add).await?;
+    let mut ref_fields: Vec<(&str, &str)> = Vec::new();
+    for task in add {
+        if matches!(task.kind, TaskKind::Other { doer: Some(_) }) {
+            ref_fields.push(("title", task.title.as_str()));
+        }
+    }
+    for (d, msg) in args.decided.iter().zip(&cited) {
+        if msg.is_none() && d.tier == 3 {
+            ref_fields.push(("what", d.said.as_str()));
+            if let Some(why) = d.why.as_deref() {
+                ref_fields.push(("why", why));
+            }
+        }
+    }
+    if !ref_fields.is_empty() {
+        ensure_no_internal_refs(tx, &goal.agent, ctx.conv, Some(goal.id), &ref_fields).await?;
+    }
     // Before the new tasks are saved: they are planned by the corrected criteria.
     let mut recheck = match &playbook {
         Some((pair, keep)) => goals::goal_playbook(tx, goal.id, pair, keep).await?,
@@ -790,6 +807,25 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
         };
         if let Some(kit) = kit {
             ensure!(tool.as_deref() == Some(node_tools::ENGINE), format!("{kit} requires a worker engine task"));
+            if kit == "operations" {
+                let required: Vec<&str> = worker::kit_artifacts(kit).collect();
+                let mismatch = match goals::check::parse_condition(&task.done_when) {
+                    Ok(Some(goals::check::Condition::NonemptyFiles(files))) => {
+                        required.iter().any(|name| !files.iter().any(|f| f == name))
+                    }
+                    Ok(Some(goals::check::Condition::File { path, .. })) => {
+                        !required.iter().any(|name| name == &path)
+                    }
+                    _ => false,
+                };
+                ensure!(
+                    !mismatch,
+                    format!(
+                        "operations requires {}; use kind 'other' for a task that does not produce those operations-health artifacts",
+                        required.join(", ")
+                    )
+                );
+            }
             needs.work_kit = Some(kit.into());
             skills.extend(worker::kit_entries(kit).map(str::to_owned));
         }
@@ -965,6 +1001,71 @@ mod tests {
             assert_eq!(planned, Ok(vec![entry.to_owned()]));
         }
         assert!(!offered.contains_key("recall"), "{offered:?}");
+    }
+
+    #[test]
+    fn operations_kind_rejects_plain_file_tasks_and_other_requires_no_operations_artifacts() {
+        let home = home_with(&[]);
+        for done_when in [
+            r#"{"nonempty_files":["note.txt"]}"#,
+            r#"{"nonempty_files":["change.md","health-before.json"]}"#,
+            r#"{"file":{"path":"note.txt"}}"#,
+        ] {
+            let err = planned(
+                &home,
+                json!({
+                    "kind": "operations",
+                    "repo": null,
+                    "done_when": done_when,
+                    "proof": [{"kind": "file", "what": "the note"}]
+                }),
+            )
+            .err()
+            .unwrap_or_else(|| panic!("operations accepted {done_when}"));
+            for part in [
+                "change.md",
+                "health-before.json",
+                "health-after.json",
+                "other",
+            ] {
+                assert!(err.contains(part), "{done_when}: {err}");
+            }
+        }
+        for done_when in [
+            r#"{"nonempty_files":["change.md","health-before.json","health-after.json"]}"#,
+            r#"{"file":{"path":"health-after.json"}}"#,
+        ] {
+            let task = planned(
+                &home,
+                json!({
+                    "kind": "operations",
+                    "repo": null,
+                    "done_when": done_when,
+                    "proof": [{"kind": "file", "what": "health records"}]
+                }),
+            )
+            .unwrap_or_else(|e| panic!("{done_when}: {e}"));
+            assert_eq!(task.skills, ["operations-change"]);
+            assert_eq!(task.needs.work_kit.as_deref(), Some("operations"));
+        }
+        for done_when in [
+            r#"{"nonempty_files":["note.txt"]}"#,
+            r#"{"file":{"path":"note.txt"}}"#,
+        ] {
+            let task = planned(
+                &home,
+                json!({
+                    "kind": "other",
+                    "repo": null,
+                    "done_when": done_when,
+                    "proof": [{"kind": "file", "what": "the note"}]
+                }),
+            )
+            .unwrap_or_else(|e| panic!("{done_when}: {e}"));
+            assert!(task.skills.is_empty(), "{:?}", task.skills);
+            assert_eq!(task.needs.work_kit, None);
+        }
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

@@ -54,6 +54,7 @@ async fn opened_with(name: &str, bodies: Vec<Value>) -> (Database, Magpie) {
         check_script: None,
         condition: None,
         on: None,
+        ..Default::default()
     };
     let set_at = DateTime::<Utc>::from(SystemTime::now()) - TimeDelta::days(3 * 366);
     let s = Store::connect(&db.app_dsn(), 2).await.unwrap();

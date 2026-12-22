@@ -476,8 +476,8 @@ export interface components {
         MessageRef: {
             id: string;
             /** @enum {string} */
-            kind: "item" | "report" | "view";
-            /** @description For a view: its title when the card was written. The card opens the newest definition. */
+            kind: "item" | "report" | "view" | "monitor";
+            /** @description For a view or monitor: its title or name when the card was written. */
             title?: string;
         };
         MessageReference: {

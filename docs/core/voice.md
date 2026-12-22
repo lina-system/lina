@@ -1,6 +1,6 @@
 # Persona voice check (`lina-core voice check`)
 
-`lina-core voice check [--transcripts] [--secrets <vault>] --engine <lina-agent-runtime> <set folder> <output folder> [--all-tools on|off]` evaluates an agent's responses against its persona using deterministic checks and a blind second-model judge (`core/tests/fixtures/voice` holds the CI mock set).
+`lina-core voice check [--briefing none|before|after] [--briefing-cap <chars>] [--transcripts] [--secrets <vault>] --engine <lina-agent-runtime> <set folder> <output folder> [--all-tools on|off]` evaluates an agent's responses against its persona using deterministic checks and a blind second-model judge (`core/tests/fixtures/voice` holds the CI mock set). `--briefing` omits the briefing or places it before (default) or after the persona; `--briefing-cap` sets the combined character cap for the person and relationship cards at the default 3:1 split (default `8,000`).
 
 ## Running it
 
@@ -16,6 +16,7 @@ A situation carries what its expected answer assumes, so a needed question can b
 
 | Field | Seeds |
 | --- | --- |
+| `person_card` (`at`, `text`) | lines on the shared `person:owner` page for that situation (removed after it finishes) |
 | `card` (`at`, `text`) | lines on the agent's own person page, in the prompt |
 | `earlier` (`person`, `agent`) | earlier exchanges of the same conversation, in order, which the engine opens with |
 | `todos` | open to-dos the agent keeps, in its first turn's note |
@@ -25,8 +26,8 @@ A situation's own `rubric` questions follow the set's; the total's `positions` c
 
 | Check | Holds when |
 | --- | --- |
-| `address` (`forms`) | response contains one required address form |
-| `register` (`sentence`, `endings`) | all statements/questions (excluding code, names, and quotes) end with listed suffixes |
+| `address` (`forms`) | response contains one required address form (excluding short option labels on question cards) |
+| `register` (`sentence`, `endings`) | all statements/questions (excluding code, names, quotes, and short option labels on question cards) end with listed suffixes |
 | `language` (`letters`) | majority of non-quote, non-code letters match the configured `letters` regex (with Hangul/Korean and Spanish helpers in `voice/checks.rs`) |
 | `never` (`patterns`) | none of the regexes match |
 | `no_lookup` | turn emits no tool call before the first message or card |

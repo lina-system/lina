@@ -4,6 +4,7 @@
 //! [`IntakeDecision`] keyed by `request_key`, writes a one-line timeline record, and routes
 //! work without changing any session's system prompt, toolset, or earlier context.
 
+pub mod eval;
 mod exchange;
 pub use exchange::send_from;
 mod model;
@@ -1560,6 +1561,7 @@ pub(crate) async fn routine_proposal_answered(
                     check_script: None,
                     condition: None,
                     on: Some(true),
+                    ..Default::default()
                 };
                 match scheduler::routine_set(
                     tx,

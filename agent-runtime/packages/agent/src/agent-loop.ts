@@ -3600,12 +3600,16 @@ async function executeToolCalls(
 			if (matches(earlierCalls[earlier])) waits.push(settled[earlier].promise);
 		}
 		if (waits.length === 0) return undefined;
-		return Promise.all(waits).then(() => {
+		return Promise.all(waits).then(async () => {
 			// The tool has not done its work yet: a steer that came while it waited keeps it from starting. An
 			// interruptible call has its own skip, and one that drains the wake keeps its result.
-			if (steerSkipsWaitingCalls && steeringAbortController.signal.aborted && !records[index].interruptible) {
-				records[index].steerSkipped = true;
-				throw new Error("skipped for a steering message");
+			if (steerSkipsWaitingCalls && !records[index].interruptible) {
+				// Re-check synchronously queued steering in case the earlier call settled before the watcher microtask ran.
+				if (!steeringAbortController.signal.aborted) await checkSteering().catch(() => undefined);
+				if (steeringAbortController.signal.aborted) {
+					records[index].steerSkipped = true;
+					throw new Error("skipped for a steering message");
+				}
 			}
 		});
 	};

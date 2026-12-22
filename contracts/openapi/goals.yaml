@@ -676,6 +676,10 @@ components:
           properties:
             follows: { type: string, format: uuid, nullable: true, description: 'The done goal this goal follows (lina#54): a goal is never opened again, a new one is opened that names it.' }
             followed_by: { type: array, items: { type: string, format: uuid }, description: 'The goals that follow this one, oldest first.' }
+            pause:
+              description: Observed pause confirmation across the stopped goal and its linked sub-goals; null while the goal is not stopped.
+              nullable: true
+              oneOf: [{ $ref: '#/components/schemas/GoalPause' }, { enum: [null] }]
             purpose: { type: string, nullable: true }
             area: { type: string, nullable: true }
             direction: { type: string }
@@ -907,6 +911,27 @@ components:
     # An approval in the owner's words (lina#323), made in one place in the core: the push, the item detail, the glasses,
     # the list of what waits on the owner and the chat show it alike. `text` is all of it on one line.
     ApprovalWords: {type: object, additionalProperties: false, required: [action, command, beside, text], properties: {action: {type: string}, about: {type: string}, command: {type: boolean}, beside: {type: array, items: {type: string}}, text: {type: string}}}
+    GoalPause:
+      type: object
+      additionalProperties: false
+      required: [wanted, observed, done, pending_runs, untracked_runs]
+      properties:
+        wanted: {type: string, enum: [stopped]}
+        observed: {type: string, enum: [running, unknown, stopped]}
+        done: {type: boolean}
+        pending_runs: {type: integer, format: int64, minimum: 0}
+        untracked_runs: {type: integer, format: int64, minimum: 0}
+    RunPause:
+      type: object
+      additionalProperties: false
+      required: [wanted, observed, claim_generation, done, requested_at, confirmed_at]
+      properties:
+        wanted: {type: string, enum: [stopped]}
+        observed: {type: string, enum: [running, unknown, stopped]}
+        claim_generation: {type: integer, format: int64, minimum: 0}
+        done: {type: boolean}
+        requested_at: {type: integer, format: int64}
+        confirmed_at: {type: integer, format: int64, nullable: true}
     StartedRuntime:
       type: object
       additionalProperties: false
@@ -935,6 +960,10 @@ components:
           type: boolean
           nullable: true
           description: False while a cancelled worker awaits exit confirmation, true after the node observes the whole process group exit. Null when no confirmation was requested or the record predates tracking.
+        pause:
+          description: Wanted vs observed pause state for a run cancelled from queued or running, recorded with its claim generation; null otherwise.
+          nullable: true
+          oneOf: [{$ref: '#/components/schemas/RunPause'}, {enum: [null]}]
         started_runtime:
           description: Versions recorded at the first accepted start, or null if unavailable. `tool_version` is the version line of a tool other than the engine; a run with none has an unknown tool version.
           oneOf: [{$ref: '#/components/schemas/StartedRuntime'}, {enum: [null]}]
@@ -1029,7 +1058,40 @@ components:
     DeskTree: {type: object, additionalProperties: false, required: [areas, inbox], properties: {areas: {type: array, items: {$ref: '#/components/schemas/DeskArea'}}, inbox: {$ref: '#/components/schemas/DeskRepo'}, brain: {$ref: '#/components/schemas/DeskRepo'}}}
     DeskVersion: {type: object, additionalProperties: false, required: [commit, at, author, message], properties: {commit: {type: string}, at: {type: integer}, author: {$ref: '#/components/schemas/DeskAuthor'}, message: {type: string}}}
     CommitId: {type: string, pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$', description: 'A full commit id, never an abbreviation.'}
-    PullRequest: {type: object, additionalProperties: false, required: [id, repo, branch, base, head, opened_at, runs, checks, reviews, merges, decisions], description: 'The head is the newest head the pull request has had. Judge one run only by the checks and reviews whose run is that run: they name the head the run pushed.', properties: {id: {type: string, format: uuid}, repo: {type: string}, branch: {type: string}, base: {type: string}, head: {$ref: '#/components/schemas/CommitId'}, opened_at: {type: integer}, runs: {type: array, items: {$ref: '#/components/schemas/PullRequestRun'}}, checks: {type: array, items: {$ref: '#/components/schemas/PullRequestCheck'}}, reviews: {type: array, items: {$ref: '#/components/schemas/PullRequestReview'}}, merges: {type: array, items: {$ref: '#/components/schemas/PullRequestMerge'}}, decisions: {type: array, items: {$ref: '#/components/schemas/ForgeDecision'}}}}
+    PullRequest: {type: object, additionalProperties: false, required: [id, repo, branch, base, head, opened_at, runs, checks, changed_tests, reviews, merges, decisions], description: 'The head is the newest head the pull request has had. Judge one run only by the checks and reviews whose run is that run: they name the head the run pushed.', properties: {id: {type: string, format: uuid}, repo: {type: string}, branch: {type: string}, base: {type: string}, head: {$ref: '#/components/schemas/CommitId'}, opened_at: {type: integer}, runs: {type: array, items: {$ref: '#/components/schemas/PullRequestRun'}}, checks: {type: array, items: {$ref: '#/components/schemas/PullRequestCheck'}}, changed_tests: {type: array, items: {$ref: '#/components/schemas/PullRequestChangedTest'}}, reviews: {type: array, items: {$ref: '#/components/schemas/PullRequestReview'}}, merges: {type: array, items: {$ref: '#/components/schemas/PullRequestMerge'}}, decisions: {type: array, items: {$ref: '#/components/schemas/ForgeDecision'}}}}
+    PullRequestChangedTest:
+      type: object
+      additionalProperties: false
+      required: [run, head, change, location, test, reason]
+      description: 'Information for review only: a test that existed on the merge base and was removed, skipped, or had its expectations changed on this run and head. New tests are omitted, and a changed expectation is not assumed weaker.'
+      properties:
+        run: {type: string, format: uuid}
+        head: {$ref: '#/components/schemas/CommitId'}
+        change: {type: string, enum: [removed, skipped, expectation_changed]}
+        location: {type: string, minLength: 1}
+        test: {type: string, minLength: 1}
+        reason: {type: string, nullable: true}
+    ForgeBaseEvidence:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, merge_base, head, check, base_failure, head_failure]
+          properties:
+            kind: {type: string, enum: [check]}
+            merge_base: {type: string}
+            head: {type: string}
+            check: {type: string}
+            base_failure: {type: string}
+            head_failure: {type: string}
+        - type: object
+          additionalProperties: false
+          required: [kind, merge_base, head, base_lines, head_lines]
+          properties:
+            kind: {type: string, enum: [quote]}
+            merge_base: {type: string}
+            head: {type: string}
+            base_lines: {type: string}
+            head_lines: {type: string}
     ForgeFinding:
       type: object
       additionalProperties: false
@@ -1039,6 +1101,9 @@ components:
         location: {type: string, minLength: 1}
         reason: {type: string, minLength: 1}
         resolved: {type: boolean}
+        already_present: {type: boolean}
+        status: {type: string, enum: [already_present, unsure]}
+        base_evidence: {$ref: '#/components/schemas/ForgeBaseEvidence'}
     ForgeDecision:
       type: object
       additionalProperties: false

@@ -3,7 +3,7 @@
 //! later run of the task, on any node and with or without the earlier run's session, starts from that text and from
 //! the core's record of the task's outward acts, which the file may predate.
 
-use super::acts::{BY_PERSON_AGAIN, retried};
+use super::acts::{BY_PERSON_AGAIN, lineage, retried};
 use super::{RunId, TaskId, exists, query_map, query_opt_col};
 use crate::store::{StoreError, Transaction};
 
@@ -30,9 +30,17 @@ const LATEST: &str =
     WHERE r.task_id = $1 AND a.kind = 'text' AND a.data->>'message' = $2
     ORDER BY r.attempt DESC, a.seq DESC LIMIT 1";
 const ACTS: &str = concat!(
-    "SELECT a.kind, a.summary, a.state, a.result, ",
+    lineage!(),
+    ", ranked AS (
+        SELECT DISTINCT ON (a.key)
+            a.kind, a.summary, a.state, a.result, ",
     retried!("$2"),
-    " FROM goals.acts a WHERE a.task_id = $1 ORDER BY a.created_at, a.act_id"
+    " AS retried, a.outcome_source, a.evidence_ref, a.created_at, a.act_id
+        FROM lineage l JOIN goals.acts a ON a.task_id = l.task_id
+        ORDER BY a.key, (a.state = 'failed'), l.depth
+    )
+    SELECT kind, summary, state, result, retried, outcome_source, evidence_ref
+    FROM ranked ORDER BY created_at, act_id"
 );
 /// A stored result is shown up to this many characters: the run reads it to go on, not to audit it.
 const RESULT_CHARS: usize = 300;
@@ -62,18 +70,44 @@ pub(crate) async fn resume_note(
         let result: Option<String> = row.get(3);
         let kind: String = row.get(0);
         let summary: String = row.get(1);
-        let state = described(row.get(2), row.get(4));
-        match result.filter(|r| !r.trim().is_empty()) {
+        let retried: bool = row.get(4);
+        let state = described(row.get(2), retried);
+        let source: Option<String> = row.get(5);
+        let evidence: Option<String> = row.get(6);
+        let mut line = match result.filter(|r| !r.trim().is_empty()) {
             Some(r) => format!(
                 "- {state}: {kind}, {summary}. Result: {}",
                 r.chars().take(RESULT_CHARS).collect::<String>()
             ),
             None => format!("- {state}: {kind}, {summary}."),
+        };
+        if !retried {
+            match source.as_deref() {
+                Some("owner_confirmation") => {
+                    line.push_str(" Source: owner confirmation (not receiver proof).");
+                }
+                Some("receiver_proof") => line.push_str(" Source: receiver proof."),
+                _ => {}
+            }
         }
+        if let Some(ev) = evidence.filter(|e| !e.trim().is_empty()) {
+            line.push_str(&format!(" Evidence: {ev}."));
+        }
+        line
     })
     .await?;
-    if acts.is_empty() && !exists(tx, EARLIER, &[&task.0, &run.0]).await? {
+    let earlier = exists(tx, EARLIER, &[&task.0, &run.0]).await?;
+    if acts.is_empty() && !earlier {
         return Ok(None);
+    }
+    if !earlier {
+        return Ok(Some(format!(
+            "This task replaces an earlier task that recorded outward acts.\n\n\
+             The outward acts, as the core recorded them:\n{}\n\n\
+             Do not do again what is recorded as done here. An act recorded as `outcome_unknown` \
+             is not done again: `lina_act begin` answers it from the record.",
+            acts.join("\n")
+        )));
     }
     let progress: Option<Option<String>> = query_opt_col(tx, LATEST, &[&task.0, &FILE]).await?;
     let mut note =
