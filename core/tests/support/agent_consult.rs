@@ -216,8 +216,29 @@ async fn narrow_consultation_reconciles_duplicate_and_revised_sources_without_tr
     assert!(sent_text.contains("Criterion: Quote the clause requiring written consent"));
     assert!(sent_text.contains("Stop: Do not contact the songwriter"));
     assert!(sent_text.contains("agreement-orig"));
+    assert!(sent_text.contains("content of agreement-orig v1"));
     assert!(!sent_text.contains("Private artist note"));
     assert!(!sent_text.contains("alpha-private-note"));
+    assert!(!sent_text.contains("content of alpha-private-note v1"));
+    // Verify the delivered brief persisted in beta's messages carries permitted evidence content
+    // and omits private/unpermitted evidence content.
+    let delivered_to_beta: Vec<String> = store
+        .scoped(&AgentId::new("beta"), async |tx| {
+            let rows = tx
+                .query(
+                    "SELECT content FROM talk.messages WHERE agent_id = 'beta' AND uid LIKE '%consult-agr-open%'",
+                    &[],
+                )
+                .await?;
+            Ok(rows.into_iter().map(|r| r.get(0)).collect())
+        })
+        .await
+        .unwrap();
+    assert!(!delivered_to_beta.is_empty());
+    for msg in &delivered_to_beta {
+        assert!(msg.contains("content of agreement-orig v1"));
+        assert!(!msg.contains("content of alpha-private-note v1"));
+    }
 
     // Reply without source+version or missing fact is refused.
     let bad_reply = SpecialistReply {
@@ -1347,6 +1368,118 @@ async fn obsolete_replies_fail_closed_after_cancel_closed_goal_transfer_revoked_
     .unwrap();
     assert!(dup_dec.deduplicated);
     assert_eq!(dup_c.consultation_id, cx.consultation_id);
+
+    // 5. Crossed consultation_id / question_decision_id between two open consultations is rejected
+    //    without closing either consultation or delivering to either origin.
+    let (_goal_a, goal_a_conv) = seed_goal(&store, "alpha", "Concurrent consult A").await;
+    let (_goal_b, goal_b_conv) = seed_goal(&store, "alpha", "Concurrent consult B").await;
+    let (ca, _, qa) = consult::open(
+        &store,
+        &config,
+        &consult::OpenRequest {
+            trigger: ConsultationTrigger::Consult(ConsultReason::SpecialistExpertise),
+            request_key: "cross-open-a",
+            thread_key: "cross-thread-a",
+            asker: "alpha",
+            specialist: "beta",
+            origin_conversation: goal_a_conv,
+            question: "Check clause A",
+            criterion: "Cite clause",
+            stop_boundary: "Read-only",
+            sources: std::slice::from_ref(&doc),
+            deadline_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    let (cb, _, qb) = consult::open(
+        &store,
+        &config,
+        &consult::OpenRequest {
+            trigger: ConsultationTrigger::Consult(ConsultReason::SpecialistExpertise),
+            request_key: "cross-open-b",
+            thread_key: "cross-thread-b",
+            asker: "alpha",
+            specialist: "beta",
+            origin_conversation: goal_b_conv,
+            question: "Check clause B",
+            criterion: "Cite clause",
+            stop_boundary: "Read-only",
+            sources: std::slice::from_ref(&doc),
+            deadline_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    let a_turns_before = turn_count(&store, "alpha", goal_a_conv).await;
+    let b_turns_before = turn_count(&store, "alpha", goal_b_conv).await;
+    let crossed_err = consult::answer(
+        &store,
+        &config,
+        ca.consultation_id,
+        qb.decision_id,
+        "cross-ans-bad",
+        beta_app,
+        &sample_reply,
+    )
+    .await
+    .unwrap_err();
+    assert!(crossed_err.to_string().contains("does not belong"));
+    let (ca_after_bad, cb_after_bad) = store
+        .shared(async |tx| {
+            Ok((
+                consult::load(tx, ca.consultation_id).await?.unwrap(),
+                consult::load(tx, cb.consultation_id).await?.unwrap(),
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(ca_after_bad.state, ConsultationState::Open);
+    assert_eq!(cb_after_bad.state, ConsultationState::Open);
+    assert_eq!(
+        turn_count(&store, "alpha", goal_a_conv).await,
+        a_turns_before
+    );
+    assert_eq!(
+        turn_count(&store, "alpha", goal_b_conv).await,
+        b_turns_before
+    );
+
+    // Properly paired answers close each consultation and deliver once to its own origin.
+    let (ca_done, ans_a) = consult::answer(
+        &store,
+        &config,
+        ca.consultation_id,
+        qa.decision_id,
+        "cross-ans-a",
+        beta_app,
+        &sample_reply,
+    )
+    .await
+    .unwrap();
+    let (cb_done, ans_b) = consult::answer(
+        &store,
+        &config,
+        cb.consultation_id,
+        qb.decision_id,
+        "cross-ans-b",
+        beta_app,
+        &sample_reply,
+    )
+    .await
+    .unwrap();
+    assert_eq!(ca_done.state, ConsultationState::Answered);
+    assert_eq!(cb_done.state, ConsultationState::Answered);
+    assert_eq!(ans_a.target_id, Some(goal_a_conv));
+    assert_eq!(ans_b.target_id, Some(goal_b_conv));
+    assert_eq!(
+        turn_count(&store, "alpha", goal_a_conv).await,
+        a_turns_before + 1
+    );
+    assert_eq!(
+        turn_count(&store, "alpha", goal_b_conv).await,
+        b_turns_before + 1
+    );
 }
 
 #[tokio::test]

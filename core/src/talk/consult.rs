@@ -69,6 +69,7 @@ pub enum ConsultBlock {
     ClosedGoal,
     Transferred,
     RevisionMismatch,
+    QuestionMismatch,
     Unknown,
 }
 
@@ -82,6 +83,7 @@ impl ConsultBlock {
             Self::ClosedGoal => "originating goal is no longer open",
             Self::Transferred => "originating goal was transferred to another agent",
             Self::RevisionMismatch => "consultation revision changed while preparing update",
+            Self::QuestionMismatch => "question does not belong to this consultation",
             Self::Unknown => "unknown consultation",
         }
     }
@@ -231,6 +233,12 @@ impl ConsultationBrief {
                     one_line(&src.version),
                     one_line(&src.title),
                 );
+                let redacted = crate::permissions::redact::stored(src.content.trim());
+                if !redacted.is_empty() {
+                    for line in redacted.lines() {
+                        let _ = write!(out, "\n  | {line}");
+                    }
+                }
             }
         }
         out
@@ -928,6 +936,7 @@ pub(crate) enum ConsultOp {
     },
     Answer {
         consultation_id: Uuid,
+        question_decision_id: Uuid,
     },
 }
 
@@ -1131,7 +1140,57 @@ pub(crate) async fn validate_op_in_tx(
             };
             Ok(Ok(dest))
         }
-        ConsultOp::Answer { .. } => Ok(Ok(None)),
+        ConsultOp::Answer {
+            consultation_id,
+            question_decision_id,
+        } => {
+            let sql = format!(
+                "SELECT {CONSULT_COLS} FROM public.agent_consultations WHERE consultation_id = $1 FOR UPDATE"
+            );
+            let Some(row) = tx.query_opt(&sql, &[consultation_id]).await? else {
+                return Ok(Err(ConsultBlock::Unknown));
+            };
+            let consult = consultation_from_row(&row);
+            if consult.specialist_agent != sender || consult.asker_agent != target {
+                return Ok(Err(ConsultBlock::Unknown));
+            }
+            match consult.state {
+                ConsultationState::Cancelled => return Ok(Err(ConsultBlock::Cancelled)),
+                ConsultationState::Exhausted => return Ok(Err(ConsultBlock::Exhausted)),
+                ConsultationState::Answered => {
+                    if consult.current_question_decision_id != *question_decision_id {
+                        return Ok(Err(ConsultBlock::QuestionMismatch));
+                    }
+                    // Let `exchange::destination` serve the winning answer as deduplicated.
+                    return Ok(Ok(None));
+                }
+                ConsultationState::Open => {}
+            }
+            if consult.current_question_decision_id != *question_decision_id {
+                let q_thread: Option<String> = tx
+                    .query_opt(
+                        "SELECT thread_key FROM public.intake_decisions WHERE decision_id = $1",
+                        &[question_decision_id],
+                    )
+                    .await?
+                    .and_then(|r| r.get(0));
+                if q_thread.as_deref() == Some(consult.thread_key.as_str()) {
+                    return Ok(Err(ConsultBlock::Superseded));
+                }
+                return Ok(Err(ConsultBlock::QuestionMismatch));
+            }
+            if let Err(block) = verify_origin_goal_live(
+                tx,
+                consult.origin_goal_id,
+                consult.origin_goal_owner.as_deref(),
+                consult.origin_conversation,
+            )
+            .await?
+            {
+                return Ok(Err(block));
+            }
+            Ok(Ok(None))
+        }
     }
 }
 
@@ -1271,7 +1330,10 @@ pub(crate) async fn apply_on_commit(
             )
             .await?;
         }
-        ConsultOp::Answer { consultation_id } => {
+        ConsultOp::Answer {
+            consultation_id,
+            question_decision_id,
+        } => {
             tx.execute(
                 "UPDATE public.agent_consultations
                  SET state = 'answered',
@@ -1281,8 +1343,15 @@ pub(crate) async fn apply_on_commit(
                      closed_at = now(),
                      close_reason = 'answered',
                      updated_at = now()
-                 WHERE consultation_id = $1 AND state = 'open'",
-                &[&consultation_id, &delivery_id, &decision_id],
+                 WHERE consultation_id = $1
+                   AND current_question_decision_id = $4
+                   AND state = 'open'",
+                &[
+                    &consultation_id,
+                    &delivery_id,
+                    &decision_id,
+                    &question_decision_id,
+                ],
             )
             .await?;
         }
@@ -1635,7 +1704,10 @@ pub async fn answer(
         &intake_req,
         config,
         specialist_conversation,
-        ConsultOp::Answer { consultation_id },
+        ConsultOp::Answer {
+            consultation_id,
+            question_decision_id,
+        },
     )
     .await?;
     let updated = store
