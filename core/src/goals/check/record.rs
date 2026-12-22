@@ -1,3 +1,5 @@
+use std::time::SystemTime;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_postgres::types::Json;
@@ -29,10 +31,10 @@ const SAVE_BATCH: &str =
     "UPDATE goals.run_checks SET observation = $2, observed_at = clock_timestamp()
     WHERE run_id = $1 AND check_id = $3 AND fingerprint = $4 AND head IS NOT DISTINCT FROM $5
     AND deadline > clock_timestamp()";
-const STORED: &str = "SELECT c.fingerprint, c.observation, c.deadline > clock_timestamp() FROM goals.run_checks c
+const STORED: &str = "SELECT c.fingerprint, c.observation, c.deadline > coalesce($2::timestamptz, clock_timestamp()) FROM goals.run_checks c
     JOIN goals.runs r USING (run_id, node_id) WHERE c.run_id = $1 AND c.head IS NOT DISTINCT FROM r.head";
-const EXPIRE: &str = "UPDATE goals.run_checks SET observation = $2, observed_at = clock_timestamp()
-    WHERE run_id = $1 AND deadline <= clock_timestamp()
+const EXPIRE: &str = "UPDATE goals.run_checks SET observation = $2, observed_at = coalesce($3::timestamptz, clock_timestamp())
+    WHERE run_id = $1 AND deadline <= coalesce($3::timestamptz, clock_timestamp())
     AND (observation IS NULL
          OR (observation->>'kind' = 'all' AND observation->'observations' @> '[null]'::jsonb))";
 
@@ -332,7 +334,16 @@ pub(in crate::goals) async fn read(
     run: RunId,
     spec: &str,
 ) -> Result<Evidence, StoreError> {
-    let Some(row) = tx.query_opt(STORED, &[&run.0]).await? else {
+    read_opt(tx, run, spec, None).await
+}
+
+pub(in crate::goals) async fn read_opt(
+    tx: &Transaction<'_>,
+    run: RunId,
+    spec: &str,
+    at: Option<SystemTime>,
+) -> Result<Evidence, StoreError> {
+    let Some(row) = tx.query_opt(STORED, &[&run.0, &at]).await? else {
         return Ok(Evidence::Absent);
     };
     if row.get::<_, &str>(0) != fingerprint(spec) {
@@ -344,7 +355,7 @@ pub(in crate::goals) async fn read(
                 return Ok(Evidence::Pending);
             }
             let batch = Batch::filled(items.len(), expired());
-            tx.execute(EXPIRE, &[&run.0, &Json(&batch)]).await?;
+            tx.execute(EXPIRE, &[&run.0, &Json(&batch), &at]).await?;
             return Ok(Evidence::ReadyAll(batch.into_ready()));
         };
         let Some(mut batch) = Batch::decode(value, items.len()) else {
@@ -360,7 +371,7 @@ pub(in crate::goals) async fn read(
         for slot in &mut batch.observations {
             slot.get_or_insert_with(|| reason.clone());
         }
-        tx.execute(EXPIRE, &[&run.0, &Json(&batch)]).await?;
+        tx.execute(EXPIRE, &[&run.0, &Json(&batch), &at]).await?;
         return Ok(Evidence::ReadyAll(batch.into_ready()));
     }
     if let Some(Json(value)) = row.get::<_, Option<Json<Value>>>(1) {
@@ -372,6 +383,6 @@ pub(in crate::goals) async fn read(
         return Ok(Evidence::Pending);
     }
     let expired = expired();
-    tx.execute(EXPIRE, &[&run.0, &Json(&expired)]).await?;
+    tx.execute(EXPIRE, &[&run.0, &Json(&expired), &at]).await?;
     Ok(Evidence::Ready(expired))
 }

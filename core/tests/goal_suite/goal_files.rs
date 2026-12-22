@@ -37,7 +37,15 @@ async fn proven(s: &Store, home: &Path) -> RunId {
             .unwrap()
     );
     assert!(end_run(s, run, claim, Some(RUN_RESULT)).await);
-    verify::one(s, home, run, None).await.unwrap();
+    verify::one_at(
+        s,
+        home,
+        run,
+        None,
+        std::time::SystemTime::now() + goals::REVIEW_WINDOW,
+    )
+    .await
+    .unwrap();
     run
 }
 

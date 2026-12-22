@@ -787,6 +787,11 @@ async fn plan_limits_at_delivery_to_direct_url_checks_and_goal_set_fails_closed(
             )
             .await?
             .get(0);
+        tx.execute(
+            "UPDATE goals.runs SET review_deadline = now() - interval '1 second' WHERE run_id = $1 AND review_deadline IS NOT NULL",
+            &[&given.run.0],
+        )
+        .await?;
         goals::run_check(tx, given.run, goals::Check::Proven).await?;
         Ok(at)
     })

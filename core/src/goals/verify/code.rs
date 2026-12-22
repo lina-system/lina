@@ -27,6 +27,7 @@ pub(in crate::goals) async fn verification_timeout(
     tx: &crate::store::Transaction<'_>,
     run: crate::goals::RunId,
     waited: i64,
+    at: Option<std::time::SystemTime>,
 ) -> Result<Option<Found>, crate::store::StoreError> {
     if waited < CHECK_TIMEOUT_SECS {
         return Ok(None);
@@ -34,9 +35,9 @@ pub(in crate::goals) async fn verification_timeout(
     let row = tx
         .query_one(
             "SELECT coalesce(floor(extract(epoch FROM
-            max(coalesce(finished_at,statement_timestamp())) - min(queued_at))),0)::bigint
+            max(coalesce(finished_at, coalesce($2::timestamptz, statement_timestamp()))) - min(queued_at))),0)::bigint
          FROM goals.forge_jobs WHERE run_id=$1 AND NOT candidate",
-            &[&run.0],
+            &[&run.0, &at],
         )
         .await?;
     Ok(expired(waited.saturating_sub(row.get(0))))

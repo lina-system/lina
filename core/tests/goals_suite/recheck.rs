@@ -150,6 +150,11 @@ async fn prove_file_task(s: &Store, node: MachineId, task: TaskId) -> RunId {
             )
             .await?
         );
+        tx.execute(
+            "UPDATE goals.runs SET review_deadline = now() - interval '1 second' WHERE run_id = $1 AND review_deadline IS NOT NULL",
+            &[&run.0],
+        )
+        .await?;
         goals::run_check(tx, run, goals::Check::Proven).await?;
         Ok(())
     })
@@ -226,6 +231,11 @@ async fn prove_page_task(
             )
             .await?
             .get(0);
+        tx.execute(
+            "UPDATE goals.runs SET review_deadline = now() - interval '1 second' WHERE run_id = $1 AND review_deadline IS NOT NULL",
+            &[&run.0],
+        )
+        .await?;
         goals::run_check(tx, run, goals::Check::Proven).await?;
         Ok(at)
     })
