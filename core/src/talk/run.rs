@@ -368,6 +368,7 @@ struct Setup {
     role: String,
     prompt: String,
     prompt_rules: Vec<crate::memory::briefing::RuleReceipt>,
+    finding_reads: Vec<(Uuid, i32)>,
     timezone: String,
     talk: bool,
     cut: Cut,
@@ -901,9 +902,14 @@ pub async fn run(
     );
     if !matches!(started, Some(Ok(_))) {
         // Setup may have committed its carry marks, but no request went out with its notes.
+        let startup_failed = started.is_some();
         let uncarried = turn
             .scoped(&services.store, async |tx| {
-                super::figures::uncarry(tx, &turn).await
+                super::figures::uncarry(tx, &turn).await?;
+                if startup_failed {
+                    super::request_parts::uncarry(tx, &turn).await?;
+                }
+                Ok(())
             })
             .await;
         if let Err(error) = uncarried {
@@ -1150,6 +1156,14 @@ pub async fn run(
                 outputs.discard();
             }
             carry(services, &turn, said, false).await;
+            if let Err(error) = turn
+                .scoped(&services.store, async |tx| {
+                    super::request_parts::uncarry(tx, &turn).await
+                })
+                .await
+            {
+                crate::store::report(&error);
+            }
             let tail = if stderr.is_empty() {
                 String::new()
             } else {
@@ -1370,10 +1384,18 @@ async fn record_prompt_reads(
     }
     let line_ids = crate::memory::briefing::prompt_line_ids(&setup.prompt);
     let rules = &setup.prompt_rules;
+    let finding_reads = &setup.finding_reads;
     turn.scoped(&services.store, async |tx| {
         crate::memory::reads::record_briefing(tx, turn.id, &line_ids).await?;
         crate::memory::reads::record_rules(tx, crate::memory::reads::Target::Turn(turn.id), rules)
-            .await
+            .await?;
+        crate::memory::reads::record_findings(
+            tx,
+            crate::memory::reads::Target::Turn(turn.id),
+            "briefing",
+            finding_reads,
+        )
+        .await
     })
     .await
     .map_err(Failure::store)
@@ -1880,8 +1902,15 @@ async fn setup(
         notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
     let final_record = kind == Kind::Goal && session::final_record(tx, turn).await?;
+    let mut finding_reads = Vec::new();
     if !final_record {
         notes.extend(super::figures::carry_unlinked(tx, turn).await?);
+        if services.learned_findings {
+            let query = texts.join(" ");
+            let (block, refs) = crate::memory::learn::findings::carry_for_turn(tx, &query).await?;
+            notes.extend(block);
+            finding_reads = refs;
+        }
     }
     let (prompt, prompt_rules) = if final_record {
         (
@@ -1929,6 +1958,7 @@ async fn setup(
         role,
         prompt,
         prompt_rules,
+        finding_reads,
         timezone,
         talk,
         cut: Cut::new(talk, typed.as_deref().unwrap_or_default()),
@@ -3688,7 +3718,7 @@ impl<'a> Conversing<'a, '_> {
         }
         let count = u32::try_from(stored.len()).unwrap_or(u32::MAX);
         for (steer, words) in stored {
-            let ack = steer.id;
+            let ack = steer.id();
             let conversation = self.turn.conversation;
             self.steered.push(words.clone());
             // Acknowledge once the engine queues the steer, resolved in `pump` so held DB writes never stall it.

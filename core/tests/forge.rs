@@ -270,9 +270,15 @@ impl Ctx {
             self.shared(async |tx| goals::run_end(tx, cl.run, cl.claim, end).await)
                 .await
         );
-        verify::one(&self.store, &self.home, cl.run, None)
-            .await
-            .unwrap();
+        verify::one_at(
+            &self.store,
+            &self.home,
+            cl.run,
+            None,
+            std::time::SystemTime::now() + goals::REVIEW_WINDOW,
+        )
+        .await
+        .unwrap();
         let st: String = self
             .shared(async |tx| {
                 Ok(tx

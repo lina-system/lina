@@ -95,6 +95,15 @@ async fn verify(
                         unread.join("; ")
                     )
                 );
+                if let Some(deadline) = goals::review_deadline(tx, run).await?
+                    && std::time::SystemTime::now() < deadline
+                {
+                    let until = chrono::DateTime::<chrono::Utc>::from(deadline)
+                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                    return super::refuse(format!(
+                        "task {n} is still in its review window until {until}; wait for the deadline to pass or reject it"
+                    ));
+                }
             }
             goals::Verdict::Accepted
         }

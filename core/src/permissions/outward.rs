@@ -121,7 +121,7 @@ impl Card {
     pub fn approval(&self, run: Uuid, n: i32) -> Value {
         let data = json!({"run": run, "task": n, "draft": self.draft, "digest": self.digest});
         let code = self.kind.code;
-        json!({"target": code, "code": code, "data": data})
+        json!({"action": code, "target": code, "revision": self.digest, "code": code, "data": data})
     }
 
     /// Spends the person's approval of this card, once. `Some(floor)` when it was there: whether the act is on the

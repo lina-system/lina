@@ -392,17 +392,19 @@ pub async fn reviewed_goal(s: &Store, title: &str) -> (GoalId, Uuid) {
     .await;
     let report = "result: done\nstands: Work complete.\nnext: Review the work.";
     assert!(end_run(s, cl.run, cl.claim, Some(report)).await);
-    goals::verify::one(s, &std::env::temp_dir(), cl.run, None)
+    let done_at = std::time::SystemTime::now() + goals::REVIEW_WINDOW;
+    goals::verify::one_at(s, &std::env::temp_dir(), cl.run, None, done_at)
         .await
         .unwrap();
     assert!(
         shared(s, async |tx| {
-            goals::run_verdict(
+            goals::run_verdict_at(
                 tx,
                 cl.run,
                 &alpha(),
                 goals::Verdict::Accepted,
                 "Checked the work",
+                done_at,
             )
             .await
         })
@@ -635,7 +637,19 @@ pub async fn end_run(s: &Store, run: RunId, claim: Claim, result: Option<&str>) 
         result,
         head: None,
     };
-    shared(s, async |tx| goals::run_end(tx, run, claim, e).await).await
+    shared(s, async |tx| {
+        let ended = goals::run_end(tx, run, claim, e).await?;
+        if ended {
+            // Unrelated tests do not sleep through the 5-minute review window; review_window.rs calls run_end/run_end_at directly.
+            tx.execute(
+                "UPDATE goals.runs SET review_deadline = now() - interval '1 second' WHERE run_id = $1 AND review_deadline IS NOT NULL",
+                &[&run.0],
+            )
+            .await?;
+        }
+        Ok(ended)
+    })
+    .await
 }
 pub struct GoalBox {
     pub db: Database,

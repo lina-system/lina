@@ -647,7 +647,7 @@ components:
     NewTitle: {type: object, additionalProperties: false, required: [title], properties: {title: {type: string}}}
     NewArea: {type: object, additionalProperties: false, required: [area], properties: {area: {type: string}}}
     Answer:
-      oneOf: [{type: object, additionalProperties: false, required: [option], properties: {option: {type: string}}}, {type: object, additionalProperties: false, required: [text], properties: {text: {type: string}}}, {type: object, additionalProperties: false, required: [rest], properties: {rest: {type: string, enum: [as_recommended]}}}]
+      oneOf: [{type: object, additionalProperties: false, required: [option], properties: {option: {type: string}, action: {type: string}, target: {type: string}, revision: {type: string}, decision_id: {type: integer, format: int64}}}, {type: object, additionalProperties: false, required: [text], properties: {text: {type: string}}}, {type: object, additionalProperties: false, required: [rest], properties: {rest: {type: string, enum: [as_recommended]}}}]
     Item: {oneOf: [{$ref: '#/components/schemas/GoalItem'}, {$ref: '#/components/schemas/TaskItem'}, {$ref: '#/components/schemas/TodoItem'}], discriminator: {propertyName: kind, mapping: {goal: '#/components/schemas/GoalItem', task: '#/components/schemas/TaskItem', todo: '#/components/schemas/TodoItem'}}}
     GoalItem:
       type: object
@@ -902,7 +902,7 @@ components:
             assignedAgent: {type: string, nullable: true}
             prepared: {nullable: true, oneOf: [{$ref: '#/components/schemas/Prepared'}, {enum: [null]}]}
             decision: {type: integer, format: int64}
-            approval: {type: object, additionalProperties: false, required: [target, words], properties: {target: {type: string}, code: {type: string}, data: {type: object, additionalProperties: true}, words: {$ref: '#/components/schemas/ApprovalWords'}}}
+            approval: {type: object, additionalProperties: false, required: [target, words], properties: {action: {type: string}, target: {type: string}, revision: {type: string}, decision: {type: object, additionalProperties: false, required: [id, kind, choice], properties: {id: {type: integer, format: int64}, kind: {type: string}, choice: {type: string}}}, code: {type: string}, data: {type: object, additionalProperties: true}, words: {$ref: '#/components/schemas/ApprovalWords'}}}
     # What the agent assigned to a to-do prepared for the person (lina#60). `results` is where the file is: on the Desk once
     # its commit is there, else the run's own file. It is null when the record names no file.
     Prepared: {type: object, additionalProperties: false, required: [line, results, needs, by, at], properties: {line: {type: string}, results: {nullable: true, oneOf: [{$ref: '#/components/schemas/PreparedArtifact'}, {$ref: '#/components/schemas/PreparedDesk'}, {enum: [null]}]}, needs: {type: string, nullable: true}, by: {type: string}, at: {type: integer}}}
@@ -979,6 +979,29 @@ components:
           type: boolean
           nullable: true
           description: False while a cancelled worker awaits exit confirmation, true after the node observes the whole process group exit. Null when no confirmation was requested or the record predates tracking.
+        review_deadline:
+          type: integer
+          format: int64
+          nullable: true
+          description: Unix seconds when the done-report review window ends; null when no review window was started.
+        review_objection:
+          type: string
+          nullable: true
+          description: Reason recorded when an objection returned the run to not-done during its review window.
+        verification_outcome:
+          type: string
+          nullable: true
+          enum: [proven, accepted, rejected, unverified, null]
+          description: Recorded verification outcome, stored separately from cleanup outcome.
+        cleanup_outcome:
+          type: string
+          nullable: true
+          enum: [pending, ok, failed, null]
+          description: Recorded local resource cleanup status reported by the node, separate from verification outcome.
+        cleanup_error:
+          type: string
+          nullable: true
+          description: Cleanup failure detail when cleanup_outcome is failed; null otherwise.
         pause:
           description: Wanted vs observed pause state for a run cancelled from queued or running, recorded with its claim generation; null otherwise.
           nullable: true

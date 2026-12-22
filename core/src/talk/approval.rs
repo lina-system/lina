@@ -27,6 +27,20 @@ pub(crate) async fn origin(
     Ok((row.and_then(|r| r.get(0)), forget(tx, conv, version).await?))
 }
 
+pub async fn turn_complete(
+    tx: &Transaction<'_>,
+    conv: Uuid,
+    turn: Uuid,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_opt(
+            "SELECT 1 FROM talk.turns WHERE conversation_id=$1 AND turn_id=$2 AND state='complete'",
+            &[&conv, &turn],
+        )
+        .await?
+        .is_some())
+}
+
 pub async fn take(
     tx: &Transaction<'_>,
     conv: Uuid,
@@ -34,14 +48,26 @@ pub async fn take(
     summary: &str,
     expected: Option<ApprovalRef>,
 ) -> Result<bool, StoreError> {
+    Ok(take_with_answer(tx, conv, version, summary, expected)
+        .await?
+        .is_some())
+}
+
+pub async fn take_with_answer(
+    tx: &Transaction<'_>,
+    conv: Uuid,
+    version: &str,
+    summary: &str,
+    expected: Option<ApprovalRef>,
+) -> Result<Option<Option<i64>>, StoreError> {
     if let Some(answer) = expected {
-        if tx.query_opt("SELECT 1 FROM talk.turns WHERE conversation_id=$1 AND turn_id=$2 AND state='complete'", &[&conv,&answer.request_turn]).await?.is_none() {
-            return Ok(false);
+        if !turn_complete(tx, conv, answer.request_turn).await? {
+            return Ok(None);
         }
     } else if forget(tx, conv, version).await? {
-        return Ok(false);
+        return Ok(None);
     }
-    grant::take(tx, conv, version, summary, expected).await
+    grant::take_with_answer(tx, conv, version, summary, expected).await
 }
 
 pub async fn interrupted(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {

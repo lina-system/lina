@@ -21,6 +21,7 @@ macro_rules! obj {
 pub(crate) use {ensure, obj};
 
 mod area_page;
+mod ask;
 mod budget;
 mod cache_breaks;
 mod day_start;
@@ -35,6 +36,7 @@ mod open;
 mod plan;
 mod remember;
 mod report;
+mod request_parts;
 mod routine_outcome;
 mod routine_set;
 mod rule;
@@ -269,6 +271,7 @@ pub(crate) struct Ctx {
     pub conv: Uuid,
     pub turn: Uuid,
     pub frames: UnboundedSender<Frame>,
+    pub learned_findings: bool,
 }
 impl Ctx {
     pub(crate) fn new(n: &Needs<'_>) -> Self {
@@ -278,6 +281,7 @@ impl Ctx {
             conv: n.conversation,
             turn: n.turn.id,
             frames: n.frames.clone(),
+            learned_findings: n.services.learned_findings,
         }
     }
     pub(crate) async fn tx(
@@ -316,6 +320,7 @@ pub(crate) async fn worker_read(
                 crate::model::SearchSource::Run(run),
                 args,
                 &crate::memory::recall::Session::default(),
+                services.learned_findings,
                 None,
             )
             .await
@@ -335,6 +340,7 @@ pub(crate) async fn worker_read(
                 crate::memory::reads::Target::Run(run),
                 None,
                 args,
+                services.learned_findings,
             )
             .await
         }
@@ -388,7 +394,7 @@ impl Tools {
                 .recall
                 .conversation(needs.conversation),
         };
-        reg!(t, needs; calculate, expand, open, rule, search, todo_open);
+        reg!(t, needs; ask, calculate, expand, open, rule, search, todo_open);
         if needs.kind == Kind::Goal
             || needs.services.app_tools == AppTools::All
             || needs.services.secrets.is_some()
@@ -408,6 +414,7 @@ impl Tools {
                 if app == AppTools::All {
                     if !needs.turn.routine {
                         mcp::register(&mut t, needs);
+                        request_parts::register(&mut t, needs);
                     }
                     reg!(t, needs; cache_breaks, day_start, goal_tell, notebook, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
                 }
@@ -679,7 +686,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         let services = Services {
-            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
+            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, learned_findings: false, mcp_oauth: None, model: m(),
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),
             refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
@@ -706,7 +713,7 @@ mod tests {
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
-        let pairs = "area_page=memory cache_breaks=other calculate=other clarify=asking_the_person day_start=other expand=memory forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other monitor_report_reading=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
+        let pairs = "area_page=memory ask=memory cache_breaks=other calculate=other clarify=asking_the_person day_start=other expand=memory forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other monitor_report_reading=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
         assert_eq!(found.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "), pairs);
         assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open", "todo_prepare"]);
         assert!(found.values().all(|s| contract.contains(s)));
@@ -727,7 +734,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         let services = Services {
-            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
+            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, learned_findings: false, mcp_oauth: None, model: m(),
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),
             refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
@@ -764,7 +771,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         let services = Services {
-            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
+            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, learned_findings: false, mcp_oauth: None, model: m(),
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),
             refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
@@ -807,7 +814,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         let services = Services {
-            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
+            app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, learned_findings: false, mcp_oauth: None, model: m(),
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),
             refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),

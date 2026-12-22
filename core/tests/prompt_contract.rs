@@ -42,6 +42,7 @@ const DETACHED_PROMPT_PREFIX: &str = "You are a subagent. The session whose inst
 
 const ALLOWED_APP_TOOLS: &[&str] = &[
     "area_page",
+    "ask",
     "cache_breaks",
     "calculate",
     "clarify",
@@ -56,6 +57,7 @@ const ALLOWED_APP_TOOLS: &[&str] = &[
     "open",
     "remember",
     "report",
+    "request_parts",
     "routine_no_update",
     "routine_report_failure",
     "routine_set",
@@ -72,6 +74,7 @@ const ALLOWED_APP_TOOLS: &[&str] = &[
 ];
 const ALLOWED_GOAL_TOOLS: &[&str] = &[
     "area_page",
+    "ask",
     "calculate",
     "expand",
     "goal_set",

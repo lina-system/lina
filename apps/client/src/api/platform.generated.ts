@@ -721,10 +721,10 @@ export interface components {
                 gap_to?: number;
                 missed: number;
                 /**
-                 * @description The run's result, set when a routine reports a failure, a quiet request settles, a pre-check skips the turn or the turn after a pre-check fails. Absent otherwise.
+                 * @description The run's result, set when a routine reports a failure, a quiet request settles, a pre-check skips the turn, a built-in read-only check reports without a model turn, or a routine turn fails. Absent otherwise.
                  * @enum {string}
                  */
-                outcome?: "quiet" | "failed" | "skipped_by_check";
+                outcome?: "quiet" | "failed" | "skipped_by_check" | "reported";
                 reading?: number;
                 /** @description The reported reason, the call that failed or had no result, or a generic turn failure. Only present for failed outcomes. */
                 reason?: string;

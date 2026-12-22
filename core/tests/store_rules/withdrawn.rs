@@ -99,7 +99,14 @@ async fn a_decision_row_is_never_deleted_and_only_its_undo_handle_and_spent_by_c
     let (db, o) = open_owner("withdrawn_rows_stay").await;
     let q = "INSERT INTO permissions.decisions (agent_id, kind, what, choice, undo) VALUES ('a', $1, 'rm notes.txt', 'ran it', '{}') RETURNING decision_id";
     let mut ids = Vec::new();
-    for kind in ["kept", "undone", "removed", "refused", "withdrawn"] {
+    for kind in [
+        "kept",
+        "undone",
+        "removed",
+        "refused",
+        "withdrawn",
+        "allowed",
+    ] {
         ids.push(one::<i64>(&o, q, &[&kind]).await);
     }
     check! { err_code(o.query_one(q, &[&"forgotten"]).await) => SqlState::CHECK_VIOLATION; }

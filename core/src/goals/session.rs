@@ -71,7 +71,8 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
         coalesce(t.needs -> 'at_delivery' = 'true'::jsonb, false),
         CASE WHEN t.needs -> 'at_delivery' = 'true'::jsonb
                 AND t.needs #>> '{{delivery_check,run_id}}' = r.run_id::text
-             THEN t.needs -> 'delivery_check' END
+             THEN t.needs -> 'delivery_check' END,
+        r.review_deadline, r.verification_outcome, r.cleanup_outcome, r.cleanup_error
     FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
         LEFT JOIN goals.pull_requests p ON r.pull_request = '/forge/pulls/' || p.pull_request_id::text
         LEFT JOIN {} m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
@@ -243,8 +244,15 @@ async fn system_for_goal(
     tx: &Transaction<'_>,
     agent: &AgentId,
     row: &Row,
+    conversation: Uuid,
     goal: Uuid,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
+    if super::transfer::received(tx, conversation).await? {
+        // Keep received handoffs scoped to their accepted data instead of injecting shared person lines.
+        let b = briefing::render_rules_for_goal(tx, agent, goal).await?;
+        let text = render_prompt(prompt::goal_system, agent, row, &b, &[]);
+        return Ok((text, b.rule_receipts().to_vec()));
+    }
     let b = briefing::render_for_goal(tx, agent, goal).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
@@ -293,7 +301,9 @@ pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), 
     {
         if let Some(agent_row) = talk::agent(tx, &turn.agent).await? {
             let (sys, receipts) = match goal {
-                Some(goal_id) => system_for_goal(tx, &turn.agent, &agent_row, goal_id).await?,
+                Some(goal_id) => {
+                    system_for_goal(tx, &turn.agent, &agent_row, turn.conversation, goal_id).await?
+                }
                 None => system(tx, &turn.agent, &agent_row).await?,
             };
             talk::set_rendered_prompt(tx, turn.conversation, &sys, &receipts).await?;
@@ -339,7 +349,9 @@ pub(crate) async fn refresh_prompt_if_stale(
     }
     let agent_row = talk::required_agent(tx, &turn.agent).await?;
     let (sys, receipts) = match goal {
-        Some(goal_id) => system_for_goal(tx, &turn.agent, &agent_row, goal_id).await?,
+        Some(goal_id) => {
+            system_for_goal(tx, &turn.agent, &agent_row, turn.conversation, goal_id).await?
+        }
         None => system(tx, &turn.agent, &agent_row).await?,
     };
     talk::set_rendered_prompt(tx, turn.conversation, &sys, &receipts).await?;
@@ -608,14 +620,25 @@ async fn digest(
     } else {
         crate::nodes::failing_for_tools(tx, &goal.agent, &planned).await?
     };
-    let earlier = match before_turn {
+    let recent: Vec<String> = match before_turn {
         Some(cutoff) => {
-            talk::history_entries_before(tx, &goal.agent, &goal.conversation.to_string(), cutoff)
-                .await?
+            let earlier = talk::history_entries_before(
+                tx,
+                &goal.agent,
+                &goal.conversation.to_string(),
+                cutoff,
+            )
+            .await?;
+            earlier[earlier.len().saturating_sub(EARLIER)..]
+                .iter()
+                .map(|e| format_earlier(&e.role, &e.content))
+                .collect()
         }
-        None => {
-            talk::history_entries(tx, &goal.agent, Some(&goal.conversation.to_string())).await?
-        }
+        None => talk::recent_history(tx, &goal.agent, goal.conversation, EARLIER)
+            .await?
+            .into_iter()
+            .map(|e| format_earlier(&e.role, &e.content))
+            .collect(),
     };
     let said = match before_turn {
         Some(cutoff) => said_rows(talk::said_for_turn(tx, &goal.agent, cutoff).await?),
@@ -702,16 +725,6 @@ async fn digest(
         "Limits used: {runs} of {} runs, {wakes} of {} wakes.",
         LIMITS.runs, LIMITS.wakes
     ));
-    let recent = earlier[earlier.len().saturating_sub(EARLIER)..]
-        .iter()
-        .map(|e| {
-            if e.role == "user" {
-                format!("- person: {}", talk::words(&e.content))
-            } else {
-                format!("- you: {}", e.content)
-            }
-        })
-        .collect();
     section(&mut lines, "Earlier in this conversation:", recent);
     section_bullets(&mut lines, "The person said about this goal:", &said);
     Ok(fit::digest(
@@ -1118,6 +1131,23 @@ fn run(row: &Row) -> Option<Run> {
         Some(notes) => format!("{line}; notes: {notes}"),
         None => line,
     };
+    let mut line = line;
+    if state == "checking"
+        && let Some(deadline) = row.get::<_, Option<SystemTime>>(30)
+    {
+        let until = chrono::DateTime::<chrono::Utc>::from(deadline)
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        if row.get::<_, Option<&str>>(31) == Some("proven") {
+            let _ = write!(line, "; verification passed, review until {until}");
+        } else {
+            let _ = write!(line, "; review until {until}");
+        }
+    }
+    if row.get::<_, Option<&str>>(32) == Some("failed")
+        && let Some(err) = row.get::<_, Option<&str>>(33)
+    {
+        let _ = write!(line, "; cleanup failed: {err}");
+    }
     Some(Run {
         id: row.get(14),
         line,
@@ -1283,6 +1313,14 @@ fn gist(result: &str) -> Option<String> {
                 .find(|l| !l.is_empty())
                 .map(str::to_owned)
         })
+}
+
+fn format_earlier(role: &str, content: &str) -> String {
+    if role == "user" {
+        format!("- person: {}", talk::words(content))
+    } else {
+        format!("- you: {content}")
+    }
 }
 
 pub(crate) fn section(lines: &mut Vec<String>, heading: &str, items: Vec<String>) {

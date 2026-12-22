@@ -74,6 +74,8 @@ mod limit_wait;
 mod outcome;
 #[path = "goal_suite/outward.rs"]
 mod outward;
+#[path = "goal_suite/review_window.rs"]
+mod review_window;
 #[path = "goal_suite/run_answers.rs"]
 mod run_answers;
 #[path = "goal_suite/run_brief.rs"]

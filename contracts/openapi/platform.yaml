@@ -376,8 +376,8 @@ components:
               at: {type: integer}
               outcome:
                 type: string
-                enum: [quiet, failed, skipped_by_check]
-                description: The run's result, set when a routine reports a failure, a quiet request settles, a pre-check skips the turn or the turn after a pre-check fails. Absent otherwise.
+                enum: [quiet, failed, skipped_by_check, reported]
+                description: The run's result, set when a routine reports a failure, a quiet request settles, a pre-check skips the turn, a built-in read-only check reports without a model turn, or a routine turn fails. Absent otherwise.
               reason:
                 type: string
                 description: The reported reason, the call that failed or had no result, or a generic turn failure. Only present for failed outcomes.

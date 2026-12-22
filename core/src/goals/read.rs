@@ -169,6 +169,12 @@ macro_rules! item_select {
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'mid_state', MID_STATE, 'cause', r.cause, 'line', RUN_LINE,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name, 'started_runtime', r.started_runtime,
                                 'exit_confirmed', r.exit_confirmed,
+                                'review_deadline', CASE WHEN r.review_deadline IS NOT NULL
+                                    THEN floor(extract(epoch FROM r.review_deadline))::bigint END,
+                                'review_objection', r.review_objection,
+                                'verification_outcome', r.verification_outcome,
+                                'cleanup_outcome', r.cleanup_outcome,
+                                'cleanup_error', r.cleanup_error,
                                 'pause', CASE WHEN r.pause_wanted IS NOT NULL THEN json_build_object(
                                     'wanted', r.pause_wanted,
                                     'observed', r.pause_observed,
@@ -783,6 +789,63 @@ pub async fn todo_keeper(
 
 pub async fn todos_raised(tx: &Transaction<'_>, prefix: &str) -> Result<Vec<TodoId>, StoreError> {
     query_map(tx, OPEN_RAISED, &[&prefix], |row| TodoId(row.get(0))).await
+}
+
+pub async fn goal_belongs(
+    tx: &Transaction<'_>,
+    goal_id: Uuid,
+    agent: &AgentId,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT FROM goals.goals WHERE goal_id = $1 AND agent = $2)",
+            &[&goal_id, &agent.as_str()],
+        )
+        .await?
+        .get(0))
+}
+
+pub async fn todo_belongs(
+    tx: &Transaction<'_>,
+    todo_id: Uuid,
+    agent: &AgentId,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT FROM goals.todos WHERE todo_id = $1 AND (keeper = $2 OR assigned_agent = $2))",
+            &[&todo_id, &agent.as_str()],
+        )
+        .await?
+        .get(0))
+}
+
+pub async fn question_todo_in(
+    tx: &Transaction<'_>,
+    todo_id: Uuid,
+    conversation: Uuid,
+) -> Result<bool, StoreError> {
+    let prefix = format!("question:{conversation}:");
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT FROM goals.todos WHERE todo_id = $1 AND starts_with(once_key, $2))",
+            &[&todo_id, &prefix],
+        )
+        .await?
+        .get(0))
+}
+
+pub async fn decision_belongs(
+    tx: &Transaction<'_>,
+    decision_id: i64,
+    agent: &AgentId,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT FROM goals.decisions d JOIN goals.goals g USING (goal_id) WHERE d.decision_id = $1 AND g.agent = $2)",
+            &[&decision_id, &agent.as_str()],
+        )
+        .await?
+        .get(0))
 }
 
 /// Returns whether `agent` currently has any open (non-done, non-stopped) goal.

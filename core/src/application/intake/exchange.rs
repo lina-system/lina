@@ -57,12 +57,14 @@ pub(super) async fn destination(
     agent: &AgentId,
     sender: &str,
 ) -> Result<Destination, StoreError> {
-    // Different request keys compete for one answer. Read the winner only after locking the question.
+    // Different request keys compete for one answer. Read the winner only after locking the target message.
+    // Allows replying to a passed question, an attach_goal delivered to an owned goal session, or a prior
+    // agent message in a multi-turn thread (subject to the 3-round-trip limit).
     let question_row = tx
         .query_opt(
             "SELECT d.source_conversation FROM public.intake_decisions d
              WHERE d.decision_id = $1 AND d.source = 'agent' AND d.agent = $2 AND d.sender = $3
-               AND d.route = 'pass' AND d.answer_to IS NULL
+               AND d.route IN ('pass', 'attach_goal') AND d.source_conversation IS NOT NULL
              FOR UPDATE OF d",
             &[&question, &sender, &agent.as_str()],
         )

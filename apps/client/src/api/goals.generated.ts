@@ -855,7 +855,12 @@ export interface components {
             seq: components["schemas"]["ActivitySeq"];
         };
         Answer: {
+            action?: string;
+            /** Format: int64 */
+            decision_id?: number;
             option: string;
+            revision?: string;
+            target?: string;
         } | {
             text: string;
         } | {
@@ -1501,6 +1506,13 @@ export interface components {
             at: number;
             attempt: number;
             branch: components["schemas"]["RunBranch"];
+            /** @description Cleanup failure detail when cleanup_outcome is failed; null otherwise. */
+            cleanup_error?: string | null;
+            /**
+             * @description Recorded local resource cleanup status reported by the node, separate from verification outcome.
+             * @enum {string|null}
+             */
+            cleanup_outcome?: "pending" | "ok" | "failed" | null;
             /** @description False while a cancelled worker awaits exit confirmation, true after the node observes the whole process group exit. Null when no confirmation was requested or the record predates tracking. */
             exit_confirmed?: boolean | null;
             /** @description Usage limit reset in Unix seconds during a wait or after the wait budget runs out. */
@@ -1517,6 +1529,13 @@ export interface components {
             pause?: (components["schemas"]["RunPause"] | null) | null;
             /** @description A path under /api/lina to the run's pull request on the forge; null when the run has none. */
             pull_request: string | null;
+            /**
+             * Format: int64
+             * @description Unix seconds when the done-report review window ends; null when no review window was started.
+             */
+            review_deadline?: number | null;
+            /** @description Reason recorded when an objection returned the run to not-done during its review window. */
+            review_objection?: string | null;
             /** Format: uuid */
             run: string;
             silent_since: number | null;
@@ -1524,6 +1543,11 @@ export interface components {
             started_runtime?: components["schemas"]["StartedRuntime"] | null;
             /** @enum {string} */
             state: "queued" | "running" | "checking" | "unverified" | "proven" | "accepted" | "rejected" | "cancelled";
+            /**
+             * @description Recorded verification outcome, stored separately from cleanup outcome.
+             * @enum {string|null}
+             */
+            verification_outcome?: "proven" | "accepted" | "rejected" | "unverified" | null;
         };
         RunBranch: {
             head: string | null;
@@ -1662,10 +1686,18 @@ export interface components {
                 /** @enum {string|null} */
                 answered_by: "person" | "agent" | "core" | null;
                 approval?: {
+                    action?: string;
                     code?: string;
                     data?: {
                         [key: string]: unknown;
                     };
+                    decision?: {
+                        choice: string;
+                        /** Format: int64 */
+                        id: number;
+                        kind: string;
+                    };
+                    revision?: string;
                     target: string;
                     words: components["schemas"]["ApprovalWords"];
                 };

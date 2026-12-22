@@ -82,6 +82,98 @@ pub(crate) use read::no_node;
 pub(crate) use run::Admission;
 pub(crate) use run::wake;
 
+/// One work-record row read together with its `<id>:<xmin>` revision from a single snapshot.
+pub(crate) struct WorkRow {
+    pub(crate) revision: String,
+    pub(crate) date: String,
+    pub(crate) grade: String,
+    pub(crate) text: String,
+}
+
+/// Returns live snapshots (matching `memory.search` columns plus `<id>:<xmin>`) for readable
+/// `goal:<uuid>`, `todo:<uuid>`, and `decision:<i64>` refs.
+pub(crate) async fn work_snapshots(
+    tx: &Transaction<'_>,
+    goal_ids: &[Uuid],
+    todo_ids: &[Uuid],
+    decision_ids: &[i64],
+) -> Result<std::collections::HashMap<String, WorkRow>, StoreError> {
+    let mut out = std::collections::HashMap::new();
+    if !goal_ids.is_empty() {
+        for row in tx
+            .query(
+                "SELECT g.goal_id::text,
+                        g.goal_id::text || ':' || g.xmin::text,
+                        to_char(g.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                        'agent',
+                        concat_ws(' ', g.title, g.direction, nullif(g.line, ''))
+                 FROM goals.goals AS g WHERE g.goal_id = ANY ($1)",
+                &[&goal_ids],
+            )
+            .await?
+        {
+            out.insert(
+                format!("goal:{}", row.get::<_, String>(0)),
+                WorkRow {
+                    revision: row.get(1),
+                    date: row.get(2),
+                    grade: row.get(3),
+                    text: row.get(4),
+                },
+            );
+        }
+    }
+    if !todo_ids.is_empty() {
+        for row in tx
+            .query(
+                "SELECT t.todo_id::text,
+                        t.todo_id::text || ':' || t.xmin::text,
+                        to_char(t.state_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                        CASE WHEN t.opened_by = 'person' THEN 'owner' ELSE 'agent' END,
+                        concat_ws(' ', t.what, nullif(t.why, ''), nullif(t.line, ''), nullif(t.note, ''), nullif(t.answer, ''))
+                 FROM goals.todos AS t WHERE t.todo_id = ANY ($1)",
+                &[&todo_ids],
+            )
+            .await?
+        {
+            out.insert(
+                format!("todo:{}", row.get::<_, String>(0)),
+                WorkRow {
+                    revision: row.get(1),
+                    date: row.get(2),
+                    grade: row.get(3),
+                    text: row.get(4),
+                },
+            );
+        }
+    }
+    if !decision_ids.is_empty() {
+        for row in tx
+            .query(
+                "SELECT d.decision_id,
+                        d.decision_id::text || ':' || d.xmin::text,
+                        to_char(d.at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                        CASE d.origin WHEN 'person' THEN 'owner' WHEN 'agent' THEN 'agent' ELSE d.origin END,
+                        coalesce(d.sentence, d.data::text)
+                 FROM goals.decisions AS d WHERE d.decision_id = ANY ($1)",
+                &[&decision_ids],
+            )
+            .await?
+        {
+            out.insert(
+                format!("decision:{}", row.get::<_, i64>(0)),
+                WorkRow {
+                    revision: row.get(1),
+                    date: row.get(2),
+                    grade: row.get(3),
+                    text: row.get(4),
+                },
+            );
+        }
+    }
+    Ok(out)
+}
+
 use tokio_postgres::Row;
 use tokio_postgres::types::{FromSql, ToSql};
 use uuid::Uuid;
@@ -133,8 +225,9 @@ pub use pull_request::{
     merge_ready, merge_record, pull_request, pull_request_link, pull_request_record,
 };
 pub use read::{
-    Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
-    stand, todo_keeper, todo_told, todo_went, todos_raised,
+    Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, decision_belongs,
+    goal_belongs, item, items, person, question_todo_in, stand, todo_belongs, todo_keeper,
+    todo_told, todo_went, todos_raised,
 };
 pub(crate) use read::{has_running_goal, item_for_board, items_with_contacts};
 pub use recheck::{
@@ -144,24 +237,28 @@ pub use recheck::{
 };
 pub(crate) use run::{
     Availability, claim_queued, confirm_exit, leave_note, machine_can_take, pin_allows_claim,
-    recover_with_contacts, row_kit_pin, run_round_limit, runs_recover_revoked, take_with_contacts,
+    recover_with_contacts, row_kit_pin, run_check_opt, run_round_limit, runs_recover_revoked,
+    take_with_contacts,
 };
 pub use run::{
-    Check, Claimed, End, NewRun, Noted, RunNote, StartedBy, Verdict, Wait, WithSkills,
-    confirm_exit_at, run_cancel, run_cancel_at, run_cancel_silent, run_check, run_claim,
-    run_claim_without_skills, run_end, run_lost, run_not_handed, run_note, run_notes_hand,
-    run_queue, run_read, run_refused, run_renew, run_take, run_unjoined, run_unstarted,
-    run_verdict, run_waits, runs_recover_quiet, runs_running, runs_with_skills, task_needs_set,
+    Check, Claimed, CleanupOutcome, End, NewRun, Noted, REVIEW_WINDOW, RunNote, StartedBy, Verdict,
+    Wait, WithSkills, confirm_exit_at, review_deadline, review_window, run_cancel, run_cancel_at,
+    run_cancel_silent, run_check, run_check_at, run_claim, run_claim_without_skills, run_cleanup,
+    run_cleanup_at, run_end, run_end_at, run_lost, run_not_handed, run_note, run_notes_hand,
+    run_object, run_object_at, run_queue, run_read, run_refused, run_renew, run_take, run_unjoined,
+    run_unstarted, run_verdict, run_verdict_at, run_waits, runs_recover_quiet, runs_running,
+    runs_with_skills, task_needs_set,
 };
 pub use session::of_goal_for_share;
 pub use stall::{STALL, Stall, runs_stall};
 pub use todo::{
-    Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenQuestion, OpenedBy, Prepared,
-    QuestionCard, Reopened, Revision, Same, Source, goal_busy, open_questions,
-    question_answered_before, question_open, question_wait, todo_answer, todo_answered_before,
-    todo_approval, todo_ask_again, todo_asked_in, todo_assign, todo_close, todo_default, todo_held,
-    todo_line, todo_open, todo_prepare, todo_release, todo_reopen, todo_revise, todo_same,
-    todo_show, todo_wait, todos_default_due, todos_due, todos_idle, went_ahead,
+    Answer, Answered, ApprovalCardMeta, AskedIn, EndedBy, Ending, Held, NewTodo, OpenQuestion,
+    OpenedBy, Prepared, QuestionCard, Reopened, Revision, Same, Source, approval_card_meta,
+    goal_busy, open_questions, question_answered_before, question_open, question_wait, todo_answer,
+    todo_answered_before, todo_approval, todo_ask_again, todo_asked_in, todo_assign, todo_close,
+    todo_default, todo_held, todo_line, todo_open, todo_prepare, todo_release, todo_reopen,
+    todo_revise, todo_same, todo_show, todo_wait, todos_default_due, todos_due, todos_idle,
+    went_ahead,
 };
 pub(crate) use todo::{
     OpenTitle, approved_mcp, judgement_todos, todo_check_off, todo_defer, todo_lock_reply,

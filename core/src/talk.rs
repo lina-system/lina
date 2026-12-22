@@ -17,6 +17,8 @@ pub mod figures;
 pub(crate) mod frames;
 pub(crate) mod goals;
 pub(crate) mod history;
+#[cfg(feature = "test-tools")]
+pub use history::{HISTORY_SQL, RECENT_HISTORY_SQL, history_pairs, recent_pairs};
 pub(crate) mod input;
 pub mod kept;
 pub(crate) mod kinds;
@@ -35,6 +37,7 @@ mod questions;
 pub(crate) mod records;
 pub(crate) mod references;
 pub(crate) mod repeats;
+pub mod request_parts;
 pub(crate) mod routes;
 pub mod routing;
 pub(crate) mod run;
@@ -52,8 +55,9 @@ pub(crate) mod transfer_show;
 
 pub(crate) use notice::notice_reference;
 pub use notice::{
-    Notice, NoticeId, NoticeOwed, NoticeRead, Reference, notice_add, notice_add_with_id,
-    notice_desk_saved, notice_read, notice_say, notices_owed, notices_read_through,
+    Notice, NoticeId, NoticeOwed, NoticeRead, Reference, notice_add, notice_add_once,
+    notice_add_with_id, notice_desk_saved, notice_read, notice_say, notices_owed,
+    notices_read_through,
 };
 
 use std::path::PathBuf;
@@ -86,6 +90,28 @@ const CREATE_CONVERSATION: &str =
      VALUES ($1, $2, 'app', $3, $4) ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING";
 const CONVERSATION: &str = "SELECT conversation_id FROM talk.conversations
      WHERE agent_id = $1 AND kind = 'app' AND holder = public.lina_current_person()";
+const CREATE_AGENT_CONVERSATION: &str =
+    "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
+     VALUES ($1, $2, 'agent', '', '[]'::jsonb)
+     ON CONFLICT (agent_id, holder) WHERE kind = 'agent' DO NOTHING";
+const AGENT_CONVERSATION: &str = "SELECT conversation_id FROM talk.conversations
+     WHERE agent_id = $1 AND kind = 'agent' AND holder = public.lina_current_person()";
+const RECORD_AGENT_CHAT_MESSAGE: &str =
+    "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+                                role, speaker, scope, content, content_sha256, ts, native)
+     VALUES ($1, 'agent', $2, $3, $3, NULL, 'user', 'agent', 'agent', $4,
+             encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5)
+     ON CONFLICT (uid) DO NOTHING";
+const RUNNING_TURN: &str =
+    "SELECT turn_id FROM talk.turns WHERE conversation_id = $1 AND state = 'running' LIMIT 1";
+const HAS_ACTIVE_TURN: &str = "SELECT EXISTS (
+     SELECT 1 FROM talk.turns WHERE conversation_id = $1 AND state IN ('queued', 'running'))";
+const MID_RUN_NOTE: &str =
+    "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+                                role, speaker, scope, content, content_sha256, ts, native)
+     VALUES ($1, 'agent', $2, $3, $3, $4, 'user', 'gateway', 'agent', $5,
+             encode(sha256(convert_to($5, 'UTF8')), 'hex'), now(), $6)
+     ON CONFLICT (uid) DO NOTHING";
 /// Serializes turn `seq` order with commit order within a conversation.
 const LOCK_CONVERSATION: &str =
     "SELECT conversation_id FROM talk.conversations WHERE conversation_id = $1 FOR UPDATE";
@@ -477,6 +503,116 @@ pub(crate) async fn app_conversation_with(
     )
     .await?;
     Ok(tx.query_one(CONVERSATION, &[&agent.as_str()]).await?.get(0))
+}
+
+/// Returns the target agent's single agent-to-agent chat conversation (`kind = 'agent'`), creating it once.
+pub(crate) async fn agent_chat_conversation(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Uuid, StoreError> {
+    if let Some(found) = tx.query_opt(AGENT_CONVERSATION, &[&agent.as_str()]).await? {
+        return Ok(found.get(0));
+    }
+    tx.execute(
+        CREATE_AGENT_CONVERSATION,
+        &[&Uuid::new_v4(), &agent.as_str()],
+    )
+    .await?;
+    Ok(tx
+        .query_one(AGENT_CONVERSATION, &[&agent.as_str()])
+        .await?
+        .get(0))
+}
+
+/// Stores one incoming agent-to-agent message on `conversation` (`turn_id = NULL`), idempotent by `uid`.
+pub(crate) async fn record_agent_chat_message(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    uid: &str,
+    content: &str,
+    native: &Value,
+) -> Result<(), StoreError> {
+    let conv = conversation.to_string();
+    tx.execute(
+        RECORD_AGENT_CHAT_MESSAGE,
+        &[&uid, &agent.as_str(), &conv, &content, native],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Returns the running turn ID for `conversation`, if any.
+pub(crate) async fn running_turn(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+) -> Result<Option<Uuid>, StoreError> {
+    Ok(tx
+        .query_opt(RUNNING_TURN, &[&conversation])
+        .await?
+        .map(|row| row.get(0)))
+}
+
+/// True when `conversation` currently has a `queued` or `running` turn.
+pub(crate) async fn has_active_turn(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(HAS_ACTIVE_TURN, &[&conversation])
+        .await?
+        .get(0))
+}
+
+/// Records a quoted core-marked agent note directly onto a running or newly queued turn, idempotent by `uid`.
+pub(crate) async fn insert_agent_note_message(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    turn_id: Uuid,
+    uid: &str,
+    content: &str,
+    native: &Value,
+) -> Result<(), StoreError> {
+    let conv = conversation.to_string();
+    tx.execute(
+        MID_RUN_NOTE,
+        &[&uid, &agent.as_str(), &conv, &turn_id, &content, native],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Deterministic quoted core-marked agent note queued for a turn.
+pub(crate) struct AgentNote<'a> {
+    pub uid: &'a str,
+    pub content: &'a str,
+    pub native: &'a Value,
+}
+
+/// Queues a new turn carrying a quoted core-marked agent note with a deterministic `uid`.
+pub(crate) async fn queue_agent_note_with_uid(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+    conversation: Uuid,
+    turn_id: Uuid,
+    note: AgentNote<'_>,
+) -> Result<Turn, StoreError> {
+    let mut turn = queue_turn(tx, agent, row, conversation, turn_id).await?;
+    turn.message = note.uid.to_owned();
+    turn.content = note.content.to_owned();
+    insert_agent_note_message(
+        tx,
+        agent,
+        conversation,
+        turn_id,
+        note.uid,
+        note.content,
+        note.native,
+    )
+    .await?;
+    Ok(turn)
 }
 
 pub(crate) async fn system_with(
@@ -1207,7 +1343,11 @@ pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, Sto
     if queued_edit::turn_is_held(tx, turn.id).await? {
         return Ok(false);
     }
-    Ok(tx.execute(START_TURN, &[&turn.id]).await? == 1)
+    let started = tx.execute(START_TURN, &[&turn.id]).await? == 1;
+    if started {
+        crate::intake::mark_delivery_read(tx, turn.id).await?;
+    }
+    Ok(started)
 }
 
 const PAGE_OPEN_BOUND: &str = "INSERT INTO talk.page_open_bounds
@@ -1356,6 +1496,26 @@ pub(crate) async fn settle_turn_calls(tx: &Transaction<'_>, turn: Uuid) -> Resul
 pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure, follow_up: bool) {
     let res = turn
         .scoped(store, async |tx| {
+            if turn.routine {
+                tx.execute(events::LOCK, &[]).await?;
+                let active = tx
+                    .query_opt(
+                        "SELECT 1 FROM talk.turns WHERE turn_id = $1 AND state IN ('queued', 'running') FOR UPDATE",
+                        &[&turn.id],
+                    )
+                    .await?
+                    .is_some();
+                if active {
+                    // Record the specific cause before FAIL runs so talk.routine_dispatch() leaves it intact.
+                    crate::scheduler::record_turn_failure(
+                        tx,
+                        &turn.agent,
+                        turn.id,
+                        failure.cause,
+                    )
+                    .await?;
+                }
+            }
             settle_turn_calls(tx, turn.id).await?;
             if tx
                 .execute(
@@ -1682,6 +1842,7 @@ impl TestServices {
             embed: magpie.embedding(),
             forge: None,
             home,
+            learned_findings: false,
             mcp_oauth: None,
             model: magpie,
             presend,

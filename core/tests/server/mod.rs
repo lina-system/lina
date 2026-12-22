@@ -227,6 +227,10 @@ impl Core {
     ) -> Self {
         let mut command = command(database, magpie);
         let created = env_path(&command, "LINA_HOME");
+        // Default to an immediate deadline in unrelated integration tests; review_window tests use the 5-minute default with a fake clock or pass LINA_REVIEW_WINDOW_SECS explicitly.
+        if !vars.iter().any(|(k, _)| *k == "LINA_REVIEW_WINDOW_SECS") {
+            command.env("LINA_REVIEW_WINDOW_SECS", "0");
+        }
         command
             .args(args)
             .envs(vars.iter().copied())

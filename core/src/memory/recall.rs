@@ -7,6 +7,8 @@ use uuid::Uuid;
 use crate::quoted::{self, Quoted};
 use crate::store::{StoreError, Transaction};
 
+pub(crate) const RECORD_CHARS: usize = lina_cognition::recall::RECORD_CHARS;
+
 const HITS: &str = "SELECT ref FROM memory.search($1, NULL, NULL, 50)";
 
 pub(crate) async fn search_finds(

@@ -335,6 +335,7 @@ pub async fn serve_with_routine_clock(
             embed: model.embedding(),
             forge: core.forge.map(Arc::new),
             home: core.home,
+            learned_findings: crate::memory::learn::findings::delivery_enabled(),
             mcp_oauth: Some(mcp_oauth),
             model,
             presend: Arc::new(crate::talk::presend::Disabled),
@@ -416,6 +417,15 @@ pub async fn serve_with_routine_clock(
     {
         let mut waiting = app.waiting.lock().await;
         for turn in pending {
+            talk::push_quiet(&app, &mut waiting, turn);
+        }
+    }
+    let recovered = crate::intake::recover_pending_deliveries(&app.services.store)
+        .await
+        .map_err(io::Error::other)?;
+    if !recovered.is_empty() {
+        let mut waiting = app.waiting.lock().await;
+        for turn in recovered {
             talk::push_quiet(&app, &mut waiting, turn);
         }
     }

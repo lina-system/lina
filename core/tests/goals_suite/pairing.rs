@@ -308,6 +308,33 @@ async fn removing_a_pairing_closes_its_events_socket_with_1008_and_sends_no_late
 }
 
 #[tokio::test]
+async fn events_socket_closes_1008_if_pairing_is_removed_in_db_before_watch_fires() {
+    let db = support::database("pairing_ws_db_removed");
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "pairing_ws_db_removed");
+    let s = store(&db, 1).await;
+    let (phone_id, phone_tok) = pair_device(&core, "phone").await;
+
+    let mut ws = ws_connect(&core, "", Some(&phone_tok)).await.unwrap();
+    let initial = next_ws_json(&mut ws).await;
+    eq! { initial["events"], json!([]) };
+    let pre_cursor = initial["cursor"].as_str().unwrap().to_owned();
+
+    // Wait past GAP (300ms) so the next store event dispatches immediately, then mark the
+    // pairing removed in Postgres without firing the in-process revocation watch.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let phone_uuid = Uuid::parse_str(&phone_id).unwrap();
+    ex! {
+        &s,
+        "UPDATE permissions.pairings SET removed_at = now() WHERE pairing_id = $1",
+        phone_uuid
+    };
+
+    let _ = pair_device(&core, "after").await;
+    expect_closed_1008(&mut ws, &pre_cursor).await;
+}
+
+#[tokio::test]
 async fn disconnecting_during_pair_remove_still_closes_the_removed_pairing_socket() {
     let db = support::database("pairing_remove_disconnect");
     let magpie = Magpie::start(Vec::new());

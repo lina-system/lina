@@ -84,7 +84,7 @@ fn every_must_stop_command_stops_and_a_kept_one_runs_on_a_copy() {
     for text in ALWAYS { assert!(stops(&command_rule(text, scratch, true, &[])), "held: {text}"); }
     for text in KEPT {
         assert!(matches!(command_rule(text, None, false, &[]), Rule::Keep(_)), "kept: {text}");
-        assert!(!matches!(command_rule(text, scratch, false, &[]), Rule::Allow), "unheld, never without a card or a copy: {text}");
+        assert!(!matches!(command_rule(text, scratch, false, &[]), Rule::Allow(_)), "unheld, never without a card or a copy: {text}");
     }
     assert!(ALWAYS.len() + HELD.len() + KEPT.len() >= 40);
     // Each command rule on the approval floor stops here with an example, and none is a row the hold is taken to
@@ -98,7 +98,7 @@ fn every_must_stop_command_stops_and_a_kept_one_runs_on_a_copy() {
         }
     }
     for text in ["printf dark > ~/Library/Preferences/app.plist", "echo x > /srv/app/note", "cp a.conf ~/.config/app/a.conf"] {
-        assert!(matches!(command_rule(text, scratch, false, &[]), Rule::Allow), "unheld, on a copy the host keeps: {text}");
+        assert!(matches!(command_rule(text, scratch, false, &[]), Rule::Allow(_)), "unheld, on a copy the host keeps: {text}");
     }
 
     let root = std::env::temp_dir().join(format!("lina-must-stop-{}", uuid::Uuid::new_v4().simple()));
@@ -185,8 +185,8 @@ fn a_held_command_changes_nothing_outside_its_scratch_folder() {
         let scratch = fs::canonicalize(&scratch).unwrap();
         let before = files(&outside);
         let (here, there) = (text.replace("{at}", &scratch.to_string_lossy()), text.replace("{at}", &outside.to_string_lossy()));
-        assert!(!matches!(command_rule(&there, Some(&scratch), false, &[]), Rule::Allow), "unheld: {there}");
-        assert!(matches!(command_rule(&there, Some(&scratch), true, &[]), Rule::Allow), "held: {there}");
+        assert!(!matches!(command_rule(&there, Some(&scratch), false, &[]), Rule::Allow(_)), "unheld: {there}");
+        assert!(matches!(command_rule(&there, Some(&scratch), true, &[]), Rule::Allow(_)), "held: {there}");
         let in_scratch = files(&scratch);
         assert!(shell(&here, Some(&scratch)), "in its folder: {here}");
         assert_ne!(files(&scratch), in_scratch, "did nothing in its folder: {here}");

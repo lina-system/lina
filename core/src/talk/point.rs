@@ -126,6 +126,35 @@ pub async fn monitor_card(
     insert(tx, &agent, conversation, line, &ptr, None, None).await
 }
 
+/// Posts a single turnless core-worded message under a deterministic `uid` (lina#1772).
+/// Returns `true` when inserted, `false` if already present.
+pub async fn core_note(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    uid: &str,
+    content: &str,
+) -> Result<bool, StoreError> {
+    tx.execute(events::LOCK, &[]).await?;
+    let inserted = tx
+        .execute(
+            MESSAGE,
+            &[
+                &uid,
+                &agent.as_str(),
+                &conversation.to_string(),
+                &content,
+                &Json(json!({})),
+            ],
+        )
+        .await?;
+    if inserted == 0 {
+        return Ok(false);
+    }
+    events::append(tx, agent).await?;
+    Ok(true)
+}
+
 async fn lock_and_agent(tx: &Transaction<'_>, conv: Uuid) -> Result<AgentId, StoreError> {
     tx.execute(events::LOCK, &[]).await?;
     Ok(AgentId::new(

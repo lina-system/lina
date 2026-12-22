@@ -630,3 +630,168 @@ async fn killing_the_core_stops_the_check_group_without_restarting_the_script() 
     );
     assert!(engine.sent().is_empty());
 }
+
+#[tokio::test]
+async fn custom_check_script_output_is_never_passed_to_the_person_when_the_model_fails() {
+    let (db, owner, engine, model) = fixture("check_no_leak").await;
+    executable(&engine, "echo 'SCRIPT_SECRET_TEXT_9876'; exit 1");
+    due(&db, &owner, "watch", Some("test")).await;
+    engine.every(&[json!({
+        "type": "settled",
+        "says": 1,
+        "outcome": "failed",
+        "error": {"message": "connection refused", "model_call": false}
+    })]);
+    let core = engine.core(&db, &model, &[]);
+    let fire = wait_until("failed fire with cause", async || {
+        let list = history(&core).await;
+        let fire = &list["automations"][0]["fires"][0];
+        (fire["outcome"] == "failed").then(|| fire.clone())
+    })
+    .await;
+    let reason = fire["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("model gateway unavailable"),
+        "unexpected reason: {reason}"
+    );
+    assert!(!reason.contains("SCRIPT_SECRET_TEXT_9876"), "{reason}");
+
+    let notices: Vec<String> = owner
+        .query("SELECT sentence FROM talk.notices", &[])
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].contains("Missed routine 'watch'")
+            && notices[0].contains("model gateway unavailable"),
+        "{notices:?}"
+    );
+    for table in ["talk.notices", "public.outgoing", "talk.messages"] {
+        let hits = scalar::<i64>(
+            &owner,
+            &format!(
+                "SELECT count(*) FROM {table} AS r WHERE to_jsonb(r)::text LIKE '%SCRIPT_SECRET_TEXT_9876%'"
+            ),
+            &[],
+        )
+        .await;
+        assert_eq!(hits, 0, "script output leaked into {table}");
+    }
+    let outgoing_count = scalar::<i64>(
+        &owner,
+        "SELECT count(*) FROM public.outgoing WHERE kind = 'notice' AND class = 'later'",
+        &[],
+    )
+    .await;
+    assert_eq!(outgoing_count, 1);
+    assert!(model.requests().is_empty());
+}
+
+#[tokio::test]
+async fn builtin_check_reports_once_across_restart_and_respects_off_and_dnd() {
+    let (db, owner, engine, model) = fixture("check_builtin_restart").await;
+    db.lina_core(&[
+        "routine",
+        "set",
+        "alpha",
+        "open-count",
+        "--cron",
+        "0 0 * * *",
+        "--zone",
+        "UTC",
+        "--builtin-check",
+        "count",
+    ]);
+    db.lina_core(&[
+        "routine",
+        "set",
+        "alpha",
+        "paused-count",
+        "--cron",
+        "0 0 * * *",
+        "--zone",
+        "UTC",
+        "--builtin-check",
+        "count",
+        "--state",
+        "off",
+    ]);
+    owner
+        .execute(
+            "UPDATE public.routines SET next_due = date_trunc('day', now()) WHERE name IN ('open-count', 'paused-count')",
+            &[],
+        )
+        .await
+        .unwrap();
+    let core = engine.core(&db, &model, &[]);
+    let fire = wait_until("builtin reported", async || {
+        let list = history(&core).await;
+        let auto = list["automations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "open-count")?;
+        let fire = auto["fires"].get(0)?;
+        (fire["outcome"] == "reported").then(|| fire.clone())
+    })
+    .await;
+    assert!(fire.get("turn").is_none() && fire.get("reason").is_none());
+
+    // Restart core: the same scheduled slot must never report twice, and paused stays silent.
+    drop(core);
+    let core = engine.core(&db, &model, &[]);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        scalar::<i64>(&owner, "SELECT count(*) FROM public.fires", &[]).await,
+        1
+    );
+    assert_eq!(
+        scalar::<i64>(&owner, "SELECT count(*) FROM talk.notices", &[]).await,
+        1
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM public.outgoing WHERE kind = 'report' AND purpose = 'answer' AND class = 'later'",
+            &[]
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM talk.messages WHERE source = 'core' AND role = 'assistant' AND turn_id IS NULL",
+            &[]
+        )
+        .await,
+        1
+    );
+    let notices: Value = client()
+        .get(format!(
+            "{}/notices",
+            core.agents.strip_suffix("/agents").unwrap()
+        ))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        notices["notices"][0]["sentence"],
+        "open-count: 0 open to-dos."
+    );
+    assert!(engine.sent().is_empty());
+    assert!(model.requests().is_empty());
+    assert_eq!(
+        scalar::<i64>(&owner, "SELECT count(*) FROM goals.acts", &[]).await,
+        0
+    );
+}

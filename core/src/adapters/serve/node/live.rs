@@ -28,6 +28,23 @@ pub(super) struct CleanupReport {
     pub(super) cleanup_error: Option<String>,
 }
 
+impl CleanupReport {
+    pub(super) fn outcome(&self) -> crate::goals::CleanupOutcome<'_> {
+        if let Some(err) = self
+            .cleanup_error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            crate::goals::CleanupOutcome::Failed(err)
+        } else if self.phase == CleanupPhase::Reclaimed && self.remaining_ids.is_empty() {
+            crate::goals::CleanupOutcome::Ok
+        } else {
+            crate::goals::CleanupOutcome::Pending
+        }
+    }
+}
+
 impl Live {
     pub(super) fn validate(&self) -> Result<(), Refusal> {
         if !self.avail_cpus.is_finite()
@@ -102,7 +119,10 @@ impl Reports {
     pub(super) fn record_reclaims(&mut self, machine: MachineId, reports: &[CleanupReport]) {
         for report in reports {
             let key = (machine.0, report.run_id, report.claim_generation);
-            if report.phase == CleanupPhase::Reclaimed && report.remaining_ids.is_empty() {
+            if report.phase == CleanupPhase::Reclaimed
+                && report.remaining_ids.is_empty()
+                && report.cleanup_error.is_none()
+            {
                 self.reclaims.remove(&key);
             } else {
                 self.reclaims.insert(key, report.clone());

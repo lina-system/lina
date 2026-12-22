@@ -96,6 +96,65 @@ pub fn content_version(name: &str, arguments: &Value) -> String {
     base16ct::lower::encode_string(&Sha256::digest(body))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalBinding {
+    pub action: String,
+    pub target: String,
+    pub revision: String,
+    pub decision_id: Option<i64>,
+}
+
+pub fn approval_action(code: Option<&str>, data: Option<&Value>, fallback: &str) -> String {
+    data.and_then(|d| d.get("action"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or(code)
+        .unwrap_or(fallback)
+        .to_owned()
+}
+
+pub fn approval_binding(
+    approval: Option<&Value>,
+    once_key: Option<&str>,
+) -> Option<ApprovalBinding> {
+    let approval = approval?;
+    let target = approval["target"].as_str()?.to_owned();
+    let code = approval["code"].as_str();
+    let data = approval.get("data");
+    let action = approval["action"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| approval_action(code, data, &target));
+    let key_revision = once_key.and_then(|k| match Key::parse(k) {
+        Some(Key::Question {
+            content_version, ..
+        }) => Some(content_version),
+        _ => None,
+    });
+    let revision = approval["revision"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            data.and_then(|d| d["digest"].as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+        .or(key_revision)
+        .unwrap_or_default();
+    let decision_id = approval
+        .pointer("/decision/id")
+        .and_then(Value::as_i64)
+        .or_else(|| approval.get("decision").and_then(Value::as_i64));
+    Some(ApprovalBinding {
+        action,
+        target,
+        revision,
+        decision_id,
+    })
+}
+
 pub fn prefix(conversation: Uuid) -> String {
     format!("question:{conversation}:")
 }
@@ -168,8 +227,14 @@ fn decision_id(s: &str) -> Option<i64> {
 impl Todo {
     pub fn new(conversation: Uuid, name: &str, arguments: &Value, question: &Question) -> Self {
         let asked = question.asked();
+        let revision = content_version(name, arguments);
         let approval = asked.target.map(|target| {
-            let mut a = json!({"target": target});
+            let action = approval_action(asked.code, asked.data.as_ref(), name);
+            let mut a = json!({
+                "action": action,
+                "target": target,
+                "revision": revision,
+            });
             if let Some(c) = asked.code {
                 a["code"] = json!(c);
             }
@@ -189,10 +254,17 @@ impl Todo {
             key: Key::Question {
                 kind: asked.kind,
                 conversation,
-                content_version: content_version(name, arguments),
+                content_version: revision,
                 secret: asked.secret,
             },
         }
+    }
+
+    pub fn with_decision(mut self, decision: Option<Value>) -> Self {
+        if let (Some(approval), Some(decision)) = (&mut self.approval, decision) {
+            approval["decision"] = decision;
+        }
+        self
     }
 
     pub fn conversation(&self) -> Option<Uuid> {

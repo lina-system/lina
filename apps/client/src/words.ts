@@ -187,7 +187,7 @@ export const W = {
 };
 
 export const AUTOMATION = {
-  monitor: "모니터", follow_up: "후속 확인", quiet: "변경 없음", failed: "실패", skipped_by_check: "사전 확인으로 건너뜀",
+  monitor: "모니터", follow_up: "후속 확인", quiet: "변경 없음", failed: "실패", skipped_by_check: "사전 확인으로 건너뜀", reported: "확인 결과 보고됨",
   title: "반복 작업", routine: "정기 실행", on: "사용 중", off: "일시 중지됨",
   watching: "감시 중", crossed: "조건 도달", ended: "종료됨", waiting: "대기 중", fired: "실행됨", dropped: "취소됨",
   pause: "일시 중지", resume: "재개", run: "지금 실행",

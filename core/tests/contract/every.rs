@@ -512,6 +512,74 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     .await;
     let sign_in = started.json()["ask"].as_str().unwrap().to_owned();
     let prompt = format!("/nodes/box/sign-in/{sign_in}/prompt");
+    let approval_card = Uuid::new_v4();
+    let approval_revision =
+        permissions::content_version("bash", &json!({"command": "chmod 777 contract-path"}));
+    let approval_once = format!("question:{conv}:approval:{approval_revision}");
+    let approval_json = json!({
+        "action": "world_writable",
+        "target": "chmod 777 contract-path",
+        "revision": approval_revision,
+        "code": "world_writable"
+    });
+    // Seed the closed card, answer, and grant directly so POST /agents/alpha/talk/stop cannot
+    // interrupt an unawaited answer follow-up turn and revoke the grant before /approvals/check.
+    let contract_answer_id: i64 = store
+        .scoped(&alpha, async |tx| {
+            let todo_id = goals::TodoId(approval_card);
+            tx.execute(
+                "INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, once_key, options, state, shown_at)
+                 VALUES ($1, 'alpha', 'world/other-writable permissions', 'Confirm', 'agent', $2, '{approve,reject}', 'open', now())",
+                &[&todo_id.0, &approval_once],
+            )
+            .await?;
+            goals::todo_approval(tx, todo_id, &approval_json).await?;
+            assert!(
+                goals::todo_close(tx, todo_id, Some("approve"), EndedBy::Person, None).await?
+            );
+            let evidence = json!({
+                "card": todo_id.0,
+                "version": approval_revision,
+                "by": {"kind": "app", "principal": "owner@example.com", "device": "phone"},
+                "method": "button",
+                "request_turn": Value::Null,
+                "forget": false,
+            });
+            let answer_id: i64 = tx
+                .query_one(
+                    "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
+                     VALUES ('alpha', $1, 'approval_answer', 'card', 'approve', $2)
+                     RETURNING decision_id",
+                    &[&conv, &tokio_postgres::types::Json(evidence)],
+                )
+                .await?
+                .get(0);
+            tx.execute(
+                "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary, answer_id)
+                 VALUES ('alpha', $1, $2, 'world/other-writable permissions', $3)",
+                &[&conv, &approval_revision, &answer_id],
+            )
+            .await?;
+            Ok(answer_id)
+        })
+        .await
+        .unwrap();
+    let approval_check_ok = json!({
+        "card_id": approval_card,
+        "answer_id": contract_answer_id,
+        "action": "world_writable",
+        "target": "chmod 777 contract-path",
+        "revision": approval_revision,
+        "consume": false
+    });
+    let approval_check_bad = json!({
+        "card_id": approval_card,
+        "answer_id": contract_answer_id,
+        "action": "world_writable",
+        "target": "chmod 777 contract-path",
+        "revision": "wrong-revision",
+        "consume": false
+    });
     let rows = ops! {
         "permissions" "POST /oauth/flows" => start(), start().other_device();
         "permissions" "GET /oauth/flows/{flow_id}" => to(&path), to(&path).other_device();
@@ -568,7 +636,10 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "GET /previews" => to("/previews");
         "goals" "POST /runs/{run}/preview" => to(format!("/runs/{}/preview", serving.run.0)), to(format!("/runs/{z}/preview"));
         "goals" "POST /runs/{run}/cancel" => to(format!("/runs/{s}/cancel")), to(format!("/runs/{r}/cancel"));
+        "permissions" "GET /decisions" => to("/decisions?agent=alpha&limit=10"), to("/decisions?limit=0");
+        "permissions" "GET /decisions/{id}" => to(format!("/decisions/{undone}")), to("/decisions/99999999");
         "permissions" "POST /decisions/{id}/undo" => to(format!("/decisions/{undone}/undo")), to(format!("/decisions/{undone}/undo"));
+        "permissions" "POST /approvals/check" => with("/approvals/check", approval_check_ok), with("/approvals/check", approval_check_bad);
         "talk" "GET /notices" => to("/notices"), to(format!("/notices?before={z}"));
         "talk" "POST /notices/{id}/read" => to(format!("/notices/{n}/read")), to(format!("/notices/{z}/read"));
         "talk" "POST /notices/read" => with("/notices/read", json!({"through": n})), with("/notices/read", json!({"through": z}));
