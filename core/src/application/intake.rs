@@ -13,6 +13,7 @@ pub use delivery::{
     retarget_delivery_turn,
 };
 pub use exchange::send_from;
+pub(crate) use exchange::send_from_consultation;
 mod model;
 mod rules;
 mod store;
@@ -274,7 +275,8 @@ struct PreparedWrite {
     routed_agent: Option<String>,
     session_payload: Option<String>,
     sender_owner_since_epoch: Option<SystemTime>,
-    reply_agent_origin: Option<Option<Uuid>>,
+    reply_agent_origin: Option<(Option<Uuid>, Option<String>)>,
+    consult_op: Option<talk::consult::ConsultOp>,
 }
 
 /// Receive one item through the unified intake pipeline, optionally calling `model` for
@@ -293,6 +295,7 @@ pub async fn receive_with_model(
         PassDelivery::Deliver,
         None,
         false,
+        None,
     )
     .await?
     {
@@ -319,6 +322,7 @@ pub(crate) async fn prepare_for_http(
         PassDelivery::Deliver,
         None,
         false,
+        None,
     )
     .await
 }
@@ -343,10 +347,15 @@ pub(crate) async fn prepare_for_owner_chat(
         PassDelivery::CallerDelivers,
         Some(owner_turn_id),
         owner_device,
+        None,
     )
     .await
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal intake pipeline passes optional owner turn, device flag, and consultation op alongside request context"
+)]
 async fn prepare_inner(
     store: &Store,
     request: &IntakeRequest,
@@ -355,6 +364,7 @@ async fn prepare_inner(
     pass_delivery: PassDelivery,
     owner_turn_id: Option<Uuid>,
     owner_device: bool,
+    consult_op: Option<talk::consult::ConsultOp>,
 ) -> Result<PreparedIntake, IntakeError> {
     validate_request(request)?;
     let speaker_kind = request.source.speaker_kind();
@@ -485,10 +495,10 @@ async fn prepare_inner(
                 && let Some(reply_id) = request.reply_to
             {
                 match store::find_agent_decision_context(tx, reply_id).await? {
-                    Some((prior_target, prior_sender, prior_conv))
+                    Some((prior_target, prior_sender, prior_conv, prior_thread))
                         if prior_target == sender && prior_sender == agent.as_str() =>
                     {
-                        Some(prior_conv)
+                        Some((prior_conv, prior_thread))
                     }
                     _ => None,
                 }
@@ -561,11 +571,28 @@ async fn prepare_inner(
     let is_bot = request.is_bot || request.outside.as_ref().is_some_and(|n| n.is_bot);
 
     // 2. Evaluate deterministic rules first (zero model calls).
-    let mut rule_outcome = if (matches!(pass_delivery, PassDelivery::From(_))
-        && request.reply_to.is_some())
-        || ctx.reply_agent_origin.is_some()
-    {
-        RuleOutcome::Decided {
+    let mut rule_outcome = match consult_op.as_ref() {
+        Some(talk::consult::ConsultOp::Open { .. } | talk::consult::ConsultOp::Revise { .. }) => {
+            RuleOutcome::Decided {
+                route: Route::Pass,
+                decided_by: "rule:consult_request".into(),
+                target_id: None,
+                reason: "read-only consultation request".into(),
+                matched_outside_rule: None,
+                kind: None,
+                size: None,
+            }
+        }
+        Some(talk::consult::ConsultOp::FollowUp { .. }) => RuleOutcome::Decided {
+            route: Route::Pass,
+            decided_by: "rule:consult_followup".into(),
+            target_id: None,
+            reason: "follow-up within open consultation".into(),
+            matched_outside_rule: None,
+            kind: None,
+            size: None,
+        },
+        Some(talk::consult::ConsultOp::Answer { .. }) => RuleOutcome::Decided {
             route: Route::Pass,
             decided_by: "rule:agent_answer".into(),
             target_id: None,
@@ -573,16 +600,28 @@ async fn prepare_inner(
             matched_outside_rule: None,
             kind: None,
             size: None,
+        },
+        None if (matches!(pass_delivery, PassDelivery::From(_)) && request.reply_to.is_some())
+            || ctx.reply_agent_origin.is_some() =>
+        {
+            RuleOutcome::Decided {
+                route: Route::Pass,
+                decided_by: "rule:agent_answer".into(),
+                target_id: None,
+                reason: "reply to an agent question".into(),
+                matched_outside_rule: None,
+                kind: None,
+                size: None,
+            }
         }
-    } else {
-        rules::evaluate_rules(
+        None => rules::evaluate_rules(
             request.source,
             &text,
             request.outside.as_ref(),
             ctx.reply_target.map(|r| (r.target_id, r.target_kind)),
             ctx.open_thread_goal,
             config,
-        )
+        ),
     };
 
     // Verify explicit goal/todo IDs actually exist in the store; if not, do not falsely attach.
@@ -823,6 +862,7 @@ async fn prepare_inner(
             session_payload,
             sender_owner_since_epoch,
             reply_agent_origin: ctx.reply_agent_origin,
+            consult_op,
         })),
         standing_change,
     })))
@@ -920,6 +960,7 @@ pub(crate) async fn commit_prepared_with_steers(
         mut session_payload,
         sender_owner_since_epoch,
         reply_agent_origin,
+        consult_op,
     } = write;
 
     // 5. Commit side effects and the intake decision record.
@@ -947,6 +988,15 @@ pub(crate) async fn commit_prepared_with_steers(
             // For agent replies on the exchange path, serialize against competing replies first
             // so a losing reply never writes a second agent-chat message or delivery row.
             let mut reply_dest_conv: Option<Uuid> = None;
+            if let Some(op) = consult_op.as_ref() {
+                match talk::consult::validate_op_in_tx(tx, op, &sender, agent.as_str()).await? {
+                    Ok(Some(conv)) => reply_dest_conv = Some(conv),
+                    Ok(None) => {}
+                    Err(block) => {
+                        return Ok(Err(IntakeError::Invalid(block.message().into())));
+                    }
+                }
+            }
             if source == Source::Agent
                 && let Some(question) = pass_delivery.exchange().and_then(|e| e.answer_to)
             {
@@ -955,21 +1005,39 @@ pub(crate) async fn commit_prepared_with_steers(
                     exchange::Destination::Answered(existing) => {
                         return Ok(Ok((*existing, None, None)));
                     }
+                    exchange::Destination::Obsolete(block) => {
+                        return Ok(Err(IntakeError::Invalid(block.message().into())));
+                    }
                     exchange::Destination::Unknown => {
                         return Ok(Err(IntakeError::Invalid("unknown agent question".into())));
                     }
                 }
             } else if source == Source::Agent
-                && let Some(origin_opt) = reply_agent_origin
+                && let Some((origin_opt, origin_thread)) = reply_agent_origin
             {
                 if let Some(question) = reply_to {
                     store::lock_decision(tx, question).await?;
-                    if let Some(mut answer) = store::find_answer(tx, question).await? {
-                        answer.decision.deduplicated = true;
-                        return Ok(Ok((answer, None, None)));
+                    match exchange::check_reply_destination(
+                        tx,
+                        question,
+                        origin_thread.as_deref(),
+                        origin_opt,
+                        &agent,
+                    )
+                    .await?
+                    {
+                        exchange::Destination::Original(conv) => reply_dest_conv = Some(conv),
+                        exchange::Destination::Answered(existing) => {
+                            return Ok(Ok((*existing, None, None)));
+                        }
+                        exchange::Destination::Obsolete(block) => {
+                            return Ok(Err(IntakeError::Invalid(block.message().into())));
+                        }
+                        exchange::Destination::Unknown => reply_dest_conv = origin_opt,
                     }
+                } else {
+                    reply_dest_conv = origin_opt;
                 }
-                reply_dest_conv = origin_opt;
             }
 
             // For agent-to-agent messages, store once on the target's agent-to-agent chat and
@@ -1110,6 +1178,9 @@ pub(crate) async fn commit_prepared_with_steers(
                 )
                 .await?;
                 delivery::append_held_events(tx, held.delivery_id, &sender, agent.as_str()).await?;
+                if let Some(tk) = thread_key.as_deref() {
+                    talk::consult::mark_exhausted_by_thread(tx, tk, "loop_limit").await?;
+                }
                 return Ok(Ok((stored, None, None)));
             }
 
@@ -1735,6 +1806,22 @@ pub(crate) async fn commit_prepared_with_steers(
                         deliv.delivery_id,
                         stored.decision.decision_id,
                         &text,
+                    )
+                    .await?;
+                    talk::consult::mark_answered_by_question(
+                        tx,
+                        question_id,
+                        deliv.delivery_id,
+                        stored.decision.decision_id,
+                    )
+                    .await?;
+                }
+                if let Some(op) = consult_op {
+                    talk::consult::apply_on_commit(
+                        tx,
+                        op,
+                        stored.decision.decision_id,
+                        deliv.delivery_id,
                     )
                     .await?;
                 }
@@ -2416,7 +2503,7 @@ struct PreContext {
     thread_key: Option<String>,
     open_thread_goal: Option<Uuid>,
     reply_target: Option<store::ResolvedReplyTarget>,
-    reply_agent_origin: Option<Option<Uuid>>,
+    reply_agent_origin: Option<(Option<Uuid>, Option<String>)>,
     sender: String,
     sender_on_roster: bool,
     explicit_valid: Option<ExplicitTarget>,
