@@ -133,9 +133,11 @@ const REMOVE: &str = "UPDATE public.routines
     WHERE routine_id = $1 AND keeper = $2 AND state <> 'removed'
     RETURNING kind, follow_up_target_kind, routine_revision";
 const RECORD_EXTERNAL_WAIT: &str = "UPDATE public.routines
-    SET external_wait_reason = $3, routine_revision = routine_revision + 1
+    SET external_wait_reason = $3
     WHERE routine_id = $1 AND keeper = $2 AND state IN ('on', 'watching', 'waiting')
     RETURNING next_due";
+const ID_BY_NAME: &str = "SELECT routine_id FROM public.routines
+    WHERE keeper = $1 AND name = $2 AND state <> 'removed'";
 const END_CHECK_LOOKUP: &str = "SELECT kind, state, conversation_id, name, stop_condition,
         follow_up_target_kind, routine_revision
     FROM public.routines
@@ -1749,8 +1751,21 @@ pub(super) async fn claim_with_promised(
     Ok(moved)
 }
 
+/// Looks up the active or terminal (non-removed) entry ID by `(keeper, name)`.
+pub async fn routine_id_by_name(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+    name: &str,
+) -> Result<Option<RoutineId>, StoreError> {
+    Ok(tx
+        .query_opt(ID_BY_NAME, &[&keeper.as_str(), &name])
+        .await?
+        .map(|row| RoutineId(row.get(0))))
+}
+
 /// Records an external wait on an active routine, monitor, or follow-up without ending it or
-/// moving its scheduled `next_due`. Passing `None` or blank clears the wait note.
+/// moving its scheduled `next_due`. Keeps `routine_revision` unchanged so any in-flight scripted
+/// check still resolves cleanly. Passing `None` or blank clears the wait note.
 pub async fn record_external_wait(
     tx: &Transaction<'_>,
     keeper: &AgentId,

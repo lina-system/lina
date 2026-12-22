@@ -68,6 +68,8 @@ const USAGE: &str = "usage: lina-core --version
        lina-core responsibility remove <area> <agent> [--scope <scope>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--check-script <filename>] [--builtin-check <spec>]
+                                             [--occurrence-key <key>] [--volunteered true|false]
+                                             [--promised-report-at <rfc3339>] [--stop-condition <text>]
                                              [--state on|off]
        lina-core roster answer <pair> same|different|later
        lina-core roster split <channel> <account>
@@ -1141,6 +1143,22 @@ async fn routine_set(agent: &str, name: &str, flags: &[&str]) -> Result<(), Erro
                 change.builtin_check = Some(lina_core::scheduler::BuiltinCheck::parse_cli(value)?);
             }
             "--prompt" => change.prompt = Some(value),
+            "--occurrence-key" => change.occurrence_key = Some(value),
+            "--volunteered" => {
+                change.volunteered = Some(match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(Error::Usage),
+                });
+            }
+            "--promised-report-at" => {
+                change.promised_report_at = Some(
+                    chrono::DateTime::parse_from_rfc3339(value)
+                        .map_err(|_| Error::Usage)?
+                        .to_utc(),
+                );
+            }
+            "--stop-condition" => change.stop_condition = Some(value),
             "--state" => change.on = Some(switch(value)?),
             _ => return Err(Error::Usage),
         }

@@ -39,6 +39,7 @@ mod report;
 mod request_parts;
 mod routine_outcome;
 mod routine_set;
+pub use routine_set::apply as routine_set_apply;
 mod rule;
 mod run_note;
 mod search;

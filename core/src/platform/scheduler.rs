@@ -29,7 +29,8 @@ pub use routine::{
     TargetKind, automation, automations, cancel_waiting_follow_up, end_check, end_expired_monitors,
     follow_up, follow_up_dispatch_gate, follow_up_once_key, follow_ups, job_fire, jobs_due,
     parse_follow_up_once_key, record_external_wait, record_reading, reschedule_follow_up,
-    routine_move, routine_run, routine_run_or_report, routine_set, routine_undo, routines_due,
+    routine_id_by_name, routine_move, routine_run, routine_run_or_report, routine_set,
+    routine_undo, routines_due,
 };
 pub use script::{Decision, supervised_check};
 

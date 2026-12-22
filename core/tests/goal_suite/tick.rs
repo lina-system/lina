@@ -4287,3 +4287,219 @@ async fn closing_monthly_goal_keeps_routine_running_and_restart_after_disagreeme
         1
     );
 }
+
+#[tokio::test]
+async fn record_external_wait_preserves_revision_and_in_flight_scripted_check_resolves() {
+    use lina_core::scheduler::{self, Decision};
+
+    let (_db, s) = store("tick_wait_inflight_check").await;
+    let start = instant("2030-01-01T00:00:00Z");
+    let due = instant("2030-01-01T01:00:00Z");
+    let id = set(
+        &s,
+        "scripted-wait",
+        RoutineChange {
+            cron: Some("0 * * * *"),
+            zone: Some("UTC"),
+            prompt: Some("Check."),
+            check_script: Some("check-news"),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+
+    let batch = tick(&s, due).await;
+    assert_eq!(batch.checks.len(), 1);
+    let check = batch.checks.into_iter().next().unwrap();
+    let rev_before: i64 = q1(
+        &s,
+        "SELECT routine_revision FROM public.routines WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+
+    let kept = shared(&s, async |tx| {
+        scheduler::record_external_wait(tx, &alpha(), id, Some("Waiting on partner")).await
+    })
+    .await;
+    assert_eq!(kept, Some(instant("2030-01-01T02:00:00Z")));
+    let rev_after_set: i64 = q1(
+        &s,
+        "SELECT routine_revision FROM public.routines WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+    assert_eq!(rev_after_set, rev_before);
+
+    shared(&s, async |tx| {
+        scheduler::record_external_wait(tx, &alpha(), id, None).await
+    })
+    .await;
+    let rev_after_clear: i64 = q1(
+        &s,
+        "SELECT routine_revision FROM public.routines WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+    assert_eq!(rev_after_clear, rev_before);
+
+    assert!(check.finish(&s, Decision::Skip).await.unwrap().is_none());
+    let (dispatch, outcome): (String, Option<String>) = row2(
+        &s,
+        "SELECT dispatch, outcome FROM public.fires WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+    assert_eq!(
+        (dispatch.as_str(), outcome.as_deref()),
+        ("skipped", Some("skipped_by_check"))
+    );
+}
+
+#[tokio::test]
+async fn routine_set_tool_wires_promise_metadata_wait_and_end_reasons() {
+    use lina_core::adapters::routine_set_apply;
+    use lina_core::scheduler;
+
+    let (_db, s) = store("tick_tool_promise_wire").await;
+    let now = instant("2030-01-01T09:00:00Z");
+    let promised = instant("2030-01-01T10:00:00Z");
+    let conv: Uuid = s
+        .scoped(&alpha(), async |tx| {
+            let conv = Uuid::new_v4();
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'alpha', 'app', 'Alpha.')",
+                &[&conv],
+            )
+            .await?;
+            Ok(conv)
+        })
+        .await
+        .unwrap();
+
+    let call = |args: Value| {
+        let s = &s;
+        async move {
+            s.scoped(&alpha(), async |tx| {
+                Ok(routine_set_apply(tx, &alpha(), conv, &args, now).await)
+            })
+            .await
+            .unwrap()
+        }
+    };
+
+    let created = call(json!({
+        "name": "tool-watch",
+        "cron": "*/30 * * * *",
+        "zone": "UTC",
+        "prompt": "Check count",
+        "builtin_check": {"kind": "count"},
+        "occurrence_key": "tool:occ:1",
+        "volunteered": true,
+        "promised_report_at": promised.to_rfc3339(),
+        "stop_condition": "Account closed"
+    }))
+    .await
+    .unwrap();
+    let id = scheduler::RoutineId(Uuid::parse_str(created["id"].as_str().unwrap()).unwrap());
+
+    // Repeating with same occurrence_key under another name resumes the same ID.
+    let resumed = call(json!({
+        "name": "tool-watch-dup",
+        "cron": "0 12 * * *",
+        "zone": "UTC",
+        "prompt": "Check count again",
+        "occurrence_key": "tool:occ:1"
+    }))
+    .await
+    .unwrap();
+    assert_eq!(resumed["id"], created["id"]);
+
+    // Adjusting cron preserves promised_report_at and stop_condition.
+    call(json!({
+        "name": "tool-watch",
+        "cron": "0 12 * * *"
+    }))
+    .await
+    .unwrap();
+    let auto = shared(&s, async |tx| scheduler::automation(tx, &alpha(), id).await)
+        .await
+        .unwrap();
+    assert!(auto.volunteered);
+    assert_eq!(auto.promised_report_at, Some(promised.timestamp()));
+    assert_eq!(auto.stop_condition.as_deref(), Some("Account closed"));
+
+    // External wait rejects mixing with schedule fields, otherwise preserves revision and next_run.
+    assert!(
+        call(json!({
+            "name": "tool-watch",
+            "cron": "0 13 * * *",
+            "external_wait_reason": "Partner reply"
+        }))
+        .await
+        .is_err()
+    );
+    let rev_before = auto.revision;
+    let waited = call(json!({
+        "name": "tool-watch",
+        "external_wait_reason": "Partner reply"
+    }))
+    .await
+    .unwrap();
+    assert_eq!(waited["external_wait_reason"], "Partner reply");
+    let after_wait = shared(&s, async |tx| scheduler::automation(tx, &alpha(), id).await)
+        .await
+        .unwrap();
+    assert_eq!(after_wait.revision, rev_before);
+    assert_eq!(after_wait.next_run, auto.next_run);
+
+    // Unattainable requires evidence and alternatives; once provided it posts the report and ends.
+    assert!(
+        call(json!({
+            "name": "tool-watch",
+            "end_reason": "unattainable",
+            "end_evidence": "API retired"
+        }))
+        .await
+        .is_err()
+    );
+    let ended = call(json!({
+        "name": "tool-watch",
+        "end_reason": "unattainable",
+        "end_evidence": "API retired (HTTP 410)",
+        "end_alternatives": ["Use CSV export"]
+    }))
+    .await
+    .unwrap();
+    assert_eq!(ended["end_reason"], "unattainable");
+    let uid = ended["report_uid"].as_str().unwrap();
+    let msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE conversation_id = $1 AND uid = $2",
+        &[&conv.to_string(), &uid],
+    )
+    .await;
+    assert!(msg.contains("API retired (HTTP 410)") && msg.contains("Use CSV export"));
+
+    // Ending on a routine's own stop condition works via the tool too.
+    let cond_created = call(json!({
+        "name": "tool-cond",
+        "cron": "0 9 1 * *",
+        "zone": "UTC",
+        "prompt": "Monthly check",
+        "stop_condition": "Project archived"
+    }))
+    .await
+    .unwrap();
+    assert_eq!(cond_created["set"], "tool-cond");
+    let cond_ended = call(json!({
+        "name": "tool-cond",
+        "end_reason": "stop_condition_met",
+        "end_evidence": "Project archived on 2030-01-01"
+    }))
+    .await
+    .unwrap();
+    assert_eq!(cond_ended["end_reason"], "stop_condition_met");
+}
