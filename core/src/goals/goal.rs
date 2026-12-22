@@ -916,8 +916,16 @@ pub async fn goal_undo_done(tx: &Transaction<'_>, goal: GoalId) -> Result<Undone
     if mark.get(2) {
         return Ok(Undone::Expired);
     }
+    let done_at: SystemTime = tx
+        .query_one(
+            "SELECT state_at FROM goals.goals WHERE goal_id = $1",
+            &[&goal.0],
+        )
+        .await?
+        .get(0);
     exec(tx, UNACCEPT, &[&goal.0]).await?;
     exec(tx, UNDO, &[&goal.0]).await?;
+    super::ledger::restore_after_undo_done(tx, goal, done_at).await?;
     event(tx, Kind::Goal, goal.0).await?;
     Ok(Undone::Open)
 }

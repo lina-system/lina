@@ -1735,13 +1735,34 @@ pub(crate) async fn commit_prepared_with_steers(
                         Some(&format!("follow goal {gid}")),
                     )
                     .await?;
-                    if route == Route::NewGoal || (route == Route::OwnerTodo && linked_goal_id.is_some())
+                    if route == Route::NewGoal
+                        || (route == Route::OwnerTodo && linked_goal_id.is_some())
                     {
                         goals::ledger::register_initial_goal_request(
                             tx,
                             GoalId(gid),
                             Some(ledger.ledger_id),
                             summary,
+                        )
+                        .await?;
+                    } else if route == Route::AttachGoal {
+                        let req_key = format!("intake:{}", stored.decision.decision_id);
+                        goals::ledger::register_request(
+                            tx,
+                            GoalId(gid),
+                            goals::NewGoalRequest {
+                                ledger_id: Some(ledger.ledger_id),
+                                req_key: &req_key,
+                                origin: goals::RequestOrigin::Change,
+                                summary: if summary.trim().is_empty() {
+                                    "Fulfill attached owner requirement"
+                                } else {
+                                    summary
+                                },
+                                task_id: None,
+                                owner_message_id: None,
+                                next_action: Some("plan or confirm attached owner requirement"),
+                            },
                         )
                         .await?;
                     }

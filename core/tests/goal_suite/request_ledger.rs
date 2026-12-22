@@ -1319,3 +1319,127 @@ async fn delegated_goal_hand_back_satisfies_parent_request_and_withdrawal_surviv
     assert_eq!(w_row.end_reason, Some(EndReason::ExplicitWithdrawal));
     assert_eq!(w_row.end_by, Some(EndBy::Person));
 }
+
+#[tokio::test]
+async fn attached_intake_requirement_blocks_omission_and_undo_done_restores_ledger() {
+    let (_db, s) = store("ledger_attach_and_undo").await;
+    let (machine, _) = invite_join(&s, "box").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Attached goal", "Base work", &[]).await;
+
+    let (owner_entry, attached_key) = shared(&s, async |tx| {
+        let entry = ledger::record_owner_request(
+            tx,
+            NewOwnerRequest {
+                request_key: "attach-undo-1",
+                agent: &alpha(),
+                intake_decision_id: None,
+                conversation_id: Some(conv),
+                turn_id: None,
+                owner_message_id: Some(300),
+                summary: "Add appendix table",
+                next_action: "follow goal",
+            },
+        )
+        .await?;
+        ledger::link_goal(tx, entry.ledger_id, goal, None).await?;
+        let attached_key = format!("intake:{}", Uuid::new_v4());
+        ledger::register_request(
+            tx,
+            goal,
+            NewGoalRequest {
+                ledger_id: Some(entry.ledger_id),
+                req_key: &attached_key,
+                origin: RequestOrigin::Change,
+                summary: "Add appendix table",
+                task_id: None,
+                owner_message_id: Some(300),
+                next_action: Some("plan or confirm attached owner requirement"),
+            },
+        )
+        .await?;
+        // An access-lost request already recorded before person_ended must NOT be overwritten by undo.
+        ledger::register_request(
+            tx,
+            goal,
+            NewGoalRequest {
+                ledger_id: Some(entry.ledger_id),
+                req_key: "already_access_lost",
+                origin: RequestOrigin::Initial,
+                summary: "Restricted source",
+                task_id: None,
+                owner_message_id: Some(299),
+                next_action: None,
+            },
+        )
+        .await?;
+        ledger::mark_request_access_lost(tx, goal, "already_access_lost", "403 revoked").await?;
+        Ok((entry, attached_key))
+    })
+    .await;
+
+    // Person marks goal done, then undoes within ten minutes: person_ended items restore, access_lost stays.
+    let (mid_owner, restored_owner, restored_reqs, cmp_after_undo) = shared(&s, async |tx| {
+        assert_eq!(
+            goals::goal_done_by_person(tx, goal).await?,
+            goals::Marked::Done
+        );
+        let mid_owner = ledger::get_owner_request(tx, owner_entry.ledger_id)
+            .await?
+            .unwrap();
+        assert_eq!(goals::goal_undo_done(tx, goal).await?, goals::Undone::Open);
+        let restored_owner = ledger::get_owner_request(tx, owner_entry.ledger_id)
+            .await?
+            .unwrap();
+        let restored_reqs = ledger::requests_for_goal(tx, goal).await?;
+        let cmp_after_undo = ledger::compare_for_end(tx, goal).await?;
+        Ok((mid_owner, restored_owner, restored_reqs, cmp_after_undo))
+    })
+    .await;
+    assert_eq!(mid_owner.state, LedgerState::PersonEnded);
+    assert_eq!(restored_owner.state, LedgerState::Open);
+    assert_eq!(restored_owner.end_reason, None);
+    assert_eq!(restored_owner.closed_at, None);
+    let attached_after_undo = restored_reqs
+        .iter()
+        .find(|r| r.req_key == attached_key)
+        .unwrap();
+    assert_eq!(attached_after_undo.status, RequestStatus::Open);
+    assert_eq!(attached_after_undo.end_reason, None);
+    let access_after_undo = restored_reqs
+        .iter()
+        .find(|r| r.req_key == "already_access_lost")
+        .unwrap();
+    assert_eq!(access_after_undo.status, RequestStatus::AccessLost);
+    assert_eq!(access_after_undo.end_reason, Some(EndReason::LossOfAccess));
+    // Omitted attached change still blocks agent closure.
+    assert!(!cmp_after_undo.ready);
+    assert!(
+        cmp_after_undo
+            .gaps
+            .iter()
+            .any(|g| g.req_key == attached_key)
+    );
+
+    // Planning a task binds the unbound intake:<id> change row, and proving it satisfies the obligation.
+    let task_id = shared(&s, async |tx| {
+        let added =
+            goals::plan_change(tx, goal, &[new_task("Appendix table", other())], &[]).await?;
+        let bound = ledger::sync_added_task(tx, goal, added[0], "Appendix table", true).await?;
+        assert_eq!(bound.req_key, attached_key);
+        assert_eq!(bound.status, RequestStatus::Planned);
+        Ok(added[0])
+    })
+    .await;
+    let t0 = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    queue_and_prove(&s, machine, task_id, "appendix", t0).await;
+    let satisfied = shared(&s, async |tx| {
+        let reqs = ledger::requests_for_goal(tx, goal).await?;
+        Ok(reqs
+            .into_iter()
+            .find(|r| r.req_key == attached_key)
+            .unwrap())
+    })
+    .await;
+    assert_eq!(satisfied.status, RequestStatus::Satisfied);
+    assert!(satisfied.evidence_valid);
+}

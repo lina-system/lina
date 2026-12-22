@@ -1055,9 +1055,11 @@ pub async fn sync_added_task(
     if let Some(row) = tx
         .query_opt(
             "SELECT request_id FROM goals.goal_requests
-             WHERE goal_id = $1 AND req_key = 'initial'
+             WHERE goal_id = $1
+               AND (req_key = 'initial' OR (origin = 'change' AND req_key LIKE 'intake:%'))
                AND status = 'open' AND task_id IS NULL
-             ORDER BY version DESC LIMIT 1 FOR UPDATE",
+             ORDER BY (req_key <> 'initial'), created_at, request_id
+             LIMIT 1 FOR UPDATE",
             &[&goal.0],
         )
         .await?
@@ -1655,6 +1657,54 @@ pub(super) async fn sync_request_evidence_for_linked_goal(
             &[&parent_task.0, &child_goal.0, &ev],
         )
         .await?)
+}
+
+/// Restores goal requests and owner ledger items that were marked `person_ended` by the done
+/// mark at `done_at` when the owner undoes that done mark.
+pub(super) async fn restore_after_undo_done(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    done_at: SystemTime,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE goals.goal_requests
+         SET status = CASE WHEN task_id IS NOT NULL THEN 'planned' ELSE 'open' END,
+             end_reason = NULL,
+             end_by = NULL,
+             next_action = coalesce(
+                 next_action,
+                 CASE WHEN task_id IS NOT NULL THEN 'complete task' ELSE 'plan task for request' END
+             ),
+             updated_at = now()
+         WHERE goal_id = $1
+           AND status = 'person_ended'
+           AND end_reason = 'person_ended'
+           AND end_by = 'person'
+           AND updated_at = $2",
+        &[&goal.0, &done_at],
+    )
+    .await?;
+    let next = format!("follow goal {}", goal.0);
+    tx.execute(
+        "UPDATE goals.request_ledger l
+         SET state = 'open',
+             end_reason = NULL,
+             end_by = NULL,
+             end_note = NULL,
+             next_action = $3,
+             closed_at = NULL,
+             updated_at = now()
+         FROM goals.request_ledger_goals lg
+         WHERE lg.ledger_id = l.ledger_id
+           AND lg.goal_id = $1
+           AND l.state = 'person_ended'
+           AND l.end_reason = 'person_ended'
+           AND l.end_by = 'person'
+           AND l.closed_at = $2",
+        &[&goal.0, &done_at, &next],
+    )
+    .await?;
+    Ok(())
 }
 
 /// Reopens only missing or stale work on a goal, preserving validly satisfied independent effects
