@@ -385,51 +385,63 @@ pub async fn enqueue_new_owner_messages(
     store
         .scoped(agent, async |tx| {
             let mut cursor = inner_deriver::read_cursor(tx, person_id, stream).await?;
-            let candidates =
-                records::eligible_owner_messages_after(tx, cursor, config.scan_batch).await?;
+            let mut scan_after = cursor;
+            let page_limit = config.scan_batch.max(1);
             let mut outcome = ScanOutcome {
                 cursor,
                 ..ScanOutcome::default()
             };
             let mut hold_cursor = false;
-            for msg in candidates {
-                if msg.turn_state != "complete" {
-                    // Hold the watermark behind any queued/running turn so it is appraised once it completes.
-                    hold_cursor = true;
-                    continue;
+            loop {
+                let candidates =
+                    records::eligible_owner_messages_after(tx, scan_after, page_limit).await?;
+                let fetched = candidates.len();
+                if fetched == 0 {
+                    break;
                 }
-                outcome.scanned += 1;
-                if !hold_cursor {
-                    cursor = cursor.max(msg.message_id);
-                }
-                let is_routine = scheduler::is_routine_turn(tx, msg.turn_id).await?;
-                if is_routine || msg.has_protected_sibling || is_excluded_native(&msg.native) {
-                    outcome.skipped_ineligible += 1;
-                    continue;
-                }
-                let occurred_at = DateTime::<Utc>::from(msg.occurred_at);
-                let uid_root = msg.uid.split('#').next().unwrap_or(&msg.uid);
-                let enq = inner_deriver::enqueue(
-                    tx,
-                    &NewDeriverJob {
-                        person_id: person_id.to_owned(),
-                        episode_key: format!("msg:{uid_root}"),
-                        source: InnerSource::Message {
-                            message_id: msg.message_id,
-                            revision: msg.revision,
+                for msg in candidates {
+                    scan_after = scan_after.max(msg.message_id);
+                    if msg.turn_state != "complete" {
+                        // Hold the watermark behind any queued/running turn so it is appraised once it completes.
+                        hold_cursor = true;
+                        continue;
+                    }
+                    outcome.scanned += 1;
+                    if !hold_cursor {
+                        cursor = cursor.max(msg.message_id);
+                    }
+                    let is_routine = scheduler::is_routine_turn(tx, msg.turn_id).await?;
+                    if is_routine || msg.has_protected_sibling || is_excluded_native(&msg.native) {
+                        outcome.skipped_ineligible += 1;
+                        continue;
+                    }
+                    let occurred_at = DateTime::<Utc>::from(msg.occurred_at);
+                    let uid_root = msg.uid.split('#').next().unwrap_or(&msg.uid);
+                    let enq = inner_deriver::enqueue(
+                        tx,
+                        &NewDeriverJob {
+                            person_id: person_id.to_owned(),
+                            episode_key: format!("msg:{uid_root}"),
+                            source: InnerSource::Message {
+                                message_id: msg.message_id,
+                                revision: msg.revision,
+                            },
+                            event_kind: DeriverEventKind::Message,
+                            occurred_at,
+                            observed_on: occurred_at.date_naive(),
+                            due_at: now,
+                            max_attempts: config.max_attempts,
                         },
-                        event_kind: DeriverEventKind::Message,
-                        occurred_at,
-                        observed_on: occurred_at.date_naive(),
-                        due_at: now,
-                        max_attempts: config.max_attempts,
-                    },
-                )
-                .await?;
-                if enq.inserted {
-                    outcome.enqueued += 1;
-                } else {
-                    outcome.deduplicated += 1;
+                    )
+                    .await?;
+                    if enq.inserted {
+                        outcome.enqueued += 1;
+                    } else {
+                        outcome.deduplicated += 1;
+                    }
+                }
+                if fetched < page_limit as usize {
+                    break;
                 }
             }
             if cursor > outcome.cursor {
@@ -803,7 +815,12 @@ pub async fn run_once(
             .await
             {
                 Ok(id) => id,
-                Err(InnerError::Store(_)) => return Ok(Err(CommitAbort::Withdraw)),
+                Err(InnerError::Store(StoreError::Postgres(ref pg)))
+                    if pg.code() == Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION) =>
+                {
+                    return Ok(Err(CommitAbort::Withdraw));
+                }
+                Err(InnerError::Store(store_err)) => return Err(store_err),
                 Err(err) => {
                     return Ok(Err(CommitAbort::Retry {
                         reason: err.to_string(),
@@ -811,10 +828,14 @@ pub async fn run_once(
                 }
             };
 
-            if validated.kind.is_some() || !validated.let_go_ids.is_empty() {
-                // Acquire the bond advisory lock before releasing earlier held notes so lock order
-                // matches message withdrawal triggers (bond lock before inner_notes updates).
-                bonds::lock_pair(tx, person_id).await?;
+            // Acquire the bond advisory lock and validate the prior bond revision unconditionally
+            // (including null-kind appraisals) before releasing held notes or applying a bond event.
+            bonds::lock_pair(tx, person_id).await?;
+            let current_bond = bonds::read(tx, agent, person_id, now).await?;
+            if current_bond.revision != prior_bond_revision {
+                return Ok(Err(CommitAbort::Retry {
+                    reason: "prior bond state changed during appraisal".to_owned(),
+                }));
             }
 
             for release_id in &validated.let_go_ids {
@@ -825,12 +846,6 @@ pub async fn run_once(
                 if kind.spec().is_easing && !matches!(job.source, InnerSource::Message { .. }) {
                     return Ok(Err(CommitAbort::Retry {
                         reason: format!("easing kind {} requires a message source", kind.as_str()),
-                    }));
-                }
-                let current_bond = bonds::read(tx, agent, person_id, now).await?;
-                if current_bond.revision != prior_bond_revision {
-                    return Ok(Err(CommitAbort::Retry {
-                        reason: "prior bond state changed during appraisal".to_owned(),
                     }));
                 }
                 let mut ev = BondEventInput::deriver_reading(

@@ -1811,4 +1811,109 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
     assert_eq!(timer_lock_err.code(), Some(&SqlState::LOCK_NOT_AVAILABLE));
     c2.batch_execute("ROLLBACK").await.unwrap();
     owner.batch_execute("COMMIT").await.unwrap();
+
+    // 6. Pagination scans past scan_batch even while a pending turn holds the durable cursor back.
+    let (m_pend, _, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        conv1,
+        "pg-pend",
+        "running",
+        "owner",
+        "Pending turn.",
+        json!({}),
+        t0 + TimeDelta::hours(4),
+    )
+    .await;
+    for i in 0..3 {
+        seed_turn_and_msg(
+            &owner,
+            "alpha",
+            "owner",
+            conv1,
+            &format!("pg-ok-{i}"),
+            "complete",
+            "owner",
+            "Completed beyond batch.",
+            json!({}),
+            t0 + TimeDelta::hours(4) + TimeDelta::seconds(i + 1),
+        )
+        .await;
+    }
+    let small_cfg = AppraisalConfig {
+        scan_batch: 2,
+        ..cfg
+    };
+    let page_scan = inner_deriver::enqueue_new_owner_messages(
+        &store,
+        &alpha,
+        OWNER_PERSON_ID,
+        "app",
+        t0 + TimeDelta::hours(4),
+        small_cfg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(page_scan.enqueued, 3);
+    assert!(page_scan.cursor < m_pend);
+
+    // 7. Null-kind appraisal also rejects commit when prior bond revision changed in-flight.
+    let (release, gate) = std::sync::mpsc::channel();
+    let null_magpie = Magpie::start(vec![Reply::Gated(
+        vec![r#"{"kind":null,"felt":"calm after the chat","plain_unsaid":"Ok."}"#.into()],
+        gate,
+    )]);
+    let null_client = mock_world_client(&null_magpie, store.clone());
+    let store_for_task = store.clone();
+    let alpha_for_task = alpha.clone();
+    let run_t = t0 + TimeDelta::hours(4);
+    let task = tokio::spawn(async move {
+        inner_deriver::run_once(
+            &store_for_task,
+            Some(&null_client),
+            &alpha_for_task,
+            OWNER_PERSON_ID,
+            run_t,
+            cfg,
+        )
+        .await
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while null_magpie.requests().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for gated appraisal call"
+        );
+        tokio::task::yield_now().await;
+    }
+    inner_deriver::apply_record_fact(
+        &store,
+        &alpha,
+        &BondEventInput::record_fact(
+            EventKind::WorkDoneTogether,
+            "goal:race-bump",
+            run_t.date_naive(),
+            run_t,
+        ),
+    )
+    .await
+    .unwrap();
+    release.send(()).unwrap();
+    let race_res = task.await.unwrap().unwrap();
+    assert!(matches!(
+        race_res,
+        StepOutcome::Refused {
+            job_state: Some(JobState::Queued),
+            ref reason,
+            ..
+        } if reason == "prior bond state changed during appraisal"
+    ));
+    let notes_after_race = store
+        .scoped(&alpha, async |tx| {
+            inner::list_for_person(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap();
+    assert!(notes_after_race.is_empty());
 }
