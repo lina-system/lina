@@ -14,16 +14,30 @@ async fn seed_finding(c: &TurnCtx) -> (Uuid, i64, i64) {
 }
 
 async fn seed_finding_with(c: &TurnCtx, key: &str, title: &str, summary: &str) -> (Uuid, i64, i64) {
-    let conv = Uuid::new_v4();
-    let turn = Uuid::new_v4();
-    c.owner
-        .execute(
-            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
-             VALUES ($1, 'alpha', 'app', 'Seed')",
-            &[&conv],
+    let conv: Uuid = match c
+        .owner
+        .query_opt(
+            "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app' LIMIT 1",
+            &[],
         )
         .await
-        .unwrap();
+        .unwrap()
+    {
+        Some(row) => row.get(0),
+        None => {
+            let id = Uuid::new_v4();
+            c.owner
+                .execute(
+                    "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                     VALUES ($1, 'alpha', 'app', 'Seed')",
+                    &[&id],
+                )
+                .await
+                .unwrap();
+            id
+        }
+    };
+    let turn = Uuid::new_v4();
     c.owner
         .execute(
             "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
@@ -32,20 +46,24 @@ async fn seed_finding_with(c: &TurnCtx, key: &str, title: &str, summary: &str) -
         )
         .await
         .unwrap();
+    let u1 = format!("alpha:{key}-1");
+    let u2 = format!("alpha:{key}-2");
+    let h1 = format!("{key}-h1");
+    let h2 = format!("{key}-h2");
     let m1: i64 = c
         .scalar(
             "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, grade, content, content_sha256, ts, native, turn_id)
-             VALUES ('alpha:seed-1', 'agent', 'alpha', $2::uuid::text, $2::uuid::text, 'user', 'owner', 'owner', 'invoice totals check', 'h1', now(), jsonb_build_object('carried', $1::uuid), $1)
+             VALUES ($3, 'agent', 'alpha', $2::uuid::text, $2::uuid::text, 'user', 'owner', 'owner', 'invoice totals check', $4, now(), jsonb_build_object('carried', $1::uuid), $1)
              RETURNING message_id",
-            &[&turn, &conv],
+            &[&turn, &conv, &u1, &h1],
         )
         .await;
     let m2: i64 = c
         .scalar(
             "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, grade, content, content_sha256, ts, native, turn_id)
-             VALUES ('alpha:seed-2', 'agent', 'alpha', $2::uuid::text, $2::uuid::text, 'user', 'owner', 'owner', 'shipment totals match', 'h2', now(), jsonb_build_object('carried', $1::uuid), $1)
+             VALUES ($3, 'agent', 'alpha', $2::uuid::text, $2::uuid::text, 'user', 'owner', 'owner', 'shipment totals match', $4, now(), jsonb_build_object('carried', $1::uuid), $1)
              RETURNING message_id",
-            &[&turn, &conv],
+            &[&turn, &conv, &u2, &h2],
         )
         .await;
     let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
@@ -363,4 +381,51 @@ async fn large_finding_is_bounded_for_search_and_still_full_on_open() {
         .await;
     assert!(vias.contains(&"search".to_owned()), "{vias:?}");
     assert!(vias.contains(&"open".to_owned()), "{vias:?}");
+}
+
+#[tokio::test]
+async fn repeated_search_with_limit_one_reaches_second_matching_finding() {
+    let c = TurnCtx::with_env(
+        "learned_page_search",
+        &[],
+        |_| Vec::new(),
+        &[("LINA_LEARNED_FINDINGS", "on")],
+    )
+    .await;
+    let (f1, _, _) = seed_finding_with(
+        &c,
+        "dualcheck-one",
+        "Dualcheck alpha",
+        "Dualcheck procedure one.",
+    )
+    .await;
+    let (f2, _, _) = seed_finding_with(
+        &c,
+        "dualcheck-two",
+        "Dualcheck beta",
+        "Dualcheck procedure two.",
+    )
+    .await;
+    let r1 = format!("finding:{f1}@v1");
+    let r2 = format!("finding:{f2}@v1");
+
+    c.stand_in.next(&[
+        tool_call("q_s1", "search", json!({"query": "Dualcheck", "limit": 1})),
+        tool_call("q_s2", "search", json!({"query": "Dualcheck", "limit": 1})),
+        answer_frame("a1", Some(1), "Checked."),
+    ]);
+    c.post("Run a routine greeting.").await;
+    c.settled(3).await;
+
+    let s1: Value = serde_json::from_str(c.answer("q_s1")["text"].as_str().unwrap()).unwrap();
+    let s2: Value = serde_json::from_str(c.answer("q_s2")["text"].as_str().unwrap()).unwrap();
+    let ext1 = s1["external"].as_str().unwrap_or_else(|| panic!("{s1}"));
+    let ext2 = s2["external"].as_str().unwrap_or_else(|| panic!("{s2}"));
+    let first = if ext1.contains(&r1) { &r1 } else { &r2 };
+    let second = if first == &r1 { &r2 } else { &r1 };
+    assert!(ext1.contains(first), "{ext1}");
+    assert!(
+        ext2.contains(second),
+        "second search must reach {second}: {ext2}"
+    );
 }

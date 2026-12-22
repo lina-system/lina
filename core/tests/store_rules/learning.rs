@@ -777,4 +777,73 @@ async fn finding_delivery_reads_holder_isolation_forgetting_and_retirement_invar
         .await,
         0
     );
+
+    // Deleting a v1 backing span scrubs finding_key to withdrawn:<id>, yet the retirement hash still
+    // blocks re-saving the same key with fresh evidence.
+    run(
+        &owner,
+        "DELETE FROM memory.spans WHERE span_id = $1",
+        &[&sp1],
+    )
+    .await;
+    let scrubbed_key: String = one(
+        &owner,
+        "SELECT finding_key FROM memory.findings WHERE finding_id = $1",
+        &[&fid],
+    )
+    .await;
+    assert_eq!(scrubbed_key, format!("withdrawn:{fid}"));
+    let m3: i64 = one(
+        &owner,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, grade, content, content_sha256, turn_id)
+         VALUES ('alpha:src-3', 'agent', 'alpha', 'user', 'owner', 'owner', 'fresh invoice evidence A', 's3', $1)
+         RETURNING message_id",
+        &[&turn],
+    )
+    .await;
+    let m4: i64 = one(
+        &owner,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, grade, content, content_sha256, turn_id)
+         VALUES ('alpha:src-4', 'agent', 'alpha', 'user', 'owner', 'owner', 'fresh shipment evidence B', 's4', $1)
+         RETURNING message_id",
+        &[&turn],
+    )
+    .await;
+    let s3: i64 = one(
+        &alpha,
+        "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+         VALUES ('alpha', $1, $2, 'file', 'inv2.txt', encode(sha256('fresh invoice evidence A'::bytea), 'hex'), 24, 'fresh invoice evidence A')
+         RETURNING source_id",
+        &[&turn, &m3],
+    )
+    .await;
+    let s4: i64 = one(
+        &alpha,
+        "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+         VALUES ('alpha', $1, $2, 'file', 'ship2.txt', encode(sha256('fresh shipment evidence B'::bytea), 'hex'), 25, 'fresh shipment evidence B')
+         RETURNING source_id",
+        &[&turn, &m4],
+    )
+    .await;
+    let sp3: i64 = one(&alpha, "SELECT memory.add_span($1, 0, 24)", &[&s3]).await;
+    let sp4: i64 = one(&alpha, "SELECT memory.add_span($1, 0, 25)", &[&s4]).await;
+    let fresh_passages = serde_json::json!([
+        {"id": "summary", "field": "summary", "text": "Reconcile totals again with fresh evidence.", "by": "review", "span_ids": [sp3, sp4]}
+    ]);
+    let after_withdraw: String = one(
+        &alpha,
+        "SELECT outcome FROM memory.save_finding('reconcile-totals', NULL, 'Reconcile totals', $1, NULL)",
+        &[&fresh_passages],
+    )
+    .await;
+    assert_eq!(after_withdraw, "retired");
+    assert_eq!(
+        count_of(
+            &owner,
+            "SELECT count(*) FROM memory.findings WHERE agent_id = 'alpha' AND status = 'active'",
+            &[]
+        )
+        .await,
+        0
+    );
 }

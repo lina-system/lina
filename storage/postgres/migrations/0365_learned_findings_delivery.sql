@@ -4,14 +4,19 @@
 -- memory.reads; drop functions/triggers added here; restore save_finding, edit_finding_passage,
 -- revert_finding_passage, restore_finding_version, upsert_proposal, and offer_custom_skill
 -- from 0348_learning_findings.sql; restore check_read_sources, forget_message_reads, and
--- received_spans from 0276_memory_reads.sql; drop retired_at and retired_by_uid on
--- memory.findings and restore its status CHECK to ('active', 'withdrawn').
+-- received_spans from 0276_memory_reads.sql; drop retired_at, retired_by_uid, and
+-- retired_key_sha256 on memory.findings and restore its status CHECK to ('active', 'withdrawn').
 
 -- Track owner-retired findings separately from source-withdrawn ones so retirement cannot be
 -- cleared by a later refinement, edit, revert, restore, or proposal.
 ALTER TABLE memory.findings
     ADD COLUMN retired_at timestamptz,
-    ADD COLUMN retired_by_uid text;
+    ADD COLUMN retired_by_uid text,
+    ADD COLUMN retired_key_sha256 text;
+
+CREATE INDEX findings_retired_key
+    ON memory.findings (agent_id, holder, retired_key_sha256)
+    WHERE retired_key_sha256 IS NOT NULL;
 
 DO $$
 DECLARE
@@ -122,6 +127,11 @@ BEGIN
     SET status = 'retired',
         retired_at = now(),
         retired_by_uid = v_uid,
+        retired_key_sha256 = CASE
+            WHEN f.finding_key <> ('withdrawn:' || f.finding_id::text)
+                THEN encode(sha256(convert_to(f.finding_key, 'UTF8')), 'hex')
+            ELSE NULL
+        END,
         updated_at = now()
     WHERE f.finding_id = p_finding_id
       AND f.agent_id = v_agent
@@ -199,7 +209,15 @@ BEGIN
     FROM memory.findings AS f
     WHERE f.agent_id = v_agent
       AND f.holder = public.lina_current_person()
-      AND f.finding_key = v_key
+      AND (
+          f.finding_key = v_key
+          OR (
+              f.retired_at IS NOT NULL
+              AND f.retired_key_sha256 = encode(sha256(convert_to(v_key, 'UTF8')), 'hex')
+          )
+      )
+    ORDER BY (f.finding_key = v_key) DESC, f.retired_at DESC NULLS LAST
+    LIMIT 1
     FOR UPDATE;
     IF FOUND AND (v_existing.status = 'retired' OR v_existing.retired_at IS NOT NULL) THEN
         RETURN QUERY SELECT 'retired'::text, v_existing.finding_id, v_existing.current_version;

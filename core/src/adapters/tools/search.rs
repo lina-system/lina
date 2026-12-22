@@ -319,7 +319,7 @@ pub(super) async fn search(
                         .collect()
                 };
                 let found_findings: Vec<FindingData> = if learned_findings {
-                    findings::search(tx, &terms, limit, false).await?
+                    findings::search(tx, &terms, MAX_LIMIT, false).await?
                 } else {
                     Vec::new()
                 };
