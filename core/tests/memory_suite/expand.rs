@@ -310,6 +310,53 @@ async fn budget_and_visit_cuts_continue_without_duplicates_or_skips() {
     ok!(pages >= 2, "expected multiple pages, got {pages}");
     eq!(seen_refs, expected_refs);
 
+    // Depth-1 continuation using only ref and next preserves depth 1 and returns the full intermediate summary text without descending.
+    let mid_long = "MID_SUMMARY_TEXT_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    ex!(
+        o,
+        "UPDATE memory.summaries SET text = $2 WHERE summary_id = $1",
+        tree.mids[0],
+        mid_long
+    );
+    let mut dcursor: Option<String> = None;
+    let mut rebuilt_mid0 = String::new();
+    let mut dpages = 0usize;
+    let mut saw_mid1 = false;
+    loop {
+        dpages += 1;
+        let mut args = json!({"ref": format!("sum:{}", tree.root), "budget_tokens": 8});
+        if let Some(next) = &dcursor {
+            args["next"] = json!(next);
+        } else {
+            args["depth"] = json!(1);
+        }
+        let res = run_expand(&s, "alpha", args).await;
+        assert_generic_omitted(&res);
+        for block in res["blocks"].as_array().unwrap() {
+            eq!(
+                block["kind"],
+                json!("sum"),
+                "depth=1 continuation descended: {block}"
+            );
+            if block["ref"] == json!(format!("sum:{}", tree.mids[0])) {
+                rebuilt_mid0.push_str(block["text"].as_str().unwrap());
+            } else if block["ref"] == json!(format!("sum:{}", tree.mids[1])) {
+                saw_mid1 = true;
+            }
+        }
+        if let Some(next) = res.get("next").and_then(Value::as_str) {
+            dcursor = Some(next.to_owned());
+        } else {
+            break;
+        }
+        ok!(dpages <= 10, "depth-1 pagination did not terminate");
+    }
+    ok!(
+        dpages >= 3 && saw_mid1,
+        "expected multi-page depth-1 scan, pages={dpages}"
+    );
+    eq!(rebuilt_mid0, mid_long);
+
     // Visit cap: max_visits = 2 traverses the tree incrementally with no duplicates or skips.
     let mut cursor: Option<String> = None;
     let mut visit_refs = Vec::new();
@@ -700,7 +747,7 @@ async fn other_agent_and_other_holder_summaries_are_not_returned() {
         );
 
         // Tampered continuation referencing a foreign holder summary also returns no data.
-        let forged_cursor = format!("v1:r{alpha_sum}:o0:p0:{alpha_sum}.0.0,{sum_id}.0.1");
+        let forged_cursor = format!("v1:r{alpha_sum}:d2:o0:p0:{alpha_sum}.0.0,{sum_id}.0.1");
         let resumed = run_expand(
             &s,
             "alpha",

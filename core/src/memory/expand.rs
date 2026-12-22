@@ -37,6 +37,8 @@ struct CursorFrame {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Cursor {
     r: i64,
+    /// Original traversal depth bound so continuing with only `ref` and `next` keeps the same frontier.
+    d: usize,
     s: Vec<CursorFrame>,
     o: usize,
     /// True once any non-resumable omission (forgotten, unreadable, empty inputs, or depth cut) occurred.
@@ -90,8 +92,9 @@ fn encode_cursor(cursor: &Cursor) -> String {
         .map(|f| format!("{}.{}.{}", f.id, f.ord, f.d))
         .collect();
     format!(
-        "v1:r{}:o{}:p{}:{}",
+        "v1:r{}:d{}:o{}:p{}:{}",
         cursor.r,
+        cursor.d,
         cursor.o,
         u8::from(cursor.p),
         frames.join(",")
@@ -106,6 +109,11 @@ fn decode_cursor(raw: &str, expected_root: i64) -> Result<Cursor, Value> {
         .next()
         .and_then(|s| s.strip_prefix('r'))
         .and_then(|s| s.parse::<i64>().ok())
+        .ok_or_else(bad)?;
+    let d_max = parts
+        .next()
+        .and_then(|s| s.strip_prefix('d'))
+        .and_then(|s| s.parse::<usize>().ok())
         .ok_or_else(bad)?;
     let o = parts
         .next()
@@ -144,7 +152,12 @@ fn decode_cursor(raw: &str, expected_root: i64) -> Result<Cursor, Value> {
     if r != expected_root {
         return Err(err("next does not match ref."));
     }
-    if s.is_empty() || s.len() > MAX_DEPTH + 1 || s[0].id != expected_root {
+    if d_max == 0
+        || d_max > MAX_DEPTH
+        || s.is_empty()
+        || s.len() > d_max
+        || s[0].id != expected_root
+    {
         return Err(bad());
     }
     let mut seen = HashSet::with_capacity(s.len());
@@ -153,7 +166,13 @@ fn decode_cursor(raw: &str, expected_root: i64) -> Result<Cursor, Value> {
             return Err(bad());
         }
     }
-    Ok(Cursor { r, s, o, p })
+    Ok(Cursor {
+        r,
+        d: d_max,
+        s,
+        o,
+        p,
+    })
 }
 
 fn parse_summary_ref(raw: &str) -> Result<i64, Value> {
@@ -195,7 +214,10 @@ fn parse_bounded_arg(
 
 fn parse_request(args: &Value) -> Result<Request, Value> {
     let root_id = parse_summary_ref(args["ref"].as_str().unwrap_or_default())?;
-    let max_depth = parse_bounded_arg(args, "depth", DEFAULT_MAX_DEPTH, 0, MAX_DEPTH)?;
+    let explicit_depth = match args.get("depth") {
+        Some(raw) if !raw.is_null() => Some(parse_bounded_arg(args, "depth", 0, 0, MAX_DEPTH)?),
+        _ => None,
+    };
     let budget_tokens = parse_bounded_arg(
         args,
         "budget_tokens",
@@ -207,6 +229,12 @@ fn parse_request(args: &Value) -> Result<Request, Value> {
     let cursor = match args.get("next").and_then(Value::as_str).map(str::trim) {
         Some(raw) if !raw.is_empty() => Some(decode_cursor(raw, root_id)?),
         _ => None,
+    };
+    let max_depth = match (&cursor, explicit_depth) {
+        (Some(c), Some(d)) if d != c.d => return Err(err("depth does not match next.")),
+        (Some(c), _) => c.d,
+        (None, Some(d)) => d,
+        (None, None) => DEFAULT_MAX_DEPTH,
     };
     Ok(Request {
         root_id,
@@ -501,16 +529,7 @@ async fn run_tx(
                     return Ok(partly_omitted(req.root_id));
                 }
             }
-            let mut resumed = cursor.s.clone();
-            let mut omitted = cursor.p;
-            while resumed.last().is_some_and(|f| f.d >= req.max_depth) {
-                resumed.pop();
-                omitted = true;
-            }
-            if resumed.is_empty() {
-                return Ok(partly_omitted(req.root_id));
-            }
-            (resumed, cursor.o, omitted)
+            (cursor.s.clone(), cursor.o, cursor.p)
         }
         None => {
             if summaries::node(tx, req.root_id).await?.is_none() {
@@ -567,6 +586,7 @@ async fn run_tx(
 
         let reserve = encode_cursor(&Cursor {
             r: req.root_id,
+            d: req.max_depth,
             s: stack.clone(),
             o: char_offset.max(usize::MAX / 2),
             p: true,
@@ -673,6 +693,7 @@ async fn run_tx(
     let next = if truncated && !stack.is_empty() {
         Some(encode_cursor(&Cursor {
             r: req.root_id,
+            d: req.max_depth,
             s: stack,
             o: char_offset,
             p: permanent_omission,
@@ -697,6 +718,7 @@ mod tests {
     fn cursor_roundtrips_and_rejects_mismatch_or_bad_stack() {
         let cursor = Cursor {
             r: 10,
+            d: 2,
             s: vec![
                 CursorFrame {
                     id: 10,
@@ -718,8 +740,20 @@ mod tests {
         assert!(decode_cursor(&encoded, 11).is_err());
         assert!(decode_cursor("not-a-cursor", 10).is_err());
 
+        // Continuing with only ref and next preserves the cursor's depth; a conflicting depth is refused.
+        let resumed = parse_request(&json!({"ref": "sum:10", "next": encoded})).unwrap();
+        assert_eq!(resumed.max_depth, 2);
+        assert!(parse_request(&json!({"ref": "sum:10", "depth": 1, "next": encoded})).is_err());
+        assert_eq!(
+            parse_request(&json!({"ref": "sum:10", "depth": 2, "next": encoded}))
+                .unwrap()
+                .max_depth,
+            2
+        );
+
         let cycle = Cursor {
             r: 10,
+            d: 4,
             s: vec![
                 CursorFrame {
                     id: 10,
@@ -739,6 +773,7 @@ mod tests {
 
         let neg_ord = Cursor {
             r: 10,
+            d: 1,
             s: vec![CursorFrame {
                 id: 10,
                 ord: -1,
@@ -748,6 +783,26 @@ mod tests {
             p: false,
         };
         assert!(decode_cursor(&encode_cursor(&neg_ord), 10).is_err());
+
+        let too_deep = Cursor {
+            r: 10,
+            d: 1,
+            s: vec![
+                CursorFrame {
+                    id: 10,
+                    ord: 0,
+                    d: 0,
+                },
+                CursorFrame {
+                    id: 4,
+                    ord: 0,
+                    d: 1,
+                },
+            ],
+            o: 0,
+            p: false,
+        };
+        assert!(decode_cursor(&encode_cursor(&too_deep), 10).is_err());
     }
 
     #[test]
