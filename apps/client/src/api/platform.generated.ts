@@ -750,7 +750,7 @@ export interface components {
             /** Format: uuid */
             target_id?: string;
             /** @enum {string} */
-            target_kind?: "goal" | "todo";
+            target_kind?: "goal" | "todo" | "task";
             threshold?: number;
             unit?: string;
             /** @description Cron and time zone for a routine, the condition checked by a monitor, or the scheduled time and zone for a follow-up. */

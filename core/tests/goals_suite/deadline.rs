@@ -28,6 +28,47 @@ fn alpha() -> AgentId {
     AgentId::new("alpha")
 }
 
+fn openapi_nullable(node: &serde_json::Value) -> serde_json::Value {
+    match node {
+        serde_json::Value::Array(items) => items.iter().map(openapi_nullable).collect(),
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                if k != "nullable" {
+                    out.insert(k.clone(), openapi_nullable(v));
+                }
+            }
+            if map.get("nullable") == Some(&serde_json::json!(true))
+                && let Some(kind) = out.get_mut("type")
+            {
+                *kind = serde_json::json!([kind.clone(), "null"]);
+            }
+            serde_json::Value::Object(out)
+        }
+        _ => node.clone(),
+    }
+}
+
+fn assert_task_item_schema(value: &serde_json::Value) {
+    static V: std::sync::OnceLock<jsonschema::Validator> = std::sync::OnceLock::new();
+    let validator = V.get_or_init(|| {
+        let doc: serde_json::Value = serde_norway::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../contracts/openapi/goals.yaml"
+        )))
+        .unwrap();
+        let spec = openapi_nullable(&doc);
+        jsonschema::draft7::new(&serde_json::json!({
+            "$ref": "#/components/schemas/TaskItem",
+            "components": spec["components"]
+        }))
+        .unwrap()
+    });
+    if let Err(err) = validator.validate(value) {
+        panic!("TaskItem violates contracts/openapi/goals.yaml: {err}\n{value}");
+    }
+}
+
 async fn set_agent_zone(db: &crate::support::Database, agent: &str, zone: &str) {
     let o = owner(db).await;
     o.execute(
@@ -213,6 +254,7 @@ async fn two_milestones_bind_tasks_and_persist_across_restart_with_items_and_bri
             .await)
         .unwrap();
         let val = serde_json::to_value(&item).unwrap();
+        assert_task_item_schema(&val);
         eq!(val["due"], "2030-01-16");
         eq!(val["task"]["deadline"]["reminder"]["state"], "waiting");
 
@@ -312,10 +354,9 @@ async fn unknown_milestone_claim_reads_unknown_schedules_no_reminder_and_is_not_
     )
     .await)
     .unwrap();
-    eq!(
-        serde_json::to_value(&item).unwrap()["due"],
-        serde_json::Value::Null
-    );
+    let val = serde_json::to_value(&item).unwrap();
+    assert_task_item_schema(&val);
+    eq!(val["due"], serde_json::Value::Null);
     let routines_count: i64 = q1!(
         &s,
         "SELECT count(*) FROM public.routines WHERE follow_up_target_kind = 'task' AND follow_up_target_id = $1",
@@ -356,6 +397,10 @@ async fn unknown_milestone_claim_reads_unknown_schedules_no_reminder_and_is_not_
         t_timed.0
     );
     eq!(timed_date, "2030-01-16");
+    let timed_item = sc!(&s, "alpha", |tx| goals::item(tx, t_timed.0, Duration::ZERO)
+        .await)
+    .unwrap();
+    assert_task_item_schema(&serde_json::to_value(&timed_item).unwrap());
 }
 
 #[tokio::test]
