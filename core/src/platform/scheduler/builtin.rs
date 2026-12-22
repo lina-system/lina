@@ -215,6 +215,20 @@ pub(super) async fn evaluate(
             let tz: Tz = zone.parse().unwrap_or(Tz::UTC);
             let today = now.with_timezone(&tz).date_naive();
             match goals::follow_up::target_deadline(tx, keeper, kind, *target_id).await? {
+                Some((state, title, Some(due))) if state != "open" => {
+                    format!(
+                        "{label}: {kind} '{}' is {} (was due {due}).",
+                        clean_single_line(&title, TITLE_LIMIT),
+                        clean_single_line(&state, 32)
+                    )
+                }
+                Some((state, title, None)) if state != "open" => {
+                    format!(
+                        "{label}: {kind} '{}' is {}.",
+                        clean_single_line(&title, TITLE_LIMIT),
+                        clean_single_line(&state, 32)
+                    )
+                }
                 Some((_, title, Some(due))) => {
                     let title = clean_single_line(&title, TITLE_LIMIT);
                     let days = (due - today).num_days();

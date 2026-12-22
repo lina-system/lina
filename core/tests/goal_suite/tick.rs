@@ -2396,7 +2396,7 @@ async fn a_builtin_check_reports_count_state_and_deadline_once_without_a_model_t
     let now = instant("2030-01-01T00:00:00Z");
     let due = instant("2030-01-01T01:00:00Z");
 
-    let (goal_id, _todo_overdue, todo_today) = s
+    let (goal_id, todo_overdue, todo_today) = s
         .scoped(&alpha(), async |tx| {
             let agent = alpha();
             let conv = Uuid::new_v4();
@@ -2771,6 +2771,47 @@ async fn a_builtin_check_reports_count_state_and_deadline_once_without_a_model_t
         .await,
         "off"
     );
+    // Closing a targeted deadline item reports its closed state instead of calling it overdue.
+    set(
+        &s,
+        "closed-deadline-check",
+        RoutineChange {
+            cron: Some("0 * * * *"),
+            zone: Some("UTC"),
+            builtin_check: Some(Some(BuiltinCheck::Deadline {
+                target_kind: Some(TargetKind::Todo),
+                target_id: Some(todo_overdue.0),
+            })),
+            ..Default::default()
+        },
+        due,
+    )
+    .await;
+    shared(&restarted, async |tx| {
+        goals::todo_close(
+            tx,
+            todo_overdue,
+            Some("done"),
+            lina_core::goals::EndedBy::Person,
+            None,
+        )
+        .await
+    })
+    .await;
+    let later = due + TimeDelta::hours(1);
+    assert!(tick(&restarted, later).await.turns.is_empty());
+    let closed_line: String = sq1(
+        &restarted,
+        "alpha",
+        "SELECT sentence FROM talk.notices WHERE sentence LIKE 'closed-deadline-check:%'",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        closed_line,
+        "closed-deadline-check: todo 'Fix blocker' is done (was due 2029-12-30)."
+    );
+
     let _ = (state_id, deadline_id, next_due_id);
 }
 
