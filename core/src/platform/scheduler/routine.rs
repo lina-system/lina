@@ -23,15 +23,19 @@ const RECENT: &str = "SELECT EXISTS(SELECT FROM public.fires WHERE routine_id = 
 
 const STORED: &str = "SELECT kind, cron, zone, prompt, state, check_script,
         monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit,
-        monitor_deadline, follow_up_target_kind, follow_up_target_id, next_due, routine_revision
+        monitor_deadline, follow_up_target_kind, follow_up_target_id, next_due, routine_revision,
+        routine_id, occurrence_key, volunteered, promised_report_at, promised_reported_at, stop_condition
     FROM public.routines
     WHERE keeper = $1 AND name = $2 AND state <> 'removed'";
+const STORED_BY_OCCURRENCE: &str = "SELECT routine_id, kind
+    FROM public.routines
+    WHERE keeper = $1 AND occurrence_key = $2 AND state <> 'removed'";
 /// Existing active rows keep their id and conversation; removed rows free their name for reuse.
 const SET: &str = "INSERT INTO public.routines AS s
         (routine_id, keeper, conversation_id, name, kind, cron, zone, prompt, state, next_due, check_script,
          monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline,
-         follow_up_target_kind, follow_up_target_id)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+         follow_up_target_kind, follow_up_target_id, occurrence_key, volunteered, promised_report_at, stop_condition)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
     ON CONFLICT (keeper, name) WHERE state <> 'removed' DO UPDATE SET
         cron = excluded.cron,
         zone = excluded.zone,
@@ -48,27 +52,38 @@ const SET: &str = "INSERT INTO public.routines AS s
         monitor_deadline = excluded.monitor_deadline,
         follow_up_target_kind = excluded.follow_up_target_kind,
         follow_up_target_id = excluded.follow_up_target_id,
+        occurrence_key = coalesce(s.occurrence_key, excluded.occurrence_key),
+        volunteered = excluded.volunteered,
+        promised_report_at = excluded.promised_report_at,
+        stop_condition = excluded.stop_condition,
         state_at = CASE WHEN s.state = excluded.state THEN s.state_at ELSE now() END
     RETURNING routine_id, routine_revision";
 const DUE: &str = "SELECT routine_id, keeper, conversation_id, kind, cron, zone, prompt, next_due,
         check_script, routine_revision,
         monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline,
-        follow_up_target_kind, follow_up_target_id, name
+        follow_up_target_kind, follow_up_target_id, name,
+        promised_report_at, promised_reported_at
     FROM public.routines
     WHERE job IS NULL
       AND (
-          (kind = 'routine' AND state = 'on')
-          OR (kind = 'monitor' AND state = 'watching' AND monitor_deadline > $1)
-          OR (kind = 'follow_up' AND state = 'waiting')
+          (kind = 'routine' AND state = 'on' AND (
+              next_due <= $1
+              OR (promised_report_at IS NOT NULL AND promised_reported_at IS NULL AND promised_report_at <= $1)
+          ))
+          OR (kind = 'monitor' AND state = 'watching' AND monitor_deadline > $1 AND (
+              next_due <= $1
+              OR (promised_report_at IS NOT NULL AND promised_reported_at IS NULL AND promised_report_at <= $1)
+          ))
+          OR (kind = 'follow_up' AND state = 'waiting' AND next_due <= $1)
       )
-      AND next_due <= $1
-    ORDER BY next_due, routine_id";
+    ORDER BY least(next_due, coalesce(promised_report_at, next_due)), routine_id";
 const JOBS_DUE: &str = "SELECT routine_id, job, cron, zone, next_due
     FROM public.routines WHERE job IS NOT NULL AND state = 'on' AND next_due <= $1 ORDER BY next_due, routine_id";
 const ADVANCE: &str = "UPDATE public.routines SET next_due = $3
     WHERE routine_id = $1 AND state = 'on' AND next_due = $2";
 const EXPIRE_MONITORS: &str = "UPDATE public.routines
-    SET state = 'ended', state_at = now(), routine_revision = routine_revision + 1
+    SET state = 'ended', state_at = now(), routine_revision = routine_revision + 1,
+        end_reason = 'deadline_expired', ended_at = now(), external_wait_reason = NULL
     WHERE kind = 'monitor' AND state = 'watching' AND monitor_deadline <= $1
     RETURNING routine_id";
 const CLAIM: &str = "UPDATE public.routines SET next_due = $3
@@ -77,13 +92,34 @@ const CLAIM: &str = "UPDATE public.routines SET next_due = $3
           (kind = 'routine' AND state = 'on')
           OR (kind = 'monitor' AND state = 'watching' AND monitor_deadline > $5)
       )";
+const CLAIM_PROMISED_ONLY: &str = "UPDATE public.routines
+    SET promised_reported_at = promised_report_at
+    WHERE routine_id = $1 AND routine_revision = $2
+      AND promised_report_at IS NOT NULL AND promised_reported_at IS NULL
+      AND promised_report_at <= $3
+      AND (
+          (kind = 'routine' AND state = 'on')
+          OR (kind = 'monitor' AND state = 'watching' AND monitor_deadline > $3)
+      )";
+const CLAIM_WITH_PROMISED: &str = "UPDATE public.routines
+    SET next_due = $3,
+        promised_reported_at = promised_report_at
+    WHERE routine_id = $1 AND next_due = $2 AND routine_revision = $4
+      AND promised_report_at IS NOT NULL AND promised_reported_at IS NULL
+      AND promised_report_at <= $5
+      AND (
+          (kind = 'routine' AND state = 'on')
+          OR (kind = 'monitor' AND state = 'watching' AND monitor_deadline > $5)
+      )";
 const CLAIM_FOLLOW_UP: &str = "UPDATE public.routines
-    SET state = 'fired', state_at = now(), routine_revision = routine_revision + 1, follow_up_decision = 'fired'
+    SET state = 'fired', state_at = now(), routine_revision = routine_revision + 1,
+        follow_up_decision = 'fired', external_wait_reason = NULL
     WHERE routine_id = $1 AND kind = 'follow_up' AND state = 'waiting' AND routine_revision = $2
     RETURNING routine_revision";
 const DROP_FOLLOW_UP: &str = "UPDATE public.routines
     SET state = 'dropped', state_at = now(), routine_revision = routine_revision + 1,
-        follow_up_decision = 'target_closed', follow_up_target_closed_at = $3
+        follow_up_decision = 'target_closed', follow_up_target_closed_at = $3,
+        end_reason = 'target_closed', external_wait_reason = NULL
     WHERE routine_id = $1 AND kind = 'follow_up' AND state = 'waiting' AND routine_revision = $2";
 const PAUSE: &str = "UPDATE public.routines SET state = 'off', routine_revision = routine_revision + 1, state_at = now()
     WHERE routine_id = $1 AND keeper = $2 AND kind = 'routine' AND state = 'on'";
@@ -91,9 +127,25 @@ const RESUME_SCHEDULE: &str = "SELECT cron, zone FROM public.routines
     WHERE routine_id = $1 AND keeper = $2 AND kind = 'routine' AND state = 'off'";
 const RESUME: &str = "UPDATE public.routines SET state = 'on', routine_revision = routine_revision + 1, state_at = now(), next_due = $3
     WHERE routine_id = $1 AND keeper = $2 AND kind = 'routine' AND state = 'off'";
-const REMOVE: &str = "UPDATE public.routines SET state = 'removed', routine_revision = routine_revision + 1, state_at = now()
+const REMOVE: &str = "UPDATE public.routines
+    SET state = 'removed', routine_revision = routine_revision + 1, state_at = now(),
+        external_wait_reason = NULL
     WHERE routine_id = $1 AND keeper = $2 AND state <> 'removed'
     RETURNING kind, follow_up_target_kind, routine_revision";
+const RECORD_EXTERNAL_WAIT: &str = "UPDATE public.routines
+    SET external_wait_reason = $3, routine_revision = routine_revision + 1
+    WHERE routine_id = $1 AND keeper = $2 AND state IN ('on', 'watching', 'waiting')
+    RETURNING next_due";
+const END_CHECK_LOOKUP: &str = "SELECT kind, state, conversation_id, name, stop_condition,
+        follow_up_target_kind, routine_revision
+    FROM public.routines
+    WHERE routine_id = $1 AND keeper = $2 AND state <> 'removed'
+    FOR UPDATE";
+const END_CHECK: &str = "UPDATE public.routines
+    SET state = 'ended', state_at = now(), routine_revision = routine_revision + 1,
+        external_wait_reason = NULL, end_reason = $3, end_evidence = $4,
+        end_alternatives = $5, end_report_uid = $6, ended_at = now()
+    WHERE routine_id = $1 AND keeper = $2 AND state IN ('on', 'off', 'watching', 'waiting')";
 const RESCHEDULE_FOLLOW_UP: &str = "UPDATE public.routines
     SET next_due = $2,
         zone = $3,
@@ -152,7 +204,13 @@ const AUTOMATIONS: &str = "SELECT routine_id, name, kind, cron, zone, state,
         monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit,
         extract(epoch FROM monitor_deadline)::bigint,
         extract(epoch FROM monitor_crossed_at)::bigint, monitor_crossed_value,
-        follow_up_target_kind, follow_up_target_id, follow_up_decision
+        follow_up_target_kind, follow_up_target_id, follow_up_decision,
+        occurrence_key, volunteered,
+        extract(epoch FROM promised_report_at)::bigint,
+        extract(epoch FROM promised_reported_at)::bigint,
+        stop_condition, external_wait_reason, end_reason, end_evidence,
+        end_alternatives, end_report_uid,
+        extract(epoch FROM ended_at)::bigint
     FROM public.routines
     WHERE keeper = $1 AND state <> 'removed' AND ($2::uuid IS NULL OR routine_id = $2)
     ORDER BY name, routine_id";
@@ -176,11 +234,12 @@ const READING_LOOKUP: &str = "SELECT r.routine_id, r.name, r.conversation_id, r.
 const UNDO_LOOKUP: &str =
     "SELECT kind, state FROM public.routines WHERE routine_id = $1 AND keeper = $2 FOR UPDATE";
 const END_ONE_MONITOR: &str = "UPDATE public.routines
-    SET state = 'ended', state_at = now(), routine_revision = routine_revision + 1
+    SET state = 'ended', state_at = now(), routine_revision = routine_revision + 1,
+        end_reason = 'user_stopped', ended_at = now(), external_wait_reason = NULL
     WHERE routine_id = $1 AND kind = 'monitor' AND state = 'watching'";
 const CROSS_MONITOR: &str = "UPDATE public.routines
     SET state = 'crossed', state_at = now(), routine_revision = routine_revision + 1,
-        monitor_crossed_at = $2, monitor_crossed_value = $3
+        monitor_crossed_at = $2, monitor_crossed_value = $3, external_wait_reason = NULL
     WHERE routine_id = $1 AND kind = 'monitor' AND state = 'watching' AND monitor_deadline > $2";
 const SET_READING_QUIET: &str = "UPDATE public.fires
     SET reading_value = $3, reading_crossed = false, reading_note = $4, quiet = true
@@ -321,6 +380,59 @@ pub struct FollowUpInfo {
     pub prompt: String,
 }
 
+/// Distinct terminal reason recorded on `public.routines.end_reason` (lina#2215).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndReason {
+    UserStopped,
+    Fulfilled,
+    Unattainable,
+    StopConditionMet,
+    TargetClosed,
+    DeadlineExpired,
+}
+
+impl EndReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UserStopped => "user_stopped",
+            Self::Fulfilled => "fulfilled",
+            Self::Unattainable => "unattainable",
+            Self::StopConditionMet => "stop_condition_met",
+            Self::TargetClosed => "target_closed",
+            Self::DeadlineExpired => "deadline_expired",
+        }
+    }
+}
+
+/// Request to terminate an active routine, monitor, or follow-up with an explicit reason.
+#[derive(Clone, Debug)]
+pub enum EndRequest<'a> {
+    UserStop {
+        note: Option<&'a str>,
+    },
+    Fulfilled {
+        evidence: Option<&'a str>,
+    },
+    Unattainable {
+        evidence: &'a str,
+        alternatives: &'a [&'a str],
+    },
+    StopConditionMet {
+        evidence: &'a str,
+    },
+}
+
+/// Result of [`end_check`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EndOutcome {
+    Ended {
+        reason: EndReason,
+        report_uid: Option<String>,
+    },
+    AlreadyEnded,
+    NotFound,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RoutineChange<'a> {
     pub kind: Option<RoutineKind>,
@@ -340,6 +452,10 @@ pub struct RoutineChange<'a> {
     pub at: Option<DateTime<Utc>>,
     pub target_kind: Option<TargetKind>,
     pub target_id: Option<Uuid>,
+    pub occurrence_key: Option<&'a str>,
+    pub volunteered: Option<bool>,
+    pub promised_report_at: Option<DateTime<Utc>>,
+    pub stop_condition: Option<&'a str>,
 }
 
 #[derive(Clone, Debug)]
@@ -358,6 +474,8 @@ pub struct Due {
     pub next_due: DateTime<Utc>,
     pub target_kind: Option<TargetKind>,
     pub target_id: Option<Uuid>,
+    pub promised_report_at: Option<DateTime<Utc>>,
+    pub promised_reported_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -473,6 +591,28 @@ pub struct Automation {
     pub target_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occurrence_key: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub volunteered: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub promised_report_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub promised_reported_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_condition: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_wait_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_evidence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_alternatives: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_report_uid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<i64>,
     pub fires: Vec<Fired>,
 }
 
@@ -588,8 +728,57 @@ fn format_follow_up_time(due: DateTime<Utc>, zone: &str) -> String {
     }
 }
 
+fn resolve_promised_report_at(
+    stored: Option<&tokio_postgres::Row>,
+    given: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, RoutineError> {
+    let prev = stored
+        .and_then(|r| r.get::<_, Option<SystemTime>>(19))
+        .map(DateTime::<Utc>::from);
+    let reported = stored.and_then(|r| r.get::<_, Option<SystemTime>>(20));
+    match given {
+        None => Ok(prev),
+        Some(at) if reported.is_some() => {
+            if prev == Some(at) {
+                Ok(prev)
+            } else {
+                Err(RoutineError::Closed)
+            }
+        }
+        Some(at) if at <= now => Err(RoutineError::PastTime),
+        Some(at) => Ok(Some(at)),
+    }
+}
+
+fn resolve_stop_condition(
+    stored: Option<&tokio_postgres::Row>,
+    given: Option<&str>,
+) -> Result<Option<String>, RoutineError> {
+    match given {
+        None => Ok(stored.and_then(|r| r.get::<_, Option<String>>(21))),
+        Some(raw) if raw.trim().is_empty() => Ok(None),
+        Some(raw) => clean_single_line(raw)
+            .map(Some)
+            .ok_or(RoutineError::Condition),
+    }
+}
+
+fn clean_occurrence_key(raw: &str) -> Result<String, RoutineError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(['\r', '\n']) {
+        return Err(RoutineError::Condition);
+    }
+    if redact::stored(trimmed) != trimmed {
+        return Err(RoutineError::Secret);
+    }
+    Ok(trimmed.to_owned())
+}
+
 /// Creates or updates a routine, structured monitor, or one-time follow-up.
 /// Always computes `next_due` from `now` so resumed routines skip missed slots.
+/// When `occurrence_key` matches an existing non-removed entry for `keeper`, returns that entry's
+/// ID without creating a duplicate or resetting its schedule.
 pub async fn routine_set(
     tx: &Transaction<'_>,
     keeper: &AgentId,
@@ -599,7 +788,41 @@ pub async fn routine_set(
     now: DateTime<Utc>,
 ) -> Result<Result<RoutineId, RoutineError>, StoreError> {
     lock(tx).await?;
+    let occurrence_key = match change.occurrence_key {
+        Some(raw) => match clean_occurrence_key(raw) {
+            Ok(key) => Some(key),
+            Err(err) => return Ok(Err(err)),
+        },
+        None => None,
+    };
     let stored = tx.query_opt(STORED, &[&keeper.as_str(), &name]).await?;
+    let stored_id = stored.as_ref().map(|r| r.get::<_, Uuid>(16));
+    let stored_occ = stored.as_ref().and_then(|r| r.get::<_, Option<String>>(17));
+    if let Some(ref key) = occurrence_key {
+        if let Some(existing) = tx
+            .query_opt(STORED_BY_OCCURRENCE, &[&keeper.as_str(), key])
+            .await?
+        {
+            let existing_id: Uuid = existing.get(0);
+            let existing_kind = RoutineKind::parse(existing.get::<_, &str>(1));
+            if let Some(id) = stored_id
+                && id != existing_id
+            {
+                return Ok(Err(RoutineError::OccurrenceConflict));
+            }
+            if let (Some(req_kind), Some(prev_kind)) = (change.kind, existing_kind)
+                && req_kind != prev_kind
+            {
+                return Ok(Err(RoutineError::KindChange));
+            }
+            return Ok(Ok(RoutineId(existing_id)));
+        }
+        if let Some(ref prev_key) = stored_occ
+            && prev_key != key
+        {
+            return Ok(Err(RoutineError::OccurrenceConflict));
+        }
+    }
     let stored_kind = stored
         .as_ref()
         .and_then(|r| RoutineKind::parse(r.get::<_, &str>(0)));
@@ -762,6 +985,23 @@ async fn set_routine(
         Err(err) => return Ok(Err(err)),
     };
     let state = if on { "on" } else { "off" };
+    let volunteered = change
+        .volunteered
+        .or_else(|| stored.map(|r| r.get::<_, bool>(18)))
+        .unwrap_or(false);
+    let promised_report_at =
+        match resolve_promised_report_at(stored, change.promised_report_at, now) {
+            Ok(val) => val.map(SystemTime::from),
+            Err(err) => return Ok(Err(err)),
+        };
+    let stop_condition = match resolve_stop_condition(stored, change.stop_condition) {
+        Ok(val) => val,
+        Err(err) => return Ok(Err(err)),
+    };
+    let occurrence_key = change
+        .occurrence_key
+        .map(|s| s.trim().to_owned())
+        .or_else(|| stored.and_then(|r| r.get::<_, Option<String>>(17)));
     let id: Uuid = tx
         .query_one(
             SET,
@@ -785,6 +1025,10 @@ async fn set_routine(
                 &None::<SystemTime>,
                 &None::<&str>,
                 &None::<Uuid>,
+                &occurrence_key,
+                &volunteered,
+                &promised_report_at,
+                &stop_condition,
             ],
         )
         .await?
@@ -817,6 +1061,9 @@ async fn set_monitor(
 ) -> Result<Result<RoutineId, RoutineError>, StoreError> {
     if has_follow_up_fields(&change) || change.builtin_check.is_some() {
         return Ok(Err(RoutineError::KindChange));
+    }
+    if change.stop_condition.is_some() {
+        return Ok(Err(RoutineError::PromisedReportFields));
     }
     if change.condition.is_some() {
         return Ok(Err(RoutineError::Condition));
@@ -897,6 +1144,19 @@ async fn set_monitor(
     if deadline <= now || deadline <= next_due {
         return Ok(Err(RoutineError::InvalidDeadline));
     }
+    let volunteered = change
+        .volunteered
+        .or_else(|| stored.map(|r| r.get::<_, bool>(18)))
+        .unwrap_or(false);
+    let promised_report_at =
+        match resolve_promised_report_at(stored, change.promised_report_at, now) {
+            Ok(val) => val.map(SystemTime::from),
+            Err(err) => return Ok(Err(err)),
+        };
+    let occurrence_key = change
+        .occurrence_key
+        .map(|s| s.trim().to_owned())
+        .or_else(|| stored.and_then(|r| r.get::<_, Option<String>>(17)));
     let id: Uuid = tx
         .query_one(
             SET,
@@ -920,6 +1180,10 @@ async fn set_monitor(
                 &Some(SystemTime::from(deadline)),
                 &None::<&str>,
                 &None::<Uuid>,
+                &occurrence_key,
+                &volunteered,
+                &promised_report_at,
+                &None::<&str>,
             ],
         )
         .await?
@@ -963,6 +1227,9 @@ async fn set_follow_up(
         || has_monitor_fields(&change)
     {
         return Ok(Err(RoutineError::FollowUpFields));
+    }
+    if change.promised_report_at.is_some() || change.stop_condition.is_some() {
+        return Ok(Err(RoutineError::PromisedReportFields));
     }
     if change.on == Some(false) {
         return Ok(Err(RoutineError::State));
@@ -1022,6 +1289,14 @@ async fn set_follow_up(
         Some((k, id)) => (Some(k.as_str()), Some(id)),
         None => (None, None),
     };
+    let volunteered = change
+        .volunteered
+        .or_else(|| stored.map(|r| r.get::<_, bool>(18)))
+        .unwrap_or(false);
+    let occurrence_key = change
+        .occurrence_key
+        .map(|s| s.trim().to_owned())
+        .or_else(|| stored.and_then(|r| r.get::<_, Option<String>>(17)));
     let row = tx
         .query_one(
             SET,
@@ -1045,6 +1320,10 @@ async fn set_follow_up(
                 &None::<SystemTime>,
                 &target_kind,
                 &target_id,
+                &occurrence_key,
+                &volunteered,
+                &None::<SystemTime>,
+                &None::<&str>,
             ],
         )
         .await?;
@@ -1355,6 +1634,8 @@ pub async fn routines_due(
             revision: row.get(9),
             target_kind: row.get::<_, Option<&str>>(16).and_then(TargetKind::parse),
             target_id: row.get(17),
+            promised_report_at: row.get::<_, Option<SystemTime>>(19).map(Into::into),
+            promised_reported_at: row.get::<_, Option<SystemTime>>(20).map(Into::into),
         }
     })
     .await
@@ -1424,6 +1705,168 @@ pub(super) async fn claim(tx: &Transaction<'_>, due: &Due, fire: Fire) -> Result
     }
     event(tx, due.routine.0).await?;
     Ok(!recent(tx, due.routine, fire.at).await?)
+}
+
+pub(super) async fn claim_promised_only(
+    tx: &Transaction<'_>,
+    due: &Due,
+    now: DateTime<Utc>,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let moved = exec_hit(
+        tx,
+        CLAIM_PROMISED_ONLY,
+        &[&due.routine.0, &due.revision, &SystemTime::from(now)],
+    )
+    .await?;
+    if moved {
+        event(tx, due.routine.0).await?;
+    }
+    Ok(moved)
+}
+
+pub(super) async fn claim_with_promised(
+    tx: &Transaction<'_>,
+    due: &Due,
+    fire: Fire,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let moved = exec_hit(
+        tx,
+        CLAIM_WITH_PROMISED,
+        &[
+            &due.routine.0,
+            &SystemTime::from(due.next_due),
+            &SystemTime::from(fire.next_due),
+            &due.revision,
+            &SystemTime::from(fire.at),
+        ],
+    )
+    .await?;
+    if moved {
+        event(tx, due.routine.0).await?;
+    }
+    Ok(moved)
+}
+
+/// Records an external wait on an active routine, monitor, or follow-up without ending it or
+/// moving its scheduled `next_due`. Passing `None` or blank clears the wait note.
+pub async fn record_external_wait(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+    id: RoutineId,
+    reason: Option<&str>,
+) -> Result<Option<DateTime<Utc>>, StoreError> {
+    lock(tx).await?;
+    let cleaned = reason.and_then(clean_single_line);
+    let Some(row) = tx
+        .query_opt(RECORD_EXTERNAL_WAIT, &[&id.0, &keeper.as_str(), &cleaned])
+        .await?
+    else {
+        return Ok(None);
+    };
+    event(tx, id.0).await?;
+    Ok(Some(row.get::<_, SystemTime>(0).into()))
+}
+
+/// Ends an active routine, monitor, or follow-up with an explicit terminal reason.
+/// Must run inside `store.scoped(keeper, ...)` because `Unattainable` posts its report into
+/// `talk.messages` under per-agent RLS.
+/// Ending as `unattainable` requires non-empty supporting evidence and at least one alternative,
+/// and posts both into the originating conversation in the same transaction.
+/// Ending on a routine's own stop condition requires a configured `stop_condition` and evidence.
+pub async fn end_check(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+    id: RoutineId,
+    request: EndRequest<'_>,
+) -> Result<Result<EndOutcome, RoutineError>, StoreError> {
+    lock(tx).await?;
+    let Some(row) = tx
+        .query_opt(END_CHECK_LOOKUP, &[&id.0, &keeper.as_str()])
+        .await?
+    else {
+        return Ok(Ok(EndOutcome::NotFound));
+    };
+    let kind = RoutineKind::parse(row.get::<_, &str>(0)).unwrap_or(RoutineKind::Routine);
+    let state: &str = row.get(1);
+    if !matches!(state, "on" | "off" | "watching" | "waiting") {
+        return Ok(Ok(EndOutcome::AlreadyEnded));
+    }
+    let conversation: Uuid = row.get(2);
+    let name: String = row.get(3);
+    let stop_condition: Option<String> = row.get(4);
+    let target_kind: Option<String> = row.get(5);
+    let rev: i64 = row.get(6);
+
+    let (reason, evidence, alternatives, report_uid) = match request {
+        EndRequest::UserStop { note } => (
+            EndReason::UserStopped,
+            note.and_then(clean_single_line),
+            None,
+            None,
+        ),
+        EndRequest::Fulfilled { evidence } => (
+            EndReason::Fulfilled,
+            evidence.and_then(clean_single_line),
+            None,
+            None,
+        ),
+        EndRequest::StopConditionMet { evidence } => {
+            if kind != RoutineKind::Routine || stop_condition.is_none() {
+                return Ok(Err(RoutineError::NoStopCondition));
+            }
+            let Some(clean_ev) = clean_single_line(evidence) else {
+                return Ok(Err(RoutineError::MissingEvidence));
+            };
+            (EndReason::StopConditionMet, Some(clean_ev), None, None)
+        }
+        EndRequest::Unattainable {
+            evidence,
+            alternatives,
+        } => {
+            let clean_ev = clean_single_line(evidence);
+            let clean_alts: Vec<String> = alternatives
+                .iter()
+                .filter_map(|a| clean_single_line(a))
+                .collect();
+            let Some(ev) = clean_ev.filter(|_| !clean_alts.is_empty()) else {
+                return Ok(Err(RoutineError::UnattainableNeedsEvidence));
+            };
+            let uid = format!("core:routine-unattainable:{}", id.0);
+            let line = format!(
+                "{name}: ended as unattainable.\nEvidence: {ev}\nAlternatives: {}",
+                clean_alts.join("; ")
+            );
+            // Post the evidence and alternatives into the originating conversation before ending.
+            talk::point::core_note(tx, keeper, conversation, &uid, &line).await?;
+            (
+                EndReason::Unattainable,
+                Some(ev),
+                Some(clean_alts),
+                Some(uid),
+            )
+        }
+    };
+
+    tx.execute(
+        END_CHECK,
+        &[
+            &id.0,
+            &keeper.as_str(),
+            &reason.as_str(),
+            &evidence,
+            &alternatives,
+            &report_uid,
+        ],
+    )
+    .await?;
+    if kind == RoutineKind::FollowUp && target_kind.as_deref() == Some(TargetKind::Task.as_str()) {
+        outgoing::drop_by_once_key(tx, &follow_up_once_key(id.0, rev)).await?;
+    }
+    exec(tx, CANCEL, &[&id.0]).await?;
+    event(tx, id.0).await?;
+    Ok(Ok(EndOutcome::Ended { reason, report_uid }))
 }
 
 pub(super) async fn claim_follow_up(
@@ -1830,6 +2273,17 @@ async fn read(
         let target_kind: Option<String> = row.get(17);
         let target_id: Option<Uuid> = row.get(18);
         let decision: Option<String> = row.get(19);
+        let occurrence_key: Option<String> = row.get(20);
+        let volunteered: bool = row.get(21);
+        let promised_report_at: Option<i64> = row.get(22);
+        let promised_reported_at: Option<i64> = row.get(23);
+        let stop_condition: Option<String> = row.get(24);
+        let external_wait_reason: Option<String> = row.get(25);
+        let end_reason: Option<String> = row.get(26);
+        let end_evidence: Option<String> = row.get(27);
+        let end_alternatives: Option<Vec<String>> = row.get(28);
+        let end_report_uid: Option<String> = row.get(29);
+        let ended_at: Option<i64> = row.get(30);
 
         let (kind, when, next_run, out_zone) = match db_kind {
             RoutineKind::Routine => {
@@ -1887,6 +2341,17 @@ async fn read(
             target_kind,
             target_id,
             decision,
+            occurrence_key,
+            volunteered,
+            promised_report_at,
+            promised_reported_at,
+            stop_condition,
+            external_wait_reason,
+            end_reason,
+            end_evidence,
+            end_alternatives,
+            end_report_uid,
+            ended_at,
             fires: Vec::new(),
         }
     })

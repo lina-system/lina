@@ -2135,3 +2135,90 @@ async fn the_handoff_work_obligations_migration_preserves_rows_and_tracks_uncert
     let rev_after = revised["obligations"][0]["revision"].as_str().unwrap();
     assert_ne!(rev_after, rev_before);
 }
+
+#[tokio::test]
+async fn the_routine_promises_migration_preserves_existing_rows_and_enforces_rules() {
+    let (store, c) = store_below(&number_of("_routine_promises.sql")).await;
+    let conv_id = Uuid::new_v4();
+    let routine_id = Uuid::new_v4();
+    let monitor_id = Uuid::new_v4();
+    let follow_up_id = Uuid::new_v4();
+    batch! { c, &format!("
+        INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES ('{conv_id}', 'alpha', 'app', 'You are alpha.');
+        INSERT INTO public.routines (routine_id, keeper, conversation_id, name, kind, cron, zone, prompt, state, next_due)
+            VALUES ('{routine_id}', 'alpha', '{conv_id}', 'monthly', 'routine', '0 9 1 * *', 'UTC', 'Check.', 'on', '2030-01-01T09:00:00Z');
+        INSERT INTO public.routines (
+            routine_id, keeper, conversation_id, name, kind, cron, zone, prompt, state, next_due,
+            monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline
+        ) VALUES (
+            '{monitor_id}', 'alpha', '{conv_id}', 'watch', 'monitor', '0 * * * *', 'UTC', 'Alert.', 'ended', '2030-01-01T10:00:00Z',
+            'price drop', 'price', 'below', 50, 'usd', '2030-01-02T00:00:00Z'
+        );
+        INSERT INTO public.routines (
+            routine_id, keeper, conversation_id, name, kind, cron, zone, prompt, state, next_due, follow_up_decision
+        ) VALUES (
+            '{follow_up_id}', 'alpha', '{conv_id}', 'reply-look', 'follow_up', NULL, 'UTC', 'Check reply.', 'fired', '2030-01-01T11:00:00Z', 'fired'
+        );
+    ") };
+
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("routine_promises");
+    fs::create_dir_all(&dir).unwrap();
+    let taken = dir.join("before.json");
+    let compared = dir.join("after.json");
+    for report in [&taken, &compared] {
+        let _ = fs::remove_file(report);
+    }
+    let dsn = store.owner_dsn("lina");
+    cli_ok(&lina_cli(
+        &[("LINA_STORE_OWNER_DSN", &dsn)],
+        &["data", "report", taken.to_str().unwrap()],
+    ));
+
+    store.migrate("lina");
+
+    let out = cli_ok(&lina_cli(
+        &[("LINA_STORE_OWNER_DSN", &dsn)],
+        &[
+            "data",
+            "report",
+            compared.to_str().unwrap(),
+            "--before",
+            taken.to_str().unwrap(),
+        ],
+    ));
+    ok! { out.contains("verdict: no data lost") || out.contains("verdict: only additions"), "{out}" };
+
+    let row = c
+        .query_one(
+            "SELECT kind, state, volunteered, end_reason, occurrence_key FROM public.routines WHERE routine_id = $1",
+            &[&routine_id],
+        )
+        .await
+        .unwrap();
+    eq! { row.get::<_, String>(0), "routine" };
+    eq! { row.get::<_, String>(1), "on" };
+    eq! { row.get::<_, bool>(2), false };
+    eq! { row.get::<_, Option<String>>(3), None };
+    eq! { row.get::<_, Option<String>>(4), None };
+
+    let mon_state: String =
+        q1! { c, "SELECT state FROM public.routines WHERE routine_id = $1", monitor_id };
+    eq! { mon_state, "ended" };
+    let fu_state: String =
+        q1! { c, "SELECT state FROM public.routines WHERE routine_id = $1", follow_up_id };
+    eq! { fu_state, "fired" };
+
+    let bad = c
+        .execute(
+            "INSERT INTO public.routines (routine_id, keeper, conversation_id, name, kind, zone, prompt, state, next_due, end_reason, ended_at)
+             VALUES ($1, 'alpha', $2, 'bad-unatt', 'follow_up', 'UTC', 'Check.', 'ended', '2030-01-01T12:00:00Z', 'unattainable', now())",
+            &[&Uuid::new_v4(), &conv_id],
+        )
+        .await;
+    assert!(
+        bad.is_err(),
+        "unattainable without evidence/alternatives/report_uid must fail"
+    );
+}

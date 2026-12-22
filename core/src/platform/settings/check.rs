@@ -83,6 +83,9 @@ const DND: Object = obj!(true, [], [
     "zone" => Shape::Filled,
     "override_until_next_window" => Shape::Filled,
 ]);
+const NOTIFICATIONS: Object = obj!(true, [], [
+    "enabled" => Shape::Bool,
+]);
 const CHOICE: Object = obj!(true, ["model", "reasoning_effort"], [
     "model" => Shape::Filled,
     "reasoning_effort" => Shape::Word(crate::world::agent::EFFORTS),
@@ -191,6 +194,7 @@ const SETTINGS: Object = obj!(true, [], [
     "day_start_hour" => Shape::Whole(Some(0)),
     "day_start_hours" => Shape::Names(&Shape::Whole(Some(0)), Some(256)),
     "dnd" => Shape::Fields(&DND),
+    "notifications" => Shape::Fields(&NOTIFICATIONS),
     "intake" => Shape::Fields(&INTAKE),
     "kits" => Shape::Fields(&KITS),
     "todos" => Shape::Fields(&TODOS), "worker" => Shape::Fields(&WORKER),

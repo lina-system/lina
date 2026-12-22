@@ -19,7 +19,8 @@ use crate::store::{StoreError, Transaction};
 
 pub use classify::{ClassifyInput, can_upgrade, classify, counts_for_badge, interruption_level};
 pub use dispatch::{
-    DISPATCH_TICK, DigestEntry, DispatchBatch, Released, dispatch_due, released_since,
+    DISPATCH_TICK, DigestEntry, DispatchBatch, Released, dispatch_due, drop_due_for_reenable,
+    notifications_enabled, released_since,
 };
 pub use dnd::{DndState, DndStatus, DndWriteResult, dnd_allows, read_dnd, write_dnd};
 pub use pacing::{DEFAULT_MAX_DELAY_SECS, DeliverAfterInput, compute_deliver_after};
@@ -795,6 +796,64 @@ pub async fn drop_for_agent_talk(tx: &Transaction<'_>, agent: &str) -> Result<u6
 /// `todo_approval` attaches an approval payload in the same transaction.
 pub async fn mark_todo_approval(tx: &Transaction<'_>, todo_id: Uuid) -> Result<u64, StoreError> {
     Ok(tx.execute(MARK_APPROVAL, &[&todo_id.to_string()]).await?)
+}
+
+/// Reads the person's global `notifications.enabled` switch (defaults to `true` when unset).
+pub async fn read_notifications_enabled(tx: &Transaction<'_>) -> Result<bool, StoreError> {
+    let rev = crate::settings::settings_revision(tx, None).await?;
+    Ok(rev
+        .as_ref()
+        .is_none_or(|r| notifications_enabled(&r.settings)))
+}
+
+/// Persists `notifications.enabled` in `public.settings` using the caller's clock `now`.
+/// When turning notifications back on, drops already-due pending/held rows (except future-gated
+/// follow-ups) so re-enabling never replays missed alerts or emits a catch-up digest.
+pub async fn write_notifications_enabled(
+    tx: &Transaction<'_>,
+    enabled: bool,
+    by: &Value,
+    now: DateTime<Utc>,
+) -> Result<bool, OutgoingError> {
+    let current = crate::settings::settings_revision(tx, None)
+        .await?
+        .expect("the newest revision always exists: no row is r0");
+    let was_enabled = notifications_enabled(&current.settings);
+    let patch = json!({ "notifications": { "enabled": enabled } });
+    let person = crate::goals::person(tx).await?;
+    let areas = crate::world::responsibilities::list_areas(tx).await?;
+    let expect = current.etag_with_responsibilities(&person, false, &areas);
+
+    match crate::settings::settings_write(
+        tx,
+        &expect,
+        crate::settings::SettingsEdit::Patch(&patch),
+        by,
+        false,
+    )
+    .await?
+    {
+        crate::settings::SettingsWrite::Written { changes, .. } => {
+            if enabled && !was_enabled {
+                drop_due_for_reenable(tx, now).await?;
+            }
+            Ok(!changes.is_empty() || was_enabled != enabled)
+        }
+        crate::settings::SettingsWrite::Invalid(faults) => {
+            let msg = faults
+                .into_iter()
+                .map(|(p, f)| if p.is_empty() { f } else { format!("{p}: {f}") })
+                .collect::<Vec<_>>()
+                .join("; ");
+            Err(OutgoingError::InvalidDnd(msg))
+        }
+        crate::settings::SettingsWrite::Stale { .. } => {
+            tx.execute(crate::events::LOCK, &[]).await?;
+            Err(OutgoingError::InvalidDnd(
+                "concurrent settings update; retry".to_owned(),
+            ))
+        }
+    }
 }
 
 /// Count of open `now` items excluding `reach_out` (used for the iPhone web app badge).

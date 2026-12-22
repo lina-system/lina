@@ -159,6 +159,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 at,
                 target_kind,
                 target_id,
+                ..Default::default()
             };
             let now = SystemTime::now().into();
             match ctx

@@ -714,6 +714,13 @@ export interface components {
             decision?: "fired" | "target_closed";
             /** @enum {string} */
             direction?: "above" | "below" | "at_least" | "at_most";
+            end_alternatives?: string[];
+            end_evidence?: string;
+            /** @enum {string} */
+            end_reason?: "user_stopped" | "fulfilled" | "unattainable" | "stop_condition_met" | "target_closed" | "deadline_expired";
+            end_report_uid?: string;
+            ended_at?: number;
+            external_wait_reason?: string;
             fires: {
                 at: number;
                 crossed?: boolean;
@@ -742,17 +749,22 @@ export interface components {
             measure?: string;
             name: string;
             next_run: number | null;
+            occurrence_key?: string;
+            promised_report_at?: number;
+            promised_reported_at?: number;
             reason?: string;
             /** Format: int64 */
             revision: number;
             /** @enum {string} */
             state: "on" | "off" | "watching" | "crossed" | "ended" | "waiting" | "fired" | "dropped";
+            stop_condition?: string;
             /** Format: uuid */
             target_id?: string;
             /** @enum {string} */
             target_kind?: "goal" | "todo" | "task";
             threshold?: number;
             unit?: string;
+            volunteered?: boolean;
             /** @description Cron and time zone for a routine, the condition checked by a monitor, or the scheduled time and zone for a follow-up. */
             when: string;
             zone?: string;
@@ -1560,6 +1572,9 @@ export interface components {
             model_uses?: {
                 goal?: components["schemas"]["ModelChoice"];
                 subagent?: components["schemas"]["SubagentModels"];
+            };
+            notifications?: {
+                enabled?: boolean;
             };
             todos?: {
                 ceiling?: number;

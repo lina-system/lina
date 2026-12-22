@@ -61,6 +61,16 @@ pub enum RoutineError {
     BuiltinCheckInvalid,
     #[error("a built-in check target must name an existing goal or to-do owned by this agent")]
     BuiltinCheckTarget,
+    #[error("this occurrence key is already assigned to another routine, monitor, or follow-up")]
+    OccurrenceConflict,
+    #[error("ending as unattainable requires supporting evidence and at least one alternative")]
+    UnattainableNeedsEvidence,
+    #[error("this routine has no configured stop condition")]
+    NoStopCondition,
+    #[error("stopping on a routine condition requires supporting evidence")]
+    MissingEvidence,
+    #[error("a follow-up cannot specify promised_report_at or stop_condition")]
+    PromisedReportFields,
 }
 
 /// The first instant strictly after `after` at which `cron` matches the wall clock of `zone`.

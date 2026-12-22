@@ -50,6 +50,8 @@ mod reports;
 mod request_ledger;
 #[path = "store_rules/request_parts.rs"]
 mod request_parts;
+#[path = "store_rules/routine_promises.rs"]
+mod routine_promises;
 #[path = "store_rules/shared_rows.rs"]
 mod shared_rows;
 #[path = "store_rules/sources.rs"]
