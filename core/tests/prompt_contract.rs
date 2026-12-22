@@ -46,6 +46,7 @@ const ALLOWED_APP_TOOLS: &[&str] = &[
     "calculate",
     "clarify",
     "day_start",
+    "expand",
     "forget",
     "goal_open",
     "goal_tell",
@@ -72,6 +73,7 @@ const ALLOWED_APP_TOOLS: &[&str] = &[
 const ALLOWED_GOAL_TOOLS: &[&str] = &[
     "area_page",
     "calculate",
+    "expand",
     "goal_set",
     "notebook",
     "notice",
