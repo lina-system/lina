@@ -1,5 +1,6 @@
 //! Standing instructions and corrections come only from the person's text on this turn.
 use super::{Ctx, Needs, Step, ToolErr, Tools, arg_str, err, parse_args};
+use crate::goals::{GoalId, session};
 use crate::memory::corrections;
 use crate::memory::terms::{self, TermEntry, TermInput, TermStatus};
 use crate::store::Transaction;
@@ -24,6 +25,7 @@ struct Args {
     action: Action,
     id: Option<Uuid>,
     scope: Option<String>,
+    goal: Option<Uuid>,
     text: Option<String>,
     filter: Option<Value>,
     term: Option<TermInput>,
@@ -35,11 +37,12 @@ struct Args {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "rule",
-        "When the person says always, never or from now on about how to work, add their exact words now and acknowledge in one line. Use all only when they name everyone. When they correct how you just worked, call correct now, even for a one-off correction. When they correct a word or term for a subject, call correct with term so it stays scoped to this person and subject, never to voice or other subjects. List to find the id to change or end a rule, a term correction, or the card a person declined. Never ask why they declined. If they volunteer why, explain records their reason. Only add a rule if they ask.",
+        "When the person says always, never or from now on about how to work, add their exact words now and acknowledge in one line. Use goal when the rule holds only for one goal. Use all only when they name everyone. When they correct how you just worked, call correct now, even for a one-off correction. When they correct a word or term for a subject, call correct with term so it stays scoped to this person and subject, never to voice or other subjects. List to find the id to change or end a rule, a term correction, or the card a person declined. Never ask why they declined. If they volunteer why, explain records their reason. Only add a rule if they ask.",
         obj!({
             "action":{"type":"string","enum":["add","list","change","end","correct","explain"]},
             "text":{"type":"string","description":"Quote the new rule from this message."},
-            "scope":{"type":"string","enum":["agent","all"],"description":"Defaults to this agent."},
+            "scope":{"type":"string","enum":["agent","all","goal"],"description":"Defaults to this agent. Use goal when the rule holds only for one goal."},
+            "goal":{"type":"string","description":"Goal id when scope is goal outside that goal's conversation."},
             "id":{"type":"string","description":"Rule or term correction id to change or end"},
             "card":{"type":"string","description":"Declined card correction id to explain or derive a rule from"},
             "reason":{"type":"string","description":"Quote their reason if given."},
@@ -85,12 +88,48 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
         words.contains(&args.reason),
         "Quote the person's reason exactly."
     );
+    let conv_goal = session::of_conversation(tx, ctx.conv).await?;
+    let resolve_goal = async |requested: Option<Uuid>| -> Result<Uuid, ToolErr> {
+        let gid = match (&conv_goal, requested) {
+            (Some(g), None) => g.id.0,
+            (Some(g), Some(r)) if r == g.id.0 => r,
+            (Some(_), Some(_)) => {
+                return Err(ToolErr::Refusal(err(
+                    "This conversation belongs to another goal.",
+                )));
+            }
+            (None, Some(r)) => r,
+            (None, None) => {
+                return Err(ToolErr::Refusal(err("Give the goal id for a goal rule.")));
+            }
+        };
+        // Hold FOR SHARE on the goal row through validation and rule insertion so closure waits.
+        let goal = session::of_goal_for_share(tx, GoalId(gid))
+            .await?
+            .filter(|g| g.agent == ctx.agent)
+            .ok_or_else(|| ToolErr::Refusal(err("No such goal.")))?;
+        ensure!(goal.state == "open", "This goal is not open.");
+        Ok(goal.id.0)
+    };
+    let scoped_place = match (&conv_goal, args.goal) {
+        (Some(g), None) => Some(crate::memory::briefing::goal_place(g.id.0)),
+        (Some(g), Some(r)) if r == g.id.0 => Some(crate::memory::briefing::goal_place(r)),
+        (Some(_), Some(_)) => {
+            return Err(ToolErr::Refusal(err(
+                "This conversation belongs to another goal.",
+            )));
+        }
+        (None, Some(r)) => Some(crate::memory::briefing::goal_place(r)),
+        (None, None) => None,
+    };
     if matches!(args.action, Action::List) {
         let mut out: Value = tx.query_one("SELECT jsonb_build_object('rules', ARRAY(
-            SELECT jsonb_build_object('id',rule_id,'scope',scope,'text',statement,'filter',filter_match)
-            FROM memory.standing_rules WHERE status='active' ORDER BY said_at DESC,rule_id),
+            SELECT jsonb_build_object('id',rule_id,'scope',CASE WHEN scope='place' AND place_ref LIKE 'goal:%' THEN 'goal' ELSE scope END,'text',statement,'filter',filter_match,'place',place_ref)
+            FROM memory.standing_rules
+            WHERE status='active' AND (scope IN ('all','agent') OR (scope='place' AND (place_ref NOT LIKE 'goal:%' OR place_ref=$1)))
+            ORDER BY said_at DESC,rule_id),
             'cards', ARRAY(SELECT detail || jsonb_build_object('card',correction_id) FROM memory.corrections
-            WHERE about='card' ORDER BY decision_id DESC LIMIT 5))",&[]).await?.get(0);
+            WHERE about='card' ORDER BY decision_id DESC LIMIT 5))",&[&scoped_place]).await?.get(0);
         let rows = corrections::list_term_rows(tx).await?;
         let uids: Vec<String> = rows.iter().map(|e| e.source_uid.clone()).collect();
         let live = records::live_owner_speakers(tx, &uids).await?;
@@ -167,15 +206,40 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
     );
     let mut scope = args.scope.take();
     let mut filter = args.filter.take();
+    let mut place_ref: Option<String> = None;
     let id = if matches!(args.action, Action::Add) {
+        let req_scope = scope.as_deref().unwrap_or("agent");
+        let (db_scope, db_place) = if req_scope == "goal" {
+            ensure!(
+                filter.is_none(),
+                "Intake filters cannot be scoped to a goal."
+            );
+            (
+                "place",
+                Some(crate::memory::briefing::goal_place(
+                    resolve_goal(args.goal).await?,
+                )),
+            )
+        } else {
+            (req_scope, None)
+        };
         // The source row serializes repeated calls, including two calls in one model response.
         if let Some(row) = tx.query_opt(
-            "SELECT rule_id, version, scope FROM memory.standing_rules
-             WHERE source_uid=$1 AND statement=$2 AND status='active' AND filter_match IS NOT DISTINCT FROM $3 LIMIT 1",
-            &[&uid,&text,&filter],
+            "SELECT rule_id, version, scope, place_ref FROM memory.standing_rules
+             WHERE source_uid=$1 AND statement=$2 AND status='active' AND filter_match IS NOT DISTINCT FROM $3
+               AND scope=$4 AND place_ref IS NOT DISTINCT FROM $5 LIMIT 1",
+            &[&uid,&text,&filter,&db_scope,&db_place],
         ).await? {
-            return Ok(json!({"id":row.get::<_,Uuid>(0),"version":row.get::<_,i32>(1),"scope":row.get::<_,&str>(2),"status":"active"}));
+            let stored_scope: &str = row.get(2);
+            let stored_place: Option<String> = row.get(3);
+            let reply_scope = if stored_scope == "place" { "goal" } else { stored_scope };
+            let mut out = json!({"id":row.get::<_,Uuid>(0),"version":row.get::<_,i32>(1),"scope":reply_scope,"status":"active"});
+            if let Some(goal_id) = stored_place.as_deref().and_then(|p| p.strip_prefix("goal:")) {
+                out["goal"] = json!(goal_id);
+            }
+            return Ok(out);
         }
+        place_ref = db_place;
         Uuid::new_v4()
     } else {
         let id = args.id.ok_or_else(|| err("List the rules for the id."))?;
@@ -186,9 +250,10 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
         .await?;
         let prior = tx
             .query_opt(
-                "SELECT scope,filter_match FROM memory.standing_rules
-             WHERE rule_id=$1 AND status='active' AND scope IN ('agent','all')",
-                &[&id],
+                "SELECT scope,filter_match,place_ref FROM memory.standing_rules
+             WHERE rule_id=$1 AND status='active'
+               AND (scope IN ('agent','all') OR (scope='place' AND place_ref=$2))",
+                &[&id, &scoped_place],
             )
             .await?;
         let Some(prior) = prior else {
@@ -197,8 +262,31 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
             }
             return Ok(err("No such active rule."));
         };
+        let prior_scope: String = prior.get(0);
+        let prior_place: Option<String> = prior.get(2);
         if ending || scope.is_none() {
-            scope = Some(prior.get(0));
+            scope = Some(if prior_scope == "place" {
+                "goal".into()
+            } else {
+                prior_scope
+            });
+            place_ref = prior_place;
+            if !ending
+                && let Some(existing) = place_ref.as_deref().and_then(|p| p.strip_prefix("goal:"))
+                && let Ok(parsed) = existing.parse::<Uuid>()
+            {
+                resolve_goal(Some(parsed)).await?;
+            }
+        } else if scope.as_deref() == Some("goal") {
+            let gid = if args.goal.is_none()
+                && let Some(existing) = prior_place.as_deref().and_then(|p| p.strip_prefix("goal:"))
+                && let Ok(parsed) = existing.parse::<Uuid>()
+            {
+                resolve_goal(Some(parsed)).await?
+            } else {
+                resolve_goal(args.goal).await?
+            };
+            place_ref = Some(crate::memory::briefing::goal_place(gid));
         }
         if ending || filter.is_none() {
             filter = prior.get(1);
@@ -206,6 +294,10 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
         id
     };
     if !ending && let Some(f) = &filter {
+        ensure!(
+            scope.as_deref() != Some("goal"),
+            "Intake filters cannot be scoped to a goal."
+        );
         let present = |key: &str| f[key].as_str().is_some_and(|v| !v.trim().is_empty());
         ensure!(
             present("item") && ["room", "source", "person"].into_iter().any(present),
@@ -221,8 +313,13 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
     if !ending && args.card.is_some() && !args.reason.is_empty() {
         explain(tx, &args, &uid).await?;
     }
-    let scope = scope.unwrap_or_else(|| "agent".into());
-    let target = if scope == "all" {
+    let reply_scope = scope.unwrap_or_else(|| "agent".into());
+    let db_scope = if reply_scope == "goal" {
+        "place"
+    } else {
+        reply_scope.as_str()
+    };
+    let target = if reply_scope == "all" || reply_scope == "goal" {
         "*".to_string()
     } else {
         format!("agent:{}", ctx.agent.as_str())
@@ -235,8 +332,10 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
     let status = if ending { "ended" } else { "active" };
     let version: i32 = tx
         .query_one(
-            "SELECT memory.record_standing_rule($1,$2,$3,$4,$5,NULL,$6,$7,'{}',$8)",
-            &[&id, &uid, &kind, &scope, &target, &text, &status, &filter],
+            "SELECT memory.record_standing_rule($1,$2,$3,$4,$5,$6,$7,$8,'{}',$9)",
+            &[
+                &id, &uid, &kind, &db_scope, &target, &place_ref, &text, &status, &filter,
+            ],
         )
         .await?
         .get(0);
@@ -247,5 +346,9 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
         )
         .await?;
     }
-    Ok(json!({"id":id,"version":version,"status":status,"scope":scope}))
+    let mut out = json!({"id":id,"version":version,"status":status,"scope":reply_scope});
+    if let Some(goal_id) = place_ref.as_deref().and_then(|p| p.strip_prefix("goal:")) {
+        out["goal"] = json!(goal_id);
+    }
+    Ok(out)
 }

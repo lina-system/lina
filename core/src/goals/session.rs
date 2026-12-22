@@ -27,6 +27,7 @@ use crate::world::others::{Other, others};
 const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE conversation_id = $1";
 const OF_GOAL: &str =
     "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE goal_id = $1";
+const OF_GOAL_FOR_SHARE: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE goal_id = $1 FOR SHARE";
 const ITEM_PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id, w.once_key,
            CASE WHEN g.goal_id = i.item_id THEN g.state END
     FROM goals.items i LEFT JOIN goals.goals g ON g.conversation_id = i.conversation_id
@@ -229,6 +230,18 @@ async fn system(
     Ok((text, b.rule_receipts().to_vec()))
 }
 
+async fn system_for_goal(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+    goal: Uuid,
+) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
+    let b = briefing::render_for_goal(tx, agent, goal).await?;
+    let others = others(tx, agent).await?;
+    let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
+    Ok((text, b.rule_receipts().to_vec()))
+}
+
 pub(crate) fn render_prompt(
     p: fn(&str, &str, &str, &str, &briefing::Briefing, &[Other]) -> String,
     agent: &AgentId,
@@ -249,15 +262,32 @@ pub(crate) fn render_prompt(
 /// Re-renders stored system prompt when fixed rules changed or any briefing line/compiled text is no longer fresh.
 pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
     let (stored, stored_rules) = talk::stored_prompt(tx, turn.conversation).await?;
-    let rules = briefing::rules(tx, &turn.agent).await?;
-    if !briefing::holds_rules(&stored, &rules) || !briefing::fresh(tx, &turn.agent, &stored).await?
-    {
+    let goal = of_conversation(tx, turn.conversation)
+        .await?
+        .map(|g| g.id.0);
+    let rules = match goal {
+        Some(goal_id) => briefing::rules_for_goal(tx, &turn.agent, goal_id).await?,
+        None => briefing::rules(tx, &turn.agent).await?,
+    };
+    let is_fresh = match goal {
+        Some(goal_id) => briefing::fresh_for_goal(tx, &turn.agent, &stored, goal_id).await?,
+        None => briefing::fresh(tx, &turn.agent, &stored).await?,
+    };
+    if !briefing::holds_rules(&stored, &rules) || !is_fresh {
         if let Some(agent_row) = talk::agent(tx, &turn.agent).await? {
-            let (sys, receipts) = system(tx, &turn.agent, &agent_row).await?;
+            let (sys, receipts) = match goal {
+                Some(goal_id) => system_for_goal(tx, &turn.agent, &agent_row, goal_id).await?,
+                None => system(tx, &turn.agent, &agent_row).await?,
+            };
             talk::set_rendered_prompt(tx, turn.conversation, &sys, &receipts).await?;
         }
     } else if stored_rules.as_array().is_some_and(Vec::is_empty) && !rules.is_empty() {
-        let receipts = briefing::prompt_rule_receipts(tx, &turn.agent, &stored).await?;
+        let receipts = match goal {
+            Some(goal_id) => {
+                briefing::prompt_rule_receipts_for_goal(tx, &turn.agent, &stored, goal_id).await?
+            }
+            None => briefing::prompt_rule_receipts(tx, &turn.agent, &stored).await?,
+        };
         if !receipts.is_empty() {
             talk::set_prompt_rules(tx, turn.conversation, &receipts).await?;
         }
@@ -272,12 +302,25 @@ pub(crate) async fn refresh_prompt_if_stale(
     turn: &Turn,
     stored: &str,
 ) -> Result<Option<(String, Vec<briefing::RuleReceipt>)>, StoreError> {
-    let rules = briefing::rules(tx, &turn.agent).await?;
-    if briefing::holds_rules(stored, &rules) && briefing::fresh(tx, &turn.agent, stored).await? {
+    let goal = of_conversation(tx, turn.conversation)
+        .await?
+        .map(|g| g.id.0);
+    let rules = match goal {
+        Some(goal_id) => briefing::rules_for_goal(tx, &turn.agent, goal_id).await?,
+        None => briefing::rules(tx, &turn.agent).await?,
+    };
+    let is_fresh = match goal {
+        Some(goal_id) => briefing::fresh_for_goal(tx, &turn.agent, stored, goal_id).await?,
+        None => briefing::fresh(tx, &turn.agent, stored).await?,
+    };
+    if briefing::holds_rules(stored, &rules) && is_fresh {
         return Ok(None);
     }
     let agent_row = talk::required_agent(tx, &turn.agent).await?;
-    let (sys, receipts) = system(tx, &turn.agent, &agent_row).await?;
+    let (sys, receipts) = match goal {
+        Some(goal_id) => system_for_goal(tx, &turn.agent, &agent_row, goal_id).await?,
+        None => system(tx, &turn.agent, &agent_row).await?,
+    };
     talk::set_rendered_prompt(tx, turn.conversation, &sys, &receipts).await?;
     Ok(Some((sys, receipts)))
 }
@@ -475,6 +518,18 @@ pub async fn of_conversation(tx: &Transaction<'_>, conv: Uuid) -> Result<Option<
 pub async fn of_goal(tx: &Transaction<'_>, goal: GoalId) -> Result<Option<Goal>, StoreError> {
     Ok(tx
         .query_opt(OF_GOAL, &[&goal.0])
+        .await?
+        .as_ref()
+        .map(from_row))
+}
+
+/// Reads a goal while holding `FOR SHARE` so state transitions wait until the caller commits.
+pub async fn of_goal_for_share(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<Option<Goal>, StoreError> {
+    Ok(tx
+        .query_opt(OF_GOAL_FOR_SHARE, &[&goal.0])
         .await?
         .as_ref()
         .map(from_row))
