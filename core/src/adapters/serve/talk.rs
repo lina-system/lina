@@ -330,6 +330,12 @@ struct Ended {
     owed: Option<bool>,
 }
 
+enum Open {
+    Ready(Waiting),
+    Empty,
+    Retry,
+}
+
 async fn work(app: Arc<App>, conversation: Uuid) {
     let mut ended: Option<Ended> = None;
     loop {
@@ -338,8 +344,13 @@ async fn work(app: Arc<App>, conversation: Uuid) {
             Some(next) => next,
             None => match app.services.steers.peek_open(conversation) {
                 Some(candidate) => match open(&app, conversation, candidate).await {
-                    Some(next) => next,
-                    None => continue,
+                    Open::Ready(next) => next,
+                    Open::Empty => continue,
+                    Open::Retry => {
+                        drop(waiting);
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        continue;
+                    }
                 },
                 None => match ended.take() {
                     // The check reads the store with every conversation's queue open; this one's entry stays, so a
@@ -620,7 +631,36 @@ async fn more(app: &App, conversation: Uuid, (agent, ended): (AgentId, Uuid)) ->
     Some((turn, frames, stops))
 }
 
-async fn open(app: &App, conversation: Uuid, candidate: Candidate) -> Option<Waiting> {
+async fn open(app: &App, conversation: Uuid, candidate: Candidate) -> Open {
+    if let Some(note) = candidate.note {
+        let admitted = app
+            .services
+            .store
+            .scoped(&note.agent, async |tx| {
+                crate::intake::admit_note_and_retarget(tx, &note).await
+            })
+            .await;
+        return match admitted {
+            Ok(Some(turn)) => {
+                let _ = app.services.steers.pop_note(conversation);
+                let (frames, _) = mpsc::unbounded_channel();
+                let stops = Stops {
+                    agent: app.stops.subscribe(),
+                    conversation: app.replies.subscribe(conversation),
+                };
+                app.replies.begin(&turn, &stops);
+                Open::Ready((turn, frames, stops))
+            }
+            Ok(None) => {
+                let _ = app.services.steers.pop_note(conversation);
+                Open::Empty
+            }
+            Err(error) => {
+                crate::store::report(&error);
+                Open::Retry
+            }
+        };
+    }
     let admitted = talk::admit(
         &app.services.store,
         &candidate.agent,
@@ -640,7 +680,7 @@ async fn open(app: &App, conversation: Uuid, candidate: Candidate) -> Option<Wai
         Ok(Admission::Admitted(turn)) => {
             app.replies.begin(&turn, &steer.stops);
             let (frames, stops) = steer.opened(conversation, turn.message.clone());
-            return Some((turn, frames, stops));
+            return Open::Ready((turn, frames, stops));
         }
         Ok(
             Admission::Duplicate
@@ -658,12 +698,12 @@ async fn open(app: &App, conversation: Uuid, candidate: Candidate) -> Option<Wai
         }
         Ok(Admission::UnavailableGoal) => {
             steer.unavailable();
-            return None;
+            return Open::Empty;
         }
         Err(error) => Failure::store(error),
     };
     steer.fail(failure);
-    None
+    Open::Empty
 }
 
 async fn stopped(mut stops: Stops, agent: AgentId) {

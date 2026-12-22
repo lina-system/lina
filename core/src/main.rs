@@ -1280,6 +1280,56 @@ async fn intake_file(agent: &str, flags: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+async fn intake_status(args: &[&str]) -> Result<(), Error> {
+    use lina_core::intake;
+
+    let (target, flags) = match args {
+        [first, rest @ ..] if !first.starts_with("--") => (Some(*first), rest),
+        rest => (None, rest),
+    };
+    let mut id: Option<Uuid> = None;
+    let mut key: Option<String> = None;
+    let mut timezone = "UTC".to_owned();
+    parse_pairs(flags, |flag, value| match flag {
+        "--id" => {
+            id = Some(Uuid::parse_str(value).map_err(|_| Error::Usage)?);
+            Ok(())
+        }
+        "--key" => {
+            key = Some(value.to_owned());
+            Ok(())
+        }
+        "--timezone" => {
+            timezone = value.to_owned();
+            Ok(())
+        }
+        _ => Err(Error::Usage),
+    })?;
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
+    let delivery = store
+        .shared(async |tx| {
+            if let Some(lookup_id) = id {
+                intake::delivery_status(tx, lookup_id).await
+            } else if let (Some(target_agent), Some(message_id)) = (target, key.as_deref()) {
+                intake::delivery_status_by_message(tx, target_agent, message_id).await
+            } else {
+                Ok(None)
+            }
+        })
+        .await?;
+    let Some(delivery) = delivery else {
+        return Err(Error::Storage("delivery not found".into()));
+    };
+    let status_line = delivery.status_line(&timezone);
+    let mut payload = serde_json::to_value(&delivery).map_err(|e| Error::Storage(e.to_string()))?;
+    payload["status_line"] = serde_json::Value::String(status_line);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&payload).map_err(|e| Error::Storage(e.to_string()))?
+    );
+    Ok(())
+}
+
 async fn intake_eval(flags: &[&str]) -> Result<(), Error> {
     use lina_core::intake::{IntakeConfig, eval};
 
@@ -1470,6 +1520,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(())
         }
         ["intake", "file", agent, flags @ ..] => intake_file(agent, flags).await,
+        ["intake", "status", flags @ ..] => intake_status(flags).await,
         ["intake", "eval", flags @ ..] => intake_eval(flags).await,
         ["turn", "failure", id] => turn_failure(&owner_client().await?, id).await,
         ["review", "validate", args @ ..] => review_validate(args).await,

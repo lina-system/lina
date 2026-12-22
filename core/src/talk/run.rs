@@ -3701,7 +3701,7 @@ impl<'a> Conversing<'a, '_> {
         }
         let count = u32::try_from(stored.len()).unwrap_or(u32::MAX);
         for (steer, words) in stored {
-            let ack = steer.id;
+            let ack = steer.id();
             let conversation = self.turn.conversation;
             self.steered.push(words.clone());
             // Acknowledge once the engine queues the steer, resolved in `pump` so held DB writes never stall it.

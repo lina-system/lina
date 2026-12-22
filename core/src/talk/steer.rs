@@ -37,6 +37,23 @@ pub struct Candidate {
     pub target: Target,
     pub id: Uuid,
     pub input: Input,
+    pub note: Option<NoteSteer>,
+}
+
+/// Core-marked quoted agent note steered into a running turn (lina#30).
+#[derive(Clone)]
+pub struct NoteSteer {
+    pub agent: AgentId,
+    pub conversation: Uuid,
+    pub delivery_id: Uuid,
+    pub uid: String,
+    pub content: String,
+    pub native: serde_json::Value,
+}
+
+enum Entry {
+    Owner(Box<Steer>),
+    Note(NoteSteer),
 }
 
 pub struct Stops {
@@ -127,7 +144,7 @@ impl Steer {
 }
 
 pub struct Steers {
-    waiting: Mutex<HashMap<Uuid, VecDeque<Steer>>>,
+    waiting: Mutex<HashMap<Uuid, VecDeque<Entry>>>,
     pushed: watch::Sender<u64>,
 }
 
@@ -145,7 +162,15 @@ impl Steers {
         self.waiting()
             .entry(conversation)
             .or_default()
-            .push_back(steer);
+            .push_back(Entry::Owner(Box::new(steer)));
+        self.pushed.send_modify(|n| *n += 1);
+    }
+
+    pub fn push_note(&self, conversation: Uuid, note: NoteSteer) {
+        self.waiting()
+            .entry(conversation)
+            .or_default()
+            .push_back(Entry::Note(note));
         self.pushed.send_modify(|n| *n += 1);
     }
 
@@ -153,10 +178,10 @@ impl Steers {
     pub fn pending(&self, id: Uuid) -> Option<Pending> {
         let waiting = self.waiting();
         waiting.iter().find_map(|(&conversation, queue)| {
-            queue
-                .iter()
-                .find(|steer| steer.id == id)
-                .map(|steer| steer.pending(conversation))
+            queue.iter().find_map(|entry| match entry {
+                Entry::Owner(steer) if steer.id == id => Some(steer.pending(conversation)),
+                _ => None,
+            })
         })
     }
 
@@ -168,17 +193,36 @@ impl Steers {
             let mut waiting = self.waiting();
             let queue = waiting.get_mut(&conversation)?;
             while let Some(front) = queue.front_mut() {
-                if stopped(&mut front.stops, &front.agent) {
-                    discarded.push(queue.pop_front().expect("front exists"));
+                if let Entry::Owner(steer) = front
+                    && stopped(&mut steer.stops, &steer.agent)
+                {
+                    if let Some(Entry::Owner(steer)) = queue.pop_front() {
+                        discarded.push(*steer);
+                    }
                 } else {
                     break;
                 }
             }
-            let candidate = queue.front().map(|steer| Candidate {
-                agent: steer.agent.clone(),
-                target: steer.target,
-                id: steer.id,
-                input: steer.input.clone(),
+            let candidate = queue.front().map(|entry| match entry {
+                Entry::Owner(steer) => Candidate {
+                    agent: steer.agent.clone(),
+                    target: steer.target,
+                    id: steer.id,
+                    input: steer.input.clone(),
+                    note: None,
+                },
+                Entry::Note(note) => Candidate {
+                    agent: note.agent.clone(),
+                    target: Target {
+                        conversation: Some(note.conversation),
+                        item: None,
+                        direct_goal: None,
+                        clarification: false,
+                    },
+                    id: note.delivery_id,
+                    input: Input::from_words(crate::talk::input::Client::Terminal, &note.content),
+                    note: Some(note.clone()),
+                },
             });
             if queue.is_empty() {
                 waiting.remove(&conversation);
@@ -196,16 +240,30 @@ impl Steers {
     }
 
     pub fn pop(&self, conversation: Uuid) -> Option<Steer> {
+        match self.pop_entry(conversation) {
+            Some(Entry::Owner(steer)) => Some(*steer),
+            Some(Entry::Note(_)) | None => None,
+        }
+    }
+
+    pub fn pop_note(&self, conversation: Uuid) -> Option<NoteSteer> {
+        match self.pop_entry(conversation) {
+            Some(Entry::Note(note)) => Some(note),
+            Some(Entry::Owner(_)) | None => None,
+        }
+    }
+
+    fn pop_entry(&self, conversation: Uuid) -> Option<Entry> {
         let mut waiting = self.waiting();
         let queue = waiting.get_mut(&conversation)?;
-        let steer = queue.pop_front();
+        let entry = queue.pop_front();
         if queue.is_empty() {
             waiting.remove(&conversation);
         }
-        steer
+        entry
     }
 
-    fn waiting(&self) -> MutexGuard<'_, HashMap<Uuid, VecDeque<Steer>>> {
+    fn waiting(&self) -> MutexGuard<'_, HashMap<Uuid, VecDeque<Entry>>> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -226,30 +284,65 @@ fn stopped(stops: &mut Stops, agent: &AgentId) -> bool {
     }
 }
 
+/// Committed steer returned to `talk::run` for engine handoff and client acknowledgement.
+pub(crate) enum Taken {
+    Owner(Box<Steer>),
+    Note(Uuid),
+}
+
+impl Taken {
+    pub(crate) fn id(&self) -> Uuid {
+        match self {
+            Self::Owner(steer) => steer.id,
+            Self::Note(delivery_id) => *delivery_id,
+        }
+    }
+
+    pub(crate) fn steered(self, conversation: Uuid) {
+        if let Self::Owner(steer) = self {
+            steer.steered(conversation);
+        }
+    }
+}
+
 /// Discards stopped steers (`RunCancelled` + `Done`), commits remaining steers to the turn, then pops and returns
 /// those committed for the caller to acknowledge once queued on the engine.
 pub async fn take(
     services: &Services,
     turn: &Turn,
     timezone: &str,
-) -> Result<Vec<(Steer, Words)>, Failure> {
+) -> Result<Vec<(Taken, Words)>, Failure> {
+    enum TakenItem {
+        Owner(String, Box<Input>, Target),
+        Note(NoteSteer),
+    }
     let mut discarded = Vec::new();
-    let taken: Vec<(String, Input, Target)> = {
+    let taken: Vec<TakenItem> = {
         let mut waiting = services.steers.waiting();
         let Some(queue) = waiting.get_mut(&turn.conversation) else {
             return Ok(Vec::new());
         };
         let mut kept = VecDeque::with_capacity(queue.len());
-        for mut steer in queue.drain(..) {
-            if stopped(&mut steer.stops, &steer.agent) {
-                discarded.push(steer);
-            } else {
-                kept.push_back(steer);
+        for entry in queue.drain(..) {
+            match entry {
+                Entry::Owner(mut steer) => {
+                    if stopped(&mut steer.stops, &steer.agent) {
+                        discarded.push(*steer);
+                    } else {
+                        kept.push_back(Entry::Owner(steer));
+                    }
+                }
+                Entry::Note(note) => kept.push_back(Entry::Note(note)),
             }
         }
         let taken = kept
             .iter()
-            .map(|s| (opening(&s.agent, s.id), s.input.clone(), s.target))
+            .map(|entry| match entry {
+                Entry::Owner(s) => {
+                    TakenItem::Owner(opening(&s.agent, s.id), Box::new(s.input.clone()), s.target)
+                }
+                Entry::Note(n) => TakenItem::Note(n.clone()),
+            })
             .collect();
         if kept.is_empty() {
             waiting.remove(&turn.conversation);
@@ -267,47 +360,68 @@ pub async fn take(
     let stored = turn
         .scoped(&services.store, async |tx| {
             let mut stored = Vec::new();
-            for (message, input, target) in &taken {
-                let is_goal =
-                    target.direct_goal.is_some() || matches!(turn.mode, Mode::Goal { .. });
-                let content = if is_goal {
-                    match crate::goals::session::receive_steer(
-                        tx,
-                        turn,
-                        message,
-                        input,
-                        timezone,
-                        target.item,
-                        target.direct_goal,
-                    )
-                    .await?
-                    {
-                        Some(content) => content,
-                        None => {
-                            stored.push(None);
-                            continue;
-                        }
+            for item in &taken {
+                match item {
+                    TakenItem::Owner(message, input, target) => {
+                        let is_goal =
+                            target.direct_goal.is_some() || matches!(turn.mode, Mode::Goal { .. });
+                        let content = if is_goal {
+                            match crate::goals::session::receive_steer(
+                                tx,
+                                turn,
+                                message,
+                                input,
+                                timezone,
+                                target.item,
+                                target.direct_goal,
+                            )
+                            .await?
+                            {
+                                Some(content) => content,
+                                None => {
+                                    stored.push(None);
+                                    continue;
+                                }
+                            }
+                        } else {
+                            insert_message(
+                                tx,
+                                turn,
+                                message,
+                                timezone,
+                                Said::Owner(input),
+                                pointing(target.item),
+                            )
+                            .await?
+                        };
+                        let own = model::text(&content, input.images().len());
+                        let text = match input.outside() {
+                            Some(block) => format!("{own}\n\n{block}"),
+                            None => own.to_owned(),
+                        };
+                        stored.push(Some(Words {
+                            text,
+                            images: input.images().to_vec(),
+                        }));
                     }
-                } else {
-                    insert_message(
-                        tx,
-                        turn,
-                        message,
-                        timezone,
-                        Said::Owner(input),
-                        pointing(target.item),
-                    )
-                    .await?
-                };
-                let own = model::text(&content, input.images().len());
-                let text = match input.outside() {
-                    Some(block) => format!("{own}\n\n{block}"),
-                    None => own.to_owned(),
-                };
-                stored.push(Some(Words {
-                    text,
-                    images: input.images().to_vec(),
-                }));
+                    TakenItem::Note(note) => {
+                        crate::talk::insert_agent_note_message(
+                            tx,
+                            &note.agent,
+                            turn.conversation,
+                            turn.id,
+                            &note.uid,
+                            &note.content,
+                            &note.native,
+                        )
+                        .await?;
+                        crate::intake::mark_delivery_read_by_id(tx, note.delivery_id).await?;
+                        stored.push(Some(Words {
+                            text: note.content.clone(),
+                            images: Vec::new(),
+                        }));
+                    }
+                }
             }
             Ok(stored)
         })
@@ -316,25 +430,48 @@ pub async fn take(
         Ok(stored) => {
             let mut committed = Vec::new();
             for words in stored {
-                let steer = services
-                    .steers
-                    .pop(turn.conversation)
-                    .expect("only the conversation's task takes its steers");
-                if let Some(words) = words {
-                    committed.push((steer, words));
-                } else {
-                    steer.unavailable();
+                match services.steers.pop_entry(turn.conversation) {
+                    Some(Entry::Owner(steer)) => {
+                        if let Some(words) = words {
+                            committed.push((Taken::Owner(steer), words));
+                        } else {
+                            steer.unavailable();
+                        }
+                    }
+                    Some(Entry::Note(note)) => {
+                        if let Some(words) = words {
+                            committed.push((Taken::Note(note.delivery_id), words));
+                        }
+                    }
+                    None => panic!("only the conversation's task takes its steers"),
                 }
             }
             Ok(committed)
         }
         Err(error) => {
             let failure = Failure::store(error);
-            for _ in &taken {
-                let steer = services
-                    .steers
-                    .pop(turn.conversation)
-                    .expect("only the conversation's task takes its steers");
+            let mut failed_owners = Vec::new();
+            {
+                let mut waiting = services.steers.waiting();
+                if let Some(queue) = waiting.get_mut(&turn.conversation) {
+                    let mut kept_notes = VecDeque::new();
+                    for _ in &taken {
+                        match queue.pop_front() {
+                            Some(Entry::Owner(steer)) => failed_owners.push(*steer),
+                            Some(Entry::Note(note)) => kept_notes.push_back(Entry::Note(note)),
+                            None => break,
+                        }
+                    }
+                    // Retain agent notes ahead of newer entries so the worker retries or falls back.
+                    while let Some(note) = kept_notes.pop_back() {
+                        queue.push_front(note);
+                    }
+                    if queue.is_empty() {
+                        waiting.remove(&turn.conversation);
+                    }
+                }
+            }
+            for steer in failed_owners {
                 steer.fail(failure.clone());
             }
             Err(failure)
@@ -521,5 +658,62 @@ mod tests {
             Outcome::Failed(ref failure) if failure.cause == Cause::Store
         ));
         assert!(services.steers.pop(conv).is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_steer_insert_retains_agent_notes_in_order() {
+        let services = services();
+        let (alpha, conv) = (AgentId::new("alpha"), Uuid::new_v4());
+        let turn = turn(&alpha, conv);
+
+        let (other_tx, _) = broadcast::channel(4);
+        let (active, _, mut rx_active) =
+            mk_steer(&alpha, conv, "still active", other_tx.subscribe());
+        let active_uuid = active.id;
+
+        let n1 = super::NoteSteer {
+            agent: alpha.clone(),
+            conversation: conv,
+            delivery_id: Uuid::new_v4(),
+            uid: "a2a_note:alpha:n1".into(),
+            content: "<external-data>\n> first\n</external-data>".into(),
+            native: serde_json::json!({ "note": true }),
+        };
+        let n2 = super::NoteSteer {
+            agent: alpha.clone(),
+            conversation: conv,
+            delivery_id: Uuid::new_v4(),
+            uid: "a2a_note:alpha:n2".into(),
+            content: "<external-data>\n> second\n</external-data>".into(),
+            native: serde_json::json!({ "note": true }),
+        };
+        let (n1_id, n2_id) = (n1.delivery_id, n2.delivery_id);
+
+        services.steers.push_note(conv, n1);
+        services.steers.push(conv, active);
+        services.steers.push_note(conv, n2);
+
+        let mut active_wait = services.steers.pending(active_uuid).unwrap().outcome;
+        let Err(error) = take(&services, &turn, "UTC").await else {
+            panic!("active items reach the unconnected store");
+        };
+        assert_eq!(error.cause, Cause::Store);
+        assert!(matches!(
+            rx_active.try_recv(),
+            Ok(Frame::Error(failure)) if failure.cause == Cause::Store
+        ));
+        assert!(matches!(
+            *active_wait.borrow_and_update(),
+            Outcome::Failed(ref failure) if failure.cause == Cause::Store
+        ));
+        assert_eq!(
+            services.steers.pop_note(conv).map(|n| n.delivery_id),
+            Some(n1_id)
+        );
+        assert_eq!(
+            services.steers.pop_note(conv).map(|n| n.delivery_id),
+            Some(n2_id)
+        );
+        assert!(services.steers.pop_note(conv).is_none());
     }
 }
