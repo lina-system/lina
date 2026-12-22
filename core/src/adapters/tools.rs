@@ -200,6 +200,40 @@ pub(super) async fn goal_chat(tx: &Transaction<'_>, agent: &AgentId) -> Result<U
         .ok_or_else(|| err(session::UNSERVED).into())
 }
 
+pub(super) async fn ensure_no_internal_refs(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conv: Uuid,
+    goal: Option<GoalId>,
+    fields: &[(&str, &str)],
+) -> Result<(), ToolErr> {
+    let has_any = fields
+        .iter()
+        .any(|(_, text)| !goals::find_internal_refs(text).is_empty());
+    if !has_any {
+        return Ok(());
+    }
+    let raw = crate::talk::queries::owner_texts_for_ref_check(
+        tx,
+        agent.as_str(),
+        conv,
+        goal.map(|g| g.0),
+    )
+    .await?;
+    let owner_texts: Vec<&str> = raw.iter().map(String::as_str).collect();
+    let issues: Vec<(&str, Vec<goals::FoundRef>)> = fields
+        .iter()
+        .filter_map(|(name, text)| {
+            let refs = goals::unspoken_internal_refs(text, &owner_texts);
+            (!refs.is_empty()).then_some((*name, refs))
+        })
+        .collect();
+    if issues.is_empty() {
+        return Ok(());
+    }
+    refuse(goals::format_refusal(&issues))
+}
+
 pub(crate) fn decision<'a>(
     content: Content<'a>,
     origin: Origin,
