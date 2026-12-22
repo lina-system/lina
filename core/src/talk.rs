@@ -489,11 +489,16 @@ async fn system_with_tastes(
     tastes: Option<&str>,
     options: briefing::Options,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
-    let rendered = if options.place == briefing::Place::None {
+    let mut rendered = if options.place == briefing::Place::None {
         briefing::Briefing::default()
     } else {
         briefing::render_with(tx, agent, options.caps).await?
     };
+    if options.place != briefing::Place::None
+        && let Some(style_block) = crate::memory::style::frozen_block(tx, "owner").await?
+    {
+        rendered = rendered.with_style(style_block);
+    }
     let others = others(tx, agent).await?;
     let text = prompt::system_with_briefing(
         agent.as_str(),
@@ -513,6 +518,109 @@ async fn system_with_tastes(
         text.push_str(tastes);
     }
     Ok((text, rendered.rule_receipts().to_vec()))
+}
+
+/// Observes how the person answered the previous assistant reply in an app conversation and records
+/// fixed core behavioral signals (never model-authored prose) into `memory.style_lines`.
+pub(crate) async fn observe_style_reply(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    timezone: &str,
+) -> Result<(), StoreError> {
+    let Some(owner_row) = tx
+        .query_opt(
+            "SELECT message_id,
+                    (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
+                     FROM jsonb_array_elements(coalesce(native #> '{input,parts}', '[]'::jsonb))
+                          WITH ORDINALITY AS p(part, n)
+                     WHERE part->>'type' = 'text'),
+                    extract(hour FROM ts AT TIME ZONE $2)::integer
+             FROM talk.messages
+             WHERE uid = $1 AND agent_id = public.lina_current_agent()
+               AND role = 'user' AND speaker = 'owner' AND grade = 'owner'
+               AND forgotten_at IS NULL AND NOT (coalesce(native, '{}'::jsonb) ? 'answers')",
+            &[&turn.message, &timezone],
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let owner_id: i64 = owner_row.get(0);
+    let Some(owner_text) = owner_row
+        .get::<_, Option<String>>(1)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Ok(());
+    };
+    let hour: i32 = owner_row.get(2);
+    let Some(prev_row) = tx
+        .query_opt(
+            "SELECT content
+             FROM talk.messages
+             WHERE conversation_id = $1 AND agent_id = public.lina_current_agent()
+               AND role = 'assistant' AND content <> '' AND forgotten_at IS NULL
+               AND message_id < $2
+             ORDER BY message_id DESC LIMIT 1",
+            &[&turn.conversation.to_string(), &owner_id],
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let prev_content: String = prev_row.get(0);
+    let prev_asked_q = crate::memory::style::asks_question(&prev_content);
+    // Preserve delayed replies as answers rather than treating idle expiry as unanswered.
+    let signals = crate::memory::style::observe_answer(
+        prev_content.chars().count(),
+        prev_asked_q,
+        owner_text.chars().count(),
+    );
+    if signals.is_empty() {
+        return Ok(());
+    }
+    let goal = if crate::goals::has_running_goal(tx, &turn.agent).await? {
+        crate::memory::style::GoalContext::GoalRunning
+    } else {
+        crate::memory::style::GoalContext::NoGoal
+    };
+    let time = match hour {
+        5..=11 => crate::memory::style::TimeContext::Morning,
+        12..=16 => crate::memory::style::TimeContext::Afternoon,
+        17..=21 => crate::memory::style::TimeContext::Evening,
+        _ => crate::memory::style::TimeContext::Night,
+    };
+    let context = crate::memory::style::StyleContext {
+        goal,
+        time,
+        state: crate::memory::style::StateContext::Any,
+    };
+    let existing = crate::memory::style::list_for_agent(tx, "owner").await?;
+    for (code, sign) in signals {
+        // Record contrary signals only against an already-tracked line so negative observations
+        // never create empty candidate rows for behaviors the person never favored.
+        if sign < 0
+            && !existing.iter().any(|line| {
+                line.kind == crate::memory::style::StyleKind::Behavior
+                    && line.behavior_code == Some(code)
+                    && line.context == context
+            })
+        {
+            continue;
+        }
+        crate::memory::style::record_behavior_evidence(
+            tx,
+            "owner",
+            turn.conversation,
+            &turn.message,
+            code,
+            context,
+            sign,
+            None,
+            None,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Who a user-role row is from. The owner's row is written only from an [`Input`], so every owner row keeps its client

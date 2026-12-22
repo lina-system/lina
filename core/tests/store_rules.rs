@@ -44,6 +44,8 @@ mod shared_rows;
 mod sources;
 #[path = "store_rules/stored_files.rs"]
 mod stored_files;
+#[path = "store_rules/style_lines.rs"]
+mod style_lines;
 mod support;
 #[path = "store_rules/vectors.rs"]
 mod vectors;
