@@ -46,11 +46,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "title": {"type": "string", "description": "A short title of the goal, as the person would name it"},
             "purpose": {"type": "string", "description": "Why the person wants the goal, in their terms, apart from the direction"},
             "direction": {"type": "string", "description": "The working direction for the goal's session: every requirement, preference and limit the person gave"},
+            "expected": {"type": "string", "description": "One concrete example of what done looks like, with real figures or names from the request"},
             "how": {"type": "string", "enum": how, "description": "The method of the request, by its key, as the kind tool lists them"},
             "what": {"type": "string", "enum": what, "description": "The target of the request, by its key. Leave it out when there is none."},
             "area": {"type": "string", "description": "One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox."},
             "follows": {"type": "string", "description": "The id of your done goal whose result this goal is to set right; work_list with done_days lists them. Leave it out otherwise."}
-        }, "title", "purpose", "direction", "how"),
+        }, "title", "purpose", "direction", "how", "expected"),
         Step::Goal,
         Some(BUDGET),
         |args| arg_str(args, "title").to_owned(),
@@ -60,6 +61,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             ensure!(!purpose.is_empty(), "goal_open needs a purpose: why the person wants it");
             let title = arg_str(&args, "title").trim();
             let direction = args["direction"].as_str().ok_or_else(|| err("goal_open needs a direction: what the person wants"))?;
+            let expected = arg_str(&args, "expected").trim();
+            ensure!(!expected.is_empty(), "goal_open needs an expected: one concrete example of what done looks like");
             ensure!(!title.is_empty(), "goal_open needs a title");
             let named = goals::GoalTitle::parse(title).map_err(|bucket| err(bucket.to_string()))?;
             let pair = pair(arg_str(&args, "how"), args["what"].as_str())?;
@@ -84,7 +87,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 }
                 ensure_no_internal_refs(tx, &ctx.agent, ctx.conv, None, &[("title", title)]).await?;
                 let item = Handed { title: named, direction, purpose: Some(purpose), area };
-                let id = handoff::hand(tx, &taker, item).await?;
+                let id = handoff::hand_with_expected(tx, &taker, item, expected).await?;
+                goals::record_from_expected(tx, id, expected, goals::CheckOrigin::Agent, None).await?;
                 goals::goal_playbook(tx, id, &pair, &[]).await?;
                 if let Some(closed) = closed {
                     goals::goal_follow(tx, id, closed).await?;

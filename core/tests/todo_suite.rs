@@ -683,7 +683,7 @@ async fn a_delayed_good_pass_after_a_lift_preserves_lifted_and_tells_the_next_fa
 }
 
 fn purpose_open() -> Reply {
-    let a = json!({"title": "Buy chairs", "purpose": "A place to sit", "direction": "의자를 산다.", "how": "proceed"});
+    let a = json!({"title": "Buy chairs", "purpose": "A place to sit", "direction": "의자를 산다.", "expected": "의자 하나 구매 완료.", "how": "proceed"});
     call("call_open", "goal_open", a)
 }
 fn task_fields(req: &Request) -> Value {
@@ -845,7 +845,7 @@ async fn a_planned_task_carries_the_needs_of_its_tool_s_row() {
             "kind": "other", "brief": "Render one.", "tool": GPU_TOOL, "skills": skills, "needs": needs,
         })
     };
-    let go = json!({"title": "Render a clip", "purpose": "A clip to watch", "direction": "Render it.", "how": "proceed"});
+    let go = json!({"title": "Render a clip", "purpose": "A clip to watch", "direction": "Render it.", "expected": "clip.md rendered.", "how": "proceed"});
     let add = json!({"add": [tk("Plain", &[], Value::Null), tk("Large", &["swarm"], json!({"memory": 1000}))]});
     let open_r = call("call_goal_open", "goal_open", go);
     let plan_r = call("call_plan", "plan", add);

@@ -350,7 +350,7 @@ async fn a_goal_opened_with_a_method_and_a_target_tells_its_session_the_whole_ha
     let (db, _s) = store("goal_owner_handoff").await;
     let open = json!({
         "title": "Check the handbook links", "purpose": "The handbook goes out next week",
-        "direction": HANDOFF, "how": "verify", "what": "document",
+        "direction": HANDOFF, "expected": "Broken link list covering every handbook page.", "how": "verify", "what": "document",
     });
     let m = Magpie::answering(move |req| match (session(req), tool_results_count(req)) {
         ("app", 0) => call("goal_open", open.clone()),

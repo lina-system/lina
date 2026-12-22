@@ -56,6 +56,7 @@ async fn style_correction_captures_candidate_adopts_through_gate_places_after_ru
             "title": "Check report",
             "purpose": "Verify quarterly numbers",
             "direction": "Review totals.",
+            "expected": "Quarterly totals verified.",
             "how": "proceed"
         }),
         says("Opened."),

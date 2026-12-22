@@ -707,6 +707,16 @@ async fn went_on(
     ))
 }
 
+async fn enter_due_checks(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
+    let zone = person_zone(store).await.unwrap_or_else(|e| {
+        store::report(&e);
+        "UTC".to_owned()
+    });
+    let start_hour = shared_or(store, async |tx| crate::settings::day_start_hour(tx).await).await;
+    let today = crate::day::person_day_in(now, &zone, start_hour);
+    super::dated_checks::dated_checks_due(store, today).await
+}
+
 pub async fn show_held(store: &Store, at: DateTime<Utc>) {
     // Idle ones go first so none takes a place under the day's ceiling.
     for (todo, keeper) in shared_or(store, async |tx| goals::todos_idle(tx).await).await {
@@ -841,8 +851,9 @@ pub(crate) async fn pass(
     // The core reads no pull request or comment yet: its forge client speaks git alone (lina#165).
     acts_settle(store, async |_| Seen::Unavailable).await;
     let now = SystemTime::now().into();
-    let went = go_ahead(store, now).await;
+    let mut went = go_ahead(store, now).await;
     show_held(store, now).await;
+    went.extend(enter_due_checks(store, now).await);
     crate::memory::channel_notice::channel_notices(store, now).await;
     super::proposals::open_pending_logged(store).await;
     let selected = store

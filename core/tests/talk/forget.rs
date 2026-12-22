@@ -2199,7 +2199,7 @@ async fn forget_in_alpha_rebuilds_running_beta_goal_waiting_on_tool() {
     let open_goal = call1(
         "call_open_goal_beta",
         "goal_open",
-        json!({"title": "Check reef", "purpose": "Verify notes", "direction": "Open notes", "how": "proceed"}),
+        json!({"title": "Check reef", "purpose": "Verify notes", "direction": "Open notes", "expected": "Reef notes checked.", "how": "proceed"}),
     );
     let r = rs! {
         ("app", open_goal),
@@ -2643,7 +2643,7 @@ async fn forget_in_alpha_revalidates_inflight_beta_goal_search_before_delivery()
     let open_goal = call1(
         "call_open_goal_beta_inflight",
         "goal_open",
-        json!({"title": "Check loft", "purpose": "Verify notes", "direction": "Search amber", "how": "proceed"}),
+        json!({"title": "Check loft", "purpose": "Verify notes", "direction": "Search amber", "expected": "Amber notes checked.", "how": "proceed"}),
     );
     let r = rs! {
         ("app", open_goal),
@@ -3214,7 +3214,7 @@ async fn goal_turns_reusing_call_id_keep_separate_page_open_bounds() {
     let open_goal = call1(
         "call_open_goal_reused",
         "goal_open",
-        json!({"title": "Check dock", "purpose": "Verify notes", "direction": "Open page", "how": "proceed"}),
+        json!({"title": "Check dock", "purpose": "Verify notes", "direction": "Open page", "expected": "Dock page checked.", "how": "proceed"}),
     );
     let r = rs! {
         ("app", open_goal),

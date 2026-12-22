@@ -26,7 +26,7 @@ const GOALS: [(&str, &str, Option<&str>, &[&str]); 3] = [
 ];
 
 fn open(title: &str, how: &str, what: Option<&str>) -> Value {
-    let mut args = json!({"title": title, "purpose": title, "direction": title, "how": how});
+    let mut args = json!({"title": title, "purpose": title, "direction": title, "expected": title, "how": how});
     if let Some(what) = what {
         args["what"] = json!(what);
     }

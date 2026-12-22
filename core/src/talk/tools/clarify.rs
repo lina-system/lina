@@ -166,4 +166,24 @@ mod tests {
         let ok = json!({"question": "Take the 400 pound lens quote?", "choices": ["Take it", "Decline"], "judgement": true, "reason": "It rests on the old lens being past repair; if not, 400 pounds are spent for nothing."});
         assert!(parse(&ok).is_ok());
     }
+
+    #[test]
+    fn ordinary_clarification_requires_recommend_and_supporting_reason() {
+        let no_rec = json!({"question": "Which day works?", "choices": ["Monday", "Friday"], "reason": "Monday is open."});
+        assert!(parse(&no_rec).unwrap_err().contains("recommend is needed"));
+        let no_reason = json!({"question": "Which day works?", "choices": ["Monday", "Friday"], "recommend": "Monday"});
+        assert!(
+            parse(&no_reason)
+                .unwrap_err()
+                .contains("non-empty `reason`")
+        );
+        let blank_reason = json!({"question": "Which day works?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "   "});
+        assert!(
+            parse(&blank_reason)
+                .unwrap_err()
+                .contains("non-empty `reason`")
+        );
+        let ok = json!({"question": "Which day works?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "The room booking calendar shows Monday open and Friday full."});
+        assert!(parse(&ok).is_ok());
+    }
 }

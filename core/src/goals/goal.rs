@@ -17,6 +17,9 @@ use crate::store::{AgentId, StoreError, Transaction};
 const OPEN: &str =
     "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, area, purpose)
     VALUES ($1, $2, $3, $4, $5, $6, $7)";
+const OPEN_EXPECTED: &str =
+    "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, area, purpose, expected)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
 const LINK: &str = "UPDATE goals.goals SET task_id = $2 WHERE goal_id = $1";
 const CLOSED: &str = "SELECT FROM goals.goals WHERE goal_id = $1 AND agent = $2 AND state = 'done'";
 const FOLLOW: &str = "UPDATE goals.goals SET follows = $2 WHERE goal_id = $1";
@@ -129,8 +132,9 @@ const LINE_SET: &str = "WITH g AS (UPDATE goals.goals SET line = $2 WHERE goal_i
          t AS (UPDATE goals.tasks SET line = $2 WHERE task_id = $1 RETURNING 'task', goal_id),
          w AS (UPDATE goals.todos SET line = $2 WHERE todo_id = $1 RETURNING 'todo', goal_id)
     SELECT * FROM g UNION ALL SELECT * FROM t UNION ALL SELECT * FROM w";
-const DECISION_ADD: &str = "INSERT INTO goals.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id, why, turn_id)
-    SELECT goal_id, agent, $2, $3, $4, $5, $6, $7, $8, $9 FROM goals.goals WHERE goal_id = $1";
+const DECISION_ADD_ID: &str = "INSERT INTO goals.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id, why, turn_id)
+    SELECT goal_id, agent, $2, $3, $4, $5, $6, $7, $8, $9 FROM goals.goals WHERE goal_id = $1
+    RETURNING decision_id";
 const DECISION_HELD: &str = "SELECT EXISTS (SELECT FROM goals.decisions
     WHERE goal_id = $1 AND origin = 'person' AND todo_id IS NULL AND message_id = $2 AND sentence = $3)";
 const WORK_PLAN: &str = "UPDATE goals.goals
@@ -187,22 +191,97 @@ pub async fn goal_open(
     area: Option<&str>,
     purpose: Option<&str>,
 ) -> Result<GoalId, StoreError> {
+    goal_open_with(
+        tx,
+        agent,
+        conversation,
+        title,
+        direction,
+        area,
+        purpose,
+        None,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches goal_open fields plus the required expected line stored atomically"
+)]
+pub(super) async fn goal_open_expected(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    title: &str,
+    direction: &str,
+    area: Option<&str>,
+    purpose: Option<&str>,
+    expected: &str,
+) -> Result<GoalId, StoreError> {
+    goal_open_with(
+        tx,
+        agent,
+        conversation,
+        title,
+        direction,
+        area,
+        purpose,
+        Some(expected),
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared insert helper keeping a single goal event when expected is supplied at open"
+)]
+async fn goal_open_with(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    title: &str,
+    direction: &str,
+    area: Option<&str>,
+    purpose: Option<&str>,
+    expected: Option<&str>,
+) -> Result<GoalId, StoreError> {
     lock(tx).await?;
     let goal = GoalId(Uuid::new_v4());
-    exec(
-        tx,
-        OPEN,
-        &[
-            &goal.0,
-            &agent.as_str(),
-            &conversation,
-            &title,
-            &direction,
-            &area,
-            &purpose,
-        ],
-    )
-    .await?;
+    match expected {
+        Some(expected) => {
+            exec(
+                tx,
+                OPEN_EXPECTED,
+                &[
+                    &goal.0,
+                    &agent.as_str(),
+                    &conversation,
+                    &title,
+                    &direction,
+                    &area,
+                    &purpose,
+                    &expected,
+                ],
+            )
+            .await?;
+        }
+        None => {
+            exec(
+                tx,
+                OPEN,
+                &[
+                    &goal.0,
+                    &agent.as_str(),
+                    &conversation,
+                    &title,
+                    &direction,
+                    &area,
+                    &purpose,
+                ],
+            )
+            .await?;
+        }
+    }
     if let Some(area) = area {
         remember(tx, area).await?;
     }
@@ -1071,6 +1150,16 @@ pub async fn decision_add(
     goal: GoalId,
     decision: Decision<'_>,
 ) -> Result<(), StoreError> {
+    decision_add_id(tx, goal, decision).await?;
+    Ok(())
+}
+
+/// Inserts a decision and returns its `decision_id`, or `None` if the same person decision was already held.
+pub async fn decision_add_id(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    decision: Decision<'_>,
+) -> Result<Option<i64>, StoreError> {
     let (sentence, data) = match decision.content {
         Content::Sentence(s) => (Some(s), None),
         Content::Data(d) => (None, Some(d)),
@@ -1080,25 +1169,27 @@ pub async fn decision_add(
         (decision.origin, decision.todo, decision.message, sentence)
         && query_col::<bool>(tx, DECISION_HELD, &[&goal.0, &message, &sentence]).await?
     {
-        return Ok(());
+        return Ok(None);
     }
-    exec(
-        tx,
-        DECISION_ADD,
-        &[
-            &goal.0,
-            &sentence,
-            &data,
-            &decision.origin.as_str(),
-            &decision.tier,
-            &decision.todo.map(|t| t.0),
-            &decision.message,
-            &decision.why,
-            &decision.turn,
-        ],
-    )
-    .await?;
-    emit(tx, Kind::Goal, goal.0, Some(goal.0)).await
+    let id: i64 = tx
+        .query_one(
+            DECISION_ADD_ID,
+            &[
+                &goal.0,
+                &sentence,
+                &data,
+                &decision.origin.as_str(),
+                &decision.tier,
+                &decision.todo.map(|t| t.0),
+                &decision.message,
+                &decision.why,
+                &decision.turn,
+            ],
+        )
+        .await?
+        .get(0);
+    emit(tx, Kind::Goal, goal.0, Some(goal.0)).await?;
+    Ok(Some(id))
 }
 
 #[cfg(test)]

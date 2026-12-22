@@ -2,6 +2,7 @@
 
 mod dates;
 
+use chrono::NaiveDate;
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -51,6 +52,50 @@ impl Held {
             Self::Whole(text)
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceDate {
+    pub source_id: i64,
+    pub published_on: Option<NaiveDate>,
+    pub period_end: Option<NaiveDate>,
+    pub read_on: NaiveDate,
+}
+
+impl SourceDate {
+    /// Returns the earliest explicit document date (period_end or published_on),
+    /// falling back to the UTC date when the source was read.
+    pub fn evidence_date(&self) -> NaiveDate {
+        match (self.published_on, self.period_end) {
+            (Some(p), Some(e)) => p.min(e),
+            (Some(p), None) => p,
+            (None, Some(e)) => e,
+            (None, None) => self.read_on,
+        }
+    }
+}
+
+/// Reads the authoritative dates of a live kept source belonging to the calling agent.
+pub async fn source_date(
+    tx: &Transaction<'_>,
+    source_id: i64,
+) -> Result<Option<SourceDate>, StoreError> {
+    const SQL: &str = "SELECT s.source_id, s.published_on::text, s.period_end::text,
+            (s.read_at AT TIME ZONE 'UTC')::date::text
+        FROM memory.sources AS s
+        WHERE s.source_id = $1
+          AND s.agent_id = public.lina_current_agent()
+          AND memory.source_is_live(s.source_id)";
+    let parse = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").expect("postgres date");
+    Ok(tx
+        .query_opt(SQL, &[&source_id])
+        .await?
+        .map(|row| SourceDate {
+            source_id: row.get(0),
+            published_on: row.get::<_, Option<&str>>(1).map(parse),
+            period_end: row.get::<_, Option<&str>>(2).map(parse),
+            read_on: parse(row.get(3)),
+        }))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

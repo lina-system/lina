@@ -60,6 +60,7 @@ pub(crate) async fn on_correction(
         None,
         done.get(3),
         done.get(4),
+        None,
     )
     .await?;
     tx.execute(STORED_AT, &[&goal.0]).await?;

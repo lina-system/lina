@@ -24,6 +24,7 @@ pub(crate) mod branch;
 pub(crate) mod cards;
 pub mod check;
 pub mod contract;
+pub mod dated_checks;
 pub mod deadline;
 pub mod delivery;
 pub mod drift;
@@ -208,6 +209,11 @@ pub use artifact::{
     artifacts_after, result_keepers,
 };
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
+pub use dated_checks::{
+    CheckDirection, CheckOrigin, CheckOutcome, DatedCheck, NewDatedCheck, ParsedCheck,
+    ReviewResult, dated_check_add, dated_check_goal, dated_check_review, dated_checks_due,
+    dated_checks_for_goal, parse_expected, record_from_expected,
+};
 pub use deadline::{
     Deadline, DeadlineError, DeadlineSpec, EditOrigin, MoveOutcome, Reminder, TaskDue,
 };
@@ -218,11 +224,11 @@ pub use evidence::{TodosChecked, todos_check};
 pub use goal::{
     AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin,
     PauseStatus, Renamed, StandaloneShellRun, StandaloneShellRunAttempt, Undone, decision_add,
-    goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done, goal_done_and_verified,
-    goal_done_by_person, goal_done_rechecked, goal_expect, goal_folders, goal_follow, goal_known,
-    goal_open, goal_pause, goal_rename, goal_rename_by_person, goal_resume, goal_set_work_plan,
-    goal_stop, goal_stop_at, goal_stop_with_reason, goal_undo_done, goal_wake, item_has_active_run,
-    line_set, standalone_shell_run, valid_area,
+    decision_add_id, goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done,
+    goal_done_and_verified, goal_done_by_person, goal_done_rechecked, goal_expect, goal_folders,
+    goal_follow, goal_known, goal_open, goal_pause, goal_rename, goal_rename_by_person,
+    goal_resume, goal_set_work_plan, goal_stop, goal_stop_at, goal_stop_with_reason,
+    goal_undo_done, goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
 };
 pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};

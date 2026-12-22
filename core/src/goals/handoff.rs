@@ -185,6 +185,29 @@ pub async fn hand(
         None,
         item.purpose,
         item.area,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn hand_with_expected(
+    tx: &Transaction<'_>,
+    to: &Taker,
+    item: Handed<'_>,
+    expected: &str,
+) -> Result<GoalId, StoreError> {
+    let title = item.title.as_str();
+    let (agent, row) = (&to.agent, &to.row);
+    session::open(
+        tx,
+        agent,
+        row,
+        title,
+        item.direction,
+        None,
+        item.purpose,
+        item.area,
+        Some(expected),
     )
     .await
 }
@@ -204,7 +227,18 @@ pub async fn hand_part(
     lock(tx).await?;
     tx.query_one(PART, &[&part.0, &agent.as_str()]).await?;
     let title = title.as_str();
-    session::open(tx, agent, row, title, direction, Some(part), None, None).await
+    session::open(
+        tx,
+        agent,
+        row,
+        title,
+        direction,
+        Some(part),
+        None,
+        None,
+        None,
+    )
+    .await
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
