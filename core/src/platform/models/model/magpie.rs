@@ -533,7 +533,7 @@ impl Magpie {
         session: HeaderValue,
         sent: &Arc<AtomicBool>,
     ) -> Result<Response, ModelError> {
-        let body = json!({
+        let mut body = json!({
             "model": request.model,
             "reasoning_effort": request.effort,
             "stream": true,
@@ -543,6 +543,10 @@ impl Magpie {
                 {"role": "user", "content": redact::stored(request.input)},
             ],
         });
+        // Constrain learning review output to a single valid JSON object (lina#157).
+        if matches!(request.purpose, Purpose::LearningReview { .. }) {
+            body["response_format"] = json!({"type": "json_object"});
+        }
         let body = body.to_string().into_bytes();
         let length = body.len();
         let sent = Arc::clone(sent);

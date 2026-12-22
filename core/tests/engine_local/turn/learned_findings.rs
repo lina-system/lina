@@ -225,6 +225,10 @@ async fn switch_on_delivers_finding_as_marked_data_only_in_notes_records_reads_a
         .as_str()
         .unwrap_or_else(|| panic!("missing external in search_ans: {search_ans}"));
     assert!(search_ext.contains(&finding_ref) && search_ext.contains("> &lt;/external-data>"));
+    assert!(
+        search_ext.contains(lina_core::memory::learn::findings::FINDINGS_NOTE),
+        "search returning a finding must include FINDINGS_NOTE: {search_ext}"
+    );
 
     let open_ans: Value =
         serde_json::from_str(c.answer("q_open")["text"].as_str().unwrap()).unwrap();
@@ -811,7 +815,12 @@ async fn full_multi_session_learning_loop_delivers_cites_and_never_revives_forgo
     };
     assert_eq!(rec.status, ReviewStatus::Kept);
     assert_eq!(rec.reason_code, "pattern_kept");
-    assert_eq!(review_magpie.requests().len(), 1);
+    let reqs = review_magpie.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(
+        reqs[0].body["response_format"],
+        json!({"type": "json_object"})
+    );
     assert_eq!(
         scalar::<i64>(&owner, "SELECT count(*) FROM learning.reviews", &[]).await,
         1

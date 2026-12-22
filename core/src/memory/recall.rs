@@ -112,7 +112,75 @@ impl Search<'_> {
                         text: item.text,
                     })
                     .collect();
-                quoted::block(&qs)
+                if qs.iter().any(|q| q.source.starts_with("finding:")) {
+                    if qs.iter().all(|q| q.source.starts_with("finding:")) {
+                        quoted::block_noted(crate::memory::learn::findings::FINDINGS_NOTE, &qs)
+                    } else {
+                        let note = format!(
+                            "{} {}",
+                            quoted::NOTE,
+                            crate::memory::learn::findings::FINDINGS_NOTE
+                        );
+                        quoted::block_noted(&note, &qs)
+                    }
+                } else {
+                    quoted::block(&qs)
+                }
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::learn::findings::FINDINGS_NOTE;
+
+    fn pack(hits: Vec<Hit<'_>>) -> Value {
+        let session = Session::default();
+        session
+            .begin()
+            .pack_with_refs(hits.into_iter(), 10, None, 32 * 1024)
+            .0
+    }
+
+    #[test]
+    fn pack_with_refs_selects_note_matching_quoted_hit_kinds() {
+        let outside_only = pack(vec![Hit::Outside(Quoted {
+            source: "msg:m1",
+            date: "2026-12-22T00:00:00Z",
+            origin: "mail",
+            text: "hello",
+        })]);
+        let ext = outside_only["external"].as_str().unwrap();
+        assert!(!ext.contains(FINDINGS_NOTE), "{ext}");
+        assert!(ext.contains("outside sources"), "{ext}");
+
+        let finding_only = pack(vec![Hit::Outside(Quoted {
+            source: "finding:00000000-0000-0000-0000-000000000001@v1",
+            date: "2026-12-22T00:00:00Z",
+            origin: "span:1; source:file:a",
+            text: "Summary: check totals",
+        })]);
+        let ext = finding_only["external"].as_str().unwrap();
+        assert!(ext.contains(FINDINGS_NOTE), "{ext}");
+        assert!(!ext.contains("outside sources"), "{ext}");
+
+        let mixed = pack(vec![
+            Hit::Outside(Quoted {
+                source: "msg:m1",
+                date: "2026-12-22T00:00:00Z",
+                origin: "mail",
+                text: "hello",
+            }),
+            Hit::Outside(Quoted {
+                source: "finding:00000000-0000-0000-0000-000000000001@v1",
+                date: "2026-12-22T00:00:00Z",
+                origin: "span:1; source:file:a",
+                text: "Summary: check totals",
+            }),
+        ]);
+        let ext = mixed["external"].as_str().unwrap();
+        assert!(ext.contains("outside sources"), "{ext}");
+        assert!(ext.contains(FINDINGS_NOTE), "{ext}");
     }
 }
