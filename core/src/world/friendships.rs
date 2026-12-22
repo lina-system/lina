@@ -549,6 +549,7 @@ pub async fn load_context_snapshot(
         held_lines,
         inner_text: None,
         sources: Vec::new(),
+        bond: None,
     });
     Ok(Snapshot {
         agent: agent.as_str().to_owned(),

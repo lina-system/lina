@@ -153,6 +153,18 @@ macro_rules! item_select {
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'purpose', t.purpose, 'done_when', t.done_when, 'after', t.after,
                     'branch_holder', t.branch_holder, 'repo', t.repo, 'branch_n', t.branch_n, 'branch_start', t.branch_start,
                     'branch_pushing', t.branch_pushing,
+                    'delivery_check', CASE WHEN t.needs -> 'at_delivery' = 'true'::jsonb AND t.needs ? 'delivery_check'
+                            AND t.needs #>> '{delivery_check,run_id}' = (
+                                SELECT r2.run_id::text FROM goals.runs r2
+                                WHERE r2.task_id = t.task_id AND r2.state IN ('proven', 'accepted')
+                                ORDER BY r2.state_at DESC, r2.attempt DESC LIMIT 1)
+                        THEN json_build_object(
+                            'run', t.needs #>> '{delivery_check,run_id}',
+                            'status', t.needs #>> '{delivery_check,status}',
+                            'last_observation', t.needs #> '{delivery_check,last_observation}',
+                            'last_observed_at', t.needs #> '{delivery_check,last_observed_at}',
+                            'attempted_at', t.needs #> '{delivery_check,attempted_at}',
+                            'reason', t.needs #> '{delivery_check,reason}') END,
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'mid_state', MID_STATE, 'cause', r.cause, 'line', RUN_LINE,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name, 'started_runtime', r.started_runtime,
@@ -825,6 +837,20 @@ pub async fn decision_belongs(
         .query_one(
             "SELECT EXISTS (SELECT FROM goals.decisions d JOIN goals.goals g USING (goal_id) WHERE d.decision_id = $1 AND g.agent = $2)",
             &[&decision_id, &agent.as_str()],
+        )
+        .await?
+        .get(0))
+}
+
+/// Returns whether `agent` currently has any open (non-done, non-stopped) goal.
+pub(crate) async fn has_running_goal(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT FROM goals.goals WHERE agent = $1 AND state NOT IN ('done', 'stopped'))",
+            &[&agent.as_str()],
         )
         .await?
         .get(0))

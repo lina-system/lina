@@ -36,7 +36,14 @@ fn reply() {
 }
 
 fn next_frame(lines: &mut impl Iterator<Item = String>) -> Option<Value> {
-    serde_json::from_str(&lines.next()?).ok()
+    let frame: Value = serde_json::from_str(&lines.next()?).ok()?;
+    // Acknowledge steering `say` frames per docs/core/engine.md so core's pump does not block waiting on `ack`.
+    if frame["type"] == "say"
+        && let Some(ack) = frame["ack"].as_str()
+    {
+        send(&json!({"type": "steered", "ack": ack}).to_string());
+    }
+    Some(frame)
 }
 
 /// Reads the core's frames while `until` holds of the calls still unanswered, and says whether the input lasted.

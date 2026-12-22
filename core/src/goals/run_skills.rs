@@ -101,14 +101,21 @@ impl Folder {
         role: &str,
         own: &Needs,
         tool: Option<&str>,
+        task: super::guidance::Task,
     ) -> Result<TaskNeeds, String> {
-        let kit = tool == Some(super::node_tools::ENGINE);
+        let engine = tool == Some(super::node_tools::ENGINE);
         let selected = self
             .gather(names, |_, text| {
-                kit || crate::skills::role_may_start(text, role)
+                engine || crate::skills::role_may_start(text, role)
             })
             .map_err(|error| error.to_string())?;
-        join(own, tool, &selected)
+        let mut needs = join(own, tool, &selected)?;
+        if engine && let Some(manifest) = super::kit::selected(task, names) {
+            needs.joined = needs.joined.with(&manifest.machine).map_err(|conflict| {
+                conflict.describe(&format!("the {} kit", manifest.kind.as_str()))
+            })?;
+        }
+        Ok(needs)
     }
 
     /// Breadth-first closure of `names` and their `related_skills`, checking `may_start` on every skill.
@@ -240,6 +247,8 @@ pub fn join(own: &Needs, tool: Option<&str>, skills: &Skills) -> Result<TaskNeed
         work_size: None,
         no_wake: false,
         paths: Vec::new(),
+        at_delivery: false,
+        delivery_check: None,
     })
 }
 
@@ -334,13 +343,49 @@ mod tests {
             "lead",
             &Needs::NONE,
             Some(crate::goals::node_tools::ENGINE),
+            crate::goals::guidance::Task::Code,
         );
         assert_eq!(
             engine.unwrap().skills.as_deref(),
             Some(library.version.as_str())
         );
-        let other = library.requirements(&arena, "lead", &Needs::NONE, Some("claude"));
+        let other = library.requirements(
+            &arena,
+            "lead",
+            &Needs::NONE,
+            Some("claude"),
+            crate::goals::guidance::Task::Code,
+        );
         assert!(other.unwrap_err().contains("arena"));
+    }
+
+    #[test]
+    fn engine_requirements_join_the_selected_kit_manifest_machine_needs() {
+        let library =
+            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills")).unwrap();
+        let transcribe = ["transcribe".to_owned()];
+        let joined = library
+            .requirements(
+                &transcribe,
+                "lead",
+                &Needs::NONE,
+                Some(crate::goals::node_tools::ENGINE),
+                crate::goals::guidance::Task::Other,
+            )
+            .unwrap();
+        assert_eq!(joined.joined.gpu_memory, Some(8000));
+        assert!(joined.joined.steady);
+        let generic = library
+            .requirements(
+                &["tdd".to_owned()],
+                "lead",
+                &Needs::NONE,
+                Some(crate::goals::node_tools::ENGINE),
+                crate::goals::guidance::Task::Other,
+            )
+            .unwrap();
+        assert_eq!(generic.joined.gpu_memory, None);
+        assert!(!generic.joined.steady);
     }
 
     #[test]

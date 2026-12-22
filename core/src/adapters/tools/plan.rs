@@ -1,6 +1,6 @@
 //! plan: adds/drops tasks, records decisions, and sets the goal's status line in one commit.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -112,6 +112,8 @@ struct Add {
     #[serde(default)]
     after: Vec<i32>,
     #[serde(default)]
+    waits_on: Option<Vec<String>>,
+    #[serde(default)]
     needs: Value,
     #[serde(default)]
     secrets: Vec<secrets::Entry>,
@@ -121,6 +123,8 @@ struct Add {
     outward: Vec<Outward>,
     #[serde(default)]
     paths: Vec<String>,
+    #[serde(default)]
+    at_delivery: bool,
 }
 
 #[derive(Deserialize)]
@@ -178,7 +182,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     let mut task = obj!({
                     "title": {"type": "string", "description": "A short title of the task"},
                     "purpose": {"type": "string", "description": "What the task is for, in the person's words, apart from the check in done_when"},
-                    "done_when": {"type": "string", "description": "A condition for review or one JSON check as text, e.g. {\"nonempty_files\":[\"report.md\"]} or {\"command\":{\"argv\":[\"make\",\"test\"],\"then\":[[\"make\",\"lint\"]],\"timeout_secs\":30}}. Put every additional check in then, one argument list per test proof in order. Omit then for one command. Optional stdout pattern applies to the first command. Also forge_checks (names), file (path, optional sha256 and json with field and value), or url (url, status, optional body pattern)."},
+                    "done_when": {"type": "string", "description": "A condition for review or one JSON check as text, e.g. {\"nonempty_files\":[\"report.md\"]} or {\"command\":{\"argv\":[\"make\",\"test\"],\"then\":[[\"make\",\"lint\"]],\"timeout_secs\":30}}. Put every additional check in then, one argument list per test proof in order. Omit then for one command. Optional stdout pattern applies to the first command. Also forge_checks (names), file (path, optional sha256 and json with field and value), url (url, status, optional body pattern), or all (2 to 4 file or url checks that must all pass)."},
                     "proof": {
                         "type": "array",
                         "minItems": 1,
@@ -194,11 +198,13 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable"},
                     "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                     "paths": {"type": "array", "items": {"type": "string"}, "description": "For a code task: the only files and folders, from the repository root, its branch may change, e.g. 'src/parser/' or 'docs/parser.md'; any when left out. A branch that changes another file, or moves one in or out of them, is rejected and comes back to you"},
+                    "at_delivery": {"type": "boolean", "description": "Only with a url done_when check on a direct task: set true when the page is mutable and promised to still match at goal delivery. Leave false or omitted for snapshots, files, commands, and receipts of earlier submissions."},
                     "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
                     "skills": {"type": "array", "items": {"type": "string"}, "description": "Only for an explicit multi-model request from the [LINA skills] index: arena, swarm or interrogate."},
                     "tool": {"type": "string", "description": "A machine tool the work needs, one a joined machine offers as proven, e.g. 'transcribe'; left out, the worker engine runs it. An outside coding app named here is replaced by the engine; an external agent ('omo', for long orchestration) runs as named, on a machine that enabled it, and only when named"},
                     "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after. Never an agent that handed this goal's work down to you, and a chain goes at most three hand-offs deep"},
                     "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
+                    "waits_on": {"type": "array", "items": {"type": "string"}, "description": "Held judgements this task waits on: the said text of an agent tier 3 decided entry (in this call or an earlier call on this goal) or a judgement to-do id. Pass [] only when this task does not depend on any judgement in this call; leave it out when unclear, and the task waits on every judgement this call opens or reuses."},
                     "needs": {
                         "type": "object",
                         "description": "What the machine that runs it must have; left out, any machine. Not on a handed part",
@@ -369,7 +375,8 @@ async fn change(
     let tried = attempts::earlier(tx, &goal.agent, ctx.turn, ctx.conv).await?;
     let mut kept = Vec::new();
     let mut fresh = Vec::with_capacity(add.len());
-    for task in add {
+    let mut fresh_waits = Vec::with_capacity(add.len());
+    for (task, raw) in add.iter().zip(&args.add) {
         let matched: Vec<i32> = kept
             .iter()
             .map(|k: &Value| k["n"].as_i64().unwrap_or_default() as i32)
@@ -382,7 +389,10 @@ async fn change(
         };
         match row {
             Some(r) => kept.push(json!({"n": r.get::<_, i32>(0), "title": r.get::<_, &str>(1), "state": r.get::<_, &str>(2)})),
-            None => fresh.push(task.clone()),
+            None => {
+                fresh.push(task.clone());
+                fresh_waits.push(raw.waits_on.as_deref());
+            }
         }
     }
     let add = fresh.as_slice();
@@ -501,6 +511,25 @@ async fn change(
             task.needs.instruction = Some(message);
         }
     }
+    let mut current_judgements: HashSet<&str> = HashSet::new();
+    let mut current_non_judgements: HashSet<&str> = HashSet::new();
+    for (d, msg) in args.decided.iter().zip(&cited) {
+        let said = d.said.trim();
+        if msg.is_none() && d.tier == 3 {
+            current_judgements.insert(said);
+        } else {
+            current_non_judgements.insert(said);
+        }
+    }
+    let resolved_existing = resolve_waits(
+        tx,
+        goal.id,
+        &fresh,
+        &fresh_waits,
+        &current_judgements,
+        &current_non_judgements,
+    )
+    .await?;
     let add = fresh.as_slice();
     let takers = takers(tx, goal.id, &goal.agent, add).await?;
     let mut ref_fields: Vec<(&str, &str)> = Vec::new();
@@ -559,6 +588,7 @@ async fn change(
     }
     let mut kept_decided = Vec::new();
     let mut grounds = Vec::new();
+    let mut grounds_by_said: HashMap<&str, Vec<TodoId>> = HashMap::new();
     // One turn may call plan more than once, so each call keys its to-dos apart.
     let call = Uuid::new_v4();
     for (i, (d, msg)) in args.decided.iter().zip(cited).enumerate() {
@@ -578,7 +608,9 @@ async fn change(
             if reuses_saved {
                 kept_decided.push(d.said.as_str());
                 for r in kept_ground {
-                    grounds.push(TodoId(r.get(0)));
+                    let todo = TodoId(r.get(0));
+                    grounds.push(todo);
+                    grounds_by_said.entry(d.said.trim()).or_default().push(todo);
                 }
                 continue;
             }
@@ -604,8 +636,8 @@ async fn change(
             },
         )
         .await?;
-        // A decision on the person's ground that they did not say is theirs to answer, and the tasks this call adds
-        // wait for that answer (lina#572).
+        // A decision on the person's ground that they did not say is theirs to answer; each task holds on the
+        // judgements it names in waits_on, on none for waits_on: [], or on all of this call's when omitted (lina#2171).
         if msg.is_none() && d.tier == 3 {
             let once = format!("ground:{}:{call}:{i}", ctx.turn);
             let new = NewTodo {
@@ -629,10 +661,31 @@ async fn change(
                 point::card(tx, chat, todo.0, None).await?;
             }
             grounds.push(todo);
+            grounds_by_said.entry(d.said.trim()).or_default().push(todo);
         }
     }
-    if !grounds.is_empty() {
-        goals::tasks_hold(tx, &added, &grounds).await?;
+    for (task, waits) in added.iter().zip(&fresh_waits) {
+        let mut hold = match waits {
+            None => grounds.clone(),
+            Some(refs) => {
+                let mut ids = Vec::new();
+                for raw in *refs {
+                    let key = raw.trim();
+                    if let Some(todos) = grounds_by_said
+                        .get(key)
+                        .or_else(|| resolved_existing.get(key))
+                    {
+                        ids.extend_from_slice(todos);
+                    }
+                }
+                ids
+            }
+        };
+        let mut seen = HashSet::new();
+        hold.retain(|id| seen.insert(id.0));
+        if !hold.is_empty() {
+            goals::tasks_hold(tx, &[*task], &hold).await?;
+        }
     }
     if let Some(line) = &args.line {
         goals::line_set(tx, goal.id.0, line).await?;
@@ -667,6 +720,46 @@ async fn change(
         });
     }
     Ok(out)
+}
+
+async fn resolve_waits<'a>(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    fresh: &[NewTask],
+    fresh_waits: &[Option<&'a [String]>],
+    current_judgements: &HashSet<&str>,
+    current_non_judgements: &HashSet<&str>,
+) -> Result<HashMap<&'a str, Vec<TodoId>>, ToolErr> {
+    let mut existing: HashMap<&'a str, Vec<TodoId>> = HashMap::new();
+    for (task, waits) in fresh.iter().zip(fresh_waits) {
+        let Some(refs) = *waits else { continue };
+        for raw in refs {
+            let key = raw.trim();
+            if current_judgements.contains(key) {
+                continue;
+            }
+            ensure!(
+                !current_non_judgements.contains(key),
+                format!(
+                    "waits_on of '{}' names '{key}', which opens no judgement to-do",
+                    task.title
+                )
+            );
+            if existing.contains_key(key) {
+                continue;
+            }
+            let found = goals::judgement_todos(tx, goal, key).await?;
+            ensure!(
+                !found.is_empty(),
+                format!(
+                    "waits_on of '{}' names unknown judgement '{key}' in this goal",
+                    task.title
+                )
+            );
+            existing.insert(key, found);
+        }
+    }
+    Ok(existing)
 }
 
 async fn takers<'a>(
@@ -756,6 +849,15 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
                     "For a code source, name the web material or uploaded file in what, e.g. 'web: release notes' or 'upload: rates.csv'. Remove local steps and skips from proof. The node checks them in the memo's Steps section.");
             }
         }
+        ensure!(
+            task.waits_on
+                .as_deref()
+                .is_none_or(|waits| waits.iter().all(|w| !w.trim().is_empty())),
+            format!(
+                "every waits_on entry of '{}' must name a held judgement",
+                task.title
+            )
+        );
         ensure!(matches!(task.kind, AddKind::Code) || !names_branch(&task.proof), format!("only a code task pushes a branch to prove, and '{}' is not one", task.title));
         ensure!(task.tool.as_deref() != Some("subagent"), format!("the task '{}' names the tool subagent, which no longer exists: for a short look-up, call the task tool in this goal session; for longer work, plan a run on a machine, leaving tool out or naming one of the proven tools", task.title));
         let bad_n = |m: String| err(format!("the needs of '{}': {m}", task.title));
@@ -795,10 +897,15 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
         if let Some(path) = task.paths.iter().find(|p| !in_repository(p)) {
             return Err(err(format!("a path of '{}' names a file or folder from the repository root, like src/ or docs/guide.md, and '{path}' does not", task.title)));
         }
+        if task.at_delivery {
+            ensure!(task.agent.is_none(), format!("the part '{}' is handed to an agent and takes no at_delivery check", task.title));
+            ensure!(matches!(condition, Some(goals::check::Condition::Url { .. })), format!("at_delivery for '{}' applies only to a url done_when check", task.title));
+        }
         let mut needs = goals::TaskNeeds::planned(needs, tool.as_deref()).map_err(bad_n)?;
         needs.replaces = task.replaces;
         needs.review_of = task.review_of;
         needs.paths = task.paths.clone();
+        needs.at_delivery = task.at_delivery;
         let mut skills = task.skills.clone();
         let kit = match task.kind {
             AddKind::Research => Some("research"),
@@ -816,6 +923,10 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
                     Ok(Some(goals::check::Condition::File { path, .. })) => {
                         !required.iter().any(|name| name == &path)
                     }
+                    Ok(Some(goals::check::Condition::All(items))) => items.iter().any(|item| {
+                        matches!(item, goals::check::Condition::File { path, .. }
+                            if !required.iter().any(|name| name == path))
+                    }),
                     _ => false,
                 };
                 ensure!(
@@ -876,8 +987,15 @@ fn join_skills(home: &Path, role: &str, add: &mut [NewTask]) -> Result<(), Value
                 TaskKind::Other { .. } => Task::Other,
             };
             worker::kit(folder, work, &t.skills).map_err(refused)?;
+            if work == Task::Other
+                && let Some(manifest) = worker::selected_kit(work, &t.skills)
+            {
+                let envs: Vec<&str> = t.secrets.iter().map(|e| e.env.as_str()).collect();
+                goals::kit::check_secrets(manifest, &envs)
+                    .map_err(|r| err(format!("the secrets of '{}': {r}", t.title)))?;
+            }
             t.needs = folder
-                .requirements(&t.skills, role, &t.needs.own, t.tool.as_deref())
+                .requirements(&t.skills, role, &t.needs.own, t.tool.as_deref(), work)
                 .map_err(|r| err(format!("the needs of '{}': {r}", t.title)))?
                 .with_metadata_from(&t.needs);
         } else if let Ok(folder) = &folder
@@ -1205,6 +1323,10 @@ mod tests {
             json!({"url":{"url":"https://example.org"}}),
             json!({"url":{"url":"https://example.org","status":200,"body":"["}}),
             json!({"url":{"url":"https://example.org","status":200,"body":"a*"}}),
+            json!({"all":[{"file":{"path":"a"}}]}),
+            json!({"all":[{"file":{"path":"../a"}},{"url":{"url":"https://example.org","status":200}}]}),
+            json!({"all":[{"file":{"path":"a"}},{"nonempty_files":["a"]}]}),
+            json!({"all":[{"file":{"path":"a"}},{"all":[{"file":{"path":"b"}},{"file":{"path":"c"}}]}]}),
         ] {
             let tasks_in: Vec<Add> = serde_json::from_value(json!([
                 task("Review the report"),
@@ -1213,6 +1335,11 @@ mod tests {
             .unwrap();
             assert!(tasks(&tasks_in).is_err(), "{invalid}");
         }
+        let valid: Vec<Add> = serde_json::from_value(json!([task(
+            r#"{"all":[{"file":{"path":"report.json","json":{"field":"ready","value":true}}},{"url":{"url":"https://example.org/status","status":200,"body":"ready"}}]}"#,
+        )]))
+        .unwrap();
+        assert!(tasks(&valid).is_ok());
     }
 
     #[test]

@@ -309,7 +309,14 @@ async fn stop_and_kill_preserve_stored_results_and_cut_running_commands() {
                     && text_of(&sent[3][sent[2].len()]) == "Half of an answer"
             );
         }
-        assert!(runs(&log) == 1 && states(&db).await == [("call_list".into(), "done".into())]);
+        assert!(
+            runs(&log) == 1
+                && states(&db).await
+                    == [
+                        ("call_list".into(), "done".into()),
+                        ("call_run".into(), "done".into()),
+                    ]
+        );
     }
     for (db_name, kill) in [("talk_stop_tools", false), ("talk_kill_tools", true)] {
         let cs = Reply::Calls(vec![holds("call_one", "one"), holds("call_other", "other")]);
@@ -342,18 +349,19 @@ async fn stop_and_kill_preserve_stored_results_and_cut_running_commands() {
             .iter()
             .map(|(r, _, c, id)| (r.as_str(), *c, id.as_deref()))
             .collect();
-        let closed: &[(&str, Option<i32>, Option<&str>)] = if kill {
-            &[]
-        } else {
-            &[
-                ("tool", None, Some("call_one")),
-                ("tool", None, Some("call_other")),
+        let closed = [
+            ("tool", None, Some("call_one")),
+            ("tool", None, Some("call_other")),
+        ];
+        assert_eq!(rows[..2], [("user", None, None), ("assistant", Some(2), None)]);
+        assert_eq!(rows[2..], closed);
+        let expected_state = if kill { "unknown" } else { "done" };
+        assert_eq!(
+            states(&db).await,
+            [
+                ("call_one".into(), expected_state.into()),
+                ("call_other".into(), expected_state.into()),
             ]
-        };
-        assert!(
-            rows[..2] == [("user", None, None), ("assistant", Some(2), None)]
-                && rows[2..] == *closed
-                && states(&db).await.is_empty()
         );
         let second = say(&core, "Second.").await;
         assert!(
@@ -362,7 +370,7 @@ async fn stop_and_kill_preserve_stored_results_and_cut_running_commands() {
         let sent = m.requests();
         assert!(sent.len() == 2 && res_ids(&sent[1].body) == ["call_one", "call_other"]);
         let told = if kill {
-            "outcome is unknown"
+            "outcome_unknown"
         } else {
             "[cancelled]"
         };

@@ -294,13 +294,8 @@ impl Handoff {
         };
         let (Json(proof), Json(outward)) = (row.get(5), row.get(6));
         let skills: Vec<String> = row.get(7);
-        let kit = if super::kit::research::asked(&skills) {
-            Some("research")
-        } else if super::kit::operations::asked(&skills) {
-            Some("operations")
-        } else {
-            None
-        };
+        let kit =
+            super::kit::selected(super::guidance::Task::Other, &skills).map(|m| m.kind.as_str());
         Ok(Handoff {
             kind,
             kit,
@@ -394,8 +389,13 @@ async fn report_missing(
         return Ok(missing(named, result.as_ref(), &uploaded, None));
     };
     let evidence = record::read(tx, run, spec).await?;
+    let batch: Vec<Observation<'_>> = match &evidence {
+        Evidence::ReadyAll(readings) => readings.iter().map(Observation::Node).collect(),
+        _ => Vec::new(),
+    };
     let node = match &evidence {
         Evidence::Ready(reading) => Some(Observation::Node(reading)),
+        Evidence::ReadyAll(_) => Some(Observation::All(&batch)),
         _ => None,
     };
     let checked = node.as_ref().map(|obs| (&condition, obs));
