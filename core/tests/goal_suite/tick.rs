@@ -4555,7 +4555,8 @@ async fn promised_report_on_conditional_routine_and_monitor_bypasses_quiet_outco
     .await;
     assert!(
         cond_msg.contains("do not call routine_no_update")
-            && !cond_msg.contains("If false, call routine_no_update"),
+            && !cond_msg.contains("If false, call routine_no_update")
+            && cond_msg.contains("Only if true:\nAlert on errors."),
         "{cond_msg}"
     );
     let quiet_res = s
@@ -4588,7 +4589,13 @@ async fn promised_report_on_conditional_routine_and_monitor_bypasses_quiet_outco
     .await;
     assert!(
         mon_msg.contains("do not call routine_no_update")
-            && mon_msg.contains("even if the threshold was not crossed"),
+            && mon_msg.contains("even if the threshold was not crossed")
+            && mon_msg.contains(
+                "If you cannot obtain a verified reading, call routine_report_failure and still report the failure instead of performing the action below."
+            )
+            && mon_msg.contains(
+                "Only if monitor_report_reading returns crossed: true (and not already_crossed):\nAlert the person."
+            ),
         "{mon_msg}"
     );
     let reading = s
@@ -4749,4 +4756,145 @@ async fn reenabling_notifications_drops_overdue_waiting_follow_up_and_keeps_futu
     )
     .await;
     assert_eq!(future_state_after, "pending");
+}
+
+#[tokio::test]
+async fn overdue_promised_report_on_expired_monitor_still_delivers_once_after_restart() {
+    use lina_core::scheduler::{self, EndRequest, ReadingOutcome};
+
+    let (db, s) = store("tick_expired_mon_promise").await;
+    let start = instant("2030-01-01T08:00:00Z");
+    let first_slot = instant("2030-01-01T08:30:00Z");
+    let promised = instant("2030-01-01T09:00:00Z");
+    let deadline = instant("2030-01-01T10:00:00Z");
+    let restart_at = instant("2030-01-01T11:00:00Z");
+
+    let expired_id = set(
+        &s,
+        "mon-expired-promise",
+        RoutineChange {
+            promised_report_at: Some(promised),
+            ..structured_monitor("*/30 * * * *", "UTC", deadline)
+        },
+        start,
+    )
+    .await;
+    let stopped_id = set(
+        &s,
+        "mon-stopped-promise",
+        RoutineChange {
+            promised_report_at: Some(promised),
+            ..structured_monitor("*/30 * * * *", "UTC", deadline)
+        },
+        start,
+    )
+    .await;
+    s.scoped(&alpha(), async |tx| {
+        scheduler::end_check(
+            tx,
+            &alpha(),
+            stopped_id,
+            EndRequest::UserStop {
+                note: Some("No longer needed"),
+            },
+        )
+        .await
+    })
+    .await
+    .unwrap()
+    .unwrap();
+
+    drop(s);
+    let s = Store::connect(&db.app_dsn(), 4).await.unwrap();
+
+    let batch = tick(&s, restart_at).await;
+    assert_eq!(batch.turns.len(), 1);
+
+    let (state, end_reason): (String, Option<String>) = row2(
+        &s,
+        "SELECT state, end_reason FROM public.routines WHERE routine_id = $1",
+        &[&expired_id.0],
+    )
+    .await;
+    assert_eq!(
+        (state.as_str(), end_reason.as_deref()),
+        ("ended", Some("deadline_expired"))
+    );
+    let (next_due, reported_at): (SystemTime, Option<SystemTime>) = row2(
+        &s,
+        "SELECT next_due, promised_reported_at FROM public.routines WHERE routine_id = $1",
+        &[&expired_id.0],
+    )
+    .await;
+    assert_eq!(DateTime::<Utc>::from(next_due), first_slot);
+    assert_eq!(reported_at.map(DateTime::<Utc>::from), Some(promised));
+
+    let (stopped_reason, stopped_reported): (Option<String>, Option<SystemTime>) = row2(
+        &s,
+        "SELECT end_reason, promised_reported_at FROM public.routines WHERE routine_id = $1",
+        &[&stopped_id.0],
+    )
+    .await;
+    assert_eq!(stopped_reason.as_deref(), Some("user_stopped"));
+    assert!(stopped_reported.is_none());
+    let stopped_fires: i64 = q1(
+        &s,
+        "SELECT count(*) FROM public.fires WHERE routine_id = $1",
+        &[&stopped_id.0],
+    )
+    .await;
+    assert_eq!(stopped_fires, 0);
+
+    let (fire_slot, missed): (SystemTime, i32) = row2(
+        &s,
+        "SELECT slot, missed FROM public.fires WHERE routine_id = $1",
+        &[&expired_id.0],
+    )
+    .await;
+    assert_eq!(DateTime::<Utc>::from(fire_slot), promised);
+    assert_eq!(missed, 0);
+
+    let (turn, conv): (Uuid, Uuid) = row2(
+        &s,
+        "SELECT f.turn_id, r.conversation_id FROM public.fires f JOIN public.routines r USING (routine_id) WHERE r.routine_id = $1",
+        &[&expired_id.0],
+    )
+    .await;
+    let reading = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::record_reading(
+                tx,
+                &alpha(),
+                conv,
+                turn,
+                100.0,
+                Some("Post-restart check"),
+                restart_at,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(reading, ReadingOutcome::Ended));
+    let quiet: bool = q1(
+        &s,
+        "SELECT quiet FROM public.fires WHERE routine_id = $1",
+        &[&expired_id.0],
+    )
+    .await;
+    assert!(!quiet);
+
+    assert!(
+        tick(&s, restart_at + TimeDelta::minutes(5))
+            .await
+            .turns
+            .is_empty()
+    );
+    let fires: i64 = q1(
+        &s,
+        "SELECT count(*) FROM public.fires WHERE routine_id = $1",
+        &[&expired_id.0],
+    )
+    .await;
+    assert_eq!(fires, 1);
 }

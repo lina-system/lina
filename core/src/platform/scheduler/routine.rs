@@ -70,9 +70,12 @@ const DUE: &str = "SELECT routine_id, keeper, conversation_id, kind, cron, zone,
               next_due <= $1
               OR (promised_report_at IS NOT NULL AND promised_reported_at IS NULL AND promised_report_at <= $1)
           ))
-          OR (kind = 'monitor' AND state = 'watching' AND monitor_deadline > $1 AND (
-              next_due <= $1
-              OR (promised_report_at IS NOT NULL AND promised_reported_at IS NULL AND promised_report_at <= $1)
+          OR (kind = 'monitor' AND (
+              (state = 'watching' AND monitor_deadline > $1 AND next_due <= $1)
+              OR (
+                  (state = 'watching' OR (state = 'ended' AND end_reason = 'deadline_expired'))
+                  AND promised_report_at IS NOT NULL AND promised_reported_at IS NULL AND promised_report_at <= $1
+              )
           ))
           OR (kind = 'follow_up' AND state = 'waiting' AND next_due <= $1)
       )
@@ -99,7 +102,10 @@ const CLAIM_PROMISED_ONLY: &str = "UPDATE public.routines
       AND promised_report_at <= $3
       AND (
           (kind = 'routine' AND state = 'on')
-          OR (kind = 'monitor' AND state = 'watching' AND monitor_deadline > $3)
+          OR (kind = 'monitor' AND (
+              state = 'watching'
+              OR (state = 'ended' AND end_reason = 'deadline_expired')
+          ))
       )";
 const CLAIM_WITH_PROMISED: &str = "UPDATE public.routines
     SET next_due = $3,
@@ -479,6 +485,7 @@ pub struct Due {
     pub target_id: Option<Uuid>,
     pub promised_report_at: Option<DateTime<Utc>>,
     pub promised_reported_at: Option<DateTime<Utc>>,
+    pub monitor_deadline: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -718,7 +725,7 @@ fn promised_instruction_for(
             let condition =
                 monitor_condition(spec.measure, spec.direction, spec.threshold, spec.unit);
             format!(
-                "Promised report due at {at} for '{name}'.\nMonitor check for: {}\nCondition: {condition}\nDeadline: {}\nRead the current value with your tools, then call monitor_report_reading with the numeric value (and an optional short note). Report the current status visibly in this conversation even if the threshold was not crossed or already crossed; do not call routine_no_update.\n{prompt}",
+                "Promised report due at {at} for '{name}'.\nMonitor check for: {}\nCondition: {condition}\nDeadline: {}\nRead the current value with your tools, then call monitor_report_reading with the numeric value (and an optional short note). If you cannot obtain a verified reading, call routine_report_failure and still report the failure instead of performing the action below. Report the current status visibly in this conversation even if the threshold was not crossed or already crossed; do not call routine_no_update. Only if monitor_report_reading returns crossed: true (and not already_crossed):\n{prompt}",
                 spec.reason,
                 spec.deadline.to_rfc3339()
             )
@@ -732,7 +739,7 @@ fn promised_instruction_for(
             } = split_monitor(without_builtin);
             match public_condition {
                 Some(condition) => format!(
-                    "Promised report due at {at} for '{name}'.\nCheck this condition: {condition}\nReport the current status visibly in this conversation even if the condition is false or nothing changed; do not call routine_no_update. If the check fails, call routine_report_failure and still report the failure.\n{action}"
+                    "Promised report due at {at} for '{name}'.\nCheck this condition: {condition}\nReport the current status visibly in this conversation even if the condition is false or nothing changed; do not call routine_no_update. If the check fails, call routine_report_failure and still report the failure. Only if true:\n{action}"
                 ),
                 None => format!(
                     "Promised report due at {at} for '{name}'.\nReport the current status visibly in this conversation even if nothing changed; do not call routine_no_update.\n{action}"
@@ -1683,6 +1690,7 @@ pub async fn routines_due(
             target_id: row.get(17),
             promised_report_at,
             promised_reported_at: row.get::<_, Option<SystemTime>>(20).map(Into::into),
+            monitor_deadline: row.get::<_, Option<SystemTime>>(15).map(Into::into),
         }
     })
     .await

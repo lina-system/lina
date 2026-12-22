@@ -54,7 +54,7 @@ pub async fn tick(store: &Store, now: DateTime<Utc>) -> Batch {
         let promised_due = d
             .promised_report_at
             .filter(|at| d.promised_reported_at.is_none() && *at <= now);
-        let slot_due = d.next_due <= now;
+        let slot_due = d.next_due <= now && d.monitor_deadline.is_none_or(|dl| dl > now);
         if let Some(promised_at) = promised_due {
             let fire = if slot_due {
                 let Some(cron) = d.cron.as_deref() else {
