@@ -34,6 +34,7 @@ mod goal;
 mod grounds;
 pub(crate) mod guidance;
 pub mod handoff;
+pub mod internal_refs;
 pub mod kit;
 pub mod lessons;
 pub mod node_tools;
@@ -63,6 +64,14 @@ pub mod spend;
 mod stall;
 mod todo;
 pub(crate) mod transfer;
+#[cfg(feature = "test-tools")]
+pub async fn test_transfer_finish(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    id: Uuid,
+) -> Result<(), StoreError> {
+    transfer::finish(tx, agent, id).await
+}
 pub mod verify;
 pub mod worker;
 
@@ -108,6 +117,9 @@ pub use goal::{
 };
 pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
+pub use internal_refs::{
+    FoundRef, RefKind, find_internal_refs, format_refusal, unspoken_internal_refs,
+};
 pub(crate) use outward::blocked_send;
 pub use outward::{OutwardAct, outward_begin, outward_begin_checked};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in, tasks_hold};
@@ -133,6 +145,7 @@ pub use run::{
     run_queue, run_read, run_refused, run_renew, run_take, run_unjoined, run_unstarted,
     run_verdict, run_waits, runs_recover_quiet, runs_running, runs_with_skills, task_needs_set,
 };
+pub use session::of_goal_for_share;
 pub use stall::{STALL, Stall, runs_stall};
 pub use todo::{
     Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenQuestion, OpenedBy, Prepared,

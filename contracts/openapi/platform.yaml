@@ -345,11 +345,23 @@ components:
       properties:
         id: {type: string, format: uuid}
         revision: {type: integer, format: int64, minimum: 1}
-        kind: {type: string, enum: [routine, monitor]}
+        kind: {type: string, enum: [routine, monitor, follow_up]}
         name: {type: string}
-        when: {type: string, description: 'Cron and time zone for a routine, or the condition checked by a monitor.'}
-        state: {type: string, enum: ['on', 'off']}
+        when: {type: string, description: 'Cron and time zone for a routine, the condition checked by a monitor, or the scheduled time and zone for a follow-up.'}
+        state: {type: string, enum: ['on', 'off', watching, crossed, ended, waiting, fired, dropped]}
         next_run: {type: integer, nullable: true}
+        reason: {type: string}
+        measure: {type: string}
+        direction: {type: string, enum: [above, below, at_least, at_most]}
+        threshold: {type: number}
+        unit: {type: string}
+        deadline: {type: integer}
+        crossed_at: {type: integer}
+        crossed_value: {type: number}
+        zone: {type: string}
+        target_kind: {type: string, enum: [goal, todo]}
+        target_id: {type: string, format: uuid}
+        decision: {type: string, enum: [fired, target_closed]}
         fires:
           type: array
           items:
@@ -358,6 +370,8 @@ components:
             properties:
               slot: {type: integer}
               missed: {type: integer}
+              gap_from: {type: integer}
+              gap_to: {type: integer}
               turn: {type: string, format: uuid, description: The turn this fire started. Omitted when the fire started no turn.}
               at: {type: integer}
               outcome:
@@ -367,6 +381,8 @@ components:
               reason:
                 type: string
                 description: The reported reason, the call that failed or had no result, or a generic turn failure. Only present for failed outcomes.
+              reading: {type: number}
+              crossed: {type: boolean}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     SourceError: {type: object, required: [source, message], properties: {source: {type: string, enum: [work, worker, devices, metrics, quota, hermes, magpie]}, message: {type: string}}}
     Errors: {type: array, items: {$ref: '#/components/schemas/SourceError'}}

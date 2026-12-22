@@ -286,6 +286,7 @@ impl Reducer {
             | Event::BackgroundDelivered(_)
             | Event::Settled { .. }
             | Event::Held
+            | Event::Steered { .. }
             | Event::Stopped => {}
         }
     }

@@ -64,6 +64,7 @@ impl ToolPackage {
                 "goal_set",
                 "open",
                 "plan",
+                "rule",
                 "search",
                 "todo_open",
                 "verify",
@@ -359,6 +360,8 @@ pub enum ToEngine {
         #[serde(skip_serializing_if = "Option::is_none")] notes: Option<String>,
         /// The turn this say opens may end with no words: the engine does not ask the model again for a reply.
         #[serde(skip_serializing_if = "std::ops::Not::not")] may_end_empty: bool,
+        /// When set on a steering `say`, the engine replies with `steered` carrying the same id once queued.
+        #[serde(skip_serializing_if = "Option::is_none")] ack: Option<uuid::Uuid>,
     },
     Stop,
     /// `false` drops image parts from this and all later requests of the session.
@@ -783,6 +786,7 @@ pub enum Admission {
 #[rustfmt::skip]
 pub enum FromEngine {
     Noted { note_id: uuid::Uuid, outcome: Admission },
+    Steered { ack: uuid::Uuid },
     Hello { version: u32, #[serde(default)] build: Option<String> },
     Line { line: String },
     Rewrite { from: u64, lines: Vec<String>, size: u64 },
@@ -830,8 +834,8 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 22] = [
-        "noted",
+    const KNOWN: [&str; 23] = [
+        "noted", "steered",
         "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
         "piece", "report_card", "usage", "read", "settled", "held", "subagent", "subagent_progress", "retry", "command_declared", "command_started", "detach_task", "background_delivered", "error",
     ];
@@ -896,6 +900,17 @@ mod tests {
     }
 
     #[test]
+    fn a_steering_say_carries_its_ack_and_steered_decodes() {
+        let ack: uuid::Uuid = "16d38cdc-50be-4cd8-b6bf-32768ca0e9a9".parse().unwrap();
+        let plain = serde_json::to_value(ToEngine::Say { text: "hi".into(), images: Vec::new(), when: When::Now, notes: None, may_end_empty: false, ack: None }).unwrap();
+        assert!(plain.get("ack").is_none());
+        let acked = serde_json::to_value(ToEngine::Say { text: "hi".into(), images: Vec::new(), when: When::Now, notes: None, may_end_empty: false, ack: Some(ack) }).unwrap();
+        assert_eq!(acked["ack"], "16d38cdc-50be-4cd8-b6bf-32768ca0e9a9");
+        let Ok(FromEngine::Steered { ack: got }) = decode(br#"{"type":"steered","ack":"16d38cdc-50be-4cd8-b6bf-32768ca0e9a9"}"#) else { panic!("steered"); };
+        assert_eq!(got, ack);
+    }
+
+    #[test]
     fn secrets_hidden_from_debug_and_ask_decodes() {
         let model = Model {
             id: "example-large".into(), api: "openai-completions".into(), base_url: "http://127.0.0.1:4000/v1".into(),
@@ -937,6 +952,7 @@ mod tests {
 
         let essential = |package: ToolPackage, names: &[&str]| names.iter().filter(|n| package.load_mode(n) == ToolLoadMode::Essential).count();
         assert_eq!(essential(ToolPackage::Conversation, &["clarify", "goal_open", "kind", "open", "remember", "search", "todo_open", "plan", "lina_open", "bash"]), 7);
+        assert_eq!(ToolPackage::Goal.load_mode("rule"), ToolLoadMode::Essential);
         assert_eq!(essential(ToolPackage::Goal, &["goal_set", "open", "plan", "search", "todo_open", "verify", "clarify", "remember", "lina_recall"]), 6);
         assert_eq!(essential(ToolPackage::Worker, &["lina_recall", "lina_open", "lina_act", "open", "search", "bash"]), 3);
     }

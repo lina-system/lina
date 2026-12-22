@@ -287,6 +287,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         check_script: None,
         condition: Some("Stock below 10"),
         on: None,
+        ..Default::default()
     };
     let (alpha, now) = (AgentId::new("alpha"), SystemTime::now().into());
     let yearly = cron::set(&store, &alpha, "yearly", ch, now)

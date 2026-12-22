@@ -19,6 +19,8 @@ const LIBRARY_NOTE: &str = "[LINA skills]\n\nThe library skills a worker is give
                             and no run is made. This list stands in for skills_list, \
                             which this session does not have.\n";
 const NOTE_DESCRIPTION: usize = 60;
+/// Scalar-character cap on the skills index note (all 107 bundled skills fit with headroom).
+pub const SKILLS_NOTE_CAP: usize = 10_000;
 const KEPT: &[&str] = &[
     "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "SHELL", "PWD",
 ];
@@ -327,13 +329,62 @@ fn frontmatter(text: &str) -> Option<Frontmatter> {
     serde_norway::from_str(&frontmatter_yaml(text)?).ok()
 }
 
+fn skills_omitted(count: usize) -> String {
+    if count == 1 {
+        "1 more skill does not fit here and is not shown.".to_owned()
+    } else {
+        format!("{count} more skills do not fit here and are not shown.")
+    }
+}
+
+/// Fits whole skill index lines inside [`SKILLS_NOTE_CAP`] scalar characters, leaving an omission
+/// line counted inside that same budget when any skill does not fit.
+pub fn fit_skills_note(prefix: &str, lines: &[String]) -> (String, usize, usize) {
+    if lines.is_empty() {
+        return (String::new(), 0, 0);
+    }
+    let all = format!("{prefix}{}", lines.join("\n"));
+    if all.chars().count() <= SKILLS_NOTE_CAP {
+        return (all, lines.len(), 0);
+    }
+    let max_tail = skills_omitted(lines.len()).chars().count() + 1;
+    let room = SKILLS_NOTE_CAP.saturating_sub(max_tail);
+    let mut size = prefix.chars().count();
+    let mut kept = 0usize;
+    let mut body = String::new();
+    for line in lines {
+        let sep = usize::from(kept > 0);
+        let next = size + sep + line.chars().count();
+        if next > room {
+            break;
+        }
+        if kept > 0 {
+            body.push('\n');
+        }
+        body.push_str(line);
+        size = next;
+        kept += 1;
+    }
+    let omitted = lines.len() - kept;
+    let tail = skills_omitted(omitted);
+    let rendered = if kept == 0 {
+        format!("{prefix}{tail}")
+    } else {
+        format!("{prefix}{body}\n{tail}")
+    };
+    (rendered, kept, omitted)
+}
+
 async fn insert_skills_note(
     transaction: &Transaction<'_>,
     turn: &Turn,
     prefix: &str,
     lines: Vec<String>,
 ) -> Result<(), StoreError> {
-    let content = format!("{prefix}{}", lines.join("\n"));
+    let (content, _, _) = fit_skills_note(prefix, &lines);
+    if content.is_empty() {
+        return Ok(());
+    }
     talk::insert_note(transaction, turn, &content, json!({"skills": true})).await
 }
 
@@ -355,6 +406,10 @@ pub async fn note(
         .filter(|l| !told.contains(l.as_str()))
         .collect();
     if fresh.is_empty() {
+        return Ok(());
+    }
+    let (_, kept, omitted) = fit_skills_note(NOTE, &fresh);
+    if kept == 0 && omitted > 0 && told.contains(skills_omitted(omitted).as_str()) {
         return Ok(());
     }
     insert_skills_note(transaction, turn, NOTE, fresh).await
