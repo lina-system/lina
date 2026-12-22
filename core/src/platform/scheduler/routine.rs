@@ -152,6 +152,9 @@ const SET_READING_CROSSED: &str = "UPDATE public.fires
 const SET_READING_ONLY: &str = "UPDATE public.fires
     SET reading_value = $3, reading_crossed = $4, reading_note = $5
     WHERE routine_id = $1 AND slot = $2 AND reading_value IS NULL";
+const FAIL_READING: &str = "UPDATE public.fires
+    SET outcome = 'failed', reason = $3
+    WHERE routine_id = $1 AND slot = $2 AND outcome IS NULL AND reading_value IS NULL";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoutineKind {
@@ -322,6 +325,10 @@ pub enum ReadingOutcome {
     AlreadyCrossed,
     AlreadyRecorded,
     AlreadyFailed,
+    FailedRead {
+        reason: String,
+    },
+    NoEvidence,
     Ended,
     Superseded,
     InvalidValue,
@@ -510,10 +517,17 @@ pub async fn routine_set(
         .as_ref()
         .and_then(|r| RoutineKind::parse(r.get::<_, &str>(0)));
     let stored_state = stored.as_ref().map(|r| r.get::<_, String>(4));
+    let stored_deadline = stored
+        .as_ref()
+        .and_then(|r| r.get::<_, Option<SystemTime>>(11))
+        .map(DateTime::<Utc>::from);
     if matches!(
         stored_state.as_deref(),
         Some("crossed" | "ended" | "fired" | "dropped")
-    ) {
+    ) || (stored_kind == Some(RoutineKind::Monitor)
+        && stored_state.as_deref() == Some("watching")
+        && stored_deadline.is_some_and(|dl| dl <= now))
+    {
         return Ok(Err(RoutineError::Closed));
     }
 
@@ -672,6 +686,9 @@ async fn set_monitor(
 ) -> Result<Result<RoutineId, RoutineError>, StoreError> {
     if has_follow_up_fields(&change) {
         return Ok(Err(RoutineError::KindChange));
+    }
+    if change.condition.is_some() {
+        return Ok(Err(RoutineError::Condition));
     }
     if change.on == Some(false) {
         return Ok(Err(RoutineError::State));
@@ -1294,6 +1311,19 @@ pub async fn record_reading(
 
     if fire_revision != Some(routine_revision) {
         return Ok(ReadingOutcome::Superseded);
+    }
+
+    match talk::lines::tool_evidence(tx, turn).await? {
+        talk::lines::ToolEvidence::Failed(reason) => {
+            if exec_hit(tx, FAIL_READING, &[&routine_id, &slot, &reason]).await? {
+                event(tx, routine_id).await?;
+            }
+            return Ok(ReadingOutcome::FailedRead { reason });
+        }
+        talk::lines::ToolEvidence::None if clean_note.is_none() => {
+            return Ok(ReadingOutcome::NoEvidence);
+        }
+        talk::lines::ToolEvidence::HasResult | talk::lines::ToolEvidence::None => {}
     }
 
     if !crossed {

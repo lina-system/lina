@@ -31,6 +31,28 @@ pub(crate) async fn display(
         .get(0))
 }
 
+async fn as_core<R>(
+    tx: &Transaction<'_>,
+    work: impl AsyncFnOnce() -> Result<R, StoreError>,
+) -> Result<R, StoreError> {
+    let was: Option<String> = tx
+        .query_one("SELECT current_setting('lina.agent_id', true)", &[])
+        .await?
+        .get(0);
+    tx.query_one("SELECT set_config('lina.agent_id', '', true)", &[])
+        .await?;
+    let done = work().await;
+    let put_back = tx
+        .query_one(
+            "SELECT set_config('lina.agent_id', $1, true)",
+            &[&was.unwrap_or_default()],
+        )
+        .await;
+    let done = done?;
+    put_back?;
+    Ok(done)
+}
+
 pub(crate) async fn finish(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -59,23 +81,45 @@ pub(crate) async fn finish(
     {
         tx.batch_execute("ROLLBACK TO take_goal").await?;
     } else {
-        let cards = tx
-            .query(
-                "SELECT w.todo_id FROM goals.todos w JOIN goals.goals g USING(goal_id)
-            WHERE g.conversation_id=$1 AND w.state='open' AND w.once_key LIKE 'outward:%'",
-                &[&conv],
-            )
-            .await?;
-        for card in cards {
-            super::todo_close(
-                tx,
-                super::TodoId(card.get(0)),
-                None,
-                super::EndedBy::Core,
-                Some("The goal changed hands. Ask again before acting."),
-            )
-            .await?;
-        }
+        // permissions.write_grants enforces keeper RLS and grants core (NULL) access across keepers;
+        // clear lina.agent_id only here so prior-keeper cards and untaken grants close atomically.
+        as_core(tx, async || {
+            let cards = tx
+                .query(
+                    "SELECT w.todo_id FROM goals.todos w JOIN goals.goals g USING(goal_id)
+                WHERE g.conversation_id=$1 AND w.state='open' AND w.once_key LIKE 'outward:%'",
+                    &[&conv],
+                )
+                .await?;
+            let tasks: Vec<Uuid> = tx
+                .query(
+                    "SELECT t.task_id FROM goals.tasks t JOIN goals.goals g USING(goal_id)
+                WHERE g.conversation_id=$1",
+                    &[&conv],
+                )
+                .await?
+                .into_iter()
+                .map(|r| r.get(0))
+                .collect();
+            let mut to_close: Vec<Uuid> = cards.into_iter().map(|c| c.get(0)).collect();
+            for todo in crate::permissions::write_grant::open_todos(tx, &tasks).await? {
+                if !to_close.contains(&todo) {
+                    to_close.push(todo);
+                }
+            }
+            for todo in to_close {
+                super::todo_close(
+                    tx,
+                    super::TodoId(todo),
+                    None,
+                    super::EndedBy::Core,
+                    Some("The goal changed hands. Ask again before acting."),
+                )
+                .await?;
+            }
+            crate::permissions::write_grant::revoke_untaken(tx, &tasks).await
+        })
+        .await?;
     }
     tx.batch_execute("RELEASE take_goal").await?;
     Ok(())
