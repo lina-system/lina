@@ -138,9 +138,12 @@ impl CheckedMail {
         if revision != d.revision {
             return Ok(());
         }
+        let Some(cron) = d.cron.as_deref() else {
+            return Ok(());
+        };
         let mut end = self.fire.slot;
         for _ in 0..=self.fire.missed {
-            let Some(start) = previous_slot(&d.cron, &d.zone, end) else {
+            let Some(start) = previous_slot(cron, &d.zone, end) else {
                 break;
             };
             let e = Expectation {

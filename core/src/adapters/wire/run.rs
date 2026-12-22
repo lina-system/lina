@@ -1116,6 +1116,7 @@ impl Run {
                 }
             }
             Event::Noted { .. }
+            | Event::Steered { .. }
             | Event::Unasked(_)
             | Event::ReportCard(_)
             | Event::Read(_)

@@ -49,6 +49,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core data report <file> [--before <report>]
        lina-core goals grade <set folder> <runs folder> <output folder>
        lina-core judge check --model <name> [--reasoning-effort <effort>] <set folder> <output folder>
+       lina-core korean eval <set file> [--private] [--json] [--output <file>]
        lina-core library impact <changed path>...
        lina-core library offer <kind of work> [<opened skill>...]
        lina-core library record <results file>
@@ -597,6 +598,54 @@ fn library(args: &[&str]) -> Result<(), Error> {
         }
         _ => return Err(Error::Usage),
     }
+    Ok(())
+}
+
+fn korean_eval(args: &[&str]) -> Result<(), Error> {
+    use lina_core::application::evaluation::korean;
+
+    let mut set_path: Option<&str> = None;
+    let mut private = false;
+    let mut json_out = false;
+    let mut output_path: Option<&str> = None;
+    let mut it = args.iter().copied();
+    while let Some(arg) = it.next() {
+        match arg {
+            "--private" => private = true,
+            "--json" => json_out = true,
+            "--output" => output_path = Some(it.next().ok_or(Error::Usage)?),
+            flag if flag.starts_with('-') => return Err(Error::Usage),
+            other if set_path.is_none() => set_path = Some(other),
+            _ => return Err(Error::Usage),
+        }
+    }
+    let path = Path::new(set_path.ok_or(Error::Usage)?);
+    let set = korean::load_set(path, private).map_err(Error::Storage)?;
+    let report = korean::evaluate_korean(&set);
+    let rendered = if private {
+        let rates = report.into_rates_only();
+        if json_out {
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(&rates).map_err(|e| Error::Storage(e.to_string()))?
+            )
+        } else {
+            korean::format_rates_markdown(&rates)
+        }
+    } else if json_out {
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&report).map_err(|e| Error::Storage(e.to_string()))?
+        )
+    } else {
+        korean::format_markdown(&report)
+    };
+    if let Some(out) = output_path {
+        let partial = format!("{out}.partial");
+        std::fs::write(&partial, &rendered)?;
+        std::fs::rename(&partial, out)?;
+    }
+    print!("{rendered}");
     Ok(())
 }
 
@@ -1365,6 +1414,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(people::propose(&mut owner).await?)
         }
         ["judge", "check", args @ ..] => judge_check(args).await,
+        ["korean", "eval", args @ ..] => korean_eval(args),
         ["library", args @ ..] => library(args),
         ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
         ["person", "show"] => person_show(&owner_client().await?).await,

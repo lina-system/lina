@@ -105,7 +105,8 @@ export function AutomationDetail({ agent, id }: { agent: string; id: string }) {
   const automation = store.get("automations", agent)?.automations.find((entry) => entry.id === id);
   const status = store.status("automations", agent);
   if (!automation || status !== "ok") return <div class="agent-work"><ReadState status={status} empty={W.notFound} /></div>;
-  const toggle = automation.state === "on" ? "pause" : "resume";
+  const toggle = automation.state === "on" ? "pause" : automation.state === "off" ? "resume" : null;
+  const canRun = automation.state === "on" || automation.state === "off" || automation.state === "watching";
   async function change(action: AutomationAction) {
     setRequest("pending");
     const result = await store.write((source) => source.changeAutomation(agent, id, action), { refresh: false });
@@ -118,8 +119,8 @@ export function AutomationDetail({ agent, id }: { agent: string; id: string }) {
         <Summary automation={automation} />
         {automation.next_run !== null && <span class="sub">{AUTOMATION.next}{SEP}{dateClock(automation.next_run)}</span>}
         <div class="automation-actions">
-          <button type="button" class={toggle === "resume" ? "is-filled" : undefined} disabled={request === "pending"} onClick={() => void change(toggle)}>{AUTOMATION[toggle]}</button>
-          <button type="button" disabled={request === "pending"} onClick={() => void change("run")}>{AUTOMATION.run}</button>
+          {toggle && <button type="button" class={toggle === "resume" ? "is-filled" : undefined} disabled={request === "pending"} onClick={() => void change(toggle)}>{AUTOMATION[toggle]}</button>}
+          {canRun && <button type="button" disabled={request === "pending"} onClick={() => void change("run")}>{AUTOMATION.run}</button>}
         </div>
         {request === "failed" && <span role="alert">{W.writeFailed}</span>}
       </section>

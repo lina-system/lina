@@ -65,6 +65,14 @@ pub(crate) fn kit_entries(kind: &str) -> impl Iterator<Item = &'static str> {
         .flat_map(|k| k.skills.entry.iter().map(crate::kits::Name::as_str))
 }
 
+/// The result artifacts declared by a bundled kit manifest.
+pub(crate) fn kit_artifacts(kind: &str) -> impl Iterator<Item = &'static str> {
+    crate::kits::bundled()
+        .iter()
+        .filter(move |k| k.kind.as_str() == kind)
+        .flat_map(|k| k.result.artifacts.iter().map(crate::kits::Name::as_str))
+}
+
 /// Default skills given to an `other` run beside those its task names.
 pub(crate) const OTHER_SKILLS: [&str; 2] = ["technical-writing", "principle-prove-it-works"];
 

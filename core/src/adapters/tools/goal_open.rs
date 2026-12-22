@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Ctx, Needs, Step, Tools, arg_str, err, refuse};
+use super::{Ctx, Needs, Step, Tools, arg_str, ensure_no_internal_refs, err, refuse};
 use crate::goals;
 use crate::goals::handoff::{self, Handed};
 use crate::goals::session;
@@ -82,6 +82,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     let known = goals::area_repos(tx).await?;
                     ensure!(known.iter().any(|one| one == area), unknown_area(area, &known));
                 }
+                ensure_no_internal_refs(tx, &ctx.agent, ctx.conv, None, &[("title", title)]).await?;
                 let item = Handed { title: named, direction, purpose: Some(purpose), area };
                 let id = handoff::hand(tx, &taker, item).await?;
                 goals::goal_playbook(tx, id, &pair, &[]).await?;

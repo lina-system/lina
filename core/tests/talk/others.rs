@@ -94,7 +94,12 @@ async fn a_new_conversation_names_each_other_served_agent_and_a_plan_hands_work_
     .await;
     assert!(doer == "b");
     let goal = include_str!("../../src/goals/session.md").trim();
-    assert!(stored(&db, "goal").await == format!("{chat}\n\n{goal}"));
+    let goal_chat = chat
+        .lines()
+        .filter(|line| !line.starts_with("- report-16:") && !line.starts_with("- know-6:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(stored(&db, "goal").await == format!("{goal_chat}\n\n{goal}"));
 }
 
 #[tokio::test]

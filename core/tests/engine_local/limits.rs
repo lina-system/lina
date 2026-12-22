@@ -65,6 +65,7 @@ async fn person_gets_the_next_reaped_place_ahead_of_queued_routines() {
             check_script: None,
             condition: None,
             on: None,
+            ..Default::default()
         };
         cron::set(&store, &AgentId::new(name), "weekly", routine, past)
             .await
