@@ -291,6 +291,44 @@ pub async fn read_cursor(
     Ok(row.map_or(0, |r| r.get(0)))
 }
 
+pub async fn list_rescan_message_ids(
+    tx: &Transaction<'_>,
+    person_id: &str,
+    up_to_message_id: i64,
+    after_message_id: i64,
+    limit: i64,
+) -> Result<Vec<i64>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT DISTINCT source_message_id
+             FROM memory.inner_deriver_jobs
+             WHERE person_id = $1
+               AND needs_rescan
+               AND source_message_id <= $2
+               AND source_message_id > $3
+             ORDER BY source_message_id ASC
+             LIMIT $4",
+            &[&person_id, &up_to_message_id, &after_message_id, &limit],
+        )
+        .await?;
+    Ok(rows.into_iter().map(|r| r.get(0)).collect())
+}
+
+pub async fn clear_rescan(
+    tx: &Transaction<'_>,
+    person_id: &str,
+    message_id: i64,
+    expected_revision: Option<&str>,
+) -> Result<bool, StoreError> {
+    let row = tx
+        .query_one(
+            "SELECT memory.clear_inner_deriver_rescan($1, $2, $3)",
+            &[&person_id, &message_id, &expected_revision],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
 pub async fn advance_cursor(
     tx: &Transaction<'_>,
     person_id: &str,

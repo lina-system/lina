@@ -171,6 +171,44 @@ pub(crate) async fn eligible_owner_messages_after(
     Ok(rows.into_iter().map(row_to_appraisal_candidate).collect())
 }
 
+/// Reads owner messages in `app` conversations matching `message_ids`, scoped to the calling
+/// agent and holder, so edited revisions behind the durable cursor can be rescanned.
+pub(crate) async fn owner_messages_by_ids(
+    tx: &Transaction<'_>,
+    message_ids: &[i64],
+) -> Result<Vec<AppraisalCandidate>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT m.message_id, m.uid, m.message_id::text || ':' || m.xmin::text,
+                    t.conversation_id, t.turn_id, t.state, m.speaker, coalesce(m.content, ''),
+                    coalesce(m.ts, m.observed_at), coalesce(m.native, '{}'::jsonb),
+                    EXISTS (
+                        SELECT 1 FROM talk.messages AS s
+                        WHERE s.turn_id = m.turn_id
+                          AND s.speaker = 'owner'
+                          AND (s.native ?| array['ref', 'answers', 'kind', 'digest', 'card',
+                                                 'routine', 'judgement', 'judgment', 'clean_turn',
+                                                 'urgent', 'money', 'irreversible'])
+                    )
+             FROM talk.messages AS m
+             JOIN talk.turns AS t ON t.turn_id = m.turn_id
+             JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
+             WHERE m.message_id = ANY($1)
+               AND m.agent_id = public.lina_current_agent()
+               AND m.holder = public.lina_current_person()
+               AND c.holder = public.lina_current_person()
+               AND c.kind = 'app'
+               AND m.role = 'user'
+               AND m.speaker = 'owner'
+               AND m.forgotten_at IS NULL
+               AND t.state IN ('queued', 'running', 'complete')
+             ORDER BY m.message_id ASC",
+            &[&message_ids],
+        )
+        .await?;
+    Ok(rows.into_iter().map(row_to_appraisal_candidate).collect())
+}
+
 /// Reads one live, completed `app` conversation message matching `expected_revision` under the
 /// calling agent and holder scope.
 pub(crate) async fn live_message_for_appraisal(

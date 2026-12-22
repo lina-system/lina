@@ -373,7 +373,8 @@ pub fn parse_and_validate_answer(
     })
 }
 
-/// Scans newly completed eligible owner messages after the durable cursor and enqueues them.
+/// Scans newly completed eligible owner messages after the durable cursor and rescans edited
+/// revisions behind the cursor whose prior job was withdrawn by a content-change trigger.
 pub async fn enqueue_new_owner_messages(
     store: &Store,
     agent: &AgentId,
@@ -384,7 +385,8 @@ pub async fn enqueue_new_owner_messages(
 ) -> Result<ScanOutcome, StoreError> {
     store
         .scoped(agent, async |tx| {
-            let mut cursor = inner_deriver::read_cursor(tx, person_id, stream).await?;
+            let prev_cursor = inner_deriver::read_cursor(tx, person_id, stream).await?;
+            let mut cursor = prev_cursor;
             let mut scan_after = cursor;
             let page_limit = config.scan_batch.max(1);
             let mut outcome = ScanOutcome {
@@ -415,33 +417,63 @@ pub async fn enqueue_new_owner_messages(
                         outcome.skipped_ineligible += 1;
                         continue;
                     }
-                    let occurred_at = DateTime::<Utc>::from(msg.occurred_at);
-                    let uid_root = msg.uid.split('#').next().unwrap_or(&msg.uid);
-                    let enq = inner_deriver::enqueue(
-                        tx,
-                        &NewDeriverJob {
-                            person_id: person_id.to_owned(),
-                            episode_key: format!("msg:{uid_root}"),
-                            source: InnerSource::Message {
-                                message_id: msg.message_id,
-                                revision: msg.revision,
-                            },
-                            event_kind: DeriverEventKind::Message,
-                            occurred_at,
-                            observed_on: occurred_at.date_naive(),
-                            due_at: now,
-                            max_attempts: config.max_attempts,
-                        },
-                    )
-                    .await?;
-                    if enq.inserted {
-                        outcome.enqueued += 1;
-                    } else {
-                        outcome.deduplicated += 1;
-                    }
+                    enqueue_candidate(tx, person_id, msg, now, config, &mut outcome).await?;
                 }
                 if fetched < page_limit as usize {
                     break;
+                }
+            }
+            if prev_cursor > 0 {
+                let mut rescan_after = 0i64;
+                loop {
+                    let ids = inner_deriver::list_rescan_message_ids(
+                        tx,
+                        person_id,
+                        prev_cursor,
+                        rescan_after,
+                        page_limit,
+                    )
+                    .await?;
+                    let fetched = ids.len();
+                    if fetched == 0 {
+                        break;
+                    }
+                    rescan_after = *ids.last().expect("non-empty batch");
+                    let by_id: BTreeMap<i64, records::AppraisalCandidate> =
+                        records::owner_messages_by_ids(tx, &ids)
+                            .await?
+                            .into_iter()
+                            .map(|m| (m.message_id, m))
+                            .collect();
+                    for message_id in ids {
+                        let Some(msg) = by_id.get(&message_id).cloned() else {
+                            inner_deriver::clear_rescan(tx, person_id, message_id, None).await?;
+                            continue;
+                        };
+                        if msg.turn_state != "complete" {
+                            continue;
+                        }
+                        outcome.scanned += 1;
+                        let is_routine = scheduler::is_routine_turn(tx, msg.turn_id).await?;
+                        if is_routine
+                            || msg.has_protected_sibling
+                            || is_excluded_native(&msg.native)
+                        {
+                            inner_deriver::clear_rescan(
+                                tx,
+                                person_id,
+                                message_id,
+                                Some(&msg.revision),
+                            )
+                            .await?;
+                            outcome.skipped_ineligible += 1;
+                            continue;
+                        }
+                        enqueue_candidate(tx, person_id, msg, now, config, &mut outcome).await?;
+                    }
+                    if fetched < page_limit as usize {
+                        break;
+                    }
                 }
             }
             if cursor > outcome.cursor {
@@ -451,6 +483,41 @@ pub async fn enqueue_new_owner_messages(
             Ok(outcome)
         })
         .await
+}
+
+async fn enqueue_candidate(
+    tx: &crate::store::Transaction<'_>,
+    person_id: &str,
+    msg: records::AppraisalCandidate,
+    now: DateTime<Utc>,
+    config: AppraisalConfig,
+    outcome: &mut ScanOutcome,
+) -> Result<(), StoreError> {
+    let occurred_at = DateTime::<Utc>::from(msg.occurred_at);
+    let uid_root = msg.uid.split('#').next().unwrap_or(&msg.uid);
+    let enq = inner_deriver::enqueue(
+        tx,
+        &NewDeriverJob {
+            person_id: person_id.to_owned(),
+            episode_key: format!("msg:{uid_root}"),
+            source: InnerSource::Message {
+                message_id: msg.message_id,
+                revision: msg.revision,
+            },
+            event_kind: DeriverEventKind::Message,
+            occurred_at,
+            observed_on: occurred_at.date_naive(),
+            due_at: now,
+            max_attempts: config.max_attempts,
+        },
+    )
+    .await?;
+    if enq.inserted {
+        outcome.enqueued += 1;
+    } else {
+        outcome.deduplicated += 1;
+    }
+    Ok(())
 }
 
 /// Enqueues a single event (message, goal ended, timer, or relayed observation) deduplicated by

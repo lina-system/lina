@@ -28,6 +28,7 @@
 --         memory.complete_inner_deriver_job(uuid, uuid, text, uuid, uuid, uuid, timestamptz),
 --         memory.claim_next_inner_deriver_job(text, timestamptz, integer),
 --         memory.advance_inner_deriver_cursor(text, text, bigint),
+--         memory.clear_inner_deriver_rescan(text, bigint, text),
 --         memory.enqueue_inner_deriver_job(text, text, text, bigint, text, uuid, text, text, timestamptz, date, timestamptz, integer);
 --     DROP TABLE memory.inner_deriver_timers,
 --         memory.inner_deriver_cursors,
@@ -87,6 +88,7 @@ CREATE TABLE memory.inner_deriver_jobs (
     created_note_id uuid,
     created_bond_entry_id uuid,
     explicitly_corrected boolean NOT NULL DEFAULT false,
+    needs_rescan boolean NOT NULL DEFAULT false,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     completed_at timestamptz,
@@ -122,7 +124,8 @@ CREATE TABLE memory.inner_deriver_jobs (
         state <> 'withdrawn'
         OR (created_note_id IS NULL AND created_bond_entry_id IS NULL AND last_error IS NULL)
     ),
-    CHECK (NOT explicitly_corrected OR state = 'withdrawn')
+    CHECK (NOT explicitly_corrected OR state = 'withdrawn'),
+    CHECK (NOT needs_rescan OR (state = 'withdrawn' AND source_kind = 'message' AND NOT explicitly_corrected))
 );
 
 -- Deduplicates repeated observations across sessions, relays, or restatements while allowing a
@@ -136,6 +139,9 @@ CREATE INDEX inner_deriver_jobs_due
 CREATE INDEX inner_deriver_jobs_message_source
     ON memory.inner_deriver_jobs (source_message_id)
     WHERE source_message_id IS NOT NULL;
+CREATE INDEX inner_deriver_jobs_needs_rescan
+    ON memory.inner_deriver_jobs (agent_id, person_id, holder, source_message_id)
+    WHERE needs_rescan;
 
 REVOKE ALL ON memory.inner_deriver_jobs FROM PUBLIC, lina_app;
 GRANT SELECT ON memory.inner_deriver_jobs TO lina_app;
@@ -273,6 +279,19 @@ BEGIN
             RETURN QUERY SELECT v_job_id, false;
             RETURN;
         END IF;
+        -- Clearing needs_rescan while holding FOR SHARE on talk.messages avoids swallowing a
+        -- concurrent edit, which will block until commit and then withdraw the new job.
+        IF p_event_kind = 'message' THEN
+            UPDATE memory.inner_deriver_jobs AS j
+            SET needs_rescan = false
+            WHERE j.agent_id = v_agent
+              AND j.person_id = v_person
+              AND j.holder = v_holder
+              AND j.source_kind = 'message'
+              AND j.source_message_id = p_source_message_id
+              AND j.event_kind = 'message'
+              AND j.needs_rescan;
+        END IF;
     ELSIF p_source_kind = 'goal' THEN
         IF p_source_goal_id IS NULL
            OR p_source_message_id IS NOT NULL OR p_source_revision IS NOT NULL
@@ -324,6 +343,44 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION memory.enqueue_inner_deriver_job(text, text, text, bigint, text, uuid, text, text, timestamptz, date, timestamptz, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.enqueue_inner_deriver_job(text, text, text, bigint, text, uuid, text, text, timestamptz, date, timestamptz, integer) TO lina_app;
+
+CREATE FUNCTION memory.clear_inner_deriver_rescan(
+    p_person_id text,
+    p_message_id bigint,
+    p_expected_revision text
+) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_agent text := public.lina_current_agent();
+    v_holder text := public.lina_current_person();
+    v_person text := coalesce(NULLIF(btrim(p_person_id), ''), 'owner');
+    v_rev text := NULLIF(btrim(p_expected_revision), '');
+BEGIN
+    IF v_agent IS NULL OR btrim(v_agent) = '' THEN
+        RAISE EXCEPTION 'agent context required to clear inner deriver rescan'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF v_holder IS NULL THEN
+        RAISE EXCEPTION 'active person holder required to clear inner deriver rescan'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF v_rev IS NOT NULL
+       AND NOT talk.lock_inner_message_source(v_agent, v_holder, p_message_id, v_rev)
+    THEN
+        RETURN false;
+    END IF;
+    UPDATE memory.inner_deriver_jobs AS j
+    SET needs_rescan = false
+    WHERE j.agent_id = v_agent
+      AND j.person_id = v_person
+      AND j.holder = v_holder
+      AND j.source_kind = 'message'
+      AND j.source_message_id = p_message_id
+      AND j.needs_rescan;
+    RETURN FOUND;
+END $$;
+REVOKE ALL ON FUNCTION memory.clear_inner_deriver_rescan(text, bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.clear_inner_deriver_rescan(text, bigint, text) TO lina_app;
 
 CREATE FUNCTION memory.advance_inner_deriver_cursor(
     p_person_id text,
@@ -920,10 +977,15 @@ BEGIN
         last_error = NULL,
         completed_at = NULL,
         explicitly_corrected = false,
+        needs_rescan = (event_kind = 'message'),
         withdrawn_at = v_at,
         updated_at = v_at
     WHERE source_message_id = p_message_id
-      AND (state <> 'withdrawn' OR explicitly_corrected);
+      AND (
+          state <> 'withdrawn'
+          OR explicitly_corrected
+          OR (event_kind = 'message' AND NOT needs_rescan)
+      );
     GET DIAGNOSTICS v_jobs = ROW_COUNT;
 
     UPDATE memory.inner_deriver_timers
@@ -998,13 +1060,14 @@ BEGIN
         last_error = NULL,
         completed_at = NULL,
         explicitly_corrected = true,
+        needs_rescan = false,
         withdrawn_at = v_at,
         updated_at = v_at
     WHERE agent_id = v_agent
       AND person_id = v_person
       AND holder = v_holder
       AND source_message_id = p_message_id
-      AND (state <> 'withdrawn' OR NOT explicitly_corrected);
+      AND (state <> 'withdrawn' OR NOT explicitly_corrected OR needs_rescan);
     GET DIAGNOSTICS v_jobs = ROW_COUNT;
 
     UPDATE memory.inner_deriver_timers

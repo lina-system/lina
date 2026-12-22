@@ -2270,4 +2270,160 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
     assert!(surviving_notes.iter().all(
         |n| !matches!(n.source, InnerSource::Message { message_id, .. } if message_id == h2_msg)
     ));
+
+    // 10. Content edit behind an already-advanced cursor (no pending turns) is rescanned once,
+    // while an explicit correction before rescan suppresses re-enqueue until another genuine edit.
+    let rescan_t = t0 + TimeDelta::hours(7);
+    let rescan_alpha = AgentId::new("rescan_alpha");
+    seed_agent(&owner, "rescan_alpha", "Calm helper.").await;
+    let rescan_conv = seed_conv(&owner, "rescan_alpha", "owner", "app").await;
+    let (r_msg, _, _) = seed_turn_and_msg(
+        &owner,
+        "rescan_alpha",
+        "owner",
+        rescan_conv,
+        "rs-1",
+        "complete",
+        "owner",
+        "Initial wording.",
+        json!({}),
+        rescan_t,
+    )
+    .await;
+    let r_scan1 = inner_deriver::enqueue_new_owner_messages(
+        &store,
+        &rescan_alpha,
+        OWNER_PERSON_ID,
+        "app",
+        rescan_t,
+        cfg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_scan1.enqueued, 1);
+    assert_eq!(r_scan1.cursor, r_msg);
+
+    let r_magpie = Magpie::start(vec![Reply::Stream(
+        vec![r#"{"kind":null,"felt":"calm","plain_unsaid":"Noted."}"#.into()],
+        Some(usage(0.0002)),
+    )]);
+    let r_client = mock_world_client(&r_magpie, store.clone());
+    assert!(matches!(
+        inner_deriver::run_once(
+            &store,
+            Some(&r_client),
+            &rescan_alpha,
+            OWNER_PERSON_ID,
+            rescan_t,
+            cfg,
+        )
+        .await
+        .unwrap(),
+        StepOutcome::Committed { .. }
+    ));
+
+    owner
+        .execute(
+            "UPDATE talk.messages SET content = 'Edited behind cursor.' WHERE message_id = $1",
+            &[&r_msg],
+        )
+        .await
+        .unwrap();
+    let r_scan2 = inner_deriver::enqueue_new_owner_messages(
+        &store,
+        &rescan_alpha,
+        OWNER_PERSON_ID,
+        "app",
+        rescan_t + TimeDelta::seconds(1),
+        cfg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_scan2.enqueued, 1);
+    assert_eq!(r_scan2.cursor, r_msg);
+    let r_rev2: String = owner
+        .query_one(
+            "SELECT message_id::text || ':' || xmin::text FROM talk.messages WHERE message_id = $1",
+            &[&r_msg],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let r_jobs = store
+        .scoped(&rescan_alpha, async |tx| {
+            deriver_store::list_jobs_for_person(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap();
+    let active_r = r_jobs
+        .iter()
+        .find(|j| j.state == JobState::Queued)
+        .expect("re-enqueued edited revision");
+    assert_eq!(
+        active_r.source,
+        InnerSource::Message {
+            message_id: r_msg,
+            revision: r_rev2,
+        }
+    );
+    let r_scan3 = inner_deriver::enqueue_new_owner_messages(
+        &store,
+        &rescan_alpha,
+        OWNER_PERSON_ID,
+        "app",
+        rescan_t + TimeDelta::seconds(2),
+        cfg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_scan3.enqueued, 0);
+
+    // Edit followed by explicit correction before rescan clears needs_rescan; a later edit unlocks it.
+    owner
+        .execute(
+            "UPDATE talk.messages SET content = 'Edited again.' WHERE message_id = $1",
+            &[&r_msg],
+        )
+        .await
+        .unwrap();
+    let corr_r = inner_deriver::withdraw_for_correction(
+        &store,
+        &rescan_alpha,
+        OWNER_PERSON_ID,
+        Some(CorrectionTarget::Message { message_id: r_msg }),
+        rescan_t + TimeDelta::seconds(3),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(corr_r, CorrectionOutcome::Withdrawn { .. }));
+    let r_scan4 = inner_deriver::enqueue_new_owner_messages(
+        &store,
+        &rescan_alpha,
+        OWNER_PERSON_ID,
+        "app",
+        rescan_t + TimeDelta::seconds(4),
+        cfg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_scan4.enqueued, 0);
+
+    owner
+        .execute(
+            "UPDATE talk.messages SET content = 'Edited after correction.' WHERE message_id = $1",
+            &[&r_msg],
+        )
+        .await
+        .unwrap();
+    let r_scan5 = inner_deriver::enqueue_new_owner_messages(
+        &store,
+        &rescan_alpha,
+        OWNER_PERSON_ID,
+        "app",
+        rescan_t + TimeDelta::seconds(5),
+        cfg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_scan5.enqueued, 1);
 }
