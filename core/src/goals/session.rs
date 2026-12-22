@@ -608,14 +608,25 @@ async fn digest(
     } else {
         crate::nodes::failing_for_tools(tx, &goal.agent, &planned).await?
     };
-    let earlier = match before_turn {
+    let recent: Vec<String> = match before_turn {
         Some(cutoff) => {
-            talk::history_entries_before(tx, &goal.agent, &goal.conversation.to_string(), cutoff)
-                .await?
+            let earlier = talk::history_entries_before(
+                tx,
+                &goal.agent,
+                &goal.conversation.to_string(),
+                cutoff,
+            )
+            .await?;
+            earlier[earlier.len().saturating_sub(EARLIER)..]
+                .iter()
+                .map(|e| format_earlier(&e.role, &e.content))
+                .collect()
         }
-        None => {
-            talk::history_entries(tx, &goal.agent, Some(&goal.conversation.to_string())).await?
-        }
+        None => talk::recent_history(tx, &goal.agent, goal.conversation, EARLIER)
+            .await?
+            .into_iter()
+            .map(|e| format_earlier(&e.role, &e.content))
+            .collect(),
     };
     let said = match before_turn {
         Some(cutoff) => said_rows(talk::said_for_turn(tx, &goal.agent, cutoff).await?),
@@ -702,16 +713,6 @@ async fn digest(
         "Limits used: {runs} of {} runs, {wakes} of {} wakes.",
         LIMITS.runs, LIMITS.wakes
     ));
-    let recent = earlier[earlier.len().saturating_sub(EARLIER)..]
-        .iter()
-        .map(|e| {
-            if e.role == "user" {
-                format!("- person: {}", talk::words(&e.content))
-            } else {
-                format!("- you: {}", e.content)
-            }
-        })
-        .collect();
     section(&mut lines, "Earlier in this conversation:", recent);
     section_bullets(&mut lines, "The person said about this goal:", &said);
     Ok(fit::digest(
@@ -1283,6 +1284,14 @@ fn gist(result: &str) -> Option<String> {
                 .find(|l| !l.is_empty())
                 .map(str::to_owned)
         })
+}
+
+fn format_earlier(role: &str, content: &str) -> String {
+    if role == "user" {
+        format!("- person: {}", talk::words(content))
+    } else {
+        format!("- you: {content}")
+    }
 }
 
 pub(crate) fn section(lines: &mut Vec<String>, heading: &str, items: Vec<String>) {

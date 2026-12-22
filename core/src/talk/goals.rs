@@ -14,7 +14,7 @@ use crate::memory::briefing;
 use crate::store::{AgentId, StoreError, Transaction};
 
 pub(crate) use super::history::{
-    entries as history_entries, entries_before as history_entries_before,
+    entries_before as history_entries_before, recent_entries as recent_history,
 };
 pub(crate) use super::input::Input;
 pub(crate) use super::point::card as point_card;
