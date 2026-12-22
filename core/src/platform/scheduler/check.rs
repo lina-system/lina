@@ -30,7 +30,8 @@ const RESOLVE: &str = "WITH decision AS MATERIALIZED (
     FROM decision d, public.routines r
     WHERE f.check_id = d.check_id AND f.dispatch = 'checking' AND r.routine_id = f.routine_id
     RETURNING f.routine_id, f.turn_id, r.conversation_id, r.kind, r.prompt, f.routine_revision,
-        r.monitor_reason, r.monitor_measure, r.monitor_direction, r.monitor_threshold, r.monitor_unit, r.monitor_deadline";
+        r.monitor_reason, r.monitor_measure, r.monitor_direction, r.monitor_threshold, r.monitor_unit, r.monitor_deadline,
+        r.name, r.stop_condition";
 
 #[derive(Clone)]
 pub struct Check {
@@ -174,7 +175,8 @@ async fn resolve(
                 }),
                 _ => None,
             };
-            let prompt = routine::instruction_for(kind, row.get(4), monitor);
+            let prompt =
+                routine::instruction_for(kind, row.get(12), row.get(4), monitor, row.get(13));
             talk::queue(
                 tx,
                 keeper,

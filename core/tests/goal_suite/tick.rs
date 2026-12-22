@@ -4216,23 +4216,42 @@ async fn closing_monthly_goal_keeps_routine_running_and_restart_after_disagreeme
         "on"
     );
 
-    // Restart and replay racing ticks after the disagreement: exactly one report for Jan.
+    // Restart and replay racing ticks after the disagreement: exactly one fire for Jan,
+    // and because stop_condition is configured on a built-in check, it wakes with both
+    // the built-in reading and the stop condition.
     drop(s);
     let s = Store::connect(&db.app_dsn(), 4).await.unwrap();
     race(&s, first_slot).await;
     drop(s);
     let s = Store::connect(&db.app_dsn(), 4).await.unwrap();
     race(&s, first_slot + TimeDelta::minutes(1)).await;
-    let report_prefix = format!("core:routine:{}:%", monthly_id.0);
     assert_eq!(
-        sq1::<i64>(
+        q1::<i64>(
             &s,
-            "alpha",
-            "SELECT count(*) FROM talk.messages WHERE conversation_id = $1 AND uid LIKE $2",
-            &[&conv.to_string(), &report_prefix],
+            "SELECT count(*) FROM public.fires WHERE routine_id = $1",
+            &[&monthly_id.0],
         )
         .await,
         1
+    );
+    let jan_turn: Uuid = q1(
+        &s,
+        "SELECT turn_id FROM public.fires WHERE routine_id = $1",
+        &[&monthly_id.0],
+    )
+    .await;
+    let jan_msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE conversation_id = $1 AND turn_id = $2 AND role = 'user'",
+        &[&conv.to_string(), &jan_turn],
+    )
+    .await;
+    assert!(
+        jan_msg.contains("Built-in check result: monthly-review: 0 open to-dos.")
+            && jan_msg.contains("Stop condition: Owner closes account")
+            && jan_msg.contains("stop_condition_met"),
+        "{jan_msg}"
     );
 
     // Stopping on a condition fails when the routine has no stop_condition or no evidence.
@@ -4277,11 +4296,10 @@ async fn closing_monthly_goal_keeps_routine_running_and_restart_after_disagreeme
     );
     tick(&s, second_slot).await;
     assert_eq!(
-        sq1::<i64>(
+        q1::<i64>(
             &s,
-            "alpha",
-            "SELECT count(*) FROM talk.messages WHERE conversation_id = $1 AND uid LIKE $2",
-            &[&conv.to_string(), &report_prefix],
+            "SELECT count(*) FROM public.fires WHERE routine_id = $1",
+            &[&monthly_id.0],
         )
         .await,
         1
@@ -4897,4 +4915,230 @@ async fn overdue_promised_report_on_expired_monitor_still_delivers_once_after_re
     )
     .await;
     assert_eq!(fires, 1);
+}
+
+#[tokio::test]
+async fn stop_condition_reaches_scheduled_promised_manual_and_scripted_turns() {
+    use lina_core::scheduler::{self, BuiltinCheck, Decision, ManualRun};
+
+    let (_db, s) = store("tick_stop_cond_exec").await;
+    let start = instant("2030-01-01T09:00:00Z");
+    let due = instant("2030-01-01T10:00:00Z");
+    let promised = instant("2030-01-01T09:30:00Z");
+
+    let plain_id = set(
+        &s,
+        "stop-plain",
+        RoutineChange {
+            cron: Some("0 10 * * *"),
+            zone: Some("UTC"),
+            prompt: Some("Check status."),
+            stop_condition: Some("Account closed"),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+    let promised_id = set(
+        &s,
+        "stop-promised",
+        RoutineChange {
+            cron: Some("0 12 * * *"),
+            zone: Some("UTC"),
+            prompt: Some("Check status."),
+            promised_report_at: Some(promised),
+            stop_condition: Some("Contract signed"),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+    let scripted_id = set(
+        &s,
+        "stop-scripted",
+        RoutineChange {
+            cron: Some("0 10 * * *"),
+            zone: Some("UTC"),
+            prompt: Some("Check status."),
+            check_script: Some("check-news"),
+            stop_condition: Some("Feed retired"),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+    let builtin_id = set(
+        &s,
+        "stop-builtin",
+        RoutineChange {
+            cron: Some("0 12 * * *"),
+            zone: Some("UTC"),
+            prompt: Some("Check open count."),
+            builtin_check: Some(Some(BuiltinCheck::Count)),
+            stop_condition: Some("Zero todos forever"),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+
+    let promised_batch = tick(&s, promised).await;
+    assert_eq!(promised_batch.turns.len(), 1);
+    let promised_turn: Uuid = q1(
+        &s,
+        "SELECT turn_id FROM public.fires WHERE routine_id = $1",
+        &[&promised_id.0],
+    )
+    .await;
+    let promised_msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user'",
+        &[&promised_turn],
+    )
+    .await;
+    assert!(
+        promised_msg.contains("Stop condition: Contract signed")
+            && promised_msg.contains("name=\"stop-promised\"")
+            && promised_msg.contains("stop_condition_met"),
+        "{promised_msg}"
+    );
+
+    let due_batch = tick(&s, due).await;
+    assert_eq!(due_batch.turns.len(), 1);
+    assert_eq!(due_batch.checks.len(), 1);
+    let plain_turn: Uuid = q1(
+        &s,
+        "SELECT turn_id FROM public.fires WHERE routine_id = $1",
+        &[&plain_id.0],
+    )
+    .await;
+    let plain_msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user'",
+        &[&plain_turn],
+    )
+    .await;
+    assert!(
+        plain_msg.contains("Stop condition: Account closed")
+            && plain_msg.contains("name=\"stop-plain\"")
+            && plain_msg.contains("stop_condition_met"),
+        "{plain_msg}"
+    );
+
+    let check = due_batch.checks.into_iter().next().unwrap();
+    assert!(check.finish(&s, Decision::Wake).await.unwrap().is_some());
+    let scripted_turn: Uuid = q1(
+        &s,
+        "SELECT turn_id FROM public.fires WHERE routine_id = $1",
+        &[&scripted_id.0],
+    )
+    .await;
+    let scripted_msg: String = sq1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'user'",
+        &[&scripted_turn],
+    )
+    .await;
+    assert!(
+        scripted_msg.contains("Stop condition: Feed retired")
+            && scripted_msg.contains("name=\"stop-scripted\"")
+            && scripted_msg.contains("stop_condition_met"),
+        "{scripted_msg}"
+    );
+
+    let manual = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::routine_run_or_report(tx, &alpha(), builtin_id, Uuid::new_v4(), due).await
+        })
+        .await
+        .unwrap();
+    let Some(ManualRun::Turn(_, manual_prompt)) = manual else {
+        panic!("expected manual turn for builtin routine with stop_condition");
+    };
+    assert!(
+        manual_prompt.contains("Built-in check result: stop-builtin: 0 open to-dos.")
+            && manual_prompt.contains("Stop condition: Zero todos forever")
+            && manual_prompt.contains("name=\"stop-builtin\"")
+            && manual_prompt.contains("stop_condition_met"),
+        "{manual_prompt}"
+    );
+}
+
+#[tokio::test]
+async fn late_monitor_reading_records_deadline_expired_and_preserves_promised_report() {
+    use lina_core::scheduler::{self, ReadingOutcome};
+
+    let (_db, s) = store("tick_late_reading_expire").await;
+    let start = instant("2030-01-01T08:00:00Z");
+    let first_slot = instant("2030-01-01T08:30:00Z");
+    let promised = instant("2030-01-01T09:00:00Z");
+    let deadline = instant("2030-01-01T10:00:00Z");
+    let late_read_at = instant("2030-01-01T10:05:00Z");
+
+    let mon_id = set(
+        &s,
+        "mon-late-reading",
+        RoutineChange {
+            promised_report_at: Some(promised),
+            ..structured_monitor("*/30 * * * *", "UTC", deadline)
+        },
+        start,
+    )
+    .await;
+
+    let initial = tick(&s, first_slot).await;
+    assert_eq!(initial.turns.len(), 1);
+    let (turn, conv): (Uuid, Uuid) = row2(
+        &s,
+        "SELECT f.turn_id, r.conversation_id FROM public.fires f JOIN public.routines r USING (routine_id) WHERE r.routine_id = $1",
+        &[&mon_id.0],
+    )
+    .await;
+
+    let reading = s
+        .scoped(&alpha(), async |tx| {
+            scheduler::record_reading(
+                tx,
+                &alpha(),
+                conv,
+                turn,
+                100.0,
+                Some("Delayed reading"),
+                late_read_at,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(reading, ReadingOutcome::Ended));
+
+    let (state, end_reason): (String, Option<String>) = row2(
+        &s,
+        "SELECT state, end_reason FROM public.routines WHERE routine_id = $1",
+        &[&mon_id.0],
+    )
+    .await;
+    assert_eq!(
+        (state.as_str(), end_reason.as_deref()),
+        ("ended", Some("deadline_expired"))
+    );
+
+    let after = tick(&s, late_read_at + TimeDelta::minutes(5)).await;
+    assert_eq!(after.turns.len(), 1);
+    let reported_at: Option<SystemTime> = q1(
+        &s,
+        "SELECT promised_reported_at FROM public.routines WHERE routine_id = $1",
+        &[&mon_id.0],
+    )
+    .await;
+    assert_eq!(reported_at.map(DateTime::<Utc>::from), Some(promised));
+    assert!(
+        tick(&s, late_read_at + TimeDelta::minutes(10))
+            .await
+            .turns
+            .is_empty()
+    );
 }

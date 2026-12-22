@@ -242,10 +242,19 @@ async fn fire_promised(
         gap_to: None,
         next_due: due.next_due,
     });
-    if let Some(check) = &due.builtin_check {
-        super::builtin::fire(tx, due, fire, check).await?;
-        return Ok(None);
-    }
+    let prompt = match &due.builtin_check {
+        Some(check) if due.stop_condition.is_none() => {
+            super::builtin::fire(tx, due, fire, check).await?;
+            return Ok(None);
+        }
+        Some(check) => {
+            let line =
+                super::builtin::evaluate(tx, &due.keeper, &due.name, check, &due.zone, fire.at)
+                    .await?;
+            format!("Built-in check result: {line}\n{}", due.promised_prompt)
+        }
+        None => due.promised_prompt.clone(),
+    };
     let turn = Uuid::new_v4();
     let gap_from = fire.gap_from.map(SystemTime::from);
     let gap_to = fire.gap_to.map(SystemTime::from);
@@ -271,7 +280,7 @@ async fn fire_promised(
             &row,
             due.conversation,
             turn,
-            Said::Core(Opener::Routine, &due.promised_prompt),
+            Said::Core(Opener::Routine, &prompt),
             Some(serde_json::json!({"promised_report": true})),
         )
         .await?,
@@ -291,10 +300,19 @@ async fn fire_once(
     if !super::routine::claim(tx, due, fire).await? {
         return Ok(None);
     }
-    if let Some(check) = &due.builtin_check {
-        super::builtin::fire(tx, due, fire, check).await?;
-        return Ok(None);
-    }
+    let prompt = match &due.builtin_check {
+        Some(check) if due.stop_condition.is_none() => {
+            super::builtin::fire(tx, due, fire, check).await?;
+            return Ok(None);
+        }
+        Some(check) => {
+            let line =
+                super::builtin::evaluate(tx, &due.keeper, &due.name, check, &due.zone, fire.at)
+                    .await?;
+            format!("Built-in check result: {line}\n{}", due.prompt)
+        }
+        None => due.prompt.clone(),
+    };
     if let Some(name) = &due.check_script {
         return Ok(Some(Dispatch::Check(Box::new(
             Check::claim(tx, due, fire, name).await?,
@@ -325,7 +343,7 @@ async fn fire_once(
             &row,
             due.conversation,
             turn,
-            Said::Core(Opener::Routine, &due.prompt),
+            Said::Core(Opener::Routine, &prompt),
             None,
         )
         .await?,

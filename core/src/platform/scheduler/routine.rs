@@ -62,7 +62,7 @@ const DUE: &str = "SELECT routine_id, keeper, conversation_id, kind, cron, zone,
         check_script, routine_revision,
         monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline,
         follow_up_target_kind, follow_up_target_id, name,
-        promised_report_at, promised_reported_at
+        promised_report_at, promised_reported_at, stop_condition
     FROM public.routines
     WHERE job IS NULL
       AND (
@@ -184,7 +184,8 @@ const FOLLOW_UP_GATE: &str = "SELECT r.state, r.follow_up_decision, r.routine_re
     WHERE r.routine_id = $1 AND r.kind = 'follow_up'";
 const RUN: &str = "WITH live AS (
         SELECT routine_id, conversation_id, kind, prompt, routine_revision, name, zone,
-               monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline
+               monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline,
+               stop_condition
         FROM public.routines
         WHERE routine_id = $1 AND keeper = $2
           AND (
@@ -198,10 +199,11 @@ const RUN: &str = "WITH live AS (
                CASE WHEN kind = 'monitor' THEN routine_revision END
         FROM live)
     SELECT conversation_id, kind, prompt,
-           monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline
+           monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline,
+           name, zone, stop_condition
     FROM live";
 const RUN_BUILTIN_LOOKUP: &str =
-    "SELECT routine_id, conversation_id, name, zone, prompt, routine_revision
+    "SELECT routine_id, conversation_id, name, zone, prompt, routine_revision, stop_condition
     FROM public.routines
     WHERE routine_id = $1 AND keeper = $2 AND kind = 'routine' AND state IN ('on', 'off')";
 const RUN_BUILTIN_FIRE: &str = "INSERT INTO public.fires
@@ -244,6 +246,10 @@ const UNDO_LOOKUP: &str =
 const END_ONE_MONITOR: &str = "UPDATE public.routines
     SET state = 'ended', state_at = now(), routine_revision = routine_revision + 1,
         end_reason = 'user_stopped', ended_at = now(), external_wait_reason = NULL
+    WHERE routine_id = $1 AND kind = 'monitor' AND state = 'watching'";
+const EXPIRE_ONE_MONITOR: &str = "UPDATE public.routines
+    SET state = 'ended', state_at = now(), routine_revision = routine_revision + 1,
+        end_reason = 'deadline_expired', ended_at = now(), external_wait_reason = NULL
     WHERE routine_id = $1 AND kind = 'monitor' AND state = 'watching'";
 const CROSS_MONITOR: &str = "UPDATE public.routines
     SET state = 'crossed', state_at = now(), routine_revision = routine_revision + 1,
@@ -486,6 +492,7 @@ pub struct Due {
     pub promised_report_at: Option<DateTime<Utc>>,
     pub promised_reported_at: Option<DateTime<Utc>>,
     pub monitor_deadline: Option<DateTime<Utc>>,
+    pub stop_condition: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -698,14 +705,31 @@ pub(super) fn instruction(prompt: &str) -> String {
     }
 }
 
+fn append_stop_condition(prompt: String, name: &str, stop_condition: Option<&str>) -> String {
+    match stop_condition {
+        Some(cond) => {
+            let quoted_name = serde_json::to_string(name).unwrap_or_else(|_| format!("{name:?}"));
+            format!(
+                "{prompt}\nStop condition: {cond}\nIf this stop condition is met, call routine_set with name={quoted_name}, end_reason=\"stop_condition_met\", and end_evidence explaining what satisfied it."
+            )
+        }
+        None => prompt,
+    }
+}
+
 pub(super) fn instruction_for(
     kind: RoutineKind,
+    name: &str,
     prompt: &str,
     monitor: Option<MonitorSpec<'_>>,
+    stop_condition: Option<&str>,
 ) -> String {
     match (kind, monitor) {
         (RoutineKind::Monitor, Some(spec)) => monitor_instruction(spec, prompt),
         (RoutineKind::FollowUp, _) => prompt.to_owned(),
+        (RoutineKind::Routine, _) => {
+            append_stop_condition(instruction(prompt), name, stop_condition)
+        }
         _ => instruction(prompt),
     }
 }
@@ -716,6 +740,7 @@ fn promised_instruction_for(
     promised_at: Option<DateTime<Utc>>,
     prompt: &str,
     monitor: Option<&MonitorSpec<'_>>,
+    stop_condition: Option<&str>,
 ) -> String {
     let at = promised_at
         .map(|dt| dt.to_rfc3339())
@@ -737,14 +762,15 @@ fn promised_instruction_for(
                 public_condition,
                 private_action: action,
             } = split_monitor(without_builtin);
-            match public_condition {
+            let base = match public_condition {
                 Some(condition) => format!(
                     "Promised report due at {at} for '{name}'.\nCheck this condition: {condition}\nReport the current status visibly in this conversation even if the condition is false or nothing changed; do not call routine_no_update. If the check fails, call routine_report_failure and still report the failure. Only if true:\n{action}"
                 ),
                 None => format!(
                     "Promised report due at {at} for '{name}'.\nReport the current status visibly in this conversation even if nothing changed; do not call routine_no_update.\n{action}"
                 ),
-            }
+            };
+            append_stop_condition(base, name, stop_condition)
         }
     }
 }
@@ -1670,17 +1696,24 @@ pub async fn routines_due(
         let (builtin_check, body) = builtin::split(raw_prompt);
         let promised_report_at = row.get::<_, Option<SystemTime>>(19).map(Into::into);
         let name: String = row.get(18);
-        let promised_prompt =
-            promised_instruction_for(kind, &name, promised_report_at, body, monitor.as_ref());
+        let stop_condition: Option<String> = row.get(21);
+        let promised_prompt = promised_instruction_for(
+            kind,
+            &name,
+            promised_report_at,
+            body,
+            monitor.as_ref(),
+            stop_condition.as_deref(),
+        );
         Due {
             routine: RoutineId(row.get(0)),
             keeper: AgentId::new(row.get::<_, String>(1)),
             conversation: row.get(2),
+            prompt: instruction_for(kind, &name, body, monitor, stop_condition.as_deref()),
             name,
             kind,
             cron: row.get(4),
             zone: row.get(5),
-            prompt: instruction_for(kind, body, monitor),
             promised_prompt,
             next_due: row.get::<_, SystemTime>(7).into(),
             check_script: row.get(8),
@@ -1691,6 +1724,7 @@ pub async fn routines_due(
             promised_report_at,
             promised_reported_at: row.get::<_, Option<SystemTime>>(20).map(Into::into),
             monitor_deadline: row.get::<_, Option<SystemTime>>(15).map(Into::into),
+            stop_condition,
         }
     })
     .await
@@ -2096,6 +2130,7 @@ pub async fn routine_run_or_report(
     if let Some(row) = tx
         .query_opt(RUN_BUILTIN_LOOKUP, &[&id.0, &keeper.as_str()])
         .await?
+        && row.get::<_, Option<&str>>(6).is_none()
         && let (Some(check), _) = builtin::split(row.get::<_, &str>(4))
     {
         let routine_id: Uuid = row.get(0);
@@ -2125,6 +2160,10 @@ pub async fn routine_run_or_report(
     event(tx, id.0).await?;
     let kind = RoutineKind::parse(row.get::<_, &str>(1)).unwrap_or(RoutineKind::Routine);
     let raw_prompt: &str = row.get(2);
+    let name: &str = row.get(9);
+    let zone: &str = row.get(10);
+    let stop_condition: Option<&str> = row.get(11);
+    let (builtin_check, body) = builtin::split(raw_prompt);
     let monitor = match (
         row.get::<_, Option<&str>>(3),
         row.get::<_, Option<&str>>(4),
@@ -2150,10 +2189,12 @@ pub async fn routine_run_or_report(
         }),
         _ => None,
     };
-    Ok(Some(ManualRun::Turn(
-        row.get(0),
-        instruction_for(kind, raw_prompt, monitor),
-    )))
+    let mut prompt = instruction_for(kind, name, body, monitor, stop_condition);
+    if let Some(check) = builtin_check {
+        let line = builtin::evaluate(tx, keeper, name, &check, zone, now).await?;
+        prompt = format!("Built-in check result: {line}\n{prompt}");
+    }
+    Ok(Some(ManualRun::Turn(row.get(0), prompt)))
 }
 
 /// Records a verified numeric reading for a structured monitor check turn (lina#148).
@@ -2207,7 +2248,7 @@ pub async fn record_reading(
 
     if state == "ended" || deadline <= now {
         if state == "watching" {
-            exec(tx, END_ONE_MONITOR, &[&routine_id]).await?;
+            exec(tx, EXPIRE_ONE_MONITOR, &[&routine_id]).await?;
             exec(tx, CANCEL, &[&routine_id]).await?;
         }
         exec(
