@@ -38,8 +38,9 @@ fn strip_quoted_lines(text: &str) -> String {
 }
 
 /// Returns byte `(start, end)` spans of trimmed whole sentences within `text`.
-/// Splits on line breaks and on `.`, `!`, `?`, `。`, `！`, `？`, `…` when followed by whitespace
-/// or end-of-text so decimals (`3.5`) and domains (`example.com`) stay intact.
+/// Splits on line breaks, on CJK sentence-ending punctuation (`。`, `！`, `？`) when not followed
+/// by closing punctuation or another terminator, and on `.`, `!`, `?`, `…` when followed by
+/// whitespace or end-of-text so decimals (`3.5`) and domains (`example.com`) stay intact.
 fn sentence_spans(text: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut start: Option<usize> = None;
@@ -57,10 +58,15 @@ fn sentence_spans(text: &str) -> Vec<(usize, usize)> {
             }
             start = Some(idx);
         }
-        if matches!(ch, '.' | '!' | '?' | '。' | '！' | '？' | '…') {
+        let is_cjk_end = matches!(ch, '。' | '！' | '？');
+        if matches!(ch, '.' | '!' | '?' | '…') || is_cjk_end {
             let end = idx + ch.len_utf8();
             let boundary = match chars.peek() {
                 None => true,
+                Some((_, next)) if is_cjk_end => !matches!(
+                    next,
+                    '。' | '！' | '？' | '…' | '」' | '』' | '”' | '"' | '\'' | ')' | '）'
+                ),
                 Some((_, next)) => next.is_whitespace(),
             };
             if boundary && let Some(s) = start.take() {
@@ -128,6 +134,15 @@ mod tests {
         );
         assert_eq!(
             check_sentences("너무 길어요. 답만 짧게 주세요.", "답만 짧게 주세요."),
+            Ok(())
+        );
+        assert_eq!(
+            check_sentences("太长了。请简短回答。", "请简短回答。"),
+            Ok(())
+        );
+        assert!(check_sentences("太长了。请简短回答。", "简短回答。").is_err());
+        assert_eq!(
+            check_sentences("長すぎます？！短く答えてください。", "短く答えてください。"),
             Ok(())
         );
         assert!(check_sentences("> Never be rude.\nWhat about this?", "Never be rude.").is_err());
