@@ -385,6 +385,8 @@ async fn ordinary_allowed_actions_record_rule_ids_and_keep_moving_while_approval
     assert_eq!(cards[0]["todo"]["approval"]["action"], "git_force_push");
 
     // While the floor approval card stays open, ordinary reversible calls execute immediately and record rule ids.
+    let tree_dir = c.stand_in.home.join("notes").display().to_string();
+    let tree_target = format!("tree\0{tree_dir}");
     c.post(&awaiting(&json!([
         ask(
             "free-call",
@@ -400,12 +402,20 @@ async fn ordinary_allowed_actions_record_rule_ids_and_keep_moving_while_approval
             "read",
             Some(&[Path::new("https://example.com/ok")])
         ),
+        ask(
+            "grep-tree",
+            "grep",
+            json!({"pattern": "hello", "path": tree_dir}),
+            "read",
+            Some(&[Path::new(&tree_target)])
+        ),
         command("ro-bash", "echo reversible"),
         answer_frame("done-2", None, "Kept moving.")
     ])))
     .await;
     assert_eq!(c.answer("free-call")["verdict"], "allow");
     assert_eq!(c.answer("read-call")["verdict"], "allow");
+    assert_eq!(c.answer("grep-tree")["verdict"], "allow");
     assert_eq!(c.answer("ro-bash")["verdict"], "allow");
 
     let (st, listed) = api_exchange(client().get(format!(
@@ -421,6 +431,15 @@ async fn ordinary_allowed_actions_record_rule_ids_and_keep_moving_while_approval
         .collect();
     assert!(rules.contains(&"policy.free_tool"), "{rows:?}");
     assert!(rules.contains(&"policy.read.allowed"), "{rows:?}");
+    let grep_row = rows
+        .iter()
+        .find(|r| r["evidence"]["call"] == "grep-tree")
+        .unwrap_or_else(|| panic!("missing allowed decision for recursive grep: {rows:?}"));
+    assert_eq!(grep_row["evidence"]["rule"], "policy.read.allowed");
+    assert_eq!(
+        grep_row["evidence"]["targets"],
+        json!([format!("tree:{tree_dir}")])
+    );
     assert!(
         rules.contains(&"policy.bash.allowed")
             || rules.contains(&"policy.bash.read_only")

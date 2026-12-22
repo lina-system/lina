@@ -303,6 +303,19 @@ pub async fn act(
     Ok(())
 }
 
+fn clean_evidence(value: Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(redact::stored(&text)),
+        Value::Array(items) => Value::Array(items.into_iter().map(clean_evidence).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (redact::stored(&k), clean_evidence(v)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 /// Records the rule or recorded decision that allowed a call (lina#586, lina#2213).
 pub async fn allowed(
     tx: &Transaction<'_>,
@@ -311,9 +324,10 @@ pub async fn allowed(
     what: &str,
     rule: &str,
     reason: &str,
-    mut evidence: Value,
+    evidence: Value,
 ) -> Result<i64, StoreError> {
     let what = redact::stored(what);
+    let mut evidence = clean_evidence(evidence);
     if !evidence.is_object() {
         evidence = json!({});
     }

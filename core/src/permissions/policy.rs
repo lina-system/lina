@@ -108,7 +108,7 @@ pub const ENGINE: &str = "engine";
 
 const FREE: [&str; 4] = ["task", "wait", "todo", "web_search"];
 /// Prefix the engine puts before a folder a search reads recursively (`approvalTreeSearchKey`).
-const TREE: &str = "tree\0";
+pub(crate) const TREE: &str = "tree\0";
 const SHOWN_ARGUMENTS: usize = 1_200;
 
 fn card_of(target: String, summary: String) -> Rule {

@@ -397,7 +397,10 @@ impl Host<'_> {
             .as_deref()
             .unwrap_or_default()
             .iter()
-            .map(|t| redact::file_content(t, false))
+            .map(|t| match t.strip_prefix(policy::TREE) {
+                Some(dir) => format!("tree:{}", redact::stored(dir)),
+                None => redact::stored(t),
+            })
             .collect();
         let mut evidence = json!({"tool": ask.tool, "call": ask.call});
         if let Some(server) = &ask.server {
