@@ -70,6 +70,13 @@ fn reserved_kit<'a>(
     private_hash.or_else(|| folder.filter(|_| needs_kit).map(|f| f.version.as_str()))
 }
 
+fn start_kit_matches(observed: &str, private_hash: Option<&str>, folder: Option<&Folder>) -> bool {
+    match private_hash {
+        Some(hash) => hash == observed,
+        None => folder.is_some_and(|f| f.version == observed),
+    }
+}
+
 #[derive(Deserialize)]
 struct Join {
     code: String,
@@ -1415,8 +1422,15 @@ async fn poll(
                 }
                 RequestPoll::Start { start } => {
                     let folder = if let Some(kit) = &start.observed.kit {
-                        let folder = Folder::read(&app.services.home.join("skills")).ok();
-                        if folder.as_ref().map(|f| &f.version) != Some(kit) {
+                        // Validate pinned private runs against their immutable snapshot hash instead of the bundled folder.
+                        let private_hash =
+                            goals::private_kits::run_kit_hash(tx, RunId(start.run)).await?;
+                        let folder = if private_hash.is_none() {
+                            Folder::read(&app.services.home.join("skills")).ok()
+                        } else {
+                            None
+                        };
+                        if !start_kit_matches(kit, private_hash.as_deref(), folder.as_ref()) {
                             goals::runtime::release(tx, start.run, start.claim, machine.0).await?;
                             return Ok(Some((
                                 Vec::new(),
@@ -2104,6 +2118,27 @@ mod tests {
             Some(folder.version.as_str())
         );
         assert_eq!(reserved_kit(false, None, Some(&folder)), None);
+        assert!(start_kit_matches(
+            "private-sha256",
+            Some("private-sha256"),
+            None
+        ));
+        assert!(start_kit_matches(
+            "private-sha256",
+            Some("private-sha256"),
+            Some(&folder)
+        ));
+        assert!(!start_kit_matches(
+            folder.version.as_str(),
+            Some("private-sha256"),
+            Some(&folder)
+        ));
+        assert!(start_kit_matches(
+            folder.version.as_str(),
+            None,
+            Some(&folder)
+        ));
+        assert!(!start_kit_matches(folder.version.as_str(), None, None));
     }
 
     struct RejectOverLimit(usize);
