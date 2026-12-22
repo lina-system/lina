@@ -36,6 +36,8 @@ mod line_states;
 mod memory_pages;
 #[path = "store_rules/pages.rs"]
 mod pages;
+#[path = "store_rules/private_kits.rs"]
+mod private_kits;
 #[path = "store_rules/queued_edit.rs"]
 mod queued_edit;
 #[path = "store_rules/reads.rs"]

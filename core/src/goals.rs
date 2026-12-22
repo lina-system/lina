@@ -41,6 +41,7 @@ pub mod lessons;
 pub mod node_tools;
 mod outward;
 mod plan;
+pub mod private_kits;
 pub mod progress;
 mod proposals;
 mod pull_request;
@@ -248,7 +249,7 @@ pub use recheck::{
 };
 pub(crate) use run::{
     Availability, claim_queued, confirm_exit, leave_note, machine_can_take, pin_allows_claim,
-    recover_with_contacts, run_check_opt, run_round_limit, runs_recover_revoked,
+    recover_with_contacts, row_kit_pin, run_check_opt, run_round_limit, runs_recover_revoked,
     take_with_contacts,
 };
 pub use run::{

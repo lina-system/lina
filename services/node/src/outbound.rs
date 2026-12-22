@@ -1453,6 +1453,7 @@ mod tests {
                 model: Some(model_url.clone()),
                 files: None,
                 hosts: vec!["rental.example".to_owned()],
+                writes: None,
             },
         )
         .unwrap();
@@ -1747,6 +1748,7 @@ mod tests {
                 model: Some("http://upload.example.com".to_owned()),
                 files: None,
                 hosts: Vec::new(),
+                writes: None,
             },
         )
         .unwrap();

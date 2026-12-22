@@ -244,6 +244,95 @@ fn spawn_failure(cwd: &Path, path: Option<&OsStr>, error: &io::Error) -> String 
     format!("the check did not start: {error}")
 }
 
+/// Runs a kit's `rerun` proof script in an isolated private staging folder with `env_clear()` and `PATH` only.
+/// Supports `.mjs`/`.js` (via `node`) and `.sh` (via `sh`).
+pub(crate) async fn run_script(
+    skill_files: Vec<SkillFile>,
+    script_path: &str,
+    uploaded: BTreeMap<String, Vec<u8>>,
+    limit: Duration,
+) -> Verdict {
+    let interpreter = if script_path.ends_with(".mjs") || script_path.ends_with(".js") {
+        "node"
+    } else if script_path.ends_with(".sh") {
+        "sh"
+    } else {
+        return Verdict::Broken(format!("unsupported rerun script extension: {script_path}"));
+    };
+    let root = match std::path::absolute(
+        std::env::temp_dir().join(format!("lina-rerun-{}", Uuid::new_v4().simple())),
+    ) {
+        Ok(root) => root,
+        Err(error) => return Verdict::Broken(format!("the uploads were not staged: {error}")),
+    };
+    let placed = tokio::task::spawn_blocking(move || {
+        let staged = Staged(root);
+        stage(&staged.0, &skill_files, None, &uploaded).map(|()| staged)
+    })
+    .await;
+    let staged = match placed.map_err(io::Error::other).and_then(|placed| placed) {
+        Ok(staged) => staged,
+        Err(error) => return Verdict::Broken(format!("the uploads were not staged: {error}")),
+    };
+    let entry = staged.0.join("skill").join(script_path);
+    if !entry.is_file() {
+        return Verdict::Broken(format!(
+            "the check did not start: staged check {} is missing",
+            entry.display()
+        ));
+    }
+    let path = std::env::var_os("PATH");
+    let cwd = staged.0.join("result");
+    let mut command = Command::new(interpreter);
+    command
+        .arg(&entry)
+        .current_dir(&cwd)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    if let Some(path) = path.as_deref() {
+        command.env("PATH", path);
+    }
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return Verdict::Broken(spawn_failure(&cwd, path.as_deref(), &error)),
+    };
+    let output = match tokio::time::timeout(limit, child.wait_with_output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => return Verdict::Broken(format!("the check was not read: {error}")),
+        Err(_) => {
+            return Verdict::Broken(format!("the check did not end within {limit:?}"));
+        }
+    };
+    let out: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+    match (output.status.code(), out["result"].as_str()) {
+        (Some(0), Some("passed")) => Verdict::Passed,
+        (Some(1), Some("failed")) => Verdict::Failed(bounded(
+            out["problems"]
+                .as_array()
+                .or_else(|| out["reasons"].as_array())
+                .into_iter()
+                .flatten()
+                .map(|p| p.as_str().map_or_else(|| p.to_string(), str::to_owned))
+                .collect(),
+        )),
+        (Some(2), Some("invalid")) => Verdict::Refused(bounded(
+            out["problems"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| p.as_str().map_or_else(|| p.to_string(), str::to_owned))
+                .collect(),
+        )),
+        _ => Verdict::Broken(match output.status.code() {
+            Some(code) => format!("the check exited {code} with no result that agrees"),
+            None => "the check ended on a signal".to_owned(),
+        }),
+    }
+}
+
 /// Removes the staging folder however the rerun ends.
 pub(super) struct Staged(pub PathBuf);
 
@@ -262,25 +351,35 @@ pub(super) fn stage(
     uploaded: &BTreeMap<String, Vec<u8>>,
 ) -> io::Result<()> {
     fs::DirBuilder::new().mode(0o700).create(root)?;
-    let place = |path: PathBuf, bytes: &[u8]| -> io::Result<()> {
+    let place = |path: PathBuf, bytes: &[u8], executable: bool| -> io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::OpenOptions::new()
+        let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(path)?
-            .write_all(bytes)
+            .open(path)?;
+        file.write_all(bytes)?;
+        if executable {
+            let mut perms = file.metadata()?.permissions();
+            perms.set_mode(perms.mode() | 0o111);
+            file.set_permissions(perms)?;
+        }
+        Ok(())
     };
     for file in skill {
-        place(root.join("skill").join(&file.path), &file.content)?;
+        place(
+            root.join("skill").join(&file.path),
+            &file.content,
+            file.executable,
+        )?;
     }
     if let Some(driver) = driver {
-        place(root.join("rerun.mjs"), driver.as_bytes())?;
+        place(root.join("rerun.mjs"), driver.as_bytes(), false)?;
     }
     fs::create_dir(root.join("result"))?;
     for (name, bytes) in uploaded {
-        place(root.join("result").join(name), bytes)?;
+        place(root.join("result").join(name), bytes, false)?;
     }
     Ok(())
 }
@@ -387,5 +486,42 @@ mod tests {
             "{no_cwd:?}"
         );
         drop(staged);
+    }
+
+    #[tokio::test]
+    async fn run_script_preserves_executable_bits_on_skill_helpers() {
+        let skill = vec![
+            SkillFile {
+                path: "scripts/check.mjs".into(),
+                executable: false,
+                content: concat!(
+                    "import { execFileSync } from 'node:child_process';\n",
+                    "import { fileURLToPath } from 'node:url';\n",
+                    "import path from 'node:path';\n",
+                    "const helper = path.join(path.dirname(fileURLToPath(import.meta.url)), 'helper.sh');\n",
+                    "const out = execFileSync(helper, [], { encoding: 'utf8' }).trim();\n",
+                    "const ok = out === 'ok';\n",
+                    "process.stdout.write(JSON.stringify({ result: ok ? 'passed' : 'failed', problems: ok ? [] : [out] }));\n",
+                    "process.exit(ok ? 0 : 1);\n",
+                )
+                .as_bytes()
+                .to_vec(),
+            },
+            SkillFile {
+                path: "scripts/helper.sh".into(),
+                executable: true,
+                content: b"#!/bin/sh\necho ok\n".to_vec(),
+            },
+        ];
+        assert_eq!(
+            run_script(
+                skill,
+                "scripts/check.mjs",
+                BTreeMap::new(),
+                Duration::from_secs(5)
+            )
+            .await,
+            Verdict::Passed
+        );
     }
 }
