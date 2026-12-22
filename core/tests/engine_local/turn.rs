@@ -395,6 +395,7 @@ fn arguments(tool: &str) -> Value {
     match tool {
         "cache_breaks" => json!({}),
         "area_page" => json!({}),
+        "ask" => json!({"question": "What notes are saved?"}),
         "calculate" => super::calculation_args(),
         "clarify" => {
             json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "The room is free on Monday."})
@@ -413,6 +414,7 @@ fn arguments(tool: &str) -> Value {
         "notebook" => json!({"action": "search", "query": "notes"}),
         "open" => json!({"ref": "no-such-ref"}),
         "remember" => json!({"text": "The person likes short notes."}),
+        "request_parts" => json!({"action": "list"}),
         "rule" => json!({"action": "list"}),
         "report" => {
             json!({"title": "Notes", "summary": "Short", "body": "The notes are short.", "line": "Short notes"})

@@ -150,6 +150,11 @@ pub enum Purpose<'a> {
     Intake {
         agent: &'a AgentId,
     },
+    /// One-shot grounded memory synthesis call (lina#1944).
+    Ask {
+        agent: &'a AgentId,
+        turn: Uuid,
+    },
     /// The comparing model of an offline check (the voice check, the goals' grade), which belongs to no agent.
     Comparison,
     /// The judge's reading of one decision point (lina#176), for whichever agent and turn asked, if any did.
@@ -237,6 +242,7 @@ impl<'a> Purpose<'a> {
             Self::Sentence { .. } => "sentence",
             Self::LearningReview { .. } => "learning_review",
             Self::Intake { .. } => "intake",
+            Self::Ask { .. } => "ask",
             Self::Comparison => "comparison",
             Self::Judge { .. } => "judge",
             Self::Index { .. } => "index",
@@ -264,6 +270,7 @@ impl<'a> Purpose<'a> {
             | Self::Sentence { agent }
             | Self::LearningReview { agent }
             | Self::Intake { agent }
+            | Self::Ask { agent, .. }
             | Self::Index { agent }
             | Self::Search { agent, .. }
             | Self::Worker { agent, .. }
@@ -278,6 +285,7 @@ impl<'a> Purpose<'a> {
             Self::Turn { turn, .. }
             | Self::GoalTurn { turn, .. }
             | Self::Subagent { turn, .. }
+            | Self::Ask { turn, .. }
             | Self::Search {
                 source: SearchSource::Turn(turn),
                 ..

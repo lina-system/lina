@@ -1,0 +1,1374 @@
+//! Integration tests for #679 without requiring the external engine binary:
+//! queued message edit holds (hold/save/cancel, idempotency, conflict checks, RLS, dispatch blocking)
+//! and windowed talk history `references` side-map + `/api/lina/events` propagation.
+
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use futures_util::StreamExt as _;
+use lina_core::permissions::redact::SECRET;
+use lina_core::store::{AgentId, Store};
+use lina_mock_magpie as magpie;
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use uuid::Uuid;
+
+#[allow(dead_code)]
+mod server;
+#[allow(dead_code)]
+mod support;
+
+use server::{Core, TOKEN};
+use support::Database;
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(support::client_headers("web"))
+        .build()
+        .unwrap()
+}
+
+fn talk_validator(schema_ref: &str) -> jsonschema::Validator {
+    let contract: Value =
+        serde_norway::from_str(include_str!("../../contracts/openapi/talk.yaml")).unwrap();
+    let schema = json!({"$ref": schema_ref, "components": contract["components"]});
+    jsonschema::draft7::new(&schema).unwrap()
+}
+
+fn nullable(node: Value) -> Value {
+    match node {
+        Value::Array(items) => Value::Array(items.into_iter().map(nullable).collect()),
+        Value::Object(members) => {
+            let null = members.get("nullable") == Some(&json!(true));
+            let mut out: serde_json::Map<String, Value> = members
+                .into_iter()
+                .filter(|(k, _)| k != "nullable")
+                .map(|(k, v)| (k, nullable(v)))
+                .collect();
+            if let Some(kind) = out.get_mut("type").filter(|_| null) {
+                *kind = json!([kind.clone(), "null"]);
+            }
+            Value::Object(out)
+        }
+        other => other,
+    }
+}
+
+fn history_validator() -> &'static jsonschema::Validator {
+    static V: OnceLock<jsonschema::Validator> = OnceLock::new();
+    V.get_or_init(|| {
+        let contract: Value =
+            serde_norway::from_str(include_str!("../../contracts/openapi/talk.yaml")).unwrap();
+        let schema = json!({
+            "$ref": "#/components/schemas/AgentTalkHistory",
+            "components": nullable(contract["components"].clone())
+        });
+        jsonschema::draft7::new(&schema).unwrap()
+    })
+}
+
+async fn setup(name: &str) -> (Database, Store, magpie::Magpie, Core) {
+    let db = support::database(name);
+    db.lina_core(&["agent", "set", "alpha", "--model", "picky"]);
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    db.lina_core(&["agent", "set", "beta", "--model", "picky"]);
+    let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+    let magpie = magpie::Magpie::start(vec![]);
+    let core = Core::start(&db, &magpie);
+    (db, store, magpie, core)
+}
+
+async fn seed_app_conversation(store: &Store, agent: &str) -> Uuid {
+    let agent_id = AgentId::new(agent);
+    store
+        .scoped(&agent_id, async |tx| {
+            let existing = tx
+                .query_opt(
+                    "SELECT conversation_id FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'",
+                    &[&agent],
+                )
+                .await?;
+            if let Some(row) = existing {
+                return Ok(row.get(0));
+            }
+            let id = Uuid::new_v4();
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, $2, 'app', 'sys')",
+                &[&id, &agent],
+            )
+            .await?;
+            Ok(id)
+        })
+        .await
+        .unwrap()
+}
+
+async fn seed_turn_message(
+    store: &Store,
+    agent: &str,
+    conv: Uuid,
+    state: &str,
+    role: &str,
+    content: &str,
+    native: Value,
+) -> (Uuid, i64, String) {
+    let agent_id = AgentId::new(agent);
+    let turn_id = Uuid::new_v4();
+    let uid = format!("agent:{agent}:{}", turn_id.simple());
+    let conv_s = conv.to_string();
+    let speaker = if role == "user" { "owner" } else { "agent" };
+    let msg_id: i64 = store
+        .scoped(&agent_id, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                 VALUES ($1, $2, $3, $4, 'picky', 'medium')",
+                &[&turn_id, &agent, &conv, &state],
+            )
+            .await?;
+            let row = tx
+                .query_one(
+                    "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, scope, content, content_sha256, ts, native)
+                     VALUES ($1, 'agent', $2, $3, $3, $4, $5, $6, 'agent', $7, 'sha', now(), $8)
+                     RETURNING message_id",
+                    &[&uid, &agent, &conv_s, &turn_id, &role, &speaker, &content, &native],
+                )
+                .await?;
+            Ok(row.get(0))
+        })
+        .await
+        .unwrap();
+    (turn_id, msg_id, uid)
+}
+
+async fn seed_item_card(store: &Store, agent: &str, conv: Uuid, item_id: Uuid) -> String {
+    let agent_id = AgentId::new(agent);
+    let uid = format!("core:{agent}:{}", Uuid::new_v4().simple());
+    let conv_s = conv.to_string();
+    let native = json!({"ref": {"kind": "item", "id": item_id.to_string()}});
+    store
+        .scoped(&agent_id, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, ts, native)
+                 VALUES ($1, 'core', $2, $3, $3, 'assistant', 'agent', '', 'sha', now(), $4)",
+                &[&uid, &agent, &conv_s, &native],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    uid
+}
+
+async fn post_edit(
+    core: &Core,
+    agent: &str,
+    msg: &str,
+    op: &str,
+    body: Value,
+) -> reqwest::Response {
+    client()
+        .post(format!(
+            "{}/{agent}/talk/messages/{msg}/edit/{op}",
+            core.agents
+        ))
+        .header("x-lina-token", TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn ws_connect(core: &Core) -> (Socket, String) {
+    let api = core.agents.trim_end_matches("/agents");
+    let ticket: Value = client()
+        .post(format!("{api}/events/ticket"))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let t = ticket["ticket"].as_str().unwrap();
+    let ws_url = api.replacen("http://", "ws://", 1);
+    let mut req = format!("{ws_url}/events?ticket={t}")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("x-lina-client", HeaderValue::from_static("web"));
+    let (mut socket, _) = connect_async(req).await.unwrap();
+    let first: Value = next_ws_json(&mut socket).await;
+    let cursor = first["cursor"].as_str().unwrap().to_owned();
+    (socket, cursor)
+}
+
+async fn next_ws_json(socket: &mut Socket) -> Value {
+    let msg = timeout(Duration::from_secs(5), socket.next())
+        .await
+        .expect("timed out waiting for /events frame")
+        .unwrap()
+        .unwrap();
+    let Message::Text(text) = msg else {
+        panic!("expected text frame on /events, got {msg:?}");
+    };
+    serde_json::from_str(&text).unwrap()
+}
+
+async fn wait_talk_event(socket: &mut Socket, agent: &str) {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let msg = next_ws_json(socket).await;
+            if let Some(events) = msg["events"].as_array()
+                && events
+                    .iter()
+                    .any(|e| e["source"] == "talk" && e["kind"] == "message" && e["id"] == agent)
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for talk/message event");
+}
+
+#[tokio::test]
+async fn queued_edit_hold_save_cancel_idempotency_conflicts_and_rls() {
+    let (_db, store, _magpie, core) = setup("talk_queued_edits_lifecycle").await;
+    let edit_validator = talk_validator("#/components/schemas/QueuedEditResult");
+    let conv_a = seed_app_conversation(&store, "alpha").await;
+    let conv_b = seed_app_conversation(&store, "beta").await;
+    let (turn_save, _, msg_save) = seed_turn_message(
+        &store,
+        "alpha",
+        conv_a,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:00 UTC]\n\nOriginal draft",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Original draft"}]}}),
+    )
+    .await;
+    let (turn_cancel, _, msg_cancel) = seed_turn_message(
+        &store,
+        "alpha",
+        conv_a,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:01 UTC]\n\nKeep me",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Keep me"}]}}),
+    )
+    .await;
+    let (_, _, msg_complete) = seed_turn_message(
+        &store,
+        "alpha",
+        conv_a,
+        "complete",
+        "user",
+        "[LINA app 2026-12-21 09:00 UTC]\n\nAlready ran",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Already ran"}]}}),
+    )
+    .await;
+    let (_, _, msg_beta) = seed_turn_message(
+        &store,
+        "beta",
+        conv_b,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:00 UTC]\n\nBeta draft",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Beta draft"}]}}),
+    )
+    .await;
+
+    // Non-queued turn refuses hold.
+    let r = post_edit(&core, "alpha", &msg_complete, "hold", json!({})).await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        r.json::<Value>().await.unwrap()["error"]["code"],
+        "turn_not_queued"
+    );
+
+    // Hold msg_save with an explicit edit_id; repeating with same edit_id is idempotent.
+    let r = post_edit(
+        &core,
+        "alpha",
+        &msg_save,
+        "hold",
+        json!({"edit_id": "edit-save-1"}),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let held: Value = r.json().await.unwrap();
+    edit_validator.validate(&held).unwrap();
+    assert_eq!(held["state"], "held");
+    assert_eq!(held["edit_id"], "edit-save-1");
+
+    let r = post_edit(
+        &core,
+        "alpha",
+        &msg_save,
+        "hold",
+        json!({"edit_id": "edit-save-1"}),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+
+    // Conflicting hold/save/cancel without matching edit_id are rejected.
+    let r = post_edit(
+        &core,
+        "alpha",
+        &msg_save,
+        "hold",
+        json!({"edit_id": "other-edit"}),
+    )
+    .await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        r.json::<Value>().await.unwrap()["error"]["code"],
+        "edit_held"
+    );
+
+    let r = post_edit(
+        &core,
+        "alpha",
+        &msg_save,
+        "save",
+        json!({"edit_id": "wrong-edit", "parts": [{"type": "text", "text": "Hijack"}]}),
+    )
+    .await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        r.json::<Value>().await.unwrap()["error"]["code"],
+        "edit_conflict"
+    );
+
+    let r = post_edit(
+        &core,
+        "alpha",
+        &msg_save,
+        "cancel",
+        json!({"edit_id": "wrong-edit"}),
+    )
+    .await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        r.json::<Value>().await.unwrap()["error"]["code"],
+        "edit_conflict"
+    );
+
+    // History marks edit_held=true without leaking edit_id.
+    let hist: Value = client()
+        .get(format!("{}/alpha/talk", core.agents))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    history_validator().validate(&hist).unwrap();
+    assert!(!hist.to_string().contains("edit-save-1"));
+    let entry = hist["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == msg_save)
+        .unwrap();
+    assert_eq!(entry["edit_held"], true);
+
+    // Cross-agent RLS: beta cannot see alpha's message or reuse alpha's edit_id on its own message.
+    let r = post_edit(
+        &core,
+        "beta",
+        &msg_save,
+        "cancel",
+        json!({"edit_id": "edit-save-1"}),
+    )
+    .await;
+    assert_eq!(r.status(), 404);
+    let r = post_edit(
+        &core,
+        "beta",
+        &msg_save,
+        "hold",
+        json!({"edit_id": "edit-save-1"}),
+    )
+    .await;
+    assert_eq!(r.status(), 404);
+    let r = post_edit(
+        &core,
+        "beta",
+        &msg_beta,
+        "hold",
+        json!({"edit_id": "edit-save-1"}),
+    )
+    .await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        r.json::<Value>().await.unwrap()["error"]["code"],
+        "edit_id_in_use"
+    );
+
+    // Held turn refuses atomic transition from queued -> running in SQL/core.
+    let alpha = AgentId::new("alpha");
+    let began = store
+        .scoped(&alpha, async |tx| {
+            let turn = lina_core::talk::Turn::test_new(
+                alpha.clone(),
+                conv_a,
+                turn_save,
+                msg_save.clone(),
+                String::new(),
+                false,
+            );
+            lina_core::talk::test_begin(tx, &turn).await
+        })
+        .await
+        .unwrap();
+    assert!(!began, "held front-of-queue turn must not begin dispatch");
+
+    // Save replaces text, masks secrets, releases hold in one transaction, and allows dispatch.
+    let secret_msg = "Updated text with password=synthetic-secret-value";
+    let r = post_edit(
+        &core,
+        "alpha",
+        &msg_save,
+        "save",
+        json!({"edit_id": "edit-save-1", "parts": [{"type": "text", "text": secret_msg}]}),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let saved: Value = r.json().await.unwrap();
+    edit_validator.validate(&saved).unwrap();
+    assert_eq!(saved["state"], "saved");
+    assert_eq!(saved["replayed"], false);
+    assert!(!saved.to_string().contains("synthetic-secret-value"));
+    assert!(saved["text"].as_str().unwrap().contains(SECRET));
+
+    // Repeated save with finished edit_id is idempotent; cancel after save is rejected.
+    let r = post_edit(
+        &core,
+        "alpha",
+        &msg_save,
+        "save",
+        json!({"edit_id": "edit-save-1", "parts": [{"type": "text", "text": "Ignored replay"}]}),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let replayed: Value = r.json().await.unwrap();
+    assert_eq!(replayed["state"], "saved");
+    assert_eq!(replayed["replayed"], true);
+    assert!(replayed["text"].as_str().unwrap().contains("Updated text"));
+
+    let r = post_edit(
+        &core,
+        "alpha",
+        &msg_save,
+        "cancel",
+        json!({"edit_id": "edit-save-1"}),
+    )
+    .await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        r.json::<Value>().await.unwrap()["error"]["code"],
+        "edit_saved"
+    );
+
+    // After save releases the hold, talk::begin succeeds.
+    let began_after_save = store
+        .scoped(&alpha, async |tx| {
+            let turn = lina_core::talk::Turn::test_new(
+                alpha.clone(),
+                conv_a,
+                turn_save,
+                msg_save.clone(),
+                String::new(),
+                false,
+            );
+            lina_core::talk::test_begin(tx, &turn).await
+        })
+        .await
+        .unwrap();
+    assert!(began_after_save);
+
+    // Hold + cancel: repeated cancel is idempotent, save after cancel is rejected, dispatch resumes.
+    let r = post_edit(&core, "alpha", &msg_cancel, "hold", json!({})).await;
+    assert_eq!(r.status(), 200);
+    let cancel_edit_id = r.json::<Value>().await.unwrap()["edit_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let r = post_edit(
+        &core,
+        "alpha",
+        &msg_cancel,
+        "cancel",
+        json!({"edit_id": cancel_edit_id}),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let cancelled: Value = r.json().await.unwrap();
+    edit_validator.validate(&cancelled).unwrap();
+    assert_eq!(cancelled["state"], "cancelled");
+    assert_eq!(cancelled["replayed"], false);
+
+    let r = post_edit(
+        &core,
+        "alpha",
+        &msg_cancel,
+        "cancel",
+        json!({"edit_id": cancel_edit_id}),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let replayed_cancel: Value = r.json().await.unwrap();
+    assert_eq!(replayed_cancel["state"], "cancelled");
+    assert_eq!(replayed_cancel["replayed"], true);
+
+    let r = post_edit(
+        &core,
+        "alpha",
+        &msg_cancel,
+        "save",
+        json!({"edit_id": cancel_edit_id, "parts": [{"type": "text", "text": "Too late"}]}),
+    )
+    .await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        r.json::<Value>().await.unwrap()["error"]["code"],
+        "edit_cancelled"
+    );
+
+    // Mark turn_save complete so unique turns_one_running allows turn_cancel to begin.
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+                &[&turn_save],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let began_after_cancel = store
+        .scoped(&alpha, async |tx| {
+            let turn = lina_core::talk::Turn::test_new(
+                alpha.clone(),
+                conv_a,
+                turn_cancel,
+                msg_cancel.clone(),
+                String::new(),
+                false,
+            );
+            lina_core::talk::test_begin(tx, &turn).await
+        })
+        .await
+        .unwrap();
+    assert!(began_after_cancel);
+}
+
+#[tokio::test]
+async fn windowed_history_attaches_out_of_window_references_and_events_propagate_updates_and_forget()
+ {
+    let (_db, store, _magpie, core) = setup("talk_windowed_refs_events").await;
+    let conv = seed_app_conversation(&store, "alpha").await;
+    let item_id = Uuid::new_v4();
+
+    let (_, m1_row, m1_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        conv,
+        "complete",
+        "user",
+        "[LINA app 2026-12-21 09:00 UTC]\n\nOlder quote with password=synthetic-old-secret",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Older quote with password=synthetic-old-secret"}]}}),
+    )
+    .await;
+    let card_uid = seed_item_card(&store, "alpha", conv, item_id).await;
+    let (_, _, m2_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        conv,
+        "complete",
+        "assistant",
+        "Middle answer",
+        json!({}),
+    )
+    .await;
+    let (_, _, m3_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        conv,
+        "complete",
+        "user",
+        "[LINA app 2026-12-21 09:05 UTC]\n\nLatest reply",
+        json!({
+            "input": {"client": "web", "parts": [{"type": "text", "text": "Latest reply"}]},
+            "reply_to": m1_uid,
+            "retry_of": m1_row,
+            "answers": item_id.to_string(),
+        }),
+    )
+    .await;
+
+    // Invalid window query returns 400.
+    let bad = client()
+        .get(format!("{}/alpha/talk?limit=0", core.agents))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+
+    // Fetch last 2 messages: page holds m2, m3; references holds out-of-window m1 + item card.
+    let page: Value = client()
+        .get(format!("{}/alpha/talk?limit=2", core.agents))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    history_validator().validate(&page).unwrap();
+    let page_ids: Vec<&str> = page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(page_ids, [m2_uid.as_str(), m3_uid.as_str()]);
+    assert_eq!(page["next_before"], m2_uid);
+    let refs = page["references"].as_object().unwrap();
+    assert!(
+        refs.contains_key(&m1_uid),
+        "missing reply_to/retry_of ref: {refs:?}"
+    );
+    assert!(
+        refs.contains_key(&card_uid),
+        "missing item card ref: {refs:?}"
+    );
+    assert!(
+        !refs.contains_key(&m2_uid),
+        "in-window row must not duplicate in references"
+    );
+    assert!(!refs[&m1_uid].to_string().contains("synthetic-old-secret"));
+    assert!(refs[&m1_uid]["text"].as_str().unwrap().contains(SECRET));
+
+    // Cursor pagination before next_before returns the older entries.
+    let older: Value = client()
+        .get(format!(
+            "{}/alpha/talk?limit=2&before={}",
+            core.agents, m2_uid
+        ))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let older_ids: Vec<&str> = older["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(older_ids, [card_uid.as_str(), m1_uid.as_str()]);
+    assert!(older.get("references").is_none());
+
+    // Subscribe on /api/lina/events and verify update & forget propagate cleanly.
+    let (mut socket, _) = ws_connect(&core).await;
+    let alpha = AgentId::new("alpha");
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "UPDATE talk.messages SET content = '[LINA app 2026-12-21 09:00 UTC]\n\nEdited older quote' WHERE uid = $1",
+                &[&m1_uid],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    wait_talk_event(&mut socket, "alpha").await;
+
+    let after_update: Value = client()
+        .get(format!("{}/alpha/talk?limit=2", core.agents))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        after_update["references"][&m1_uid]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Edited older quote")
+    );
+
+    // Forgetting m1 (ordered by a running owner message) propagates over /api/lina/events and removes m1 from references.
+    let (_, order_row, _) = seed_turn_message(
+        &store,
+        "alpha",
+        conv,
+        "running",
+        "user",
+        "[LINA app 2026-12-21 09:10 UTC]\n\nForget that earlier quote",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Forget that earlier quote"}]}}),
+    )
+    .await;
+    let outcome: String = store
+        .scoped(&alpha, async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT outcome FROM talk.forget_message($1, $2, 'owner')",
+                    &[&m1_uid, &order_row],
+                )
+                .await?;
+            Ok(row.get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome, "forgotten");
+    wait_talk_event(&mut socket, "alpha").await;
+
+    let after_forget: Value = client()
+        .get(format!("{}/alpha/talk?limit=2", core.agents))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let refs_after = after_forget["references"].as_object().unwrap();
+    assert!(
+        !refs_after.contains_key(&m1_uid),
+        "forgotten row must leave references"
+    );
+    assert!(
+        refs_after.contains_key(&card_uid),
+        "live item card remains in references"
+    );
+}
+
+#[tokio::test]
+async fn saving_replacement_image_versions_history_and_revalidates_picture_cache() {
+    let (_db, store, _magpie, core) = setup("talk_queued_edit_image_cache").await;
+    let conv = seed_app_conversation(&store, "alpha").await;
+    let (_, _, msg_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:00 UTC]\n\nFirst image",
+        json!({
+            "input": {"client": "web", "parts": [{"type": "text", "text": "First image"}, {"type": "image"}]},
+            "parts": [{"type": "text", "text": "First image"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,Zmlyc3Q="}}]
+        }),
+    )
+    .await;
+
+    // Queued unedited picture must revalidate rather than cache for an hour.
+    let img_url = format!("{}/alpha/talk/messages/{msg_uid}/images/0", core.agents);
+    let first = client()
+        .get(&img_url)
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), 200);
+    assert_eq!(first.headers()["cache-control"], "private, no-cache");
+    let first_etag = first.headers()["etag"].clone();
+    assert_eq!(first.bytes().await.unwrap().as_ref(), b"first");
+
+    // Hold and save a replacement image at position 0.
+    let hold: Value = post_edit(&core, "alpha", &msg_uid, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let edit_id = hold["edit_id"].as_str().unwrap();
+    let save = post_edit(
+        &core,
+        "alpha",
+        &msg_uid,
+        "save",
+        json!({
+            "edit_id": edit_id,
+            "parts": [
+                {"type": "text", "text": "Second image"},
+                {"type": "image", "url": "data:image/png;base64,c2Vjb25k"}
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(save.status(), 200);
+
+    // History exposes edit_version = 1.
+    let hist: Value = client()
+        .get(format!("{}/alpha/talk", core.agents))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    history_validator().validate(&hist).unwrap();
+    let entry = hist["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == msg_uid)
+        .unwrap();
+    assert_eq!(entry["edit_version"], 1);
+
+    // Unversioned fetch revalidates with the replacement bytes and a new ETag.
+    let unversioned = client()
+        .get(&img_url)
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unversioned.status(), 200);
+    assert_eq!(unversioned.headers()["cache-control"], "private, no-cache");
+    assert_ne!(unversioned.headers()["etag"], first_etag);
+    assert_eq!(unversioned.bytes().await.unwrap().as_ref(), b"second");
+
+    // Exact versioned fetch is immutably cacheable.
+    let versioned = client()
+        .get(format!("{img_url}?v=1"))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(versioned.status(), 200);
+    assert_eq!(
+        versioned.headers()["cache-control"],
+        "private, max-age=3600"
+    );
+    assert_eq!(versioned.bytes().await.unwrap().as_ref(), b"second");
+}
+
+#[tokio::test]
+async fn admission_effects_block_edit_and_goal_edits_reject_view_references() {
+    let (_db, store, _magpie, core) = setup("talk_queued_edit_guards").await;
+    let alpha = AgentId::new("alpha");
+    let app_conv = seed_app_conversation(&store, "alpha").await;
+
+    // A queued numbered reply already mutated to-dos at admission and must reject hold.
+    let (numbered_turn, _, numbered_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        app_conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:00 UTC]\n\n3 done",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "3 done"}]}}),
+    )
+    .await;
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, scope, content, content_sha256, ts, native)
+                 VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'gateway', 'agent', 'list applied', 'sha', now(), '{\"note\":{\"numbered\":true}}'::jsonb)",
+                &[&format!("agent:alpha:{}", Uuid::new_v4().simple()), &app_conv.to_string(), &numbered_turn],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let r = post_edit(&core, "alpha", &numbered_uid, "hold", json!({})).await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        r.json::<Value>().await.unwrap()["error"]["code"],
+        "message_not_editable"
+    );
+
+    // An admission-time clarification card answer is also excluded from editing.
+    let (_, _, answered_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        app_conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:01 UTC]\n\nyes",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "yes"}]}, "admission_effect": true}),
+    )
+    .await;
+    let r = post_edit(&core, "alpha", &answered_uid, "hold", json!({})).await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        r.json::<Value>().await.unwrap()["error"]["code"],
+        "message_not_editable"
+    );
+
+    // Goal-conversation edits reject view references just like POST /goals/items/{id}/talk.
+    let goal_conv = Uuid::new_v4();
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'sys')",
+                &[&goal_conv],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (_, _, goal_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        goal_conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:02 UTC]\n\nCheck this",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Check this"}]}}),
+    )
+    .await;
+    let hold: Value = post_edit(&core, "alpha", &goal_uid, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let edit_id = hold["edit_id"].as_str().unwrap();
+    let refused = post_edit(
+        &core,
+        "alpha",
+        &goal_uid,
+        "save",
+        json!({
+            "edit_id": edit_id,
+            "parts": [{"type": "reference", "kind": "view", "target": "view_0123456789ab"}]
+        }),
+    )
+    .await;
+    assert_eq!(refused.status(), 400);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap()["error"]["code"],
+        "view_in_item_talk"
+    );
+
+    // Replacing an ordinary queued message with a numbered list action is rejected while keeping the hold.
+    let (_, _, plain_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        app_conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:03 UTC]\n\nCheck this later",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Check this later"}]}}),
+    )
+    .await;
+    let plain_hold: Value = post_edit(&core, "alpha", &plain_uid, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let plain_edit_id = plain_hold["edit_id"].as_str().unwrap();
+    let refused_action = post_edit(
+        &core,
+        "alpha",
+        &plain_uid,
+        "save",
+        json!({
+            "edit_id": plain_edit_id,
+            "parts": [{"type": "text", "text": "Morning: 3 done"}]
+        }),
+    )
+    .await;
+    assert_eq!(refused_action.status(), 409);
+    assert_eq!(
+        refused_action.json::<Value>().await.unwrap()["error"]["code"],
+        "numbered_action_in_edit"
+    );
+    let saved_plain = post_edit(
+        &core,
+        "alpha",
+        &plain_uid,
+        "save",
+        json!({
+            "edit_id": plain_edit_id,
+            "parts": [{"type": "text", "text": "Check this tomorrow"}]
+        }),
+    )
+    .await;
+    assert_eq!(saved_plain.status(), 200);
+    assert_eq!(
+        saved_plain.json::<Value>().await.unwrap()["text"],
+        "Check this tomorrow"
+    );
+}
+
+#[tokio::test]
+async fn startup_recovery_cancels_stale_holds_and_marks_draft_carried() {
+    let db = support::database("talk_queued_edit_startup_recovery");
+    db.lina_core(&["agent", "set", "alpha", "--model", "picky"]);
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let conv = seed_app_conversation(&store, "alpha").await;
+
+    // Seed a queued turn with an active hold before starting lina-core (which runs recover_turns + recover_interrupted_holds).
+    let (turn_id, _, msg_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:10 UTC]\n\nHeld before restart",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Held before restart"}]}}),
+    )
+    .await;
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.queued_edits (edit_id, agent_id, conversation_id, turn_id, message_uid, state)
+                 VALUES ('pre-restart-hold', 'alpha', $1, $2, $3, 'held')",
+                &[&conv, &turn_id, &msg_uid],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let magpie = magpie::Magpie::start(vec![]);
+    let core = Core::start(&db, &magpie);
+
+    // Hold row must be cancelled and owner draft marked carried so neither is stranded or resurrected.
+    let (turn_state, edit_state, has_finished, carried): (String, String, bool, bool) = store
+        .scoped(&alpha, async |tx| {
+            let t = tx
+                .query_one("SELECT state FROM talk.turns WHERE turn_id = $1", &[&turn_id])
+                .await?;
+            let e = tx
+                .query_one(
+                    "SELECT state, finished_at IS NOT NULL FROM talk.queued_edits WHERE edit_id = 'pre-restart-hold'",
+                    &[],
+                )
+                .await?;
+            let m = tx
+                .query_one(
+                    "SELECT coalesce(native ? 'carried', false) FROM talk.messages WHERE uid = $1",
+                    &[&msg_uid],
+                )
+                .await?;
+            Ok((t.get(0), e.get(0), e.get(1), m.get(0)))
+        })
+        .await
+        .unwrap();
+    assert_eq!(turn_state, "interrupted");
+    assert_eq!(edit_state, "cancelled");
+    assert!(has_finished);
+    assert!(carried);
+
+    let save_res = post_edit(
+        &core,
+        "alpha",
+        &msg_uid,
+        "save",
+        json!({"edit_id": "pre-restart-hold", "parts": [{"type": "text", "text": "Too late"}]}),
+    )
+    .await;
+    assert_eq!(save_res.status(), 409);
+    assert_eq!(
+        save_res.json::<Value>().await.unwrap()["error"]["code"],
+        "edit_cancelled"
+    );
+    let cancel_res = post_edit(
+        &core,
+        "alpha",
+        &msg_uid,
+        "cancel",
+        json!({"edit_id": "pre-restart-hold"}),
+    )
+    .await;
+    assert_eq!(cancel_res.status(), 200);
+    assert_eq!(cancel_res.json::<Value>().await.unwrap()["replayed"], true);
+}
+
+#[tokio::test]
+async fn saving_goal_edit_refreshes_later_queued_goal_digests() {
+    let (_db, store, _magpie, core) = setup("talk_queued_goal_digest_refresh").await;
+    let alpha = AgentId::new("alpha");
+    let goal_conv = Uuid::new_v4();
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'sys')",
+                &[&goal_conv],
+            )
+            .await?;
+            lina_core::goals::goal_open(
+                tx,
+                &alpha,
+                goal_conv,
+                "Trip plan",
+                "Plan the trip",
+                None,
+                None,
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let (_, _, first_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        goal_conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 11:00 UTC]\n\nOriginal goal draft",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Original goal draft"}]}}),
+    )
+    .await;
+    let (_, _, digest_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        goal_conv,
+        "queued",
+        "user",
+        "[LINA goal 2026-12-21 11:01 UTC]\n\nGoal: Trip plan\nEarlier in this conversation:\n- person: Original goal draft\n\nWhy you are woken: The person sent a message.",
+        json!({"note": {}, "digest": {}}),
+    )
+    .await;
+    // Turn C sits after Turn B and must never leak into B's regenerated digest.
+    let (_, _, _later_c_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        goal_conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 11:02 UTC]\n\nHeld C draft",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Held C draft"}]}}),
+    )
+    .await;
+
+    let hold: Value = post_edit(&core, "alpha", &first_uid, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let edit_id = hold["edit_id"].as_str().unwrap();
+    let saved = post_edit(
+        &core,
+        "alpha",
+        &first_uid,
+        "save",
+        json!({
+            "edit_id": edit_id,
+            "parts": [{"type": "text", "text": "Replaced goal instruction"}]
+        }),
+    )
+    .await;
+    assert_eq!(saved.status(), 200);
+
+    let refreshed: String = store
+        .scoped(&alpha, async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT content FROM talk.messages WHERE uid = $1",
+                    &[&digest_uid],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert!(
+        refreshed.contains("Replaced goal instruction"),
+        "{refreshed}"
+    );
+    assert!(!refreshed.contains("Original goal draft"), "{refreshed}");
+    assert!(!refreshed.contains("Held C draft"), "{refreshed}");
+    assert!(
+        refreshed.contains("Why you are woken: The person sent a message."),
+        "{refreshed}"
+    );
+}
+
+#[tokio::test]
+async fn saving_goal_edit_and_holding_later_turn_share_lock_order() {
+    let (_db, store, _magpie, core) = setup("talk_queued_goal_lock_order").await;
+    let alpha = AgentId::new("alpha");
+    let goal_conv = Uuid::new_v4();
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'sys')",
+                &[&goal_conv],
+            )
+            .await?;
+            lina_core::goals::goal_open(
+                tx,
+                &alpha,
+                goal_conv,
+                "Lock order",
+                "Check save vs hold",
+                None,
+                None,
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let (_, _, first_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        goal_conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 11:00 UTC]\n\nOriginal A",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Original A"}]}}),
+    )
+    .await;
+    let (second_turn, _, digest_uid) = seed_turn_message(
+        &store,
+        "alpha",
+        goal_conv,
+        "queued",
+        "user",
+        "[LINA goal 2026-12-21 11:01 UTC]\n\nGoal: Lock order\nEarlier in this conversation:\n- person: Original A\n\nWhy you are woken: The person sent a message.",
+        json!({"note": {}, "digest": {}}),
+    )
+    .await;
+
+    let hold_a: Value = post_edit(&core, "alpha", &first_uid, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let edit_a = hold_a["edit_id"].as_str().unwrap().to_owned();
+
+    // Simulate hold(B) after LOCK_MESSAGE_TURN and before events::append():
+    // hold B's turn row lock while save(A) starts and waits for B's turn row lock.
+    let (b_locked_tx, b_locked_rx) = tokio::sync::oneshot::channel();
+    let (acquire_events_tx, acquire_events_rx) = tokio::sync::oneshot::channel();
+    let hold_store = store.clone();
+    let hold_agent = alpha.clone();
+    let hold_task = tokio::spawn(async move {
+        hold_store
+            .scoped(&hold_agent, async |tx| {
+                tx.query_one(
+                    "SELECT 1 FROM talk.turns WHERE turn_id = $1 FOR UPDATE",
+                    &[&second_turn],
+                )
+                .await?;
+                let _ = b_locked_tx.send(());
+                acquire_events_rx.await.unwrap();
+                tx.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))",
+                    &[],
+                )
+                .await?;
+                Ok(())
+            })
+            .await
+    });
+    b_locked_rx.await.unwrap();
+
+    let agents_url = core.agents.clone();
+    let first_uid_for_save = first_uid.clone();
+    let save_task = tokio::spawn(async move {
+        client()
+            .post(format!(
+                "{agents_url}/alpha/talk/messages/{first_uid_for_save}/edit/save"
+            ))
+            .header("x-lina-token", TOKEN)
+            .json(&json!({
+                "edit_id": edit_a,
+                "parts": [{"type": "text", "text": "Updated A"}]
+            }))
+            .send()
+            .await
+            .unwrap()
+    });
+
+    // Wait until save(A) is blocked waiting on B's turn-row lock (or events::LOCK).
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = store
+                .scoped(&alpha, async |tx| {
+                    Ok(tx
+                        .query_one(
+                            "SELECT EXISTS (
+                                SELECT 1 FROM pg_stat_activity
+                                WHERE wait_event_type = 'Lock'
+                                  AND state = 'active'
+                                  AND query LIKE '%FOR UPDATE OF t%'
+                                  AND query LIKE '%talk.turns%'
+                            )",
+                            &[],
+                        )
+                        .await?
+                        .get(0))
+                })
+                .await
+                .unwrap();
+            if waiting {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("save(A) did not wait on B's turn lock");
+
+    // If save(A) acquired events::LOCK before locking B's turn row, this deadlocks.
+    let _ = acquire_events_tx.send(());
+    let hold_res = timeout(Duration::from_secs(5), hold_task)
+        .await
+        .expect("hold(B) timed out")
+        .unwrap();
+    let save_res = timeout(Duration::from_secs(5), save_task)
+        .await
+        .expect("save(A) timed out")
+        .unwrap();
+
+    hold_res.expect("hold(B) must acquire events lock without deadlocking save(A)");
+    assert_eq!(
+        save_res.status(),
+        200,
+        "save(A) must succeed without deadlock: {}",
+        save_res.text().await.unwrap()
+    );
+
+    let refreshed: String = store
+        .scoped(&alpha, async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT content FROM talk.messages WHERE uid = $1",
+                    &[&digest_uid],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert!(refreshed.contains("Updated A"), "{refreshed}");
+    assert!(!refreshed.contains("Original A"), "{refreshed}");
+}

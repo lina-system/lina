@@ -200,137 +200,8 @@ pub(super) async fn search(
         "search requires a query with at least one word."
     );
     let search = session.begin();
-    let (hits, lines, mut origins, found_findings, missing) = loop {
-        let index = store
-            .shared(async |tx| reembed::active(tx, embed.index()).await)
-            .await
-            .map_err(store_err)?;
-        let embedding = embed.for_index(index);
-        let width = embedding.index().width;
-        let hits_sql = HITS
-            .replace("{term_match}", TERM_MATCH)
-            .replace("{table}", width.table())
-            .replace("{column}", width.column());
-        let (vector, missing) = match embedding
-            .embed(
-                &[query.to_owned()],
-                EmbedFor::Search {
-                    agent: agent.clone(),
-                    source,
-                },
-            )
-            .await
-        {
-            Ok(vectors) => (Some(model::vector_text(&vectors[0])), None),
-            Err(error) => (None, Some(error.into_message())),
-        };
-        let model = vector.is_some().then(|| embedding.model());
-        let found = store
-            .scoped(agent, async |tx| {
-                if vector.is_some()
-                    && reembed::active(tx, embed.index()).await? != *embedding.index()
-                {
-                    return Ok(None);
-                }
-                let mut hits = tx
-                    .query(&hits_sql, &[&terms, &vector, &model, &MAX_LIMIT])
-                    .await?;
-                if let Some(vec_text) = vector.as_deref() {
-                    let msg_uids: Vec<&str> = hits
-                        .iter()
-                        .filter(|r| r.get::<_, &str>(1) == "msg")
-                        .filter_map(|r| r.get::<_, &str>(0).strip_prefix("msg:"))
-                        .collect();
-                    if !msg_uids.is_empty() {
-                        let id_by_uid: HashMap<String, i64> =
-                            crate::talk::queries::message_ids_by_uids(tx, &msg_uids)
-                                .await?
-                                .into_iter()
-                                .collect();
-                        let (mut msg_ids, mut msg_texts): (Vec<Option<i64>>, Vec<&str>) =
-                            (Vec::with_capacity(msg_uids.len()), Vec::with_capacity(msg_uids.len()));
-                        let mut kept_refs = Vec::with_capacity(msg_uids.len());
-                        for r in hits.iter().filter(|r| r.get::<_, &str>(1) == "msg") {
-                            let full_ref = r.get::<_, &str>(0);
-                            if let Some(uid) = full_ref.strip_prefix("msg:") {
-                                msg_ids.push(id_by_uid.get(uid).copied());
-                                msg_texts.push(r.get::<_, &str>(4));
-                                kept_refs.push(full_ref.to_owned());
-                            }
-                        }
-                        let filter_sql = "SELECT hit.pos FROM unnest($4::bigint[], $5::text[]) WITH ORDINALITY AS hit(item_id, text, pos)
-                            WHERE {term_match}
-                               OR EXISTS (SELECT FROM {table} AS e
-                                          WHERE e.kind = 'msg' AND e.model = $3 AND e.item_id = hit.item_id
-                                            AND (e.embedding <=> $2::text::{column}) < 1)"
-                            .replace("{term_match}", TERM_MATCH)
-                            .replace("{table}", width.table())
-                            .replace("{column}", width.column());
-                        let kept_pos: std::collections::HashSet<i64> = tx
-                            .query(&filter_sql, &[&terms, &vec_text, &model, &msg_ids, &msg_texts])
-                            .await?
-                            .into_iter()
-                            .map(|r| r.get(0))
-                            .collect();
-                        let kept: std::collections::HashSet<&str> = kept_refs
-                            .iter()
-                            .enumerate()
-                            .filter(|(i, _)| kept_pos.contains(&(*i as i64 + 1)))
-                            .map(|(_, r)| r.as_str())
-                            .collect();
-                        hits.retain(|r| {
-                            r.get::<_, &str>(1) != "msg" || kept.contains(r.get::<_, &str>(0))
-                        });
-                    }
-                }
-                let ids: Vec<i64> = hits.iter().filter_map(line_id).collect();
-                let mut lines: HashMap<i64, Line> = if ids.is_empty() {
-                    HashMap::new()
-                } else {
-                    tx.query(LINES, &[&ids])
-                        .await?
-                        .iter()
-                        .map(|r| (r.get(0), Line::of(r)))
-                        .collect()
-                };
-                let contested_pairs: Vec<(i64, i64)> = lines
-                    .iter()
-                    .filter_map(|(&id, line)| line.contested_with.map(|partner| (id, partner)))
-                    .collect();
-                if !contested_pairs.is_empty() {
-                    let verdicts = trust::verdicts(tx, &contested_pairs).await?;
-                    for (id, verdict) in verdicts {
-                        if let Some(line) = lines.get_mut(&id) {
-                            line.trust = Some(verdict);
-                        }
-                    }
-                }
-                let uids: Vec<&str> = hits
-                    .iter()
-                    .filter(|r| quoted::external(r.get(1), r.get(3)))
-                    .filter_map(|r| r.get::<_, &str>(0).strip_prefix("msg:"))
-                    .collect();
-                let origins: HashMap<String, String> = if uids.is_empty() {
-                    HashMap::new()
-                } else {
-                    crate::talk::queries::message_origins(tx, &uids)
-                        .await?
-                        .into_iter()
-                        .collect()
-                };
-                let found_findings: Vec<FindingData> = if learned_findings {
-                    findings::search(tx, &terms, MAX_LIMIT, false).await?
-                } else {
-                    Vec::new()
-                };
-                Ok(Some((hits, lines, origins, found_findings)))
-            })
-            .await
-            .map_err(store_err)?;
-        if let Some((hits, lines, origins, found_findings)) = found {
-            break (hits, lines, origins, found_findings, missing);
-        }
-    };
+    let (hits, lines, mut origins, found_findings, missing) =
+        retrieve_rows(store, embed, agent, source, &terms, query, learned_findings).await?;
     origins.extend(hits.iter().filter_map(|r| {
         if !quoted::external(r.get(1), r.get(3)) {
             return None;
@@ -430,6 +301,191 @@ fn line_id(row: &Row) -> Option<i64> {
     (row.get::<_, String>(1) == "line")
         .then(|| row.get::<_, String>(0).strip_prefix("line:")?.parse().ok())
         .flatten()
+}
+
+pub(super) async fn retrieve_raw(
+    store: &Store,
+    embed: &Embedding,
+    agent: &AgentId,
+    source: SearchSource,
+    terms: &[&str],
+    embed_query: &str,
+) -> Result<
+    (
+        Vec<crate::memory::ask::SearchCandidate>,
+        Option<String>,
+        bool,
+    ),
+    Value,
+> {
+    let (hits, _, _, _, missing) =
+        retrieve_rows(store, embed, agent, source, terms, embed_query, false).await?;
+    let can_cache =
+        missing.is_none() || missing.as_deref() == Some("LINA_EMBEDDING_MODEL is not set");
+    let candidates = hits
+        .into_iter()
+        .map(|row| crate::memory::ask::SearchCandidate {
+            reference: row.get(0),
+            kind: row.get(1),
+            date: row.get(2),
+            grade: row.get(3),
+            text: row.get(4),
+        })
+        .collect();
+    Ok((candidates, missing, can_cache))
+}
+
+type Retrieved = (
+    Vec<Row>,
+    HashMap<i64, Line>,
+    HashMap<String, String>,
+    Vec<FindingData>,
+    Option<String>,
+);
+
+async fn retrieve_rows(
+    store: &Store,
+    embed: &Embedding,
+    agent: &AgentId,
+    source: SearchSource,
+    terms: &[&str],
+    embed_query: &str,
+    learned_findings: bool,
+) -> Result<Retrieved, Value> {
+    let (hits, lines, origins, found_findings, missing) = loop {
+        let index = store
+            .shared(async |tx| reembed::active(tx, embed.index()).await)
+            .await
+            .map_err(store_err)?;
+        let embedding = embed.for_index(index);
+        let width = embedding.index().width;
+        let hits_sql = HITS
+            .replace("{term_match}", TERM_MATCH)
+            .replace("{table}", width.table())
+            .replace("{column}", width.column());
+        let (vector, missing) = match embedding
+            .embed(
+                &[embed_query.to_owned()],
+                EmbedFor::Search {
+                    agent: agent.clone(),
+                    source,
+                },
+            )
+            .await
+        {
+            Ok(vectors) => (Some(model::vector_text(&vectors[0])), None),
+            Err(error) => (None, Some(error.into_message())),
+        };
+        let model = vector.is_some().then(|| embedding.model());
+        let found = store
+            .scoped(agent, async |tx| {
+                if vector.is_some()
+                    && reembed::active(tx, embed.index()).await? != *embedding.index()
+                {
+                    return Ok(None);
+                }
+                let mut hits = tx
+                    .query(&hits_sql, &[&terms, &vector, &model, &MAX_LIMIT])
+                    .await?;
+                if let Some(vec_text) = vector.as_deref() {
+                    let msg_uids: Vec<&str> = hits
+                        .iter()
+                        .filter(|r| r.get::<_, &str>(1) == "msg")
+                        .filter_map(|r| r.get::<_, &str>(0).strip_prefix("msg:"))
+                        .collect();
+                    if !msg_uids.is_empty() {
+                        let id_by_uid: HashMap<String, i64> =
+                            crate::talk::queries::message_ids_by_uids(tx, &msg_uids)
+                                .await?
+                                .into_iter()
+                                .collect();
+                        let (mut msg_ids, mut msg_texts): (Vec<Option<i64>>, Vec<&str>) = (
+                            Vec::with_capacity(msg_uids.len()),
+                            Vec::with_capacity(msg_uids.len()),
+                        );
+                        let mut kept_refs = Vec::with_capacity(msg_uids.len());
+                        for r in hits.iter().filter(|r| r.get::<_, &str>(1) == "msg") {
+                            let full_ref = r.get::<_, &str>(0);
+                            if let Some(uid) = full_ref.strip_prefix("msg:") {
+                                msg_ids.push(id_by_uid.get(uid).copied());
+                                msg_texts.push(r.get::<_, &str>(4));
+                                kept_refs.push(full_ref.to_owned());
+                            }
+                        }
+                        let filter_sql = "SELECT hit.pos FROM unnest($4::bigint[], $5::text[]) WITH ORDINALITY AS hit(item_id, text, pos)
+                            WHERE {term_match}
+                               OR EXISTS (SELECT FROM {table} AS e
+                                          WHERE e.kind = 'msg' AND e.model = $3 AND e.item_id = hit.item_id
+                                            AND (e.embedding <=> $2::text::{column}) < 1)"
+                            .replace("{term_match}", TERM_MATCH)
+                            .replace("{table}", width.table())
+                            .replace("{column}", width.column());
+                        let kept_pos: std::collections::HashSet<i64> = tx
+                            .query(&filter_sql, &[&terms, &vec_text, &model, &msg_ids, &msg_texts])
+                            .await?
+                            .into_iter()
+                            .map(|r| r.get(0))
+                            .collect();
+                        let kept: std::collections::HashSet<&str> = kept_refs
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| kept_pos.contains(&(*i as i64 + 1)))
+                            .map(|(_, r)| r.as_str())
+                            .collect();
+                        hits.retain(|r| {
+                            r.get::<_, &str>(1) != "msg" || kept.contains(r.get::<_, &str>(0))
+                        });
+                    }
+                }
+                let ids: Vec<i64> = hits.iter().filter_map(line_id).collect();
+                let mut lines: HashMap<i64, Line> = if ids.is_empty() {
+                    HashMap::new()
+                } else {
+                    tx.query(LINES, &[&ids])
+                        .await?
+                        .iter()
+                        .map(|r| (r.get(0), Line::of(r)))
+                        .collect()
+                };
+                let contested_pairs: Vec<(i64, i64)> = lines
+                    .iter()
+                    .filter_map(|(&id, line)| line.contested_with.map(|partner| (id, partner)))
+                    .collect();
+                if !contested_pairs.is_empty() {
+                    let verdicts = trust::verdicts(tx, &contested_pairs).await?;
+                    for (id, verdict) in verdicts {
+                        if let Some(line) = lines.get_mut(&id) {
+                            line.trust = Some(verdict);
+                        }
+                    }
+                }
+                let uids: Vec<&str> = hits
+                    .iter()
+                    .filter(|r| quoted::external(r.get(1), r.get(3)))
+                    .filter_map(|r| r.get::<_, &str>(0).strip_prefix("msg:"))
+                    .collect();
+                let origins: HashMap<String, String> = if uids.is_empty() {
+                    HashMap::new()
+                } else {
+                    crate::talk::queries::message_origins(tx, &uids)
+                        .await?
+                        .into_iter()
+                        .collect()
+                };
+                let found_findings: Vec<FindingData> = if learned_findings {
+                    findings::search(tx, terms, MAX_LIMIT, false).await?
+                } else {
+                    Vec::new()
+                };
+                Ok(Some((hits, lines, origins, found_findings)))
+            })
+            .await
+            .map_err(store_err)?;
+        if let Some((hits, lines, origins, found_findings)) = found {
+            break (hits, lines, origins, found_findings, missing);
+        }
+    };
+    Ok((hits, lines, origins, found_findings, missing))
 }
 
 fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {

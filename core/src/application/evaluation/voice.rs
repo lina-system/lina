@@ -1185,6 +1185,7 @@ async fn ask(
             Uuid::new_v4(),
             &owner,
             None,
+            None,
             services.briefing,
         )
         .await

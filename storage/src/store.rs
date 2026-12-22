@@ -230,19 +230,56 @@ impl Store {
         agent: &AgentId,
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
     ) -> Result<R, StoreError> {
-        self.transaction(Some(agent), work).await
+        self.transaction(Some(agent), true, work).await
+    }
+
+    /// Runs `work` in an agent-scoped transaction, rolling back instead of committing on `Ok(Err(_))`.
+    pub async fn scoped_attempt<R, E>(
+        &self,
+        agent: &AgentId,
+        work: impl AsyncFnOnce(&Transaction<'_>) -> Result<Result<R, E>, StoreError>,
+    ) -> Result<Result<R, E>, StoreError> {
+        let mut lease = Lease(Some(self.pool.get().await?));
+        let client = lease
+            .0
+            .as_mut()
+            .expect("lease holds its connection until it ends");
+        let tx = client.transaction().await?;
+        scope(&tx, agent).await?;
+        match work(&tx).await? {
+            Ok(value) => {
+                tx.commit().await?;
+                drop(lease.0.take());
+                self.notify();
+                Ok(Ok(value))
+            }
+            Err(err) => {
+                tx.rollback().await?;
+                drop(lease.0.take());
+                Ok(Err(err))
+            }
+        }
     }
 
     pub async fn shared<R>(
         &self,
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
     ) -> Result<R, StoreError> {
-        self.transaction(None, work).await
+        self.transaction(None, true, work).await
+    }
+
+    /// Runs a shared transaction without waking event streams after commit.
+    pub async fn shared_quiet<R>(
+        &self,
+        work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
+    ) -> Result<R, StoreError> {
+        self.transaction(None, false, work).await
     }
 
     async fn transaction<R>(
         &self,
         agent: Option<&AgentId>,
+        notify: bool,
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
     ) -> Result<R, StoreError> {
         let mut lease = Lease(Some(self.pool.get().await?));
@@ -257,7 +294,9 @@ impl Store {
         let result = work(&tx).await?;
         tx.commit().await?;
         drop(lease.0.take());
-        self.notify();
+        if notify {
+            self.notify();
+        }
         Ok(result)
     }
 

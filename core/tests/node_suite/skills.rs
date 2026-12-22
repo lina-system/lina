@@ -109,6 +109,27 @@ impl SkillCtx {
     }
 }
 
+fn install_bundled_skills(home: &Path) {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills/.");
+    let dst = home.join("skills");
+    fs::create_dir_all(&dst).unwrap();
+    let out = Command::new("cp")
+        .arg("-R")
+        .arg(&src)
+        .arg(&dst)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "cp -R {} {} failed ({}):\nstdout: {}\nstderr: {}",
+        src.display(),
+        dst.display(),
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
 fn files_in(folder: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for entry in fs::read_dir(folder).unwrap() {
@@ -525,18 +546,6 @@ async fn owner_kit_settings_pin_revision_across_changes_revoke_immediately_and_s
     use lina_core::settings::{self, SettingsEdit, SettingsWrite};
     use lina_core::{artifacts, goals, nodes};
 
-    let install_real_skills = |c: &SkillCtx| {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
-        let dst = c.home.join("skills");
-        fs::create_dir_all(&dst).unwrap();
-        let ok = Command::new("cp")
-            .arg("-R")
-            .arg(src.join("."))
-            .arg(&dst)
-            .status()
-            .unwrap();
-        assert!(ok.success());
-    };
     let write_settings = async |store: &Store, patch: &Value| -> i32 {
         let by = json!({"kind": "app", "principal": "owner@example.com", "device": "desk"});
         let res = shared(store, async |tx| {
@@ -648,7 +657,7 @@ async fn owner_kit_settings_pin_revision_across_changes_revoke_immediately_and_s
 
     // Owner A starts with r0 (sample config), then moves to r1 and changes to r2 mid-run.
     let owner_a = SkillCtx::new_with_lease("kit_settings_owner_a", None, "30").await;
-    install_real_skills(&owner_a);
+    install_bundled_skills(&owner_a.home);
     let node_a = owner_a.scripted(&owner_a.join("box-a").await);
 
     let (r0_res, g0_res) = start_kit_run(
@@ -985,7 +994,7 @@ async fn owner_kit_settings_pin_revision_across_changes_revoke_immediately_and_s
 
     // Another user's installation receives only the sample configs and none of owner A's saved values.
     let owner_b = SkillCtx::new_with_lease("kit_settings_owner_b", None, "30").await;
-    install_real_skills(&owner_b);
+    install_bundled_skills(&owner_b.home);
     let node_b = owner_b.scripted(&owner_b.join("box-b").await);
     let saved_marks = [
         v1_source, v2_source, v1_machine, v2_machine, v1_service, v2_service,
@@ -1531,14 +1540,7 @@ async fn an_operations_retry_after_an_upload_refusal_runs_the_same_pinned_check(
 #[tokio::test]
 async fn a_transcribe_engine_run_applies_manifest_needs_and_waits_on_unsuitable_nodes() {
     let c = SkillCtx::new("transcribe_manifest_needs", None).await;
-    let skills = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
-    let copied = Command::new("cp")
-        .arg("-R")
-        .arg(&skills)
-        .arg(c.home.join("skills"))
-        .status()
-        .unwrap();
-    assert!(copied.success());
+    install_bundled_skills(&c.home);
 
     let (task, run) = c.queue(SkillCtx::other(), &["transcribe"]).await;
     shared(&c.store, async |tx| {
@@ -1707,14 +1709,7 @@ async fn a_transcribe_engine_run_applies_manifest_needs_and_waits_on_unsuitable_
 #[tokio::test]
 async fn an_image_run_uses_its_manifest_hosts_and_refuses_undeclared_secrets() {
     let c = SkillCtx::new("image_manifest_scope", None).await;
-    let skills = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
-    let copied = Command::new("cp")
-        .arg("-R")
-        .arg(&skills)
-        .arg(c.home.join("skills"))
-        .status()
-        .unwrap();
-    assert!(copied.success());
+    install_bundled_skills(&c.home);
 
     let poll_engine = |m: &ScriptedRunner, write_policy: bool| {
         let mut poll = m
@@ -1847,14 +1842,7 @@ async fn a_generic_task_stays_plain_and_research_entry_and_proof_share_one_revis
     use lina_core::{artifacts, goals};
 
     let c = SkillCtx::new("kit_revision_and_plain", None).await;
-    let skills = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox/skills");
-    let copied = Command::new("cp")
-        .arg("-R")
-        .arg(&skills)
-        .arg(c.home.join("skills"))
-        .status()
-        .unwrap();
-    assert!(copied.success());
+    install_bundled_skills(&c.home);
 
     let poll_engine = |m: &ScriptedRunner| {
         let poll = m
