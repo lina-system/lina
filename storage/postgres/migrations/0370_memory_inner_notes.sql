@@ -11,7 +11,7 @@
 --         talk.inner_notes_on_message_delete(),
 --         talk.inner_notes_on_message_forget(),
 --         talk.lock_inner_message_source(text, text, bigint, text),
---         memory.withdraw_inner_notes_for_revision(bigint, text, timestamptz),
+--         memory.withdraw_inner_notes_for_message(bigint, timestamptz),
 --         memory.remove_inner_notes_for_message(bigint),
 --         memory.release_inner_note_admission(uuid, uuid),
 --         memory.confirm_inner_note_admission(uuid, uuid, timestamptz),
@@ -444,9 +444,8 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION memory.remove_inner_notes_for_message(bigint) FROM PUBLIC, lina_app;
 
-CREATE FUNCTION memory.withdraw_inner_notes_for_revision(
+CREATE FUNCTION memory.withdraw_inner_notes_for_message(
     p_message_id bigint,
-    p_new_revision text,
     p_at timestamptz
 ) RETURNS integer
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -454,6 +453,8 @@ DECLARE
     v_at timestamptz := coalesce(p_at, now());
     v_count integer := 0;
 BEGIN
+    -- Withdraw unconditionally whenever the content-change trigger fires so corrections made in the
+    -- same transaction (where PostgreSQL keeps the same xmin) still invalidate dependent notes.
     UPDATE memory.inner_notes
     SET state = 'withdrawn',
         felt = '',
@@ -465,12 +466,11 @@ BEGIN
         withdrawn_at = v_at,
         revision = revision + 1
     WHERE source_message_id = p_message_id
-      AND source_revision IS DISTINCT FROM p_new_revision
       AND state <> 'withdrawn';
     GET DIAGNOSTICS v_count = ROW_COUNT;
     RETURN v_count;
 END $$;
-REVOKE ALL ON FUNCTION memory.withdraw_inner_notes_for_revision(bigint, text, timestamptz) FROM PUBLIC, lina_app;
+REVOKE ALL ON FUNCTION memory.withdraw_inner_notes_for_message(bigint, timestamptz) FROM PUBLIC, lina_app;
 
 -- Distinct trigger names on talk.messages so this migration never collides with 0346 or 0358.
 CREATE FUNCTION talk.inner_notes_on_message_forget() RETURNS trigger
@@ -500,11 +500,7 @@ CREATE TRIGGER inner_notes_remove_on_message_delete
 CREATE FUNCTION talk.inner_notes_on_message_correction() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    PERFORM memory.withdraw_inner_notes_for_revision(
-        NEW.message_id,
-        NEW.message_id::text || ':' || NEW.xmin::text,
-        now()
-    );
+    PERFORM memory.withdraw_inner_notes_for_message(NEW.message_id, now());
     RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION talk.inner_notes_on_message_correction() FROM PUBLIC, lina_app;

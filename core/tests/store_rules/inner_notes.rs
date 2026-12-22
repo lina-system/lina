@@ -829,6 +829,91 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
 }
 
 #[tokio::test]
+async fn inner_notes_withdraw_and_clear_claim_on_same_transaction_message_correction() {
+    let (_db, owner) = open_owner("inner_notes_same_tx_correction").await;
+    seed_agent(&owner, "alpha").await;
+    let conv_id = Uuid::new_v4();
+    let turn_id = Uuid::new_v4();
+    exec(
+        &owner,
+        &format!(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, holder, kind, system_prompt)
+             VALUES ('{conv_id}', 'alpha', 'owner', 'app', 'BASE');
+             INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ('{turn_id}', 'alpha', '{conv_id}', 'complete', 'test-model', 'medium');"
+        ),
+    )
+    .await;
+
+    // Insert message, record inner note, claim admission, and correct message content in ONE tx
+    // so PostgreSQL keeps the exact same xmin across every write.
+    exec(&owner, "BEGIN").await;
+    let row = owner
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, holder, session_id, conversation_id, turn_id,
+                 role, speaker, scope, content, content_sha256, ts, native)
+             VALUES ('same-tx-1', 'agent', 'alpha', 'owner', $1, $1, $2, 'user', 'owner', 'agent',
+                 'First draft.', encode(sha256(convert_to('First draft.', 'UTF8')), 'hex'), now(), '{}'::jsonb)
+             RETURNING message_id, message_id::text || ':' || xmin::text, xmin::text",
+            &[&conv_id.to_string(), &turn_id],
+        )
+        .await
+        .unwrap();
+    let msg_id: i64 = row.get(0);
+    let rev_before: String = row.get(1);
+    let xmin_before: String = row.get(2);
+
+    exec(&owner, "SELECT set_config('lina.agent_id', 'alpha', true)").await;
+    let note_id: Uuid = one(
+        &owner,
+        "SELECT memory.record_inner_note('owner', 'message', $1, $2, NULL, NULL, 'hurt briefly', 'Unsaid same tx', 'held same tx', now())",
+        &[&msg_id, &rev_before],
+    )
+    .await;
+    let claim_turn = Uuid::new_v4();
+    let claim_token: Uuid = one(
+        &owner,
+        "SELECT memory.claim_inner_note_admission($1, $2, now())",
+        &[&note_id, &claim_turn],
+    )
+    .await;
+    let xmin_after: String = one(
+        &owner,
+        "UPDATE talk.messages SET content = 'Corrected same tx.' WHERE message_id = $1 RETURNING xmin::text",
+        &[&msg_id],
+    )
+    .await;
+    assert_eq!(
+        xmin_after, xmin_before,
+        "test requires same-tx update with unchanged xmin"
+    );
+
+    let state_row = owner
+        .query_one(
+            "SELECT state, felt, plain_unsaid, held, admission_claim_token, withdrawn_at IS NOT NULL
+             FROM memory.inner_notes WHERE note_id = $1",
+            &[&note_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(state_row.get::<_, String>(0), "withdrawn");
+    assert_eq!(state_row.get::<_, String>(1), "");
+    assert_eq!(state_row.get::<_, String>(2), "");
+    assert_eq!(state_row.get::<_, String>(3), "");
+    assert_eq!(state_row.get::<_, Option<Uuid>>(4), None);
+    assert!(state_row.get::<_, bool>(5));
+
+    let confirmed: bool = one(
+        &owner,
+        "SELECT memory.confirm_inner_note_admission($1, $2, now())",
+        &[&note_id, &claim_token],
+    )
+    .await;
+    assert!(!confirmed);
+    exec(&owner, "COMMIT").await;
+}
+
+#[tokio::test]
 async fn rendered_inner_block_sits_beside_bond_state_only_on_eligible_social_requests() {
     let words = ["first", "second", "third", "fourth"];
     let notes: Vec<inner::InnerNoteRecord> = words
