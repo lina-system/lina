@@ -33,8 +33,9 @@
 --         memory.inner_deriver_cursors,
 --         memory.inner_deriver_jobs;
 
--- Locks and checks that a talk.messages row belongs to the calling agent and holder (even if its
--- content was not edited, for explicit reading corrections such as "I was joking").
+-- Locks a talk.messages row FOR UPDATE and checks that it belongs to the calling agent and holder
+-- (even if its content was not edited, for explicit reading corrections such as "I was joking").
+-- FOR UPDATE conflicts with FOR SHARE used by appraisal commits so corrections serialize cleanly.
 CREATE FUNCTION talk.inner_message_belongs_to(
     p_agent_id text,
     p_holder text,
@@ -50,7 +51,7 @@ BEGIN
     WHERE m.message_id = p_message_id
       AND m.agent_id = p_agent_id
       AND m.holder = p_holder
-    FOR SHARE;
+    FOR UPDATE;
     RETURN FOUND;
 END $$;
 REVOKE ALL ON FUNCTION talk.inner_message_belongs_to(text, text, bigint) FROM PUBLIC, lina_app;
@@ -780,6 +781,8 @@ DECLARE
     v_holder text := public.lina_current_person();
     v_person text := coalesce(NULLIF(btrim(p_person_id), ''), 'owner');
     v_now timestamptz := coalesce(p_now, now());
+    v_cand record;
+    v_fire_ids uuid[] := '{}'::uuid[];
 BEGIN
     IF v_agent IS NULL OR btrim(v_agent) = '' THEN
         RAISE EXCEPTION 'agent context required to fire inner deriver timers'
@@ -789,11 +792,38 @@ BEGIN
         RAISE EXCEPTION 'active person holder required to fire inner deriver timers'
             USING ERRCODE = 'insufficient_privilege';
     END IF;
+
+    -- Lock any cited talk.messages rows in ascending message_id order BEFORE locking timer rows so
+    -- concurrent message edits/forgets always acquire locks in the exact same order (no deadlock).
+    FOR v_cand IN
+        SELECT t.timer_id, t.source_message_id, t.source_revision
+        FROM memory.inner_deriver_timers AS t
+        WHERE t.agent_id = v_agent
+          AND t.person_id = v_person
+          AND t.holder = v_holder
+          AND t.state = 'scheduled'
+          AND t.due_at <= v_now
+        ORDER BY t.source_message_id ASC NULLS LAST, t.timer_id ASC
+    LOOP
+        IF v_cand.source_message_id IS NULL
+           OR talk.lock_inner_message_source(
+               v_agent, v_holder, v_cand.source_message_id, v_cand.source_revision
+           )
+        THEN
+            v_fire_ids := array_append(v_fire_ids, v_cand.timer_id);
+        END IF;
+    END LOOP;
+
+    IF cardinality(v_fire_ids) = 0 THEN
+        RETURN;
+    END IF;
+
     RETURN QUERY
     WITH picked AS (
         SELECT t.timer_id
         FROM memory.inner_deriver_timers AS t
-        WHERE t.agent_id = v_agent
+        WHERE t.timer_id = ANY(v_fire_ids)
+          AND t.agent_id = v_agent
           AND t.person_id = v_person
           AND t.holder = v_holder
           AND t.state = 'scheduled'

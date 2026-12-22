@@ -1621,4 +1621,68 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
         .get(0);
     assert!(got_after_commit);
     c2.batch_execute("COMMIT").await.unwrap();
+
+    // 4. Explicit correction takes FOR UPDATE on talk.messages (conflicting with appraisal FOR SHARE).
+    c1.batch_execute("BEGIN").await.unwrap();
+    c1.execute(
+        "SELECT * FROM memory.withdraw_inner_for_correction('owner', $1, now())",
+        &[&m_old],
+    )
+    .await
+    .unwrap();
+    c2.batch_execute("BEGIN").await.unwrap();
+    c2.batch_execute("SET LOCAL lock_timeout = '50ms'")
+        .await
+        .unwrap();
+    let err = c2
+        .execute(
+            "SELECT memory.record_inner_note('owner', 'message', $1, $2, NULL, NULL, 'quietly glad', 'Glad.', '', now())",
+            &[&m_old, &_rev_old],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Some(&SqlState::LOCK_NOT_AVAILABLE));
+    c2.batch_execute("ROLLBACK").await.unwrap();
+    c1.batch_execute("COMMIT").await.unwrap();
+
+    // 5. fire_due_timers locks talk.messages BEFORE locking/updating timer rows (no AB-BA deadlock).
+    store
+        .scoped(&alpha, async |tx| {
+            deriver_store::schedule_timer(
+                tx,
+                &NewTimer {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    kind: TimerKind::NoAnswer,
+                    key: "no_answer:lock-order".to_owned(),
+                    source_message_id: Some(m_old),
+                    source_revision: Some(_rev_old.clone()),
+                    due_at: t0 + TimeDelta::hours(2),
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    owner.batch_execute("BEGIN").await.unwrap();
+    owner
+        .execute(
+            "SELECT 1 FROM talk.messages WHERE message_id = $1 FOR UPDATE",
+            &[&m_old],
+        )
+        .await
+        .unwrap();
+    c2.batch_execute("BEGIN").await.unwrap();
+    c2.batch_execute("SET LOCAL lock_timeout = '50ms'")
+        .await
+        .unwrap();
+    let timer_lock_err = c2
+        .execute(
+            "SELECT * FROM memory.fire_due_inner_deriver_timers('owner', $1)",
+            &[&std::time::SystemTime::from(t0 + TimeDelta::hours(3))],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(timer_lock_err.code(), Some(&SqlState::LOCK_NOT_AVAILABLE));
+    c2.batch_execute("ROLLBACK").await.unwrap();
+    owner.batch_execute("COMMIT").await.unwrap();
 }
