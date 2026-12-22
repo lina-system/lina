@@ -54,7 +54,8 @@ pub async fn check(run: Run) -> Result<(), CheckError> {
                 Asker::default(),
                 began + row.limit,
             )
-            .await;
+            .await
+            .result;
             let time = millis(began.elapsed());
             times.push(time);
             let mut line = json!({
