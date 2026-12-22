@@ -197,6 +197,7 @@ pub enum Phase {
     Ready,
     Started,
     Observed(Reading),
+    ObservedAll(Vec<Option<Reading>>),
 }
 
 #[derive(Deserialize, Serialize)]

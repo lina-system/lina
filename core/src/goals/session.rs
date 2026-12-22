@@ -66,7 +66,11 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
         (SELECT string_agg(n.note_id::text || ' ' || coalesce(n.outcome, 'pending'), ', ' ORDER BY n.at, n.note_id)
             FROM goals.run_notes n WHERE n.run_id = r.run_id),
         (SELECT c.detail FROM goals.pull_request_checks c
-            WHERE c.run_id = r.run_id AND c.head = r.head AND c.name = 'changed_tests')
+            WHERE c.run_id = r.run_id AND c.head = r.head AND c.name = 'changed_tests'),
+        coalesce(t.needs -> 'at_delivery' = 'true'::jsonb, false),
+        CASE WHEN t.needs -> 'at_delivery' = 'true'::jsonb
+                AND t.needs #>> '{{delivery_check,run_id}}' = r.run_id::text
+             THEN t.needs -> 'delivery_check' END
     FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
         LEFT JOIN goals.pull_requests p ON r.pull_request = '/forge/pulls/' || p.pull_request_id::text
         LEFT JOIN {} m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
@@ -1142,6 +1146,9 @@ fn task_item(rows: &[Row]) -> fit::Item {
             "; planned before the target or method was corrected, so its proof does not count",
         );
     }
+    if row.get::<_, bool>(28) {
+        line.push_str("; rechecked at delivery");
+    }
     let short = format!("{n}. {} [{state}]", fit::clip(title));
     let mut lines = vec![line];
     for row in rows {
@@ -1163,6 +1170,14 @@ fn task_item(rows: &[Row]) -> fit::Item {
             let _ = write!(line, ". {g}");
         }
         lines.push(line);
+        if let Some(tokio_postgres::types::Json(check)) =
+            row.get::<_, Option<tokio_postgres::types::Json<super::recheck::DeliveryCheck>>>(29)
+        {
+            lines.push(format!(
+                "     delivery check: {}",
+                super::recheck::format_line(&check)
+            ));
+        }
         lines.extend(pushed(row));
         for name in run.files {
             lines.push(format!("     open file:{}/{name}", run.id));

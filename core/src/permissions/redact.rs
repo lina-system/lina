@@ -1,6 +1,7 @@
 //! Redacts text before the model sees it: file content and exact secret values.
 //! Masks hold no secret characters so a model writing them back cannot leak partial keys.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::sync::LazyLock;
 
@@ -215,16 +216,42 @@ fn token_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'
 }
 
-static PREFIX: LazyLock<(Regex, Vec<&'static str>)> = LazyLock::new(|| {
-    let mut alts = Vec::new();
-    let mut labels = Vec::new();
+struct PrefixMatcher {
+    starts: Box<[[u8; 128]; 128]>,
+    buckets: Vec<Vec<usize>>,
+    rules: Vec<(&'static str, usize)>,
+    bodies: Vec<Regex>,
+}
+
+/// Indexes literal prefixes by their first two ASCII bytes so text without any candidate pair
+/// skips regex matching (the combined alternation triggers false-positive fallbacks on `a`/`b`).
+static PREFIX: LazyLock<PrefixMatcher> = LazyLock::new(|| {
+    let mut starts = Box::new([[0u8; 128]; 128]);
+    let mut buckets: Vec<Vec<usize>> = Vec::new();
+    let mut rules = Vec::new();
+    let mut bodies = Vec::new();
     for &(group, body) in PREFIX_GROUPS {
+        let body_idx = bodies.len();
+        bodies.push(Regex::new(&format!(r"\A{body}")).unwrap());
         for prefix in group.split_ascii_whitespace() {
-            alts.push(format!("{}{body}", regex::escape(prefix)));
-            labels.push(prefix);
+            let pb = prefix.as_bytes();
+            assert!(prefix.is_ascii() && pb.len() >= 2);
+            let slot = &mut starts[pb[0] as usize][pb[1] as usize];
+            if *slot == 0 {
+                buckets.push(Vec::new());
+                *slot = u8::try_from(buckets.len()).expect("prefix bucket count fits in u8");
+            }
+            let rule_idx = rules.len();
+            rules.push((prefix, body_idx));
+            buckets[usize::from(*slot - 1)].push(rule_idx);
         }
     }
-    (Regex::new(&alts.join("|")).unwrap(), labels)
+    PrefixMatcher {
+        starts,
+        buckets,
+        rules,
+        bodies,
+    }
 });
 
 static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
@@ -355,30 +382,45 @@ static FIELD_PATTERNS: LazyLock<(Vec<Regex>, Regex)> = LazyLock::new(|| {
 pub fn file_content(text: &str, secret_file: bool) -> String {
     let mut text = prefixed(text);
     for (pattern, mask) in PATTERNS.iter() {
-        text = pattern.replace_all(&text, mask.as_str()).into_owned();
+        if let Cow::Owned(next) = pattern.replace_all(&text, mask.as_str()) {
+            text = Cow::Owned(next);
+        }
     }
     // Before the line-start pass so a form starting with a secret name keeps the later pairs.
-    text = secret_fields(&text);
-    if secret_file {
-        text = ASSIGNMENT
-            .replace_all(&text, |c: &Captures| {
-                format!("{}{}", &c[1], assigned(&c[2], &c[3]))
-            })
-            .into_owned();
+    if let Cow::Owned(next) = secret_fields(&text) {
+        text = Cow::Owned(next);
     }
-    text
+    if secret_file
+        && let Cow::Owned(next) = ASSIGNMENT.replace_all(&text, |c: &Captures| {
+            format!("{}{}", &c[1], assigned(&c[2], &c[3]))
+        })
+    {
+        text = Cow::Owned(next);
+    }
+    text.into_owned()
 }
 
-fn secret_fields(text: &str) -> String {
+fn secret_fields(text: &str) -> Cow<'_, str> {
     let (quoted, colon) = &*FIELD_PATTERNS;
-    let out = quoted
-        .iter()
-        .fold(text.to_owned(), |acc, pat| mask_fields(&acc, pat, false));
-    code_phrases(&korean_labels(&mask_fields(
-        &form_fields(&out),
-        colon,
-        true,
-    )))
+    let mut out = Cow::Borrowed(text);
+    for pat in quoted {
+        if let Cow::Owned(next) = mask_fields(&out, pat, false) {
+            out = Cow::Owned(next);
+        }
+    }
+    if let Cow::Owned(next) = form_fields(&out) {
+        out = Cow::Owned(next);
+    }
+    if let Cow::Owned(next) = mask_fields(&out, colon, true) {
+        out = Cow::Owned(next);
+    }
+    if let Cow::Owned(next) = korean_labels(&out) {
+        out = Cow::Owned(next);
+    }
+    if let Cow::Owned(next) = code_phrases(&out) {
+        out = Cow::Owned(next);
+    }
+    out
 }
 
 /// A sign-in code's name of words apart (`verification code`), which a field name cannot hold, then `:`, `=` or `is`.
@@ -391,24 +433,22 @@ static CODE_PHRASE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-fn code_phrases(text: &str) -> String {
-    CODE_PHRASE
-        .replace_all(text, |caps: &Captures| {
-            let whole = caps.get(0).unwrap();
-            let words: Vec<String> = caps["name"]
-                .split([' ', '\t', '-'])
-                .filter(|w| !w.is_empty())
-                .map(str::to_ascii_uppercase)
-                .collect();
-            let value = caps.name("value").unwrap();
-            if !(code_name(&words) && convicts(Label::Code, value.as_str())) {
-                return whole.as_str().to_owned();
-            }
-            let (start, end) = (value.start() - whole.start(), value.end() - whole.start());
-            let w = whole.as_str();
-            format!("{}{SECRET}{}", &w[..start], &w[end..])
-        })
-        .into_owned()
+fn code_phrases(text: &str) -> Cow<'_, str> {
+    CODE_PHRASE.replace_all(text, |caps: &Captures| {
+        let whole = caps.get(0).unwrap();
+        let words: Vec<String> = caps["name"]
+            .split([' ', '\t', '-'])
+            .filter(|w| !w.is_empty())
+            .map(str::to_ascii_uppercase)
+            .collect();
+        let value = caps.name("value").unwrap();
+        if !(code_name(&words) && convicts(Label::Code, value.as_str())) {
+            return whole.as_str().to_owned();
+        }
+        let (start, end) = (value.start() - whole.start(), value.end() - whole.start());
+        let w = whole.as_str();
+        format!("{}{SECRET}{}", &w[..start], &w[end..])
+    })
 }
 
 static KOREAN_LABEL: LazyLock<Regex> = LazyLock::new(|| {
@@ -427,53 +467,64 @@ static KOREAN_LABEL: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Masks the value after a Korean password, PIN or key label; the English labels go through [`FIELD_PATTERNS`].
-fn korean_labels(text: &str) -> String {
-    KOREAN_LABEL
-        .replace_all(text, |caps: &Captures| {
-            let whole = caps.get(0).unwrap();
-            let value = caps.name("value").unwrap();
-            let val = value.as_str().trim_end_matches(['.', '!', '?']);
-            let label = if caps.name("secret").is_some() {
-                Label::Secret
-            } else if caps.name("code").is_some() {
-                Label::Code
-            } else {
-                Label::Hint
-            };
-            if !masks(Some(label), val, false) || clock(val) {
-                return whole.as_str().to_owned();
-            }
-            let (start, end) = (
-                value.start() - whole.start(),
-                value.start() + val.len() - whole.start(),
-            );
-            format!(
-                "{}{SECRET}{}",
-                &whole.as_str()[..start],
-                &whole.as_str()[end..]
-            )
-        })
-        .into_owned()
+fn korean_labels(text: &str) -> Cow<'_, str> {
+    KOREAN_LABEL.replace_all(text, |caps: &Captures| {
+        let whole = caps.get(0).unwrap();
+        let value = caps.name("value").unwrap();
+        let val = value.as_str().trim_end_matches(['.', '!', '?']);
+        let label = if caps.name("secret").is_some() {
+            Label::Secret
+        } else if caps.name("code").is_some() {
+            Label::Code
+        } else {
+            Label::Hint
+        };
+        if !masks(Some(label), val, false) || clock(val) {
+            return whole.as_str().to_owned();
+        }
+        let (start, end) = (
+            value.start() - whole.start(),
+            value.start() + val.len() - whole.start(),
+        );
+        format!(
+            "{}{SECRET}{}",
+            &whole.as_str()[..start],
+            &whole.as_str()[end..]
+        )
+    })
 }
 
-fn form_fields(text: &str) -> String {
+fn form_fields(text: &str) -> Cow<'_, str> {
     if !text.contains('&') {
-        return text.to_owned();
+        return Cow::Borrowed(text);
     }
-    let (mut out, mut i) = (String::with_capacity(text.len()), 0);
-    while i < text.len() {
-        if form_bound(text, i)
+    let bytes = text.as_bytes();
+    let mut out: Option<String> = None;
+    let (mut copy_from, mut i) = (0, 0);
+    while i < bytes.len() {
+        let can_start = i == 0 || matches!(bytes[i - 1], b'&' | b'\n' | b'\r' | b'|');
+        if can_start
+            && form_bound(text, i)
             && let Some((end, masked)) = form_run(text, i)
         {
-            out.push_str(&masked);
+            if masked != text[i..end] {
+                let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
+                buf.push_str(&text[copy_from..i]);
+                buf.push_str(&masked);
+                copy_from = end;
+            }
             i = end;
             continue;
         }
-        let ch = text[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
+        i += 1;
     }
-    out
+    match out {
+        None => Cow::Borrowed(text),
+        Some(mut buf) => {
+            buf.push_str(&text[copy_from..]);
+            Cow::Owned(buf)
+        }
+    }
 }
 
 fn form_run(text: &str, at: usize) -> Option<(usize, String)> {
@@ -544,25 +595,23 @@ fn form_pair(text: &str, at: usize) -> Option<usize> {
     Some(bytes.len())
 }
 
-fn mask_fields(text: &str, pattern: &Regex, reject_clock: bool) -> String {
-    pattern
-        .replace_all(text, |caps: &Captures| {
-            let whole = caps.get(0).unwrap();
-            let value = caps.name("value").unwrap();
-            let (mut val, mut end) = (value.as_str(), value.end());
-            // Sentence punctuation at the end stays outside the value.
-            if reject_clock && matches!(val.as_bytes().last(), Some(b'.' | b'!' | b'?')) {
-                val = &val[..val.len() - 1];
-                end -= 1;
-            }
-            if !conceal(caps.name("name").unwrap().as_str(), val, reject_clock) {
-                return whole.as_str().to_owned();
-            }
-            let (start, end) = (value.start() - whole.start(), end - whole.start());
-            let w = whole.as_str();
-            format!("{}{SECRET}{}", &w[..start], &w[end..])
-        })
-        .into_owned()
+fn mask_fields<'a>(text: &'a str, pattern: &Regex, reject_clock: bool) -> Cow<'a, str> {
+    pattern.replace_all(text, |caps: &Captures| {
+        let whole = caps.get(0).unwrap();
+        let value = caps.name("value").unwrap();
+        let (mut val, mut end) = (value.as_str(), value.end());
+        // Sentence punctuation at the end stays outside the value.
+        if reject_clock && matches!(val.as_bytes().last(), Some(b'.' | b'!' | b'?')) {
+            val = &val[..val.len() - 1];
+            end -= 1;
+        }
+        if !conceal(caps.name("name").unwrap().as_str(), val, reject_clock) {
+            return whole.as_str().to_owned();
+        }
+        let (start, end) = (value.start() - whole.start(), end - whole.start());
+        let w = whole.as_str();
+        format!("{}{SECRET}{}", &w[..start], &w[end..])
+    })
 }
 
 fn is_safe_value(value: &str, password: bool) -> bool {
@@ -654,7 +703,7 @@ pub fn stored(text: &str) -> String {
         Regex::new(r#"(?i)(?:^|\s)(?P<name>password|passwd|pw)=(?P<value>[^\s,;&|"']+)"#).unwrap()
     });
     let text = url_credentials(&file_content(&key_blocks(&text.replace('\0', "")), true));
-    mask_fields(&text, &INLINE_PASSWORD, true)
+    mask_fields(&text, &INLINE_PASSWORD, true).into_owned()
 }
 
 pub(crate) fn stored_json(content: &Value) -> Value {
@@ -709,34 +758,68 @@ fn url_param_label(name: &str) -> Option<Label> {
     known(&folded).or_else(|| known(&folded.replace('-', "_")))
 }
 
-fn prefixed(text: &str) -> String {
-    let (regex, labels) = &*PREFIX;
-    let mut out = String::with_capacity(text.len());
-    let (mut last, mut from) = (0, 0);
-    while let Some(found) = regex.find_at(text, from) {
-        let before = text[..found.start()].chars().next_back();
-        let after = text[found.end()..].chars().next();
-        if before.is_some_and(token_char) || after.is_some_and(token_char) {
-            // Advance one char so a false match inside a word (`task-a.sk-…`) cannot swallow a real key.
-            from = found.start()
-                + text[found.start()..]
-                    .chars()
-                    .next()
-                    .map_or(1, char::len_utf8);
+fn prefixed(text: &str) -> Cow<'_, str> {
+    let matcher = &*PREFIX;
+    let bytes = text.as_bytes();
+    let mut out: Option<String> = None;
+    let (mut last, mut i) = (0, 0);
+    while i + 1 < bytes.len() {
+        let (b0, b1) = (bytes[i] as usize, bytes[i + 1] as usize);
+        if b0 < 128 && b1 < 128 {
+            let slot = matcher.starts[b0][b1];
+            if slot != 0 {
+                let bucket = &matcher.buckets[usize::from(slot - 1)];
+                if let Some(end) = match_prefix_at(matcher, text, bytes, i, bucket) {
+                    let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
+                    buf.push_str(&text[last..i]);
+                    let label = bucket
+                        .iter()
+                        .map(|&idx| matcher.rules[idx].0)
+                        .find(|p| text[i..end].starts_with(p))
+                        .unwrap_or("");
+                    buf.push_str("«redacted:");
+                    buf.push_str(label);
+                    buf.push_str("…»");
+                    last = end;
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    match out {
+        None => Cow::Borrowed(text),
+        Some(mut buf) => {
+            buf.push_str(&text[last..]);
+            Cow::Owned(buf)
+        }
+    }
+}
+
+fn match_prefix_at(
+    matcher: &PrefixMatcher,
+    text: &str,
+    bytes: &[u8],
+    i: usize,
+    bucket: &[usize],
+) -> Option<usize> {
+    let rest = &bytes[i..];
+    for &idx in bucket {
+        let (prefix, body_idx) = matcher.rules[idx];
+        if !rest.starts_with(prefix.as_bytes()) {
             continue;
         }
-        let label = labels
-            .iter()
-            .copied()
-            .find(|p| found.as_str().starts_with(p))
-            .unwrap_or("");
-        out.push_str(&text[last..found.start()]);
-        out.push_str(&format!("«redacted:{label}…»"));
-        last = found.end();
-        from = last;
+        // Reject here so the caller advances one byte and a match inside a word (`task-a.sk-…`) cannot swallow a real key.
+        if text[..i].chars().next_back().is_some_and(token_char) {
+            return None;
+        }
+        if let Some(found) = matcher.bodies[body_idx].find(&text[i + prefix.len()..]) {
+            let end = i + prefix.len() + found.end();
+            return (!text[end..].chars().next().is_some_and(token_char)).then_some(end);
+        }
     }
-    out.push_str(&text[last..]);
-    out
+    None
 }
 
 fn assigned(name: &str, value: &str) -> String {
@@ -1104,5 +1187,42 @@ mod tests {
         let read = file_content(&line, false);
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         assert_eq!(read, line);
+
+        // Include `=` so `form_fields` cannot skip the `|` boundary scan via an `=` check.
+        let mut with_eq = line;
+        with_eq.push_str("a=1&b=2");
+        let started = std::time::Instant::now();
+        let read = file_content(&with_eq, false);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(read, with_eq);
+    }
+
+    #[test]
+    fn prefixed_preserves_labels_and_token_boundaries() {
+        let sk_live = format!("sk_live_{}", "a".repeat(12));
+        let sk_under = format!("sk_live_{}_tail", "a".repeat(5));
+        let am_key = format!("am_{}", "A".repeat(20));
+        let cases = [
+            (sk_live.as_str(), "«redacted:sk_live_…»"),
+            (sk_under.as_str(), "«redacted:sk_live_…»"),
+            ("am_example_identifier_123456", "am_example_identifier_123456"),
+            (am_key.as_str(), "«redacted:am_…»"),
+            ("task-a.sk-abcdefghij0123456789", "task-a.«redacted:sk-…»"),
+            ("x_sk-abcdefghij0123456789", "x_sk-abcdefghij0123456789"),
+            ("한sk-abcdefghij0123456789야", "한«redacted:sk-…»야"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(file_content(input, false), expected, "{input}");
+        }
+        let tail_secret = format!("{}&a=1&password=hunter2", "ab|".repeat(1000));
+        assert_eq!(
+            file_content(&tail_secret, false),
+            format!("{}&a=1&password={SECRET}", "ab|".repeat(1000))
+        );
+        let tail_key = format!("{}sk-abcdefghij0123456789", "ab|".repeat(1000));
+        assert_eq!(
+            file_content(&tail_key, false),
+            format!("{}«redacted:sk-…»", "ab|".repeat(1000))
+        );
     }
 }
