@@ -3838,6 +3838,7 @@ async fn routine_proposal_accept_at_routine_limit_refuses_and_keeps_card_open() 
                 check_script: None,
                 condition: None,
                 on: Some(true),
+                ..Default::default()
             },
             now,
         )

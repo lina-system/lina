@@ -19,6 +19,16 @@ To check a condition on a schedule, pass `condition` to `routine_set` along with
 
 The scheduler stores the single-line condition in a versioned header of the routine prompt. An update that omits `condition` keeps it. An empty condition turns the monitor back into a routine. Both changes keep the same ID and fire history.
 
+For a one-shot threshold monitor that tells once and ends, pass `kind: "monitor"` to `routine_set` with `reason`, `measure`, `direction` (`above`, `below`, `at_least`, `at_most`), finite `threshold`, `unit`, `deadline`, `cron`, `zone`, and optional `prompt`. Its state in `public.routines` moves from `watching` to `crossed` or `ended`. Each check runs as a turn of the agent with its tools. Call `monitor_report_reading` with the verified numeric value; the core evaluates the threshold itself. A reading that does not cross keeps the monitor `watching` and asks for a quiet finish (`routine_no_update` rules apply). A crossing moves the monitor to `crossed` and posts one `monitor` card in its original conversation; a second crossing or a reading after `ended` posts nothing. An unreadable check calls `routine_report_failure` and never crosses.
+
+After downtime, the tick ends expired monitors (`deadline <= now`) before queuing checks, cancels pending pre-checks on expired monitors, and queues at most one turn for the latest due slot of a live monitor. The recovery row in `public.fires` records `missed`, `gap_from`, and `gap_to`; later readings never erase that gap.
+
+## Follow-ups
+
+To look again once at a later time, pass `kind: "follow_up"` to `routine_set` with a future `at` timestamp, `zone`, `prompt`, and optional `target_kind` (`goal` or `todo`) and `target_id`. Past times and `cron` / `check_script` / `condition` / monitor fields are refused. A follow-up keeps state `waiting` until its due time, then moves to `fired` or `dropped`.
+
+When a follow-up is due (including an overdue one after downtime), the tick locks events and compares any linked target's closure time (`state = 'done'`) with the original due time in the same transaction. A target closed at or before the due time (or no longer present) moves the follow-up to `dropped` with `follow_up_decision = 'target_closed'` and queues no turn. Otherwise, the tick moves the follow-up to `fired`, inserts its `public.fires` row, and queues one turn in the original conversation atomically. Racing ticks and restarts after commit never fire it twice, and later retries preserve the recorded decision.
+
 ## Scheduled pre-checks
 
 Install a trusted, read-only executable in `$LINA_HOME/routine-checks` on the server. Only the operator should be able to change this directory and its contents. The script runs as the server account. Clearing its environment does not restrict its access to files or the network.
@@ -35,7 +45,7 @@ The scheduler reserves the occurrence before starting the script. Other routines
 
 ## Routine limits
 
-Each agent can keep up to 20 routines, including paused ones. Removing a routine frees a place. Scheduled and manual runs of the same routine share a 15-minute minimum interval. A repeated manual request inside that interval returns the current history. After downtime, the interval starts when the routine runs, even if the scheduled time was earlier.
+Each agent can keep up to 20 active routines, monitors, or follow-ups, including paused routines. Terminal monitors (`crossed`, `ended`), terminal follow-ups (`fired`, `dropped`), and removed rows do not count toward the limit. Removing a row frees its name. Scheduled and manual runs of the same routine or monitor share a 15-minute minimum interval. A repeated manual request inside that interval returns the current history. After downtime, the interval starts when the routine runs, even if the scheduled time was earlier.
 
 `routine_set` records the schedule, time zone and prompt in a decision when it creates a routine. Undoing that decision pauses the original routine by ID. Creation opens no card. An action that needs approval still asks when the routine attempts it.
 

@@ -361,13 +361,34 @@ const SILENT: &str =
     WHERE r.run_id = $1 AND r.state = 'running' AND r.node_id IS NOT NULL
       AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending')
       AND r.lease_until < now() - make_interval(secs => $2) FOR UPDATE OF r";
-const MOVE: &str = concat!("UPDATE goals.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL, start_accepted=false,runtime_offer=NULL,
+const MOVE: &str = concat!("UPDATE goals.runs r SET state = $3, state_at = coalesce($12::timestamptz, now()), claim = NULL, lease_until = NULL, start_accepted=false,runtime_offer=NULL,
         exit_claim_hash = CASE WHEN $3 = 'cancelled' AND r.state = 'running' AND r.start_accepted
             AND r.runtime_offer->>'tracks_exit' = 'true'
             AND NOT (r.runtime_offer ? 'exited')
             THEN encode(sha256(uuid_send(r.claim)), 'hex') END,
         exit_confirmed = CASE WHEN $3 = 'cancelled' AND r.state = 'running' AND ", super::runtime::started!(), "
             THEN coalesce(r.runtime_offer ? 'exited', false) END,
+        pause_wanted = CASE WHEN $3 = 'cancelled' AND r.state IN ('queued', 'running')
+            THEN 'stopped' ELSE r.pause_wanted END,
+        pause_observed = CASE WHEN $3 = 'cancelled' AND r.state IN ('queued', 'running') THEN
+            CASE
+                WHEN r.state = 'running' AND ", super::runtime::started!(), " AND (r.runtime_offer ? 'exited') THEN 'stopped'
+                WHEN r.state = 'running' AND r.start_accepted AND r.runtime_offer->>'tracks_exit' = 'true' THEN 'running'
+                WHEN r.state = 'running' AND ", super::runtime::started!(), " THEN 'unknown'
+                ELSE 'stopped'
+            END
+            ELSE r.pause_observed END,
+        pause_claim_generation = CASE WHEN $3 = 'cancelled' AND r.state IN ('queued', 'running')
+            THEN r.claim_generation ELSE r.pause_claim_generation END,
+        pause_requested_at = CASE WHEN $3 = 'cancelled' AND r.state IN ('queued', 'running')
+            THEN coalesce($12::timestamptz, now()) ELSE r.pause_requested_at END,
+        pause_confirmed_at = CASE WHEN $3 = 'cancelled' AND r.state IN ('queued', 'running') THEN
+            CASE
+                WHEN r.state = 'running' AND ", super::runtime::started!(), " AND (r.runtime_offer ? 'exited') THEN coalesce($12::timestamptz, now())
+                WHEN r.state = 'running' AND ", super::runtime::started!(), " THEN NULL
+                ELSE coalesce($12::timestamptz, now())
+            END
+            ELSE r.pause_confirmed_at END,
         unverified_cause = CASE WHEN $3 = 'unverified' THEN coalesce($4, r.cause) ELSE r.unverified_cause END,
         cause = coalesce($4, r.cause), verified_by = coalesce($5, r.verified_by),
         failure_kind = coalesce(r.failure_kind, $11),
@@ -520,6 +541,7 @@ struct Move<'a> {
     claim: Option<Claim>,
     lapsed: bool,
     end: Option<&'a End<'a>>,
+    at: Option<SystemTime>,
 }
 
 impl<'a> Move<'a> {
@@ -532,6 +554,7 @@ impl<'a> Move<'a> {
             claim: None,
             lapsed: false,
             end: None,
+            at: None,
         }
     }
     fn cause(mut self, cause: Option<&'a str>) -> Self {
@@ -544,6 +567,10 @@ impl<'a> Move<'a> {
     }
     fn verified_by(mut self, by: Option<&'a str>) -> Self {
         self.verified_by = by;
+        self
+    }
+    fn at(mut self, at: Option<SystemTime>) -> Self {
+        self.at = at;
         self
     }
 }
@@ -627,6 +654,7 @@ async fn move_run(
                 &m.claim.map(|c| c.0),
                 &m.lapsed,
                 &failure.map(Cause::as_str),
+                &m.at,
             ],
         )
         .await?
@@ -695,10 +723,18 @@ async fn finish_run(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<boo
 }
 
 pub(super) async fn cancel(tx: &Transaction<'_>, run: RunId) -> Result<(), StoreError> {
+    cancel_at(tx, run, None).await
+}
+
+pub(super) async fn cancel_at(
+    tx: &Transaction<'_>,
+    run: RunId,
+    at: Option<SystemTime>,
+) -> Result<(), StoreError> {
     move_run(
         tx,
         run,
-        Move::to(&[State::Queued, State::Running], State::Cancelled),
+        Move::to(&[State::Queued, State::Running], State::Cancelled).at(at),
     )
     .await?;
     Ok(())
@@ -1349,12 +1385,22 @@ pub async fn run_refused(
 }
 
 pub async fn run_cancel(tx: &Transaction<'_>, run: RunId) -> Result<bool, StoreError> {
+    run_cancel_at(tx, run, None).await
+}
+
+pub async fn run_cancel_at(
+    tx: &Transaction<'_>,
+    run: RunId,
+    at: Option<SystemTime>,
+) -> Result<bool, StoreError> {
     lock(tx).await?;
     let (target, leaves): (_, &[State]) = match query_opt_col(tx, RECOVERED, &[&run.0]).await? {
         Some(next) => (RunId(next), &[State::Queued, State::Running]),
         None => (run, &[State::Running]),
     };
-    let stopped = Move::to(leaves, State::Cancelled).cause(Some("stopped by the person"));
+    let stopped = Move::to(leaves, State::Cancelled)
+        .cause(Some("stopped by the person"))
+        .at(at);
     Ok(move_run(tx, target, stopped).await?.is_some())
 }
 
@@ -1365,14 +1411,27 @@ pub(crate) async fn confirm_exit(
     run: RunId,
     claim_hash: &str,
 ) -> Result<(), StoreError> {
+    confirm_exit_at(tx, machine, run, claim_hash, None).await
+}
+
+pub async fn confirm_exit_at(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    run: RunId,
+    claim_hash: &str,
+    at: Option<SystemTime>,
+) -> Result<(), StoreError> {
     lock(tx).await?;
     if let Some(row) = tx
         .query_opt(
-            "UPDATE goals.runs r SET exit_confirmed=true, exit_claim_hash=NULL
+            "UPDATE goals.runs r SET exit_confirmed=true, exit_claim_hash=NULL,
+                pause_observed=CASE WHEN r.pause_wanted IS NOT NULL THEN 'stopped' END,
+                pause_confirmed_at=CASE WHEN r.pause_wanted IS NOT NULL THEN coalesce($4::timestamptz, now()) END
          FROM goals.tasks t WHERE t.task_id=r.task_id AND r.run_id=$1 AND r.node_id=$2
            AND r.state='cancelled' AND r.exit_confirmed IS FALSE AND r.exit_claim_hash=$3
+           AND (r.pause_claim_generation IS NULL OR r.pause_claim_generation = r.claim_generation)
          RETURNING t.goal_id",
-            &[&run.0, &machine.0, &claim_hash],
+            &[&run.0, &machine.0, &claim_hash, &at],
         )
         .await?
     {

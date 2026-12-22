@@ -12,7 +12,9 @@ const say = (text: string): SayFrame => ({ type: "say", text, when: "now" });
 class ScriptedSession {
 	readonly prompted: string[] = [];
 	readonly following: string[] = [];
+	readonly steers: Array<PromiseWithResolvers<void>> = [];
 	async joinActiveTurn(): Promise<boolean> { return this.isRunActive; }
+	steer(_text: string): Promise<void> { const c = Promise.withResolvers<void>(); this.steers.push(c); return c.promise; }
 	async followUp(text: string): Promise<void> { this.following.push(text); }
 	readonly accepted: Array<boolean | undefined> = [];
 	readonly prompts: Array<PromiseWithResolvers<boolean>> = [];
@@ -69,6 +71,26 @@ describe("one settled for each turn, whatever order the frames and the awaits co
 		expect(frames.filter(f => f.type === "noted")).toEqual([{ type: "noted", note_id: "n", outcome: "queued" }]);
 		expect(settled()[1]).toEqual({ type: "settled", says: 1, outcome: "completed" });
 	});
+	test("a say with ack emits steered only after session.steer queues it, or when stop drops it", async () => {
+		const { session, engine, frames, until } = setup();
+		engine.handle(say("first"));
+		session.startRun();
+		engine.handle({ ...say("second"), ack: "ack-1" });
+		await until(() => session.steers.length === 1);
+		expect(frames.filter(f => f.type === "steered")).toEqual([]);
+		session.steers[0]!.resolve();
+		await until(() => frames.some(f => f.type === "steered"));
+		expect(frames.filter(f => f.type === "steered")).toEqual([{ type: "steered", ack: "ack-1" }]);
+
+		engine.handle({ type: "stop" });
+		engine.handle({ ...say("dropped"), ack: "ack-2" });
+		engine.handle({ type: "stop" });
+		expect(frames.filter(f => f.type === "steered")).toEqual([
+			{ type: "steered", ack: "ack-1" },
+			{ type: "steered", ack: "ack-2" },
+		]);
+	});
+
 	test("only a say that may end empty lets its turn end on an empty stop", async () => {
 		const { session, engine, settled, until } = setup();
 		engine.handle({ ...say("first"), may_end_empty: true });

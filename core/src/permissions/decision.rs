@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::nodes::{self, MachineId};
 use crate::permissions::keep::{self, Handle, Unrestored};
 use crate::permissions::redact;
-use crate::scheduler::{self, Move, RoutineId};
+use crate::scheduler::{self, RoutineId};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 
 const ROUTINE: &str = "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence, undo)
@@ -462,23 +462,16 @@ pub async fn undo(
             }
             if let Some(id) = row.get::<_, Option<Uuid>>(4) {
                 let keeper = AgentId::new(row.get::<_, String>(0));
-                if !scheduler::routine_move(
-                    tx,
-                    &keeper,
-                    RoutineId(id),
-                    Move::Pause,
-                    std::time::SystemTime::now().into(),
-                )
-                .await?
-                {
+                let Some(choice) = scheduler::routine_undo(tx, &keeper, RoutineId(id)).await?
+                else {
                     return Ok(Err(Unundone::NoHandle));
-                }
+                };
                 let by = spend(
                     tx,
                     decision,
                     "undone",
                     &what,
-                    "paused the routine",
+                    choice,
                     json!({"decision": decision}),
                 )
                 .await?;
