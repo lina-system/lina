@@ -1,6 +1,7 @@
 //! Memory domain: pages, briefings, channel intake, linking, refinement, and sources.
 
 pub(crate) mod admission;
+pub mod ask;
 pub mod briefing;
 pub(crate) mod channel_notice;
 pub(crate) mod corrections;
