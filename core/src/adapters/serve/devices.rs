@@ -406,17 +406,22 @@ async fn remove_pairing(app: &Arc<App>, id: PairingId) -> Result<bool, Refusal> 
     let app = Arc::clone(app);
     tokio::spawn(async move {
         let removed = app
-            .shared(async |tx| {
+            .services
+            .store
+            .shared_quiet(async |tx| {
                 let removed = permissions::pairing_remove(tx, id).await?;
                 push::push_remove_pairing(tx, id).await?;
                 Ok(removed)
             })
-            .await?;
+            .await
+            .map_err(Refusal::store)?;
         app.revoked.send_modify(|set| {
             set.insert(id);
         });
         app.tickets.revoke(id).await;
         app.previews.revoke(id);
+        // Notify after revocation state updates so woken streams do not observe the removal event first.
+        app.services.store.notify();
         Ok(removed)
     })
     .await

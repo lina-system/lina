@@ -20,6 +20,6 @@ pub mod write_grant;
 pub use ask::grant::{ApprovalRef, grant as test_call_grant, take as test_call_grant_take};
 pub use pairing::{
     Pairing, PairingId, pairing_active, pairing_by_token, pairing_redeem, pairing_remove,
-    pairing_start, pairings,
+    pairing_start, pairing_still_active, pairings,
 };
 pub use secrets::{SecretAction, SecretBy, SecretUse, connection_read, secret_use};
