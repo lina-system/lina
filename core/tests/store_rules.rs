@@ -55,6 +55,8 @@ mod withdrawn;
 mod world_events;
 #[path = "store_rules/world_friendships.rs"]
 mod world_friendships;
+#[path = "store_rules/world_responsibilities.rs"]
+mod world_responsibilities;
 #[path = "store_rules/world_tastes.rs"]
 mod world_tastes;
 

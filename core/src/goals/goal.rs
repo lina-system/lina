@@ -1,5 +1,7 @@
 //! Goals, their lines, and their decisions.
 
+use std::time::SystemTime;
+
 use serde::Serialize;
 use tokio_postgres::types::ToSql;
 use uuid::Uuid;
@@ -48,7 +50,7 @@ const TO_RECHECK: &str =
     "SELECT n FROM goals.tasks t WHERE goal_id = $1 AND recheck AND state IN ('planned', 'done')
       AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
                       AND newer.needs->>'replaces' = t.n::text) ORDER BY n";
-const STOP: &str = "UPDATE goals.goals SET state = 'stopped', state_why = $2, state_at = now(), changed_at = now(), wake_tries = 0
+const STOP: &str = "UPDATE goals.goals SET state = 'stopped', state_why = $2, state_at = coalesce($3::timestamptz, now()), changed_at = coalesce($3::timestamptz, now()), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open'";
 const FIRST: &str = "SELECT t.goal_id FROM goals.goals g JOIN goals.tasks t USING (task_id)
     WHERE g.goal_id = $1 AND t.state = 'planned'";
@@ -105,6 +107,8 @@ const GOAL_DONE_AND_VERIFIED: &str = "SELECT EXISTS (
                         OR EXISTS (
                             SELECT 1 FROM goals.run_checks c
                             WHERE c.run_id = r.run_id AND c.observation IS NOT NULL
+                              AND (c.observation->>'kind' IS DISTINCT FROM 'all'
+                                   OR NOT (c.observation->'observations' @> '[null]'::jsonb))
                         )
                     )
               )
@@ -292,16 +296,101 @@ pub async fn goal_known(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, Stor
     exists(tx, KNOWN, &[&goal.0]).await
 }
 
+/// Shared between [`goal_pause`] and `goals::read::item` so both agree on when a stopped goal is confirmed stopped.
+macro_rules! goal_pause_counts {
+    ($goal_id:literal) => {
+        concat!(
+            "WITH RECURSIVE tree(goal_id) AS (
+                SELECT ", $goal_id, "
+                UNION
+                SELECT child.goal_id
+                FROM goals.goals child
+                JOIN goals.tasks ct ON ct.task_id = child.task_id
+                JOIN tree ON ct.goal_id = tree.goal_id
+            ),
+            counts AS (
+                SELECT
+                    count(*) FILTER (
+                        WHERE r.pause_observed = 'running'
+                           OR (r.pause_wanted IS NULL AND r.state = 'cancelled'
+                               AND r.exit_confirmed IS FALSE AND r.exit_claim_hash IS NOT NULL)
+                    )::bigint AS pending_runs,
+                    count(*) FILTER (
+                        WHERE r.pause_observed = 'unknown'
+                           OR (r.pause_wanted IS NULL AND r.state = 'cancelled'
+                               AND r.exit_confirmed IS FALSE AND r.exit_claim_hash IS NULL)
+                    )::bigint AS untracked_runs
+                FROM goals.runs r
+                JOIN goals.tasks pt USING (task_id)
+                JOIN tree ON pt.goal_id = tree.goal_id
+                WHERE r.pause_wanted = 'stopped'
+                   OR (r.pause_wanted IS NULL AND r.state = 'cancelled' AND r.exit_confirmed IS FALSE)
+            )"
+        )
+    };
+}
+pub(super) use goal_pause_counts;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PauseStatus {
+    pub wanted: String,
+    pub observed: String,
+    pub done: bool,
+    pub pending_runs: i64,
+    pub untracked_runs: i64,
+}
+
+/// Returns the observed pause confirmation state of a stopped goal, including linked sub-goals.
+pub async fn goal_pause(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<Option<PauseStatus>, StoreError> {
+    const SQL: &str = concat!(
+        goal_pause_counts!("$1::uuid"),
+        " SELECT pending_runs, untracked_runs FROM counts WHERE EXISTS (
+            SELECT FROM goals.goals WHERE goal_id = $1 AND state = 'stopped'
+        )"
+    );
+    let Some(row) = tx.query_opt(SQL, &[&goal.0]).await? else {
+        return Ok(None);
+    };
+    let pending_runs: i64 = row.get(0);
+    let untracked_runs: i64 = row.get(1);
+    let observed = if pending_runs > 0 {
+        "running"
+    } else if untracked_runs > 0 {
+        "unknown"
+    } else {
+        "stopped"
+    };
+    Ok(Some(PauseStatus {
+        wanted: "stopped".to_owned(),
+        observed: observed.to_owned(),
+        done: pending_runs == 0 && untracked_runs == 0,
+        pending_runs,
+        untracked_runs,
+    }))
+}
+
 /// Stops an open goal, cancels live runs, recursively stops linked sub-goals, and touches any waiting parent goal.
 pub async fn goal_stop(tx: &Transaction<'_>, goal: GoalId, why: &str) -> Result<bool, StoreError> {
-    if !lock_exec_event(tx, STOP, &[&goal.0, &why], Kind::Goal, goal.0).await? {
+    goal_stop_at(tx, goal, why, None).await
+}
+
+pub async fn goal_stop_at(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    why: &str,
+    at: Option<SystemTime>,
+) -> Result<bool, StoreError> {
+    if !lock_exec_event(tx, STOP, &[&goal.0, &why, &at], Kind::Goal, goal.0).await? {
         return Ok(false);
     }
     for row in tx.query(LIVE_RUNS, &[&goal.0]).await? {
-        run::cancel(tx, RunId(row.get(0))).await?;
+        run::cancel_at(tx, RunId(row.get(0)), at).await?;
     }
     for row in tx.query(PARTS, &[&goal.0]).await? {
-        Box::pin(goal_stop(tx, GoalId(row.get(0)), why)).await?;
+        Box::pin(goal_stop_at(tx, GoalId(row.get(0)), why, at)).await?;
     }
     for row in tx.query(FIRST, &[&goal.0]).await? {
         touch(tx, GoalId(row.get(0))).await?;
@@ -310,6 +399,34 @@ pub async fn goal_stop(tx: &Transaction<'_>, goal: GoalId, why: &str) -> Result<
         record_goal_end_outgoing(tx, goal, true).await?;
     }
     Ok(true)
+}
+
+pub struct ResumeGate {
+    pub conversation: Uuid,
+    pub stopped_at: SystemTime,
+    pub person_answered_since: bool,
+}
+
+/// Returns the stop timestamp, goal conversation, and whether the person answered a to-do of this goal since it stopped.
+pub(crate) async fn goal_resume_gate(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<Option<ResumeGate>, StoreError> {
+    const SQL: &str = "SELECT g.conversation_id, g.state_at,
+            EXISTS (
+                SELECT 1 FROM goals.todos w
+                WHERE w.goal_id = g.goal_id
+                  AND w.state = 'done'
+                  AND w.ended_by = 'person'
+                  AND w.state_at >= g.state_at
+            )
+        FROM goals.goals g
+        WHERE g.goal_id = $1 AND g.state = 'stopped'";
+    Ok(tx.query_opt(SQL, &[&goal.0]).await?.map(|row| ResumeGate {
+        conversation: row.get(0),
+        stopped_at: row.get(1),
+        person_answered_since: row.get(2),
+    }))
 }
 
 pub(crate) async fn goal_resume_checked(
@@ -465,6 +582,26 @@ pub async fn goal_done(
     worked: &[String],
     failed: &[String],
 ) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    if super::recheck::has_targets(tx, goal).await? {
+        return Ok(false);
+    }
+    end(tx, goal, line, "", worked, failed).await
+}
+
+/// Closes `goal` after a live delivery recheck verified every active `at_delivery` URL task in this transaction.
+pub async fn goal_done_rechecked(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    line: Option<&str>,
+    worked: &[String],
+    failed: &[String],
+    confirmed: &super::recheck::ConfirmedDelivery,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    if !confirmed.covers(tx, goal).await? {
+        return Ok(false);
+    }
     end(tx, goal, line, "", worked, failed).await
 }
 

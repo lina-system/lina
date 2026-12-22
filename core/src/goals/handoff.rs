@@ -394,8 +394,13 @@ async fn report_missing(
         return Ok(missing(named, result.as_ref(), &uploaded, None));
     };
     let evidence = record::read(tx, run, spec).await?;
+    let batch: Vec<Observation<'_>> = match &evidence {
+        Evidence::ReadyAll(readings) => readings.iter().map(Observation::Node).collect(),
+        _ => Vec::new(),
+    };
     let node = match &evidence {
         Evidence::Ready(reading) => Some(Observation::Node(reading)),
+        Evidence::ReadyAll(_) => Some(Observation::All(&batch)),
         _ => None,
     };
     let checked = node.as_ref().map(|obs| (&condition, obs));

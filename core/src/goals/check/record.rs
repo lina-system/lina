@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio_postgres::types::Json;
 
 use super::{Condition, Reading, Request, Submission, fingerprint, parse_condition};
@@ -14,17 +16,69 @@ const ISSUE: &str =
     FROM goals.runs WHERE run_id = $1 AND node_id = $2 AND state = 'checking' AND head IS NOT DISTINCT FROM $6";
 const REQUEST: &str = "SELECT check_id, floor(extract(epoch FROM deadline))::bigint, head
     FROM goals.run_checks WHERE run_id = $1 AND node_id = $2 AND end_claim = $3 AND fingerprint = $4
-    AND head IS NOT DISTINCT FROM $5 AND observation IS NULL AND deadline > clock_timestamp()";
+    AND head IS NOT DISTINCT FROM $5 AND deadline > clock_timestamp()
+    AND (observation IS NULL
+         OR (observation->>'kind' = 'all' AND observation->'observations' @> '[null]'::jsonb))";
 const TARGET: &str = "SELECT t.done_when, c.kind, c.observation, r.state FROM goals.run_checks c
     JOIN goals.runs r USING (run_id, node_id) JOIN goals.tasks t USING (task_id)
     WHERE c.run_id = $1 AND c.node_id = $2 AND c.check_id = $3 AND c.fingerprint = $4
     AND c.head IS NOT DISTINCT FROM $5 AND c.head IS NOT DISTINCT FROM r.head";
 const SAVE: &str = "UPDATE goals.run_checks SET observation = $2, observed_at = clock_timestamp()
     WHERE run_id = $1 AND observation IS NULL AND deadline > clock_timestamp()";
+const SAVE_BATCH: &str =
+    "UPDATE goals.run_checks SET observation = $2, observed_at = clock_timestamp()
+    WHERE run_id = $1 AND check_id = $3 AND fingerprint = $4 AND head IS NOT DISTINCT FROM $5
+    AND deadline > clock_timestamp()";
 const STORED: &str = "SELECT c.fingerprint, c.observation, c.deadline > clock_timestamp() FROM goals.run_checks c
     JOIN goals.runs r USING (run_id, node_id) WHERE c.run_id = $1 AND c.head IS NOT DISTINCT FROM r.head";
 const EXPIRE: &str = "UPDATE goals.run_checks SET observation = $2, observed_at = clock_timestamp()
-    WHERE run_id = $1 AND observation IS NULL AND deadline <= clock_timestamp()";
+    WHERE run_id = $1 AND deadline <= clock_timestamp()
+    AND (observation IS NULL
+         OR (observation->>'kind' = 'all' AND observation->'observations' @> '[null]'::jsonb))";
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum BatchKind {
+    All,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Batch {
+    kind: BatchKind,
+    observations: Vec<Option<Reading>>,
+}
+
+impl Batch {
+    fn empty(len: usize) -> Self {
+        Self {
+            kind: BatchKind::All,
+            observations: vec![None; len],
+        }
+    }
+
+    fn filled(len: usize, reading: Reading) -> Self {
+        Self {
+            kind: BatchKind::All,
+            observations: vec![Some(reading); len],
+        }
+    }
+
+    fn decode(value: Value, len: usize) -> Option<Self> {
+        let batch: Self = serde_json::from_value(value).ok()?;
+        (batch.observations.len() == len).then_some(batch)
+    }
+
+    fn into_ready(self) -> Vec<Reading> {
+        self.observations.into_iter().flatten().collect()
+    }
+}
+
+fn expired() -> Reading {
+    Reading::Unavailable {
+        reason: "the node did not return the check before its deadline".into(),
+    }
+}
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -102,6 +156,13 @@ pub(crate) async fn end(
                 }
                 Ok(Some(Condition::File { .. })) => ("file", 10),
                 Ok(Some(Condition::Url { .. })) => ("url", 10),
+                // `0262_run_checks.sql` constrains `kind` to leaf node kinds; `submit` and `read` derive per-slot kinds from `t.done_when`.
+                Ok(Some(Condition::All(items))) => {
+                    let Some(kind) = items.first().and_then(Condition::item_kind) else {
+                        return Ok(Ended::Complete);
+                    };
+                    (kind, u32::try_from(items.len()).unwrap_or(4) * 10)
+                }
                 _ => return Ok(Ended::Complete),
             };
             // Leave room for delivery without extending the check on a repeated end report.
@@ -200,11 +261,57 @@ pub(crate) async fn submit(
     else {
         return Ok(false);
     };
-    if fingerprint(row.get(0)) != result.fingerprint || !valid(row.get(1), &result.observation) {
+    let spec: &str = row.get(0);
+    if fingerprint(spec) != result.fingerprint {
         return Ok(false);
     }
-    if let Some(Json(prior)) = row.get::<_, Option<Json<Reading>>>(2) {
-        return Ok(prior == result.observation);
+    if let Ok(Some(Condition::All(items))) = parse_condition(spec) {
+        let Some(index) = result.index else {
+            return Ok(false);
+        };
+        let Some(kind) = items.get(index).and_then(Condition::item_kind) else {
+            return Ok(false);
+        };
+        if !valid(kind, &result.observation) {
+            return Ok(false);
+        }
+        let mut batch = match row.get::<_, Option<Json<Value>>>(2) {
+            None => Batch::empty(items.len()),
+            Some(Json(value)) => {
+                let Some(batch) = Batch::decode(value, items.len()) else {
+                    return Ok(false);
+                };
+                batch
+            }
+        };
+        if let Some(prior) = &batch.observations[index] {
+            return Ok(prior == &result.observation);
+        }
+        if row.get::<_, &str>(3) != "checking" {
+            return Ok(false);
+        }
+        batch.observations[index] = Some(result.observation.clone());
+        return Ok(tx
+            .execute(
+                SAVE_BATCH,
+                &[
+                    &run.0,
+                    &Json(&batch),
+                    &result.check_id,
+                    &result.fingerprint,
+                    &result.head,
+                ],
+            )
+            .await?
+            == 1);
+    }
+    if result.index.is_some() || !valid(row.get(1), &result.observation) {
+        return Ok(false);
+    }
+    if let Some(Json(value)) = row.get::<_, Option<Json<Value>>>(2) {
+        return Ok(
+            serde_json::from_value::<Reading>(value).is_ok_and(|prior| prior == result.observation)
+        );
     }
     Ok(row.get::<_, &str>(3) == "checking"
         && tx
@@ -216,6 +323,7 @@ pub(crate) async fn submit(
 pub(in crate::goals) enum Evidence {
     Pending,
     Ready(Reading),
+    ReadyAll(Vec<Reading>),
     Absent,
 }
 
@@ -230,15 +338,40 @@ pub(in crate::goals) async fn read(
     if row.get::<_, &str>(0) != fingerprint(spec) {
         return Ok(Evidence::Absent);
     }
-    if let Some(Json(observation)) = row.get::<_, Option<Json<Reading>>>(1) {
-        return Ok(Evidence::Ready(observation));
+    if let Ok(Some(Condition::All(items))) = parse_condition(spec) {
+        let Some(Json(value)) = row.get::<_, Option<Json<Value>>>(1) else {
+            if row.get(2) {
+                return Ok(Evidence::Pending);
+            }
+            let batch = Batch::filled(items.len(), expired());
+            tx.execute(EXPIRE, &[&run.0, &Json(&batch)]).await?;
+            return Ok(Evidence::ReadyAll(batch.into_ready()));
+        };
+        let Some(mut batch) = Batch::decode(value, items.len()) else {
+            return Ok(Evidence::Absent);
+        };
+        if batch.observations.iter().all(Option::is_some) {
+            return Ok(Evidence::ReadyAll(batch.into_ready()));
+        }
+        if row.get(2) {
+            return Ok(Evidence::Pending);
+        }
+        let reason = expired();
+        for slot in &mut batch.observations {
+            slot.get_or_insert_with(|| reason.clone());
+        }
+        tx.execute(EXPIRE, &[&run.0, &Json(&batch)]).await?;
+        return Ok(Evidence::ReadyAll(batch.into_ready()));
+    }
+    if let Some(Json(value)) = row.get::<_, Option<Json<Value>>>(1) {
+        return Ok(
+            serde_json::from_value::<Reading>(value).map_or(Evidence::Absent, Evidence::Ready)
+        );
     }
     if row.get(2) {
         return Ok(Evidence::Pending);
     }
-    let expired = Reading::Unavailable {
-        reason: "the node did not return the check before its deadline".into(),
-    };
+    let expired = expired();
     tx.execute(EXPIRE, &[&run.0, &Json(&expired)]).await?;
     Ok(Evidence::Ready(expired))
 }

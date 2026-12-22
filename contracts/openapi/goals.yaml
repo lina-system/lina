@@ -676,6 +676,10 @@ components:
           properties:
             follows: { type: string, format: uuid, nullable: true, description: 'The done goal this goal follows (lina#54): a goal is never opened again, a new one is opened that names it.' }
             followed_by: { type: array, items: { type: string, format: uuid }, description: 'The goals that follow this one, oldest first.' }
+            pause:
+              description: Observed pause confirmation across the stopped goal and its linked sub-goals; null while the goal is not stopped.
+              nullable: true
+              oneOf: [{ $ref: '#/components/schemas/GoalPause' }, { enum: [null] }]
             purpose: { type: string, nullable: true }
             area: { type: string, nullable: true }
             direction: { type: string }
@@ -855,7 +859,7 @@ components:
         task_id: {type: string, format: uuid, nullable: true}
         conversation_id: {type: string, format: uuid, nullable: true}
         due: {type: string, format: date, nullable: true}
-        task: {type: object, additionalProperties: false, required: [n, purpose, done_when, after, branch_holder, owner_branch, runs], properties: {n: {type: integer}, purpose: {type: string, nullable: true}, done_when: {type: string}, after: {type: array, items: {type: integer}}, branch_holder: {type: string, enum: [run, owner]}, owner_branch: {$ref: '#/components/schemas/OwnerBranch'}, runs: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
+        task: {type: object, additionalProperties: false, required: [n, purpose, done_when, after, branch_holder, owner_branch, runs], properties: {n: {type: integer}, purpose: {type: string, nullable: true}, done_when: {type: string}, after: {type: array, items: {type: integer}}, branch_holder: {type: string, enum: [run, owner]}, owner_branch: {$ref: '#/components/schemas/OwnerBranch'}, delivery_check: {description: 'Latest live delivery-time check for a mutable URL task marked at_delivery; null when absent or not applicable.', nullable: true, oneOf: [{$ref: '#/components/schemas/DeliveryCheck'}, {enum: [null]}]}, runs: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
     TodoItem:
       type: object
       additionalProperties: false
@@ -907,6 +911,46 @@ components:
     # An approval in the owner's words (lina#323), made in one place in the core: the push, the item detail, the glasses,
     # the list of what waits on the owner and the chat show it alike. `text` is all of it on one line.
     ApprovalWords: {type: object, additionalProperties: false, required: [action, command, beside, text], properties: {action: {type: string}, about: {type: string}, command: {type: boolean}, beside: {type: array, items: {type: string}}, text: {type: string}}}
+    GoalPause:
+      type: object
+      additionalProperties: false
+      required: [wanted, observed, done, pending_runs, untracked_runs]
+      properties:
+        wanted: {type: string, enum: [stopped]}
+        observed: {type: string, enum: [running, unknown, stopped]}
+        done: {type: boolean}
+        pending_runs: {type: integer, format: int64, minimum: 0}
+        untracked_runs: {type: integer, format: int64, minimum: 0}
+    RunPause:
+      type: object
+      additionalProperties: false
+      required: [wanted, observed, claim_generation, done, requested_at, confirmed_at]
+      properties:
+        wanted: {type: string, enum: [stopped]}
+        observed: {type: string, enum: [running, unknown, stopped]}
+        claim_generation: {type: integer, format: int64, minimum: 0}
+        done: {type: boolean}
+        requested_at: {type: integer, format: int64}
+        confirmed_at: {type: integer, format: int64, nullable: true}
+    DeliveryCheck:
+      type: object
+      additionalProperties: false
+      required: [run, status, last_observation, last_observed_at, attempted_at, reason]
+      properties:
+        run: {type: string, format: uuid}
+        status: {type: string, enum: [confirmed, mismatch, unconfirmed]}
+        last_observation:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [kind, status, body_matches]
+          properties:
+            kind: {type: string, enum: [get]}
+            status: {type: integer}
+            body_matches: {type: boolean}
+        last_observed_at: {type: integer, format: int64, nullable: true}
+        attempted_at: {type: integer, format: int64}
+        reason: {type: string, nullable: true}
     StartedRuntime:
       type: object
       additionalProperties: false
@@ -935,6 +979,10 @@ components:
           type: boolean
           nullable: true
           description: False while a cancelled worker awaits exit confirmation, true after the node observes the whole process group exit. Null when no confirmation was requested or the record predates tracking.
+        pause:
+          description: Wanted vs observed pause state for a run cancelled from queued or running, recorded with its claim generation; null otherwise.
+          nullable: true
+          oneOf: [{$ref: '#/components/schemas/RunPause'}, {enum: [null]}]
         started_runtime:
           description: Versions recorded at the first accepted start, or null if unavailable. `tool_version` is the version line of a tool other than the engine; a run with none has an unknown tool version.
           oneOf: [{$ref: '#/components/schemas/StartedRuntime'}, {enum: [null]}]

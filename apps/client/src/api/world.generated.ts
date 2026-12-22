@@ -70,6 +70,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/responsibilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Standing area-of-responsibility assignments for new work */
+        get: operations["listResponsibilities"];
+        /** Assign or promote an agent for a responsibility area without changing persona or grants */
+        put: operations["setResponsibility"];
+        post?: never;
+        /** Remove an agent from a responsibility area */
+        delete: operations["removeResponsibility"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -105,6 +124,30 @@ export interface components {
                 code: string;
                 message: string;
             };
+        };
+        ResponsibilityArea: {
+            agents: string[];
+            area: string;
+            default_agent: string | null;
+            keywords: string[];
+            label: string;
+            scope: string;
+        };
+        ResponsibilityChange: {
+            agent: string;
+            area: string;
+            default?: boolean;
+            keywords?: string[];
+            label?: string;
+            scope?: string;
+        };
+        ResponsibilityList: {
+            areas: components["schemas"]["ResponsibilityArea"][];
+        };
+        ResponsibilityRemoved: {
+            /** @enum {boolean} */
+            ok: true;
+            removed: boolean;
         };
     };
     responses: {
@@ -279,6 +322,82 @@ export interface operations {
             };
             401: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+        };
+    };
+    listResponsibilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibilityList"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    setResponsibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResponsibilityChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibilityArea"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    removeResponsibility: {
+        parameters: {
+            query: {
+                agent: string;
+                area: string;
+                scope?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsibilityRemoved"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
         };
     };
 }

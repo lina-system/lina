@@ -20,6 +20,7 @@ pub enum PointerKind {
     Item,
     Report,
     View,
+    Monitor,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +106,24 @@ pub async fn view_card(
         .await?
         .expect("only a card of an item meets messages_one_card");
     Ok((message, ptr))
+}
+
+/// Posts the single crossing card for a structured monitor into its original conversation (lina#148).
+/// Protected by `talk.messages_one_monitor_card`; returns `None` when a card already exists.
+pub async fn monitor_card(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    routine_id: Uuid,
+    name: &str,
+    line: &str,
+) -> Result<Option<String>, StoreError> {
+    let agent = lock_and_agent(tx, conversation).await?;
+    let ptr = Pointer {
+        kind: PointerKind::Monitor,
+        id: routine_id.to_string(),
+        title: Some(name.to_owned()),
+    };
+    insert(tx, &agent, conversation, line, &ptr, None, None).await
 }
 
 async fn lock_and_agent(tx: &Transaction<'_>, conv: Uuid) -> Result<AgentId, StoreError> {

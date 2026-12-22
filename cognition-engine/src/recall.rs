@@ -65,6 +65,14 @@ impl Session {
                 || lines.iter().any(|line| contains_ref(line, reference))
         });
     }
+
+    /// Drops refs returned only by a discarded search attempt so its retry can return them again.
+    pub fn forget_refs(&self, refs: &[String]) {
+        let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        for reference in refs {
+            seen.refs.remove(reference);
+        }
+    }
 }
 
 fn contains_ref(text: &str, reference: &str) -> bool {

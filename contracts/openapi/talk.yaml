@@ -307,7 +307,7 @@ components:
     MessageReference: {type: object, additionalProperties: false, required: [type, kind, target], properties: {type: {type: string, enum: [reference]}, kind: {type: string, enum: [file, url, view]}, target: {type: string}}}
     MessagePasted: {type: object, additionalProperties: false, required: [type], properties: {type: {type: string, enum: [pasted]}, source: {type: string, nullable: true}, preview: {type: string, nullable: true}}}
     TalkReferences: {type: object, additionalProperties: false, required: [files], properties: {files: {type: array, maxItems: 50, items: {type: object, additionalProperties: false, required: [path], properties: {path: {type: string, description: 'Relative to the agent''s work folder; send it as the target of a file reference.'}}}}}}
-    MessageRef: {type: object, required: [kind, id], additionalProperties: false, properties: {kind: {type: string, enum: [item, report, view]}, id: {type: string}, title: {type: string, description: 'For a view: its title when the card was written. The card opens the newest definition.'}}}
+    MessageRef: {type: object, required: [kind, id], additionalProperties: false, properties: {kind: {type: string, enum: [item, report, view, monitor]}, id: {type: string}, title: {type: string, description: 'For a view or monitor: its title or name when the card was written.'}}}
     GatewayFrame: {type: object, required: [session_id, run_id, seq, ts], properties: {session_id: {type: string}, run_id: {type: string}, seq: {type: integer, minimum: 1}, ts: {type: number}}}
     RunStartedEvent:
       type: object

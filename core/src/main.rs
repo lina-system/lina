@@ -30,7 +30,7 @@ use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
 use lina_core::talk::{before, lines};
 use lina_core::voice::{self, VoiceError};
-use lina_core::world::agent;
+use lina_core::world::{agent, responsibilities};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
@@ -49,6 +49,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core data report <file> [--before <report>]
        lina-core goals grade <set folder> <runs folder> <output folder>
        lina-core judge check --model <name> [--reasoning-effort <effort>] <set folder> <output folder>
+       lina-core korean eval <set file> [--private] [--json] [--output <file>]
        lina-core library impact <changed path>...
        lina-core library offer <kind of work> [<opened skill>...]
        lina-core library record <results file>
@@ -62,6 +63,9 @@ const USAGE: &str = "usage: lina-core --version
        lina-core keep channels lift <channel> <machine>
        lina-core person show
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
+       lina-core responsibility list
+       lina-core responsibility set <area> <agent> [--scope <scope>] [--label <text>] [--keywords <a,b>] [--default | --backup]
+       lina-core responsibility remove <area> <agent> [--scope <scope>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
                                              [--check-script <filename>] [--state on|off]
        lina-core roster answer <pair> same|different|later
@@ -610,6 +614,54 @@ fn library(args: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+fn korean_eval(args: &[&str]) -> Result<(), Error> {
+    use lina_core::application::evaluation::korean;
+
+    let mut set_path: Option<&str> = None;
+    let mut private = false;
+    let mut json_out = false;
+    let mut output_path: Option<&str> = None;
+    let mut it = args.iter().copied();
+    while let Some(arg) = it.next() {
+        match arg {
+            "--private" => private = true,
+            "--json" => json_out = true,
+            "--output" => output_path = Some(it.next().ok_or(Error::Usage)?),
+            flag if flag.starts_with('-') => return Err(Error::Usage),
+            other if set_path.is_none() => set_path = Some(other),
+            _ => return Err(Error::Usage),
+        }
+    }
+    let path = Path::new(set_path.ok_or(Error::Usage)?);
+    let set = korean::load_set(path, private).map_err(Error::Storage)?;
+    let report = korean::evaluate_korean(&set);
+    let rendered = if private {
+        let rates = report.into_rates_only();
+        if json_out {
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(&rates).map_err(|e| Error::Storage(e.to_string()))?
+            )
+        } else {
+            korean::format_rates_markdown(&rates)
+        }
+    } else if json_out {
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&report).map_err(|e| Error::Storage(e.to_string()))?
+        )
+    } else {
+        korean::format_markdown(&report)
+    };
+    if let Some(out) = output_path {
+        let partial = format!("{out}.partial");
+        std::fs::write(&partial, &rendered)?;
+        std::fs::rename(&partial, out)?;
+    }
+    print!("{rendered}");
+    Ok(())
+}
+
 async fn judge_check(args: &[&str]) -> Result<(), Error> {
     let (mut model, mut effort) = (None, "low");
     let mut folders = Vec::new();
@@ -814,6 +866,100 @@ async fn person_show(client: &Client) -> Result<(), Error> {
         let (lina, watch, name): (String, String, String) = (row.get(0), row.get(1), row.get(2));
         println!("{lina}\t{watch}\t{name}");
     }
+    Ok(())
+}
+
+async fn responsibility_list(store: &Store) -> Result<(), Error> {
+    let areas = store
+        .shared(async |tx| responsibilities::list_areas(tx).await)
+        .await?;
+    for area in areas {
+        let default = area.default_agent.as_deref().unwrap_or("-");
+        let agents = area.agents.join(",");
+        let keywords = area.keywords.join(",");
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            area.area, area.scope, area.label, default, agents, keywords
+        );
+    }
+    Ok(())
+}
+
+async fn responsibility_set(
+    client: &mut Client,
+    area: &str,
+    agent: &str,
+    flags: &[&str],
+) -> Result<(), Error> {
+    let mut scope: Option<&str> = None;
+    let mut label: Option<&str> = None;
+    let mut keywords: Option<Vec<String>> = None;
+    let mut make_default: Option<bool> = None;
+    let mut i = 0;
+    while i < flags.len() {
+        match flags[i] {
+            "--default" => {
+                make_default = Some(true);
+                i += 1;
+            }
+            "--backup" => {
+                make_default = Some(false);
+                i += 1;
+            }
+            "--scope" => {
+                let value = *flags.get(i + 1).ok_or(Error::Usage)?;
+                scope = Some(value);
+                i += 2;
+            }
+            "--label" => {
+                let value = *flags.get(i + 1).ok_or(Error::Usage)?;
+                label = Some(value);
+                i += 2;
+            }
+            "--keywords" => {
+                let value = *flags.get(i + 1).ok_or(Error::Usage)?;
+                keywords = Some(value.split(',').map(str::to_owned).collect());
+                i += 2;
+            }
+            _ => return Err(Error::Usage),
+        }
+    }
+    let req = responsibilities::SetRequest {
+        area,
+        scope,
+        label,
+        keywords: keywords.as_deref(),
+        agent_id: agent,
+        make_default,
+    };
+    let view = responsibilities::assign(client, &req)
+        .await
+        .map_err(|e| Error::Storage(e.to_string()))?;
+    println!(
+        "{}",
+        serde_json::to_string(&view).map_err(|e| Error::Storage(e.to_string()))?
+    );
+    Ok(())
+}
+
+async fn responsibility_remove(
+    client: &mut Client,
+    area: &str,
+    agent: &str,
+    flags: &[&str],
+) -> Result<(), Error> {
+    let mut scope: Option<&str> = None;
+    parse_pairs(flags, |flag, value| match flag {
+        "--scope" => {
+            scope = Some(value);
+            Ok(())
+        }
+        _ => Err(Error::Usage),
+    })?;
+    let removed = responsibilities::remove(client, area, scope, agent)
+        .await
+        .map_err(|e| Error::Storage(e.to_string()))?;
+    println!("{removed}");
     Ok(())
 }
 
@@ -1281,10 +1427,21 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(people::propose(&mut owner).await?)
         }
         ["judge", "check", args @ ..] => judge_check(args).await,
+        ["korean", "eval", args @ ..] => korean_eval(args),
         ["library", args @ ..] => library(args),
         ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
         ["person", "show"] => person_show(&owner_client().await?).await,
         ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
+        ["responsibility", "list"] => {
+            let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+            responsibility_list(&store).await
+        }
+        ["responsibility", "set", area, agent, flags @ ..] => {
+            responsibility_set(&mut owner_client().await?, area, agent, flags).await
+        }
+        ["responsibility", "remove", area, agent, flags @ ..] => {
+            responsibility_remove(&mut owner_client().await?, area, agent, flags).await
+        }
         ["roster", "answer", pair, answer] => {
             let pair = pair.parse().map_err(|_| Error::Usage)?;
             let answer = people::Answer::parse(answer).ok_or(Error::Usage)?;

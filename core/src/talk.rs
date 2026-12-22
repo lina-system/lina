@@ -71,6 +71,7 @@ use crate::permissions::ask::todo;
 use crate::prompt;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::world::others::others;
+use crate::world::responsibilities;
 use failure::Failure;
 use frames::Frame;
 use input::Input;
@@ -112,10 +113,9 @@ const COMPACTED: &str =
      WHERE c.conversation_id = ANY($1) AND t.at > $2 AND t.at <= $3";
 const SET_PROMPT_RULES: &str =
     "UPDATE talk.conversations SET prompt_rules = $2 WHERE conversation_id = $1";
-const UNKNOWN: &str =
-    "UPDATE talk.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
 const LOCK_QUEUED_TURN: &str =
     "SELECT 1 FROM talk.turns WHERE turn_id = $1 AND state = 'queued' FOR UPDATE";
+const SETTLE_TURN_CALLS: &str = "SELECT talk.settle_turn_calls($1)";
 const START_TURN: &str =
     "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1 AND state = 'queued'";
 const COMPLETE: &str = "UPDATE talk.turns SET state = 'complete', usage = $2, ended_at = now()
@@ -501,7 +501,7 @@ async fn system_with_tastes(
         briefing::render_with(tx, agent, options.caps).await?
     };
     let others = others(tx, agent).await?;
-    let mut text = prompt::system_with_briefing(
+    let text = prompt::system_with_briefing(
         agent.as_str(),
         row.get("display_name"),
         row.get("specialty"),
@@ -510,6 +510,8 @@ async fn system_with_tastes(
         &others,
         options.place,
     );
+    let note = responsibilities::prompt_note(tx, agent).await?;
+    let mut text = responsibilities::apply_note(text, note.as_deref());
     if let Some(tastes) = tastes
         && !tastes.is_empty()
     {
@@ -1099,6 +1101,42 @@ pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, Sto
     Ok(tx.execute(START_TURN, &[&turn.id]).await? == 1)
 }
 
+const PAGE_OPEN_BOUND: &str = "INSERT INTO talk.page_open_bounds
+        (conversation_id, turn_id, call_id, agent_id, page_slug, compiled_chars, entry_starts)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
+    ON CONFLICT (conversation_id, turn_id, call_id)
+    DO UPDATE SET page_slug = EXCLUDED.page_slug, compiled_chars = EXCLUDED.compiled_chars, entry_starts = EXCLUDED.entry_starts";
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "maps straight onto the columns of talk.page_open_bounds"
+)]
+pub(crate) async fn record_page_open_bound(
+    tx: &Transaction<'_>,
+    conversation: &str,
+    turn_id: Uuid,
+    call_id: &str,
+    agent: &AgentId,
+    page_slug: &str,
+    compiled_chars: i32,
+    entry_starts: &[i32],
+) -> Result<(), StoreError> {
+    tx.execute(
+        PAGE_OPEN_BOUND,
+        &[
+            &conversation,
+            &turn_id,
+            &call_id,
+            &agent.as_str(),
+            &page_slug,
+            &compiled_chars,
+            &entry_starts,
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn set_prompt_rules(
     tx: &Transaction<'_>,
     conversation: Uuid,
@@ -1121,7 +1159,10 @@ pub(crate) async fn keep_prompt_with(
     let Some(stored) = tx.query_opt(PAUSED, &[&turn.conversation, &life]).await? else {
         if let Some(row) = tx.query_opt(STORED_PROMPT, &[&turn.conversation]).await? {
             let prompt: String = row.get(0);
-            if !briefing::fresh_with(tx, &turn.agent, &prompt, options).await? {
+            let note = responsibilities::prompt_note(tx, &turn.agent).await?;
+            if !briefing::fresh_with(tx, &turn.agent, &prompt, options).await?
+                || !responsibilities::prompt_matches(&prompt, note.as_deref())
+            {
                 if let Some(agent_row) = agent(tx, &turn.agent).await? {
                     let existing = crate::world::tastes::extract_frozen_block(&prompt);
                     let (new_system, rules) =
@@ -1168,7 +1209,10 @@ pub(crate) async fn refresh_prompt_if_stale_with(
     stored: &str,
     options: briefing::Options,
 ) -> Result<Option<(String, Vec<briefing::RuleReceipt>)>, StoreError> {
-    if briefing::fresh_with(tx, &turn.agent, stored, options).await? {
+    let note = responsibilities::prompt_note(tx, &turn.agent).await?;
+    if briefing::fresh_with(tx, &turn.agent, stored, options).await?
+        && responsibilities::prompt_matches(stored, note.as_deref())
+    {
         return Ok(None);
     }
     let agent_row = required_agent(tx, &turn.agent).await?;
@@ -1195,10 +1239,15 @@ pub(crate) async fn last(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<Str
     Ok(tx.query_opt(LAST, &[&turn.id]).await?.map(|r| r.get(0)))
 }
 
+pub(crate) async fn settle_turn_calls(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
+    tx.execute(SETTLE_TURN_CALLS, &[&turn]).await?;
+    Ok(())
+}
+
 pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure, follow_up: bool) {
     let res = turn
         .scoped(store, async |tx| {
-            tx.execute(UNKNOWN, &[&turn.id]).await?;
+            settle_turn_calls(tx, turn.id).await?;
             if tx
                 .execute(
                     FAIL,
@@ -1524,6 +1573,39 @@ impl TestServices {
             world_state: std::sync::Arc::new(crate::world::context::Disabled),
         }))
     }
+}
+
+/// Whether the owner sent a message targeting `goal` at or after `since` that belongs to or was delivered to `turn`.
+pub(crate) async fn owner_spoke_for_goal_turn(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    goal: Uuid,
+    conversation: Uuid,
+    turn: Uuid,
+    since: std::time::SystemTime,
+) -> Result<bool, StoreError> {
+    const SQL: &str = "SELECT EXISTS (
+            SELECT 1 FROM talk.messages m
+            WHERE m.agent_id = $1
+              AND m.role = 'user'
+              AND m.speaker = 'owner'
+              AND m.ts >= $5
+              AND (m.turn_id = $4::uuid OR m.native ->> 'told' = $4::text)
+              AND (m.conversation_id = $3::text OR m.native #>> '{ref,id}' = $2::text)
+        )";
+    Ok(tx
+        .query_one(
+            SQL,
+            &[
+                &agent.as_str(),
+                &goal.to_string(),
+                &conversation.to_string(),
+                &turn,
+                &since,
+            ],
+        )
+        .await?
+        .get(0))
 }
 
 #[cfg(feature = "test-tools")]

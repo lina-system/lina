@@ -19,6 +19,7 @@ use crate::model::Embed as _;
 use crate::settings::{self, ModelChoice, SettingsEdit, SettingsRevision, SettingsWrite};
 use crate::store::AgentId;
 use crate::world::agent::{self, Apply, Fault, Levels, SetError, Settings};
+use crate::world::responsibilities;
 
 const HISTORY: i64 = 20;
 const MOST_HISTORY: i64 = 500;
@@ -27,6 +28,12 @@ use crate::settings::{BUILT_IN_RUNNER, PRIOR_RUNNER};
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/agents/{agent}", get(agent_settings).patch(change_agent))
+        .route(
+            "/responsibilities",
+            get(list_responsibilities)
+                .put(set_responsibility)
+                .delete(remove_responsibility),
+        )
         .route("/settings", get(current).patch(patch_settings))
         .route(
             "/settings/models/uses",
@@ -82,8 +89,11 @@ async fn has_picture(app: &App) -> bool {
 async fn current(State(app): AppState, device: Option<Device>, headers: HeaderMap) -> Res {
     let newest = newest(&app).await?;
     let person = app.shared(async |tx| goals::person(tx).await).await?;
+    let areas = app
+        .shared(async |tx| responsibilities::list_areas(tx).await)
+        .await?;
     let picture = has_picture(&app).await;
-    let tag = newest.etag_with(&person, picture);
+    let tag = newest.etag_with_responsibilities(&person, picture, &areas);
     // Unadmitted callers get a distinct tag so a subsequent admitted read (after a transient whois failure)
     // does not hit 304; unadmitted callers cannot write anyway.
     let etag = if device.is_some() {
@@ -110,13 +120,21 @@ async fn current(State(app): AppState, device: Option<Device>, headers: HeaderMa
     if picture {
         inner["person_picture"] = json!(true);
     }
+    if !areas.is_empty() {
+        inner["responsibilities"] = json!(areas);
+    }
     Ok(([(header::ETAG, etag)], Json(stamped(inner))).into_response())
 }
 
 async fn model_uses(State(app): AppState, device: Option<Device>) -> Res {
     let revision = newest(&app).await?;
     let person = app.shared(async |tx| goals::person(tx).await).await?;
-    let etag = revision.etag_with(&person, has_picture(&app).await);
+    let etag = revision.etag_with_responsibilities(
+        &person,
+        has_picture(&app).await,
+        &app.shared(async |tx| responsibilities::list_areas(tx).await)
+            .await?,
+    );
     let view = stamped(json!({
         "writable": device.is_some(),
         "uses": {
@@ -393,6 +411,78 @@ fn when_holds(when: &Value, labels: &[String], size: Option<&str>) -> bool {
         Some(_) => false,
     };
     runner_ok && any_ok && size_ok
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResponsibilityBody {
+    area: String,
+    scope: Option<String>,
+    label: Option<String>,
+    keywords: Option<Vec<String>>,
+    agent: String,
+    default: Option<bool>,
+}
+
+fn invalid_responsibility(message: impl Into<String>) -> Refusal {
+    Refusal::bad_request("invalid_responsibility", message)
+}
+
+async fn list_responsibilities(State(app): AppState) -> JsonRes {
+    let areas = app
+        .shared(async |tx| responsibilities::list_areas(tx).await)
+        .await?;
+    Ok(Json(json!({ "areas": areas })))
+}
+
+async fn set_responsibility(State(app): AppState, _device: Device, body: Bytes) -> Res {
+    let Json(input) = Json::<ResponsibilityBody>::from_bytes(&body)
+        .map_err(|_| invalid_responsibility("body must name area and agent"))?;
+    let req = responsibilities::SetRequest {
+        area: &input.area,
+        scope: input.scope.as_deref(),
+        label: input.label.as_deref(),
+        keywords: input.keywords.as_deref(),
+        agent_id: &input.agent,
+        make_default: input.default,
+    };
+    let mut client = app.owner_store.client().await.map_err(Refusal::store)?;
+    match responsibilities::assign(&mut client, &req).await {
+        Ok(view) => {
+            app.services.store.notify();
+            Ok(Json(view).into_response())
+        }
+        Err(responsibilities::SetError::Fault(responsibilities::Fault::UnknownAgent(id))) => {
+            Err(Refusal::unknown_agent(&AgentId::new(id)))
+        }
+        Err(responsibilities::SetError::Fault(fault)) => Err(invalid_responsibility(format!(
+            "{}: {fault}",
+            fault.field()
+        ))),
+        Err(responsibilities::SetError::Postgres(error)) => Err(Refusal::store(error.into())),
+    }
+}
+
+async fn remove_responsibility(State(app): AppState, _device: Device, uri: Uri) -> Res {
+    let area = query(&uri, "area")
+        .ok_or_else(|| invalid_responsibility("area query parameter is required"))?;
+    let agent = query(&uri, "agent")
+        .ok_or_else(|| invalid_responsibility("agent query parameter is required"))?;
+    let scope = query(&uri, "scope");
+    let mut client = app.owner_store.client().await.map_err(Refusal::store)?;
+    match responsibilities::remove(&mut client, &area, scope.as_deref(), &agent).await {
+        Ok(removed) => {
+            if removed {
+                app.services.store.notify();
+            }
+            Ok(Json(json!({ "ok": true, "removed": removed })).into_response())
+        }
+        Err(responsibilities::SetError::Fault(fault)) => Err(invalid_responsibility(format!(
+            "{}: {fault}",
+            fault.field()
+        ))),
+        Err(responsibilities::SetError::Postgres(error)) => Err(Refusal::store(error.into())),
+    }
 }
 
 async fn agent_settings(

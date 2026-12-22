@@ -904,3 +904,439 @@ async fn a_chat_close_holds_the_task_until_the_answer_turn_ends() {
         ("queued", "plan")
     );
 }
+
+fn task_waits(title: &str, waits_on: Value) -> Value {
+    let mut t = task(title);
+    t["waits_on"] = waits_on;
+    t
+}
+
+fn by_words_answer_or_beta(req: &Request) -> &'static str {
+    if content(&req.body["messages"][0]).contains("You are beta, a LINA agent.") {
+        return "beta";
+    }
+    by_words_or_answer(req)
+}
+
+#[tokio::test]
+async fn a_plan_call_holds_only_dependent_and_unclear_tasks_while_independent_runs() {
+    let (db, s) = store("ground_wait_selective").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let dep = task_waits(ORDER, json!([PAY]));
+    let indep = task_waits("Measure the room", json!([]));
+    let unclear = task("Check the doorway");
+    let plan = json!({
+        "decided": [{"said": PAY, "tier": 3, "why": WHY}],
+        "add": [dep, indep, unclear],
+    });
+    let (handling, gate) = held("plan", json!({"line": "The person said yes."}));
+    let mut replies = vec![("goal", call("plan", plan)), ("answer", handling)];
+    replies.extend((0..3).map(|_| ("answer", text("The order goes ahead."))));
+    replies.extend(texts(6, "The person decides the deposit."));
+    let m = Magpie::keyed(by_wake, replies);
+    let core = driver(&db, &m);
+    let open =
+        "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND judgement AND state = 'open'";
+    let todo = wait_id(&s, "the tier 3 entry opened no to-do", open, goal.0).await;
+    wait_settled(&s, conv).await;
+    let sql = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND title = $2";
+    let order = TaskId(q1(&s, sql, &[&goal.0, &ORDER]).await);
+    let measure = TaskId(q1(&s, sql, &[&goal.0, &"Measure the room"]).await);
+    let doorway = TaskId(q1(&s, sql, &[&goal.0, &"Check the doorway"]).await);
+
+    wait_runs(&s, measure, 1).await;
+    passes().await;
+    assert!(
+        runs(&s, order).await.is_empty(),
+        "the dependent task waits on the judgement"
+    );
+    assert!(
+        runs(&s, doorway).await.is_empty(),
+        "the task with unclear dependency keeps waiting"
+    );
+    let item = "SELECT state, detail FROM goals.items WHERE item_id = $1";
+    for waited in [order, doorway] {
+        let (state, detail): (String, Vec<String>) = row2(&s, item, &[&waited.0]).await;
+        assert_eq!(
+            (state.as_str(), detail.as_slice()),
+            ("waiting", [PAY.to_owned()].as_slice())
+        );
+    }
+
+    answer_item(&core, todo, "Yes.").await;
+    answer_turn(&m, 1).await;
+    passes().await;
+    assert!(
+        runs(&s, order).await.is_empty() && runs(&s, doorway).await.is_empty(),
+        "dependent and unclear tasks wait until the answer turn ends"
+    );
+
+    gate.send(()).unwrap();
+    wait_runs(&s, order, 1).await;
+    wait_runs(&s, doorway, 1).await;
+}
+
+async fn assert_holds_after_plans(name: &str, plans: Vec<Value>) {
+    let (db, s) = store(name).await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let (handling, gate) = held("plan", json!({"line": "The person said yes."}));
+    let mut replies: Vec<(&'static str, Reply)> = plans
+        .into_iter()
+        .map(|p| ("goal", call("plan", p)))
+        .collect();
+    replies.push(("answer", handling));
+    replies.extend((0..3).map(|_| ("answer", text("The order goes ahead."))));
+    replies.extend(texts(6, "The person decides the deposit."));
+    let m = Magpie::keyed(by_wake, replies);
+    let core = driver(&db, &m);
+    let open =
+        "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND judgement AND state = 'open'";
+    let todo = wait_id(&s, "the tier 3 entry opened no to-do", open, goal.0).await;
+    wait_settled(&s, conv).await;
+    let sql = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND title = $2";
+    let order = TaskId(q1(&s, sql, &[&goal.0, &ORDER]).await);
+    let measure = TaskId(q1(&s, sql, &[&goal.0, &"Measure the room"]).await);
+
+    wait_runs(&s, measure, 1).await;
+    passes().await;
+    assert!(runs(&s, order).await.is_empty(), "{name}: dependent waits");
+
+    answer_item(&core, todo, "Yes.").await;
+    answer_turn(&m, 1).await;
+    passes().await;
+    assert!(
+        runs(&s, order).await.is_empty(),
+        "{name}: dependent waits through the answer turn"
+    );
+
+    gate.send(()).unwrap();
+    wait_runs(&s, order, 1).await;
+}
+
+#[tokio::test]
+async fn reordering_or_splitting_a_plan_call_keeps_the_same_holds() {
+    let dep = || task_waits(ORDER, json!([PAY]));
+    let indep = || task_waits("Measure the room", json!([]));
+    let pay = || json!([{"said": PAY, "tier": 3, "why": WHY}]);
+    assert_holds_after_plans(
+        "ground_wait_reordered",
+        vec![json!({"decided": pay(), "add": [indep(), dep()]})],
+    )
+    .await;
+    assert_holds_after_plans(
+        "ground_wait_split_dep_first",
+        vec![
+            json!({"decided": pay(), "add": [dep()]}),
+            json!({"add": [indep()]}),
+        ],
+    )
+    .await;
+    assert_holds_after_plans(
+        "ground_wait_split_decided_first",
+        vec![json!({"decided": pay()}), json!({"add": [dep(), indep()]})],
+    )
+    .await;
+    assert_holds_after_plans(
+        "ground_wait_split_indep_first",
+        vec![
+            json!({"add": [indep()]}),
+            json!({"decided": pay(), "add": [dep()]}),
+        ],
+    )
+    .await;
+
+    // A later turn can also name an earlier judgement by its todo_id UUID.
+    let (db, s) = store("ground_wait_by_uuid").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let first = json!({"decided": pay()});
+    let mut replies = vec![("goal", call("plan", first))];
+    replies.extend(texts(6, "The person decides the deposit."));
+    let m = keyed(replies);
+    let core1 = driver(&db, &m);
+    let open =
+        "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND judgement AND state = 'open'";
+    let todo = wait_id(&s, "the tier 3 entry opened no to-do", open, goal.0).await;
+    wait_settled(&s, conv).await;
+    drop(core1);
+    let (handling, gate) = held("plan", json!({"line": "The person said yes."}));
+    let mut replies2 = vec![
+        (
+            "ask",
+            call(
+                "plan",
+                json!({"add": [task_waits(ORDER, json!([todo.to_string()])), indep()]}),
+            ),
+        ),
+        ("ask", text("Added both tasks.")),
+        ("answer", handling),
+    ];
+    replies2.extend((0..3).map(|_| ("answer", text("The order goes ahead."))));
+    replies2.extend(texts(4, "Waiting."));
+    let m2 = Magpie::keyed(by_words_or_answer, replies2);
+    let core2 = driver(&db, &m2);
+    say(&core2, goal, ASK, Uuid::new_v4(), None).await;
+    wait_settled(&s, conv).await;
+    let sql = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND title = $2";
+    let order = TaskId(q1(&s, sql, &[&goal.0, &ORDER]).await);
+    let measure = TaskId(q1(&s, sql, &[&goal.0, &"Measure the room"]).await);
+    wait_runs(&s, measure, 1).await;
+    passes().await;
+    assert!(runs(&s, order).await.is_empty());
+    answer_item(&core2, todo, "Yes.").await;
+    answer_turn(&m2, 1).await;
+    passes().await;
+    assert!(runs(&s, order).await.is_empty());
+    gate.send(()).unwrap();
+    wait_runs(&s, order, 1).await;
+}
+
+#[tokio::test]
+async fn retries_and_handoffs_keep_independent_running_and_dependent_waiting() {
+    let (db, s) = store_agents("ground_wait_retry_handoff", &["alpha", "beta"]).await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let mut handed_dep = task_waits(SHIP, json!([PAY]));
+    handed_dep["agent"] = json!("beta");
+    let mut handed_indep = task_waits("Check fabric stock", json!([]));
+    handed_indep["agent"] = json!("beta");
+    let indep1 = task_waits("Measure the room", json!([]));
+    let dep2 = task_waits(ORDER, json!([PAY]));
+    let first = json!({
+        "decided": [{"said": PAY, "tier": 3, "why": WHY}],
+        "add": [handed_dep.clone(), indep1.clone()],
+    });
+    let again = json!({
+        "decided": [{"said": PAY, "tier": 3, "why": WHY}],
+        "add": [handed_dep, indep1, dep2, handed_indep],
+    });
+    let (retry_gate, retry_hold) = mpsc::channel();
+    let repeating = Reply::PausedCall(
+        "retry-plan".into(),
+        "plan".into(),
+        again.to_string(),
+        retry_hold,
+    );
+    let (handling, answer_gate) = held("plan", json!({"line": "The person said yes."}));
+    let mut replies = vec![
+        ("ask", call("plan", first)),
+        ("ask", text("The person decides the deposit.")),
+        ("again", repeating),
+        ("again", text("The person decides the deposit.")),
+        ("answer", handling),
+    ];
+    replies.extend((0..3).map(|_| ("answer", text("The order goes ahead."))));
+    replies.extend((0..8).map(|_| ("beta", text("Beta working."))));
+    replies.extend(texts(8, "The person decides the deposit."));
+    let m = Magpie::keyed(by_words_answer_or_beta, replies);
+    let core = driver(&db, &m);
+    wait_asked(&m, "goal", 1).await;
+    wait_settled(&s, conv).await;
+    let asked = Uuid::new_v4();
+    say(&core, goal, ASK, asked, None).await;
+    wait_settled(&s, conv).await;
+
+    let open =
+        "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND what = $2 AND state = 'open'";
+    let todo: Uuid = q1(&s, open, &[&goal.0, &PAY]).await;
+    let sql = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND title = $2";
+    let measure = TaskId(q1(&s, sql, &[&goal.0, &"Measure the room"]).await);
+    let ship: Uuid = q1(&s, sql, &[&goal.0, &SHIP]).await;
+    let beta_turns = "SELECT count(*) FROM talk.turns t JOIN goals.goals g USING (conversation_id) WHERE g.task_id = $1";
+    wait_runs(&s, measure, 1).await;
+    passes().await;
+    assert_eq!(
+        sq1::<i64>(&s, "beta", beta_turns, &[&ship]).await,
+        0,
+        "handed dependent task waits before retry"
+    );
+
+    let url = format!("{}/goals/items/{}/talk", api(&core), goal.0);
+    let body = json!({"parts": [{"type": "text", "text": AGAIN}], "id": Uuid::new_v4(), "retry_of": asked});
+    let retry = tokio::spawn(async move {
+        let r = http()
+            .post(url)
+            .header("x-lina-token", TOKEN)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.text().await.unwrap())
+    });
+    until("the retry did not start", async || {
+        m.requests().iter().any(|r| by_words(r) == "again")
+    })
+    .await;
+    answer_item(&core, todo, "Yes.").await;
+    retry_gate.send(()).unwrap();
+    let (status, stream) = retry.await.unwrap();
+    assert_eq!(status, 200, "{stream}");
+
+    let saved = "SELECT count(*) FROM goals.tasks WHERE goal_id = $1 AND title = $2";
+    until("the retry saved no task", async || {
+        q1::<i64>(&s, saved, &[&goal.0, &ORDER]).await == 1
+    })
+    .await;
+    let todos: Vec<Uuid> = col1(
+        &s,
+        "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND what = $2",
+        &[&goal.0, &PAY],
+    )
+    .await;
+    assert_eq!(todos.len(), 1, "retry opens no duplicate judgement to-do");
+
+    let order = TaskId(q1(&s, sql, &[&goal.0, &ORDER]).await);
+    let fabric: Uuid = q1(&s, sql, &[&goal.0, &"Check fabric stock"]).await;
+    until("the answer woke no turn", async || {
+        m.requests()
+            .iter()
+            .any(|r| by_words_or_answer(r) == "answer")
+    })
+    .await;
+    passes().await;
+    until("the independent handoff was not driven", async || {
+        sq1::<i64>(&s, "beta", beta_turns, &[&fabric]).await >= 1
+    })
+    .await;
+    assert!(
+        runs(&s, order).await.is_empty(),
+        "retry dependent task waits through the answer turn"
+    );
+    assert_eq!(
+        sq1::<i64>(&s, "beta", beta_turns, &[&ship]).await,
+        0,
+        "handed dependent task waits through the answer turn"
+    );
+
+    answer_gate.send(()).unwrap();
+    wait_settled(&s, conv).await;
+    wait_runs(&s, order, 1).await;
+    until(
+        "the handed dependent task was not driven after answer turn",
+        async || sq1::<i64>(&s, "beta", beta_turns, &[&ship]).await >= 1,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn invalid_waits_on_refuses_the_entire_plan_call() {
+    let (db, s) = store("ground_wait_refuse_bad").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let said_sql = "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, role, speaker, content, content_sha256, native, ts)
+        VALUES ('alpha:said', 'agent', 'alpha', $1, 'user', 'owner', 'Use oak.', 'x', $2, now()) RETURNING message_id";
+    let msg_id: i64 = sq1(
+        &s,
+        "alpha",
+        said_sql,
+        &[
+            &conv.to_string(),
+            &json!({"ref": {"kind": "item", "id": goal.0.to_string()}}),
+        ],
+    )
+    .await;
+    let bad_unknown = json!({
+        "decided": [{"said": PAY, "tier": 3, "why": WHY}],
+        "add": [task_waits(ORDER, json!(["No such judgement"]))],
+    });
+    let bad_person = json!({
+        "decided": [
+            {"said": PAY, "tier": 3, "why": WHY},
+            {"said": "Use oak.", "tier": 3, "by": "person", "message": msg_id},
+        ],
+        "add": [task_waits(ORDER, json!(["Use oak."]))],
+    });
+    let mut replies = vec![
+        ("goal", call("plan", bad_unknown)),
+        ("goal", call("plan", bad_person)),
+    ];
+    replies.extend(texts(6, "Refused bad waits_on."));
+    let m = keyed(replies);
+    let _core = driver(&db, &m);
+    wait_asked(&m, "goal", 3).await;
+    wait_settled(&s, conv).await;
+
+    let tasks: i64 = q1(
+        &s,
+        "SELECT count(*) FROM goals.tasks WHERE goal_id = $1",
+        &[&goal.0],
+    )
+    .await;
+    let todos: i64 = q1(
+        &s,
+        "SELECT count(*) FROM goals.todos WHERE goal_id = $1",
+        &[&goal.0],
+    )
+    .await;
+    let decs: i64 = q1(
+        &s,
+        "SELECT count(*) FROM goals.decisions WHERE goal_id = $1",
+        &[&goal.0],
+    )
+    .await;
+    assert_eq!(
+        (tasks, todos, decs),
+        (0, 0, 0),
+        "refused calls write nothing"
+    );
+}
+
+#[tokio::test]
+async fn silence_never_settles_a_plan_judgement_even_while_independent_task_runs() {
+    let (db, s) = store("ground_wait_silence").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let plan = json!({
+        "decided": [{"said": PAY, "tier": 3, "why": WHY}],
+        "add": [task_waits(ORDER, json!([PAY])), task_waits("Measure the room", json!([]))],
+    });
+    let mut replies = vec![("goal", call("plan", plan))];
+    replies.extend(texts(6, "The person decides the deposit."));
+    let m = keyed(replies);
+    let _core = driver(&db, &m);
+    let open =
+        "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND judgement AND state = 'open'";
+    let todo = TodoId(wait_id(&s, "the tier 3 entry opened no to-do", open, goal.0).await);
+    wait_settled(&s, conv).await;
+    let sql = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND title = $2";
+    let order = TaskId(q1(&s, sql, &[&goal.0, &ORDER]).await);
+    let measure = TaskId(q1(&s, sql, &[&goal.0, &"Measure the room"]).await);
+
+    wait_runs(&s, measure, 1).await;
+    let card: (String, bool) = row2(
+        &s,
+        "SELECT recommend, auto_at IS NULL FROM goals.todos WHERE todo_id = $1",
+        &[&todo.0],
+    )
+    .await;
+    assert_eq!(card, (String::new(), true));
+
+    let at = SystemTime::now();
+    let waited = s
+        .shared(async |tx| goals::todo_wait(tx, todo, at).await)
+        .await;
+    assert!(waited.is_err(), "a plan judgement refuses a silence wait");
+    let went = goals::go_ahead(&s, chrono::DateTime::from(at)).await;
+    assert!(went.is_empty(), "silence never settles a plan judgement");
+    let heard = shared(&s, async |tx| {
+        goals::todo_default(tx, todo, goals::Ending::Heard).await
+    })
+    .await;
+    assert!(
+        heard.is_none(),
+        "a next message never settles a plan judgement"
+    );
+    passes().await;
+
+    let state: String = q1(
+        &s,
+        "SELECT state FROM goals.todos WHERE todo_id = $1",
+        &[&todo.0],
+    )
+    .await;
+    assert_eq!(state, "open");
+    let defaults: i64 = q1(
+        &s,
+        "SELECT count(*) FROM goals.decisions WHERE todo_id = $1 AND origin = 'default'",
+        &[&todo.0],
+    )
+    .await;
+    assert_eq!(defaults, 0);
+    assert!(runs(&s, order).await.is_empty());
+}

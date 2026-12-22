@@ -746,6 +746,7 @@ async fn a_turn_the_person_did_not_open_opens_its_floor_card_without_a_label() {
         check_script: None,
         condition: None,
         on: None,
+        ..Default::default()
     };
     let at = DateTime::<Utc>::from(SystemTime::now());
     let routine = cron::set(&store, &AgentId::new("alpha"), "yearly", change, at)
@@ -1190,9 +1191,9 @@ async fn the_note_lists_the_newest_five_cut_to_a_line_and_newest_last() {
     let long = format!("Request three, {}", "a".repeat(200));
     let said = |n: usize| format!("Not that, I meant request number {n}.");
     let mut r = Vec::new();
-    for _ in 0..6 {
+    for n in 0..6 {
         r.push(named_with(
-            "call_kind",
+            &format!("call_kind_{n}"),
             &h[0],
             None,
             json!({"corrects": true}),

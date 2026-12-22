@@ -131,6 +131,18 @@ macro_rules! item_select {
                         'waits', i.waits, 'follows', g.follows,
                         'followed_by', ARRAY(SELECT f.goal_id FROM goals.goals f
                             WHERE f.follows = g.goal_id ORDER BY f.created_at, f.goal_id),
+                        'pause', CASE WHEN g.state = 'stopped' THEN (", super::goal::goal_pause_counts!("g.goal_id"), "
+                            SELECT json_build_object(
+                                'wanted', 'stopped',
+                                'observed', CASE
+                                    WHEN pending_runs > 0 THEN 'running'
+                                    WHEN untracked_runs > 0 THEN 'unknown'
+                                    ELSE 'stopped'
+                                END,
+                                'done', pending_runs = 0 AND untracked_runs = 0,
+                                'pending_runs', pending_runs,
+                                'untracked_runs', untracked_runs
+                            ) FROM counts) END,
                         GOAL_PROGRESS)
                     FROM goals.goals g
                     CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE t.state = 'done' AND NOT t.recheck AND EXISTS (
@@ -141,10 +153,31 @@ macro_rules! item_select {
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'purpose', t.purpose, 'done_when', t.done_when, 'after', t.after,
                     'branch_holder', t.branch_holder, 'repo', t.repo, 'branch_n', t.branch_n, 'branch_start', t.branch_start,
                     'branch_pushing', t.branch_pushing,
+                    'delivery_check', CASE WHEN t.needs -> 'at_delivery' = 'true'::jsonb AND t.needs ? 'delivery_check'
+                            AND t.needs #>> '{delivery_check,run_id}' = (
+                                SELECT r2.run_id::text FROM goals.runs r2
+                                WHERE r2.task_id = t.task_id AND r2.state IN ('proven', 'accepted')
+                                ORDER BY r2.state_at DESC, r2.attempt DESC LIMIT 1)
+                        THEN json_build_object(
+                            'run', t.needs #>> '{delivery_check,run_id}',
+                            'status', t.needs #>> '{delivery_check,status}',
+                            'last_observation', t.needs #> '{delivery_check,last_observation}',
+                            'last_observed_at', t.needs #> '{delivery_check,last_observed_at}',
+                            'attempted_at', t.needs #> '{delivery_check,attempted_at}',
+                            'reason', t.needs #> '{delivery_check,reason}') END,
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'mid_state', MID_STATE, 'cause', r.cause, 'line', RUN_LINE,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name, 'started_runtime', r.started_runtime,
                                 'exit_confirmed', r.exit_confirmed,
+                                'pause', CASE WHEN r.pause_wanted IS NOT NULL THEN json_build_object(
+                                    'wanted', r.pause_wanted,
+                                    'observed', r.pause_observed,
+                                    'claim_generation', r.pause_claim_generation,
+                                    'done', r.pause_observed = 'stopped',
+                                    'requested_at', floor(extract(epoch FROM r.pause_requested_at))::bigint,
+                                    'confirmed_at', CASE WHEN r.pause_confirmed_at IS NOT NULL
+                                        THEN floor(extract(epoch FROM r.pause_confirmed_at))::bigint END
+                                ) END,
                                 'silent_since', CASE WHEN r.state = 'running' AND r.node_id IS NOT NULL
                                         AND r.lease_until < now() - make_interval(secs => ",
             $hold,

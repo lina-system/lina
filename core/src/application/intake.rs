@@ -32,8 +32,9 @@ use crate::permissions::ask::todo::{APPROVE, REJECT};
 use crate::permissions::redact;
 use crate::scheduler::{self, RoutineChange};
 use crate::settings;
-use crate::store::{AgentId, Store, StoreError, Transaction};
+use crate::store::{AgentId, OwnerStore, Store, StoreError, Transaction};
 use crate::talk;
+use crate::world::responsibilities::{self, OwnerIntent, ResolvedBy};
 
 pub(crate) const ROUTINE_PROPOSAL_ONCE_PREFIX: &str = "intake:routine_proposal:";
 
@@ -42,6 +43,7 @@ pub(crate) const ROUTINE_PROPOSAL_ONCE_PREFIX: &str = "intake:routine_proposal:"
 pub struct IntakeRequest {
     /// Stable idempotency key; submitting the same key twice yields one decision and one result.
     pub request_key: String,
+    #[serde(default)]
     pub agent: String,
     pub source: Source,
     /// Sender identity (for `agent`: sending agent id; for `outside`: matches `outside.who`).
@@ -208,7 +210,17 @@ pub(crate) enum PreparedIntake {
 }
 
 /// Opaque prepared intake work ready for `commit_prepared`.
-pub(crate) struct PendingCommit(PendingCommitKind);
+pub(crate) struct PendingCommit {
+    kind: PendingCommitKind,
+    standing_change: Option<StandingChange>,
+}
+
+/// An unambiguous owner-device standing reassignment parsed from ordinary chat.
+pub(crate) struct StandingChange {
+    pub area: String,
+    pub scope: String,
+    pub agent: String,
+}
 
 enum PendingCommitKind {
     RetryCrossAgent(Box<RetryCrossAgent>),
@@ -252,6 +264,7 @@ struct PreparedWrite {
     work_size: WorkSize,
     work_kit: String,
     todo_agent: Option<String>,
+    routed_agent: Option<String>,
     session_payload: Option<String>,
 }
 
@@ -263,9 +276,19 @@ pub async fn receive_with_model(
     config: &IntakeConfig,
     model: Option<&Magpie>,
 ) -> Result<IntakeDecision, IntakeError> {
-    match prepare_inner(store, request, config, model, PassDelivery::Deliver, None).await? {
+    match prepare_inner(
+        store,
+        request,
+        config,
+        model,
+        PassDelivery::Deliver,
+        None,
+        false,
+    )
+    .await?
+    {
         PreparedIntake::Done(decision) => Ok(*decision),
-        PreparedIntake::PendingCommit(pending) => commit_prepared(store, *pending)
+        PreparedIntake::PendingCommit(pending) => commit_prepared(store, None, *pending)
             .await
             .map(|received| received.decision),
     }
@@ -279,7 +302,16 @@ pub(crate) async fn prepare_for_http(
     config: &IntakeConfig,
     model: Option<&Magpie>,
 ) -> Result<PreparedIntake, IntakeError> {
-    prepare_inner(store, request, config, model, PassDelivery::Deliver, None).await
+    prepare_inner(
+        store,
+        request,
+        config,
+        model,
+        PassDelivery::Deliver,
+        None,
+        false,
+    )
+    .await
 }
 
 /// Prepare one item from ordinary owner chat (`POST /agents/{agent}/talk`), leaving `pass`
@@ -292,6 +324,7 @@ pub(crate) async fn prepare_for_owner_chat(
     config: &IntakeConfig,
     model: Option<&Magpie>,
     owner_turn_id: Uuid,
+    owner_device: bool,
 ) -> Result<PreparedIntake, IntakeError> {
     prepare_inner(
         store,
@@ -300,6 +333,7 @@ pub(crate) async fn prepare_for_owner_chat(
         model,
         PassDelivery::CallerDelivers,
         Some(owner_turn_id),
+        owner_device,
     )
     .await
 }
@@ -311,11 +345,83 @@ async fn prepare_inner(
     model: Option<&Magpie>,
     pass_delivery: PassDelivery,
     owner_turn_id: Option<Uuid>,
+    owner_device: bool,
 ) -> Result<PreparedIntake, IntakeError> {
     validate_request(request)?;
-    let agent = AgentId::new(request.agent.trim());
     let speaker_kind = request.source.speaker_kind();
     let accept_mode = config.accept_mode_for(request.source);
+    let raw_text = effective_text(request);
+    let text = redact::stored(raw_text.trim());
+    let outside_source_label = request
+        .outside
+        .as_ref()
+        .map(OutsideNotice::source_label)
+        .unwrap_or_else(|| request.source.as_str().to_owned());
+    let outside_date = request
+        .outside
+        .as_ref()
+        .map(|n| n.when.as_str())
+        .unwrap_or("");
+    let (agent, routed_note, routed_agent) = if request.agent.trim().is_empty() {
+        // Check idempotency before resolving a fresh recipient so retries keep returning the
+        // original decision even after the area default or active lead is removed.
+        if let Some(mut stored) = store
+            .shared(async |tx| store::find_by_request_key(tx, request.request_key.trim()).await)
+            .await?
+        {
+            let existing_agent = AgentId::new(&stored.decision.agent);
+            if !pass_delivery.matches(&stored, &existing_agent) {
+                return Err(IntakeError::Invalid(
+                    "message belongs to another exchange".into(),
+                ));
+            }
+            stored.decision.deduplicated = true;
+            if stored.pending.is_some() {
+                return Ok(PreparedIntake::PendingCommit(Box::new(PendingCommit {
+                    kind: PendingCommitKind::RetryCrossAgent(Box::new(RetryCrossAgent {
+                        agent: existing_agent,
+                        stored,
+                        speaker_kind,
+                        outside_source_label,
+                        outside_date: outside_date.to_owned(),
+                        sender: effective_sender(request),
+                        text,
+                    })),
+                    standing_change: None,
+                })));
+            }
+            stored.decision.session_payload = session_payload_for(
+                stored.decision.route,
+                speaker_kind,
+                &outside_source_label,
+                outside_date,
+                &effective_sender(request),
+                &text,
+            );
+            return Ok(PreparedIntake::Done(Box::new(stored.decision)));
+        }
+        let resolved = store
+            .shared(async |tx| responsibilities::resolve_for_text(tx, &raw_text, None).await)
+            .await?;
+        let Some(chosen) = resolved.agent_id else {
+            return Err(IntakeError::Invalid(
+                "agent must not be empty when no eligible default or active lead is set".into(),
+            ));
+        };
+        let note = match (resolved.by, resolved.area.as_deref()) {
+            (ResolvedBy::AreaDefault, Some(area)) => {
+                Some(format!("routed to {chosen} (responsibility:{area})"))
+            }
+            (ResolvedBy::ActiveLead, Some(area)) => Some(format!(
+                "no eligible specialist for {area}; routed to active lead {chosen}"
+            )),
+            (ResolvedBy::ActiveLead, None) => Some(format!("routed to active lead {chosen}")),
+            (ResolvedBy::Unassigned, _) | (ResolvedBy::AreaDefault, None) => None,
+        };
+        (AgentId::new(&chosen), note, Some(chosen))
+    } else {
+        (AgentId::new(request.agent.trim()), None, None)
+    };
 
     // 1. Check idempotency and gather DB context in one scoped read.
     let pre = store
@@ -357,7 +463,9 @@ async fn prepare_inner(
             } else {
                 Vec::new()
             };
-            Ok(PreCheck::Ready(PreContext {
+            let areas = responsibilities::list_areas(tx).await?;
+            let known_agents = responsibilities::served_agents(tx).await?;
+            Ok(PreCheck::Ready(Box::new(PreContext {
                 thread_key,
                 open_thread_goal,
                 reply_target,
@@ -365,22 +473,11 @@ async fn prepare_inner(
                 sender_on_roster,
                 explicit_valid,
                 open_goals,
-            }))
+                areas,
+                known_agents,
+            })))
         })
         .await?;
-
-    let raw_text = effective_text(request);
-    let text = redact::stored(raw_text.trim());
-    let outside_source_label = request
-        .outside
-        .as_ref()
-        .map(OutsideNotice::source_label)
-        .unwrap_or_else(|| request.source.as_str().to_owned());
-    let outside_date = request
-        .outside
-        .as_ref()
-        .map(|n| n.when.as_str())
-        .unwrap_or("");
 
     let ctx = match pre {
         PreCheck::Existing(mut existing) => {
@@ -395,8 +492,8 @@ async fn prepare_inner(
             return Ok(PreparedIntake::Done(existing));
         }
         PreCheck::Pending(stored) => {
-            return Ok(PreparedIntake::PendingCommit(Box::new(PendingCommit(
-                PendingCommitKind::RetryCrossAgent(Box::new(RetryCrossAgent {
+            return Ok(PreparedIntake::PendingCommit(Box::new(PendingCommit {
+                kind: PendingCommitKind::RetryCrossAgent(Box::new(RetryCrossAgent {
                     agent,
                     stored: *stored,
                     speaker_kind,
@@ -405,7 +502,8 @@ async fn prepare_inner(
                     sender: effective_sender(request),
                     text,
                 })),
-            ))));
+                standing_change: None,
+            })));
         }
         PreCheck::WrongExchange => {
             return Err(IntakeError::Invalid(
@@ -413,7 +511,7 @@ async fn prepare_inner(
             ));
         }
         PreCheck::UnknownAgent => return Err(IntakeError::UnknownAgent(agent.as_str().to_owned())),
-        PreCheck::Ready(ctx) => ctx,
+        PreCheck::Ready(ctx) => *ctx,
     };
 
     let is_bot = request.is_bot || request.outside.as_ref().is_some_and(|n| n.is_bot);
@@ -595,7 +693,45 @@ async fn prepare_inner(
 
     let (work_kind, work_size, work_kit) =
         rules::select_work_plan(&text, kind_hint.as_deref(), size_hint, config);
-    let todo_agent = (route == Route::OwnerTodo).then(|| rules::select_todo_agent(&text, config));
+    let todo_agent = if route == Route::OwnerTodo {
+        let from_resp = store
+            .shared(async |tx| responsibilities::resolve_area_default(tx, &text, None).await)
+            .await?;
+        Some(match from_resp {
+            Some((resp_agent, _)) => resp_agent,
+            None => rules::select_todo_agent(&text, config),
+        })
+    } else {
+        None
+    };
+    let standing_change = if owner_device
+        && request.source == Source::Owner
+        && pass_delivery == PassDelivery::CallerDelivers
+        && route == Route::Pass
+    {
+        match responsibilities::classify_standing_request(
+            &text,
+            &ctx.areas,
+            agent.as_str(),
+            &ctx.known_agents,
+        ) {
+            OwnerIntent::SetStandingDefault { area, scope } => Some(StandingChange {
+                area,
+                scope,
+                agent: agent.as_str().to_owned(),
+            }),
+            OwnerIntent::OneOff | OwnerIntent::Unclear => None,
+        }
+    } else {
+        None
+    };
+    if let Some(note) = routed_note.as_deref() {
+        reason = if reason.is_empty() {
+            note.to_owned()
+        } else {
+            format!("{reason}; {note}")
+        };
+    }
     let source_id = request
         .outside
         .as_ref()
@@ -609,8 +745,8 @@ async fn prepare_inner(
         &text,
     );
 
-    Ok(PreparedIntake::PendingCommit(Box::new(PendingCommit(
-        PendingCommitKind::Write(Box::new(PreparedWrite {
+    Ok(PreparedIntake::PendingCommit(Box::new(PendingCommit {
+        kind: PendingCommitKind::Write(Box::new(PreparedWrite {
             request_key: request.request_key.trim().to_owned(),
             agent,
             source: request.source,
@@ -637,18 +773,22 @@ async fn prepare_inner(
             work_size,
             work_kit,
             todo_agent,
+            routed_agent,
             session_payload,
         })),
-    ))))
+        standing_change,
+    })))
 }
 
 /// Commit a prepared intake decision (or recover pending cross-agent delivery) and return any
 /// newly admitted turn for the caller to schedule.
 pub(crate) async fn commit_prepared(
     store: &Store,
+    owner_store: Option<&OwnerStore>,
     pending: PendingCommit,
 ) -> Result<Received, IntakeError> {
-    let write = match pending.0 {
+    let standing_change = pending.standing_change;
+    let write = match pending.kind {
         PendingCommitKind::Write(write) => *write,
         PendingCommitKind::RetryCrossAgent(retry) => {
             let RetryCrossAgent {
@@ -679,6 +819,15 @@ pub(crate) async fn commit_prepared(
             });
         }
     };
+    let mut owner_client = match (standing_change.as_ref(), owner_store) {
+        (Some(_), Some(owner)) => Some(owner.client().await?),
+        (Some(_), None) => {
+            return Err(IntakeError::Invalid(
+                "standing reassignment requires owner store".into(),
+            ));
+        }
+        (None, _) => None,
+    };
     let PreparedWrite {
         request_key,
         agent,
@@ -706,11 +855,12 @@ pub(crate) async fn commit_prepared(
         work_size,
         work_kit,
         todo_agent,
+        routed_agent,
         session_payload,
     } = write;
 
     // 5. Commit side effects and the intake decision record.
-    let mut assigned_agent: Option<String> = None;
+    let mut assigned_agent: Option<String> = routed_agent;
     let mut target_kind: Option<String> = None;
     let mut linked_goal_id: Option<Uuid> = None;
 
@@ -739,6 +889,7 @@ pub(crate) async fn commit_prepared(
                 };
             let mut pending_cross_agent: Option<store::PendingCrossAgent> = None;
             let mut queued_turn: Option<talk::Turn> = None;
+            let mut pending_owner_tx = None;
 
             match route {
                 Route::NewGoal => {
@@ -909,6 +1060,8 @@ pub(crate) async fn commit_prepared(
                         desired
                     } else if store::agent_on_roster(tx, DEFAULT_OWNER_TODO_AGENT).await? {
                         DEFAULT_OWNER_TODO_AGENT.to_owned()
+                    } else if let Some(lead) = responsibilities::active_lead(tx).await? {
+                        lead
                     } else {
                         agent.as_str().to_owned()
                     };
@@ -1086,6 +1239,34 @@ pub(crate) async fn commit_prepared(
                     let Some(row) = talk::agent(tx, &agent).await? else {
                         return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
                     };
+                    if let (Some(change), Some(client)) =
+                        (standing_change.as_ref(), owner_client.as_mut())
+                    {
+                        let owner_tx = client.transaction().await.map_err(StoreError::from)?;
+                        let req = responsibilities::SetRequest {
+                            area: &change.area,
+                            scope: Some(&change.scope),
+                            label: None,
+                            keywords: None,
+                            agent_id: &change.agent,
+                            make_default: Some(true),
+                        };
+                        match responsibilities::assign_rows(&owner_tx, &req).await {
+                            Ok(_) => pending_owner_tx = Some((owner_tx, change.agent.as_str())),
+                            Err(responsibilities::SetError::Fault(
+                                responsibilities::Fault::UnknownAgent(id),
+                            )) => return Ok(Err(IntakeError::UnknownAgent(id))),
+                            Err(responsibilities::SetError::Fault(fault)) => {
+                                return Ok(Err(IntakeError::Invalid(format!(
+                                    "{}: {fault}",
+                                    fault.field()
+                                ))));
+                            }
+                            Err(responsibilities::SetError::Postgres(error)) => {
+                                return Err(error.into());
+                            }
+                        }
+                    }
                     let conv = if let Some(question) = pass_delivery.exchange().and_then(|e| e.answer_to) {
                         match exchange::destination(tx, question, &agent, &sender).await? {
                             exchange::Destination::Original(conv) => conv,
@@ -1155,7 +1336,17 @@ pub(crate) async fn commit_prepared(
                 timeline_line: &timeline_line,
                 pending_cross_agent: pending_cross_agent.as_ref(),
             };
-            let (stored, _) = store::insert_decision(tx, &new).await?;
+            let (stored, deduplicated) = store::insert_decision(tx, &new).await?;
+            if !deduplicated
+                && let Some((owner_tx, changed_agent)) = pending_owner_tx
+            {
+                tx.execute(
+                    "INSERT INTO public.events (source, kind, id) VALUES ('agents', 'responsibilities', $1)",
+                    &[&changed_agent],
+                )
+                .await?;
+                owner_tx.commit().await.map_err(StoreError::from)?;
+            }
             Ok(Ok((stored, queued_turn)))
         })
         .await??;
@@ -1470,9 +1661,6 @@ fn validate_request(request: &IntakeRequest) -> Result<(), IntakeError> {
     if request.request_key.trim().is_empty() {
         return Err(IntakeError::Invalid("request_key must not be empty".into()));
     }
-    if request.agent.trim().is_empty() {
-        return Err(IntakeError::Invalid("agent must not be empty".into()));
-    }
     match request.source {
         Source::Outside => {
             let Some(outside) = request.outside.as_ref() else {
@@ -1561,6 +1749,7 @@ pub(crate) async fn routine_proposal_answered(
                     check_script: None,
                     condition: None,
                     on: Some(true),
+                    ..Default::default()
                 };
                 match scheduler::routine_set(
                     tx,
@@ -1672,7 +1861,7 @@ enum PreCheck {
     Existing(Box<IntakeDecision>),
     Pending(Box<store::StoredDecision>),
     UnknownAgent,
-    Ready(PreContext),
+    Ready(Box<PreContext>),
 }
 
 struct PreContext {
@@ -1683,4 +1872,6 @@ struct PreContext {
     sender_on_roster: bool,
     explicit_valid: Option<ExplicitTarget>,
     open_goals: Vec<model::OpenGoalCandidate>,
+    areas: Vec<responsibilities::AreaView>,
+    known_agents: Vec<responsibilities::ServedAgent>,
 }
