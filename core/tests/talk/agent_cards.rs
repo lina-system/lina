@@ -123,6 +123,7 @@ async fn self_card_plan_handoff_and_taker_goal_session() {
             "title": "Move the boxes",
             "purpose": "Boxes delivered",
             "direction": "Have Beta deliver the boxes.",
+            "expected": "Boxes delivered by Beta.",
             "how": "proceed"
         }),
     );
@@ -361,6 +362,7 @@ async fn agent_card_caps_and_two_handed_parts_return_both_whole() {
             "title": "Move and book",
             "purpose": "Boxes moved and room booked",
             "direction": "Hand both parts out.",
+            "expected": "Boxes delivered and room booked.",
             "how": "proceed"
         }),
     );

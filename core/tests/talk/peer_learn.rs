@@ -89,6 +89,7 @@ async fn stopped_handed_part_is_learned_privately_on_peer_page_and_shown_on_next
             "title": "Buy chairs",
             "purpose": "Chairs delivered",
             "direction": "Have Beta find chair vendors.",
+            "expected": "Chair vendor list from Beta.",
             "how": "proceed"
         }),
     );
@@ -114,6 +115,7 @@ async fn stopped_handed_part_is_learned_privately_on_peer_page_and_shown_on_next
             "title": "Buy chairs retry",
             "purpose": "Chairs delivered",
             "direction": "Try handing chair vendors to Beta again.",
+            "expected": "Chair vendor list from Beta.",
             "how": "proceed"
         }),
     );

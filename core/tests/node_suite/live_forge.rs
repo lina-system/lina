@@ -100,6 +100,7 @@ fn gateway(repo: String) -> impl FnMut(&Request) -> Reply + Send + 'static {
                     "title": "Say hello",
                     "purpose": "The album repository greets the reader",
                     "direction": "Add hello.txt to the album repository through a pull request.",
+                    "expected": "hello.txt merged with greeting text.",
                     "area": AREA,
                     "how": "work-on",
                     "what": "code",

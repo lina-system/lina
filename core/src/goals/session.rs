@@ -192,7 +192,7 @@ pub async fn taker(tx: &Transaction<'_>, agent: &AgentId) -> Result<Option<Taker
 /// Outside the goals domain a goal opens through `handoff`, which takes only a title that names one piece of work.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the goal's agent row, and the title, direction, task, purpose and area it opens with"
+    reason = "the goal's agent row, and the title, direction, task, purpose, area and expected line it opens with"
 )]
 pub(super) async fn open(
     tx: &Transaction<'_>,
@@ -203,9 +203,18 @@ pub(super) async fn open(
     task: Option<TaskId>,
     purpose: Option<&str>,
     area: Option<&str>,
+    expected: Option<&str>,
 ) -> Result<GoalId, StoreError> {
     let conv = fresh_conversation(tx, agent, system(tx, agent, row).await?).await?;
-    let goal = goals::goal_open(tx, agent, conv, title, direction, area, purpose).await?;
+    let goal = match expected {
+        Some(expected) => {
+            goals::goal::goal_open_expected(
+                tx, agent, conv, title, direction, area, purpose, expected,
+            )
+            .await?
+        }
+        None => goals::goal_open(tx, agent, conv, title, direction, area, purpose).await?,
+    };
     if let Some(task) = task {
         goals::goal_link(tx, goal, task).await?;
     }

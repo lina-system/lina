@@ -548,7 +548,7 @@ async fn looking_something_up_does_not_start_work_but_a_command_does() {
 }
 
 fn open_args(how: Option<&str>, what: Option<&str>) -> Value {
-    let mut args = json!({"title": "Move the old photos", "purpose": "The disk is full", "direction": "Copy them to the NAS."});
+    let mut args = json!({"title": "Move the old photos", "purpose": "The disk is full", "direction": "Copy them to the NAS.", "expected": "Old photos copied to the NAS."});
     if let Some(how) = how {
         args["how"] = json!(how);
     }
@@ -1385,7 +1385,7 @@ async fn a_review_a_fix_and_node_work_carry_their_method_and_the_goal_gets_the_d
     // Work that needs a node goes to a goal: its session receives the deliverable, what done looks like and the proof
     // through the direction, and the goal stays with the agent of the conversation.
     let direction = "Deliver a patch to the backup script. Done when the nightly run copies every folder. Bring the run's log as proof.";
-    let open = json!({"title": "Fix the backup script", "purpose": "Backups miss folders", "direction": direction, "how": "work-on", "what": "code"});
+    let open = json!({"title": "Fix the backup script", "purpose": "Backups miss folders", "direction": direction, "expected": "Nightly backup log covers every folder.", "how": "work-on", "what": "code"});
     let r = vec![
         (
             "app",

@@ -225,7 +225,7 @@ fn paired3(xs: &[&str]) -> Vec<Reply> {
     xs.iter().flat_map(|s| [said(s), said(COMPARED3)]).collect()
 }
 fn open_goal(title: &str) -> Reply {
-    let args = json!({"title": title, "purpose": "The tower stays sound", "direction": "Scrape, paint and log each frame", "how": "proceed"});
+    let args = json!({"title": title, "purpose": "The tower stays sound", "direction": "Scrape, paint and log each frame", "expected": "Each frame scraped, painted and logged.", "how": "proceed"});
     call("call_goal", "goal_open", args)
 }
 /// The behaviour situations at the end of the set: the long work is handed to a goal in one line.

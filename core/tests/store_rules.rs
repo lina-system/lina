@@ -14,6 +14,8 @@ mod confirm;
 mod contested_facts;
 #[path = "store_rules/corrections.rs"]
 mod corrections;
+#[path = "store_rules/dated_checks.rs"]
+mod dated_checks;
 #[path = "store_rules/figure_checks.rs"]
 mod figure_checks;
 #[path = "store_rules/grants.rs"]

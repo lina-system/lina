@@ -736,7 +736,9 @@ async fn change(
         goals::line_set(tx, goal.id.0, line).await?;
     }
     if let Some(expected) = &args.expected {
-        goals::goal_expect(tx, goal.id, expected.trim()).await?;
+        let trimmed = expected.trim();
+        goals::goal_expect(tx, goal.id, trimmed).await?;
+        goals::record_from_expected(tx, goal.id, trimmed, goals::CheckOrigin::Agent, None).await?;
     }
     let ids: Vec<Uuid> = added.iter().map(|t| t.0).collect();
     let rows = tx.query(ADDED, &[&ids]).await?;

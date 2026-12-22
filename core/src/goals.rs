@@ -23,6 +23,7 @@ pub(crate) mod branch;
 pub(crate) mod cards;
 pub mod check;
 pub mod contract;
+pub mod dated_checks;
 pub mod deadline;
 pub mod delivery;
 pub mod drift;
@@ -207,6 +208,11 @@ pub use artifact::{
     artifacts_after, result_keepers,
 };
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
+pub use dated_checks::{
+    CheckDirection, CheckOrigin, CheckOutcome, DatedCheck, NewDatedCheck, ParsedCheck,
+    ReviewResult, dated_check_add, dated_check_review, dated_checks_due, dated_checks_for_goal,
+    parse_expected, record_from_expected,
+};
 pub use deadline::{
     Deadline, DeadlineError, DeadlineSpec, EditOrigin, MoveOutcome, Reminder, TaskDue,
 };

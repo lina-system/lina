@@ -406,7 +406,7 @@ fn arguments(tool: &str) -> Value {
         "expand" => json!({"ref": "sum:999999999"}),
         "forget" => json!({"refs": ["line:1"]}),
         "goal_open" => {
-            json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries", "how": "organize"})
+            json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries", "expected": "Old entries removed.", "how": "organize"})
         }
         "goal_tell" => json!({"goal": "no-such-goal"}),
         "kind" => json!({"how": "organize"}),

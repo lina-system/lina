@@ -17,6 +17,9 @@ use crate::store::{AgentId, StoreError, Transaction};
 const OPEN: &str =
     "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, area, purpose)
     VALUES ($1, $2, $3, $4, $5, $6, $7)";
+const OPEN_EXPECTED: &str =
+    "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, area, purpose, expected)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
 const LINK: &str = "UPDATE goals.goals SET task_id = $2 WHERE goal_id = $1";
 const CLOSED: &str = "SELECT FROM goals.goals WHERE goal_id = $1 AND agent = $2 AND state = 'done'";
 const FOLLOW: &str = "UPDATE goals.goals SET follows = $2 WHERE goal_id = $1";
@@ -187,22 +190,97 @@ pub async fn goal_open(
     area: Option<&str>,
     purpose: Option<&str>,
 ) -> Result<GoalId, StoreError> {
+    goal_open_with(
+        tx,
+        agent,
+        conversation,
+        title,
+        direction,
+        area,
+        purpose,
+        None,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches goal_open fields plus the required expected line stored atomically"
+)]
+pub(super) async fn goal_open_expected(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    title: &str,
+    direction: &str,
+    area: Option<&str>,
+    purpose: Option<&str>,
+    expected: &str,
+) -> Result<GoalId, StoreError> {
+    goal_open_with(
+        tx,
+        agent,
+        conversation,
+        title,
+        direction,
+        area,
+        purpose,
+        Some(expected),
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared insert helper keeping a single goal event when expected is supplied at open"
+)]
+async fn goal_open_with(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    title: &str,
+    direction: &str,
+    area: Option<&str>,
+    purpose: Option<&str>,
+    expected: Option<&str>,
+) -> Result<GoalId, StoreError> {
     lock(tx).await?;
     let goal = GoalId(Uuid::new_v4());
-    exec(
-        tx,
-        OPEN,
-        &[
-            &goal.0,
-            &agent.as_str(),
-            &conversation,
-            &title,
-            &direction,
-            &area,
-            &purpose,
-        ],
-    )
-    .await?;
+    match expected {
+        Some(expected) => {
+            exec(
+                tx,
+                OPEN_EXPECTED,
+                &[
+                    &goal.0,
+                    &agent.as_str(),
+                    &conversation,
+                    &title,
+                    &direction,
+                    &area,
+                    &purpose,
+                    &expected,
+                ],
+            )
+            .await?;
+        }
+        None => {
+            exec(
+                tx,
+                OPEN,
+                &[
+                    &goal.0,
+                    &agent.as_str(),
+                    &conversation,
+                    &title,
+                    &direction,
+                    &area,
+                    &purpose,
+                ],
+            )
+            .await?;
+        }
+    }
     if let Some(area) = area {
         remember(tx, area).await?;
     }

@@ -167,6 +167,9 @@ async fn material(tx: &Transaction<'_>, end: &Row, finish: &Value) -> Result<Str
     if !line.is_empty() {
         lines.push(format!("Line: {line}"));
     }
+    if let Some(expected) = finish["expected"].as_str() {
+        lines.push(format!("Expected: {expected}"));
+    }
     let (runs, files) = run_facts(tx, goal).await?;
     section_bullets(&mut lines, "Runs:", &runs);
     for (heading, list) in CHECKED {
