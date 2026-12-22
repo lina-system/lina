@@ -77,10 +77,35 @@ const LAST_NOTE_OR_TURN_EXCLUDING: &str = "SELECT coalesce(
 const LAST_NOTE_SEEN: &str = "SELECT native #> '{note,goals}', native #> '{note,todos}'
     FROM talk.messages WHERE conversation_id = $1 AND native ? 'note' ORDER BY message_id DESC LIMIT 1";
 const TURN_TIMES: &str = "SELECT
-        EXISTS (SELECT FROM talk.turns WHERE conversation_id = $1 AND state IN ('queued', 'running')),
-        (SELECT max(created_at) FROM talk.turns WHERE conversation_id = $1),
-        (SELECT max(created_at) FROM talk.turns WHERE conversation_id = $1 AND state = 'complete'),
-        (SELECT max(coalesce(ended_at, created_at)) FROM talk.turns WHERE conversation_id = $1)";
+        coalesce(bool_or(state IN ('queued', 'running')), false),
+        max(created_at),
+        max(created_at) FILTER (WHERE state = 'complete'),
+        max(coalesce(ended_at, created_at)),
+        coalesce(max(seq), 0)::bigint,
+        count(*),
+        count(*) FILTER (WHERE state = 'complete'),
+        count(*) FILTER (WHERE state IN ('failed', 'interrupted'))
+    FROM talk.turns
+    WHERE conversation_id = $1";
+const CHANGED_CONVERSATIONS: &str = "SELECT p.conversation_id
+    FROM unnest($1::uuid[], $2::bigint[], $3::bigint[], $4::bigint[], $5::bigint[])
+        AS p(conversation_id, seen_seq, seen_total, seen_complete, seen_failed)
+    LEFT JOIN (
+        SELECT conversation_id,
+               coalesce(bool_or(state IN ('queued', 'running')), false) AS pending,
+               coalesce(max(seq), 0)::bigint AS seq,
+               count(*) AS total,
+               count(*) FILTER (WHERE state = 'complete') AS complete,
+               count(*) FILTER (WHERE state IN ('failed', 'interrupted')) AS failed
+        FROM talk.turns
+        WHERE conversation_id = ANY($1)
+        GROUP BY conversation_id
+    ) t ON t.conversation_id = p.conversation_id
+    WHERE coalesce(t.pending, false)
+       OR coalesce(t.seq, 0) <> p.seen_seq
+       OR coalesce(t.total, 0) <> p.seen_total
+       OR coalesce(t.complete, 0) <> p.seen_complete
+       OR coalesce(t.failed, 0) <> p.seen_failed";
 const ANY_MESSAGE_TURN_COMPLETE: &str = "SELECT EXISTS (SELECT FROM talk.messages m
     JOIN talk.turns c ON c.turn_id = m.turn_id
     WHERE m.message_id = ANY($1)
@@ -100,12 +125,22 @@ const FINISH_MESSAGES: &str = "SELECT content FROM talk.messages WHERE turn_id =
             AND ($2::uuid IS NULL OR turn_id = $2) ORDER BY seq DESC LIMIT 1)
     AND role = 'assistant' AND content <> '' ORDER BY message_id";
 
+/// Snapshot of a conversation's turns so the goal driver detects new or changed turns without scanning every goal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TurnStamp {
+    pub seq: i64,
+    pub total: i64,
+    pub complete: i64,
+    pub failed: i64,
+}
+
 /// Pending state and turn timestamps for a conversation (`PENDING` in `goals::drive`).
 pub(crate) struct TurnTimes {
     pub pending: bool,
     pub last_turn: Option<SystemTime>,
     pub last_complete: Option<SystemTime>,
     pub last_ended: Option<SystemTime>,
+    pub stamp: TurnStamp,
 }
 
 /// Marks `turn` as running in explicit goal mode starting from `digest`.
@@ -265,7 +300,37 @@ pub(crate) async fn turn_times(
         last_turn: row.get(1),
         last_complete: row.get(2),
         last_ended: row.get(3),
+        stamp: TurnStamp {
+            seq: row.get(4),
+            total: row.get(5),
+            complete: row.get(6),
+            failed: row.get(7),
+        },
     })
+}
+
+/// Returns conversations that have a pending turn or no longer match their recorded [`TurnStamp`].
+pub(crate) async fn changed_conversations(
+    tx: &Transaction<'_>,
+    seen: &[(Uuid, TurnStamp)],
+) -> Result<Vec<Uuid>, StoreError> {
+    if seen.is_empty() {
+        return Ok(Vec::new());
+    }
+    let conversations: Vec<Uuid> = seen.iter().map(|(c, _)| *c).collect();
+    let seqs: Vec<i64> = seen.iter().map(|(_, s)| s.seq).collect();
+    let totals: Vec<i64> = seen.iter().map(|(_, s)| s.total).collect();
+    let completes: Vec<i64> = seen.iter().map(|(_, s)| s.complete).collect();
+    let faileds: Vec<i64> = seen.iter().map(|(_, s)| s.failed).collect();
+    Ok(tx
+        .query(
+            CHANGED_CONVERSATIONS,
+            &[&conversations, &seqs, &totals, &completes, &faileds],
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect())
 }
 
 pub(crate) async fn any_message_turn_complete(
