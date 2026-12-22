@@ -800,6 +800,7 @@ DECLARE
     v_now timestamptz := coalesce(p_now, now());
     v_cand record;
     v_fire_ids uuid[] := '{}'::uuid[];
+    v_stale_ids uuid[] := '{}'::uuid[];
 BEGIN
     IF v_agent IS NULL OR btrim(v_agent) = '' THEN
         RAISE EXCEPTION 'agent context required to fire inner deriver timers'
@@ -828,8 +829,22 @@ BEGIN
            )
         THEN
             v_fire_ids := array_append(v_fire_ids, v_cand.timer_id);
+        ELSE
+            v_stale_ids := array_append(v_stale_ids, v_cand.timer_id);
         END IF;
     END LOOP;
+
+    -- Cancel stale-source timers (e.g. metadata-only xmin updates) so they stop being permanently due.
+    IF cardinality(v_stale_ids) > 0 THEN
+        UPDATE memory.inner_deriver_timers AS t
+        SET state = 'cancelled',
+            resolved_at = v_now
+        WHERE t.timer_id = ANY(v_stale_ids)
+          AND t.agent_id = v_agent
+          AND t.person_id = v_person
+          AND t.holder = v_holder
+          AND t.state = 'scheduled';
+    END IF;
 
     IF cardinality(v_fire_ids) = 0 THEN
         RETURN;

@@ -1129,6 +1129,72 @@ async fn inner_deriver_timers_respect_active_hours_and_cancel_without_polling() 
         .unwrap();
     assert!(bond.mood.is_none());
     assert!(jobs.is_empty());
+
+    // Metadata-only xmin update makes a scheduled timer's revision stale; firing cancels it so
+    // next_due_at does not stay pinned in the past forever.
+    let (stale_msg, stale_rev, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        conv,
+        "q-stale",
+        "complete",
+        "agent",
+        "Any update?",
+        json!({}),
+        ts("2026-12-23T12:00:00Z"),
+    )
+    .await;
+    let stale_timer = store
+        .scoped(&alpha, async |tx| {
+            deriver_store::schedule_timer(
+                tx,
+                &NewTimer {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    kind: TimerKind::NoAnswer,
+                    key: "no_answer:q-stale".to_owned(),
+                    source_message_id: Some(stale_msg),
+                    source_revision: Some(stale_rev),
+                    due_at: ts("2026-12-23T13:00:00Z"),
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "UPDATE talk.messages SET native = '{\"meta\":1}'::jsonb WHERE message_id = $1",
+            &[&stale_msg],
+        )
+        .await
+        .unwrap();
+    let stale_fired = inner_deriver::fire_due_timers(
+        &store,
+        &alpha,
+        OWNER_PERSON_ID,
+        ts("2026-12-23T13:00:00Z"),
+        cfg,
+    )
+    .await
+    .unwrap();
+    assert!(stale_fired.fired.is_empty());
+    let stale_state: String = owner
+        .query_one(
+            "SELECT state FROM memory.inner_deriver_timers WHERE timer_id = $1",
+            &[&stale_timer],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stale_state, "cancelled");
+    let next_due = store
+        .scoped(&alpha, async |tx| {
+            deriver_store::next_due_at(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(next_due, None);
 }
 
 #[tokio::test]
@@ -1916,4 +1982,118 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
         .await
         .unwrap();
     assert!(notes_after_race.is_empty());
+
+    // 8. Two owner messages steered into one turn share turn_id so easing drops at most one step.
+    let steer_t = t0 + TimeDelta::hours(5);
+    let steer_alpha = AgentId::new("steer_alpha");
+    seed_agent(&owner, "steer_alpha", "Calm helper.").await;
+    let steer_conv = seed_conv(&owner, "steer_alpha", "owner", "app").await;
+    let s_turn = Uuid::new_v4();
+    owner
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, 'steer_alpha', $2, 'complete', 'cheap-world', 'low')",
+            &[&s_turn, &steer_conv],
+        )
+        .await
+        .unwrap();
+    let mut s_msgs = Vec::new();
+    for (i, uid) in ["sa-1", "sa-2"].iter().enumerate() {
+        let row = owner
+            .query_one(
+                "INSERT INTO talk.messages (uid, source, agent_id, holder, session_id, conversation_id, turn_id,
+                     role, speaker, scope, content, content_sha256, ts, native)
+                 VALUES ($1, 'agent', 'steer_alpha', 'owner', $2, $2, $3, 'user', 'owner', 'agent', 'I acknowledge the sharp tone.',
+                     encode(sha256(convert_to('I acknowledge the sharp tone.', 'UTF8')), 'hex'), $4, '{}'::jsonb)
+                 RETURNING message_id, message_id::text || ':' || xmin::text",
+                &[uid, &steer_conv.to_string(), &s_turn, &std::time::SystemTime::from(steer_t + TimeDelta::seconds(i as i64))],
+            )
+            .await
+            .unwrap();
+        s_msgs.push((row.get::<_, i64>(0), row.get::<_, String>(1)));
+    }
+    store
+        .scoped(&steer_alpha, async |tx| {
+            let mut ev = BondEventInput::deriver_reading(
+                EventKind::RoughWords,
+                "seed:strong-hurt",
+                steer_t.date_naive(),
+                steer_t - TimeDelta::minutes(1),
+            );
+            ev.about_phrase = Some("sharp remark".to_owned());
+            bonds::apply(tx, &ev).await.unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for (i, (mid, rev)) in s_msgs.into_iter().enumerate() {
+        inner_deriver::enqueue_event(
+            &store,
+            &steer_alpha,
+            &NewDeriverJob {
+                person_id: OWNER_PERSON_ID.to_owned(),
+                episode_key: format!("msg:sa-{i}"),
+                source: InnerSource::Message {
+                    message_id: mid,
+                    revision: rev,
+                },
+                event_kind: DeriverEventKind::Message,
+                occurred_at: steer_t + TimeDelta::seconds(i as i64),
+                observed_on: steer_t.date_naive(),
+                due_at: steer_t + TimeDelta::seconds(i as i64),
+                max_attempts: 3,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let ack_json = r#"{"kind":"acknowledgement","about":"sharp remark","expected":"plain courtesy","felt":"slightly eased","plain_unsaid":"Thanks for naming that.","held":""}"#;
+    let ack_magpie = Magpie::start(vec![
+        Reply::Stream(vec![ack_json.into()], Some(usage(0.0002))),
+        Reply::Stream(vec![ack_json.into()], Some(usage(0.0002))),
+    ]);
+    let ack_client = mock_world_client(&ack_magpie, store.clone());
+    assert!(matches!(
+        inner_deriver::run_once(
+            &store,
+            Some(&ack_client),
+            &steer_alpha,
+            OWNER_PERSON_ID,
+            steer_t,
+            cfg
+        )
+        .await
+        .unwrap(),
+        StepOutcome::Committed { .. }
+    ));
+    assert!(matches!(
+        inner_deriver::run_once(
+            &store,
+            Some(&ack_client),
+            &steer_alpha,
+            OWNER_PERSON_ID,
+            steer_t + TimeDelta::seconds(2),
+            cfg
+        )
+        .await
+        .unwrap(),
+        StepOutcome::Committed { .. }
+    ));
+    let after_steer_bond = store
+        .scoped(&steer_alpha, async |tx| {
+            bonds::read(
+                tx,
+                &steer_alpha,
+                OWNER_PERSON_ID,
+                steer_t + TimeDelta::seconds(2),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    let mood = after_steer_bond
+        .mood
+        .expect("still hurt after one easing step");
+    assert_eq!(mood.name, MoodName::Hurt);
+    assert_eq!(mood.strength, MoodStrength::Moderate);
 }

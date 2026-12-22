@@ -559,6 +559,7 @@ pub async fn fire_due_timers(
 enum PreparedContext {
     Ready {
         prior_bond_revision: i32,
+        source_turn_id: Option<Uuid>,
         held_ids: BTreeSet<Uuid>,
         input_json: String,
     },
@@ -600,7 +601,7 @@ async fn prepare_context(
             let notes = inner::list_for_person(tx, person_id).await?;
             let (held_notes, held_ids) = build_held_inputs(&notes);
 
-            let (recent_messages, event) = match &job.source {
+            let (source_turn_id, recent_messages, event) = match &job.source {
                 InnerSource::Message {
                     message_id,
                     revision,
@@ -651,9 +652,10 @@ async fn prepare_context(
                         speaker: Some(msg.speaker),
                         text: msg.content,
                     };
-                    (recent, event)
+                    (Some(msg.turn_id), recent, event)
                 }
                 InnerSource::Goal(goal_id) => (
+                    None,
                     Vec::new(),
                     EventInput {
                         source_kind: "goal",
@@ -665,6 +667,7 @@ async fn prepare_context(
                     },
                 ),
                 InnerSource::Timer(timer_key) => (
+                    None,
                     Vec::new(),
                     EventInput {
                         source_kind: "timer",
@@ -689,6 +692,7 @@ async fn prepare_context(
 
             Ok(PreparedContext::Ready {
                 prior_bond_revision: bond_state.revision,
+                source_turn_id,
                 held_ids,
                 input_json,
             })
@@ -718,16 +722,17 @@ pub async fn run_once(
         return Ok(StepOutcome::Idle);
     };
 
-    let (prior_bond_revision, held_ids, input_json) =
+    let (prior_bond_revision, source_turn_id, held_ids, input_json) =
         match prepare_context(store, agent, person_id, &job, now, config).await? {
             PreparedContext::Withdrawn => {
                 return Ok(StepOutcome::Withdrawn { job_id: job.job_id });
             }
             PreparedContext::Ready {
                 prior_bond_revision,
+                source_turn_id,
                 held_ids,
                 input_json,
-            } => (prior_bond_revision, held_ids, input_json),
+            } => (prior_bond_revision, source_turn_id, held_ids, input_json),
         };
 
     let system = appraisal_system_prompt();
@@ -855,6 +860,7 @@ pub async fn run_once(
                     job.occurred_at,
                 );
                 ev.person_id = person_id.to_owned();
+                ev.turn_id = source_turn_id;
                 ev.about_phrase = validated.about.clone();
                 ev.expected_phrase = validated.expected.clone();
                 match &job.source {
