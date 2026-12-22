@@ -41,6 +41,7 @@ const FINAL_RECORD_SYSTEM: &str = "Write the final record from the supplied goal
 const DETACHED_PROMPT_PREFIX: &str = "You are a subagent. The session whose instructions are above started you for one piece of work, which the next message gives. Do that work and nothing else. You work alone: ask the person nothing, and start no subagent. A tool a subagent may not use is refused with the reason; go on without it. You are detached and read-only:";
 
 const ALLOWED_APP_TOOLS: &[&str] = &[
+    "agent_skill",
     "area_page",
     "ask",
     "cache_breaks",
@@ -74,6 +75,7 @@ const ALLOWED_APP_TOOLS: &[&str] = &[
     "work_list",
 ];
 const ALLOWED_GOAL_TOOLS: &[&str] = &[
+    "agent_skill",
     "area_page",
     "ask",
     "calculate",

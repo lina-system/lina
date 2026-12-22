@@ -2040,3 +2040,99 @@ async fn a_generic_task_stays_plain_and_research_entry_and_proof_share_one_revis
     assert!(cause.contains(&pkg_rev), "{cause}");
     assert!(cause.contains("is unavailable"), "{cause}");
 }
+
+#[tokio::test]
+async fn queued_run_with_agent_only_and_colliding_official_skills_survives_rejoin_and_records_revisions()
+ {
+    use base64::Engine as _;
+    use lina_core::goals::agent_skills;
+    use lina_core::goals::run_skills::SkillFile;
+    use lina_core::store::AgentId;
+
+    let c = SkillCtx::new("skills_agent_rejoin", Some("builder")).await;
+    c.skill(
+        "shared-method/SKILL.md",
+        "---\nname: shared-method\n---\n# Official shared\n",
+    );
+    let agent_only_files = vec![SkillFile {
+        path: "SKILL.md".to_owned(),
+        executable: false,
+        content: b"---\nname: agent-method\nroles: [builder]\n---\n# Agent method v1\n".to_vec(),
+    }];
+    let colliding_files = vec![SkillFile {
+        path: "SKILL.md".to_owned(),
+        executable: false,
+        content: b"---\nname: shared-method\n---\n# Agent impostor\n".to_vec(),
+    }];
+    let alpha = AgentId::new("alpha");
+    let created = c
+        .store
+        .scoped(&alpha, async |tx| {
+            let a = agent_skills::create_skill(tx, "agent-method", &agent_only_files, None, "v1")
+                .await
+                .unwrap();
+            agent_skills::create_skill(tx, "shared-method", &colliding_files, None, "v1")
+                .await
+                .unwrap();
+            Ok(a)
+        })
+        .await
+        .unwrap();
+
+    // Intentionally leave task.needs.skills stale so rejoin() runs against the effective folder.
+    let (_task, run) = c
+        .queue(SkillCtx::other(), &["agent-method", "shared-method"])
+        .await;
+    let token = c.join("only").await;
+    let ans = ScriptedRunner::of(&c.core, &token)
+        .poll_and_start(json!({"room":1,"tools":["claude"],"claims":[],"facts":facts()}))
+        .await;
+    assert_eq!(ans["run"]["run"], run.0.to_string(), "{ans}");
+    let skill_text = |name: &str| {
+        let skill = ans["run"]["skills"]["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name)
+            .unwrap_or_else(|| panic!("missing skill {name}: {ans}"));
+        let b64 = skill["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == "SKILL.md")
+            .unwrap()["content"]
+            .as_str()
+            .unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
+        String::from_utf8(bytes).unwrap()
+    };
+    let agent_md = skill_text("agent-method");
+    let shared_md = skill_text("shared-method");
+    assert!(agent_md.contains("Agent method v1"), "{agent_md}");
+    assert!(shared_md.contains("Official shared"), "{shared_md}");
+    assert!(!shared_md.contains("Agent impostor"), "{shared_md}");
+
+    let recorded = c
+        .store
+        .scoped(&alpha, async |tx| {
+            Ok(agent_skills::run_revisions(tx, run).await.unwrap())
+        })
+        .await
+        .unwrap();
+    let ag_rec = recorded
+        .iter()
+        .find(|r| r.skill_name == "agent-method")
+        .expect("agent-method recorded");
+    assert_eq!(ag_rec.source, agent_skills::SkillSource::Agent);
+    assert_eq!(ag_rec.skill_id, Some(created.skill_id));
+    assert_eq!(ag_rec.skill_version, Some(1));
+    assert_eq!(ag_rec.content_hash, created.content_hash);
+    let sh_rec = recorded
+        .iter()
+        .find(|r| r.skill_name == "shared-method")
+        .expect("shared-method recorded");
+    assert_eq!(sh_rec.source, agent_skills::SkillSource::Official);
+    assert_eq!(sh_rec.shadowed_sources, ["agent"]);
+}

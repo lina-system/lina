@@ -1427,8 +1427,21 @@ pub(crate) async fn attempt(
     if is_private_kit {
     } else if !skills.is_empty() {
         let role = crate::world::agent::current_role(tx).await?;
+        let agent_skills = goals::agent_skills::list_active_store(tx).await?;
         let current = folder()
             .map_err(|e| e.to_string())
+            .map(|official| {
+                if agent_skills.is_empty() {
+                    official
+                } else {
+                    goals::agent_skills::resolve_effective_for_worker(
+                        &official,
+                        None,
+                        &agent_skills,
+                    )
+                    .folder
+                }
+            })
             .and_then(|folder| folder.requirements(&skills, &role, &old.own, new.tool, task_kind))
             .map(|needs| needs.with_metadata_from(&old));
         match current {

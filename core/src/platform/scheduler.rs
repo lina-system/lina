@@ -23,6 +23,7 @@ pub(crate) use check::pending;
 pub use check::{Check, recover};
 pub use outcome::Outcome;
 pub(crate) use outcome::{Recorded, record};
+pub(crate) use routine::is_routine_turn;
 pub use routine::{
     Automation, Direction, Due, Fire, Fired, FollowUpGate, FollowUpInfo, Job, JobDue, ManualRun,
     Move, ReadingOutcome, RoutineChange, RoutineKind, TargetKind, automation, automations,

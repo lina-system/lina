@@ -16,6 +16,8 @@ use super::{
     owner_client, scalar, skill_md, wait_until,
 };
 
+#[path = "turn/agent_skill.rs"]
+mod agent_skill;
 #[path = "turn/approval_check.rs"]
 mod approval_check;
 #[path = "turn/figure_checks.rs"]
@@ -397,6 +399,7 @@ fn arguments(tool: &str) -> Value {
     match tool {
         "cache_breaks" => json!({}),
         "area_page" => json!({}),
+        "agent_skill" => json!({"action": "list"}),
         "ask" => json!({"question": "What notes are saved?"}),
         "calculate" => super::calculation_args(),
         "clarify" => {
