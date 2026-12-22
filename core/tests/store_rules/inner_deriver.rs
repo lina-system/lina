@@ -378,8 +378,8 @@ async fn inner_deriver_queue_cursor_dedup_eligibility_and_ledger_recording() {
     let app_conv = seed_conv(&owner, "alpha", "owner", "app").await;
     let goal_conv = seed_conv(&owner, "alpha", "owner", "goal").await;
 
-    // Context assistant message before owner message (labelled "agent").
-    seed_turn_and_msg(
+    // Context assistant message before owner message (labelled "agent", native = NULL like talk/lines.rs).
+    let (ctx_msg, _, _) = seed_turn_and_msg(
         &owner,
         "alpha",
         "owner",
@@ -392,6 +392,13 @@ async fn inner_deriver_queue_cursor_dedup_eligibility_and_ledger_recording() {
         at - TimeDelta::minutes(5),
     )
     .await;
+    owner
+        .execute(
+            "UPDATE talk.messages SET native = NULL WHERE message_id = $1",
+            &[&ctx_msg],
+        )
+        .await
+        .unwrap();
 
     // Eligible completed owner message.
     let (ok_msg, ok_rev, _) = seed_turn_and_msg(

@@ -250,7 +250,7 @@ pub(crate) async fn recent_labelled_messages(
                        (m.role = 'user' AND m.speaker = 'owner')
                        OR (m.role = 'assistant')
                    )
-                   AND NOT (m.native ?| array['digest', 'card', 'routine'])
+                   AND NOT (coalesce(m.native, '{}'::jsonb) ?| array['digest', 'card', 'routine'])
                    AND m.message_id <= $2
                    AND m.forgotten_at IS NULL
                    AND coalesce(m.content, '') <> ''
