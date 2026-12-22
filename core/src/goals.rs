@@ -34,6 +34,7 @@ mod goal;
 mod grounds;
 pub(crate) mod guidance;
 pub mod handoff;
+pub mod internal_refs;
 pub mod kit;
 pub mod lessons;
 pub mod node_tools;
@@ -108,6 +109,9 @@ pub use goal::{
 };
 pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
+pub use internal_refs::{
+    FoundRef, RefKind, find_internal_refs, format_refusal, unspoken_internal_refs,
+};
 pub(crate) use outward::blocked_send;
 pub use outward::{OutwardAct, outward_begin, outward_begin_checked};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in, tasks_hold};

@@ -201,6 +201,40 @@ pub(super) async fn goal_chat(tx: &Transaction<'_>, agent: &AgentId) -> Result<U
         .ok_or_else(|| err(session::UNSERVED).into())
 }
 
+pub(super) async fn ensure_no_internal_refs(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conv: Uuid,
+    goal: Option<GoalId>,
+    fields: &[(&str, &str)],
+) -> Result<(), ToolErr> {
+    let has_any = fields
+        .iter()
+        .any(|(_, text)| !goals::find_internal_refs(text).is_empty());
+    if !has_any {
+        return Ok(());
+    }
+    let raw = crate::talk::queries::owner_texts_for_ref_check(
+        tx,
+        agent.as_str(),
+        conv,
+        goal.map(|g| g.0),
+    )
+    .await?;
+    let owner_texts: Vec<&str> = raw.iter().map(String::as_str).collect();
+    let issues: Vec<(&str, Vec<goals::FoundRef>)> = fields
+        .iter()
+        .filter_map(|(name, text)| {
+            let refs = goals::unspoken_internal_refs(text, &owner_texts);
+            (!refs.is_empty()).then_some((*name, refs))
+        })
+        .collect();
+    if issues.is_empty() {
+        return Ok(());
+    }
+    refuse(goals::format_refusal(&issues))
+}
+
 pub(crate) fn decision<'a>(
     content: Content<'a>,
     origin: Origin,
@@ -602,7 +636,7 @@ mod tests {
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
-        let pairs = "area_page=memory cache_breaks=other calculate=other clarify=asking_the_person day_start=other expand=memory forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
+        let pairs = "area_page=memory cache_breaks=other calculate=other clarify=asking_the_person day_start=other expand=memory forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other monitor_report_reading=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
         assert_eq!(found.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "), pairs);
         assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open", "todo_prepare"]);
         assert!(found.values().all(|s| contract.contains(s)));

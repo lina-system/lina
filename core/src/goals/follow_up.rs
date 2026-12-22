@@ -610,6 +610,32 @@ fn closes(word: &str, particles: bool) -> bool {
         .is_some_and(|at| at < 11172 && matches!(at % 28, 4 | 8))
 }
 
+/// Returns `None` if the target does not exist for `agent`, `Some(None)` if it is still open,
+/// or `Some(Some(closed_at))` when it has ended (`state = 'done'`).
+pub(crate) async fn target_status(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    kind: &str,
+    id: Uuid,
+) -> Result<Option<Option<chrono::DateTime<chrono::Utc>>>, StoreError> {
+    let sql = match kind {
+        "goal" => {
+            "SELECT CASE WHEN state = 'done' THEN state_at END FROM goals.goals WHERE goal_id = $1 AND agent = $2"
+        }
+        "todo" => {
+            "SELECT CASE WHEN state = 'done' THEN state_at END FROM goals.todos WHERE todo_id = $1 AND (keeper = $2 OR assigned_agent = $2)"
+        }
+        _ => return Ok(None),
+    };
+    Ok(tx
+        .query_opt(sql, &[&id, &agent.as_str()])
+        .await?
+        .map(|row| {
+            row.get::<_, Option<std::time::SystemTime>>(0)
+                .map(Into::into)
+        }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::corrects;

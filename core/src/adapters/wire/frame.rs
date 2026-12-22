@@ -359,6 +359,8 @@ pub enum ToEngine {
         #[serde(skip_serializing_if = "Option::is_none")] notes: Option<String>,
         /// The turn this say opens may end with no words: the engine does not ask the model again for a reply.
         #[serde(skip_serializing_if = "std::ops::Not::not")] may_end_empty: bool,
+        /// When set on a steering `say`, the engine replies with `steered` carrying the same id once queued.
+        #[serde(skip_serializing_if = "Option::is_none")] ack: Option<uuid::Uuid>,
     },
     Stop,
     /// `false` drops image parts from this and all later requests of the session.
@@ -783,6 +785,7 @@ pub enum Admission {
 #[rustfmt::skip]
 pub enum FromEngine {
     Noted { note_id: uuid::Uuid, outcome: Admission },
+    Steered { ack: uuid::Uuid },
     Hello { version: u32, #[serde(default)] build: Option<String> },
     Line { line: String },
     Rewrite { from: u64, lines: Vec<String>, size: u64 },
@@ -830,8 +833,8 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 22] = [
-        "noted",
+    const KNOWN: [&str; 23] = [
+        "noted", "steered",
         "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
         "piece", "report_card", "usage", "read", "settled", "held", "subagent", "subagent_progress", "retry", "command_declared", "command_started", "detach_task", "background_delivered", "error",
     ];
@@ -893,6 +896,17 @@ mod tests {
         assert_eq!((r.id.as_str(), r.from.as_str(), r.to.as_str(), r.reason), ("1-A", "m", "lead", RetryReason::LowConfidence));
         assert!(matches!(decode(br#"{"type":"subagent","id":"0-A","agent":"code","state":"paused","model":"m","tokens":0}"#), Err(Broken::Malformed(_))));
         assert!(matches!(decode(br#"{"type":"retry","id":"0-A","from":"m","to":"n","reason":"cheaper"}"#), Err(Broken::Malformed(_))));
+    }
+
+    #[test]
+    fn a_steering_say_carries_its_ack_and_steered_decodes() {
+        let ack: uuid::Uuid = "16d38cdc-50be-4cd8-b6bf-32768ca0e9a9".parse().unwrap();
+        let plain = serde_json::to_value(ToEngine::Say { text: "hi".into(), images: Vec::new(), when: When::Now, notes: None, may_end_empty: false, ack: None }).unwrap();
+        assert!(plain.get("ack").is_none());
+        let acked = serde_json::to_value(ToEngine::Say { text: "hi".into(), images: Vec::new(), when: When::Now, notes: None, may_end_empty: false, ack: Some(ack) }).unwrap();
+        assert_eq!(acked["ack"], "16d38cdc-50be-4cd8-b6bf-32768ca0e9a9");
+        let Ok(FromEngine::Steered { ack: got }) = decode(br#"{"type":"steered","ack":"16d38cdc-50be-4cd8-b6bf-32768ca0e9a9"}"#) else { panic!("steered"); };
+        assert_eq!(got, ack);
     }
 
     #[test]
