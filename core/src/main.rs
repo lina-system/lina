@@ -67,7 +67,8 @@ const USAGE: &str = "usage: lina-core --version
        lina-core responsibility set <area> <agent> [--scope <scope>] [--label <text>] [--keywords <a,b>] [--default | --backup]
        lina-core responsibility remove <area> <agent> [--scope <scope>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
-                                             [--check-script <filename>] [--state on|off]
+                                             [--check-script <filename>] [--builtin-check <spec>]
+                                             [--state on|off]
        lina-core roster answer <pair> same|different|later
        lina-core roster split <channel> <account>
        lina-core node invite <name> --keeper <agent> --core <url>
@@ -1129,6 +1130,9 @@ async fn routine_set(agent: &str, name: &str, flags: &[&str]) -> Result<(), Erro
             "--cron" => change.cron = Some(value),
             "--zone" => change.zone = Some(value),
             "--check-script" => change.check_script = Some(value),
+            "--builtin-check" => {
+                change.builtin_check = Some(lina_core::scheduler::BuiltinCheck::parse_cli(value)?);
+            }
             "--prompt" => change.prompt = Some(value),
             "--state" => change.on = Some(switch(value)?),
             _ => return Err(Error::Usage),

@@ -4,9 +4,10 @@ use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::builtin::{self, BuiltinCheck};
 use super::cron::{MAX_ROUTINES, MINUTES, RoutineError, checked_slot, next_slot};
 use super::{Outcome, RoutineId, event, exec, exec_hit, lock, query_col, query_map};
 use crate::goals;
@@ -50,7 +51,7 @@ const SET: &str = "INSERT INTO public.routines AS s
 const DUE: &str = "SELECT routine_id, keeper, conversation_id, kind, cron, zone, prompt, next_due,
         check_script, routine_revision,
         monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline,
-        follow_up_target_kind, follow_up_target_id
+        follow_up_target_kind, follow_up_target_id, name
     FROM public.routines
     WHERE job IS NULL
       AND (
@@ -91,7 +92,7 @@ const RESUME: &str = "UPDATE public.routines SET state = 'on', routine_revision 
 const REMOVE: &str = "UPDATE public.routines SET state = 'removed', routine_revision = routine_revision + 1, state_at = now()
     WHERE routine_id = $1 AND keeper = $2 AND state <> 'removed'";
 const RUN: &str = "WITH live AS (
-        SELECT routine_id, conversation_id, kind, prompt, routine_revision,
+        SELECT routine_id, conversation_id, kind, prompt, routine_revision, name, zone,
                monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline
         FROM public.routines
         WHERE routine_id = $1 AND keeper = $2
@@ -108,6 +109,13 @@ const RUN: &str = "WITH live AS (
     SELECT conversation_id, kind, prompt,
            monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit, monitor_deadline
     FROM live";
+const RUN_BUILTIN_LOOKUP: &str =
+    "SELECT routine_id, conversation_id, name, zone, prompt, routine_revision
+    FROM public.routines
+    WHERE routine_id = $1 AND keeper = $2 AND kind = 'routine' AND state IN ('on', 'off')";
+const RUN_BUILTIN_FIRE: &str = "INSERT INTO public.fires
+    (routine_id, slot, missed, turn_id, fired_at, outcome, dispatch, routine_revision)
+    VALUES ($1, $2, 0, NULL, $2, 'reported', 'reported', $3)";
 const AUTOMATIONS: &str = "SELECT routine_id, name, kind, cron, zone, state,
         extract(epoch FROM next_due)::bigint, prompt, routine_revision,
         monitor_reason, monitor_measure, monitor_direction, monitor_threshold, monitor_unit,
@@ -220,7 +228,8 @@ impl Direction {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TargetKind {
     Goal,
     Todo,
@@ -243,13 +252,14 @@ impl TargetKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct RoutineChange<'a> {
     pub kind: Option<RoutineKind>,
     pub cron: Option<&'a str>,
     pub zone: Option<&'a str>,
     pub prompt: Option<&'a str>,
     pub check_script: Option<&'a str>,
+    pub builtin_check: Option<Option<BuiltinCheck>>,
     pub condition: Option<&'a str>,
     pub on: Option<bool>,
     pub reason: Option<&'a str>,
@@ -268,11 +278,13 @@ pub struct Due {
     pub routine: RoutineId,
     pub keeper: AgentId,
     pub conversation: Uuid,
+    pub name: String,
     pub kind: RoutineKind,
     pub cron: Option<String>,
     pub zone: String,
     pub prompt: String,
     pub check_script: Option<String>,
+    pub builtin_check: Option<BuiltinCheck>,
     pub revision: i64,
     pub next_due: DateTime<Utc>,
     pub target_kind: Option<TargetKind>,
@@ -309,6 +321,11 @@ pub enum Move {
     Pause,
     Resume,
     Remove,
+}
+
+pub enum ManualRun {
+    Turn(Uuid, String),
+    Reported,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -449,10 +466,11 @@ pub(super) fn monitor_instruction(spec: MonitorSpec<'_>, action: &str) -> String
 }
 
 pub(super) fn instruction(prompt: &str) -> String {
+    let (_, without_builtin) = builtin::split(prompt);
     let RoutinePrompt {
         public_condition,
         private_action: action,
-    } = split_monitor(prompt);
+    } = split_monitor(without_builtin);
     match public_condition {
         Some(condition) => format!(
             "Check this condition: {condition}\nIf false, call routine_no_update. If the check fails, call routine_report_failure. Only if true:\n{action}"
@@ -593,36 +611,76 @@ async fn set_routine(
         Some(name) if super::script::valid(name) && redact::stored(name) == name => Some(name),
         Some(_) => return Ok(Err(RoutineError::CheckScript)),
     };
-    let previous = stored.map(|row| split_monitor(row.get(3)));
-    let (Some(cron), Some(zone), Some(action)) = (
-        field(change.cron, 1),
-        field(change.zone, 2),
-        change
-            .prompt
-            .or_else(|| previous.as_ref().map(|p| p.private_action)),
-    ) else {
+    let (prev_builtin, previous) = match stored {
+        Some(row) => {
+            let (b, rest) = builtin::split(row.get(3));
+            (b, Some(split_monitor(rest)))
+        }
+        None => (None, None),
+    };
+    let active_builtin = match change.builtin_check {
+        None => prev_builtin,
+        Some(None) => None,
+        Some(Some(ref spec)) => {
+            if let Err(err) = spec.validate() {
+                return Ok(Err(err));
+            }
+            Some(spec.clone())
+        }
+    };
+    let (Some(cron), Some(zone)) = (field(change.cron, 1), field(change.zone, 2)) else {
         return Ok(Err(RoutineError::Incomplete));
     };
-    if action.starts_with(MONITOR) {
+    let action_owned = change
+        .prompt
+        .map(str::to_owned)
+        .or_else(|| {
+            previous
+                .as_ref()
+                .map(|p| p.private_action)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+        .or_else(|| active_builtin.as_ref().map(|b| b.label().to_owned()));
+    let Some(action) = action_owned else {
+        return Ok(Err(RoutineError::Incomplete));
+    };
+    if action.starts_with(MONITOR) || action.starts_with(builtin::HEADER) {
         return Ok(Err(RoutineError::Condition));
     }
     let condition = change
         .condition
         .or_else(|| previous.and_then(|p| p.public_condition));
-    let prompt = match condition.map(str::trim) {
-        Some(text) if !text.is_empty() => {
-            if text.contains(['\r', '\n']) || redact::stored(text) != text {
-                return Ok(Err(RoutineError::Condition));
+    let has_condition = condition.is_some_and(|text| !text.trim().is_empty());
+    if active_builtin.is_some() && (script.is_some() || has_condition) {
+        return Ok(Err(RoutineError::BuiltinCheckFields));
+    }
+    if let Some(ref check) = active_builtin
+        && let Some((target_kind, target_id)) = check.target()
+        && goals::follow_up::target_status(tx, keeper, target_kind.as_str(), target_id)
+            .await?
+            .is_none()
+    {
+        return Ok(Err(RoutineError::BuiltinCheckTarget));
+    }
+    let prompt = if let Some(ref check) = active_builtin {
+        builtin::encode(check, &action)
+    } else {
+        match condition.map(str::trim) {
+            Some(text) if !text.is_empty() => {
+                if text.contains(['\r', '\n']) || redact::stored(text) != text {
+                    return Ok(Err(RoutineError::Condition));
+                }
+                format!("{MONITOR}{text}\n{action}")
             }
-            format!("{MONITOR}{text}\n{action}")
+            _ => action.clone(),
         }
-        _ => action.to_owned(),
     };
     let on = change
         .on
         .or_else(|| stored.map(|r| r.get::<_, &str>(4) == "on"))
         .unwrap_or(true);
-    if change.prompt.is_some() && redact::stored(action) != action {
+    if change.prompt.is_some() && redact::stored(&action) != action {
         return Ok(Err(RoutineError::Secret));
     }
     let schedule = if change.cron.is_some() {
@@ -669,6 +727,9 @@ async fn set_routine(
         if let Some(name) = script {
             evidence["check_script"] = name.into();
         }
+        if let Some(ref check) = active_builtin {
+            evidence["builtin_check"] = serde_json::to_value(check).expect("check serializes");
+        }
         decision::routine(tx, keeper, conv, name, id, evidence).await?;
     }
     event(tx, id).await?;
@@ -684,7 +745,7 @@ async fn set_monitor(
     change: RoutineChange<'_>,
     now: DateTime<Utc>,
 ) -> Result<Result<RoutineId, RoutineError>, StoreError> {
-    if has_follow_up_fields(&change) {
+    if has_follow_up_fields(&change) || change.builtin_check.is_some() {
         return Ok(Err(RoutineError::KindChange));
     }
     if change.condition.is_some() {
@@ -826,6 +887,7 @@ async fn set_follow_up(
 ) -> Result<Result<RoutineId, RoutineError>, StoreError> {
     if change.cron.is_some()
         || change.check_script.is_some()
+        || change.builtin_check.is_some()
         || change.condition.is_some()
         || has_monitor_fields(&change)
     {
@@ -994,16 +1056,19 @@ pub async fn routines_due(
             }),
             _ => None,
         };
+        let (builtin_check, body) = builtin::split(raw_prompt);
         Due {
             routine: RoutineId(row.get(0)),
             keeper: AgentId::new(row.get::<_, String>(1)),
             conversation: row.get(2),
+            name: row.get(18),
             kind,
             cron: row.get(4),
             zone: row.get(5),
-            prompt: instruction_for(kind, raw_prompt, monitor),
+            prompt: instruction_for(kind, body, monitor),
             next_due: row.get::<_, SystemTime>(7).into(),
             check_script: row.get(8),
+            builtin_check,
             revision: row.get(9),
             target_kind: row.get::<_, Option<&str>>(16).and_then(TargetKind::parse),
             target_id: row.get(17),
@@ -1188,9 +1253,42 @@ pub async fn routine_run(
     turn: Uuid,
     now: DateTime<Utc>,
 ) -> Result<Option<(Uuid, String)>, StoreError> {
+    match routine_run_or_report(tx, keeper, id, turn, now).await? {
+        Some(ManualRun::Turn(conv, prompt)) => Ok(Some((conv, prompt))),
+        Some(ManualRun::Reported) | None => Ok(None),
+    }
+}
+
+pub async fn routine_run_or_report(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+    id: RoutineId,
+    turn: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Option<ManualRun>, StoreError> {
     lock(tx).await?;
     if recent(tx, id, now).await? {
         return Ok(None);
+    }
+    if let Some(row) = tx
+        .query_opt(RUN_BUILTIN_LOOKUP, &[&id.0, &keeper.as_str()])
+        .await?
+        && let (Some(check), _) = builtin::split(row.get::<_, &str>(4))
+    {
+        let routine_id: Uuid = row.get(0);
+        let conversation: Uuid = row.get(1);
+        let name: String = row.get(2);
+        let zone: String = row.get(3);
+        let revision: i64 = row.get(5);
+        let line = builtin::evaluate(tx, keeper, &name, &check, &zone, now).await?;
+        tx.execute(
+            RUN_BUILTIN_FIRE,
+            &[&routine_id, &SystemTime::from(now), &revision],
+        )
+        .await?;
+        builtin::emit_report(tx, keeper, conversation, routine_id, &zone, now, &line).await?;
+        event(tx, routine_id).await?;
+        return Ok(Some(ManualRun::Reported));
     }
     let Some(row) = tx
         .query_opt(
@@ -1229,7 +1327,7 @@ pub async fn routine_run(
         }),
         _ => None,
     };
-    Ok(Some((
+    Ok(Some(ManualRun::Turn(
         row.get(0),
         instruction_for(kind, raw_prompt, monitor),
     )))
@@ -1493,6 +1591,7 @@ async fn read(
                 outcome: row.get::<_, Option<&str>>(5).map(|value| match value {
                     "quiet" => Outcome::Quiet,
                     "skipped_by_check" => Outcome::SkippedByCheck,
+                    "reported" => Outcome::Reported,
                     "failed" => Outcome::Failed { reason: row.get(6) },
                     _ => unreachable!("fire_outcome constrains reported outcomes"),
                 }),

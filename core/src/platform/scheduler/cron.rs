@@ -53,6 +53,14 @@ pub enum RoutineError {
     Closed,
     #[error("invalid state for this kind of automation")]
     State,
+    #[error("a built-in check cannot be combined with check_script or condition")]
+    BuiltinCheckFields,
+    #[error(
+        "invalid built-in check (expected count, state:goal|todo:<uuid>, or deadline[:goal|todo:<uuid>])"
+    )]
+    BuiltinCheckInvalid,
+    #[error("a built-in check target must name an existing goal or to-do owned by this agent")]
+    BuiltinCheckTarget,
 }
 
 /// The first instant strictly after `after` at which `cron` matches the wall clock of `zone`.

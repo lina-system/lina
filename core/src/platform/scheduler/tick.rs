@@ -189,6 +189,10 @@ async fn fire_once(
     if !super::routine::claim(tx, due, fire).await? {
         return Ok(None);
     }
+    if let Some(check) = &due.builtin_check {
+        super::builtin::fire(tx, due, fire, check).await?;
+        return Ok(None);
+    }
     if let Some(name) = &due.check_script {
         return Ok(Some(Dispatch::Check(Box::new(
             Check::claim(tx, due, fire, name).await?,

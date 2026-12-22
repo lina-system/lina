@@ -2,6 +2,7 @@
 //! and core jobs), their cron slots, and the tick that fires them. It owns `public.routines` and `public.fires`, and
 //! reaches a domain only through that domain's code.
 
+mod builtin;
 mod check;
 pub mod cron;
 mod outcome;
@@ -17,14 +18,16 @@ use uuid::Uuid;
 use crate::events;
 use crate::store::{StoreError, Transaction};
 
+pub use builtin::{BuiltinCheck, record_turn_failure};
 pub(crate) use check::pending;
 pub use check::{Check, recover};
 pub use outcome::Outcome;
 pub(crate) use outcome::{Recorded, record};
 pub use routine::{
-    Automation, Direction, Due, Fire, Fired, Job, JobDue, Move, ReadingOutcome, RoutineChange,
-    RoutineKind, TargetKind, automation, automations, end_expired_monitors, job_fire, jobs_due,
-    record_reading, routine_move, routine_run, routine_set, routine_undo, routines_due,
+    Automation, Direction, Due, Fire, Fired, Job, JobDue, ManualRun, Move, ReadingOutcome,
+    RoutineChange, RoutineKind, TargetKind, automation, automations, end_expired_monitors,
+    job_fire, jobs_due, record_reading, routine_move, routine_run, routine_run_or_report,
+    routine_set, routine_undo, routines_due,
 };
 pub use script::{Decision, supervised_check};
 
