@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    Ctx, Needs, Step, ToolErr, Tools, arg_str, err, goal_chat, goal_task, parse_args, refuse,
-    refuse_unserved, store_err,
+    Ctx, Needs, Step, ToolErr, Tools, arg_str, ensure_no_internal_refs, err, goal_chat, goal_task,
+    parse_args, refuse, refuse_unserved, store_err,
 };
 use crate::goals::drive;
 use crate::goals::session;
@@ -216,6 +216,14 @@ async fn open(
             .ok_or_else(|| err("write is asked only in a goal's session"))?;
         return ask_write(tx, ctx, args, write, goal.id, due, chat).await;
     }
+    ensure_no_internal_refs(
+        tx,
+        agent,
+        conversation,
+        goal,
+        &[("what", &args.what), ("why", &args.why)],
+    )
+    .await?;
     let task = match (&conv_goal, args.task) {
         (Some(g), Some(n)) => Some(goal_task(tx, g.id, n).await?),
         _ => None,

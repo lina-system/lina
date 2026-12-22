@@ -8,8 +8,8 @@ use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::{self, Opener, Said, Turn};
 
 const CLAIM: &str = "INSERT INTO public.fires
-    (routine_id, slot, missed, fired_at, routine_revision, dispatch, check_id, check_deadline)
-    VALUES ($1, $2, $3, $4, $5, 'checking', $6, clock_timestamp() + interval '60 seconds')";
+    (routine_id, slot, missed, gap_from, gap_to, fired_at, routine_revision, dispatch, check_id, check_deadline)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, 'checking', $8, clock_timestamp() + interval '60 seconds')";
 const REMAINING: &str = "SELECT extract(epoch FROM check_deadline - clock_timestamp())::float8
     FROM public.fires WHERE check_id = $1 AND dispatch = 'checking'";
 const EXPIRED: &str =
@@ -18,14 +18,19 @@ const EXPIRED: &str =
 const RESOLVE: &str = "WITH decision AS MATERIALIZED (
     SELECT f.check_id, $3 AND clock_timestamp() < f.check_deadline AS skip
     FROM public.fires f JOIN public.routines r USING (routine_id)
-    WHERE f.check_id = $1 AND f.dispatch = 'checking' AND r.keeper = $2 AND r.state = 'on'
+    WHERE f.check_id = $1 AND f.dispatch = 'checking' AND r.keeper = $2
+      AND (
+          (r.kind = 'routine' AND r.state = 'on')
+          OR (r.kind = 'monitor' AND r.state = 'watching' AND r.monitor_deadline > clock_timestamp())
+      )
       AND f.routine_revision = r.routine_revision)
     UPDATE public.fires f SET dispatch = CASE WHEN d.skip THEN 'skipped' ELSE 'queued' END,
         outcome = CASE WHEN d.skip THEN 'skipped_by_check' END,
         turn_id = CASE WHEN NOT d.skip THEN gen_random_uuid() END
     FROM decision d, public.routines r
     WHERE f.check_id = d.check_id AND f.dispatch = 'checking' AND r.routine_id = f.routine_id
-    RETURNING f.routine_id, f.turn_id, r.conversation_id, r.prompt, f.routine_revision";
+    RETURNING f.routine_id, f.turn_id, r.conversation_id, r.kind, r.prompt, f.routine_revision,
+        r.monitor_reason, r.monitor_measure, r.monitor_direction, r.monitor_threshold, r.monitor_unit, r.monitor_deadline";
 
 #[derive(Clone)]
 pub struct Check {
@@ -44,12 +49,16 @@ impl Check {
         name: &str,
     ) -> Result<Self, StoreError> {
         let id = Uuid::new_v4();
+        let gap_from = fire.gap_from.map(SystemTime::from);
+        let gap_to = fire.gap_to.map(SystemTime::from);
         tx.execute(
             CLAIM,
             &[
                 &due.routine.0,
                 &SystemTime::from(fire.slot),
                 &fire.missed,
+                &gap_from,
+                &gap_to,
                 &SystemTime::from(fire.at),
                 &due.revision,
                 &id,
@@ -133,11 +142,39 @@ async fn resolve(
             event(tx, row.get(0)).await?;
             let Some(turn) = row.get(1) else {
                 if let Some(mail) = mail {
-                    mail.skipped(tx, row.get(4)).await?;
+                    mail.skipped(tx, row.get(5)).await?;
                 }
                 return Ok(None);
             };
-            let prompt = routine::instruction(row.get(3));
+            let kind = routine::RoutineKind::parse(row.get::<_, &str>(3))
+                .unwrap_or(routine::RoutineKind::Routine);
+            let monitor = match (
+                row.get::<_, Option<&str>>(6),
+                row.get::<_, Option<&str>>(7),
+                row.get::<_, Option<&str>>(8)
+                    .and_then(routine::Direction::parse),
+                row.get::<_, Option<f64>>(9),
+                row.get::<_, Option<&str>>(10),
+                row.get::<_, Option<SystemTime>>(11),
+            ) {
+                (
+                    Some(reason),
+                    Some(measure),
+                    Some(direction),
+                    Some(threshold),
+                    Some(unit),
+                    Some(deadline),
+                ) => Some(routine::MonitorSpec {
+                    reason,
+                    measure,
+                    direction,
+                    threshold,
+                    unit,
+                    deadline: deadline.into(),
+                }),
+                _ => None,
+            };
+            let prompt = routine::instruction_for(kind, row.get(4), monitor);
             talk::queue(
                 tx,
                 keeper,
