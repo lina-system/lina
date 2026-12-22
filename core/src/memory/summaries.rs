@@ -97,3 +97,65 @@ pub(crate) fn roots() -> String {
 pub(crate) fn open() -> String {
     SUMMARY.replace("{messages}", records::SUMMARY_MESSAGES)
 }
+
+pub(crate) struct SummaryNode {
+    pub id: i64,
+    pub depth: i32,
+    pub date: String,
+    pub grade: String,
+    pub text: String,
+}
+
+#[derive(Clone)]
+pub(crate) struct SummaryInput {
+    pub ordinal: i32,
+    pub source_kind: String,
+    pub source_id: String,
+}
+
+const SUMMARY_NODE: &str = "SELECT s.summary_id, s.depth,
+        to_char(s.made_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+        s.grade, s.text
+    FROM memory.summaries AS s
+    WHERE s.summary_id = $1";
+
+const SUMMARY_INPUTS_FROM: &str = "SELECT i.ordinal, i.source_kind, i.source_id
+    FROM memory.summary_inputs AS i
+    WHERE i.summary_id = $1 AND i.ordinal >= $2
+    ORDER BY i.ordinal ASC";
+
+/// Reads one summary node under the caller's agent and holder RLS scope.
+pub(crate) async fn node(
+    tx: &crate::store::Transaction<'_>,
+    summary_id: i64,
+) -> Result<Option<SummaryNode>, crate::store::StoreError> {
+    let Some(row) = tx.query_opt(SUMMARY_NODE, &[&summary_id]).await? else {
+        return Ok(None);
+    };
+    Ok(Some(SummaryNode {
+        id: row.get(0),
+        depth: row.get(1),
+        date: row.get(2),
+        grade: row.get(3),
+        text: row.get(4),
+    }))
+}
+
+/// Lists the ordered dependency inputs of a summary starting at `from_ordinal`.
+pub(crate) async fn inputs_from(
+    tx: &crate::store::Transaction<'_>,
+    summary_id: i64,
+    from_ordinal: i32,
+) -> Result<Vec<SummaryInput>, crate::store::StoreError> {
+    let rows = tx
+        .query(SUMMARY_INPUTS_FROM, &[&summary_id, &from_ordinal])
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| SummaryInput {
+            ordinal: row.get(0),
+            source_kind: row.get(1),
+            source_id: row.get(2),
+        })
+        .collect())
+}

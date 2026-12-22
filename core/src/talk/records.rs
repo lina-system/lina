@@ -156,6 +156,54 @@ pub(crate) async fn ask_messages(
         .collect())
 }
 
+pub(crate) struct SummaryOriginal {
+    pub uid: String,
+    pub role: Option<String>,
+    pub date: String,
+    pub grade: String,
+    pub content: String,
+    pub origin: String,
+    pub image_count: usize,
+}
+
+const SUMMARY_ORIGINAL: &str = "SELECT m.uid,
+        m.role,
+        to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+        coalesce(m.grade, 'external'),
+        coalesce(m.content, ''),
+        concat(coalesce(m.author, m.speaker_ref, m.speaker),
+               CASE WHEN m.source = 'messages' THEN ' in ' || m.conversation_id END),
+        coalesce((
+            SELECT count(*)::int
+            FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(m.native -> 'parts') = 'array'
+                     THEN m.native -> 'parts' ELSE '[]'::jsonb END
+            ) AS p(part)
+            WHERE p.part ->> 'type' = 'image_url'
+        ), 0)
+    FROM talk.messages AS m
+    WHERE m.message_id = $1 AND m.forgotten_at IS NULL";
+
+/// Reads one live original message referenced by `memory.summary_inputs` under the caller's RLS scope.
+pub(crate) async fn summary_original_by_id(
+    tx: &Transaction<'_>,
+    message_id: i64,
+) -> Result<Option<SummaryOriginal>, StoreError> {
+    let Some(row) = tx.query_opt(SUMMARY_ORIGINAL, &[&message_id]).await? else {
+        return Ok(None);
+    };
+    let images: i32 = row.get(6);
+    Ok(Some(SummaryOriginal {
+        uid: row.get(0),
+        role: row.get(1),
+        date: row.get(2),
+        grade: row.get(3),
+        content: row.get(4),
+        origin: row.get(5),
+        image_count: usize::try_from(images).unwrap_or(0),
+    }))
+}
+
 pub(crate) async fn forget(
     tx: &Transaction<'_>,
     uid: &str,

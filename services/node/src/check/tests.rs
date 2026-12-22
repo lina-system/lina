@@ -1214,3 +1214,105 @@ async fn container_command_preserves_reservation_and_distinguishes_startup_failu
     let removed = fs::read_to_string(state.join("removed")).unwrap();
     assert_eq!(removed.lines().count(), 3, "{removed}");
 }
+
+#[tokio::test]
+async fn all_check_submits_each_slot_and_resumes_from_saved_file_observation() {
+    use std::sync::{Arc, Mutex};
+
+    let root = TempDir::new("check-all");
+    let task = uuid::Uuid::new_v4();
+    let run = uuid::Uuid::new_v4();
+    let folder = Folder::open(root.path(), task).unwrap();
+    fs::create_dir_all(&folder.work).unwrap();
+    write(&folder.work.join("report.json"), r#"{"ready":true}"#);
+
+    let status_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let status_addr = status_listener.local_addr().unwrap();
+    let status_app = Router::new().route("/status", axum::routing::get(|| async { "ready" }));
+    let status_server =
+        tokio::spawn(async move { axum::serve(status_listener, status_app).await.unwrap() });
+
+    let received = Arc::new(Mutex::new(Vec::<Submission>::new()));
+    let seen = Arc::clone(&received);
+    let core_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let core_addr = core_listener.local_addr().unwrap();
+    let core_app = Router::new().route(
+        "/api/lina/node/runs/{run}/check",
+        axum::routing::post(move |axum::Json(sub): axum::Json<Submission>| {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.lock().unwrap().push(sub);
+                StatusCode::NO_CONTENT
+            }
+        }),
+    );
+    let core_server =
+        tokio::spawn(async move { axum::serve(core_listener, core_app).await.unwrap() });
+    let core = Core::new(&format!("http://{core_addr}"), "test".into()).unwrap();
+
+    let spec = json!({
+        "all": [
+            {"file": {"path": "report.json", "json": {"field": "ready", "value": true}}},
+            {"url": {"url": format!("http://{status_addr}/status"), "status": 200, "body": "ready"}}
+        ]
+    })
+    .to_string();
+    let check_id = uuid::Uuid::new_v4();
+    let make_request = || Request {
+        check_id,
+        deadline: i64::MAX,
+        fingerprint: fingerprint(&spec),
+        spec: spec.clone(),
+        head: None,
+    };
+    let fresh = Check {
+        request: make_request(),
+        phase: Phase::Ready,
+    };
+    finish(&core, run, &folder, fresh, None, &Target::Host)
+        .await
+        .unwrap();
+    let first_pass = std::mem::take(&mut *received.lock().unwrap());
+    assert_eq!(first_pass.len(), 2);
+    assert_eq!(first_pass[0].index, Some(0));
+    assert!(matches!(
+        first_pass[0].observation,
+        Reading::File {
+            json_matches: true,
+            ..
+        }
+    ));
+    assert_eq!(first_pass[1].index, Some(1));
+    assert_eq!(
+        first_pass[1].observation,
+        Reading::Get {
+            status: 200,
+            body_matches: true
+        }
+    );
+
+    // Deleting report.json proves resume reuses slot 0 instead of re-reading the file.
+    fs::remove_file(folder.work.join("report.json")).unwrap();
+    let resumed = Check {
+        request: make_request(),
+        phase: Phase::ObservedAll(vec![Some(first_pass[0].observation.clone()), None]),
+    };
+    finish(&core, run, &folder, resumed, None, &Target::Host)
+        .await
+        .unwrap();
+    let second_pass = std::mem::take(&mut *received.lock().unwrap());
+    assert_eq!(second_pass.len(), 2);
+    assert_eq!(second_pass[0].index, Some(0));
+    assert_eq!(second_pass[0].observation, first_pass[0].observation);
+    assert_eq!(second_pass[1].index, Some(1));
+    assert_eq!(
+        second_pass[1].observation,
+        Reading::Get {
+            status: 200,
+            body_matches: true
+        }
+    );
+
+    core_server.abort();
+    status_server.abort();
+}

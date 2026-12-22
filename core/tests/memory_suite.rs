@@ -61,6 +61,8 @@ mod channel_search;
 mod channels;
 #[path = "memory_suite/data_report.rs"]
 mod data_report;
+#[path = "memory_suite/expand.rs"]
+mod expand;
 #[path = "memory_suite/forget.rs"]
 mod forget;
 #[path = "memory_suite/history.rs"]
