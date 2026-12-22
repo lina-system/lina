@@ -263,10 +263,10 @@ storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_line re
 storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_page read talk.messages
 storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_source read talk.messages
 storage/postgres/migrations/0351_forget_quoted_results.sql:memory.forget_span read talk.messages
-storage/postgres/migrations/0353_goal_scoped_rules.sql:goals.handoff_view read memory.standing_rules
-storage/postgres/migrations/0353_goal_scoped_rules.sql:goals.handoff_view read talk.messages
-storage/postgres/migrations/0353_goal_scoped_rules.sql:goals.handoff_view read world.agents
 storage/postgres/migrations/0353_goal_scoped_rules.sql:memory.rule_readable read talk.messages
+storage/postgres/migrations/0369_handoff_partial_restriction.sql:goals.handoff_view read memory.standing_rules
+storage/postgres/migrations/0369_handoff_partial_restriction.sql:goals.handoff_view read talk.messages
+storage/postgres/migrations/0369_handoff_partial_restriction.sql:goals.handoff_view read world.agents
 
 # Permanent allowances. Keep each scoped to the listed operation and count.
 # In 0281, permissions.withdraw_grounds enforces the same source integrity through the transition table gone.

@@ -185,6 +185,19 @@ pub async fn render_for_goal(
     })
 }
 
+pub async fn render_rules_for_goal(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    goal: Uuid,
+) -> Result<Briefing, StoreError> {
+    let (rules, rule_receipts) = rules_with_receipts_for_goal(tx, agent, goal).await?;
+    Ok(Briefing {
+        rules,
+        rule_receipts,
+        ..Briefing::default()
+    })
+}
+
 pub async fn rules(tx: &Transaction<'_>, agent: &AgentId) -> Result<String, StoreError> {
     Ok(rules_with_receipts(tx, agent).await?.0)
 }
