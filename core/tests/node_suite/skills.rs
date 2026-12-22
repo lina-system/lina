@@ -14,9 +14,12 @@ use super::magpie::Magpie;
 use super::server::Core;
 use super::support::Database;
 use super::{
-    LEASE, ScriptedRunner, TaskOpts, env, facts, join_machine, queue_one, reaches, run_state,
-    shared,
+    ScriptedRunner, TaskOpts, env, facts, join_machine, queue_one, reaches, run_state, shared,
 };
+
+// Bundled-skills `poll_and_start` prepares and hashes `toolbox/skills` across two `/poll` calls;
+// a 2-second lease expires under macOS CI load, causing `accept` to return `None` or `409 stale_claim`.
+const SKILL_LEASE: &str = "30";
 
 const SAVES_PROMPT: &str = "#!/bin/sh
 case $PWD in
@@ -37,9 +40,6 @@ struct SkillCtx {
 
 impl SkillCtx {
     async fn new(db_name: &str, role: Option<&str>) -> Self {
-        Self::new_with_lease(db_name, role, LEASE).await
-    }
-    async fn new_with_lease(db_name: &str, role: Option<&str>, lease: &str) -> Self {
         let (db, store, magpie) = env(db_name).await;
         if let Some(r) = role {
             db.lina_core(&["agent", "set", "alpha", "--role", r]);
@@ -50,7 +50,7 @@ impl SkillCtx {
             &db,
             &magpie,
             &[("LINA_HOME", home.to_str().unwrap())],
-            &["--lease", lease],
+            &["--lease", SKILL_LEASE],
         );
         let folder = scratch.0.join("machine");
         Self {
@@ -668,7 +668,7 @@ async fn owner_kit_settings_pin_revision_across_changes_revoke_immediately_and_s
     };
 
     // Owner A starts with r0 (sample config), then moves to r1 and changes to r2 mid-run.
-    let owner_a = SkillCtx::new_with_lease("kit_settings_owner_a", None, "30").await;
+    let owner_a = SkillCtx::new("kit_settings_owner_a", None).await;
     install_bundled_skills(&owner_a.home);
     let node_a = owner_a.scripted(&owner_a.join("box-a").await);
 
@@ -1005,7 +1005,7 @@ async fn owner_kit_settings_pin_revision_across_changes_revoke_immediately_and_s
     );
 
     // Another user's installation receives only the sample configs and none of owner A's saved values.
-    let owner_b = SkillCtx::new_with_lease("kit_settings_owner_b", None, "30").await;
+    let owner_b = SkillCtx::new("kit_settings_owner_b", None).await;
     install_bundled_skills(&owner_b.home);
     let node_b = owner_b.scripted(&owner_b.join("box-b").await);
     let saved_marks = [
