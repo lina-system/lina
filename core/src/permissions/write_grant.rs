@@ -29,6 +29,11 @@ const REOPENED: &str = "UPDATE permissions.write_grants SET ended_at = NULL, gra
 const TAKE: &str = "UPDATE permissions.write_grants SET run_id = $2, taken_at = now()
     WHERE task_id = $1 AND node_id = $3 AND granted_at IS NOT NULL AND run_id IS NULL
     RETURNING target";
+const OPEN_TODOS: &str = "SELECT todo_id FROM permissions.write_grants
+    WHERE task_id = ANY($1) AND run_id IS NULL AND ended_at IS NULL";
+const REVOKE_UNTAKEN: &str = "UPDATE permissions.write_grants
+    SET ended_at = coalesce(ended_at, now()), granted_at = NULL
+    WHERE task_id = ANY($1) AND run_id IS NULL AND (ended_at IS NULL OR granted_at IS NOT NULL)";
 
 pub(crate) fn allows_claim_sql(task: &str, node: &str, run: &str) -> String {
     format!(
@@ -135,6 +140,28 @@ pub async fn take(
         .query_opt(TAKE, &[&task, &run, &node])
         .await?
         .map(|row| row.get(0)))
+}
+
+/// Open write-grant card IDs for `tasks` whose grant has not yet been taken by a run.
+pub async fn open_todos(tx: &Transaction<'_>, tasks: &[Uuid]) -> Result<Vec<Uuid>, StoreError> {
+    if tasks.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(tx
+        .query(OPEN_TODOS, &[&tasks])
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect())
+}
+
+/// Revokes unanswered or approved-but-untaken write grants for `tasks` (e.g. when a goal changes hands).
+pub async fn revoke_untaken(tx: &Transaction<'_>, tasks: &[Uuid]) -> Result<(), StoreError> {
+    if tasks.is_empty() {
+        return Ok(());
+    }
+    tx.execute(REVOKE_UNTAKEN, &[&tasks]).await?;
+    Ok(())
 }
 
 #[cfg(test)]
