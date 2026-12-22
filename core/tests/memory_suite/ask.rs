@@ -1316,3 +1316,106 @@ async fn ask_rejects_stale_trust_verdict_when_line_sources_change_during_synthes
     );
     eq!(cnt!(o, "memory.ask_cache"), 0);
 }
+
+#[tokio::test]
+async fn ask_derives_contest_metadata_from_readable_component_partner_when_pointer_is_unreadable() {
+    let db = db_init("ask_unreadable_partner_contest", &["alpha", "beta"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv_a = open_conv(&o, "alpha", "app").await;
+    let turn_a = make_turn(&o, conv_a, "alpha").await;
+
+    // A <-> B (B is beta-private and unreadable by alpha) and C -> A (both shared).
+    let line_b: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, who, at, grade, text)
+         VALUES ('beta', 'owner', '2026-12-01', 'agent', 'BETA_SECRET_WINDOW 01:00.')
+         RETURNING line_id"
+    );
+    let line_a: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, who, at, grade, text, state, contested_with)
+         VALUES ('*', 'owner', '2026-12-01', 'owner', 'Deploy window is 09:00.', 'contested', $1)
+         RETURNING line_id",
+        line_b
+    );
+    ex!(
+        o,
+        "UPDATE memory.lines SET state = 'contested', contested_with = $2 WHERE line_id = $1",
+        line_b,
+        line_a
+    );
+    let line_c: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, who, at, grade, text, state, contested_with)
+         VALUES ('*', 'owner', '2026-12-01', 'agent', 'Deploy window is 17:00.', 'contested', $1)
+         RETURNING line_id",
+        line_a
+    );
+
+    let magpie = Magpie::start(vec![reply_json(
+        "Owner line A (09:00) is trusted over agent line C (17:00).",
+        &[format!("line:{line_a}")],
+        None,
+    )]);
+    let model = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-key")
+        .unwrap()
+        .recording(s.clone());
+    let cands = vec![SearchCandidate {
+        reference: format!("line:{line_a}"),
+        kind: "line".to_owned(),
+        date: "2026-12-01".to_owned(),
+        grade: "owner".to_owned(),
+        text: "Deploy window is 09:00.".to_owned(),
+    }];
+    let res = ask::answer(
+        &s,
+        &model,
+        &AgentId::new("alpha"),
+        conv_a,
+        turn_a,
+        "When is the deploy window?",
+        None,
+        cands,
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let prompt = user_prompt(&magpie.requests()[0].body);
+    ok!(
+        !prompt.contains(&format!("line:{line_b}")) && !prompt.contains("BETA_SECRET_WINDOW"),
+        "unreadable partner B must never leak into prompt: {prompt}"
+    );
+    let header_a = prompt
+        .lines()
+        .find(|l| l.starts_with(&format!("[line:{line_a}] ")))
+        .unwrap();
+    ok!(
+        header_a.contains("state=contested"),
+        "A must stay contested in prompt: {header_a}"
+    );
+    ok!(
+        header_a.contains(&format!("contested_with=line:{line_c}")),
+        "A must name readable partner C in prompt: {header_a}"
+    );
+    ok!(
+        header_a.contains(&format!("trusted=line:{line_a}")),
+        "A must carry trust verdict in prompt: {header_a}"
+    );
+
+    let cits = res["citations"].as_array().unwrap();
+    eq!(cits.len(), 2, "both A and C must be cited: {cits:?}");
+    let cit_a = cits
+        .iter()
+        .find(|c| c["ref"] == format!("line:{line_a}"))
+        .unwrap();
+    eq!(cit_a["state"], "contested");
+    eq!(cit_a["contested_with"], format!("line:{line_c}"));
+    eq!(cit_a["trusted"], format!("line:{line_a}"));
+    ok!(cit_a["trust_reason"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+}

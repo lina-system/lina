@@ -1284,7 +1284,8 @@ async fn hydrate(
     }
 
     let visible_lines: HashSet<i64> = line_rows.keys().copied().collect();
-    let (verdicts, trust_evidence) = compute_visible_verdicts(tx, &line_rows).await?;
+    let (verdicts, trust_evidence, fallback_partners) =
+        compute_visible_verdicts(tx, &line_rows).await?;
 
     let page_rows: HashMap<String, tokio_postgres::Row> = if page_slugs.is_empty() {
         HashMap::new()
@@ -1349,7 +1350,10 @@ async fn hydrate(
                     who: r.get(4),
                     subject_key: r.get(13),
                     state: Some(r.get(8)),
-                    contested_with: r.get(9),
+                    contested_with: r
+                        .get::<_, Option<i64>>(9)
+                        .filter(|p| visible_lines.contains(p))
+                        .or_else(|| fallback_partners.get(&id).copied()),
                     verdict: verdicts.get(&id).cloned(),
                     spans: spans.iter().map(|s| format!("span:{s}")).collect(),
                     origin: None,
@@ -1700,19 +1704,25 @@ async fn query_trust_evidence(
         .collect())
 }
 
-/// Computes trust verdicts strictly among loaded readable contested lines so unreadable partners
-/// never influence which side is named trusted.
+type VisibleVerdicts = (
+    HashMap<i64, trust::Verdict>,
+    BTreeMap<i64, TrustSnapshot>,
+    HashMap<i64, i64>,
+);
+
+/// Computes trust verdicts and readable fallback partners strictly among loaded readable
+/// contested lines so unreadable or cleared pointers never hide a live disagreement.
 async fn compute_visible_verdicts(
     tx: &Transaction<'_>,
     line_rows: &HashMap<i64, tokio_postgres::Row>,
-) -> Result<(HashMap<i64, trust::Verdict>, BTreeMap<i64, TrustSnapshot>), StoreError> {
+) -> Result<VisibleVerdicts, StoreError> {
     let contested_ids: Vec<i64> = line_rows
         .iter()
         .filter(|(_, r)| r.get::<_, &str>(8) == "contested")
         .map(|(&id, _)| id)
         .collect();
     if contested_ids.len() < 2 {
-        return Ok((HashMap::new(), BTreeMap::new()));
+        return Ok((HashMap::new(), BTreeMap::new(), HashMap::new()));
     }
     let allowed: HashSet<i64> = contested_ids.iter().copied().collect();
     let mut adj: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -1742,8 +1752,19 @@ async fn compute_visible_verdicts(
         }
     }
     if adj.is_empty() {
-        return Ok((HashMap::new(), BTreeMap::new()));
+        return Ok((HashMap::new(), BTreeMap::new(), HashMap::new()));
     }
+    let fallback_partners: HashMap<i64, i64> = adj
+        .iter()
+        .filter_map(|(&id, neighbors)| {
+            neighbors
+                .iter()
+                .copied()
+                .filter(|&n| n != id)
+                .min()
+                .map(|p| (id, p))
+        })
+        .collect();
     let ids: Vec<i64> = adj.keys().copied().collect();
     let snapshot = query_trust_evidence(tx, &ids).await?;
     let evidence: HashMap<i64, trust::Evidence> = snapshot
@@ -1790,7 +1811,7 @@ async fn compute_visible_verdicts(
             }
         }
     }
-    Ok((out, snapshot))
+    Ok((out, snapshot, fallback_partners))
 }
 
 fn store_err(error: StoreError) -> Value {
