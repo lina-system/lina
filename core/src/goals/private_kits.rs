@@ -416,6 +416,23 @@ pub async fn verify_snapshot(
             static_errors.push(format!("skill `{}` is missing SKILL.md", skill.name));
         }
     }
+    // Exercise the same worker assembly and needs-joining path as pin_run so broken frontmatter,
+    // missing related_skills, or conflicting machine needs fail before candidate promotion.
+    let folder = Folder::from_snapshot(Skills {
+        version: content_hash.clone(),
+        skills: skills.to_vec(),
+    });
+    match kit::assemble(&manifest.skills, &folder, &[]) {
+        Ok((assembled, _)) => match join_needs(&goals::Needs::NONE, None, &assembled) {
+            Ok(joined) => {
+                if let Err(conflict) = joined.joined.with(&manifest.machine) {
+                    static_errors.push(conflict.describe(&format!("the {kind} private kit")));
+                }
+            }
+            Err(err) => static_errors.push(err),
+        },
+        Err(err) => static_errors.push(err.to_string()),
+    }
     let static_checks_passed = static_errors.is_empty();
 
     let mut proof_results = Vec::new();
@@ -1232,6 +1249,87 @@ mod tests {
         assert_eq!(
             permission_escalations(&expanded, &unpriced)[0].field,
             "paid_tools"
+        );
+    }
+
+    #[tokio::test]
+    async fn verify_snapshot_rejects_unusable_frontmatter_related_skills_and_needs() {
+        let valid = vec![skill("notes", "---\nname: notes\n---\n# Notes\n")];
+        let ok = verify_snapshot(
+            "personal-notes",
+            base_yaml(),
+            &valid,
+            &BTreeMap::new(),
+            DEFAULT_VERIFY_LIMIT,
+        )
+        .await;
+        assert!(ok.passed && ok.static_checks_passed, "{ok:?}");
+
+        let malformed = vec![skill("notes", "---\nname: [unclosed\n---\n# Notes\n")];
+        let bad_yaml = verify_snapshot(
+            "personal-notes",
+            base_yaml(),
+            &malformed,
+            &BTreeMap::new(),
+            DEFAULT_VERIFY_LIMIT,
+        )
+        .await;
+        assert!(
+            !bad_yaml.passed && bad_yaml.manifest_valid && !bad_yaml.static_checks_passed,
+            "{bad_yaml:?}"
+        );
+        assert!(
+            bad_yaml
+                .static_errors
+                .iter()
+                .any(|e| e.contains("frontmatter")),
+            "{bad_yaml:?}"
+        );
+
+        let missing_dep = vec![skill(
+            "notes",
+            "---\nmetadata:\n  hermes:\n    related_skills: [missing-helper]\n---\n# Notes\n",
+        )];
+        let bad_dep = verify_snapshot(
+            "personal-notes",
+            base_yaml(),
+            &missing_dep,
+            &BTreeMap::new(),
+            DEFAULT_VERIFY_LIMIT,
+        )
+        .await;
+        assert!(
+            !bad_dep.passed && bad_dep.manifest_valid && !bad_dep.static_checks_passed,
+            "{bad_dep:?}"
+        );
+        assert!(
+            bad_dep
+                .static_errors
+                .iter()
+                .any(|e| e.contains("missing-helper")),
+            "{bad_dep:?}"
+        );
+
+        let conflicting_needs = vec![skill("notes", "---\nneeds:\n  os: linux\n---\n# Notes\n")];
+        let mac_yaml = base_yaml().replace("machine: {}", "machine: {os: macos}");
+        let bad_needs = verify_snapshot(
+            "personal-notes",
+            &mac_yaml,
+            &conflicting_needs,
+            &BTreeMap::new(),
+            DEFAULT_VERIFY_LIMIT,
+        )
+        .await;
+        assert!(
+            !bad_needs.passed && bad_needs.manifest_valid && !bad_needs.static_checks_passed,
+            "{bad_needs:?}"
+        );
+        assert!(
+            bad_needs
+                .static_errors
+                .iter()
+                .any(|e| e.contains("personal-notes")),
+            "{bad_needs:?}"
         );
     }
 }
