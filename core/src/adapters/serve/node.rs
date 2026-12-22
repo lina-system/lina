@@ -333,18 +333,45 @@ fn needs_rejoin(run: &goals::WithSkills, folder_version: &str) -> bool {
 
 /// Re-joins queued tasks joined at another skills folder version (or missing current kit manifest needs) so runs
 /// receive the files and machine requirements they belong to.
+async fn effective_folder_from_official(
+    tx: &Transaction<'_>,
+    run: RunId,
+    official: &Folder,
+) -> Result<goals::agent_skills::EffectiveResolution, StoreError> {
+    let Some(agent) = tx
+        .query_opt(AGENT, &[&run.0])
+        .await?
+        .map(|row| row.get::<_, String>(0))
+    else {
+        return Ok(goals::agent_skills::resolve_effective_for_worker(
+            official,
+            None,
+            &[],
+        ));
+    };
+    let agent_skills = goals::agent_skills::list_active_for_agent(tx, &AgentId::new(agent)).await?;
+    Ok(goals::agent_skills::resolve_effective_for_worker(
+        official,
+        None,
+        &agent_skills,
+    ))
+}
+
 async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError> {
     let waiting = goals::runs_with_skills(tx).await?;
     if waiting.is_empty() {
         return Ok(Read::Needless);
     }
-    let Ok(folder) = Folder::read(&home.join("skills")) else {
+    let Ok(official) = Folder::read(&home.join("skills")) else {
         return Ok(Read::Unread);
     };
-    for run in waiting
-        .into_iter()
-        .filter(|run| needs_rejoin(run, &folder.version))
-    {
+    for run in waiting {
+        let folder = effective_folder_from_official(tx, run.run, &official)
+            .await?
+            .folder;
+        if !needs_rejoin(&run, &folder.version) {
+            continue;
+        }
         if run.resumes && run.needs.skills.as_deref() != Some(folder.version.as_str()) {
             goals::run_unjoined(tx, run.run, KIT_CHANGED).await?;
             continue;
@@ -371,7 +398,7 @@ async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError>
             }
         }
     }
-    Ok(Read::Folder(folder))
+    Ok(Read::Folder(official))
 }
 
 async fn effective_folder_for_run(
@@ -382,23 +409,9 @@ async fn effective_folder_for_run(
     let Ok(official) = Folder::read(&home.join("skills")) else {
         return Ok(None);
     };
-    let Some(agent) = tx
-        .query_opt(AGENT, &[&run.0])
-        .await?
-        .map(|row| row.get::<_, String>(0))
-    else {
-        return Ok(Some(goals::agent_skills::resolve_effective_for_worker(
-            &official,
-            None,
-            &[],
-        )));
-    };
-    let agent_skills = goals::agent_skills::list_active_for_agent(tx, &AgentId::new(agent)).await?;
-    Ok(Some(goals::agent_skills::resolve_effective_for_worker(
-        &official,
-        None,
-        &agent_skills,
-    )))
+    Ok(Some(
+        effective_folder_from_official(tx, run, &official).await?,
+    ))
 }
 
 async fn give(

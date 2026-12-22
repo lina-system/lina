@@ -292,13 +292,23 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 Some(p) => Some((pair(&p.how, p.what.as_deref())?, p.keep.as_slice())),
                 None => None,
             };
-            let mut add = tasks(&arguments.add)?;
+            let agent_skills = if arguments.add.iter().any(|t| !t.skills.is_empty()) {
+                ctx.store
+                    .scoped(&ctx.agent, async |tx| {
+                        goals::agent_skills::list_active_store(tx).await
+                    })
+                    .await
+                    .map_err(|e| err(e.to_string()))?
+            } else {
+                Vec::new()
+            };
+            let mut add = tasks_with_agent(&arguments.add, &agent_skills)?;
             let dec_ok = arguments.decided.iter().all(|d| !d.said.trim().is_empty() && (1..=3).contains(&d.tier));
             ensure!(dec_ok, "every decided entry needs said and a tier of 1, 2 or 3");
             let miss_why = arguments.decided.iter().any(|d| d.by == By::Agent && d.tier == 3 && d.why.as_deref().is_none_or(|w| w.trim().is_empty()));
             ensure!(!miss_why, "a decided entry on the approval floor or on what a thing is needs why: what the decision rests on and what changes if it is wrong, in one or two sentences");
             ensure!(arguments.drop.iter().all(|r| !r.why.trim().is_empty()), "every dropped task needs a why");
-            join_skills(&home, &role, &mut add)?;
+            join_skills_with_agent(&home, &role, &mut add, &agent_skills)?;
             let mut asked: Vec<&str> = Vec::new();
             for entry in add.iter().flat_map(|t| &t.secrets) {
                 if asked.contains(&entry.item.as_str()) { continue; }
@@ -821,7 +831,15 @@ async fn takers<'a>(
     Ok(takers)
 }
 
+#[cfg(test)]
 fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
+    tasks_with_agent(add, &[])
+}
+
+fn tasks_with_agent(
+    add: &[Add],
+    agent_skills: &[goals::agent_skills::AgentSkillVersion],
+) -> Result<Vec<NewTask>, Value> {
     let ok_b = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
     let bad_env = |e: &secrets::Entry| e.env.is_empty() || !e.env.bytes().all(ok_b);
     add.iter().map(|task| {
@@ -895,7 +913,10 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
             crate::permissions::policy::check_shell_command(&task.brief)
                 .map_err(|why| err(format!("the shell task '{}': {why}", task.title)))?;
         }
-        if let Some(name) = task.skills.iter().find(|name| !skills::GATED.contains(&name.as_str())) {
+        if let Some(name) = task.skills.iter().find(|name| {
+            !skills::GATED.contains(&name.as_str())
+                && !agent_skills.iter().any(|s| s.name == name.as_str())
+        }) {
             return Err(err(format!("the skill {name} is not in the index of gated multi-model requests")));
         }
         ensure!(task.paths.is_empty() || matches!(task.kind, AddKind::Code), format!("only a code task takes paths, and '{}' is not one", task.title));
@@ -965,17 +986,67 @@ fn in_repository(path: &str) -> bool {
 }
 
 /// Refuses a skill a task's run would not get, and joins the needs of the ones it would.
+#[cfg(test)]
 fn join_skills(home: &Path, role: &str, add: &mut [NewTask]) -> Result<(), Value> {
+    join_skills_with_agent(home, role, add, &[])
+}
+
+fn join_skills_with_agent(
+    home: &Path,
+    role: &str,
+    add: &mut [NewTask],
+    agent_skills: &[goals::agent_skills::AgentSkillVersion],
+) -> Result<(), Value> {
     let engine = |t: &NewTask| t.tool.as_deref() == Some(node_tools::ENGINE);
-    let names: Vec<&str> = add
-        .iter()
-        .filter(|t| !engine(t))
-        .flat_map(|t| t.skills.iter().map(String::as_str))
-        .collect();
-    if let Some(name) = skills::missing(home, role, &names) {
-        return Err(err(format!("the skill {name} is not in the index")));
+    let official = run_skills::Folder::read(&home.join("skills"));
+    let effective = official
+        .as_ref()
+        .ok()
+        .map(|off| goals::agent_skills::resolve_effective_for_worker(off, None, agent_skills));
+    if agent_skills.is_empty() {
+        let names: Vec<&str> = add
+            .iter()
+            .filter(|t| !engine(t))
+            .flat_map(|t| t.skills.iter().map(String::as_str))
+            .collect();
+        if let Some(name) = skills::missing(home, role, &names) {
+            return Err(err(format!("the skill {name} is not in the index")));
+        }
+    } else {
+        let Some(ref eff) = effective else {
+            let why = official.as_ref().err().map_or_else(
+                || "skills folder unavailable".to_owned(),
+                ToString::to_string,
+            );
+            return Err(err(format!("the skills folder was not read: {why}")));
+        };
+        for name in add
+            .iter()
+            .filter(|t| !engine(t))
+            .flat_map(|t| t.skills.iter().map(String::as_str))
+        {
+            match eff.skills.get(name) {
+                Some(entry) if entry.source == goals::agent_skills::SkillSource::Official => {
+                    if skills::missing(home, role, &[name]).is_some() {
+                        return Err(err(format!("the skill {name} is not in the index")));
+                    }
+                }
+                Some(entry) => {
+                    let text = entry
+                        .files
+                        .iter()
+                        .find(|f| f.path == "SKILL.md")
+                        .map(|f| String::from_utf8_lossy(&f.content))
+                        .unwrap_or_default();
+                    if !skills::role_may_start(&text, role) {
+                        return Err(err(format!("the skill {name} is not in the index")));
+                    }
+                }
+                None => return Err(err(format!("the skill {name} is not in the index"))),
+            }
+        }
     }
-    let folder = run_skills::Folder::read(&home.join("skills"));
+    let folder_ref = effective.as_ref().map(|e| &e.folder);
     for t in add.iter_mut().filter(|t| !t.skills.is_empty()) {
         if engine(t) {
             // An engine run's skills are its kit's, chosen by the task's kind of work and not the goal agent's role
@@ -984,9 +1055,16 @@ fn join_skills(home: &Path, role: &str, add: &mut [NewTask]) -> Result<(), Value
                 GatherError::Missing(name) => err(format!("the skill {name} is not in the index")),
                 e => err(format!("the skills of '{}': {e}", t.title)),
             };
-            let folder = folder
-                .as_ref()
-                .map_err(|e| err(format!("the skills of '{}': {e}", t.title)))?;
+            let folder = match folder_ref {
+                Some(f) => f,
+                None => {
+                    return Err(err(format!(
+                        "the skills of '{}': {}",
+                        t.title,
+                        official.as_ref().err().unwrap()
+                    )));
+                }
+            };
             let work = match t.kind {
                 TaskKind::Code { .. } => Task::Code,
                 TaskKind::Other { .. } => Task::Other,
@@ -1003,7 +1081,7 @@ fn join_skills(home: &Path, role: &str, add: &mut [NewTask]) -> Result<(), Value
                 .requirements(&t.skills, role, &t.needs.own, t.tool.as_deref(), work)
                 .map_err(|r| err(format!("the needs of '{}': {r}", t.title)))?
                 .with_metadata_from(&t.needs);
-        } else if let Ok(folder) = &folder
+        } else if let Some(folder) = folder_ref
             && let Ok(g) = folder.gather(&t.skills, |_, txt| skills::role_may_start(txt, role))
         {
             t.needs = run_skills::join(&t.needs.own, t.tool.as_deref(), &g)
@@ -1383,5 +1461,115 @@ mod tests {
             refusal(shell_task("printf 'ok\\n' > out.txt", json!(["writing"])))
                 .contains("takes no skills")
         );
+    }
+
+    #[test]
+    fn join_skills_with_agent_resolves_agent_only_and_enforces_official_precedence_and_roles() {
+        let home = home_with(&[("shared", "---\nname: shared\n---\n# Official\n")]);
+        let official = run_skills::Folder::read(&home.join("skills")).unwrap();
+        let mk_agent = |name: &str, body: &str| {
+            let files = vec![run_skills::SkillFile {
+                path: "SKILL.md".to_owned(),
+                executable: false,
+                content: body.as_bytes().to_vec(),
+            }];
+            goals::agent_skills::AgentSkillVersion {
+                skill_id: uuid::Uuid::new_v4(),
+                name: name.to_owned(),
+                version: 1,
+                agent_id: "alpha".to_owned(),
+                content_hash: goals::agent_skills::skill_content_hash(name, &files),
+                files,
+                origin: "created".to_owned(),
+                parent_version: None,
+                source_revision_id: None,
+                source_run_id: None,
+                provenance: None,
+                note: String::new(),
+            }
+        };
+        let agent_skills = vec![
+            mk_agent(
+                "agent-method",
+                "---\nname: agent-method\nroles: [lead]\n---\n# Agent method\n",
+            ),
+            mk_agent(
+                "planner-only",
+                "---\nname: planner-only\nroles: [planner]\n---\n# Planner only\n",
+            ),
+            mk_agent("shared", "---\nname: shared\n---\n# Agent impostor\n"),
+        ];
+        let expected_ver =
+            goals::agent_skills::resolve_effective_for_worker(&official, None, &agent_skills)
+                .folder
+                .version;
+
+        // Engine task accepts agent-only and colliding official skills with effective folder version.
+        let engine_raw: Vec<Add> = serde_json::from_value(json!([{
+            "title": "Run agent method",
+            "purpose": "Use versioned skill",
+            "done_when": r#"{"nonempty_files":["out.txt"]}"#,
+            "kind": "other",
+            "brief": "Run it.",
+            "skills": ["agent-method", "shared"],
+            "proof": [{"kind": "file", "what": "out.txt"}]
+        }]))
+        .unwrap();
+        let mut engine_add = tasks_with_agent(&engine_raw, &agent_skills).unwrap();
+        join_skills_with_agent(&home, "lead", &mut engine_add, &agent_skills).unwrap();
+        assert_eq!(
+            engine_add[0].needs.skills.as_deref(),
+            Some(expected_ver.as_str())
+        );
+
+        // Non-engine task accepts role-permitted agent skill and refuses disallowed role.
+        let claude_ok: Vec<Add> = serde_json::from_value(json!([{
+            "title": "Allowed non-engine",
+            "purpose": "Check role",
+            "done_when": r#"{"nonempty_files":["out.txt"]}"#,
+            "kind": "other",
+            "tool": "claude",
+            "brief": "Run it.",
+            "skills": ["agent-method"],
+            "proof": [{"kind": "file", "what": "out.txt"}]
+        }]))
+        .unwrap();
+        let mut ok_add = tasks_with_agent(&claude_ok, &agent_skills).unwrap();
+        ok_add[0].tool = Some("claude".to_owned());
+        join_skills_with_agent(&home, "lead", &mut ok_add, &agent_skills).unwrap();
+        assert_eq!(
+            ok_add[0].needs.skills.as_deref(),
+            Some(expected_ver.as_str())
+        );
+
+        let claude_denied: Vec<Add> = serde_json::from_value(json!([{
+            "title": "Disallowed non-engine",
+            "purpose": "Check role",
+            "done_when": r#"{"nonempty_files":["out.txt"]}"#,
+            "kind": "other",
+            "tool": "claude",
+            "brief": "Run it.",
+            "skills": ["planner-only"],
+            "proof": [{"kind": "file", "what": "out.txt"}]
+        }]))
+        .unwrap();
+        let mut denied_add = tasks_with_agent(&claude_denied, &agent_skills).unwrap();
+        denied_add[0].tool = Some("claude".to_owned());
+        assert!(join_skills_with_agent(&home, "lead", &mut denied_add, &agent_skills).is_err());
+
+        // An unknown skill is still refused even when agent skills are present.
+        let unknown_raw: Vec<Add> = serde_json::from_value(json!([{
+            "title": "Unknown",
+            "purpose": "Check refusal",
+            "done_when": r#"{"nonempty_files":["out.txt"]}"#,
+            "kind": "other",
+            "brief": "Run it.",
+            "skills": ["nonexistent"],
+            "proof": [{"kind": "file", "what": "out.txt"}]
+        }]))
+        .unwrap();
+        assert!(tasks_with_agent(&unknown_raw, &agent_skills).is_err());
+
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }
