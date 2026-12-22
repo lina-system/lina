@@ -492,16 +492,63 @@ async fn unrelated_turn_receives_no_active_finding_and_matching_turn_delivers_it
 }
 
 #[tokio::test]
-async fn mixed_language_turn_keeps_older_non_ascii_match_beyond_newer_top_five() {
+async fn ascii_whole_token_filter_runs_before_turn_limit_and_mixed_query_ranks_real_hits() {
     let c = TurnCtx::with_env(
-        "learned_mixed_lang",
+        "learned_whole_tok_rank",
         &[],
         |_| Vec::new(),
         &[("LINA_LEARNED_FINDINGS", "on")],
     )
     .await;
-    // Older finding matches "정산" genuinely and "store" only as a substring of "restore".
-    let (older, _, _) = seed_finding_with(
+    // Older finding matches "store" as a whole token.
+    let (store_fid, _, _) = seed_finding_with(
+        &c,
+        "store-inventory",
+        "Store inventory",
+        "Check store shelves before ordering.",
+    )
+    .await;
+    c.owner
+        .execute(
+            "UPDATE memory.findings SET updated_at = now() - interval '2 hours' WHERE finding_id = $1",
+            &[&store_fid],
+        )
+        .await
+        .unwrap();
+    // Five newer findings match "store" only as a substring of "restore".
+    for i in 0..5 {
+        seed_finding_with(
+            &c,
+            &format!("restore-backup-{i}"),
+            &format!("Restore backups {i}"),
+            "Run a backup restore drill.",
+        )
+        .await;
+    }
+
+    c.stand_in.next(&[answer_frame("a1", Some(1), "Checked.")]);
+    c.post("What is in the store?").await;
+    c.settled(7).await;
+
+    let say1 = c.of("say");
+    let notes1 = say1[0]["notes"].as_str().unwrap_or("");
+    let store_ref = format!("finding:{store_fid}@v1");
+    assert!(
+        notes1.contains(&format!("source: {store_ref}")) && !notes1.contains("Restore backups"),
+        "older whole-token match must survive past five newer substring misses: {notes1}"
+    );
+    assert_eq!(
+        c.scalar::<i64>(
+            "SELECT count(*) FROM memory.reads WHERE finding_id = $1 AND via = 'briefing'",
+            &[&store_fid],
+        )
+        .await,
+        1,
+    );
+
+    // Mixed-language query: older finding with genuine "정산" and substring "restore" must not
+    // outrank a genuine "정산" match when both tie on real hits, and must still be kept within top 5.
+    let (older_mixed, _, _) = seed_finding_with(
         &c,
         "restore-settle",
         "Backup restore 정산",
@@ -511,38 +558,474 @@ async fn mixed_language_turn_keeps_older_non_ascii_match_beyond_newer_top_five()
     c.owner
         .execute(
             "UPDATE memory.findings SET updated_at = now() - interval '1 hour' WHERE finding_id = $1",
-            &[&older],
+            &[&older_mixed],
         )
         .await
         .unwrap();
-    // Five newer findings match only "정산", which would push `older` out of a separate LIMIT 5 lookup.
-    for i in 0..5 {
-        seed_finding_with(
-            &c,
-            &format!("newer-settle-{i}"),
-            &format!("Newer 정산 {i}"),
-            "Routine 정산 summary.",
-        )
-        .await;
+    let (newer_genuine, _, _) = seed_finding_with(
+        &c,
+        "settle-store",
+        "Store 정산",
+        "Routine 정산 summary for the store.",
+    )
+    .await;
+    c.stand_in.next(&[answer_frame("a2", Some(2), "Checked.")]);
+    c.post("store 정산").await;
+    c.settled(10).await;
+
+    let say2 = c.of("say");
+    let notes2 = say2[1]["notes"].as_str().unwrap_or("");
+    let newer_ref = format!("finding:{newer_genuine}@v1");
+    let older_ref = format!("finding:{older_mixed}@v1");
+    let newer_pos = notes2.find(&newer_ref).expect("genuine mixed match");
+    let older_pos = notes2.find(&older_ref).expect("older non-ASCII match");
+    assert!(
+        newer_pos < older_pos,
+        "real two-term match must rank before one-term substring hit: {notes2}"
+    );
+}
+
+fn dir_digest(dir: &Path) -> String {
+    use sha2::{Digest as _, Sha256};
+
+    fn walk(root: &Path, cur: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        for entry in fs::read_dir(cur).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                out.push((rel, fs::read(&path).unwrap()));
+            }
+        }
     }
 
-    c.stand_in.next(&[answer_frame("a1", Some(1), "Checked.")]);
-    c.post("store 정산").await;
-    c.settled(7).await;
+    let mut entries = Vec::new();
+    walk(dir, dir, &mut entries);
+    entries.sort();
+    let mut h = Sha256::new();
+    for (rel, bytes) in entries {
+        h.update(rel.as_bytes());
+        h.update([0]);
+        h.update(bytes);
+        h.update([0]);
+    }
+    base16ct::lower::encode_string(&h.finalize())
+}
 
-    let say = c.of("say");
-    let notes = say[0]["notes"].as_str().unwrap_or("");
-    let older_ref = format!("finding:{older}@v1");
+#[tokio::test]
+async fn full_multi_session_learning_loop_delivers_cites_and_never_revives_forgotten_fact() {
+    use lina_core::memory::briefing;
+    use lina_core::memory::forget::{self, Scope, TargetRef};
+    use lina_core::memory::learn::{self, EvidenceInput, ReviewStatus, StepOutcome};
+    use sha2::{Digest as _, Sha256};
+    use std::time::{Duration, SystemTime};
+
+    let database = support::database("engine_turn_learned_157");
+    alpha(&database);
+    let owner = owner_client(&database).await;
+    let store = Store::connect(&database.app_dsn(), 4).await.unwrap();
+    let agent = AgentId::new("alpha");
+
+    let toolbox_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../toolbox");
+    let prompts_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../agents/prompts/base");
+    let toolbox_before = dir_digest(&toolbox_dir);
+    let prompts_before = dir_digest(&prompts_dir);
+    let briefing_before = store
+        .scoped(&agent, async |tx| {
+            Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
+        })
+        .await
+        .unwrap();
+
+    // Two distinct conversations (sessions) with kept sources, spans, and evidence.
+    let conv1 = Uuid::new_v4();
+    let conv2 = Uuid::new_v4();
+    owner
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'alpha', 'app', 'Stable base prompt'),
+                    ($2, 'alpha', 'goal', 'Goal prompt')",
+            &[&conv1, &conv2],
+        )
+        .await
+        .unwrap();
+    let seed_session = async |conv: Uuid,
+                              uid: &str,
+                              sess: &str,
+                              origin: &str,
+                              body: &str,
+                              subject: &str,
+                              ev_key: &str,
+                              ev_summary: &str|
+           -> (i64, String, bool) {
+        let turn = Uuid::new_v4();
+        let sha = base16ct::lower::encode_string(&Sha256::digest(body.as_bytes()));
+        owner
+            .execute(
+                "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                 VALUES ($1, 'alpha', $2, 'complete', 'test-model', 'medium')",
+                &[&turn, &conv],
+            )
+            .await
+            .unwrap();
+        let msg_id: i64 = scalar(
+            &owner,
+            "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, session_id, role, speaker, grade, content, content_sha256, ts, turn_id)
+             VALUES ($1, 'agent', 'alpha', $2::uuid::text, $3, 'tool', NULL, 'external', $4, $5, now(), $6)
+             RETURNING message_id",
+            &[&uid, &conv, &sess, &body, &sha, &turn],
+        )
+        .await;
+        let source_key = format!("source:file:{sha}");
+        let (span_id, queued) = store
+            .scoped(&agent, async |tx| {
+                let src_id: i64 = tx
+                    .query_one(
+                        "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+                         VALUES ('alpha', $1, $2, 'file', $3, $4, $5, $6)
+                         RETURNING source_id",
+                        &[&turn, &msg_id, &origin, &sha, &(body.len() as i64), &body],
+                    )
+                    .await?
+                    .get(0);
+                let sp_id: i64 = tx
+                    .query_one(
+                        "SELECT memory.add_span($1, 0, $2)",
+                        &[&src_id, &(body.len() as i32)],
+                    )
+                    .await?
+                    .get(0);
+                let srcs = vec![source_key.clone()];
+                let subjs = vec![subject.to_owned()];
+                let queued = learn::record_evidence_with_spans(
+                    tx,
+                    &EvidenceInput {
+                        kind: "page_change",
+                        event_key: ev_key,
+                        session_id: sess,
+                        sources: &srcs,
+                        subjects: &subjs,
+                        summary: ev_summary,
+                        goal_id: None,
+                        page_slug: None,
+                        line_id: None,
+                    },
+                    &[sp_id],
+                )
+                .await?;
+                Ok((sp_id, queued))
+            })
+            .await
+            .unwrap();
+        (span_id, source_key, queued)
+    };
+
+    let s1_secret = "cancelled rush fee 450";
+    let s1_body =
+        format!("Invoice digest 412 reported 18400; line items showed 17950 due to {s1_secret}.");
+    let s2_body = "Shipment rollup 88 listed 620 pallets; dock manifest showed 580 pallets.";
+    let (sp1, key1, queued1) = seed_session(
+        conv1,
+        "alpha:m157-s1",
+        "sess-157-1",
+        "inv-412.txt",
+        &s1_body,
+        "org:northwind-invoices",
+        "ev-157-1",
+        &format!("Northwind invoice digest differed due to {s1_secret}; re-sum raw line items."),
+    )
+    .await;
+    assert!(!queued1, "one session must not queue a learning review");
+    assert_eq!(
+        scalar::<i64>(&owner, "SELECT count(*) FROM learning.review_queue", &[]).await,
+        0
+    );
+
+    let (sp2, key2, queued2) = seed_session(
+        conv2,
+        "alpha:m157-s2",
+        "sess-157-2",
+        "ship-88.txt",
+        s2_body,
+        "org:harbor-shipments",
+        "ev-157-2",
+        "Harbor shipment rollup overstated pallets; compare against manifest lines.",
+    )
+    .await;
     assert!(
-        notes.contains(&format!("source: {older_ref}")),
-        "older mixed-language finding must remain delivered in say.notes: {notes}"
+        queued2,
+        "two independent sessions on two subjects must queue one review"
     );
     assert_eq!(
-        c.scalar::<i64>(
-            "SELECT count(*) FROM memory.reads WHERE finding_id = $1 AND via = 'briefing'",
-            &[&older],
+        scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM learning.review_queue WHERE settled_at IS NULL",
+            &[]
         )
         .await,
-        1,
+        1
     );
+
+    let review_reply = json!({
+        "outcome": "kept",
+        "reason_code": "pattern_kept",
+        "rationale": "Two independent sessions caught summary mismatches by checking underlying rows.",
+        "finding": {
+            "finding_key": "recompute-rollup-from-lines",
+            "title": "Recompute summary totals from raw lines",
+            "summary": "Recompute digest totals from raw line items before sending reports.",
+            "when_applies": "Before sending aggregated financial or inventory summaries.",
+            "steps": ["Sum raw line items independently.", "Compare against the summary header."],
+            "checks": ["Header total equals summed line items."],
+            "limits": ["Skip estimates without raw line items."],
+            "spans": [sp1, sp2],
+            "sources": [key1, key2],
+            "proposal": {
+                "kind": "branch_pr",
+                "repo": "lina-system/lina",
+                "path": "library/skills/recompute-totals/SKILL.md",
+                "public": true,
+                "title": "Propose recompute-totals skill",
+                "body": "Two independent sessions verified this check."
+            }
+        }
+    })
+    .to_string();
+    let review_magpie = Magpie::start(vec![Reply::Stream(vec![review_reply], None)]);
+    let review_gw =
+        lina_core::model::Magpie::new(&review_magpie.base_url(), "synthetic-magpie-key")
+            .unwrap()
+            .recording(store.clone());
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+    let StepOutcome::Settled(rec) = learn::step_at(&store, &review_gw, &agent, t0)
+        .await
+        .unwrap()
+    else {
+        panic!("expected settled learning review");
+    };
+    assert_eq!(rec.status, ReviewStatus::Kept);
+    assert_eq!(rec.reason_code, "pattern_kept");
+    assert_eq!(review_magpie.requests().len(), 1);
+    assert_eq!(
+        scalar::<i64>(&owner, "SELECT count(*) FROM learning.reviews", &[]).await,
+        1
+    );
+    assert_eq!(
+        scalar::<i64>(&owner, "SELECT count(*) FROM learning.proposals", &[]).await,
+        1
+    );
+    let fid: Uuid = scalar(
+        &owner,
+        "SELECT finding_id FROM memory.findings WHERE finding_key = 'recompute-rollup-from-lines'",
+        &[],
+    )
+    .await;
+    let finding_ref = format!("finding:{fid}@v1");
+
+    // Library and briefing prefix remain untouched after the review settles.
+    assert_eq!(dir_digest(&toolbox_dir), toolbox_before);
+    assert_eq!(dir_digest(&prompts_dir), prompts_before);
+    let briefing_after = store
+        .scoped(&agent, async |tx| {
+            Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
+        })
+        .await
+        .unwrap();
+    assert_eq!(briefing_after, briefing_before);
+
+    // Later session on a new subject with LINA_LEARNED_FINDINGS=on receives marked data in notes
+    // and memory.reads, while system_prompt stays free of finding text, and the answer cites it.
+    let turn_magpie = Magpie::start(Vec::new());
+    let stand_in = StandIn::new("engine-turn", "learned_157");
+    let core = Core::launch(
+        &database,
+        &turn_magpie,
+        &[("LINA_LEARNED_FINDINGS", "on")],
+        &["--engine", stand_in.script.to_str().unwrap()],
+    );
+    let cited_reply = format!(
+        "Hold the Cedar summary and re-sum the raw bin lines [{finding_ref}] (span:{sp1}, span:{sp2}; {key1})."
+    );
+    stand_in.next(&[answer_frame("a157", Some(1), &cited_reply)]);
+    post(
+        &core,
+        "Check Cedar Q4 inventory summary: header says 1,240 units, bin lines sum to 1,190 units.",
+    )
+    .await;
+    let turns_after_3 = settled(&owner, 3).await;
+    let t3_id = turns_after_3[2].0;
+
+    let open3 = &stand_in.of("open")[0];
+    let sys3 = open3["system_prompt"].as_str().unwrap();
+    assert!(!sys3.contains("Recompute summary totals"));
+    assert!(!sys3.contains(&fid.to_string()));
+    assert!(!sys3.contains(s1_secret));
+
+    let say3 = stand_in.of("say");
+    let notes3 = say3[0]["notes"].as_str().unwrap();
+    let block_start = notes3
+        .find("<external-data>\n")
+        .expect("quoted block in notes");
+    assert!(block_start > notes3.find("Today is ").expect("calendar header"));
+    let block3 = &notes3[block_start..];
+    assert!(block3.ends_with("\n</external-data>"));
+    assert_eq!(block3.matches("</external-data>").count(), 1);
+    assert!(block3.contains(&format!("source: {finding_ref}")));
+    assert!(block3.contains(&format!("span:{sp1}, span:{sp2}")));
+    for line in block3
+        .lines()
+        .skip(3)
+        .take_while(|l| *l != "</external-data>")
+    {
+        assert!(line.starts_with("> "), "unmarked line: {line:?}");
+    }
+
+    let read_vias: Vec<String> = col(
+        &owner,
+        "SELECT via FROM memory.reads WHERE turn_id = $1 AND finding_id = $2 ORDER BY via",
+        &[&t3_id, &fid],
+    )
+    .await;
+    assert_eq!(read_vias, vec!["briefing"]);
+    let frozen_spans: Vec<i64> = scalar(
+        &owner,
+        "SELECT finding_spans FROM memory.reads WHERE turn_id = $1 AND finding_id = $2",
+        &[&t3_id, &fid],
+    )
+    .await;
+    assert_eq!(frozen_spans, vec![sp1, sp2]);
+    let saved_answer: String = scalar(
+        &owner,
+        "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'assistant'",
+        &[&t3_id],
+    )
+    .await;
+    assert!(saved_answer.contains(&format!("[{finding_ref}]")));
+
+    // Forgetting session 1's source message withdraws reads, finding, proposal, and scrubbed text.
+    let forget_turn = Uuid::new_v4();
+    owner
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, 'alpha', $2, 'running', 'test-model', 'medium')",
+            &[&forget_turn, &conv1],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, session_id, role, speaker, grade, content, content_sha256, ts, turn_id)
+             VALUES ('alpha:forget-157', 'agent', 'alpha', $1::uuid::text, 'sess-forget-157', 'user', 'owner', 'owner', 'Forget msg:alpha:m157-s1.', 'f157', now(), $2)",
+            &[&conv1, &forget_turn],
+        )
+        .await
+        .unwrap();
+    forget::run(
+        &store,
+        None,
+        &agent,
+        forget_turn,
+        &[TargetRef::Message("alpha:m157-s1".into())],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    owner
+        .execute(
+            "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+            &[&forget_turn],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM memory.reads WHERE finding_id = $1",
+            &[&fid]
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM memory.findings WHERE finding_id = $1 AND status = 'withdrawn'",
+            &[&fid]
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM learning.proposals WHERE finding_id = $1 AND state = 'withdrawn'",
+            &[&fid]
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM learning.reviews WHERE to_jsonb(reviews)::text LIKE $1",
+            &[&format!("%{s1_secret}%")]
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        scalar::<i64>(
+            &owner,
+            "SELECT count(*) FROM memory.finding_versions WHERE to_jsonb(finding_versions)::text LIKE $1",
+            &[&format!("%{s1_secret}%")]
+        )
+        .await,
+        0
+    );
+
+    // Later session on subject 4 never sees or revives the forgotten finding or fact.
+    stand_in.next(&[
+        tool_call("q157_search", "search", json!({"query": "Recompute"})),
+        tool_call("q157_open", "open", json!({"ref": finding_ref})),
+        tool_call("q157_list", "rule", json!({"action": "list"})),
+        answer_frame("a157_4", Some(2), "No stored finding applies."),
+    ]);
+    post(&core, "Reconcile Birch payroll totals.").await;
+    settled(&owner, 5).await;
+
+    let open4 = stand_in.of("open").last().unwrap().clone();
+    assert_eq!(open4["system_prompt"], open3["system_prompt"]);
+    let say4 = stand_in.of("say");
+    let notes4 = say4.last().unwrap()["notes"].as_str().unwrap_or("");
+    assert!(!notes4.contains("Recompute summary totals"));
+    assert!(!notes4.contains(&fid.to_string()));
+    assert!(!notes4.contains(s1_secret));
+    let search4: Value =
+        serde_json::from_str(stand_in.answer("q157_search")["text"].as_str().unwrap()).unwrap();
+    assert!(!search4.to_string().contains("Recompute summary totals"));
+    assert_eq!(stand_in.answer("q157_open")["is_error"], true);
+    let list4: Value =
+        serde_json::from_str(stand_in.answer("q157_list")["text"].as_str().unwrap()).unwrap();
+    assert!(list4["findings"].as_array().unwrap().is_empty());
+
+    assert_eq!(
+        learn::step_at(
+            &store,
+            &review_gw,
+            &agent,
+            t0 + Duration::from_secs(24 * 3600)
+        )
+        .await
+        .unwrap(),
+        StepOutcome::Idle
+    );
+    assert_eq!(dir_digest(&toolbox_dir), toolbox_before);
+    assert_eq!(dir_digest(&prompts_dir), prompts_before);
 }

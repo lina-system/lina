@@ -64,14 +64,47 @@ const SEARCH_FINDINGS: &str = "SELECT finding_id, version, finding_key,
         title, summary, when_applies, steps, checks, limits, span_ids, source_keys
     FROM memory.search_findings($1, $2, $3)";
 
-const MATCH_NON_ASCII_TEXTS: &str = "SELECT c.finding_id
-    FROM unnest($1::uuid[], $2::text[]) AS c(finding_id, body)
-    WHERE EXISTS (
-        SELECT 1
-        FROM unnest($3::text[]) AS word
-        WHERE memory.term(word) <> ''
-          AND strpos(memory.fold(c.body), memory.term(word)) > 0
-    )";
+// Filter and rank candidates before applying the turn LIMIT so ASCII substring hits (e.g. "store"
+// inside "restore") neither crowd out genuine whole-token matches nor inflate match counts.
+const SEARCH_TURN_FINDINGS: &str = "WITH candidates AS (
+        SELECT
+            sf.finding_id, sf.version, sf.finding_key, sf.updated_at,
+            sf.title, sf.summary, sf.when_applies, sf.steps, sf.checks, sf.limits,
+            sf.span_ids, sf.source_keys,
+            memory.fold(concat_ws(' ',
+                sf.title,
+                sf.summary,
+                sf.when_applies,
+                array_to_string(sf.steps, ' '),
+                array_to_string(sf.checks, ' '),
+                array_to_string(sf.limits, ' ')
+            )) AS body_folded
+        FROM memory.search_findings($1, 2147483647, false) AS sf
+    ),
+    scored AS (
+        SELECT
+            c.finding_id, c.version, c.finding_key, c.updated_at,
+            c.title, c.summary, c.when_applies, c.steps, c.checks, c.limits,
+            c.span_ids, c.source_keys,
+            (
+                SELECT count(*)::bigint
+                FROM unnest($2::text[]) AS word
+                WHERE memory.term(word) <> ''
+                  AND strpos(c.body_folded, memory.term(word)) > 0
+            ) + (
+                SELECT count(*)::bigint
+                FROM unnest($3::text[]) AS word
+                WHERE word = ANY(regexp_split_to_array(c.body_folded, '[^[:alnum:]]+'))
+            ) AS real_hits
+        FROM candidates AS c
+    )
+    SELECT finding_id, version, finding_key,
+           to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+           title, summary, when_applies, steps, checks, limits, span_ids, source_keys
+    FROM scored
+    WHERE real_hits > 0
+    ORDER BY real_hits DESC, updated_at DESC, finding_id
+    LIMIT $4";
 
 const OPEN_FINDING: &str = "SELECT finding_id, version, finding_key,
         to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
@@ -718,7 +751,8 @@ fn turn_terms(query_text: &str) -> Vec<String> {
     terms
 }
 
-fn finding_searchable_text(item: &FindingData) -> String {
+#[cfg(test)]
+fn finding_matches_ascii_tokens(item: &FindingData, terms: &[&str]) -> bool {
     [
         item.title.as_str(),
         item.summary.as_str(),
@@ -728,17 +762,11 @@ fn finding_searchable_text(item: &FindingData) -> String {
     .chain(item.steps.iter().map(String::as_str))
     .chain(item.checks.iter().map(String::as_str))
     .chain(item.limits.iter().map(String::as_str))
-    .collect::<Vec<_>>()
-    .join(" ")
-}
-
-fn finding_matches_ascii_tokens(item: &FindingData, terms: &[&str]) -> bool {
-    finding_searchable_text(item)
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|tok| {
-            let lower = tok.to_lowercase();
-            terms.iter().any(|term| term.is_ascii() && *term == lower)
-        })
+    .flat_map(|s| s.split(|c: char| !c.is_alphanumeric()))
+    .any(|tok| {
+        let lower = tok.to_lowercase();
+        terms.iter().any(|term| term.is_ascii() && *term == lower)
+    })
 }
 
 /// Fetches active findings matching `query_text`, ranked by relevance, and renders them as one
@@ -748,29 +776,17 @@ pub async fn carry_for_turn(
     query_text: &str,
 ) -> Result<(Option<String>, Vec<(Uuid, i32)>), StoreError> {
     let terms = turn_terms(query_text);
-    let refs: Vec<&str> = terms.iter().map(String::as_str).collect();
-    let mut items = search(tx, &refs, TURN_FINDINGS_MAX, false).await?;
-    // `memory.search_findings` uses substring `strpos`, so verify ASCII terms match whole tokens
-    // to keep unrelated turns (e.g. "store" vs "restore") from pulling in active findings.
-    if !items.is_empty() && refs.iter().any(|t| t.is_ascii()) {
-        let non_ascii: Vec<&str> = refs.iter().copied().filter(|t| !t.is_ascii()).collect();
-        let non_ascii_hits: std::collections::HashSet<Uuid> = if non_ascii.is_empty() {
-            std::collections::HashSet::new()
-        } else {
-            // Check every candidate directly without an independent LIMIT so newer non-ASCII-only
-            // findings cannot crowd out an older mixed-match candidate.
-            let ids: Vec<Uuid> = items.iter().map(|f| f.finding_id).collect();
-            let bodies: Vec<String> = items.iter().map(finding_searchable_text).collect();
-            tx.query(MATCH_NON_ASCII_TEXTS, &[&ids, &bodies, &non_ascii])
-                .await?
-                .into_iter()
-                .map(|row| row.get(0))
-                .collect()
-        };
-        items.retain(|item| {
-            non_ascii_hits.contains(&item.finding_id) || finding_matches_ascii_tokens(item, &refs)
-        });
+    if terms.is_empty() {
+        return Ok((None, Vec::new()));
     }
+    let refs: Vec<&str> = terms.iter().map(String::as_str).collect();
+    let non_ascii: Vec<&str> = refs.iter().copied().filter(|t| !t.is_ascii()).collect();
+    let ascii: Vec<&str> = refs.iter().copied().filter(|t| t.is_ascii()).collect();
+    let limit = i64::from(TURN_FINDINGS_MAX);
+    let rows = tx
+        .query(SEARCH_TURN_FINDINGS, &[&refs, &non_ascii, &ascii, &limit])
+        .await?;
+    let items: Vec<FindingData> = rows.iter().map(FindingData::from_row).collect();
     Ok(render_turn_block(&items, TURN_FINDINGS_CAP))
 }
 
