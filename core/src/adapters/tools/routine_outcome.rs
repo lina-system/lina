@@ -44,10 +44,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.add(
         "monitor_report_reading",
-        "Record a verified numeric reading for this monitor check. The core compares value against the monitor's stored direction and threshold, posts one card if crossed, and keeps watching quietly if not. If no verified reading could be obtained, call routine_report_failure instead.",
+        "Record a verified numeric reading for this monitor check after reading the source with a tool or supplying a short evidence note. The core compares value against the monitor's stored direction and threshold, posts one card if crossed, refuses readings without evidence or after a failed tool call in this turn, and keeps watching quietly if not. If no verified reading could be obtained, call routine_report_failure instead.",
         obj!({
             "value": {"type": "number", "description": "Verified finite numeric reading"},
-            "note": {"type": "string", "description": "Optional short evidence note without secrets"}
+            "note": {"type": "string", "description": "Short evidence note without secrets; required when no tool call in this turn read the source"}
         }, "value"),
         Step::Other,
         None,
@@ -101,6 +101,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         ReadingOutcome::AlreadyFailed => {
                             refuse("This run already reported a failure")
                         }
+                        ReadingOutcome::FailedRead { reason } => refuse(format!(
+                            "{reason} Cannot record a reading after a failed read."
+                        )),
+                        ReadingOutcome::NoEvidence => refuse(
+                            "Provide a short evidence note or read the source with a tool before recording a reading",
+                        ),
                         ReadingOutcome::InvalidValue => {
                             refuse("Reading value must be a finite number")
                         }
