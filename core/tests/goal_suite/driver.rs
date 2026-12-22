@@ -200,6 +200,16 @@ async fn a_parked_open_goal_does_not_get_stuck_when_a_limit_wait_is_active() {
     let (db, s) = store("open_limit_unparked").await;
     let (owner, open_goals, _) = observe_open(&db, &s, 1, 1).await;
     let goal = open_goals[0];
+    // Seed a turn that hit a known limit on test-model so limit_holds keeps limit_until set.
+    owner
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, error, cause, resets_at, created_at, ended_at)
+             SELECT gen_random_uuid(), 'alpha', conversation_id, 'failed', 'test-model', 'low', 'rate limited', 'limit', now() + interval '1 hour', now(), now()
+             FROM goals.goals WHERE goal_id = $1",
+            &[&goal.0],
+        )
+        .await
+        .unwrap();
     owner
         .execute(
             "UPDATE goals.goals SET limit_until = now() + interval '1 hour', limit_waited = interval '1 hour' WHERE goal_id = $1",
@@ -209,7 +219,7 @@ async fn a_parked_open_goal_does_not_get_stuck_when_a_limit_wait_is_active() {
         .unwrap();
     let m = keyed(vec![]);
     let _core = driver(&db, &m);
-    // Wait until at least two passes ran while limit_until is active; it must not be parked.
+    // Wait until at least two passes ran while limit_until is active; it must stay set and unparked.
     let active_passes = "SELECT count(DISTINCT batch) >= 2 FROM talk.reads WHERE kind = 'state'";
     until(
         "driver did not keep checking active limit wait",
@@ -222,6 +232,16 @@ async fn a_parked_open_goal_does_not_get_stuck_when_a_limit_wait_is_active() {
         },
     )
     .await;
+    assert!(
+        q1::<Option<SystemTime>>(
+            &s,
+            "SELECT limit_until FROM goals.goals WHERE goal_id = $1",
+            &[&goal.0],
+        )
+        .await
+        .is_some(),
+        "limit_until must stay set across observed passes while model matches"
+    );
     // Switching model lifts the limit wait on the next pass (limit_holds checks the active model).
     db.lina_core(&["agent", "set", "alpha", "--model", "other-model"]);
     until(
