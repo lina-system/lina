@@ -667,6 +667,12 @@ pub(crate) async fn uncovered(
            AND (t.state = 'dropped' AND t.proof <> '[]'::jsonb OR t.state = 'done' AND t.recheck)
            AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
                            AND newer.needs->>'replaces' = t.n::text)
+           AND NOT EXISTS (SELECT FROM goals.goal_requests q
+                           WHERE q.goal_id = t.goal_id
+                             AND q.task_id = t.task_id
+                             AND q.status = 'withdrawn'
+                             AND q.end_reason = 'explicit_withdrawal'
+                             AND q.end_by = 'person')
          ORDER BY t.n",
             &[&goal.0],
         )

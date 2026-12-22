@@ -962,12 +962,20 @@ async fn direct_turn_answer_and_goal_lifecycle_update_owner_ledger_items() {
 async fn run_failures_block_linked_owner_ledger_and_resume_clears_blocker() {
     let (_db, s) = store("ledger_prod_run_failures").await;
     let (machine, _) = invite_join(&s, "box").await;
+    let review_task = |title: &str| NewTask {
+        done_when: "The output matches the owner's tone and goals.".into(),
+        proof: vec![],
+        ..new_task(title, other())
+    };
     let (goal, conv, tasks) = open_goal(
         &s,
         "alpha",
         "Flaky job",
         "Finish flaky task",
         &[
+            review_task("Review wait 1"),
+            review_task("Review wait 2"),
+            review_task("Review wait 3"),
             new_task("Run flaky job", other()),
             new_task("Run perm job", other()),
         ],
@@ -994,6 +1002,89 @@ async fn run_failures_block_linked_owner_ledger_and_resume_clears_blocker() {
     })
     .await;
 
+    // Three normal session-review waits (`done_when needs review`) must never count as failures.
+    for (i, task) in tasks[..3].iter().enumerate() {
+        let brief = format!("review wait {i}");
+        let cl = shared(&s, async |tx| {
+            goals::run_queue(
+                tx,
+                *task,
+                NewRun {
+                    brief: &brief,
+                    started_by: StartedBy::Plan,
+                    tool: None,
+                },
+            )
+            .await?
+            .expect("review wait run queued");
+            Ok(goals::run_claim(
+                tx,
+                machine,
+                &["claude".into()],
+                &[],
+                Duration::from_secs(600),
+            )
+            .await?
+            .unwrap())
+        })
+        .await;
+        let at = UNIX_EPOCH + Duration::from_secs(1_799_999_000 + (i as u64) * 10);
+        exec(
+            &s,
+            "INSERT INTO goals.artifacts (run_id, name, sha256, bytes) VALUES ($1, 'report.md', '\\x00', 42)",
+            &[&cl.run.0],
+        )
+        .await;
+        assert!(
+            shared(&s, async |tx| {
+                goals::run_end_at(
+                    tx,
+                    cl.run,
+                    cl.claim,
+                    End {
+                        cause: "exit",
+                        exit_code: Some(0),
+                        result: Some(
+                            "result: done\nstands: Ready for review.\nartifacts: report.md\nnext: Review.",
+                        ),
+                        head: None,
+                    },
+                    at,
+                )
+                .await
+            })
+            .await
+        );
+        goals::verify::one_at(
+            &s,
+            &std::env::temp_dir(),
+            cl.run,
+            None,
+            at + goals::REVIEW_WINDOW,
+        )
+        .await
+        .unwrap();
+        let (run_state, run_cause): (String, String) = shared(&s, async |tx| {
+            let r = tx
+                .query_one(
+                    "SELECT state, cause FROM goals.runs WHERE run_id = $1",
+                    &[&cl.run.0],
+                )
+                .await?;
+            Ok((r.get(0), r.get(1)))
+        })
+        .await;
+        assert_eq!(run_state, "unverified", "{run_cause}");
+        assert!(run_cause.contains("needs review"), "{run_cause}");
+    }
+    let after_reviews = shared(&s, async |tx| {
+        ledger::get_owner_request(tx, entry.ledger_id).await
+    })
+    .await
+    .unwrap();
+    assert_eq!(after_reviews.state, LedgerState::Open);
+    assert_eq!(after_reviews.no_progress_count, 0);
+
     // Three identical non-zero exits surface BlockerKind::NoProgress via real run_end + verify::one.
     let mut states = Vec::new();
     for attempt in 0..MAX_NO_PROGRESS_FAILURES {
@@ -1001,7 +1092,7 @@ async fn run_failures_block_linked_owner_ledger_and_resume_clears_blocker() {
         let cl = shared(&s, async |tx| {
             goals::run_queue(
                 tx,
-                tasks[0],
+                tasks[3],
                 NewRun {
                     brief: &brief,
                     started_by: StartedBy::Plan,
@@ -1104,7 +1195,7 @@ async fn run_failures_block_linked_owner_ledger_and_resume_clears_blocker() {
     let cl = shared(&s, async |tx| {
         goals::run_queue(
             tx,
-            tasks[1],
+            tasks[4],
             NewRun {
                 brief: "perm",
                 started_by: StartedBy::Plan,
@@ -1158,15 +1249,17 @@ async fn run_failures_block_linked_owner_ledger_and_resume_clears_blocker() {
 #[tokio::test]
 async fn delegated_goal_hand_back_satisfies_parent_request_and_withdrawal_survives_drop() {
     let (_db, s) = store("ledger_delegated_and_withdraw").await;
+    let mut withdrawn_task = new_task("Withdrawn task", other());
+    withdrawn_task.proof = vec![goals::Proof {
+        kind: goals::ProofKind::File,
+        what: "chart.png".into(),
+    }];
     let (parent, _, parent_tasks) = open_goal(
         &s,
         "alpha",
         "Parent goal",
         "Delegate and trim",
-        &[
-            new_task("Delegated task", other()),
-            new_task("Withdrawn task", other()),
-        ],
+        &[new_task("Delegated task", other()), withdrawn_task],
     )
     .await;
     let (t_delegated, t_withdrawn) = (parent_tasks[0], parent_tasks[1]);
@@ -1192,15 +1285,24 @@ async fn delegated_goal_hand_back_satisfies_parent_request_and_withdrawal_surviv
     })
     .await;
 
-    let (cmp, closed, reqs) = shared(&s, async |tx| {
+    let (cmp, closed, goal_line, reqs) = shared(&s, async |tx| {
         let cmp = ledger::compare_for_end(tx, parent).await?;
         let closed = goals::goal_done(tx, parent, Some("Parent done."), &[], &[]).await?;
+        let goal_line: String = tx
+            .query_one(
+                "SELECT line FROM goals.goals WHERE goal_id = $1",
+                &[&parent.0],
+            )
+            .await?
+            .get(0);
         let reqs = ledger::requests_for_goal(tx, parent).await?;
-        Ok((cmp, closed, reqs))
+        Ok((cmp, closed, goal_line, reqs))
     })
     .await;
     assert!(cmp.ready, "{cmp:?}");
     assert!(closed);
+    // goal::end overwrites the goal line with uncovered proofs when any remain.
+    assert_eq!(goal_line, "Parent done.");
     let delegated_key = format!("task:{}", t_delegated.0);
     let withdrawn_key = format!("task:{}", t_withdrawn.0);
     assert_eq!(cmp.satisfied, vec![delegated_key.clone()]);

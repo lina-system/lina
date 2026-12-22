@@ -626,6 +626,24 @@ const HELD_BACK: &str = "SELECT FROM goals.runs r JOIN goals.tasks t USING (task
 const NOT_HANDED: &str =
     "the core did not record the person's branch on origin at the commit they handed it back at";
 
+fn is_unverified_execution_failure(cause: Option<&str>) -> bool {
+    let Some(c) = cause else { return false };
+    // Never count normal session-review waits ("... needs review ...") as execution failures.
+    if c.contains("needs review") {
+        return false;
+    }
+    [
+        "the run exited with code ",
+        "the run did not exit cleanly",
+        "the run has no exit code",
+        "the run says it is blocked",
+        "RESULT.md is missing or does not parse",
+        "RESULT.md names no files",
+    ]
+    .iter()
+    .any(|needle| c.contains(needle))
+}
+
 /// Every move of a run goes through here. A run that ends with an answer of the person it has not read is not
 /// accepted (lina#1058): the core rejects it, and its follow-up's brief holds the answer. A run of a hand-back the
 /// person still holds never reaches a check or a verdict, whichever way it ends (lina#600): it is cancelled, the branch
@@ -737,7 +755,9 @@ async fn move_run(
     let ledger_failure = match failure {
         Some(Cause::Limit) => None,
         Some(cause) => Some(cause),
-        None if m.enters == State::Unverified => Some(Cause::Other),
+        None if m.enters == State::Unverified && is_unverified_execution_failure(m.cause) => {
+            Some(Cause::Other)
+        }
         None => None,
     };
     if let Some(cause) = ledger_failure
