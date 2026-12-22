@@ -270,9 +270,7 @@ pub fn no_answer_due_at(
 
     for _ in 0..72 {
         if dnd.is_active(candidate, zone_name) {
-            let Some(end) = dnd.ends_at(candidate, zone_name) else {
-                return None;
-            };
+            let end = dnd.ends_at(candidate, zone_name)?;
             if end <= candidate {
                 return None;
             }
