@@ -2,6 +2,7 @@
 //! refusals. Each domain lives in a file under `serve/`.
 
 mod access;
+mod agent_skills;
 mod app;
 mod channels;
 mod decisions;
@@ -369,6 +370,7 @@ pub async fn serve_with_routine_clock(
         .merge(desk::routes())
         .merge(views::routes())
         .merge(access::routes())
+        .merge(agent_skills::routes())
         .merge(devices::routes())
         .merge(forge::routes())
         .route("/events/ticket", post(issue_ticket))

@@ -44,6 +44,21 @@ fn word(can: Can) -> &'static str {
     }
 }
 
+/// Same live grant check as [`granted`], run inside the caller's transaction so transfers stay atomic.
+pub(crate) async fn granted_in(
+    tx: &tokio_postgres::Transaction<'_>,
+    agent: &str,
+    file: &FileRef,
+    born: &str,
+    can: Can,
+) -> Result<bool, tokio_postgres::Error> {
+    let edit = can == Can::Edit;
+    Ok(tx
+        .query_one(MAY, &[&agent, &file.repo, &file.path, &born, &edit])
+        .await?
+        .get(0))
+}
+
 /// Whether an allowance in force lets the agent do this with the file that `born` put at its path.
 pub async fn granted(
     store: &Store,

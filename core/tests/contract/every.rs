@@ -235,6 +235,46 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let picture = "msg_picture_000001";
     picture_message(&store, conv, picture).await;
     let (note, foreign_note) = notebook_entries(&store).await;
+    let alpha_skill = store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let files = [goals::run_skills::SkillFile {
+                path: "SKILL.md".into(),
+                content:
+                    b"---\nname: transfer-check\ndescription: Transfer test.\n---\nRun step.\n"
+                        .to_vec(),
+                executable: false,
+            }];
+            Ok(
+                goals::agent_skills::create_skill(tx, "transfer-check", &files, None, "seed")
+                    .await
+                    .unwrap()
+                    .skill_id,
+            )
+        })
+        .await
+        .unwrap();
+    {
+        let (mut owner_client, owner_conn) =
+            tokio_postgres::connect(&database.owner_dsn(), tokio_postgres::NoTls)
+                .await
+                .unwrap();
+        tokio::spawn(async move {
+            let _ = owner_conn.await;
+        });
+        lina_core::world::responsibilities::assign(
+            &mut owner_client,
+            &lina_core::world::responsibilities::SetRequest {
+                area: "skill-transfer",
+                scope: None,
+                label: Some("Skill Transfer"),
+                keywords: None,
+                agent_id: "beta",
+                make_default: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+    }
     let water = plan(&store, garden, &[task("Water them", None)]).await[0];
     let (site, _) = seed::goal(&store, "alpha", "Show the site").await;
     let serves = plan(&store, site, &[task("Serve it", None)]).await[0];
@@ -618,6 +658,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "GET /agents/{agent}/notebook/{id}" => to(format!("/agents/alpha/notebook/{note}")), to(format!("/agents/alpha/notebook/{foreign_note}"));
         "talk" "POST /talk/files" => with("/talk/files", json!({"sha256": sha, "size": 9_000_000})), with("/talk/files", json!({"sha256": sha, "size": 9}));
         "goals" "POST /goals/search" => with("/goals/search", json!({"query": "milk"})), with("/goals/search", json!({"query": " "}));
+        "goals" "POST /goals/skills/transfer" => with("/goals/skills/transfer", json!({"from_agent": "alpha", "to_agent": "beta", "area": "skill-transfer", "skill_ids": [alpha_skill]})), with("/goals/skills/transfer", json!({"from_agent": "alpha", "to_agent": "beta", "area": "skill-transfer", "skill_ids": [alpha_skill]})).other_device();
         "goals" "POST /goals/shell-runs" => with("/goals/shell-runs", shell_body), with("/goals/shell-runs", shell_bad);
         "goals" "GET /goals/shell-runs/{id}" => to(format!("/goals/shell-runs/{shell_goal}")), to(format!("/goals/shell-runs/{z}"));
         "goals" "GET /goals/items" => to(format!("/goals/items?conversation={conv}")), to("/goals/items?conversation=not-a-uuid");

@@ -2,6 +2,8 @@
 //! constraints, triggers, views, and a migration body run twice or over existing rows. One module for each group of
 //! migrations; every test gets a fresh database of the migrated store.
 
+#[path = "store_rules/agent_skills.rs"]
+mod agent_skills;
 #[path = "store_rules/ask_cache.rs"]
 mod ask_cache;
 #[path = "store_rules/channel_confirmation.rs"]
