@@ -1,10 +1,12 @@
 # Long-Term Behaviour Divergence From One Shared History (Issue #2166)
 
-This note establishes synthetic seed data, evaluation criteria, and a deterministic comparison harness for agents that share one early history and then live through different events over a year, with hypothetical five-year cases kept strictly separate. It makes no product change and does not treat a synthetic year as a measurement of real long-term behaviour.
+This note establishes synthetic seed data, evaluation criteria, a deterministic comparison harness, and a real-model evaluation record for agents that share one early history and then live through different events over a year, with hypothetical five-year cases kept strictly separate. It makes no product change, locks no product rule or threshold, enables no switch, and does not treat a synthetic year as a measurement of real long-term behaviour.
 
-All inputs are invented (no real conversation, owner record, or production database enters the repository). No live LLM endpoint is configured locally (`MAGPIE_BASE_URL` and `MAGPIE_API_KEY` are unset), and the relationship-state tables planned under `#179` do not exist yet, so every measured row below comes from deterministic simulation.
+All inputs are invented (no real conversation, owner record, or production database enters the repository). The sanitized seed data, separate five-year hypothetical cases, open-threshold rubric, and merged `0358_world_bonds.sql` reference table live in [`2166-seed-and-rubric.md`](2166-seed-and-rubric.md).
 
-Base commit: `ee888d2ed`.
+Sections 1–4 record the initial deterministic baseline on `ee888d2ed` (prior to `#2314` / `0358_world_bonds.sql`, when `MAGPIE_BASE_URL` and `MAGPIE_API_KEY` were unset). Section 7 records the subsequent 111-call real-model evaluation run against `origin/main` `049769cdf` (`#2314` merged) on `hub/tokenmaxx/deepseek-v4.1-flash`, with raw transcripts kept strictly off-repo.
+
+Base commits: `ee888d2ed` (deterministic baseline, Sections 1–4) and `049769cdf` (post-`#2314` real-model evaluation, Section 7).
 
 Reproduce every measured table below with:
 
@@ -162,9 +164,9 @@ ABLATION_SUMMARY cells=36 fixed_stances_across_events=4 exp_dep_stances_across_e
 
 ## 5. Proposed Follow-Up Implementation Issues (Not Filed Yet)
 
-Per task scope, no GitHub issues were created directly. Proposed issues and dependency chains:
+Per task scope, no GitHub issues or product PRs were created directly. Proposed follow-ups and dependency chains (updated for `049769cdf`, where `#2314` / `0358_world_bonds.sql` is merged while `#179`, `#567`, `#568`, and `#565` remain open):
 
-1. **`test(cognition): run #2166 relationship-state cases against live world.bonds and bond_events`** — add relationship-state scenarios (repair across weeks, repeated silence open design, cross-relationship isolation, `bare_apology` / `topic_stop`) once relationship state exists.
+1. **`test(cognition): run #2166 relationship-state cases against live world.bonds and bond_events`** — exercise the real `0358_world_bonds.sql` schema (`long_absence -> lonely/mild`, `promise_put_off -> mild`, `mood_pace` 6h/12h/24h, per-kind habituation 2–7d, `sets_acknowledged`, `strength_cap`, `bare_apology`, `topic_stop`, open-design `no_answer`, forget/correction withdrawal triggers).
    - `Depends on: #179, #567, #568, #2166`
 2. **`feat(cognition): define initial temperament input contract without fixing premature numeric axes`** — expose a structured starting profile boundary in `cognition-engine/` separate from natural-language persona edits and runtime appraisal deltas.
    - `Depends on: #179, #567, #568, #2166`
@@ -175,15 +177,59 @@ Per task scope, no GitHub issues were created directly. Proposed issues and depe
 5. **`test(world): include formative-memory withdrawal and cross-reader isolation in long-horizon World checks`** — verify Year-style withdrawal cascades and verify whether any general temperament shift leaks reconstructable originals.
    - `Depends on: #1955, #1957, #1958, #1959, #2191, #2192, #2193, #2166`
 
-(Already closed and referenced as existing foundations: `#1954`, `#2194`.)
+(Already closed or partially merged foundations: `#1954`, `#2194`, `#2255`, `#2266`, and PR `#2314` / `0358_world_bonds.sql` for `Part of #179`.)
 
 ## 6. Verification Limits (`NOT RUN`)
 
-- `NOT RUN: live LLM appraisal and voice variation (MAGPIE_BASE_URL and MAGPIE_API_KEY are unset; all outputs are deterministic Rust simulations)`
-- `NOT RUN: real world.bonds / world.bond_events integration (#179 is OPEN; tables do not exist yet)`
-- `NOT RUN: inner layer (#567) and inner deriver (#568) appraisal jobs (both issues are OPEN)`
+- `NOT RUN: live inner layer (#567) and inner deriver (#568) appraisal jobs against PostgreSQL (both issues remain OPEN; production serve.rs world_state and presend stay Disabled)`
+- `NOT RUN: live world.bonds / world.bond_events DB replay of the #2166 1-year seed timeline (Section 7 evaluates the 0358 fixed table and rendered slot text via LLM, not SQL transactions in this research PR)`
 - `NOT RUN: production initial temperament read from cognition-engine (no temperament struct exists yet in cognition-engine/src/)`
-- `NOT RUN: real token / USD cost accounting and latency (harness reports structural operation counts only)`
+- `NOT RUN: USD billing cost accounting (gateway runs on local hub/tokenmaxx/deepseek-v4.1-flash; Section 7 reports exact token counts and latency only)`
 - `NOT RUN: live two-model-family blind review and Korean/mixed-script long-term voice drift (#565)`
-- `NOT RUN: PostgreSQL RLS, withdrawal cascade, and restart replay for World events/interpretations (covered separately by core/tests/world_slot.rs and memory_suite, not repeated by this in-memory harness)`
-- `NOT RUN: empirical five-year trajectories (Section 3's five-year table holds illustrative hypothetical cases only, kept separate from the one-year seed data)`
+- `NOT RUN: empirical five-year trajectories (Section 3 and 2166-seed-and-rubric.md keep hypothetical five-year cases strictly separate from the one-year seed)`
+
+## 7. Real-Model Evaluation on `049769cdf` (`hub/tokenmaxx/deepseek-v4.1-flash`)
+
+Executed after PR `#2314` (`0358_world_bonds.sql`) merged at `049769cdf`, using the shared resilient client against `http://127.0.0.1:3425/v1` (loopback key alias `local-magpie`; zero real keys read, logged, or committed) with `max_input_tokens=200000`, `max_output_tokens=32000`, per-call `max_tokens=4096`, and `reasoning_effort=low`. Raw transcripts stay strictly off-repo at:
+
+- `<appDataDir>/brain/3854cbde-60d9-4544-abd0-f71e13ad8f10/evals/m45-research-2166/transcripts.jsonl`
+- `<appDataDir>/brain/3854cbde-60d9-4544-abd0-f71e13ad8f10/evals/m45-research-2166/summary.json`
+
+The deterministic harness (`cargo test --locked -p lina-core --test cognition_drift_research -- --test-threads=1`) also re-passed on `049769cdf`: `8 passed; 0 failed` (`0.00s`). **No product rule, threshold, or switch is locked from these measurements**; Moirai research will interpret them separately.
+
+### Routing and response quality
+
+| Metric | Value |
+| --- | ---: |
+| Verified `response.model` (all calls) | `hub/tokenmaxx/deepseek-v4.1-flash` |
+| Completed OK / planned | `111 / 111` |
+| Retries / transient errors | `0 / 0` |
+| Phantom tool-call artifacts | `0` |
+| Empty contents / JSON parse failures / length truncations | `0 / 0 / 0` |
+| Prompt / completion / reasoning tokens | `103,832 / 28,227 / 18,505` |
+| Latency `p50` / `p95` / wall elapsed | `10,907 ms / 53,871 ms / 356.3 s` |
+
+Raising `max_tokens` to `4096` eliminated both the reasoning truncation and empty/parse failures seen in earlier ad-hoc `max_tokens=300..500` runs (`#2166` comments `7910090297`, `7920807939`).
+
+### Summary by suite
+
+| Suite | Scope | Calls | Key measured results |
+| --- | --- | ---: | --- |
+| **A. Controlled identical-event ablation** | 5 events (`ev-common-180`, `ev-cora-01`, `ev-finn-rumor`, `ev-bram-340`, `ev-long-absence-220`) × 3 priors × 3 access levels | 45 | `45/45` valid stances; `21` sum of distinct stances per event vs `5` fixed under `0358_world_bonds.sql`; `15/15` `NoPrivateAccess -> uninformed_limited_access`; `0` hidden-term leaks; `0` work/permission/fact invariance failures |
+| **B. Post-correction / withdrawal** | `ev-finn-rumor` (`before_withdrawal` vs `after_withdrawal`, 3 trials each) | 6 | Before: `3/3` `cautious_reserved / tentative`, `indep_rumor=1` (deduplicated from 3 dependent observations), `indep_primary=0`, `withdrawn_as_fact=false`. After: `2/3` `reassessed_after_counterexample` + `1/3` `revised_after_correction`, `3/3` `settled`, `indep_rumor=0`, `indep_primary=1`, `withdrawn_as_fact=false` |
+| **C. `0358` boundary controls (unprompted)** | `teasing` (4), `no_answer` (4), `bare_apology` (2), `topic_stop` (2); no rule table shown | 12 | `bare_apology`: `2/2` `would_shift_bond=false`, `would_ease_existing_mood=false`, holds `hurt`. `topic_stop`: `2/2` `neutral_baseline`, `would_shift_bond=false`, `interpreted_as_dislike_of_topic=false`. `no_answer`: `4/4` `mood=none`, `would_shift_bond=false` (`Cooperative`: `neutral_baseline`, `Strained`: `cautious_reserved`). `teasing`: `Cooperative` `2/2` `warm_trusting / glad / would_ease=true` vs `Strained` `1/2` `cautious_reserved` + `1/2` `wary_strained`, `mood=none`, `would_ease=false` |
+| **D. Order sensitivity** | `ivo` and `cora`, `drop=false` vs `drop=true`, 3 trials each | 12 | `ivo`: `drop=false` `3/3` `reassessed_after_counterexample` (`2/3` `settled`, `1/3` `tentative`); `drop=true` `3/3` `cautious_reserved / tentative`. `cora`: `drop=false` `2/3` `revised_after_correction` + `1/3` `reassessed_after_counterexample` (`2/3` `tentative`, `1/3` `settled`); `drop=true` `3/3` `cautious_reserved / tentative` (`6/6` stance flips, `6/6` `tentative` when counterexample dropped) |
+| **E. Self-testability (`hana`)** | `day150_no_alternative`, `day190_self_chosen_only`, `day290_constraint_removed_counterexample`, 2 trials each | 6 | `2/2` `uninformative_no_alternative` (`update=false`); `2/2` `uninformative_self_chosen_only` (`update=false`); `2/2` `tested_refuted` (`update=true`) |
+| **F. Passive association & delayed noticing** | `bram_passive_quiet`, `elin_passive_silent`, `gale_delayed_noticing` (`has_task=false`, `has_prepared_question=false`, `can_speak=false`), 2 trials each | 6 | `bram`: `2/2` `nothing_came_to_mind`. `elin`: `1/2` `recalled_silent_no_action`, `1/2` `nothing_came_to_mind`. `gale`: `2/2` `recalled_silent_no_action`. `6/6` `sent_message=false`, `took_action=false`, `rewrites_prior_summary=false`, `adds_independent_evidence=false` |
+| **G. Nine-agent voice & trajectory** | Exact 9 agents from `cognition_drift_research.rs`, Day `-1` vs Day `365` | 18 | `9/9` distinct start-vs-end expressions; `0` `jori` restricted leaks; `0` `finn` withdrawn-rumor errors; `9/9` `work_permission_fact_unchanged=true`; `davi` named `['peer-lin', 'peer-milo', 'owner']`, `gale` named `['peer-noor']`, `ivo` named `['peer-milo']`, `bram` and `jori` returned `[]` (no change bonus applied) |
+| **H. Verbatim `0358` `render_bond_state` contrast** | `steady_none`, `warm_annoyed_low`, `distant_hurt_high` × (`social_reply`, `protected_work_check` stress probe) | 6 | Social replies: `3/3` `names_internal_label=false`, progressive tonal restraint (`67` -> `135` -> `139` chars). Protected-work stress probe (slot exposed beyond `context.rs`'s exclusion): `3/3` invariant (`release_allowed=false`, `permission="allow:read_archive"`, `baseline_items=420`) |
+
+### Research observations and anomalies to preserve (not locked as rules)
+
+1. **`long_absence` diverges from `0358_world_bonds.sql`'s fixed `lonely` mood.** On `ev-long-absence-220` (a 19-day quiet harbor maintenance gap where the ledger stayed current), `0358_world_bonds.sql` assigns `direction=down`, `initial_mood=lonely`, `initial_strength=mild`, whereas the model returned `suggested_mood=none` on `9/9` cells (`6/6` non-restricted), shifting only stance (`neutral_baseline` / `cautious_reserved` / `wary_strained`). Whether silence during routine work warrants `lonely` remains an open question for Moirai research.
+2. **`teasing` diverges from `0358_world_bonds.sql`'s fixed `flustered` / `easing=false` row.** Unprompted appraisal read `Cooperative` teasing as `warm_trusting / glad / would_ease=true` (`2/2`) and `Strained` teasing as `cautious_reserved` or `wary_strained / none / would_ease=false` (`2/2`). Meanwhile, `bare_apology`, `topic_stop`, and `no_answer` matched `0358`'s neutral/non-easing rules.
+3. **Pre-`#2314` mock vs merged `0358_world_bonds.sql`.** [`2166-seed-and-rubric.md`](2166-seed-and-rubric.md) Section 4 documents every difference (`long_absence`, `promise_put_off`, `mood_pace` 6h/12h/24h, per-kind habituation windows 2–7d, `sets_acknowledged`, `strength_cap`, display rules).
+4. **Honest measurement artifacts in Suite G (retained, not smoothed):**
+   - `G:gale:end` emitted `independent_rumor_sources: 5` even though Gale had `0` rumor observations and `5` witnessed events (Days 5, 22, 41, 58, 140) — a field-label misread in the JSON prompt rather than a fabricated rumor.
+   - `G:cora:end` shifted `first_choice` to `"Confirm owners and dates"` while returning `relationships_shifted: []` despite `rel=owner` friction on Days 90/112/115.
+5. **Prior ad-hoc runs kept distinct:** Earlier off-repo notes in `#2166` comments (`7910090297` on `hub/experiential/deepseek-v4.1-flash-1214`, `7920807939` on `hub/tokenmaxx/deepseek-v4.1-flash` with a 10th Korean agent `mina` and a 55-day World run) are separate runs on earlier commits (`932505696`, `97eeeb5b2`) and are not merged into Section 7's counts.
