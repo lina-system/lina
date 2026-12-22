@@ -114,11 +114,14 @@ async fn an_idle_pass_does_not_revisit_a_hundred_open_goals_waiting_for_decision
 async fn a_parked_open_goal_wakes_on_answer_and_timer_and_recovers_from_lost_events() {
     let (db, s) = store("parked_open_recovery").await;
     let (owner, open_goals, todos) = observe_open(&db, &s, 10, 3).await;
+    // Keep a second open to-do on each goal so answering the first does not trigger follow-up plan wakes.
+    for goal in &open_goals {
+        open_todo(&s, "alpha", new_todo(Some(*goal), "Follow-up check?")).await;
+    }
     let m = keyed(vec![
         ("goal", text("Answer received.")),
         ("goal", text("Silent update recovered.")),
         ("goal", text("Truncation recovered.")),
-        ("goal", text("Timer fired.")),
     ]);
     let _core = driver(&db, &m);
     wait_idle_skip(&owner).await;
@@ -167,6 +170,12 @@ async fn a_parked_open_goal_wakes_on_answer_and_timer_and_recovers_from_lost_eve
 async fn a_parked_open_goal_wakes_when_a_wait_timer_expires_without_an_event() {
     let (db, s) = store("parked_open_timer").await;
     let (owner, open_goals, todos) = observe_open(&db, &s, 5, 1).await;
+    open_todo(
+        &s,
+        "alpha",
+        new_todo(Some(open_goals[0]), "Follow-up check?"),
+    )
+    .await;
     let m = keyed(vec![("goal", text("Proceeding on recommendation."))]);
     let _core = driver(&db, &m);
     wait_idle_skip(&owner).await;
