@@ -88,7 +88,7 @@ static BRANCH: LazyLock<Regex> = LazyLock::new(|| {
     let patterns = [
         r"(?-u:\b)refs/heads/[A-Za-z0-9._/-]+",
         r"(?-u:\b)origin/[A-Za-z0-9._/-]+",
-        r"(?-u:\b)(?:feat|fix|chore|refactor|hotfix|bugfix|swarm)/[a-z0-9._-]*[-_0-9][a-z0-9._/-]*",
+        r"(?-u:\b)(?:feat|fix|chore|refactor|hotfix|bugfix|swarm)/[A-Za-z0-9._/-]+",
     ];
     Regex::new(&patterns.join("|")).unwrap()
 });
@@ -595,6 +595,8 @@ mod tests {
                 RefKind::Branch,
                 "feat/1768-no-internal-refs",
             ),
+            ("Review feat/login", RefKind::Branch, "feat/login"),
+            ("Review fix/checkout", RefKind::Branch, "fix/checkout"),
             (
                 "Compare against origin/main",
                 RefKind::Branch,
