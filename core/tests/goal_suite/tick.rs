@@ -5142,3 +5142,46 @@ async fn late_monitor_reading_records_deadline_expired_and_preserves_promised_re
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn cancelling_waiting_follow_up_with_external_wait_clears_wait_and_removes() {
+    use lina_core::scheduler::{self, RoutineKind};
+
+    let (_db, s) = store("tick_cancel_wait_fu").await;
+    let start = instant("2030-01-01T08:00:00Z");
+    let due = instant("2030-01-01T12:00:00Z");
+    let fu_id = set(
+        &s,
+        "fu-with-wait",
+        RoutineChange {
+            kind: Some(RoutineKind::FollowUp),
+            zone: Some("UTC"),
+            prompt: Some("Check back"),
+            at: Some(due),
+            ..Default::default()
+        },
+        start,
+    )
+    .await;
+
+    let kept = shared(&s, async |tx| {
+        scheduler::record_external_wait(tx, &alpha(), fu_id, Some("Waiting on partner")).await
+    })
+    .await;
+    assert_eq!(kept, Some(due));
+
+    let cancelled = shared(&s, async |tx| {
+        scheduler::cancel_waiting_follow_up(tx, fu_id).await
+    })
+    .await;
+    assert!(cancelled);
+
+    let (state, wait_reason): (String, Option<String>) = row2(
+        &s,
+        "SELECT state, external_wait_reason FROM public.routines WHERE routine_id = $1",
+        &[&fu_id.0],
+    )
+    .await;
+    assert_eq!(state, "removed");
+    assert!(wait_reason.is_none());
+}

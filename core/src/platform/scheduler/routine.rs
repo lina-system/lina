@@ -170,7 +170,8 @@ const FOLLOW_UPS_BY_IDS: &str =
     FROM public.routines
     WHERE routine_id = ANY($1::uuid[]) AND kind = 'follow_up'";
 const CANCEL_WAITING_FOLLOW_UP: &str = "UPDATE public.routines
-    SET state = 'removed', routine_revision = routine_revision + 1, state_at = now()
+    SET state = 'removed', routine_revision = routine_revision + 1, state_at = now(),
+        external_wait_reason = NULL
     WHERE routine_id = $1 AND kind = 'follow_up' AND state = 'waiting'
     RETURNING follow_up_target_kind, routine_revision";
 const FOLLOW_UP_GATE: &str = "SELECT r.state, r.follow_up_decision, r.routine_revision,
