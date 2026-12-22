@@ -804,9 +804,9 @@ async fn initial_request_and_plan_sync_block_omitted_and_deleted_then_close_owne
             &[],
         )
         .await?;
-        // Pass is_change = true to verify an owner-attributed first plan still binds `initial`.
-        ledger::sync_added_task(tx, goal, added[0], "Draft report", true).await?;
-        ledger::sync_added_task(tx, goal, added[1], "Verify numbers", false).await?;
+        // Pass an owner message id to verify an owner-attributed first plan still binds `initial`.
+        ledger::sync_added_task(tx, goal, added[0], "Draft report", Some(70)).await?;
+        ledger::sync_added_task(tx, goal, added[1], "Verify numbers", None).await?;
         Ok((added[0], added[1]))
     })
     .await;
@@ -1328,8 +1328,8 @@ async fn delegated_goal_hand_back_satisfies_parent_request_and_withdrawal_surviv
             &[&child.0, &t_delegated.0],
         )
         .await?;
-        ledger::sync_added_task(tx, parent, t_delegated, "Delegated task", false).await?;
-        ledger::sync_added_task(tx, parent, t_withdrawn, "Withdrawn task", false).await?;
+        ledger::sync_added_task(tx, parent, t_delegated, "Delegated task", None).await?;
+        ledger::sync_added_task(tx, parent, t_withdrawn, "Withdrawn task", None).await?;
         // Completing the child goal marks the parent task done via HAND_BACK with no direct run.
         assert!(goals::goal_done(tx, child, Some("Child done."), &[], &[]).await?);
         // Validated owner withdrawal before drop preserves explicit_withdrawal instead of task_deleted.
@@ -1481,7 +1481,8 @@ async fn attached_intake_requirement_blocks_omission_and_undo_done_restores_ledg
     let task_id = shared(&s, async |tx| {
         let added =
             goals::plan_change(tx, goal, &[new_task("Appendix table", other())], &[]).await?;
-        let bound = ledger::sync_added_task(tx, goal, added[0], "Appendix table", true).await?;
+        let bound =
+            ledger::sync_added_task(tx, goal, added[0], "Appendix table", Some(300)).await?;
         assert_eq!(bound.req_key, attached_key);
         assert_eq!(bound.status, RequestStatus::Planned);
         Ok(added[0])
@@ -1500,13 +1501,22 @@ async fn attached_intake_requirement_blocks_omission_and_undo_done_restores_ledg
     assert_eq!(satisfied.status, RequestStatus::Satisfied);
     assert!(satisfied.evidence_valid);
 
-    // An attached withdrawal message is reconciled by `withdraw_request_for_task` without
-    // consuming an earlier unrelated attached requirement.
+    // Withdrawing two tasks citing owner message 302 reconciles ONLY message 302's row
+    // (idempotently) and never consumes an earlier unrelated requirement citing message 301.
     let (extra_keep, extra_withdraw, extra_task) = shared(&s, async |tx| {
-        let added =
-            goals::plan_change(tx, goal, &[new_task("Chart to drop", other())], &[]).await?;
-        let extra_task = added[0];
-        ledger::sync_added_task(tx, goal, extra_task, "Chart to drop", false).await?;
+        let added = goals::plan_change(
+            tx,
+            goal,
+            &[
+                new_task("Chart to drop 1", other()),
+                new_task("Chart to drop 2", other()),
+            ],
+            &[],
+        )
+        .await?;
+        let (extra_task_1, extra_task_2) = (added[0], added[1]);
+        ledger::sync_added_task(tx, goal, extra_task_1, "Chart to drop 1", None).await?;
+        ledger::sync_added_task(tx, goal, extra_task_2, "Chart to drop 2", None).await?;
         let extra_keep = format!("intake:{}", Uuid::new_v4());
         ledger::register_request(
             tx,
@@ -1530,15 +1540,20 @@ async fn attached_intake_requirement_blocks_omission_and_undo_done_restores_ledg
                 ledger_id: Some(owner_entry.ledger_id),
                 req_key: &extra_withdraw,
                 origin: RequestOrigin::Change,
-                summary: "Withdraw chart",
+                summary: "Withdraw both charts",
                 task_id: None,
                 owner_message_id: Some(302),
-                next_action: Some("withdraw chart"),
+                next_action: Some("withdraw charts"),
             },
         )
         .await?;
-        assert!(ledger::withdraw_request_for_task(tx, goal, extra_task, 302, "skip chart").await?);
-        Ok((extra_keep, extra_withdraw, extra_task))
+        assert!(
+            ledger::withdraw_request_for_task(tx, goal, extra_task_1, 302, "skip chart 1").await?
+        );
+        assert!(
+            ledger::withdraw_request_for_task(tx, goal, extra_task_2, 302, "skip chart 2").await?
+        );
+        Ok((extra_keep, extra_withdraw, extra_task_1))
     })
     .await;
     let after_reconcile = shared(&s, async |tx| ledger::requests_for_goal(tx, goal).await).await;

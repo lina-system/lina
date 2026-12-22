@@ -597,14 +597,8 @@ async fn change(
         })?;
     for (task, id) in add.iter().zip(&added) {
         if task.needs.replaces.is_none() {
-            goals::ledger::sync_added_task(
-                tx,
-                goal.id,
-                *id,
-                &task.title,
-                task.needs.instruction.is_some(),
-            )
-            .await?;
+            goals::ledger::sync_added_task(tx, goal.id, *id, &task.title, task.needs.instruction)
+                .await?;
         }
     }
     let mut cards = HashMap::new();

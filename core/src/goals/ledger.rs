@@ -1035,13 +1035,13 @@ pub async fn register_initial_goal_request(
 }
 
 /// Records a newly planned non-replacement task in `goals.goal_requests`, binding the goal's
-/// unbound `initial` row first when present.
+/// unbound `initial` row first, or an unbound attached change row matching `owner_message_id`.
 pub async fn sync_added_task(
     tx: &Transaction<'_>,
     goal: GoalId,
     task_id: TaskId,
     summary: &str,
-    is_change: bool,
+    owner_message_id: Option<i64>,
 ) -> Result<GoalRequest, StoreError> {
     let ledger_id: Option<Uuid> = tx
         .query_opt(
@@ -1056,11 +1056,19 @@ pub async fn sync_added_task(
         .query_opt(
             "SELECT request_id FROM goals.goal_requests
              WHERE goal_id = $1
-               AND (req_key = 'initial' OR (origin = 'change' AND req_key LIKE 'intake:%'))
+               AND (
+                   req_key = 'initial'
+                   OR (
+                       origin = 'change'
+                       AND req_key LIKE 'intake:%'
+                       AND $2::bigint IS NOT NULL
+                       AND owner_message_id = $2
+                   )
+               )
                AND status = 'open' AND task_id IS NULL
              ORDER BY (req_key <> 'initial'), created_at, request_id
              LIMIT 1 FOR UPDATE",
-            &[&goal.0],
+            &[&goal.0, &owner_message_id],
         )
         .await?
     {
@@ -1084,7 +1092,7 @@ pub async fn sync_added_task(
         )
         .await?
         .get(0);
-    let origin = if is_change {
+    let origin = if owner_message_id.is_some() {
         RequestOrigin::Change
     } else if !has_any {
         RequestOrigin::Initial
@@ -1105,7 +1113,7 @@ pub async fn sync_added_task(
                 summary
             },
             task_id: Some(task_id),
-            owner_message_id: None,
+            owner_message_id,
             next_action: Some(&next),
         },
     )
@@ -1359,9 +1367,9 @@ pub(super) async fn sync_replacement_for_task(
     )
     .await?;
     if let Some(ref new_req) = replaced
-        && owner_message_id.is_some()
+        && let Some(msg) = owner_message_id
     {
-        // Reconcile the latest unbound attached change row when an owner-cited replacement handles it.
+        // Reconcile only attached change rows tied to the exact cited owner message (idempotent).
         tx.execute(
             "UPDATE goals.goal_requests
              SET status = 'replaced',
@@ -1369,17 +1377,13 @@ pub(super) async fn sync_replacement_for_task(
                  evidence_valid = false,
                  next_action = NULL,
                  updated_at = now()
-             WHERE request_id = (
-                 SELECT request_id FROM goals.goal_requests
-                 WHERE goal_id = $1
-                   AND origin = 'change'
-                   AND req_key LIKE 'intake:%'
-                   AND status = 'open'
-                   AND task_id IS NULL
-                 ORDER BY created_at DESC, request_id DESC
-                 LIMIT 1
-             )",
-            &[&goal.0, &new_req.request_id],
+             WHERE goal_id = $1
+               AND origin = 'change'
+               AND req_key LIKE 'intake:%'
+               AND status = 'open'
+               AND task_id IS NULL
+               AND owner_message_id = $3",
+            &[&goal.0, &new_req.request_id, &msg],
         )
         .await?;
     }
@@ -1414,7 +1418,7 @@ pub async fn withdraw_request_for_task(
         )
         .await?;
     if updated > 0 {
-        // Reconcile the latest unbound attached withdrawal message so it cannot block closure.
+        // Reconcile only attached withdrawal rows tied to the exact cited owner message (idempotent).
         tx.execute(
             "UPDATE goals.goal_requests
              SET status = 'withdrawn',
@@ -1425,16 +1429,12 @@ pub async fn withdraw_request_for_task(
                  evidence_valid = false,
                  next_action = NULL,
                  updated_at = now()
-             WHERE request_id = (
-                 SELECT request_id FROM goals.goal_requests
-                 WHERE goal_id = $1
-                   AND origin = 'change'
-                   AND req_key LIKE 'intake:%'
-                   AND status = 'open'
-                   AND task_id IS NULL
-                 ORDER BY created_at DESC, request_id DESC
-                 LIMIT 1
-             )",
+             WHERE goal_id = $1
+               AND origin = 'change'
+               AND req_key LIKE 'intake:%'
+               AND status = 'open'
+               AND task_id IS NULL
+               AND owner_message_id = $2",
             &[&goal.0, &owner_message_id, &note],
         )
         .await?;

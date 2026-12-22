@@ -496,7 +496,7 @@ async fn add_shell_run(State(app): AppState, _device: Device, body: Bytes) -> Re
             let task_title = task.title.clone();
             let added = goals::plan_change(tx, goal, &[task], &[]).await?;
             if let Some(task_id) = added.first() {
-                goals::ledger::sync_added_task(tx, goal, *task_id, &task_title, false).await?;
+                goals::ledger::sync_added_task(tx, goal, *task_id, &task_title, None).await?;
             }
             let run = goals::standalone_shell_run(tx, goal)
                 .await?

@@ -1745,27 +1745,10 @@ pub(crate) async fn commit_prepared_with_steers(
                             summary,
                         )
                         .await?;
-                    } else if route == Route::AttachGoal {
-                        let req_key = format!("intake:{}", stored.decision.decision_id);
-                        goals::ledger::register_request(
-                            tx,
-                            GoalId(gid),
-                            goals::NewGoalRequest {
-                                ledger_id: Some(ledger.ledger_id),
-                                req_key: &req_key,
-                                origin: goals::RequestOrigin::Change,
-                                summary: if summary.trim().is_empty() {
-                                    "Fulfill attached owner requirement"
-                                } else {
-                                    summary
-                                },
-                                task_id: None,
-                                owner_message_id: None,
-                                next_action: Some("plan or confirm attached owner requirement"),
-                            },
-                        )
-                        .await?;
                     }
+                    // `Route::AttachGoal` also carries status questions, acknowledgements, withdrawals,
+                    // and corrections; keep it in `goals.request_ledger` (linked to the goal above)
+                    // rather than creating an unbound work obligation for every thread message.
                 }
             }
             if let Some((agent_chat_conv, agent_chat_uid, _, thread)) = agent_meta {
