@@ -402,6 +402,9 @@ fn arguments(tool: &str) -> Value {
         "agent_skill" => json!({"action": "list"}),
         "ask" => json!({"question": "What notes are saved?"}),
         "calculate" => super::calculation_args(),
+        "check_review" => {
+            json!({"check": "00000000-0000-0000-0000-000000000000", "outcome": "unclear", "evidence_source": 1})
+        }
         "clarify" => {
             json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "The room is free on Monday."})
         }
@@ -457,7 +460,10 @@ async fn each_host_tool_answers_through_the_boundary() {
         json!({"command": "ls"}),
     ));
 
-    c.post(&awaiting(&Value::Array(calls))).await;
+    // Send in batches so the combined tool-call script stays under the talk route's body limit.
+    for chunk in calls.chunks(16) {
+        c.post(&awaiting(&Value::Array(chunk.to_vec()))).await;
+    }
 
     for tool in &tools {
         let a = c.answer(&format!("h-{tool}"));
