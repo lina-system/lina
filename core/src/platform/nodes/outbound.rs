@@ -30,6 +30,9 @@ pub struct Outbound {
     /// The hosts the run's kit declared, each a name as [`declared`] reads it.
     #[serde(default)]
     pub hosts: Vec<String>,
+    /// Write operations declared by a pinned private kit; omitted for bundled kits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writes: Option<Vec<kits::Write>>,
 }
 
 /// One place a request goes: its scheme, its host in the canonical form the URL parser writes, and its port.
@@ -224,6 +227,7 @@ pub struct Sends {
     model: Option<Origin>,
     files: Option<Origin>,
     declared: Vec<Origin>,
+    writes: Option<Vec<kits::Write>>,
 }
 
 impl Sends {
@@ -251,6 +255,7 @@ impl Sends {
             model,
             files,
             declared,
+            writes: given.writes.clone(),
         })
     }
 
@@ -283,7 +288,11 @@ impl Sends {
         let send = sends(method, body);
         match self.destination(to, send || read_carries_data(target, headers)) {
             Verdict::Listed if !send => Verdict::Read,
-            Verdict::Listed if !self.own(to) => kit_write(to, method, target, headers),
+            Verdict::Listed if !self.own(to) => match &self.writes {
+                // Honor the pinned private kit's own write declarations without borrowing bundled kit rights.
+                Some(writes) => declared_write(writes, method, target, headers),
+                None => kit_write(to, method, target, headers),
+            },
             verdict => verdict,
         }
     }
@@ -300,8 +309,6 @@ fn kit_write_in(
     target: &str,
     headers: &[(&str, &str)],
 ) -> Verdict {
-    use kits::Write;
-
     // The claim names hosts. Never combine rights when more than one kit names a host.
     let mut kits = bundled
         .iter()
@@ -309,7 +316,21 @@ fn kit_write_in(
     let Some(kit) = kits.next() else {
         return Verdict::Unsupported;
     };
-    if kits.next().is_some() || method != "POST" {
+    if kits.next().is_some() {
+        return Verdict::Unsupported;
+    }
+    declared_write(&kit.writes, method, target, headers)
+}
+
+fn declared_write(
+    writes: &[kits::Write],
+    method: &str,
+    target: &str,
+    headers: &[(&str, &str)],
+) -> Verdict {
+    use kits::Write;
+
+    if method != "POST" {
         return Verdict::Unsupported;
     }
     let mut host = false;
@@ -326,10 +347,10 @@ fn kit_write_in(
         }
     }
     match target {
-        "/upload" if kit.writes.contains(&Write::Upload) => Verdict::Listed,
-        "/mail" if kit.writes.contains(&Write::MailSend) => Verdict::Act("mail_send"),
-        "/messages" if kit.writes.contains(&Write::MessageSend) => Verdict::Act("message_send"),
-        "/orders" if kit.writes.contains(&Write::OrderPlace) => Verdict::Act("order_place"),
+        "/upload" if writes.contains(&Write::Upload) => Verdict::Listed,
+        "/mail" if writes.contains(&Write::MailSend) => Verdict::Act("mail_send"),
+        "/messages" if writes.contains(&Write::MessageSend) => Verdict::Act("message_send"),
+        "/orders" if writes.contains(&Write::OrderPlace) => Verdict::Act("order_place"),
         _ => Verdict::Unsupported,
     }
 }
@@ -344,6 +365,7 @@ mod tests {
             model: Some("http://127.0.0.1:3425/v1".into()),
             files: Some("http://127.0.0.1:9000".into()),
             hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
+            writes: None,
         };
         Sends::new("https://core.example.net", &given).unwrap()
     }
@@ -372,13 +394,13 @@ mod tests {
 
     #[test]
     fn one_host_that_is_no_name_refuses_the_whole_list() {
-        let given = Outbound { model: Some("http://127.0.0.1:3425".into()), files: None, hosts: vec!["api.example.com".into(), "*.example.com".into()] };
+        let given = Outbound { model: Some("http://127.0.0.1:3425".into()), files: None, hosts: vec!["api.example.com".into(), "*.example.com".into()], writes: None };
         assert_eq!(Sends::new("https://core.example.net", &given).unwrap_err(), Unheld::Declared("*.example.com".into()));
-        let given = Outbound { model: Some("file:///model".into()), files: None, hosts: Vec::new() };
+        let given = Outbound { model: Some("file:///model".into()), files: None, hosts: Vec::new(), writes: None };
         assert_eq!(Sends::new("https://core.example.net", &given).unwrap_err(), Unheld::Address("model gateway's"));
-        let given = Outbound { model: None, files: Some("file:///bucket".into()), hosts: Vec::new() };
+        let given = Outbound { model: None, files: Some("file:///bucket".into()), hosts: Vec::new(), writes: None };
         assert_eq!(Sends::new("https://core.example.net", &given).unwrap_err(), Unheld::Address("large-file store's"));
-        let given = Outbound { model: None, files: None, hosts: Vec::new() };
+        let given = Outbound { model: None, files: None, hosts: Vec::new(), writes: None };
         assert!(Sends::new("https://core.example.net", &given).is_ok());
     }
 
@@ -514,5 +536,49 @@ mod tests {
             sends.verdict_request(&Origin::asked(true, "other.synth.example").unwrap(), "POST", true, "/upload", &headers),
             Verdict::Ask
         );
+    }
+
+    #[test]
+    fn private_kit_writes_apply_only_to_its_declared_hosts_without_borrowing_bundled_rights() {
+        let to = Origin::asked(true, "api.private.example").unwrap();
+        let headers = [("Host", "api.private.example"), ("Content-Length", "12")];
+        let private_upload = Sends::new(
+            "https://core.example.net",
+            &Outbound {
+                hosts: vec!["api.private.example".into()],
+                writes: Some(vec![kits::Write::Upload]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(private_upload.verdict_request(&to, "POST", true, "/upload", &headers), Verdict::Listed);
+        assert_eq!(private_upload.verdict_request(&to, "POST", true, "/mail", &headers), Verdict::Unsupported);
+        assert_eq!(
+            private_upload.verdict_request(&Origin::asked(true, "other.private.example").unwrap(), "POST", true, "/upload", &headers),
+            Verdict::Ask
+        );
+        // Even if a private kit lists the same host as a bundled kit that grants writes, empty writes denies all.
+        let bundled_host = kits::bundled()
+            .iter()
+            .find(|kit| !kit.writes.is_empty() && !kit.outbound.is_empty())
+            .and_then(|kit| kit.outbound.first())
+            .map(|h| h.as_str().to_owned());
+        if let Some(host) = bundled_host {
+            let deny = Sends::new(
+                "https://core.example.net",
+                &Outbound {
+                    hosts: vec![host.clone()],
+                    writes: Some(Vec::new()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let target = Origin::asked(true, &host).unwrap();
+            let hdr = [("Host", host.as_str()), ("Content-Length", "12")];
+            assert_eq!(deny.verdict_request(&target, "POST", true, "/upload", &hdr), Verdict::Unsupported);
+            assert_eq!(deny.verdict_request(&target, "POST", true, "/mail", &hdr), Verdict::Unsupported);
+            assert_eq!(deny.verdict_request(&target, "POST", true, "/messages", &hdr), Verdict::Unsupported);
+            assert_eq!(deny.verdict_request(&target, "POST", true, "/orders", &hdr), Verdict::Unsupported);
+        }
     }
 }

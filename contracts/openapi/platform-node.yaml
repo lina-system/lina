@@ -721,6 +721,7 @@ components:
         model: {type: string, nullable: true, description: 'Optional model gateway address when distinct from the core origin.'}
         files: {type: string, nullable: true, description: 'Optional large-file store address when distinct from the core origin.'}
         hosts: {type: array, default: [], items: {type: string}, description: 'Lowercase host names declared by the task work kit.'}
+        writes: {type: array, items: {type: string, enum: [git_push, pull_request, merge, upload, mail_send, message_send, order_place]}, description: 'Write operations declared by a pinned private kit; omitted for bundled kits.'}
     Send:
       type: object
       required: [host, size]

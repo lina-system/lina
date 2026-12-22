@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::LazyLock;
 
 use serde::de::{self, Visitor};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::goals::Needs;
 use crate::permissions::policy::private_host;
@@ -37,7 +37,7 @@ pub struct Manifest {
 }
 
 /// Operations implemented by trusted adapters. A worker cannot supply an operation label.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Write {
     GitPush,

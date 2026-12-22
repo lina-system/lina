@@ -717,34 +717,41 @@ async fn give(
             .await?;
     }
     let activity_after = activity::cursor(tx, claimed.run).await?;
-    let hosts: Vec<String> = if let Some(ref manifest) = pinned_private_manifest {
-        manifest
-            .outbound
-            .iter()
-            .map(|host| host.as_str().to_owned())
-            .collect()
-    } else {
-        match worker::selected_kit(task, &claimed.skills) {
-            Some(kit) if engine => kit
-                .outbound
-                .iter()
-                .map(|host| host.as_str().to_owned())
-                .collect(),
-            _ => {
-                let kind: String = tx.query_one(KIND, &[&claimed.run.0]).await?.get(0);
-                crate::kits::bundled()
+    let (hosts, writes): (Vec<String>, Option<Vec<crate::kits::Write>>) =
+        if let Some(ref manifest) = pinned_private_manifest {
+            (
+                manifest
+                    .outbound
                     .iter()
-                    .find(|kit| kit.kind.as_str() == kind)
-                    .map(|kit| {
-                        kit.outbound
+                    .map(|host| host.as_str().to_owned())
+                    .collect(),
+                Some(manifest.writes.clone()),
+            )
+        } else {
+            (
+                match worker::selected_kit(task, &claimed.skills) {
+                    Some(kit) if engine => kit
+                        .outbound
+                        .iter()
+                        .map(|host| host.as_str().to_owned())
+                        .collect(),
+                    _ => {
+                        let kind: String = tx.query_one(KIND, &[&claimed.run.0]).await?.get(0);
+                        crate::kits::bundled()
                             .iter()
-                            .map(|host| host.as_str().to_owned())
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            }
-        }
-    };
+                            .find(|kit| kit.kind.as_str() == kind)
+                            .map(|kit| {
+                                kit.outbound
+                                    .iter()
+                                    .map(|host| host.as_str().to_owned())
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    }
+                },
+                None,
+            )
+        };
     let given = Given {
         original_input: goals::resume::hash(claimed.brief.as_bytes()),
         checkpoint: None,
@@ -785,6 +792,7 @@ async fn give(
             model: None,
             files,
             hosts,
+            writes,
         },
     };
     Ok(Some((given, entries, lesson_receipts)))
