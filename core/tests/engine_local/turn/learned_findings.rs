@@ -112,29 +112,35 @@ async fn seed_finding_with(c: &TurnCtx, key: &str, title: &str, summary: &str) -
 }
 
 #[tokio::test]
-async fn switch_off_by_default_withholds_findings_from_turns_search_open_and_rule_list() {
-    let c = TurnCtx::new("learned_off").await;
-    let (fid, _, _) = seed_finding(&c).await;
-    let finding_ref = format!("finding:{fid}@v1");
+async fn switch_off_env_withholds_findings_and_default_delivers() {
+    let off = TurnCtx::with_env(
+        "learned_off",
+        &[],
+        |_| Vec::new(),
+        &[("LINA_LEARNED_FINDINGS", "off")],
+    )
+    .await;
+    let (off_fid, _, _) = seed_finding(&off).await;
+    let off_ref = format!("finding:{off_fid}@v1");
 
-    c.stand_in.next(&[
+    off.stand_in.next(&[
         tool_call("q_search", "search", json!({"query": "Reconcile"})),
-        tool_call("q_open", "open", json!({"ref": finding_ref})),
+        tool_call("q_open", "open", json!({"ref": off_ref})),
         tool_call("q_list", "rule", json!({"action": "list"})),
         answer_frame("a1", Some(1), "Checked."),
     ]);
-    c.post("Please reconcile the Q4 ledger.").await;
-    c.settled(2).await;
+    off.post("Please reconcile the Q4 ledger.").await;
+    off.settled(2).await;
 
-    let open = &c.of("open")[0];
+    let open = &off.of("open")[0];
     let system_prompt = open["system_prompt"].as_str().unwrap();
-    let say = &c.of("say")[0];
+    let say = &off.of("say")[0];
     let notes = say["notes"].as_str().unwrap_or("");
     assert!(!system_prompt.contains("Reconcile totals"));
     assert!(!notes.contains("Reconcile totals"));
-    assert!(!notes.contains(&fid.to_string()));
+    assert!(!notes.contains(&off_fid.to_string()));
     assert_eq!(
-        c.scalar::<i64>(
+        off.scalar::<i64>(
             "SELECT count(*) FROM memory.reads WHERE finding_id IS NOT NULL",
             &[]
         )
@@ -143,13 +149,56 @@ async fn switch_off_by_default_withholds_findings_from_turns_search_open_and_rul
     );
 
     let search_ans: Value =
-        serde_json::from_str(c.answer("q_search")["text"].as_str().unwrap()).unwrap();
+        serde_json::from_str(off.answer("q_search")["text"].as_str().unwrap()).unwrap();
     assert!(!search_ans.to_string().contains("Reconcile totals"));
-    let open_ans = c.answer("q_open");
+    let open_ans = off.answer("q_open");
     assert_eq!(open_ans["is_error"], true, "{open_ans}");
     let list_ans: Value =
-        serde_json::from_str(c.answer("q_list")["text"].as_str().unwrap()).unwrap();
+        serde_json::from_str(off.answer("q_list")["text"].as_str().unwrap()).unwrap();
     assert!(list_ans.get("findings").is_none());
+
+    let on = TurnCtx::new("learned_default_on").await;
+    let (on_fid, _, _) = seed_finding(&on).await;
+    let on_ref = format!("finding:{on_fid}@v1");
+
+    on.stand_in.next(&[
+        tool_call("q_search", "search", json!({"query": "Reconcile"})),
+        tool_call("q_open", "open", json!({"ref": on_ref})),
+        tool_call("q_list", "rule", json!({"action": "list"})),
+        answer_frame("a1", Some(1), "Checked."),
+    ]);
+    on.post("Please reconcile the Q4 ledger.").await;
+    on.settled(2).await;
+
+    let on_open = &on.of("open")[0];
+    let on_sys = on_open["system_prompt"].as_str().unwrap();
+    let on_say = on.of("say");
+    let on_notes = on_say[0]["notes"].as_str().unwrap_or("");
+    assert!(!on_sys.contains("Reconcile totals"));
+    assert!(on_notes.contains("<external-data>"));
+    assert!(on_notes.contains(&on_ref));
+    assert!(
+        on.scalar::<i64>(
+            "SELECT count(*) FROM memory.reads WHERE finding_id = $1",
+            &[&on_fid],
+        )
+        .await
+            >= 1
+    );
+
+    let on_search: Value =
+        serde_json::from_str(on.answer("q_search")["text"].as_str().unwrap()).unwrap();
+    assert!(on_search.to_string().contains(&on_ref));
+    let on_open_ans = on.answer("q_open");
+    assert_ne!(on_open_ans["is_error"], true, "{on_open_ans}");
+    assert!(on_open_ans["text"].as_str().unwrap().contains(&on_ref));
+    let on_list: Value =
+        serde_json::from_str(on.answer("q_list")["text"].as_str().unwrap()).unwrap();
+    assert!(
+        on_list["findings"]
+            .to_string()
+            .contains(&on_fid.to_string())
+    );
 }
 
 #[tokio::test]
