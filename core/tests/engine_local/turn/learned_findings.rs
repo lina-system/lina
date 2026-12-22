@@ -429,3 +429,64 @@ async fn repeated_search_with_limit_one_reaches_second_matching_finding() {
         "second search must reach {second}: {ext2}"
     );
 }
+
+#[tokio::test]
+async fn unrelated_turn_receives_no_active_finding_and_matching_turn_delivers_it() {
+    let c = TurnCtx::with_env(
+        "learned_unrelated",
+        &[],
+        |_| Vec::new(),
+        &[("LINA_LEARNED_FINDINGS", "on")],
+    )
+    .await;
+    let (fid, sp1, sp2) = seed_finding(&c).await;
+    let finding_ref = format!("finding:{fid}@v1");
+
+    // Turn 1: unrelated prompt (zero term overlap with the seeded finding).
+    c.stand_in
+        .next(&[answer_frame("a1", Some(1), "Twelve full, three half full.")]);
+    c.post("Twelve full, three half full, two empty — count the barrels in the store.")
+        .await;
+    c.settled(2).await;
+
+    let say1 = c.of("say");
+    let notes1 = say1[0]["notes"].as_str().unwrap_or("");
+    assert!(
+        !notes1.contains("Reconcile totals")
+            && !notes1.contains(&fid.to_string())
+            && !notes1.contains("<external-data>"),
+        "unrelated turn must not receive active finding in say.notes: {notes1}"
+    );
+    assert_eq!(
+        c.scalar::<i64>(
+            "SELECT count(*) FROM memory.reads WHERE finding_id = $1 AND via = 'briefing'",
+            &[&fid],
+        )
+        .await,
+        0,
+        "unrelated turn must not record a briefing read"
+    );
+
+    // Turn 2: matching prompt still receives the active finding and records a briefing read.
+    c.stand_in.next(&[answer_frame("a2", Some(2), "Checked.")]);
+    c.post("Please reconcile the Q4 ledger.").await;
+    c.settled(3).await;
+
+    let say2 = c.of("say");
+    let notes2 = say2[1]["notes"].as_str().unwrap_or("");
+    assert!(
+        notes2.contains("<external-data>")
+            && notes2.contains(&format!("source: {finding_ref}"))
+            && notes2.contains(&format!("span:{sp1}, span:{sp2}")),
+        "matching turn must receive the active finding in say.notes: {notes2}"
+    );
+    assert_eq!(
+        c.scalar::<i64>(
+            "SELECT count(*) FROM memory.reads WHERE finding_id = $1 AND via = 'briefing'",
+            &[&fid],
+        )
+        .await,
+        1,
+        "matching turn must record one briefing read"
+    );
+}
