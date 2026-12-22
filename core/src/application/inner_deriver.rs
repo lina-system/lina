@@ -811,6 +811,12 @@ pub async fn run_once(
                 }
             };
 
+            if validated.kind.is_some() || !validated.let_go_ids.is_empty() {
+                // Acquire the bond advisory lock before releasing earlier held notes so lock order
+                // matches message withdrawal triggers (bond lock before inner_notes updates).
+                bonds::lock_pair(tx, person_id).await?;
+            }
+
             for release_id in &validated.let_go_ids {
                 inner::let_go(tx, *release_id, Some(now)).await?;
             }
@@ -821,7 +827,6 @@ pub async fn run_once(
                         reason: format!("easing kind {} requires a message source", kind.as_str()),
                     }));
                 }
-                bonds::lock_pair(tx, person_id).await?;
                 let current_bond = bonds::read(tx, agent, person_id, now).await?;
                 if current_bond.revision != prior_bond_revision {
                     return Ok(Err(CommitAbort::Retry {

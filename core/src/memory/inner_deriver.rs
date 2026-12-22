@@ -539,7 +539,11 @@ pub async fn next_due_at(
             "SELECT least(
                  (SELECT min(CASE WHEN state = 'claimed' THEN claim_expires_at ELSE due_at END)
                   FROM memory.inner_deriver_jobs
-                  WHERE person_id = $1 AND state IN ('queued', 'claimed') AND attempts < max_attempts),
+                  WHERE person_id = $1
+                    AND (
+                        (state = 'queued' AND attempts < max_attempts)
+                        OR state = 'claimed'
+                    )),
                  (SELECT min(due_at)
                   FROM memory.inner_deriver_timers
                   WHERE person_id = $1 AND state = 'scheduled')

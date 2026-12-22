@@ -942,6 +942,41 @@ async fn inner_deriver_refuses_bad_outputs_cuts_calls_resumes_after_lease_and_su
     )
     .await;
     assert_eq!(attempt_rows, 2);
+
+    // Final-attempt claimed lease still surfaces in next_due_at so expiry transitions it to failed.
+    let final_due_t = t3 + TimeDelta::hours(1);
+    let final_job = inner_deriver::enqueue_event(
+        &store,
+        &alpha,
+        &NewDeriverJob {
+            person_id: OWNER_PERSON_ID.to_owned(),
+            episode_key: "timer:final-lease".to_owned(),
+            source: InnerSource::Timer("final-lease".to_owned()),
+            event_kind: DeriverEventKind::AfterGap,
+            occurred_at: final_due_t,
+            observed_on: final_due_t.date_naive(),
+            due_at: final_due_t,
+            max_attempts: 1,
+        },
+    )
+    .await
+    .unwrap();
+    let final_claim = store
+        .scoped(&alpha, async |tx| {
+            deriver_store::claim_next(tx, OWNER_PERSON_ID, final_due_t, 60).await
+        })
+        .await
+        .unwrap()
+        .expect("final-attempt job claimed");
+    assert_eq!(final_claim.job_id, final_job.job_id);
+    assert_eq!(final_claim.attempts, final_claim.max_attempts);
+    let next_due = store
+        .scoped(&alpha, async |tx| {
+            deriver_store::next_due_at(tx, OWNER_PERSON_ID).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(next_due, Some(final_due_t + TimeDelta::seconds(60)));
 }
 
 #[tokio::test]
