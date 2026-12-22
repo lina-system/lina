@@ -252,13 +252,14 @@ pub struct TimerFireOutcome {
 
 /// Computes when an unanswered question timer comes due, respecting the person's usual reading
 /// hours and DND/quiet hours so an evening question waits until morning rather than firing flat.
+/// Returns `None` while DND is indefinitely active (enabled with no `until` or daily end time).
 pub fn no_answer_due_at(
     asked_at: DateTime<Utc>,
     wait: TimeDelta,
     zone: Tz,
     usual_read_hours: &[u8],
     dnd: &DndState,
-) -> DateTime<Utc> {
+) -> Option<DateTime<Utc>> {
     let read_hours = if usual_read_hours.is_empty() {
         DEFAULT_READ_HOURS
     } else {
@@ -268,15 +269,19 @@ pub fn no_answer_due_at(
     let mut candidate = asked_at + wait.max(TimeDelta::zero());
 
     for _ in 0..72 {
-        if let Some(end) = dnd.ends_at(candidate, zone_name)
-            && end > candidate
-        {
+        if dnd.is_active(candidate, zone_name) {
+            let Some(end) = dnd.ends_at(candidate, zone_name) else {
+                return None;
+            };
+            if end <= candidate {
+                return None;
+            }
             candidate = end;
             continue;
         }
         let hour = candidate.with_timezone(&zone).hour() as u8;
         if read_hours.contains(&hour) {
-            return candidate;
+            return Some(candidate);
         }
         let local = candidate.with_timezone(&zone);
         let next_local = local + TimeDelta::hours(1);
@@ -296,7 +301,7 @@ pub fn no_answer_due_at(
             candidate + TimeDelta::hours(1)
         };
     }
-    candidate
+    None
 }
 
 /// Checks whether `native` metadata marks a message ineligible for background appraisal.
@@ -607,19 +612,27 @@ async fn prepare_context(
                             .await?;
                         return Ok(PreparedContext::Withdrawn);
                     }
-                    let recent = records::recent_labelled_messages(
+                    let candidates = records::recent_labelled_messages(
                         tx,
                         msg.conversation_id,
                         msg.message_id,
-                        config.recent_messages as i64,
+                        (config.recent_messages as i64).saturating_mul(2).max(1),
                     )
-                    .await?
-                    .into_iter()
-                    .map(|m| LabelledMessageInput {
-                        speaker: m.speaker,
-                        text: m.content,
-                    })
-                    .collect();
+                    .await?;
+                    let mut recent = Vec::with_capacity(config.recent_messages);
+                    for m in candidates {
+                        if scheduler::is_routine_turn(tx, m.turn_id).await? {
+                            continue;
+                        }
+                        recent.push(LabelledMessageInput {
+                            speaker: m.speaker,
+                            text: m.content,
+                        });
+                    }
+                    if recent.len() > config.recent_messages {
+                        let drop_count = recent.len() - config.recent_messages;
+                        recent.drain(..drop_count);
+                    }
                     let event = EventInput {
                         source_kind: "message",
                         source_ref: format!("msg:{message_id}@{revision}"),
@@ -1068,7 +1081,10 @@ mod tests {
             &read_hours,
             &dnd,
         );
-        assert_eq!(due, Utc.with_ymd_and_hms(2026, 12, 23, 9, 0, 0).unwrap());
+        assert_eq!(
+            due,
+            Some(Utc.with_ymd_and_hms(2026, 12, 23, 9, 0, 0).unwrap())
+        );
 
         let asked_morning = Utc.with_ymd_and_hms(2026, 12, 23, 10, 0, 0).unwrap();
         let due_day = no_answer_due_at(
@@ -1080,7 +1096,23 @@ mod tests {
         );
         assert_eq!(
             due_day,
-            Utc.with_ymd_and_hms(2026, 12, 23, 11, 30, 0).unwrap()
+            Some(Utc.with_ymd_and_hms(2026, 12, 23, 11, 30, 0).unwrap())
+        );
+
+        // Indefinite manual DND returns None rather than firing a daytime deadline.
+        let indefinite_dnd = DndState {
+            enabled: true,
+            ..DndState::default()
+        };
+        assert_eq!(
+            no_answer_due_at(
+                asked_morning,
+                TimeDelta::minutes(90),
+                Tz::UTC,
+                &read_hours,
+                &indefinite_dnd,
+            ),
+            None
         );
     }
 }

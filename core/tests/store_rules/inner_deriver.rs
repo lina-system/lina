@@ -400,6 +400,51 @@ async fn inner_deriver_queue_cursor_dedup_eligibility_and_ledger_recording() {
         .await
         .unwrap();
 
+    // Protected and routine messages before an eligible owner message must not leak into context.
+    seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        app_conv,
+        "ctx-prot",
+        "complete",
+        "owner",
+        "PROTECTED_CONTEXT_MARKER",
+        json!({"answers": "approval-1"}),
+        at - TimeDelta::minutes(3),
+    )
+    .await;
+    let (_, _, ctx_routine_turn) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        app_conv,
+        "ctx-rout",
+        "complete",
+        "owner",
+        "ROUTINE_CONTEXT_MARKER",
+        json!({}),
+        at - TimeDelta::minutes(2),
+    )
+    .await;
+    let ctx_routine_id = Uuid::new_v4();
+    owner
+        .execute(
+            "INSERT INTO public.routines (routine_id, keeper, conversation_id, name, cron, zone, prompt, state, next_due)
+             VALUES ($1, 'alpha', $2, 'ctx-r', '0 8 * * *', 'UTC', 'check', 'on', '2030-01-01T08:00:00Z')",
+            &[&ctx_routine_id, &app_conv],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO public.fires (routine_id, slot, missed, turn_id, fired_at, dispatch, routine_revision)
+             VALUES ($1, now(), 0, $2, now(), 'ended', 1)",
+            &[&ctx_routine_id, &ctx_routine_turn],
+        )
+        .await
+        .unwrap();
+
     // Eligible completed owner message.
     let (ok_msg, ok_rev, _) = seed_turn_and_msg(
         &owner,
@@ -512,7 +557,7 @@ async fn inner_deriver_queue_cursor_dedup_eligibility_and_ledger_recording() {
             .await
             .unwrap();
     assert_eq!(scan.enqueued, 1);
-    assert_eq!(scan.skipped_ineligible, 2); // protected + routine; goal/running/forgotten filtered in SQL
+    assert_eq!(scan.skipped_ineligible, 4); // ctx-prot + ctx-rout + protected + routine; goal/running/forgotten filtered in SQL
 
     // Cross-session/restatement dedup: same canonical episode_key returns inserted=false.
     let dup = inner_deriver::enqueue_event(
@@ -584,6 +629,8 @@ async fn inner_deriver_queue_cursor_dedup_eligibility_and_ledger_recording() {
     assert!(dumped.contains("kept wondering about the earlier haste"));
     assert!(!dumped.contains("BETA_SECRET_MARKER"));
     assert!(!dumped.contains("GOAL_SECRET_MARKER"));
+    assert!(!dumped.contains("PROTECTED_CONTEXT_MARKER"));
+    assert!(!dumped.contains("ROUTINE_CONTEXT_MARKER"));
     assert!(reqs[0].body.get("tools").is_none());
 
     // Ledger row matches gateway request_id, selection, and activity_id.
@@ -928,7 +975,8 @@ async fn inner_deriver_timers_respect_active_hours_and_cancel_without_polling() 
         Tz::UTC,
         &read_hours,
         &DndState::default(),
-    );
+    )
+    .expect("scheduled deadline");
     assert_eq!(due, ts("2026-12-23T09:00:00Z"));
 
     store

@@ -126,6 +126,7 @@ pub(crate) struct AppraisalCandidate {
 /// One recent non-forgotten message labelled with its speaker for appraisal context.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LabelledMessage {
+    pub turn_id: Uuid,
     pub speaker: String,
     pub content: String,
 }
@@ -224,7 +225,8 @@ fn row_to_appraisal_candidate(row: Row) -> AppraisalCandidate {
 }
 
 /// Reads up to `limit` recent non-forgotten user/assistant messages from an `app` conversation,
-/// ordered oldest-first and labelled with who wrote each line.
+/// ordered oldest-first and labelled with who wrote each line. Excludes protected/card/digest/
+/// routine-marked turns so protected work cannot leak into appraisal context.
 pub(crate) async fn recent_labelled_messages(
     tx: &Transaction<'_>,
     conversation_id: Uuid,
@@ -233,9 +235,10 @@ pub(crate) async fn recent_labelled_messages(
 ) -> Result<Vec<LabelledMessage>, StoreError> {
     let rows = tx
         .query(
-            "SELECT speaker, content
+            "SELECT turn_id, speaker, content
              FROM (
                  SELECT m.message_id,
+                        m.turn_id,
                         CASE WHEN m.role = 'assistant' THEN 'agent' ELSE m.speaker END AS speaker,
                         coalesce(m.content, '') AS content
                  FROM talk.messages AS m
@@ -250,7 +253,19 @@ pub(crate) async fn recent_labelled_messages(
                        (m.role = 'user' AND m.speaker = 'owner')
                        OR (m.role = 'assistant')
                    )
-                   AND NOT (coalesce(m.native, '{}'::jsonb) ?| array['digest', 'card', 'routine'])
+                   AND NOT (coalesce(m.native, '{}'::jsonb) ?| array[
+                       'ref', 'answers', 'kind', 'digest', 'card', 'routine',
+                       'judgement', 'judgment', 'clean_turn', 'urgent', 'money', 'irreversible'
+                   ])
+                   AND NOT EXISTS (
+                       SELECT 1 FROM talk.messages AS s
+                       WHERE s.turn_id = m.turn_id
+                         AND s.speaker = 'owner'
+                         AND (coalesce(s.native, '{}'::jsonb) ?| array[
+                             'ref', 'answers', 'kind', 'digest', 'card', 'routine',
+                             'judgement', 'judgment', 'clean_turn', 'urgent', 'money', 'irreversible'
+                         ])
+                   )
                    AND m.message_id <= $2
                    AND m.forgotten_at IS NULL
                    AND coalesce(m.content, '') <> ''
@@ -264,8 +279,9 @@ pub(crate) async fn recent_labelled_messages(
     Ok(rows
         .into_iter()
         .map(|row| LabelledMessage {
-            speaker: row.get(0),
-            content: row.get(1),
+            turn_id: row.get(0),
+            speaker: row.get(1),
+            content: row.get(2),
         })
         .collect())
 }
