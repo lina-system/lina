@@ -708,10 +708,20 @@ async fn move_run(
         },
         _ => None,
     };
-    let prev_state: Option<String> = tx
-        .query_opt("SELECT state FROM goals.runs WHERE run_id = $1", &[&run.0])
+    let prev: Option<(String, Option<String>, Option<String>)> = tx
+        .query_opt(
+            "SELECT state, unverified_cause, failure_kind FROM goals.runs WHERE run_id = $1",
+            &[&run.0],
+        )
         .await?
-        .map(|r| r.get(0));
+        .map(|r| (r.get(0), r.get(1), r.get(2)));
+    let prev_recorded_failure = prev.as_ref().is_some_and(|(state, cause, failure)| {
+        state == "unverified"
+            && (failure
+                .as_deref()
+                .is_some_and(|f| f != Cause::Limit.as_str())
+                || is_unverified_execution_failure(cause.as_deref()))
+    });
     let Some(row) = tx
         .query_opt(
             MOVE,
@@ -762,7 +772,7 @@ async fn move_run(
     };
     if let Some(cause) = ledger_failure
         && unread.is_none()
-        && !(m.enters == State::Rejected && prev_state.as_deref() == Some("unverified"))
+        && !(m.enters == State::Rejected && prev_recorded_failure)
     {
         let detail = m.cause.unwrap_or_else(|| cause.line());
         let sig = format!("{}:{}", cause.as_str(), m.cause.unwrap_or("").trim());

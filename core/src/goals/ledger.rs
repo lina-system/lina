@@ -1351,7 +1351,7 @@ pub(super) async fn sync_replacement_for_task(
         return Ok(false);
     };
     let req_key: String = row.get(0);
-    Ok(replace_request(
+    let replaced = replace_request(
         tx,
         goal,
         &req_key,
@@ -1360,8 +1360,33 @@ pub(super) async fn sync_replacement_for_task(
         owner_message_id,
         None,
     )
-    .await?
-    .is_some())
+    .await?;
+    if let Some(ref new_req) = replaced
+        && owner_message_id.is_some()
+    {
+        // Reconcile the latest unbound attached change row when an owner-cited replacement handles it.
+        tx.execute(
+            "UPDATE goals.goal_requests
+             SET status = 'replaced',
+                 replaced_by = $2,
+                 evidence_valid = false,
+                 next_action = NULL,
+                 updated_at = now()
+             WHERE request_id = (
+                 SELECT request_id FROM goals.goal_requests
+                 WHERE goal_id = $1
+                   AND origin = 'change'
+                   AND req_key LIKE 'intake:%'
+                   AND status = 'open'
+                   AND task_id IS NULL
+                 ORDER BY created_at DESC, request_id DESC
+                 LIMIT 1
+             )",
+            &[&goal.0, &new_req.request_id],
+        )
+        .await?;
+    }
+    Ok(replaced.is_some())
 }
 
 /// Drops the active request bound to `task_id` because the person explicitly withdrew it,
@@ -1392,6 +1417,30 @@ pub async fn withdraw_request_for_task(
         )
         .await?;
     if updated > 0 {
+        // Reconcile the latest unbound attached withdrawal message so it cannot block closure.
+        tx.execute(
+            "UPDATE goals.goal_requests
+             SET status = 'withdrawn',
+                 end_reason = 'explicit_withdrawal',
+                 end_by = 'person',
+                 end_message_id = $2,
+                 end_note = nullif($3, ''),
+                 evidence_valid = false,
+                 next_action = NULL,
+                 updated_at = now()
+             WHERE request_id = (
+                 SELECT request_id FROM goals.goal_requests
+                 WHERE goal_id = $1
+                   AND origin = 'change'
+                   AND req_key LIKE 'intake:%'
+                   AND status = 'open'
+                   AND task_id IS NULL
+                 ORDER BY created_at DESC, request_id DESC
+                 LIMIT 1
+             )",
+            &[&goal.0, &owner_message_id, &note],
+        )
+        .await?;
         event(tx, Kind::Goal, goal.0).await?;
     }
     Ok(updated > 0)

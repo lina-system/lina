@@ -48,6 +48,8 @@ mod branch;
 mod cors;
 #[path = "goals_suite/day_start.rs"]
 mod day_start;
+#[path = "goals_suite/deadline.rs"]
+mod deadline;
 #[path = "goals_suite/decisions.rs"]
 mod decisions;
 #[path = "goals_suite/desk.rs"]

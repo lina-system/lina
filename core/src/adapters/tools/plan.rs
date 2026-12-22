@@ -589,7 +589,12 @@ async fn change(
             goals::ledger::withdraw_request_for_task(tx, goal.id, *task_id, *msg, why).await?;
         }
     }
-    let added = goals::plan_change_in(tx, goal.id, add, &dropped, Some(ctx.turn)).await?;
+    let added = goals::plan_change_in(tx, goal.id, add, &dropped, Some(ctx.turn), &[])
+        .await
+        .map_err(|e| match e {
+            goals::DeadlineError::Store(s) => ToolErr::from(s),
+            other => ToolErr::Refusal(err(other.to_string())),
+        })?;
     for (task, id) in add.iter().zip(&added) {
         if task.needs.replaces.is_none() {
             goals::ledger::sync_added_task(

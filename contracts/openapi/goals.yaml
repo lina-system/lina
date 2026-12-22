@@ -859,7 +859,7 @@ components:
         task_id: {type: string, format: uuid, nullable: true}
         conversation_id: {type: string, format: uuid, nullable: true}
         due: {type: string, format: date, nullable: true}
-        task: {type: object, additionalProperties: false, required: [n, purpose, done_when, after, branch_holder, owner_branch, runs], properties: {n: {type: integer}, purpose: {type: string, nullable: true}, done_when: {type: string}, after: {type: array, items: {type: integer}}, branch_holder: {type: string, enum: [run, owner]}, owner_branch: {$ref: '#/components/schemas/OwnerBranch'}, delivery_check: {description: 'Latest live delivery-time check for a mutable URL task marked at_delivery; null when absent or not applicable.', nullable: true, oneOf: [{$ref: '#/components/schemas/DeliveryCheck'}, {enum: [null]}]}, runs: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
+        task: {type: object, additionalProperties: false, required: [n, purpose, done_when, after, branch_holder, owner_branch, runs], properties: {n: {type: integer}, purpose: {type: string, nullable: true}, done_when: {type: string}, after: {type: array, items: {type: integer}}, branch_holder: {type: string, enum: [run, owner]}, owner_branch: {$ref: '#/components/schemas/OwnerBranch'}, delivery_check: {description: 'Latest live delivery-time check for a mutable URL task marked at_delivery; null when absent or not applicable.', nullable: true, oneOf: [{$ref: '#/components/schemas/DeliveryCheck'}, {enum: [null]}]}, deadline: {$ref: '#/components/schemas/TaskDeadline', description: 'Optional operational deadline binding and follow-up reminder state; omitted when unbound.'}, runs: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
     TodoItem:
       type: object
       additionalProperties: false
@@ -951,6 +951,55 @@ components:
         last_observed_at: {type: integer, format: int64, nullable: true}
         attempted_at: {type: integer, format: int64}
         reason: {type: string, nullable: true}
+    TaskDue:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, at, zone]
+          properties:
+            kind: {type: string, enum: [time]}
+            at: {type: string, format: date-time}
+            zone: {type: string}
+        - type: object
+          additionalProperties: false
+          required: [kind, date, zone]
+          properties:
+            kind: {type: string, enum: [date]}
+            date: {type: string, format: date}
+            zone: {type: string}
+        - type: object
+          additionalProperties: false
+          required: [kind]
+          properties:
+            kind: {type: string, enum: [unknown]}
+    TaskReminder:
+      type: object
+      additionalProperties: false
+      required: [follow_up_id, due_at, zone, state, version, decision]
+      properties:
+        follow_up_id: {type: string, format: uuid}
+        due_at: {type: string, format: date-time, nullable: true}
+        zone: {type: string}
+        state: {type: string, enum: ['on', 'off', watching, crossed, ended, waiting, fired, dropped, removed]}
+        version: {type: integer, format: int64}
+        decision: {type: string, nullable: true, enum: [fired, target_closed, null]}
+    TaskDeadline:
+      type: object
+      additionalProperties: false
+      required: [task_id, milestone_id, claim_id, due, lead_secs, reminder_lead_secs, reminder_at, reminder, version, auto_version, reminder_auto_version, edit_origin]
+      properties:
+        task_id: {type: string, format: uuid}
+        milestone_id: {type: string, format: uuid}
+        claim_id: {type: string, format: uuid, nullable: true}
+        due: {$ref: '#/components/schemas/TaskDue'}
+        lead_secs: {type: integer, format: int64}
+        reminder_lead_secs: {type: integer, format: int64}
+        reminder_at: {type: string, nullable: true}
+        reminder: {nullable: true, oneOf: [{$ref: '#/components/schemas/TaskReminder'}, {enum: [null]}]}
+        version: {type: integer, format: int64}
+        auto_version: {type: integer, format: int64}
+        reminder_auto_version: {type: integer, format: int64}
+        edit_origin: {type: string, enum: [person, agent, reconciliation]}
     StartedRuntime:
       type: object
       additionalProperties: false

@@ -1003,6 +1003,7 @@ async fn run_failures_block_linked_owner_ledger_and_resume_clears_blocker() {
     .await;
 
     // Three normal session-review waits (`done_when needs review`) must never count as failures.
+    let mut review_runs = Vec::new();
     for (i, task) in tasks[..3].iter().enumerate() {
         let brief = format!("review wait {i}");
         let cl = shared(&s, async |tx| {
@@ -1076,6 +1077,7 @@ async fn run_failures_block_linked_owner_ledger_and_resume_clears_blocker() {
         .await;
         assert_eq!(run_state, "unverified", "{run_cause}");
         assert!(run_cause.contains("needs review"), "{run_cause}");
+        review_runs.push((cl.run, at + goals::REVIEW_WINDOW));
     }
     let after_reviews = shared(&s, async |tx| {
         ledger::get_owner_request(tx, entry.ledger_id).await
@@ -1084,6 +1086,46 @@ async fn run_failures_block_linked_owner_ledger_and_resume_clears_blocker() {
     .unwrap();
     assert_eq!(after_reviews.state, LedgerState::Open);
     assert_eq!(after_reviews.no_progress_count, 0);
+
+    // Rejecting those review-wait runs MUST count because entering `unverified` recorded no failure.
+    let mut review_reject_states = Vec::new();
+    for (run_id, at) in review_runs {
+        assert!(
+            shared(&s, async |tx| {
+                goals::run_verdict_at(
+                    tx,
+                    run_id,
+                    &alpha(),
+                    goals::Verdict::Rejected,
+                    "missing section",
+                    at,
+                )
+                .await
+            })
+            .await
+        );
+        review_reject_states.push(
+            shared(&s, async |tx| {
+                ledger::get_owner_request(tx, entry.ledger_id).await
+            })
+            .await
+            .unwrap(),
+        );
+    }
+    assert_eq!(review_reject_states[0].no_progress_count, 1);
+    assert_eq!(review_reject_states[1].no_progress_count, 2);
+    assert_eq!(review_reject_states[2].state, LedgerState::Blocked);
+    assert_eq!(
+        review_reject_states[2].blocker_kind,
+        Some(BlockerKind::NoProgress)
+    );
+    // Resume to clear the review-rejection blocker before testing non-zero exit failures.
+    shared(&s, async |tx| {
+        assert!(goals::goal_stop(tx, goal, "paused").await?);
+        assert!(goals::goal_resume(tx, goal).await?);
+        Ok(())
+    })
+    .await;
 
     // Three identical non-zero exits surface BlockerKind::NoProgress via real run_end + verify::one.
     let mut states = Vec::new();
@@ -1442,4 +1484,92 @@ async fn attached_intake_requirement_blocks_omission_and_undo_done_restores_ledg
     .await;
     assert_eq!(satisfied.status, RequestStatus::Satisfied);
     assert!(satisfied.evidence_valid);
+
+    // An attached withdrawal message is reconciled by `withdraw_request_for_task` without
+    // consuming an earlier unrelated attached requirement.
+    let (extra_keep, extra_withdraw, extra_task) = shared(&s, async |tx| {
+        let added =
+            goals::plan_change(tx, goal, &[new_task("Chart to drop", other())], &[]).await?;
+        let extra_task = added[0];
+        ledger::sync_added_task(tx, goal, extra_task, "Chart to drop", false).await?;
+        let extra_keep = format!("intake:{}", Uuid::new_v4());
+        ledger::register_request(
+            tx,
+            goal,
+            NewGoalRequest {
+                ledger_id: Some(owner_entry.ledger_id),
+                req_key: &extra_keep,
+                origin: RequestOrigin::Change,
+                summary: "Add footnotes",
+                task_id: None,
+                owner_message_id: Some(301),
+                next_action: Some("plan footnotes"),
+            },
+        )
+        .await?;
+        let extra_withdraw = format!("intake:{}", Uuid::new_v4());
+        ledger::register_request(
+            tx,
+            goal,
+            NewGoalRequest {
+                ledger_id: Some(owner_entry.ledger_id),
+                req_key: &extra_withdraw,
+                origin: RequestOrigin::Change,
+                summary: "Withdraw chart",
+                task_id: None,
+                owner_message_id: Some(302),
+                next_action: Some("withdraw chart"),
+            },
+        )
+        .await?;
+        assert!(ledger::withdraw_request_for_task(tx, goal, extra_task, 302, "skip chart").await?);
+        Ok((extra_keep, extra_withdraw, extra_task))
+    })
+    .await;
+    let after_reconcile = shared(&s, async |tx| ledger::requests_for_goal(tx, goal).await).await;
+    let w_attach = after_reconcile
+        .iter()
+        .find(|r| r.req_key == extra_withdraw)
+        .unwrap();
+    assert_eq!(w_attach.status, RequestStatus::Withdrawn);
+    assert_eq!(w_attach.end_reason, Some(EndReason::ExplicitWithdrawal));
+    let kept_attach = after_reconcile
+        .iter()
+        .find(|r| r.req_key == extra_keep)
+        .unwrap();
+    assert_eq!(kept_attach.status, RequestStatus::Open);
+
+    // An attached correction message is reconciled by an owner-cited replacement task.
+    let repl_attach = shared(&s, async |tx| {
+        let repl_attach = format!("intake:{}", Uuid::new_v4());
+        ledger::register_request(
+            tx,
+            goal,
+            NewGoalRequest {
+                ledger_id: Some(owner_entry.ledger_id),
+                req_key: &repl_attach,
+                origin: RequestOrigin::Change,
+                summary: "Replace appendix table with oak-only",
+                task_id: None,
+                owner_message_id: Some(303),
+                next_action: Some("replace appendix table"),
+            },
+        )
+        .await?;
+        let mut repl_task = new_task("Appendix table v2", other());
+        repl_task.needs.replaces = Some(1);
+        repl_task.needs.instruction = Some(303);
+        let added = goals::plan_change(tx, goal, &[repl_task], &[]).await?;
+        assert_ne!(added[0], extra_task);
+        Ok(repl_attach)
+    })
+    .await;
+    let after_repl = shared(&s, async |tx| ledger::requests_for_goal(tx, goal).await).await;
+    let r_attach = after_repl
+        .iter()
+        .find(|r| r.req_key == repl_attach)
+        .unwrap();
+    assert_eq!(r_attach.status, RequestStatus::Replaced);
+    assert!(!r_attach.evidence_valid);
+    assert!(r_attach.replaced_by.is_some());
 }

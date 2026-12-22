@@ -1621,6 +1621,45 @@ export interface components {
             setup: string;
             tool_version?: string;
         };
+        TaskDeadline: {
+            /** Format: int64 */
+            auto_version: number;
+            /** Format: uuid */
+            claim_id: string | null;
+            due: components["schemas"]["TaskDue"];
+            /** @enum {string} */
+            edit_origin: "person" | "agent" | "reconciliation";
+            /** Format: int64 */
+            lead_secs: number;
+            /** Format: uuid */
+            milestone_id: string;
+            reminder: (components["schemas"]["TaskReminder"] | null) | null;
+            reminder_at: string | null;
+            /** Format: int64 */
+            reminder_auto_version: number;
+            /** Format: int64 */
+            reminder_lead_secs: number;
+            /** Format: uuid */
+            task_id: string;
+            /** Format: int64 */
+            version: number;
+        };
+        TaskDue: {
+            /** Format: date-time */
+            at: string;
+            /** @enum {string} */
+            kind: "time";
+            zone: string;
+        } | {
+            /** Format: date */
+            date: string;
+            /** @enum {string} */
+            kind: "date";
+            zone: string;
+        } | {
+            /** @enum {string} */
+            kind: "unknown";
+        };
         TaskItem: {
             agent: string;
             /** Format: uuid */
@@ -1647,6 +1686,8 @@ export interface components {
                 after: number[];
                 /** @enum {string} */
                 branch_holder: "run" | "owner";
+                /** @description Optional operational deadline binding and follow-up reminder state; omitted when unbound. */
+                deadline?: components["schemas"]["TaskDeadline"];
                 /** @description Latest live delivery-time check for a mutable URL task marked at_delivery; null when absent or not applicable. */
                 delivery_check?: (components["schemas"]["DeliveryCheck"] | null) | null;
                 done_when: string;
@@ -1658,6 +1699,19 @@ export interface components {
             /** Format: uuid */
             task_id: string | null;
             title: string;
+        };
+        TaskReminder: {
+            /** @enum {string|null} */
+            decision: "fired" | "target_closed" | null;
+            /** Format: date-time */
+            due_at: string | null;
+            /** Format: uuid */
+            follow_up_id: string;
+            /** @enum {string} */
+            state: "on" | "off" | "watching" | "crossed" | "ended" | "waiting" | "fired" | "dropped" | "removed";
+            /** Format: int64 */
+            version: number;
+            zone: string;
         };
         TodoItem: {
             agent: string;
