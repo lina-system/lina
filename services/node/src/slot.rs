@@ -829,6 +829,7 @@ where
     let mut networks: BTreeMap<String, (Uuid, i64, i64, u64)> = BTreeMap::new();
     let mut images: BTreeMap<String, (Uuid, i64, i64, u64)> = BTreeMap::new();
     let mut temp_dirs: BTreeMap<PathBuf, (Uuid, i64, i64, u64)> = BTreeMap::new();
+    let mut protected_temp_dirs: HashSet<PathBuf> = HashSet::new();
     let mut processes: BTreeMap<String, (Uuid, i64, i64, Option<ProcessIdentity>)> =
         BTreeMap::new();
 
@@ -842,6 +843,11 @@ where
                     is_active_assignment,
                     now,
                 ) {
+                    // Remember active temp dirs so the runs/ scan cannot delete them before owner.json exists.
+                    if entry.kind == ObjectKind::TempDir {
+                        let path = PathBuf::from(&entry.id);
+                        protected_temp_dirs.insert(fs::canonicalize(&path).unwrap_or(path));
+                    }
                     continue;
                 }
                 let meta = (
@@ -926,6 +932,10 @@ where
             if !path.is_dir() {
                 continue;
             }
+            let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if protected_temp_dirs.contains(&canon) {
+                continue;
+            }
             let meta = match RunTemp::read_owner(&path) {
                 Ok(owner) => Some((owner.run, owner.claim_generation, owner.expires)),
                 Err(_) => path
@@ -937,7 +947,6 @@ where
             if let Some((run, claim_gen, expires)) = meta
                 && should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now)
             {
-                let canon = fs::canonicalize(&path).unwrap_or(path);
                 temp_dirs
                     .entry(canon)
                     .or_insert((run, claim_gen, expires, 0));
@@ -1251,6 +1260,11 @@ where
                 continue;
             }
         };
+        // Protect a reassigned live generation whose ledger entry exists before owner.json is written.
+        if protected_temp_dirs.contains(&safe_dir) {
+            reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
+            continue;
+        }
         // Protect a reassigned live generation that now owns this per-run path.
         if let Ok(disk_owner) = RunTemp::read_owner(&safe_dir)
             && !should_reclaim_assignment(
@@ -2526,5 +2540,63 @@ esac
         let remaining = Ledger::in_folder(&node).read_all().unwrap();
         assert!(remaining.iter().all(|e| e.owner.run == newly_active_run));
         assert_eq!(remaining.len(), 2);
+    }
+
+    #[test]
+    fn sweep_once_preserves_active_temp_dir_before_owner_file_is_written() {
+        let temp = TestDir::new("slot_sweep_unowned_live");
+        let node = temp.path().join("node");
+        fs::create_dir_all(&node).unwrap();
+        let abs_node = fs::canonicalize(&node).unwrap();
+        let run = Uuid::new_v4();
+        let goal = Uuid::new_v4();
+        let now = unix_now();
+        let node_id = node_id_for_folder(&abs_node);
+        let gen1 = Owner::new(run, Some(goal), now + 3600)
+            .unwrap()
+            .with_node(node_id.clone())
+            .with_claim_generation(1);
+        let gen2 = Owner::new(run, Some(goal), now + 3600)
+            .unwrap()
+            .with_node(node_id)
+            .with_claim_generation(2);
+        let run_dir = abs_node.join(RUNS_DIR).join(run.to_string());
+        let ledger = Ledger::in_folder(&abs_node);
+        // Simulate prepare_run_temp right between ledger.record + create_dir_all and owner.json write.
+        ledger
+            .record(ObjectKind::TempDir, run_dir.to_string_lossy(), &gen1)
+            .unwrap();
+        fs::create_dir_all(&run_dir).unwrap();
+
+        let report = sweep_once_with_assignments(
+            &abs_node,
+            None,
+            false,
+            &|r, g| r == run && g == 1,
+            &OsProcessTable,
+            now,
+        );
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        assert!(
+            run_dir.exists(),
+            "active gen1 temp dir must survive before owner.json is written"
+        );
+        assert_eq!(ledger.read_all().unwrap().len(), 1);
+
+        // Stale gen1 ledger entry must retire without removing active gen2's unlabelled temp dir.
+        ledger
+            .record(ObjectKind::TempDir, run_dir.to_string_lossy(), &gen2)
+            .unwrap();
+        let active_gen2 = |r: Uuid, g: i64| r == run && g == 2;
+        let report =
+            sweep_once_with_assignments(&abs_node, None, false, &active_gen2, &OsProcessTable, now);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        assert!(
+            run_dir.exists(),
+            "active gen2 temp dir must survive stale gen1 reclaim before owner.json is written"
+        );
+        let remaining = ledger.read_all().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].owner.claim_generation, 2);
     }
 }

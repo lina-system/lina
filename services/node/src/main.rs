@@ -1118,6 +1118,7 @@ impl PollDriver for Runner {
         if let Err(e) = self.exits.acknowledged() {
             eprintln!("lina-node: could not clear worker exits: {e}");
         }
+        let mut freed = false;
         for run in answer.stop {
             if let Some(h) = self.held.get_mut(&run)
                 && claims.iter().any(|c| c.run == run && c.claim == h.claim)
@@ -1129,6 +1130,7 @@ impl PollDriver for Runner {
                 // claim arrive while the old drive finishes releasing and runs its own sweep.
                 if h.accepted.get().is_none() {
                     self.held.remove(&run);
+                    freed = true;
                 }
             }
         }
@@ -1232,7 +1234,12 @@ impl PollDriver for Runner {
                     store.start(self, job);
                 }
             }
-            PollStep::Idle(wait, answer.queue_epoch)
+            if freed && avail == 0 {
+                // Re-poll now instead of sleeping lease/3 after freeing an unaccepted slot mid-poll.
+                PollStep::Idle(Duration::ZERO, None)
+            } else {
+                PollStep::Idle(wait, answer.queue_epoch)
+            }
         }
     }
 }
@@ -2171,5 +2178,88 @@ mod tests {
         assert!(!has_blocking_reclaim_hold(&holds));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stopped_unaccepted_preparation_while_full_repolls_immediately() {
+        use axum::{Json, Router, routing::post};
+        let dir = test_support::TempDir::new("stop-unaccepted-repoll");
+        let run = Uuid::new_v4();
+        let claim = Uuid::new_v4();
+        let server = Router::new().route(
+            "/api/lina/node/poll",
+            post(move || async move {
+                Json(serde_json::json!({
+                    "prepare": null,
+                    "protected": "unknown",
+                    "run": null,
+                    "stop": [run],
+                    "notes": [],
+                    "lease": 90.0,
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let core = Core::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "fixture".into(),
+        )
+        .unwrap();
+        let serving = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let (stop, mut stopped) = oneshot::channel();
+        let (notes_tx, _) = mpsc::unbounded_channel();
+        let (reported, _) = mpsc::unbounded_channel();
+        let (tool_notes, _) = mpsc::unbounded_channel();
+        let mut runner = Runner {
+            pressure: pressure::Monitor::default(),
+            folder: dir.path().to_owned(),
+            policy: None,
+            live: None,
+            check: None,
+            warm: None,
+            building: None,
+            core: Arc::new(core),
+            facts: read_facts(1, 1, true, true, false),
+            probed_gpus: Vec::new(),
+            offered: None,
+            limits: DEFAULT_LIMITS,
+            every: DEFAULT_EVERY,
+            unconfined: false,
+            container: None,
+            mac_account: None,
+            build_cache: None,
+            active_runs: Arc::new(Mutex::new(HashSet::new())),
+            active_assignments: Arc::new(Mutex::new(HashSet::new())),
+            reclaiming_holds: Arc::new(Mutex::new(HashMap::new())),
+            pending_reclaims: Arc::new(Mutex::new(Vec::new())),
+            sweep_gate: Arc::new(tokio::sync::Mutex::new(())),
+            tools: Vec::new(),
+            held: HashMap::from([(
+                run,
+                Holding {
+                    _workspace: None,
+                    charge: None,
+                    claim,
+                    claim_generation: 1,
+                    stop: Some(stop),
+                    accepted: Arc::new(OnceLock::new()),
+                    tool: None,
+                    gpu: None,
+                    notes: notes_tx,
+                },
+            )]),
+            exits: outbox::Exits::open(dir.path(), None, None).unwrap(),
+            batches: Vec::new(),
+            full: false,
+            drives: HashMap::new(),
+            sign_ins: HashMap::new(),
+            reported,
+            notes: tool_notes,
+        };
+        let (wait, epoch) = drain_poll(&mut runner).await;
+        assert!(runner.held.is_empty());
+        assert!(stopped.try_recv().is_ok());
+        assert_eq!((wait, epoch), (Duration::ZERO, None));
+        serving.abort();
     }
 }
