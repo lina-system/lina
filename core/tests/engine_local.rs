@@ -11,6 +11,8 @@ mod admission;
 mod background;
 #[path = "engine_local/cache_breaks.rs"]
 mod cache_breaks;
+#[path = "engine_local/crash_recovery.rs"]
+mod crash_recovery;
 #[path = "engine_local/goal.rs"]
 mod goal;
 #[path = "engine_local/hybrid_recall.rs"]

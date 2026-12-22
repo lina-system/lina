@@ -695,3 +695,124 @@ async fn accepting_a_branch_requires_observed_test_proof_from_that_run() {
         .collect();
     assert_eq!(states, ["rejected", "accepted"]);
 }
+
+#[tokio::test]
+async fn plan_limits_at_delivery_to_direct_url_checks_and_goal_set_fails_closed() {
+    let mut bad_file = add(r#"{"nonempty_files":["report.csv"]}"#, file_proof());
+    bad_file["add"][0]["at_delivery"] = json!(true);
+    let mut bad_handed = add(
+        r#"{"url":{"url":"http://127.0.0.1:0/total","status":200,"body":"total=42"}}"#,
+        file_proof(),
+    );
+    bad_handed["add"][0]["at_delivery"] = json!(true);
+    bad_handed["add"][0]["agent"] = json!("beta");
+    let mut good_url = add(
+        r#"{"url":{"url":"http://127.0.0.1:0/total","status":200,"body":"total=42"}}"#,
+        file_proof(),
+    );
+    good_url["add"][0]["at_delivery"] = json!(true);
+    let replies = vec![
+        ("goal", call_id("bad_file", "plan", bad_file)),
+        ("goal", call_id("bad_handed", "plan", bad_handed)),
+        ("goal", call_id("good_url", "plan", good_url)),
+        ("goal", text("Planned.")),
+    ];
+    let (_db, s, m, _core) = planning("at_delivery_plan", replies).await;
+    wait_asked(&m, "goal", 4).await;
+    let turns = asked(&m, "goal");
+    assert!(
+        tool_result(&turns[1], "bad_file")
+            .to_string()
+            .contains("applies only to a url done_when check")
+    );
+    assert!(
+        tool_result(&turns[2], "bad_handed")
+            .to_string()
+            .contains("takes no at_delivery check")
+    );
+    assert_eq!(tool_result(&turns[3], "good_url")["tasks"][0]["n"], 1);
+    let at_delivery: bool = q1(
+        &s,
+        "SELECT coalesce(needs->'at_delivery' = 'true'::jsonb, false) FROM goals.tasks",
+        &[],
+    )
+    .await;
+    assert!(at_delivery);
+
+    // Through the real goal_set tool, an unreachable/local at_delivery URL refuses closure,
+    // keeps the goal open, sends no outgoing goal_end row, and persists unconfirmed status.
+    let (db, s) = store("at_delivery_goal_set").await;
+    let url = "http://127.0.0.1:0/total";
+    let done_when = json!({"url":{"url":url,"status":200,"body":"total=42"}}).to_string();
+    let mut spec = new_task("Published total", other());
+    spec.done_when = done_when.clone();
+    spec.needs.at_delivery = true;
+    let (goal, conv, tasks) =
+        open_goal(&s, "alpha", "Publish total", "Keep total current", &[spec]).await;
+    let (_, token) = invite_join(&s, "box").await;
+    let m = keyed(vec![
+        ("goal", done("Published total 42.")),
+        ("goal", text("Still open; current page is unconfirmed.")),
+    ]);
+    let core = driver(&db, &m);
+    let runner = Runner::new(&core, &token);
+    let given = runner.take().await;
+    let fp = goals::check::fingerprint(&done_when);
+    let check_at: i64 = shared(&s, async |tx| {
+        let node: Uuid = tx
+            .query_one("SELECT node_id FROM goals.runs WHERE run_id = $1", &[&given.run.0])
+            .await?
+            .get(0);
+        assert!(
+            goals::run_end(
+                tx,
+                given.run,
+                goals::Claim(given.claim),
+                goals::End {
+                    cause: "exit",
+                    exit_code: Some(0),
+                    result: Some("result: done\nstands: Published.\nnext: Hand off.\n"),
+                    head: None,
+                },
+            )
+            .await?
+        );
+        let at: i64 = tx
+            .query_one(
+                "INSERT INTO goals.run_checks
+                    (run_id, node_id, end_claim, kind, fingerprint, head, deadline, observation, observed_at)
+                 VALUES ($1, $2, $3, 'url', $4, NULL, now() + interval '1 minute', $5, clock_timestamp() - interval '5 seconds')
+                 RETURNING floor(extract(epoch FROM observed_at))::bigint",
+                &[&given.run.0, &node, &given.claim, &fp, &json!({"kind":"get","status":200,"body_matches":true})],
+            )
+            .await?
+            .get(0);
+        goals::run_check(tx, given.run, goals::Check::Proven).await?;
+        Ok(at)
+    })
+    .await;
+    wait_asked(&m, "goal", 2).await;
+    wait_settled(&s, conv).await;
+    assert!(digest(&m, 0).contains("; rechecked at delivery"));
+    let refusal = content(&tool_refusal(&asked(&m, "goal")[1]));
+    assert!(refusal.contains("unconfirmed"), "{refusal}");
+    assert!(refusal.contains("do not republish"), "{refusal}");
+    assert_eq!(goal_state(&s, goal).await, "open");
+    let outgoing: i64 = q1(
+        &s,
+        "SELECT count(*) FROM public.outgoing WHERE once_key = $1",
+        &[&format!("goal_end:{}", goal.0)],
+    )
+    .await;
+    assert_eq!(outgoing, 0);
+    let shown = item(&core, tasks[0].0).await;
+    assert_eq!(shown["task"]["delivery_check"]["status"], "unconfirmed");
+    assert_eq!(
+        shown["task"]["delivery_check"]["last_observation"],
+        json!({"kind":"get","status":200,"body_matches":true})
+    );
+    assert_eq!(
+        shown["task"]["delivery_check"]["last_observed_at"],
+        check_at
+    );
+}

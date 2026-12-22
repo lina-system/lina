@@ -39,6 +39,20 @@ pub enum Condition {
         body: Option<Regex>,
     },
     ForgeChecks(Vec<String>),
+    All(Vec<Condition>),
+}
+
+pub(crate) const MAX_ALL_CHECKS: usize = 4;
+
+impl Condition {
+    pub(crate) fn item_kind(&self) -> Option<&'static str> {
+        match self {
+            Self::Command { .. } => Some("command"),
+            Self::File { .. } => Some("file"),
+            Self::Url { .. } => Some("url"),
+            Self::NonemptyFiles(_) | Self::ForgeChecks(_) | Self::All(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -111,9 +125,19 @@ pub fn parse_condition(text: &str) -> Result<Option<Condition>, String> {
         if key == "file" && value.get("json").is_some_and(|j| !j.is_object()) {
             return Err("json needs a field and value object".into());
         }
+        if key == "all" && !value.is_array() {
+            return Err(format!(
+                "all needs 2 to {MAX_ALL_CHECKS} file or url checks"
+            ));
+        }
     }
     let condition: Condition = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    match &condition {
+    validate(&condition)?;
+    Ok(Some(condition))
+}
+
+fn validate(condition: &Condition) -> Result<(), String> {
+    match condition {
         Condition::NonemptyFiles(files)
             if files.is_empty() || !files.iter().all(|f| relative(f)) =>
         {
@@ -152,9 +176,22 @@ pub fn parse_condition(text: &str) -> Result<Option<Condition>, String> {
         {
             return Err("forge_checks needs the names of required checks".into());
         }
+        Condition::All(items) => {
+            if !(2..=MAX_ALL_CHECKS).contains(&items.len()) {
+                return Err(format!(
+                    "all needs 2 to {MAX_ALL_CHECKS} file or url checks"
+                ));
+            }
+            for item in items {
+                if !matches!(item, Condition::File { .. } | Condition::Url { .. }) {
+                    return Err("all supports only file and url checks".into());
+                }
+                validate(item)?;
+            }
+        }
         _ => {}
     }
-    Ok(Some(condition))
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -177,6 +214,8 @@ pub struct Submission {
     pub fingerprint: String,
     #[serde(deserialize_with = "Option::deserialize")]
     pub head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
     pub observation: Reading,
 }
 
@@ -255,6 +294,7 @@ pub enum Observation<'a> {
         head: &'a str,
         checks: &'a [RunCheck],
     },
+    All(&'a [Observation<'a>]),
     Unavailable(&'a str),
 }
 
@@ -415,6 +455,26 @@ pub fn evaluate(condition: &Condition, observation: &Observation<'_>) -> Outcome
                 ));
             }
         }
+        (Condition::All(checks), Observation::All(observations)) => {
+            if checks.len() != observations.len() {
+                return Unavailable("no observation for this check".into());
+            }
+            let mut failed = Vec::new();
+            let mut unavailable = Vec::new();
+            for (check, obs) in checks.iter().zip(*observations) {
+                match evaluate(check, obs) {
+                    Passed => {}
+                    Failed(why) => failed.push(why),
+                    Unavailable(why) => unavailable.push(why),
+                }
+            }
+            if !failed.is_empty() {
+                return Failed(failed.join("; "));
+            }
+            if !unavailable.is_empty() {
+                return Unavailable(unavailable.join("; "));
+            }
+        }
         _ => return Unavailable("no observation for this check".into()),
     }
     Passed
@@ -566,5 +626,74 @@ mod tests {
         record.run = run;
         record.head = "b".repeat(40);
         assert!(matches!(verdict(&[record]), Outcome::Unavailable(_)));
+    }
+
+    #[test]
+    fn all_requires_each_typed_check_and_rejects_failure_even_when_another_is_unreachable() {
+        let condition = read(
+            r#"{"all":[{"file":{"path":"report.json","json":{"field":"ready","value":true}}},{"url":{"url":"https://example.org/status","status":200,"body":"ready"}}]}"#,
+        );
+        let file_ok = Reading::File {
+            sha256: "a".repeat(64),
+            json_matches: true,
+        };
+        let file_bad = Reading::File {
+            sha256: "a".repeat(64),
+            json_matches: false,
+        };
+        let page_ok = Reading::Get {
+            status: 200,
+            body_matches: true,
+        };
+        let page_down = Reading::Unavailable {
+            reason: "connection refused".into(),
+        };
+        let eval = |first: &Reading, second: &Reading| {
+            let obs = [Observation::Node(first), Observation::Node(second)];
+            evaluate(&condition, &Observation::All(&obs))
+        };
+        assert_eq!(eval(&file_ok, &page_ok), Outcome::Passed);
+        assert!(matches!(eval(&file_bad, &page_down), Outcome::Failed(_)));
+        assert!(matches!(
+            eval(&file_ok, &page_down),
+            Outcome::Unavailable(_)
+        ));
+        assert!(matches!(
+            eval(
+                &file_ok,
+                &Reading::Get {
+                    status: 503,
+                    body_matches: true
+                }
+            ),
+            Outcome::Failed(_)
+        ));
+        assert!(matches!(
+            eval(
+                &page_down,
+                &Reading::Get {
+                    status: 503,
+                    body_matches: true
+                }
+            ),
+            Outcome::Failed(_)
+        ));
+        assert!(matches!(
+            evaluate(
+                &condition,
+                &Observation::All(&[Observation::Node(&file_ok)])
+            ),
+            Outcome::Unavailable(_)
+        ));
+        assert!(parse_condition(r#"{"all":[{"file":{"path":"report.json"}}]}"#).is_err());
+        assert!(
+            parse_condition(r#"{"all":[{"file":{"path":"a"}},{"nonempty_files":["a"]}]}"#).is_err()
+        );
+        assert!(
+            parse_condition(
+                r#"{"all":[{"file":{"path":"a"}},{"file":{"path":"b"}},{"file":{"path":"c"}},{"file":{"path":"d"}},{"file":{"path":"e"}}]}"#
+            )
+            .is_err()
+        );
     }
 }

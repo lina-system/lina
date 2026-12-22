@@ -769,3 +769,345 @@ async fn run_usage_and_the_end_are_committed_together() {
     request(&node, run, &end, COMMAND).await;
     assert_eq!(measured(&h, run).await, Some(resources()));
 }
+
+async fn status_page(body: &'static str) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = axum::Router::new().route("/status", axum::routing::get(move || async move { body }));
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (addr, task)
+}
+
+fn file_and_url_spec(url: &str) -> String {
+    json!({
+        "all": [
+            {"file": {"path": "report.json", "json": {"field": "ready", "value": true}}},
+            {"url": {"url": url, "status": 200, "body": "ready"}}
+        ]
+    })
+    .to_string()
+}
+
+fn file_and_source_proof(url: &str) -> Vec<Proof> {
+    vec![
+        Proof {
+            kind: ProofKind::File,
+            what: "report.json".into(),
+        },
+        Proof {
+            kind: ProofKind::Source,
+            what: url.into(),
+        },
+    ]
+}
+
+fn reply_at(check: &Value, index: usize, observation: Value) -> Value {
+    json!({
+        "check_id": check["check_id"],
+        "fingerprint": check["fingerprint"],
+        "head": check["head"],
+        "index": index,
+        "observation": observation,
+    })
+}
+
+#[tokio::test]
+async fn a_result_with_file_and_status_page_checks_requires_both_observations_and_all_proofs() {
+    let h = Harness::new("run_check_two_checks").await;
+    let (_, token) = h.join("worker").await;
+    let (addr, server) = status_page("ready").await;
+    let live_url = format!("http://{addr}/status");
+    let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead_listener.local_addr().unwrap();
+    drop(dead_listener);
+    let dead_url = format!("http://{dead_addr}/status");
+    let _runner = h.runner("machine", &token, 1, &[]);
+
+    for (name, url, file_body, report_proof, expected) in [
+        (
+            "wrong file and unreachable page",
+            dead_url.as_str(),
+            r#"{"ready":false}"#,
+            format!("proof 1: report.json\nproof 2: read 2026-12-22, at {dead_url}\n"),
+            "rejected",
+        ),
+        (
+            "correct file and unreachable page",
+            dead_url.as_str(),
+            r#"{"ready":true}"#,
+            format!("proof 1: report.json\nproof 2: read 2026-12-22, at {dead_url}\n"),
+            "unverified",
+        ),
+        (
+            "matching observations with missing source proof",
+            live_url.as_str(),
+            r#"{"ready":true}"#,
+            "proof 1: report.json\n".into(),
+            "unverified",
+        ),
+        (
+            "matching observations with all named proofs",
+            live_url.as_str(),
+            r#"{"ready":true}"#,
+            format!("proof 1: report.json\nproof 2: read 2026-12-22, at {live_url}\n"),
+            "proven",
+        ),
+    ] {
+        let spec = file_and_url_spec(url);
+        let brief = format!(
+            "printf '%s' '{file_body}' > report.json\nprintf 'result: done\\nstands: Ready.\\nnext: Review it.\\nartifacts: report.json\\n{report_proof}' > RESULT.md\n"
+        );
+        let (goal, _, run) = h
+            .queue_one(
+                name,
+                TaskOpts {
+                    done_when: &spec,
+                    proof: file_and_source_proof(url),
+                    brief: &brief,
+                    ..TaskOpts::default()
+                },
+            )
+            .await;
+        let (cause, ..) = h.reaches(run, expected).await;
+        if expected == "proven" {
+            assert!(missing(&h, run).await.is_empty(), "{name}: {cause}");
+        } else {
+            assert!(!missing(&h, run).await.is_empty(), "{name}: {cause}");
+        }
+        if expected == "rejected" {
+            h.shared(async |tx| goals::goal_stop(tx, goal, "case complete").await)
+                .await;
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn saved_file_observation_survives_restart_rejects_stale_revision_and_deduplicates_replays() {
+    let (db, store, model) = super::env("run_check_two_restart").await;
+    let mut core = Core::start(&db, &model);
+    let (_, token) = super::join_machine(&store, "worker").await;
+    let node = ScriptedRunner::of(&core, &token);
+    let url = "http://127.0.0.1:9/status";
+    let spec_v1 = file_and_url_spec(url);
+    let spec_v2 = json!({
+        "all": [
+            {"file": {"path": "report.json", "json": {"field": "ready", "value": true}}},
+            {"url": {"url": url, "status": 200, "body": "v2"}}
+        ]
+    })
+    .to_string();
+    let proof_text = format!("proof 1: report.json\nproof 2: read 2026-12-22, at {url}\n");
+    let file_ok = json!({"kind": "file", "sha256": "a".repeat(64), "json_matches": true});
+    let page_ok = json!({"kind": "get", "status": 200, "body_matches": true});
+
+    // Case 1: changing done_when (spec revision) after restart blocks a late page success.
+    let (_, task_spec, run_spec) = queue_one(
+        &store,
+        "Spec revision check",
+        TaskOpts {
+            done_when: &spec_v1,
+            proof: file_and_source_proof(url),
+            ..TaskOpts::default()
+        },
+    )
+    .await;
+    let mut end = report(&node, run_spec, &proof_text).await;
+    end["head"] = json!("a".repeat(40));
+    let check = request(&node, run_spec, &end, &spec_v1).await;
+    let file_reply = reply_at(&check, 0, file_ok.clone());
+    let page_reply = reply_at(&check, 1, page_ok.clone());
+    post(
+        &node,
+        run_spec,
+        "check",
+        &file_reply,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    // Replaying the file observation or sending it in the wrong slot cannot complete the run.
+    post(
+        &node,
+        run_spec,
+        "check",
+        &file_reply,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    post(
+        &node,
+        run_spec,
+        "check",
+        &reply_at(&check, 1, file_ok.clone()),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    post(
+        &node,
+        run_spec,
+        "check",
+        &reply(&check, file_ok.clone()),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(run_state(&store, run_spec).await, "checking");
+
+    core.terminate();
+    core = Core::start(&db, &model);
+    let node = ScriptedRunner::of(&core, &token);
+    verify::one(&store, &core.home, run_spec, None)
+        .await
+        .unwrap();
+    assert_eq!(run_state(&store, run_spec).await, "checking");
+    assert_eq!(request(&node, run_spec, &end, &spec_v1).await, check);
+
+    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    assert_eq!(
+        owner
+            .execute(
+                "UPDATE goals.tasks SET done_when = $2 WHERE task_id = $1",
+                &[&task_spec.0, &spec_v2],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    post(&node, run_spec, "check", &page_reply, StatusCode::CONFLICT).await;
+    post(&node, run_spec, "check", &file_reply, StatusCode::CONFLICT).await;
+    verify::one(&store, &core.home, run_spec, None)
+        .await
+        .unwrap();
+    assert_eq!(run_state(&store, run_spec).await, "unverified");
+
+    // Case 2: changing run head (commit revision) after restart also blocks a late page success.
+    let (_, _, run_head) = queue_one(
+        &store,
+        "Head revision check",
+        TaskOpts {
+            done_when: &spec_v1,
+            proof: file_and_source_proof(url),
+            ..TaskOpts::default()
+        },
+    )
+    .await;
+    let mut end_head = report(&node, run_head, &proof_text).await;
+    end_head["head"] = json!("b".repeat(40));
+    let check_head = request(&node, run_head, &end_head, &spec_v1).await;
+    post(
+        &node,
+        run_head,
+        "check",
+        &reply_at(&check_head, 0, file_ok.clone()),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    core.terminate();
+    core = Core::start(&db, &model);
+    let node = ScriptedRunner::of(&core, &token);
+    assert_eq!(
+        owner
+            .execute(
+                "UPDATE goals.runs SET head = $2 WHERE run_id = $1",
+                &[&run_head.0, &"c".repeat(40)],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    post(
+        &node,
+        run_head,
+        "check",
+        &reply_at(&check_head, 1, page_ok.clone()),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    verify::one(&store, &core.home, run_head, None)
+        .await
+        .unwrap();
+    assert_eq!(run_state(&store, run_head).await, "unverified");
+
+    // Case 3: on the unchanged revision, both observations prove once and replays stay idempotent.
+    let (_, _, run_ok) = queue_one(
+        &store,
+        "Unchanged revision check",
+        TaskOpts {
+            done_when: &spec_v1,
+            proof: vec![Proof {
+                kind: ProofKind::Source,
+                what: url.into(),
+            }],
+            ..TaskOpts::default()
+        },
+    )
+    .await;
+    let source_only = format!("proof 1: read 2026-12-22, at {url}\n");
+    let mut end_ok = report(&node, run_ok, &source_only).await;
+    end_ok["head"] = json!("d".repeat(40));
+    let check_ok = request(&node, run_ok, &end_ok, &spec_v1).await;
+    let ok_file = reply_at(&check_ok, 0, file_ok.clone());
+    let ok_page = reply_at(&check_ok, 1, page_ok);
+    post(&node, run_ok, "check", &ok_file, StatusCode::NO_CONTENT).await;
+    post(&node, run_ok, "check", &ok_file, StatusCode::NO_CONTENT).await;
+    assert_eq!(run_state(&store, run_ok).await, "checking");
+    post(&node, run_ok, "check", &ok_page, StatusCode::NO_CONTENT).await;
+    super::reaches(&store, run_ok, "proven").await;
+    post(&node, run_ok, "check", &ok_page, StatusCode::NO_CONTENT).await;
+    post(&node, run_ok, "check", &ok_file, StatusCode::NO_CONTENT).await;
+    let mut changed = ok_page;
+    changed["observation"]["body_matches"] = json!(false);
+    post(&node, run_ok, "check", &changed, StatusCode::CONFLICT).await;
+
+    // Case 4: expiring before the page check keeps the saved file verdict (wrong -> rejected, right -> unverified).
+    let file_bad = json!({"kind": "file", "sha256": "a".repeat(64), "json_matches": false});
+    for (file_obs, expected) in [(file_bad, "rejected"), (file_ok, "unverified")] {
+        let (goal, _, run_exp) = queue_one(
+            &store,
+            expected,
+            TaskOpts {
+                done_when: &spec_v1,
+                proof: file_and_source_proof(url),
+                ..TaskOpts::default()
+            },
+        )
+        .await;
+        let end_exp = report(&node, run_exp, &proof_text).await;
+        let check_exp = request(&node, run_exp, &end_exp, &spec_v1).await;
+        post(
+            &node,
+            run_exp,
+            "check",
+            &reply_at(&check_exp, 0, file_obs),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        let expire =
+            "UPDATE goals.run_checks SET deadline = now() - interval '1 second' WHERE run_id = $1";
+        assert_eq!(owner.execute(expire, &[&run_exp.0]).await.unwrap(), 1);
+        post(
+            &node,
+            run_exp,
+            "check",
+            &reply_at(
+                &check_exp,
+                1,
+                json!({"kind": "get", "status": 200, "body_matches": true}),
+            ),
+            StatusCode::CONFLICT,
+        )
+        .await;
+        verify::one(&store, &core.home, run_exp, None)
+            .await
+            .unwrap();
+        assert_eq!(run_state(&store, run_exp).await, expected);
+        if expected == "rejected" {
+            shared(&store, async |tx| {
+                goals::goal_stop(tx, goal, "case complete").await
+            })
+            .await;
+        }
+    }
+}
