@@ -12,19 +12,22 @@ use crate::forge::Git;
 use crate::goals::check::record::{self, Evidence};
 use crate::goals::check::{self, Condition, Observation};
 use crate::goals::drive::{or_report, shared_or};
-use crate::goals::kit::{Verdict, operations, research};
+use crate::goals::kit::{self, Verdict, operations, research};
+use crate::goals::private_kits::{self, PrivateKitVersion};
 use crate::goals::run_result::{Outcome, RunResult};
 use crate::goals::run_skills::{Folder, Skills};
 use crate::goals::{self, Artifact, Check, End, RunId, node_tools};
-use crate::store::{Store, StoreError, Transaction};
+use crate::kits::Proof;
+use crate::store::{AgentId, Store, StoreError, Transaction};
 
-const RUN: &str = "SELECT t.kind, t.repo, t.done_when, t.skills, r.tool, r.cause, r.exit_code, r.result,
+const RUN: &str = "SELECT g.agent, t.kind, t.repo, t.done_when, t.skills, r.tool, r.cause, r.exit_code, r.result,
         r.head, coalesce(r.head ~ $2, false) AS pushed, r.started_runtime->>'kit' AS revision, r.kit_checker,
         r.kit_origin,
         r.started_scope->'kit_settings_rev' AS settings_rev,
         floor(extract(epoch FROM statement_timestamp() - r.state_at))::bigint AS waited,
         (SELECT coalesce(json_object_agg(a.name, a.bytes), '{}') FROM goals.artifacts a WHERE a.run_id = r.run_id) AS uploaded
-    FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1 AND r.state = 'checking'";
+    FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
+    WHERE r.run_id = $1 AND r.state = 'checking'";
 const CHECKING: &str = "SELECT run_id FROM goals.runs WHERE state = 'checking' ORDER BY state_at";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -391,6 +394,151 @@ impl Rerunning {
     }
 }
 
+enum PendingCheck {
+    Bundled(Rerunning),
+    Private(PrivateChecking),
+}
+
+struct PrivateChecking {
+    version: PrivateKitVersion,
+    ended: String,
+    uploads: Vec<(String, Artifact)>,
+}
+
+impl PrivateChecking {
+    async fn check(
+        self,
+        store: &Store,
+        home: &Path,
+        run: RunId,
+        forge: Option<&Git>,
+    ) -> Result<Found, StoreError> {
+        let ended = self.ended;
+        let manifest = match self.version.parse_manifest() {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                return Ok(Found::Unverified(format!(
+                    "{ended}: private kit check did not run: {error}"
+                )));
+            }
+        };
+        let mut uploaded = BTreeMap::new();
+        for (name, artifact) in self.uploads {
+            if artifact.large {
+                return Ok(Found::Unverified(format!(
+                    "{ended}: private kit check did not run: {name} is a large file, which it does not read"
+                )));
+            }
+            match artifacts::read_settled(store, home, forge, run, &name, &artifact).await? {
+                Ok(bytes) => uploaded.insert(name, bytes),
+                Err(unread) => {
+                    return Ok(Found::Unverified(format!(
+                        "{ended}: private kit check did not run: {name} was not read: {unread}"
+                    )));
+                }
+            };
+        }
+        let mut ran_proof = false;
+        let mut passed_notes = Vec::new();
+        for proof in &manifest.checks.proof {
+            match proof {
+                Proof::Forge => {}
+                Proof::Artifacts => {
+                    let missing: Vec<&str> = manifest
+                        .result
+                        .artifacts
+                        .iter()
+                        .map(|n| n.as_str())
+                        .filter(|name| !uploaded.contains_key(*name))
+                        .collect();
+                    if !missing.is_empty() {
+                        return Ok(Found::Rejected(format!(
+                            "{ended}: private kit missing declared artifact(s): {}",
+                            missing.join(", ")
+                        )));
+                    }
+                    ran_proof = true;
+                    passed_notes.push("artifacts".to_owned());
+                }
+                Proof::Rerun(script) => {
+                    let Some((skill_name, rel_path)) = script.as_str().split_once('/') else {
+                        return Ok(Found::Unverified(format!(
+                            "{ended}: private kit check {} is invalid",
+                            script.as_str()
+                        )));
+                    };
+                    for name in uploaded.keys() {
+                        if !artifacts::valid(name) || name.contains('\\') {
+                            return Ok(Found::Rejected(format!(
+                                "{ended}: {name:?} is not a path inside the result folder"
+                            )));
+                        }
+                        if uploaded
+                            .range(format!("{name}/")..)
+                            .next()
+                            .is_some_and(|(other, _)| other.starts_with(&format!("{name}/")))
+                        {
+                            return Ok(Found::Rejected(format!(
+                                "{ended}: {name:?} is both a file and a folder"
+                            )));
+                        }
+                    }
+                    let files = self
+                        .version
+                        .skills
+                        .iter()
+                        .find(|s| s.name == skill_name)
+                        .map(|s| s.files.clone())
+                        .unwrap_or_default();
+                    let verdict = kit::rerun::run_script(
+                        files,
+                        rel_path,
+                        uploaded.clone(),
+                        private_kits::DEFAULT_VERIFY_LIMIT,
+                    )
+                    .await;
+                    match verdict {
+                        Verdict::Passed => {
+                            ran_proof = true;
+                            passed_notes.push(script.as_str().to_owned());
+                        }
+                        Verdict::Failed(reasons) => {
+                            return Ok(Found::Rejected(format!(
+                                "{ended}: {} failed: {}",
+                                script.as_str(),
+                                reasons.join("; ")
+                            )));
+                        }
+                        Verdict::Refused(problems) => {
+                            return Ok(Found::Rejected(format!(
+                                "{ended}: {} refused the uploads: {}",
+                                script.as_str(),
+                                problems.join("; ")
+                            )));
+                        }
+                        Verdict::Broken(why) => {
+                            return Ok(Found::Unverified(format!(
+                                "{ended}: {} did not run: {why}",
+                                script.as_str()
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        if ran_proof {
+            Ok(Found::ProvenOn(format!(
+                "{ended}: private kit {} v{} passed: {}",
+                self.version.kind,
+                self.version.version,
+                passed_notes.join(", ")
+            )))
+        } else {
+            Ok(Found::Proven)
+        }
+    }
+}
+
 fn counted(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
@@ -464,6 +612,51 @@ pub async fn one(
             };
             if found == Found::Proven
                 && r.get::<_, &str>("kind") != "code"
+                && r.get::<_, &str>("kit_origin") == "private"
+            {
+                let ended = match &evidence {
+                    Evidence::Ready(check::Reading::OfflineCommand { reason, .. }) => {
+                        format!("{}. {reason}", end.cause)
+                    }
+                    _ => end.cause.to_owned(),
+                };
+                let agent: String = r.get("agent");
+                let version = match private_kits::load_run_kit_for_agent(
+                    tx,
+                    &AgentId::new(agent),
+                    run,
+                )
+                .await?
+                {
+                    Some(Ok(version)) => version,
+                    Some(Err(why)) => {
+                        let found = Found::Unverified(format!("{ended}: {why}"));
+                        goals::run_check(tx, run, found.as_check()).await?;
+                        return Ok(None);
+                    }
+                    None => {
+                        let found = Found::Unverified(format!(
+                            "{ended}: pinned private kit snapshot is unavailable"
+                        ));
+                        goals::run_check(tx, run, found.as_check()).await?;
+                        return Ok(None);
+                    }
+                };
+                let Json(uploaded) = r.get::<_, Json<HashMap<String, i64>>>("uploaded");
+                let mut uploads = Vec::with_capacity(uploaded.len());
+                for name in uploaded.into_keys().filter(|n| n != "RESULT.md") {
+                    if let Some(artifact) = goals::artifact(tx, run, &name).await? {
+                        uploads.push((name, artifact));
+                    }
+                }
+                return Ok(Some(PendingCheck::Private(PrivateChecking {
+                    version,
+                    ended,
+                    uploads,
+                })));
+            }
+            if found == Found::Proven
+                && r.get::<_, &str>("kind") != "code"
                 && r.get::<_, &str>("kit_origin") == "bundled"
                 && r.get::<_, Option<&str>>("tool") == Some(node_tools::ENGINE)
                 && let Some(kit) = Rerun::of(&r.get::<_, Vec<String>>("skills"))
@@ -517,14 +710,14 @@ pub async fn one(
                         Some(rev)
                     }
                 };
-                return Ok(Some(Rerunning {
+                return Ok(Some(PendingCheck::Bundled(Rerunning {
                     kit,
                     revision: r.get("revision"),
                     settings_rev,
                     snapshot: r.try_get("kit_checker")?,
                     ended,
                     uploads,
-                }));
+                })));
             }
             let found = match (found, evidence) {
                 (Found::Proven, Evidence::Ready(check::Reading::OfflineCommand { reason, .. })) => {
@@ -536,8 +729,11 @@ pub async fn one(
             Ok(None)
         })
         .await?;
-    if let Some(rerunning) = rerunning {
-        let found = rerunning.check(store, home, run, forge).await?;
+    if let Some(pending) = rerunning {
+        let found = match pending {
+            PendingCheck::Bundled(rerunning) => rerunning.check(store, home, run, forge).await?,
+            PendingCheck::Private(private) => private.check(store, home, run, forge).await?,
+        };
         // `run_check` stores the verdict only while the run is still `checking`.
         store
             .shared(async |tx| goals::run_check(tx, run, found.as_check()).await)

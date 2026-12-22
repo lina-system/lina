@@ -10,9 +10,9 @@ use sha2::{Digest, Sha256};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use crate::goals::RunId;
 use crate::goals::kit::{self, Kit, Verdict};
-use crate::goals::run_skills::{Folder, GatherError, Skill, SkillFile, Skills};
+use crate::goals::run_skills::{Folder, GatherError, Skill, SkillFile, Skills, join as join_needs};
+use crate::goals::{self, RunId, TaskId, TaskNeeds};
 use crate::kits::{self, Listed, Manifest, Name, Origin, Proof, SpendLimit};
 use crate::memory::learn::findings;
 use crate::permissions::redact;
@@ -55,6 +55,13 @@ const SELECT_RUN_PIN: &str =
     "SELECT r.kit_origin, r.private_kit_id, r.private_kit_version, r.private_kit_hash
     FROM goals.runs r
     WHERE r.run_id = $1";
+const SELECT_RUN_TASK_NEEDS: &str = "SELECT t.task_id, t.skills, t.needs, r.tool, r.state,
+        r.started_runtime IS NOT NULL, r.private_kit_id IS NOT NULL,
+        public.lina_current_person() = 'owner'
+    FROM goals.runs r
+    JOIN goals.tasks t USING (task_id)
+    JOIN goals.goals g USING (goal_id)
+    WHERE r.run_id = $1 AND g.agent = public.lina_current_agent()";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -809,23 +816,60 @@ pub async fn rollback(
     }
 }
 
-/// Pins a queued run to the active version (when `version` is `None`) or to an explicit prior immutable version.
+/// Pins a queued run to the active version (when `version` is `None`) or to an explicit prior immutable version,
+/// joining the pinned manifest's machine requirements and skill needs into the task before scheduling.
 pub async fn pin_run(
     tx: &Transaction<'_>,
     run: RunId,
     kit_id: Uuid,
     version: Option<i32>,
 ) -> Result<RunKitPin, Error> {
+    let kit = get_kit(tx, kit_id).await?.ok_or(Error::MissingKit)?;
+    let target_version = version.unwrap_or(kit.active_version);
+    let snapshot = get_version(tx, kit_id, target_version)
+        .await?
+        .ok_or(Error::MissingVersion(target_version))?;
+    let Some(task_row) = tx.query_opt(SELECT_RUN_TASK_NEEDS, &[&run.0]).await? else {
+        return Err(Error::PinRefused("missing_run".to_owned()));
+    };
+    let is_owner: bool = task_row.get(7);
+    if !is_owner {
+        return Err(Error::PinRefused("unauthorized".to_owned()));
+    }
+    let state: &str = task_row.get(4);
+    let started: bool = task_row.get(5);
+    let already_pinned: bool = task_row.get(6);
+    if already_pinned || started || state != "queued" {
+        return Err(Error::PinRefused("already_pinned_or_started".to_owned()));
+    }
+    let task_id = TaskId(task_row.get(0));
+    let task_skills: Vec<String> = task_row.get(1);
+    let Json(task_needs): Json<TaskNeeds> = task_row.get(2);
+    let task_tool: Option<String> = task_row.get(3);
+
+    let manifest = snapshot.parse_manifest()?;
+    let assembled = assemble_worker(&snapshot, &task_skills)
+        .map_err(|err| Error::PinRefused(err.to_string()))?;
+    let mut joined = join_needs(&task_needs.own, task_tool.as_deref(), &assembled.skills)
+        .map_err(Error::PinRefused)?;
+    joined.joined = joined.joined.with(&manifest.machine).map_err(|conflict| {
+        Error::PinRefused(conflict.describe(&format!("the {} private kit", snapshot.kind)))
+    })?;
+    joined = joined.with_metadata_from(&task_needs);
+
     let row = tx.query_one(PIN_RUN, &[&run.0, &kit_id, &version]).await?;
     let outcome: &str = row.get(0);
     match outcome {
-        "pinned" => Ok(RunKitPin::Private {
-            kit_id: row.get(1),
-            version: row.get(2),
-            content_hash: row.get(3),
-        }),
+        "pinned" => {
+            goals::task_needs_set(tx, task_id, &joined).await?;
+            Ok(RunKitPin::Private {
+                kit_id: row.get(1),
+                version: row.get(2),
+                content_hash: row.get(3),
+            })
+        }
         "missing_kit" => Err(Error::MissingKit),
-        "missing_version" => Err(Error::MissingVersion(version.unwrap_or_default())),
+        "missing_version" => Err(Error::MissingVersion(target_version)),
         other => Err(Error::PinRefused(other.to_owned())),
     }
 }

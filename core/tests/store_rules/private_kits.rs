@@ -734,3 +734,221 @@ async fn private_kits_enforce_holder_and_agent_rls_and_immutability() {
         ).await => SqlState::CHECK_VIOLATION;
     }
 }
+
+#[tokio::test]
+async fn private_kit_pinning_joins_machine_needs_and_rejects_conflicts() {
+    let (db, owner) = open_owner("private_kits_machine_needs").await;
+    exec(
+        &owner,
+        "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test')",
+    )
+    .await;
+    let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
+    let alpha = AgentId::new("alpha");
+
+    let gpu_manifest = "kind: gpu-kit\n\
+         skills: {entry: [workflow], listed: [], on_request: [], never: []}\n\
+         tools: [read]\n\
+         machine: {os: linux, gpu_memory: 8000, steady: true}\n\
+         outbound: []\n\
+         secrets: []\n\
+         spend_limit: none\n\
+         paid_tools: []\n\
+         ask_first: []\n\
+         checks: {proof: [artifacts], judged: []}\n\
+         result: {artifacts: [out.txt]}\n\
+         origin: {source: private, commit: private, approval: owner, sandbox: true}\n";
+    let skills = workflow_skill("Run GPU task", PASSING_CHECK);
+    let kit = store
+        .scoped(&alpha, async |tx| {
+            Ok(
+                private_kits::create_kit(tx, "gpu-kit", gpu_manifest, &skills)
+                    .await
+                    .unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+
+    let run1 = seed_run(&store, &alpha, "GPU run").await;
+    let pin = store
+        .scoped(&alpha, async |tx| {
+            Ok(private_kits::pin_run(tx, run1, kit.kit_id, None)
+                .await
+                .unwrap())
+        })
+        .await
+        .unwrap();
+    assert!(matches!(pin, RunKitPin::Private { version: 1, .. }));
+    let joined: serde_json::Value = one(
+        &owner,
+        "SELECT t.needs->'joined' FROM goals.tasks t JOIN goals.runs r USING (task_id) WHERE r.run_id = $1",
+        &[&run1.0],
+    )
+    .await;
+    assert_eq!(joined["os"], "linux");
+    assert_eq!(joined["gpu_memory"], 8000);
+    assert_eq!(joined["steady"], true);
+
+    // Conflicting OS requirement must fail pinning without leaving the run pinned.
+    let run2 = seed_run(&store, &alpha, "Conflicting OS run").await;
+    run(
+        &owner,
+        "UPDATE goals.tasks t SET needs = jsonb_set(t.needs, '{own,os}', '\"macos\"'::jsonb)
+         FROM goals.runs r WHERE r.task_id = t.task_id AND r.run_id = $1",
+        &[&run2.0],
+    )
+    .await;
+    let conflict = store
+        .scoped(&alpha, async |tx| {
+            Ok(private_kits::pin_run(tx, run2, kit.kit_id, None)
+                .await
+                .unwrap_err())
+        })
+        .await
+        .unwrap();
+    assert!(matches!(conflict, KitError::PinRefused(msg) if msg.contains("os")));
+    let origin: String = one(
+        &owner,
+        "SELECT kit_origin FROM goals.runs WHERE run_id = $1",
+        &[&run2.0],
+    )
+    .await;
+    assert_eq!(origin, "bundled");
+}
+
+#[tokio::test]
+async fn verify_runs_pinned_private_kit_proofs_before_accepting_completed_runs() {
+    let (db, owner) = open_owner("private_kits_verify").await;
+    exec(
+        &owner,
+        "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test')",
+    )
+    .await;
+    let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let home = std::env::temp_dir().join(format!("lina-pk-verify-{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&home).unwrap();
+
+    let strict_check = "import fs from 'node:fs';\n\
+        const text = fs.existsSync('out.txt') ? fs.readFileSync('out.txt', 'utf8') : '';\n\
+        const ok = text.includes('VERIFIED');\n\
+        process.stdout.write(JSON.stringify({ result: ok ? 'passed' : 'failed', problems: ok ? [] : ['missing VERIFIED marker'] }));\n\
+        process.exit(ok ? 0 : 1);\n";
+    let kit_manifest = manifest(
+        "checked-kit",
+        "read",
+        "",
+        "",
+        "none",
+        "",
+        "artifacts, {rerun: workflow/scripts/check.mjs}",
+    );
+    let skills = workflow_skill("Write out.txt with VERIFIED", strict_check);
+    let kit = store
+        .scoped(&alpha, async |tx| {
+            Ok(
+                private_kits::create_kit(tx, "checked-kit", &kit_manifest, &skills)
+                    .await
+                    .unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+
+    let run_case = async |title: &str, artifact_name: &str, payload: &[u8]| -> (String, String) {
+        let conv = Uuid::new_v4();
+        let run_id = store
+            .scoped(&alpha, async |tx| {
+                tx.execute(
+                    "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                     VALUES ($1, 'alpha', 'goal', 'Goal prompt')",
+                    &[&conv],
+                )
+                .await?;
+                let goal = goals::goal_open(tx, &alpha, conv, title, "Verify", None, None).await?;
+                let task = NewTask {
+                    title: title.to_owned(),
+                    purpose: "Verify private kit proof".to_owned(),
+                    done_when: "{\"nonempty_files\":[\"out.txt\"]}".to_owned(),
+                    kind: TaskKind::Other { doer: None },
+                    brief: "Produce out.txt".to_owned(),
+                    skills: Vec::new(),
+                    tool: Some("lina-engine".to_owned()),
+                    after: Vec::new(),
+                    needs: TaskNeeds::default(),
+                    secrets: Vec::new(),
+                    proof: Vec::new(),
+                    outward: Vec::new(),
+                };
+                let task_id = goals::plan_change(tx, goal, &[task], &[]).await?[0];
+                let run_id = goals::run_queue(
+                    tx,
+                    task_id,
+                    NewRun {
+                        brief: "Run",
+                        started_by: StartedBy::Plan,
+                        tool: Some("lina-engine"),
+                    },
+                )
+                .await?
+                .unwrap();
+                private_kits::pin_run(tx, run_id, kit.kit_id, None)
+                    .await
+                    .unwrap();
+                Ok(run_id)
+            })
+            .await
+            .unwrap();
+        let claim = Uuid::new_v4();
+        run(
+            &owner,
+            "UPDATE goals.runs SET state = 'running', claim = $2, lease_until = now() + interval '5 minutes' WHERE run_id = $1",
+            &[&run_id.0, &claim],
+        )
+        .await;
+        assert!(
+            lina_core::artifacts::keep(
+                &store,
+                &home,
+                run_id,
+                goals::Claim(claim),
+                artifact_name,
+                payload.to_vec(),
+            )
+            .await
+            .unwrap()
+        );
+        let result = format!(
+            "result: done\nstands: completed\nnext: none\nartifacts: {artifact_name}\n\nDone.\n"
+        );
+        run(
+            &owner,
+            "UPDATE goals.runs SET state = 'checking', claim = NULL, lease_until = NULL,
+                cause = 'exit', exit_code = 0, result = $2 WHERE run_id = $1",
+            &[&run_id.0, &result],
+        )
+        .await;
+        goals::verify::one(&store, &home, run_id, None)
+            .await
+            .unwrap();
+        r2::<String, String>(
+            &owner,
+            "SELECT state, coalesce(cause, '') FROM goals.runs WHERE run_id = $1",
+            &[&run_id.0],
+        )
+        .await
+    };
+
+    // Generic nonempty_files passes, yet the pinned private kit's rerun proof rejects bad content.
+    let (bad_state, bad_cause) = run_case("Bad output", "out.txt", b"just text\n").await;
+    assert_eq!(bad_state, "rejected", "{bad_cause}");
+    assert!(bad_cause.contains("missing VERIFIED marker"), "{bad_cause}");
+
+    // Matching content passes both generic done_when and the pinned private kit proof.
+    let (ok_state, ok_cause) = run_case("Good output", "out.txt", b"VERIFIED output\n").await;
+    assert_eq!(ok_state, "proven", "{ok_cause}");
+    assert!(ok_cause.contains("checked-kit v1 passed"), "{ok_cause}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
