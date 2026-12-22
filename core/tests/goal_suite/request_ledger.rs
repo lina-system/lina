@@ -232,13 +232,28 @@ async fn owner_request_spans_direct_answer_and_started_goal_and_recovers_open_fi
     );
     assert_ne!(g_late, g_open);
 
-    // Goal driver startup wakes the prioritized open-ledger goal with its next action in the digest.
-    let m = keyed(vec![("goal", text("Reading next action."))]);
+    // Goal driver startup prioritizes the open-ledger goal (first admitted turn) and includes its
+    // next action in that goal's digest, even if the two concurrent model calls finish out of order.
+    let m = keyed(vec![
+        ("goal", text("Reading next action.")),
+        ("goal", text("Reading next action.")),
+    ]);
     let _core = driver(&db, &m);
-    wait_asked(&m, "goal", 1).await;
-    let first_digest = digest(&m, 0);
+    wait_asked(&m, "goal", 2).await;
+    let first_conv: Uuid = sq1(
+        &restarted,
+        "alpha",
+        "SELECT conversation_id FROM talk.turns WHERE conversation_id IN (SELECT conversation_id FROM goals.goals WHERE goal_id = ANY($1)) ORDER BY created_at LIMIT 1",
+        &[&vec![g_late.0, g_open.0]],
+    )
+    .await;
+    assert_eq!(first_conv, conv_open);
+    let open_digest = (0..2)
+        .map(|i| digest(&m, i))
+        .find(|d| d.contains("Goal: Linked goal"))
+        .expect("linked goal wake digest missing");
     assert_contains_all(
-        &first_digest,
+        &open_digest,
         &[
             "Request ledger:",
             "Explain status and start report goal",

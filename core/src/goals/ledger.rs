@@ -1075,7 +1075,6 @@ pub async fn sync_added_task(
         let updated = tx
             .query_one(&sql, &[&request_id, &task_id.0, &next, &ledger_id])
             .await?;
-        event(tx, Kind::Goal, goal.0).await?;
         return Ok(goal_req_from_row(&updated));
     }
     let has_any: bool = tx
@@ -1205,7 +1204,6 @@ pub async fn register_request(
             ],
         )
         .await?;
-    event(tx, Kind::Goal, goal.0).await?;
     Ok(goal_req_from_row(&row))
 }
 
@@ -1325,7 +1323,6 @@ pub async fn replace_request(
             ],
         )
         .await?;
-    event(tx, Kind::Goal, goal.0).await?;
     Ok(Some(goal_req_from_row(&row)))
 }
 
@@ -1441,7 +1438,6 @@ pub async fn withdraw_request_for_task(
             &[&goal.0, &owner_message_id, &note],
         )
         .await?;
-        event(tx, Kind::Goal, goal.0).await?;
     }
     Ok(updated > 0)
 }

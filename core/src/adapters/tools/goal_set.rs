@@ -176,8 +176,6 @@ async fn check_end(tx: &Transaction<'_>, goal: &Goal) -> Result<(), ToolErr> {
         left.join("; ")
     );
     ensure!(left.is_empty(), msg);
-    let ledger = goals::ledger::compare_for_end(tx, goal.id).await?;
-    ensure!(ledger.ready, ledger.refusal_message());
     let missing = goals::uncovered(tx, goal.id).await?;
     ensure!(
         missing.is_empty(),
@@ -186,6 +184,8 @@ async fn check_end(tx: &Transaction<'_>, goal: &Goal) -> Result<(), ToolErr> {
             missing.join("; ")
         )
     );
+    let ledger = goals::ledger::compare_for_end(tx, goal.id).await?;
+    ensure!(ledger.ready, ledger.refusal_message());
     ensure!(
         tx.query_opt(VERIFIED_RUN_IN_GOAL_TREE, &[&goal.id.0])
             .await?
