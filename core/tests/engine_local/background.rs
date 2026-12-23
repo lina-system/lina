@@ -707,6 +707,14 @@ async fn nothing_queued_behind_a_stop_starts_work() {
     let (db, _magpie, core, _store) = start_server("crossing_stop", &stand_in).await;
     let owner = owner_client(&db).await;
     let locker = owner_client(&db).await;
+    // An answered request: the core has finished its startup writes to the jobs table.
+    let listed = client()
+        .get(&core.agents)
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert!(listed.status().is_success(), "{}", listed.status());
     locker
         .batch_execute("BEGIN; LOCK TABLE talk.background_jobs IN SHARE ROW EXCLUSIVE MODE")
         .await
@@ -717,7 +725,7 @@ async fn nothing_queued_behind_a_stop_starts_work() {
         frames.extend([
             json!({"type": "detach_task", "id": format!("d{n}"), "call": format!("call_d{n}"), "label": "Job", "task": "await:[]", "context": ""}),
             json!({"type": "ask", "id": format!("a{n}"), "call": format!("call_a{n}"), "tool": "read", "arguments": {"file_path": format!("{n}.txt")}, "tier": "read"}),
-            json!({"type": "tool_call", "id": format!("c{n}"), "call": format!("call_c{n}"), "tool": "calculate", "arguments": {"operation": "sum", "inputs": [
+            json!({"type": "tool_call", "id": format!("calc{n}"), "call": format!("call_c{n}"), "tool": "calculate", "arguments": {"operation": "sum", "inputs": [
                 {"value": n.to_string(), "unit": "USD", "period": "2024", "link": "message:current"},
                 {"value": "3", "unit": "USD", "period": "2024", "link": "message:current"}
             ]}}),
@@ -728,7 +736,7 @@ async fn nothing_queued_behind_a_stop_starts_work() {
 
     let waiting = async |count: i64| {
         wait_until("a write to the jobs table waits", async || {
-            let sql = "SELECT count(*) FROM pg_locks WHERE relation = 'talk.background_jobs'::regclass AND NOT granted";
+            let sql = "SELECT count(*) FROM pg_locks WHERE relation = 'talk.background_jobs'::regclass AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
             (scalar::<i64>(&owner, sql, &[]).await >= count).then_some(())
         })
         .await;
@@ -756,7 +764,7 @@ async fn nothing_queued_behind_a_stop_starts_work() {
     for n in 0..6 {
         let ask = stand_in.answer(&format!("a{n}"));
         assert_eq!(ask["reason"], "The turn was stopped.", "{ask}");
-        let call = stand_in.answer(&format!("c{n}"));
+        let call = stand_in.answer(&format!("calc{n}"));
         assert_eq!(call["text"], "The turn was stopped.", "{call}");
     }
 }

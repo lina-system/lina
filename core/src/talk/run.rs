@@ -337,6 +337,25 @@ enum Gate {
     Shut { reason: String, ends: bool },
 }
 
+/// What was kept back for a summary when the turn is stopped, split into what goes before the stop and what goes after
+/// it. The engine drops a result that comes after its stop. A verdict before it would start the call, so it goes after
+/// and allows nothing (lina#2458).
+fn kept_at_stop(kept: Vec<Answer>) -> (Vec<Answer>, Vec<Answer>) {
+    let (results, mut verdicts): (Vec<_>, Vec<_>) = kept
+        .into_iter()
+        .partition(|answer| matches!(answer, Answer::Result { .. }));
+    for answer in &mut verdicts {
+        if let Answer::Verdict { verdict, .. } = answer
+            && *verdict == frame::Verdict::Allow
+        {
+            *verdict = frame::Verdict::Block {
+                reason: STOPPED.into(),
+            };
+        }
+    }
+    (results, verdicts)
+}
+
 /// A block says why in its reason, so the note joins it there.
 fn noted(verdict: frame::Verdict, note: Option<String>) -> (frame::Verdict, Option<String>) {
     match (verdict, note) {
@@ -2910,11 +2929,14 @@ impl<'a> Conversing<'a, '_> {
     }
 
     fn stop_turn(&mut self, length: &mut Length<'_>, course: &mut Course) {
+        let (mut results, mut verdicts) = (Vec::new(), Vec::new());
         if let Length::Covering { kept, .. } = mem::replace(length, Length::Idle) {
-            self.flush_kept(kept);
+            (results, verdicts) = kept_at_stop(kept);
         }
+        self.flush_kept(results);
         // The stream stops where the kept lines do: at the stop's place among the reports.
         self.handle.stop_to_sent();
+        self.flush_kept(verdicts);
         *course = Course::Stopping(Instant::now() + SETTLE);
     }
 
@@ -4469,8 +4491,9 @@ fn clear_held_state(
 #[cfg(test)]
 mod tests {
     use super::{
-        Label, Stream, changed_scoped_term, clear_held_state, opener_missing,
-        rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale, tool_result_digest,
+        Answer, Label, STOPPED, Stream, changed_scoped_term, clear_held_state, frame, kept_at_stop,
+        opener_missing, rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale,
+        tool_result_digest,
     };
     use crate::store::AgentId;
     use crate::talk::Turn;
@@ -4478,6 +4501,50 @@ mod tests {
     use crate::talk::running::Running;
     use tokio::sync::mpsc;
     use uuid::Uuid;
+
+    #[test]
+    fn an_approval_kept_back_until_the_stop_goes_after_it_and_allows_nothing() {
+        let verdict = |id: &str, verdict| Answer::Verdict {
+            hold: false,
+            hard_hold: false,
+            id: id.into(),
+            call: format!("call_{id}"),
+            verdict,
+            note: None,
+        };
+        let block = |reason: &str| frame::Verdict::Block {
+            reason: reason.into(),
+        };
+        let result = Answer::Result {
+            hold: false,
+            hard_hold: false,
+            gate: false,
+            id: "done".into(),
+            text: "5".into(),
+            is_error: false,
+            note: None,
+        };
+        let (before, after) = kept_at_stop(vec![
+            verdict("allowed", frame::Verdict::Allow),
+            result,
+            verdict("refused", block("Not this file.")),
+        ]);
+        assert!(matches!(&before[..], [Answer::Result { id, .. }] if id == "done"));
+        let after: Vec<_> = after
+            .into_iter()
+            .map(|answer| match answer {
+                Answer::Verdict { id, verdict, .. } => (id, verdict),
+                Answer::Result { id, .. } => panic!("the result {id} goes after the stop"),
+            })
+            .collect();
+        assert_eq!(
+            after,
+            [
+                ("allowed".to_owned(), block(STOPPED)),
+                ("refused".to_owned(), block("Not this file.")),
+            ]
+        );
+    }
 
     #[test]
     fn opener_missing_matches_notes_plus_text_and_consumes_only_once() {
