@@ -240,8 +240,11 @@ async fn a_later_no_from_the_owner_takes_an_unused_yes_to_the_same_act_back() {
         "reason": "The task may not need this command.",
         "act": {"command": act}, "yes": "Yes, run it",
     });
+    let mut elsewhere = again.clone();
+    elsewhere["question"] = json!("Is it still wanted?");
     let script = rs! {
         question(act), says("I asked."), says("Noted."),
+        call1("call_other", "clarify", elsewhere), says("I asked again."), says("Noted."),
         call1("call_again", "clarify", again), says("I asked again."), says("Noted."),
         bash("attempt", act), says("Waiting.")
     };
@@ -251,6 +254,17 @@ async fn a_later_no_from_the_owner_takes_an_unused_yes_to_the_same_act_back() {
     say_from(&core, OWNER_ADDRESS, Some(vs(&first, "id")), "Yes, run it").await;
     let open =
         "SELECT count(*) FROM permissions.call_grants WHERE revoked_at IS NULL AND used_at IS NULL";
+    assert_eq!(q1::<i64>(&db, open, &[]).await, 1);
+
+    // A "No" from any other client takes nothing back.
+    say_ok(&core, "Ask me again.").await;
+    let other = on_person(&core).await.remove(0);
+    assert_eq!(other["title"], "Is it still wanted?");
+    say_from(&core, OTHER_ADDRESS, Some(vs(&other, "id")), "No").await;
+    assert_eq!(
+        item_json(&core, vs(&other, "id")).await["todo"]["answer"],
+        "No"
+    );
     assert_eq!(q1::<i64>(&db, open, &[]).await, 1);
 
     say_ok(&core, "Wait, ask me once more.").await;
