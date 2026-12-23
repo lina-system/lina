@@ -19,7 +19,7 @@ use crate::magpie::{Magpie, Reply, Request};
 use crate::server::Core;
 use crate::support::{self, Database};
 use crate::turn_extraction::wait_for;
-use crate::{db_init, owner, store, tmp_dir};
+use crate::{db_init, owner, owner_cli, store, tmp_dir};
 
 const OWN: &str = "t-rin";
 
@@ -351,7 +351,8 @@ async fn an_import_takes_its_own_account_into_included_rooms_and_nothing_forgott
         SELECT 'chan', 'chan:0', room_id, 'forgotten', '*', 'owner', (SELECT min(message_id) FROM talk.messages)
         FROM channels.rooms WHERE key = 'live'");
     let said = backfill(&db);
-    ok! { said.contains("1 stored messages name an account that is not connected and 1 name none"), "{said}" };
+    ok! { said.contains("1 stored mail messages name the account someone, which is not connected, and stay out"), "{said}" };
+    ok! { said.contains("1 stored mail messages name no account and stay out"), "{said}" };
     let mut keys = imported(&c).await;
     keys.sort();
     eq! { keys, ["first-seen", "text"] };
@@ -366,6 +367,55 @@ async fn an_import_takes_its_own_account_into_included_rooms_and_nothing_forgott
         ("sms", false),
     ];
     eq! { out, expected.map(|(key, left)| (key.to_owned(), left)) };
+}
+
+#[tokio::test]
+async fn an_import_takes_only_the_names_that_provably_or_by_the_owners_word_are_the_account() {
+    let db = support::database("backfill_names");
+    let hashed = base16ct::lower::encode_string(&Sha256::digest(OWN));
+    let messages = [
+        // One message, stored under two names.
+        collected("kakao", Some("home"), "r", "twice", "mira", 1),
+        collected("kakao", Some(&hashed), "r", "twice", "mira", 1),
+        collected("kakao", Some(&hashed), "r", "hashed", "mira", 2),
+        collected("kakao", Some("home"), "r", "named", "mira", 3),
+        collected("kakao", Some("other"), "r", "unnamed", "mira", 4),
+        collected("discord", Some(OWN), "501", "in-channel", "mira", 5),
+        collected("discord", Some(OWN), "harbour", "no-channel", "mira", 6),
+        collected("discord", Some(&hashed), "501", "hash-elsewhere", "mira", 7),
+    ];
+    keep(&db, &spool("backfill_names", &messages));
+    connect(&db, "backfill_names_kakao", "kakao", "r", "mira");
+    connect(&db, "backfill_names_discord", "discord", "501", "mira");
+    let c = owner(&db).await;
+    let said = backfill(&db);
+    for (source, name) in [("discord", hashed.as_str()), ("kakao", "other")] {
+        let line = format!("1 stored {source} messages name the account {name}, which");
+        ok! { said.contains(&line), "{said}" };
+    }
+    ok! { said.contains("; 1 have no room, id or sender"), "{said}" };
+    ok! { !imported(&c).await.contains(&"named".to_owned()) };
+
+    db.lina_core(&["keep", "channels", "collector-name", "kakao", OWN, "home"]);
+    let said = backfill(&db);
+    ok! { !said.contains("account home"), "{said}" };
+    let mut keys = imported(&c).await;
+    keys.sort();
+    eq! { keys, ["hashed", "in-channel", "named", "twice"] };
+    ok! { backfill(&db).contains("brought in 0 earlier messages") };
+
+    // A sender and an unknown account are not connected, so neither takes a name.
+    for (channel, account) in [("kakao", "mira"), ("line", OWN)] {
+        let args = [
+            "keep",
+            "channels",
+            "collector-name",
+            channel,
+            account,
+            "home",
+        ];
+        ok! { !owner_cli(&db, &args).status.success(), "{channel} {account}" };
+    }
 }
 
 #[tokio::test]

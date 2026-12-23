@@ -98,9 +98,11 @@ pub async fn import(owner: &OwnerStore) -> Result<Backfilled, BackfillError> {
     Ok(done)
 }
 
-/// Stored messages of connected channels that name another account, and that name none. Reads every such message, so
+/// Stored messages of connected channels that name another account or none, by source and name. Reads every such message, so
 /// only the command asks, and without the import's locks.
-pub async fn unclaimed(owner: &OwnerStore) -> Result<(i64, i64), BackfillError> {
+pub async fn unclaimed(
+    owner: &OwnerStore,
+) -> Result<Vec<(String, Option<String>, i64)>, BackfillError> {
     let mut client = owner.client().await?;
     let tx = client.transaction().await?;
     Ok(keep::unclaimed(&tx, backfill::connected(&tx).await?).await?)
