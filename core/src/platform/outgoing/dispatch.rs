@@ -171,6 +171,8 @@ pub async fn dispatch_due(
     zone: &str,
     judge: Option<&Judge>,
 ) -> Result<DispatchBatch, StoreError> {
+    // Before any outgoing row, as a settings change and the World switch take them (`0380_world_switch.sql`).
+    tx.execute(events::LOCK, &[]).await?;
     let settings_rev = settings::settings_revision(tx, None).await?;
     let settings_val = settings_rev
         .as_ref()
@@ -363,7 +365,6 @@ pub async fn dispatch_due(
     }
 
     if !batch.released.is_empty() {
-        tx.execute(events::LOCK, &[]).await?;
         let batch_id = Uuid::new_v4().to_string();
         tx.execute(EVENT_DISPATCHED, &[&batch_id]).await?;
     }

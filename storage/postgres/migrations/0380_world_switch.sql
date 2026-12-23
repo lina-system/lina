@@ -1,11 +1,15 @@
 -- One World switch (lina#1955): world.engine_state (0345) now governs every World writer, not only the friendship ones.
--- New World rows are refused while World is off or when they describe a time before the last resume, and each
+-- New World rows are refused while World is off or when they describe a time before it was last turned on, and each
 -- transition withdraws the World work still open, so a late result finds no claim and turning World on replays nothing.
 -- Existing events, posts, bonds, friendships, notes and call records stay. No stored row is removed.
--- Lock order: world.engine_state, then talk.messages, then the bond advisory lock 179 or the event graph lock, then
--- job, timer, bond, event, taste and outgoing rows, then the public.events lock. A writer calls world.active_since() first;
--- the triggers below run after its row locks, so they only refuse and are not where the order is kept.
+-- Lock order: world.engine_state, then talk.messages, then the public.events lock, then the bond advisory lock 179 or the
+-- event graph lock, then job, timer, bond, event, taste and outgoing rows. Several messages are locked in ascending
+-- message_id before the first is changed, by a writer that cites them and by a forget. A World writer calls
+-- world.active_since() first, also before the events lock if it appends an event. The refusing triggers below run after
+-- a writer's row locks, so they are not where the order is kept.
 -- Rollback:
+--   DROP TRIGGER messages_hold_events_on_delete ON talk.messages;
+--   DROP TRIGGER messages_hold_events_on_update ON talk.messages;
 --   DROP TRIGGER outgoing_world_off ON public.outgoing;
 --   DROP TRIGGER inner_deriver_timers_world_off ON memory.inner_deriver_timers;
 --   DROP TRIGGER inner_deriver_jobs_world_off ON memory.inner_deriver_jobs;
@@ -16,7 +20,9 @@
 --   DROP TRIGGER shared_events_world_off ON world.shared_events;
 --   DROP TRIGGER engine_state_drop_reach_outs ON world.engine_state;
 --   DROP TRIGGER engine_state_withdraw_inner_deriver ON world.engine_state;
---   DROP FUNCTION public.drop_reach_outs_on_world_switch(), memory.withdraw_inner_deriver_on_world_switch(),
+--   DROP FUNCTION talk.hold_events_for_message_change(),
+--       public.drop_reach_outs_on_world_switch(),
+--       memory.withdraw_inner_deriver_on_world_switch(),
 --       world.refuse_taste_evidence_while_off(), world.forms_taste_while_off(world.taste_evidence),
 --       world.refuse_post_while_off(), world.refuse_while_off(), world.active_since();
 
@@ -45,7 +51,7 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION world.refuse_while_off() FROM PUBLIC, lina_app;
 
--- A post is as old as the event it shows: one from before a pause is not posted after it (#338).
+-- A post is as old as the event it shows: one from before World was last turned on is not posted (#338).
 CREATE FUNCTION world.refuse_post_while_off() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -71,7 +77,7 @@ CREATE FUNCTION world.forms_taste_while_off(p_evidence world.taste_evidence) RET
 $$;
 REVOKE ALL ON FUNCTION world.forms_taste_while_off(world.taste_evidence) FROM PUBLIC, lina_app;
 
--- Other evidence needs World on, and a World event from before a pause is not taken up after it.
+-- Other evidence needs World on, and a World event from before it was last turned on is not taken up.
 CREATE FUNCTION world.refuse_taste_evidence_while_off() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -143,3 +149,31 @@ CREATE TRIGGER engine_state_withdraw_inner_deriver AFTER UPDATE ON world.engine_
 CREATE TRIGGER engine_state_drop_reach_outs AFTER UPDATE ON world.engine_state
     FOR EACH ROW WHEN (OLD.generation <> NEW.generation)
     EXECUTE FUNCTION public.drop_reach_outs_on_world_switch();
+
+-- A changed message takes the events lock for its event (0360) after its other triggers have locked the deriver rows that
+-- rest on it, and a second message of the same transaction before them. Taking the lock ahead of both keeps one order.
+CREATE FUNCTION talk.hold_events_for_message_change() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('public.events', 0));
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION talk.hold_events_for_message_change() FROM PUBLIC, lina_app;
+
+CREATE TRIGGER messages_hold_events_on_update BEFORE UPDATE OF forgotten_at, content ON talk.messages
+    FOR EACH ROW
+    WHEN (
+        NEW.agent_id IS NOT NULL
+        AND NEW.source IN ('agent', 'core')
+        AND (
+            (OLD.forgotten_at IS NULL AND NEW.forgotten_at IS NOT NULL)
+            OR OLD.content IS DISTINCT FROM NEW.content
+        )
+    )
+    EXECUTE FUNCTION talk.hold_events_for_message_change();
+CREATE TRIGGER messages_hold_events_on_delete BEFORE DELETE ON talk.messages
+    FOR EACH ROW WHEN (OLD.agent_id IS NOT NULL AND OLD.source IN ('agent', 'core'))
+    EXECUTE FUNCTION talk.hold_events_for_message_change();

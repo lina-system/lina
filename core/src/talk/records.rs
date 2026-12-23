@@ -459,6 +459,14 @@ pub(crate) async fn summary_original_by_id(
     }))
 }
 
+/// Locks the messages a batch is about to forget, in ascending order. Forgetting one locks the taste, bond and deriver rows
+/// that rest on it, and a World writer holds its messages before those rows (`0380_world_switch.sql`).
+pub(crate) async fn lock_to_forget(tx: &Transaction<'_>, uids: &[&str]) -> Result<(), StoreError> {
+    let sql = "SELECT FROM talk.messages WHERE uid = ANY($1) ORDER BY message_id FOR UPDATE";
+    tx.query(sql, &[&uids]).await?;
+    Ok(())
+}
+
 pub(crate) async fn forget(
     tx: &Transaction<'_>,
     uid: &str,

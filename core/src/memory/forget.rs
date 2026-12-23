@@ -414,6 +414,15 @@ async fn run_tx(
     )
     .await?;
 
+    let messages: Vec<&str> = refs
+        .iter()
+        .filter_map(|target| match target {
+            TargetRef::Message(uid) => Some(uid.as_str()),
+            _ => None,
+        })
+        .collect();
+    records::lock_to_forget(tx, &messages).await?;
+
     // Record each explicit child before deleting a parent can cascade through it.
     let mut plan: Vec<_> = refs.iter().enumerate().collect();
     plan.sort_by_key(|(_, target)| match target {

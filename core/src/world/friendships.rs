@@ -298,15 +298,17 @@ pub async fn switch(
     if current.generation != expected_generation {
         return Ok(SwitchWrite::Stale(current));
     }
-    let written = set_enabled(tx, enabled, None).await?;
-    if written.generation != current.generation {
-        tx.execute(EVENTS_LOCK, &[]).await?;
-        tx.execute(
-            "INSERT INTO public.events (source, kind, id) VALUES ('settings', 'revised', 'world')",
-            &[],
-        )
-        .await?;
+    if current.enabled == enabled {
+        return Ok(SwitchWrite::Written(current));
     }
+    // Before the job and outgoing rows the triggers change: the lock order of 0380.
+    tx.execute(EVENTS_LOCK, &[]).await?;
+    let written = set_enabled(tx, enabled, None).await?;
+    tx.execute(
+        "INSERT INTO public.events (source, kind, id) VALUES ('settings', 'revised', 'world')",
+        &[],
+    )
+    .await?;
     Ok(SwitchWrite::Written(written))
 }
 
