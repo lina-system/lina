@@ -1,5 +1,6 @@
 import { after, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import dns from 'node:dns';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -46,9 +47,18 @@ Socket.prototype.connect = function (...args) {
   return connect.apply(this, args);
 };
 
+// And every name it asks for.
+const named = [];
+const { lookup: resolve } = dns;
+dns.lookup = (name, ...rest) => {
+  named.push(name);
+  return resolve(name, ...rest);
+};
+
 const temps = [];
 after(() => {
   Socket.prototype.connect = connect;
+  dns.lookup = resolve;
   receiver.closeAllConnections();
   receiver.close();
   for (const dir of temps) rmSync(dir, { recursive: true, force: true });
@@ -71,6 +81,8 @@ async function run(asked = {}, { bytes = PLAN, source = sourceOf(bytes), ...more
   const cwd = tempDir();
   const argv = Object.entries({ ...ASKED, ...asked }).flatMap(([key, value]) => [`--${key}`, value]);
   const { code, out } = await lookup(argv, { cwd, source, fetch: toReceiver, ...more });
+  // Whatever the result, nothing but the receiver was reached.
+  assert.deepEqual([connected.filter((to) => to !== port), named], [[], []]);
   return { code, out, cwd, source };
 }
 const numbers = ({ out }) => out.trains?.map((train) => train.train_no);
@@ -147,6 +159,7 @@ test('an empty window, a station the timetable lacks and an unreadable file are 
 
 test('changed or corrupted columns are never read as no trains', async () => {
   const headed = (header) => workbook({ 가상선: [header, SHEET[2]] });
+  const headings = (row) => workbook({ 가상선: SHEET.with(1, row) });
   const cases = [
     ['columns_changed', headed(['번호', ...HEADER.slice(1)])],
     ['columns_changed', headed([...HEADER.slice(0, 5), '운행일'])],
@@ -163,6 +176,14 @@ test('changed or corrupted columns are never read as no trains', async () => {
     ['columns_changed', workbook({ 가상선: [HEADER.with(4, ''), ...SHEET.slice(2)] })],
     ['columns_changed', workbook({ 가상선: [HEADER, SHEET[2].slice(0, 6).toSpliced(2, 0, undefined), SHEET[3]] })],
     ['not_a_workbook', withCell(2, FORMULA)],
+    ['columns_changed', headings(SHEET[1].with(0, ''))],
+    ['columns_changed', headings(SHEET[1].with(0, '번호'))],
+    ['columns_changed', workbook({ 가상선: [SHEET[0], SHEET[1].with(0, ''), SHEET[2].with(2, '08:10:00').with(3, '09:12:00').with(4, '10:48:00')] })],
+    ['columns_changed', workbook({ 가상선: SHEET.map((row, r) => (r ? row.with(0, undefined) : row)) })],
+    ['columns_changed', headings([...Array(6).fill(undefined), ...SHEET[1].slice(6)])],
+    ['columns_changed', headings(SHEET[1].with(4, '#REF!'))],
+    ['time_unknown', workbook({ 가상선: SHEET.map((row, r) => (r ? [...row.slice(0, 2), row[4], row[2], row[3], ...row.slice(5)] : row)) })],
+    ['columns_changed', workbook({ 가상선: [HEADER.with(4, ''), SHEET[2].slice(0, 6).with(4, '10:48:00')] })],
   ];
   for (const [reason, bytes] of cases) {
     const { code, out } = await run({}, { bytes });
@@ -284,9 +305,15 @@ test('the check passes each answer and finds a changed or missing one', async ()
   const file = join(cwd, 'timetable.json');
   writeFileSync(file, JSON.stringify({ ...out, trains: [{ ...out.trains[0], depart: '08:40' }] }));
   assert.equal(check([], { cwd, source }).out.result, 'failed');
-  for (const looked_up_at of [undefined, 5, '2027-03-01', '2027-13-01T09:00:00.000Z']) {
+  const { looked_up_at: at } = out;
+  for (const looked_up_at of [undefined, 5, '2027-03-01', '2027-13-01T09:00:00.000Z', '2027-02-30T09:00:00.000Z', '2027-03-01T09:00Z', [at]]) {
     writeFileSync(file, JSON.stringify({ ...out, looked_up_at }));
     assert.equal(check([], { cwd, source }).out.result, 'invalid', String(looked_up_at));
+  }
+  const lists = Object.fromEntries(Object.entries(out.request).map(([key, value]) => [key, [value]]));
+  for (const request of [null, { ...out.request, seats: 'available' }, lists]) {
+    writeFileSync(file, JSON.stringify({ ...out, request }));
+    assert.equal(check([], { cwd, source }).out.result, 'invalid', JSON.stringify(request));
   }
   writeFileSync(file, JSON.stringify(out));
   rmSync(join(cwd, 'timetable.xlsx'));

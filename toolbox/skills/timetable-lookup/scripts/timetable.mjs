@@ -113,6 +113,8 @@ export function fromWorkbook(source, request, bytes) {
 function tables(header, sheet) {
   const names = Array.from(header, station);
   const starts = names.flatMap((name, i) => (name === TRAIN ? [i] : []));
+  if (names.slice(0, starts[0]).some(Boolean)) throw new Unreadable('columns_changed', `${sheet}: a heading stands before the first ${TRAIN} column`);
+  if (names.some((name) => name.startsWith('#'))) throw new Unreadable('columns_changed', `${sheet}: a heading holds an error`);
   return starts.map((start, i) => {
     const end = starts[i + 1] ?? Infinity;
     const at = (name) => {
@@ -178,25 +180,31 @@ function search(sheets, { from, to, date, after, before }) {
         routes.push(...current.filter(({ direct }) => direct));
         continue;
       }
+      if (row.slice(0, current[0]?.start ?? 0).some(isTime)) throw new Unreadable('columns_changed', `${sheet}: a time stands before the first ${TRAIN} column`);
       for (const { start, end, at, headings, stations, dep, arr, direct, timed } of current) {
+        const number = plain(row[start]);
+        const where = `${sheet}, train ${number || '(no number)'}`;
+        const times = [];
         row.slice(start, end).forEach((cell, i) => {
+          if (!headings[i] && headings.slice(i).some(Boolean) && !['', '-'].includes(plain(cell))) {
+            throw new Unreadable('columns_changed', `${sheet}: a column inside a table has lost its heading`);
+          }
           if (!isTime(cell)) return;
           // A heading was lost or the row has moved, so the times no longer stand under their stations.
           if (!stations.includes(headings[i])) throw new Unreadable('columns_changed', `${sheet}: a time stands under no station`);
           timed.add(start + i);
+          times.push(time(cell, where));
         });
+        // A column that moved makes the train arrive before it left, which past midnight reads as almost a day.
+        const trip = times.reduce((sum, minutes, i) => sum + (i ? (minutes - times[i - 1] + DAY_MINUTES) % DAY_MINUTES : 0), 0);
+        if (trip > LONGEST_TRIP) throw new Unreadable('time_unknown', `${where}: its times do not follow the order of the stations`);
         if (!direct) continue;
-        const number = plain(row[start]);
-        const where = `${sheet}, train ${number || '(no number)'}`;
         const leaves = time(row[dep], where);
         const reaches = time(row[arr], where);
         if (leaves === undefined || reaches === undefined) continue;
         if (!/^\d{1,5}$/.test(number)) throw new Unreadable('train_unknown', `${where}: times without a train number`);
         if (leaves < clock(after) || leaves > clock(before)) continue;
-        const trip = (reaches - leaves + DAY_MINUTES) % DAY_MINUTES;
-        if (trip === 0 || trip > LONGEST_TRIP) {
-          throw new Unreadable('time_unknown', `${where}: it leaves at ${shown(leaves)} and arrives at ${shown(reaches)}`);
-        }
+        if (leaves === reaches) throw new Unreadable('time_unknown', `${where}: it leaves and arrives at ${shown(leaves)}`);
         if (!runsOn(row[at(DAYS)], date, where)) continue;
         const train = {
           train_no: number,

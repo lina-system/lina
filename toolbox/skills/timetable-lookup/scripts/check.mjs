@@ -22,8 +22,11 @@ export function main(argv, { cwd, source = reviewedSource() }) {
     return invalid('timetable.json is missing or is not JSON');
   }
   const { looked_up_at: at, ...claimed } = recorded ?? {};
-  const timed = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(at) && !Number.isNaN(Date.parse(at));
-  if (!timed || typeof claimed.request !== 'object' || claimed.request === null) {
+  // Both exactly as the lookup writes them.
+  const timed = !Number.isNaN(Date.parse(at)) && new Date(at).toISOString() === at;
+  const asked = Object.entries(claimed.request ?? {});
+  const five = asked.map(([key]) => key).sort().join() === 'after,before,date,from,to';
+  if (!timed || !five || asked.some(([, value]) => typeof value !== 'string')) {
     return invalid('timetable.json needs a request and the time it was looked up');
   }
   let found = withoutWorkbook(source, claimed.request);

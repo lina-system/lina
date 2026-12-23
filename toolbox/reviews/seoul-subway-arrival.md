@@ -10,13 +10,13 @@ This record shows a lookup that is read-only and still sends what the person typ
 | Question | Finding |
 | --- | --- |
 | Upstream and commit | [NomaDamas/k-skill](https://github.com/NomaDamas/k-skill/tree/4e3bb066c8bce18d88e414d8606b8b24077e172d) at `4e3bb066c8bce18d88e414d8606b8b24077e172d` |
-| Files read | `docs/features/seoul-subway-arrival.md`, `seoul-subway-arrival/instruction.md`, and the arrival route, cache and logger setup in `packages/k-skill-proxy/src/server.js` |
+| Files read | `docs/features/seoul-subway-arrival.md`, `seoul-subway-arrival/SKILL.md` and `instruction.md`, and the arrival route, cache and logger setup in `packages/k-skill-proxy/src/server.js` |
 | Dependencies and versions | The client is `curl`. The proxy is `k-skill-proxy` 0.12.1 on `fastify` ^5.12.8. |
 | Licence, and parts under another licence | The client instructions are MIT. The proxy is AGPL-3.0-only and needs its own review before anyone runs or changes it. |
 | Change history | Not reviewed: the action stays off for the reasons below. |
 | What LINA reuses | Nothing. |
 | Official data source | Seoul's real-time arrival API, `swopenapi.seoul.go.kr` |
-| Upstream's own limit on use | None stated: the skill's folder holds no disclaimer at the pinned commit. |
+| Upstream's own limit on use | None on using the data: the skill's folder holds no disclaimer at the pinned commit. The hard rules in its `SKILL.md` forbid payments without approval, plaintext credentials, and getting around CAPTCHA or legal limits. |
 | Terms of the data and permitted use | **Unconfirmed.** The city's terms and daily limit, and any terms of the hosted proxy, were not reviewed. |
 
 ## Data and control
