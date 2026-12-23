@@ -48,17 +48,20 @@ export function isPrivateIp(ip: string): boolean {
 	}
 	// The URL parser writes an IPv6 address in its one compressed form, so the first group is read off its text.
 	const canonical = bareHost(new URL(`http://[${ip}]`).hostname);
-	if (canonical === "::" || canonical === "::1" || canonical.startsWith("::ffff:")) return true;
 	const groups = ipv6Groups(canonical);
+	const zero = (from: number, to: number) => groups.slice(from, to).every(group => group === 0);
+	// `::`, `::1`, the deprecated IPv4-compatible addresses and the mapped ones.
+	if (zero(0, 6) || canonical.startsWith("::ffff:")) return true;
 	const [first = 0, second = 0, third = 0] = groups;
 	const carried = (high = 0, low = 0) => isPrivateIp(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`);
 	if (first === 0x2002) return carried(second, third);
 	if (first === 0x64 && second === 0xff9b) {
 		// The local-use NAT64 prefix (RFC 8215) leads into the operator's own network.
 		if (third === 1) return true;
-		if (groups.slice(2, 6).every(group => group === 0)) return carried(groups[6], groups[7]);
+		if (zero(2, 6)) return carried(groups[6], groups[7]);
 	}
-	return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
+	// fe80::/9 is link-local and the deprecated site-local fec0::/10.
+	return (first & 0xfe00) === 0xfc00 || (first & 0xff80) === 0xfe80;
 }
 
 /** Whether a bare host as written is on this machine or its private network, without asking DNS. */

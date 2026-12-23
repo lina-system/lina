@@ -702,16 +702,19 @@ pub(crate) fn carried_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
 pub(crate) fn private_ip(ip: IpAddr) -> bool {
     fn v4(ip: Ipv4Addr) -> bool {
         let [a, b, ..] = ip.octets();
-        ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+        a == 0 || ip.is_loopback() || ip.is_private() || ip.is_link_local()
             || (a == 100 && b & 0xc0 == 64) || a >= 224
     }
     match ip {
         IpAddr::V4(ip) => v4(ip),
         IpAddr::V6(ip) => {
             let f = ip.segments()[0];
+            // `::`, `::1` and the deprecated IPv4-compatible addresses.
+            let compatible = matches!(ip.segments(), [0, 0, 0, 0, 0, 0, ..]);
             // The local-use NAT64 prefix (RFC 8215) leads into the operator's own network.
             let local_nat64 = matches!(ip.segments(), [0x64, 0xff9b, 1, ..]);
-            ip.is_loopback() || ip.is_unspecified() || f & 0xfe00 == 0xfc00 || f & 0xffc0 == 0xfe80 || local_nat64 || carried_ipv4(ip).is_some_and(v4)
+            // fe80::/9 is link-local and the deprecated site-local fec0::/10.
+            compatible || f & 0xfe00 == 0xfc00 || f & 0xff80 == 0xfe80 || local_nat64 || carried_ipv4(ip).is_some_and(v4)
         }
     }
 }

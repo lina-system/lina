@@ -15,6 +15,13 @@ describe("isPrivateIp", () => {
 		["2002:c0a8:101::1", true],
 		["2002:5db8:d70e::1", false],
 		["2001:4860:4860::8888", false],
+		["0.0.0.127", true],
+		["::", true],
+		["::1", true],
+		["::5db8:d70e", true],
+		["fe80::1", true],
+		["fec0::1", true],
+		["feff::1", true],
 	])("%s is private: %p", (ip, expected) => {
 		expect(isPrivateIp(ip)).toBe(expected);
 	});

@@ -468,6 +468,10 @@ mod tests {
             assert!(!public("example.com", &[ip(carried)]), "{carried}");
             assert!(!public_name(&format!("[{carried}]")), "{carried}");
         }
+        // This network (0.0.0.0/8), and the deprecated IPv4-compatible and site-local addresses.
+        for old in ["0.0.0.127", "0.1.2.3", "::ffff:0.0.0.127", "::7f00:1", "::5db8:d70e", "fec0::1", "feff::1"] {
+            assert!(!public("example.com", &[ip(old)]), "{old}");
+        }
         for (host, at) in [
             ("example.com", vec![ip("93.184.215.14"), ip("127.0.0.1")]), ("example.com", vec![ip("10.1.2.3")]), ("example.com", vec![ip("100.64.0.9")]),
             ("example.com", vec![ip("169.254.169.254")]), ("example.com", vec![ip("::1")]), ("example.com", vec![ip("fd00::1")]),
