@@ -1,17 +1,24 @@
 use crate::{
     api_req, db_init,
     magpie::Magpie,
-    server::{Core, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN, owner_args},
+    server::{Core, KEY, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN, owner_args},
+    support::Database,
     tmp_dir,
 };
 use axum::{Json, Router, http::StatusCode, routing::post};
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::fs;
+use std::path::Path;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
+use std::time::Duration;
+
+const PUBLIC: &str = "https://core.example.org";
+/// Whois names another person's device at this address.
+const FOREIGN_ADDRESS: &str = "100.64.0.3";
 
 #[tokio::test]
 async fn owner_completes_a_remote_sign_in_once() {
@@ -231,4 +238,384 @@ async fn only_the_initiating_device_can_confirm_a_lost_cancellation_reply() {
             json!({"flow_id":id, "status":"cancelled"})
         );
     }
+}
+
+/// What the mock OAuth server was asked: each address registered with it and each token request.
+#[derive(Clone, Default)]
+struct Provider {
+    registered: Arc<Mutex<Vec<Value>>>,
+    exchanged: Arc<Mutex<Vec<String>>>,
+}
+
+impl Provider {
+    /// Serves the mock and writes two servers into `home`: the core registers a client itself for `mail`, and `own`
+    /// has a client registered by hand.
+    async fn start(home: &Path) -> Self {
+        let asked = Self::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let endpoints = json!({
+            "authorization_endpoint": "https://example.org/login",
+            "token_endpoint": format!("{base}/token"),
+            "registration_endpoint": format!("{base}/register")
+        });
+        let mut own = endpoints.clone();
+        own["client_id"] = "own".into();
+        let (registered, exchanged) = (asked.registered.clone(), asked.exchanged.clone());
+        let mock = Router::new()
+            .route(
+                "/metadata",
+                axum::routing::get(move || async move { Json(endpoints) }),
+            )
+            .route(
+                "/register",
+                post(move |Json(body): Json<Value>| async move {
+                    registered
+                        .lock()
+                        .unwrap()
+                        .push(body["redirect_uris"].clone());
+                    Json(json!({"client_id":"mail"}))
+                }),
+            )
+            .route(
+                "/token",
+                post(move |body: String| async move {
+                    exchanged.lock().unwrap().push(body);
+                    Json(json!({"access_token":"sample-access","refresh_token":"sample-refresh"}))
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let url = format!("{base}/mcp");
+        let servers = json!({
+            "mail": {"url":url, "auth":"oauth", "oauth":{"metadata_url":format!("{base}/metadata")}},
+            "own": {"url":url, "auth":"oauth", "oauth":own}
+        });
+        fs::write(
+            home.join("mcp.json"),
+            json!({"mcpServers":servers}).to_string(),
+        )
+        .unwrap();
+        asked
+    }
+
+    fn exchanged(&self) -> Vec<String> {
+        self.exchanged.lock().unwrap().clone()
+    }
+}
+
+fn signing_in(name: &str) -> (Database, std::path::PathBuf) {
+    let db = db_init(name, &["alpha"]);
+    db.lina_core(&["agent", "set", "alpha", "--mcp-servers", "mail,own"]);
+    (db, tmp_dir(name))
+}
+
+/// A core at [`PUBLIC`] whose owner writes from two devices, `phone` and `stranger`.
+fn public_core(db: &Database, magpie: &Magpie, home: &Path) -> Core {
+    let mut args = owner_args(home);
+    *args.iter_mut().find(|s| s.as_str() == "phone").unwrap() = "phone,stranger".into();
+    args.extend(["--public-url".into(), PUBLIC.into()]);
+    Core::launch(
+        db,
+        magpie,
+        &[("LINA_HOME", home.to_str().unwrap())],
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+}
+
+/// The owner's browser: it follows no redirect, so a test sees the answer to the callback itself.
+async fn browser(origin: &str, target: &str, from: &str) -> reqwest::Response {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(format!("{origin}{target}"))
+        .header("x-forwarded-for", from)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn refusal(response: reqwest::Response) -> (u16, String) {
+    let status = response.status().as_u16();
+    let body = response.json::<Value>().await.unwrap();
+    (status, body["error"]["code"].as_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn the_owner_browser_callback_finishes_sign_in_without_a_paste() {
+    let (db, dir) = signing_in("mcp_callback");
+    let provider = Provider::start(&dir).await;
+    let magpie = Magpie::start(vec![]);
+    let mut core = public_core(&db, &magpie, &dir);
+    let origin = core
+        .agents
+        .strip_suffix("/api/lina/agents")
+        .unwrap()
+        .to_owned();
+    let call =
+        |method, path: String| api_req(method, &core, &path, Some(TOKEN), Some(OWNER_ADDRESS));
+    let start = async || {
+        call(Method::POST, "/oauth/flows".into())
+            .json(&json!({"agent":"alpha","route":"mail"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let status = async |flow: &Value| {
+        let path = format!("/oauth/flows/{}", flow["flow_id"].as_str().unwrap());
+        call(Method::GET, path)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    // `iss` is a URL the provider sends unencoded.
+    let answer = |flow: &Value, code: &str| {
+        let state = flow["state"].as_str().unwrap();
+        format!("/oauth/callback?iss=https://example.org&state={state}&code={code}")
+    };
+    let refused = async |target: &str, from| refusal(browser(&origin, target, from).await).await;
+
+    let flow = start().await;
+    assert_eq!(flow["redirect_mode"], "server");
+    assert_eq!(status(&flow).await["status"], "pending");
+    let target = answer(&flow, "sample-code");
+    for (target, from, expected) in [
+        (target.as_str(), FOREIGN_ADDRESS, (403, "not_owner_device")),
+        (target.as_str(), OTHER_ADDRESS, (403, "owner_mismatch")),
+        (
+            "/oauth/callback?state=other&code=sample-code",
+            OWNER_ADDRESS,
+            (404, "unknown_flow"),
+        ),
+        (
+            "/oauth/callback?code=sample-code",
+            OWNER_ADDRESS,
+            (404, "unknown_flow"),
+        ),
+    ] {
+        let (status, code) = refused(target, from).await;
+        assert_eq!((status, code.as_str()), expected, "{from}");
+    }
+    assert_eq!(status(&flow).await["status"], "pending");
+    assert!(provider.exchanged().is_empty());
+
+    let done = browser(&origin, &target, OWNER_ADDRESS).await;
+    assert_eq!(done.status(), StatusCode::SEE_OTHER);
+    assert_eq!(done.headers()["location"], "/oauth/done");
+    assert_eq!(done.headers()["cache-control"], "no-store");
+    assert_eq!(done.headers()["referrer-policy"], "no-referrer");
+    let page = browser(&origin, "/oauth/done", OWNER_ADDRESS).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let finished = status(&flow).await;
+    assert_eq!(finished["status"], "completed");
+    let exchanged = provider.exchanged();
+    assert_eq!(exchanged.len(), 1);
+    for sent in [
+        "code=sample-code",
+        "code_verifier=",
+        "redirect_uri=https%3A%2F%2Fcore.example.org%2Foauth%2Fcallback",
+    ] {
+        assert!(exchanged[0].contains(sent), "{sent}");
+    }
+    assert_eq!(
+        refused(&target, OWNER_ADDRESS).await,
+        (409, "flow_already_used".into())
+    );
+
+    let cancelled = start().await;
+    let path = format!(
+        "/oauth/flows/{}/cancel",
+        cancelled["flow_id"].as_str().unwrap()
+    );
+    let reply = call(Method::POST, path).send().await.unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert_eq!(
+        refused(&answer(&cancelled, "late-code"), OWNER_ADDRESS).await,
+        (409, "flow_cancelled".into())
+    );
+
+    let declined = start().await;
+    let denial = format!(
+        "/oauth/callback?error=access_denied&state={}",
+        declined["state"].as_str().unwrap()
+    );
+    assert_eq!(
+        refused(&denial, OWNER_ADDRESS).await,
+        (400, "oauth_error".into())
+    );
+    assert_eq!(status(&declined).await["status"], "failed");
+    assert_eq!(provider.exchanged().len(), 1);
+
+    // A browser that cannot reach the core still leaves the address to paste.
+    let pasted = start().await;
+    let path = format!(
+        "/oauth/flows/{}/complete",
+        pasted["flow_id"].as_str().unwrap()
+    );
+    let query = answer(&pasted, "pasted-code");
+    let reply = call(Method::POST, path)
+        .json(&json!({"query":query.split_once('?').unwrap().1}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+
+    let shown = format!("{finished} {:?}", core.stop_reading());
+    for secret in [
+        "sample-code",
+        "late-code",
+        "pasted-code",
+        "sample-access",
+        "sample-refresh",
+    ] {
+        assert!(!shown.contains(secret), "{secret}");
+    }
+}
+
+#[tokio::test]
+async fn each_redirect_mode_registers_its_own_address() {
+    let (db, dir) = signing_in("mcp_modes");
+    let provider = Provider::start(&dir).await;
+    let magpie = Magpie::start(vec![]);
+    let core = public_core(&db, &magpie, &dir);
+    let server = "https://core.example.org/oauth/callback";
+    let [ip, localhost, link] = [
+        "http://127.0.0.1:43123/callback",
+        "http://localhost:43123/callback",
+        "lina://oauth/callback",
+    ];
+    for (route, asked, mode, address) in [
+        ("mail", None, "server", server),
+        ("mail", Some("server"), "server", server),
+        ("mail", Some("loopback_ip"), "loopback_ip", ip),
+        (
+            "mail",
+            Some("loopback_localhost"),
+            "loopback_localhost",
+            localhost,
+        ),
+        ("mail", Some("deep_link"), "deep_link", link),
+        ("mail", Some("manual_paste"), "manual_paste", ip),
+        ("own", None, "loopback_ip", ip),
+        ("own", Some("server"), "server", server),
+    ] {
+        let mut body = json!({"agent":"alpha","route":route});
+        if let Some(asked) = asked {
+            body["redirect_mode"] = asked.into();
+        }
+        let flow = api_req(
+            Method::POST,
+            &core,
+            "/oauth/flows",
+            Some(TOKEN),
+            Some(OWNER_ADDRESS),
+        )
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+        let named = format!("{route} {asked:?}");
+        assert_eq!(flow["redirect_mode"], mode, "{named}");
+        assert_eq!(flow["redirect_uri"], address, "{named}");
+        assert_eq!(
+            flow["redirect_candidates"],
+            json!([server, ip, localhost, link])
+        );
+        let link = url::Url::parse(flow["authorize_url"].as_str().unwrap()).unwrap();
+        let sent = link.query_pairs().find(|(k, _)| k == "redirect_uri");
+        assert_eq!(sent.unwrap().1, address, "{named}");
+        let registered = provider.registered.lock().unwrap().pop();
+        let expected = (route == "mail").then(|| json!([address]));
+        assert_eq!(registered, expected, "{named}");
+    }
+}
+
+/// The core runs in this process, so the test moves its clock past the ten minutes.
+#[tokio::test]
+async fn the_browser_callback_refuses_an_expired_flow() {
+    let (db, dir) = signing_in("mcp_expired");
+    let provider = Provider::start(&dir).await;
+    let magpie = Magpie::start(vec![]);
+    owner_args(&dir);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let core = lina_core::serve::Core {
+        app: None,
+        cors: None,
+        engine: "unused".into(),
+        engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
+        forge: None,
+        forge_sync: None,
+        goal_driver: false,
+        hold: Duration::from_secs(1800),
+        large_files: lina_core::large_files::LargeFiles::built_in(dir.join("large-files")),
+        lease: Duration::from_secs(90),
+        model: lina_core::model::Magpie::new(&magpie.base_url(), KEY).unwrap(),
+        owner: lina_core::serve::Owner::new(
+            "owner@example.com".into(),
+            vec!["phone".into()],
+            dir.join("tailscale").to_str().unwrap().into(),
+        )
+        .unwrap(),
+        owner_store: lina_core::store::OwnerStore::connect(db.owner_dsn().parse().unwrap(), 2)
+            .await
+            .unwrap(),
+        preview_life: Duration::from_secs(1800),
+        public_url: None,
+        secrets: None,
+        spool: None,
+        stall: lina_core::goals::STALL,
+        store: crate::store(&db, 8).await,
+        ticket_life: Duration::from_secs(30),
+        token: TOKEN.into(),
+        tool_limit: Duration::from_secs(60),
+        home: dir,
+    };
+    tokio::spawn(lina_core::serve::serve(listener, core));
+    let start = async |body: Value| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("{origin}/api/lina/oauth/flows"))
+            .header("x-lina-token", TOKEN)
+            .header("x-forwarded-for", OWNER_ADDRESS)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    };
+    let no_page = start(json!({"agent":"alpha","route":"mail","redirect_mode":"server"})).await;
+    assert_eq!(refusal(no_page).await, (400, "no_public_url".into()));
+    let flow = start(json!({"agent":"alpha","route":"mail"}))
+        .await
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(601)).await;
+    tokio::time::resume();
+    let target = format!(
+        "/oauth/callback?state={}&code=sample-code",
+        flow["state"].as_str().unwrap()
+    );
+    let late = browser(&origin, &target, OWNER_ADDRESS).await;
+    assert_eq!(refusal(late).await, (410, "flow_expired".into()));
+    assert!(provider.exchanged().is_empty());
 }

@@ -2,7 +2,7 @@
 
 > Architecture: [Library](../ARCHITECTURE.md#library)
 
-MCP servers are optional external tool extensions ([ARCHITECTURE.md](../ARCHITECTURE.md#library)). Today, `core/src/wire/servers.rs` loads server definitions from `LINA_HOME/mcp.json` (`mcpServers` object) and passes only the servers listed on the agent (`lina-core agent set --mcp-servers <name,name>`) in the engine `open` frame. Malformed or missing entries are logged and omitted without aborting the turn.
+MCP servers are optional external tool extensions ([ARCHITECTURE.md](../ARCHITECTURE.md#library)). Today, `core/src/adapters/wire/servers.rs` loads server definitions from `LINA_HOME/mcp.json` (`mcpServers` object) and passes only the servers listed on the agent (`lina-core agent set --mcp-servers <name,name>`) in the engine `open` frame. Malformed or missing entries are logged and omitted without aborting the turn.
 
 ## Configuration fields (`LINA_HOME/mcp.json`)
 
@@ -60,6 +60,16 @@ A 401 from the server triggers one refresh and one retry. Requests for the same 
 2. On an [owner device](README.md#owner-client-gate), open Settings and select External service sign-in. Select the agent and enter the exact server name and account label.
 3. Open the sign-in link in the browser and approve access. If the browser cannot open the callback, copy the full address from the address bar into the callback field. Complete sign-in on the same device. The web app checks the address, clears the field and sends only its query.
 4. If the provider requires a different registered address, choose the alternate login action. This cancels the previous flow and starts a new one with `http://localhost:43123/callback`, then `lina://oauth/callback`. A deep link requires a registered client on that device. The macOS and iOS entry points in this release do not register a handler. Use a loopback address and paste the callback in the web app.
+
+### Callback page
+
+Start the core with `--public-url <https origin>` to finish a sign-in without a paste. Use the origin where your owner devices open the core, such as `https://core.example.org`. The core then serves `GET /oauth/callback` and lists `<origin>/oauth/callback` first in `redirect_candidates`. The loopback, `localhost` and deep-link addresses follow in that order.
+
+A start request without `redirect_mode` uses the callback page when the core registers the client itself. An entry with its own `client_id` keeps `http://127.0.0.1:43123/callback`. To use the page there, register its address with the provider and send `redirect_mode: server`. The web app names a loopback mode in its requests, so it still asks for the pasted address.
+
+Open the sign-in link on the device that started the flow. The page refuses any other device, an unknown state, and an expired, cancelled or used flow. It passes only the query to the flow and then redirects to `/oauth/done`.
+
+### Flow API
 
 The [owner API](../../contracts/openapi/permissions.yaml) starts a flow at `POST /oauth/flows`. Read its status with `GET /oauth/flows/{flow_id}`. Post to its `/complete` or `/cancel` path within ten minutes. Completion consumes the flow before exchange. A failed exchange requires a fresh sign-in. The core selects the destination and keeps the PKCE verifier. Restarting the core ends pending flows.
 

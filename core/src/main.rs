@@ -26,7 +26,7 @@ use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, Secrets
 use lina_core::review::{self, ReviewError};
 use lina_core::scheduler::RoutineChange;
 use lina_core::scheduler::cron::{self as routine, RoutineError};
-use lina_core::serve::{Core, Origin, Owner};
+use lina_core::serve::{Core, Origin, Owner, PublicUrl};
 use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
 use lina_core::talk::{before, lines};
 use lina_core::voice::{self, VoiceError};
@@ -96,7 +96,7 @@ const USAGE: &str = "usage: lina-core --version
                        [--app <web app folder>] [--forge <git url with {repo}>]
                        [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
-                       [--owner-devices <a,b>] [--owner-login <login>]
+                       [--owner-devices <a,b>] [--owner-login <login>] [--public-url <https origin>]
                        [--secrets <vault>] [--spool <spool file>] [--stall-wake <seconds>] [--stall-stop <seconds>]
                        [--tailscale <command>]
                        [--ticket-life <seconds>] [--tool-limit <seconds>] [--cache-life <model>=<seconds>]...
@@ -382,6 +382,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let mut engine_limit = lina_core::serve::DEFAULT_ENGINE_LIMIT;
     let mut store_pool = None;
     let mut preview_life = Duration::from_secs(30 * 60);
+    let mut public_url = None;
     let mut stall = lina_core::goals::STALL;
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
     let mut tailscale = "tailscale".to_owned();
@@ -423,6 +424,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--owner-devices" => owner_devices = names(value),
             "--owner-login" => value.clone_into(&mut owner_login),
             "--preview-life" => preview_life = secs(value)?,
+            "--public-url" => public_url = Some(PublicUrl::parse(value).ok_or(Error::Usage)?),
             "--secrets" => secrets = Some(value),
             "--spool" => spool = Some(value),
             "--stall-stop" => stall.stop = secs(value)?,
@@ -561,6 +563,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         owner,
         owner_store,
         preview_life,
+        public_url,
         secrets,
         spool: spool.map(PathBuf::from),
         stall,

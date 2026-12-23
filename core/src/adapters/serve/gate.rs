@@ -208,6 +208,21 @@ impl Origin {
     }
 }
 
+/// The `https` origin the owner's browsers open this core at. It is a flag and never read from a request's `Host`,
+/// which must not choose where a provider sends a sign-in code.
+pub struct PublicUrl(String);
+
+impl PublicUrl {
+    pub fn parse(text: &str) -> Option<Self> {
+        (text.starts_with("https://") && Origin::parse(text).is_some())
+            .then(|| Self(text.to_owned()))
+    }
+
+    pub(super) fn into_origin(self) -> String {
+        self.0
+    }
+}
+
 fn cors_covers(path: &str) -> bool {
     if matches!(path, "/events" | "/events/ticket") {
         return true;
@@ -283,6 +298,20 @@ mod tests {
                 .into_parts()
                 .0;
             assert_eq!(address(&parts), Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_public_url_is_a_bare_https_origin() {
+        for (text, taken) in [
+            ("https://core.example.org", true),
+            ("https://core.example.org:8443", true),
+            ("http://core.example.org", false),
+            ("https://core.example.org/", false),
+            ("https://core.example.org/app", false),
+            ("https://user@core.example.org", false),
+        ] {
+            assert_eq!(PublicUrl::parse(text).is_some(), taken, "{text}");
         }
     }
 

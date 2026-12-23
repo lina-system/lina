@@ -220,6 +220,7 @@ async fn launch_with_model(
         stall: lina_core::goals::STALL,
         store: s.clone(),
         preview_life: Duration::from_secs(1800),
+        public_url: None,
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: server::TOKEN.into(),

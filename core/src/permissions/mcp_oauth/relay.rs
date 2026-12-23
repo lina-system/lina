@@ -1,6 +1,7 @@
 //! Owner-browser OAuth callback relay for remote sign-in (docs/core/mcp.md, lina#676).
-//! The owner opens the `https:` authorize URL in their own browser; the client captures the
-//! loopback or deep-link callback (or manual URL paste) and forwards ONLY the query string to core.
+//! The owner opens the `https:` authorize URL in their own browser. The provider sends that browser back to the
+//! core's own callback page, or the client captures the loopback or deep-link callback (or manual URL paste).
+//! Either way ONLY the query string reaches the relay.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -22,10 +23,13 @@ use super::store::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
 
 const DEFAULT_FLOW_TTL_SECS: u64 = 600;
 const DEEP_LINK_CALLBACK: &str = "lina://oauth/callback";
+/// The core's own callback page, below its public origin.
+pub const SERVER_CALLBACK: &str = "/oauth/callback";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RedirectMode {
+    Server,
     LoopbackIp,
     LoopbackLocalhost,
     DeepLink,
@@ -187,12 +191,21 @@ pub struct OAuthRelay {
     proxy: Arc<McpOAuthProxy>,
     flows: Mutex<HashMap<Uuid, StoredFlow>>,
     resolver: Arc<dyn DnsResolver>,
+    public_origin: Option<String>,
     last_diagnostic: Mutex<Option<String>>,
 }
 
 impl OAuthRelay {
-    pub fn new(store: Arc<GrantStore>, proxy: Arc<McpOAuthProxy>) -> Self {
-        Self::with_resolver(store, proxy, Arc::new(SystemDnsResolver))
+    /// `public_origin` is the `https` origin owner browsers open this core at; unset offers no callback page.
+    pub fn new(
+        store: Arc<GrantStore>,
+        proxy: Arc<McpOAuthProxy>,
+        public_origin: Option<String>,
+    ) -> Self {
+        Self {
+            public_origin,
+            ..Self::with_resolver(store, proxy, Arc::new(SystemDnsResolver))
+        }
     }
 
     pub fn with_resolver(
@@ -205,6 +218,7 @@ impl OAuthRelay {
             proxy,
             flows: Mutex::new(HashMap::new()),
             resolver,
+            public_origin: None,
             last_diagnostic: Mutex::new(None),
         }
     }
@@ -313,20 +327,37 @@ impl OAuthRelay {
         }
         let state = random_state();
         let port = 43123;
-        let redirect_candidates = vec![
-            format!("http://127.0.0.1:{port}/callback"),
-            format!("http://localhost:{port}/callback"),
-            DEEP_LINK_CALLBACK.to_owned(),
-        ];
-        let redirect_mode = req.redirect_mode.unwrap_or(RedirectMode::LoopbackIp);
+        let server = self
+            .public_origin
+            .as_ref()
+            .map(|origin| format!("{origin}{SERVER_CALLBACK}"));
+        let loopback_ip = format!("http://127.0.0.1:{port}/callback");
+        let loopback_localhost = format!("http://localhost:{port}/callback");
+        let redirect_candidates = server
+            .iter()
+            .chain([&loopback_ip, &loopback_localhost])
+            .cloned()
+            .chain([DEEP_LINK_CALLBACK.to_owned()])
+            .collect();
+        let registers = provider["client_id"].as_str().is_none();
+        // A client registered by hand knows only the addresses its owner gave the provider.
+        let redirect_mode = req
+            .redirect_mode
+            .unwrap_or(if server.is_some() && registers {
+                RedirectMode::Server
+            } else {
+                RedirectMode::LoopbackIp
+            });
         let redirect_uri = match redirect_mode {
-            RedirectMode::LoopbackIp => redirect_candidates[0].clone(),
-            RedirectMode::LoopbackLocalhost => redirect_candidates[1].clone(),
-            RedirectMode::DeepLink => redirect_candidates[2].clone(),
-            RedirectMode::ManualPaste => redirect_candidates[0].clone(),
+            RedirectMode::Server => server.ok_or_else(|| {
+                RelayError::bad_request("no_public_url", "This core has no public address.")
+            })?,
+            RedirectMode::LoopbackIp | RedirectMode::ManualPaste => loopback_ip,
+            RedirectMode::LoopbackLocalhost => loopback_localhost,
+            RedirectMode::DeepLink => DEEP_LINK_CALLBACK.to_owned(),
         };
 
-        if provider["client_id"].as_str().is_none() {
+        if registers {
             let endpoint = provider["registration_endpoint"]
                 .as_str()
                 .ok_or_else(invalid)?;
@@ -474,6 +505,29 @@ impl OAuthRelay {
         })
     }
 
+    /// Completes the flow whose state the provider sent back with the owner's browser. [`Self::complete`] makes every
+    /// other check.
+    pub async fn complete_by_state(
+        &self,
+        owner_identity: &str,
+        query: &str,
+    ) -> Result<CompleteFlowResponse, RelayError> {
+        let state = url::form_urlencoded::parse(query.as_bytes())
+            .find_map(|(name, value)| (name == "state").then_some(value))
+            .unwrap_or_default();
+        let flow_id = self
+            .flows
+            .lock()
+            .expect("flows lock")
+            .values()
+            .find(|flow| bool::from(state.as_bytes().ct_eq(flow.state.as_bytes())))
+            .map(|flow| flow.flow_id)
+            .ok_or_else(|| RelayError::not_found("unknown_flow", "OAuth flow not found"))?;
+        let query = query.to_owned();
+        self.complete(owner_identity, flow_id, CompleteFlowRequest { query })
+            .await
+    }
+
     /// Completes a pending flow using ONLY the callback query params forwarded by the owner client.
     pub async fn complete(
         &self,
@@ -483,7 +537,9 @@ impl OAuthRelay {
     ) -> Result<CompleteFlowResponse, RelayError> {
         let raw_query = req.query.trim();
         let query_str = raw_query.strip_prefix('?').unwrap_or(raw_query);
-        if query_str.contains("://") || query_str.starts_with('/') {
+        // Only the first name: a provider may send a URL as a value, such as `iss`, without encoding it.
+        let first = query_str.split('=').next().unwrap_or_default();
+        if first.contains("://") || first.starts_with('/') {
             return Err(RelayError::bad_request(
                 "invalid_callback_query",
                 "complete accepts only query parameters, never a URL, host, or path",

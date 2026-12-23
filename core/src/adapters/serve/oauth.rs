@@ -2,16 +2,55 @@ use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, Uri, header};
+use axum::middleware::map_response;
+use axum::response::{Html, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::gate::Device;
-use super::{App, AppState, JsonRes, Refusal};
-use crate::permissions::mcp_oauth::relay::{CompleteFlowRequest, RelayError, StartFlowRequest};
+use super::{App, AppState, JsonRes, Refusal, Res};
+use crate::permissions::mcp_oauth::relay::{
+    CompleteFlowRequest, RelayError, SERVER_CALLBACK, StartFlowRequest,
+};
 use crate::services::mcp::Installation;
+
+const DONE: &str = "/oauth/done";
+const SIGNED_IN: &str = "<!doctype html><html lang=\"ko\"><meta charset=\"utf-8\">\
+    <meta name=\"viewport\" content=\"width=device-width\"><title>LINA</title>\
+    <p>로그인했습니다. 이 창을 닫고 LINA로 돌아가세요.</p></html>";
+
+/// The pages a provider sends the owner's browser back to. They sit outside the token layer, because that request
+/// carries no `X-Lina-Token`: the owner device and the flow's state admit it.
+pub(super) fn page_routes() -> Router<Arc<App>> {
+    Router::new()
+        .route(SERVER_CALLBACK, get(callback))
+        .route(DONE, get(async || Html(SIGNED_IN)))
+        .layer(map_response(unkept))
+}
+
+/// Keeps an address that holds a code out of caches and `Referer`.
+async fn unkept(mut res: Response) -> Response {
+    let headers = res.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    res
+}
+
+/// Redirects to a page without a query, so the browser's history does not keep the code.
+async fn callback(State(app): AppState, device: Device, uri: Uri) -> Res<Redirect> {
+    runtime(&app)?
+        .relay
+        .complete_by_state(&device.owner_identity(), uri.query().unwrap_or_default())
+        .await
+        .map_err(relay_err)?;
+    Ok(Redirect::to(DONE))
+}
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
