@@ -53,7 +53,8 @@ export function OAuthForm({ source, agents }: Props) {
   };
   const start = async () => {
     if (pending && !await cancel()) return;
-    const redirect_mode = !pending ? "loopback_ip" : pending.redirect_mode === "loopback_ip" ? "loopback_localhost" : "deep_link";
+    // The core picks the first address: its callback page when it can offer one. Each next try needs a paste.
+    const redirect_mode = !pending ? undefined : pending.redirect_mode === "server" ? "loopback_ip" : pending.redirect_mode === "loopback_ip" ? "loopback_localhost" : "deep_link";
     const result = await source.startOAuth({ agent: current, route: route.trim(), account: account.trim() || "default", redirect_mode });
     if (!result.ok) return setError(result.detail || W.writeFailed);
     const url = new URL(result.data.authorize_url);
