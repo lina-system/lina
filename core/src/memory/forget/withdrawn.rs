@@ -11,7 +11,7 @@ use crate::memory::keep::channels::{self, Room};
 use crate::store::{AgentId, StoreError, Transaction, scope};
 
 /// One row of the forget ledger: ids and digests, never the text. A channel message also names its room by the
-/// channel's own keys, because a room first read after the backup gets another id in the restored store.
+/// messenger's own keys, because a room first read after the backup gets another id in the restored store.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Forgotten {
     pub row: Value,
