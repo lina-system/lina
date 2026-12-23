@@ -4,7 +4,8 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact
 import { type AgentTalkEvent, type AgentTalkHistory, type Item, newMessageId, sentMessageId, type TalkRequest, type ToolStep } from "../../../client/src/api/client";
 import type { Source, TalkResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
-import { readJson, writeJson } from "../../../client/src/data/storage";
+import { readJson, readStorage, storageOf, writeJson, writeStorage } from "../../../client/src/data/storage";
+import { SIGN_IN_KEY } from "../../../client/src/data/token";
 import { Markdown, plainLine } from "../markdown";
 import { storedTitle } from "../../../client/src/model";
 import { itemOpen } from "../../../client/src/model/items";
@@ -20,7 +21,7 @@ import { PanelIcon, TargetIcon } from "../ui/icons";
 import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useDismiss, useResize } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
 import { GoalSourcePicker } from "./goal-sources";
-import { setTalkTarget, talkTarget, type TalkTarget, useTalkTarget } from "../ui/talk-target";
+import { clearTalkTargets, setTalkTarget, talkTarget, type TalkTarget, useTalkTarget } from "../ui/talk-target";
 import { SEP, STATE_WORD, STEP_WORD, W } from "../../../client/src/words";
 import { DoingLine } from "./doing-line";
 import { type Attached, hasAttached, NO_ATTACHED, partsOf, SentAttachments, type Shown, shownOfHistory, shownOfSent } from "./talk-attach";
@@ -618,11 +619,30 @@ interface Outbox extends ReadingPosition { readingPictures: number; draft: Draft
 const outboxes = new WeakMap<Source, Map<string, Outbox>>(), replyFor = new WeakMap<Sent, Sent>(), liveOwner = new WeakMap<Sent, Sent>(), handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
 
+/** Unsent words, what they were addressed to and what this window kept of them belong to the person who is signed in (lina#832). */
+export function clearTalkDrafts(store: Store) {
+  outboxes.delete(store.source);
+  clearTalkTargets(store);
+  dropKeptWords();
+}
+function dropKeptWords() {
+  const session = storageOf("session");
+  for (const key of Object.keys(session ?? {})) if (key.startsWith(STEERS_KEY) || key.startsWith(REPORT_DRAFT_KEY)) session?.removeItem?.(key);
+}
+/** Words this window kept under another sign-in are dropped before anything draws them. */
+export function claimKeptWords() {
+  const session = storageOf("session"), signIn = readStorage(SIGN_IN_KEY);
+  if (readStorage(SIGN_IN_KEY, session) === signIn) return;
+  dropKeptWords();
+  writeStorage(SIGN_IN_KEY, signIn, session);
+}
+
 interface KeptSteer { readonly id: string; readonly message: string; readonly at: number; }
 type KeptDraft = DraftReport & { readonly at: number };
-const keptSteers = (agent: string) => readJson<KeptSteer[]>("session", `lina-app:steers:${agent}`, []);
-const keepSteers = (agent: string, steers: readonly KeptSteer[]) => writeJson("session", `lina-app:steers:${agent}`, steers.length ? steers : null);
-const draftKey = (agent: string) => `lina-app:report-draft:${agent}`, keptDraft = (agent: string) => readJson<KeptDraft | null>("session", draftKey(agent), null), keepDraft = (agent: string, draft: KeptDraft | null) => writeJson("session", draftKey(agent), draft);
+const STEERS_KEY = "lina-app:steers:", REPORT_DRAFT_KEY = "lina-app:report-draft:";
+const keptSteers = (agent: string) => readJson<KeptSteer[]>("session", STEERS_KEY + agent, []);
+const keepSteers = (agent: string, steers: readonly KeptSteer[]) => writeJson("session", STEERS_KEY + agent, steers.length ? steers : null);
+const draftKey = (agent: string) => REPORT_DRAFT_KEY + agent, keptDraft = (agent: string) => readJson<KeptDraft | null>("session", draftKey(agent), null), keepDraft = (agent: string, draft: KeptDraft | null) => writeJson("session", draftKey(agent), draft);
 
 function keepDraftFrame(agent: string, event: AgentTalkEvent) {
   const kept = keptDraft(agent);

@@ -1,0 +1,129 @@
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/preact";
+import { afterEach, expect, test, vi } from "vitest";
+import { HttpSource } from "../../client/src/data/http-source";
+import { TOKEN_KEY, writeToken } from "../../client/src/data/token";
+import { W } from "../../client/src/words";
+import { SyntheticSource } from "./data/synthetic-source";
+import { navigate } from "./router";
+import { openApp, openGate, settle, signedIn, typeText } from "./test/helpers";
+
+afterEach(async () => {
+  await act(async () => cleanup());
+  localStorage.clear();
+  sessionStorage.clear();
+});
+
+// Of an agent whose chat stays closed: an open one settles its own against the history.
+const STEERS = "lina-app:steers:ag-2";
+const chat = () => within(screen.getByTestId("agent-talk"));
+const field = () => chat().getByRole("textbox") as HTMLTextAreaElement;
+const send = () => fireEvent.click(chat().getByRole("button", { name: W.send }));
+const enter = async (token: string) => {
+  fireEvent.input(await screen.findByLabelText(W.appToken), { target: { value: token } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: W.enter })); });
+};
+const otherWindow = (token: string) => act(async () => {
+  writeToken(token);
+  window.dispatchEvent(new StorageEvent("storage", { key: TOKEN_KEY, newValue: token }));
+});
+/** The app on a page of its own; `token` is what another page stored before it opened. */
+async function open({ token, answer = async () => new Response(null, { status: 429 }) }: { token?: string; answer?: () => Promise<Response> } = {}) {
+  const posted: { token: string | null; body: string }[] = [], restart = vi.fn();
+  const source = signedIn(new SyntheticSource(), ["agentTalk"], async (_, init) => {
+    posted.push({ token: new Headers(init?.headers).get("X-Lina-Token"), body: String(init?.body) });
+    return answer();
+  });
+  if (token) writeToken(token);
+  await openApp("#/talk/ag-1", { source, restart });
+  return { posted, restart };
+}
+async function openWithDraft(answer?: () => Promise<Response>) {
+  const app = await open({ answer });
+  typeText(field(), "draft of the first account");
+  return app;
+}
+
+test("a draft is not sent with the token another window stored", async () => {
+  const { posted } = await openWithDraft();
+  localStorage.setItem(TOKEN_KEY, "token-b");
+  send();
+  await act(settle);
+  expect(posted).toEqual([]);
+});
+
+test("a different token opens the app again, without the draft and sending as its own person", async () => {
+  const { restart } = await openWithDraft();
+  await otherWindow("token-b");
+  expect(restart).not.toHaveBeenCalled();
+  await enter("token-b");
+  expect(restart).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId("agent-talk")).toBeNull();
+  await act(async () => cleanup());
+
+  const { posted } = await open({ token: "token-b" });
+  expect(field().value).toBe("");
+  typeText(field(), "words of the second account");
+  send();
+  await waitFor(() => expect(posted.map((each) => each.token)).toEqual(["token-b"]));
+});
+
+test("a message under way is not posted again as the person who signed in meanwhile", async () => {
+  const gate = openGate();
+  const { posted, restart } = await openWithDraft(async () => {
+    await gate.promise;
+    return Response.json({ error: { code: "id_in_use", message: "used" } }, { status: 409 });
+  });
+  send();
+  await waitFor(() => expect(posted).toHaveLength(1));
+  await otherWindow("token-b");
+  await enter("token-b");
+  gate.open();
+  await act(settle);
+  expect(restart).toHaveBeenCalledTimes(1);
+  expect(posted.map((each) => each.token)).toEqual(["token-a"]);
+});
+
+test("a source sends nothing for any token but its first", async () => {
+  const request = vi.fn(async (_: RequestInfo | URL, _init?: RequestInit) => Response.json({}));
+  let stored = "token-a";
+  const source = new HttpSource("web", { fetch: request as typeof fetch, token: () => stored });
+  expect(source.signInAs("token-a")).toBe(true);
+  stored = "token-b";
+  expect(source.signInAs("token-b")).toBe(false);
+  expect(await source.answer("T1", { text: "words" })).toMatchObject({ ok: false, status: 401 });
+  expect(request).not.toHaveBeenCalled();
+  stored = "token-a";
+  expect(source.signInAs("token-a")).toBe(true);
+});
+
+test("words this window kept are not shown to someone who signed in from another window", async () => {
+  const keep = () => sessionStorage.setItem(STEERS, JSON.stringify([{ id: "m1", message: "steer of the first account", at: 1 }]));
+  await open();
+  keep();
+  await act(async () => cleanup());
+  await open({ token: "token-a" });
+  expect(sessionStorage.getItem(STEERS)).not.toBeNull();
+  await act(async () => cleanup());
+
+  keep();
+  await open({ token: "token-b" });
+  expect(sessionStorage.getItem(STEERS)).toBeNull();
+});
+
+test("a draft stays while the same token is stored again", async () => {
+  const { restart } = await openWithDraft();
+  await otherWindow("token-a");
+  expect(field().value).toBe("draft of the first account");
+  expect(restart).not.toHaveBeenCalled();
+});
+
+test("a draft is gone after signing out, also for the same token", async () => {
+  const { restart } = await openWithDraft();
+  await act(async () => navigate({ name: "setting", page: "devices" }));
+  fireEvent.click(await screen.findByTestId("forget-device"));
+  await act(async () => navigate({ name: "talk", id: "ag-1" }));
+  await enter("token-a");
+  await screen.findByTestId("agent-talk");
+  expect(field().value).toBe("");
+  expect(restart).not.toHaveBeenCalled();
+});

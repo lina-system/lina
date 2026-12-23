@@ -34,7 +34,7 @@ import { inSettings } from "./screens/settings/find";
 import { settingAncestors } from "./screens/settings/pages";
 import { HeaderSlot, SettingsColumn } from "./screens/settings/shell";
 import { SidePanel } from "./screens/side-panel";
-import { AgentTalk, clearPreviews, TalkHead, TalkPanelButton } from "./screens/talk";
+import { AgentTalk, claimKeptWords, clearPreviews, clearTalkDrafts, TalkHead, TalkPanelButton } from "./screens/talk";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
 import { captureScroll, phoneRegions, restoreScroll } from "./ui/canon/phone-stack";
 import { slideMotion } from "./stack-motion";
@@ -368,7 +368,15 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   );
 }
 
-export function App({ store, pushHost, label = null }: { store: Store; pushHost?: PushHost; label?: AppLabel | null }) {
+/**
+ * Whether unsent words outlast a change of token. The core names no person to compare, so for now only the same token
+ * counts as the same person (lina#832).
+ */
+const samePerson = (token: string, kept: string | null) => token === kept;
+
+const reload = () => window.location.reload();
+
+export function App({ store, pushHost, label = null, restart = reload }: { store: Store; pushHost?: PushHost; label?: AppLabel | null; restart?: () => void }) {
   const host = useMemo(() => pushHost ?? browserPushHost(), []), version = useStore(store), tick = useClock(), now = Math.max(tick, nowSeconds()), wide = useWide();
   const nav = useNav(), minute = Math.floor(now / 60), actions = useActionsFor(store, (m) => host.close(m)), settingsEdits = useSettingsEditsFor(store, actions), [seen, setSeen] = useState(readSeen);
   const goals = useGoalNavigation(), roomy = wide;
@@ -394,15 +402,40 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   latest.current = model;
   const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req), { again: true })), notices = store.get("notices")?.notices;
   useEffect(() => push.tell(notices), [notices]);
-  const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null)), entry = store.source instanceof HttpSource && (kept === null || store.denied);
+  const [kept, setKept] = useState<string | null>(() => {
+    if (!(store.source instanceof HttpSource)) return null;
+    const token = readToken();
+    if (token !== null) store.source.signInAs(token);
+    claimKeptWords();
+    return token;
+  }), entry = store.source instanceof HttpSource && (kept === null || store.denied);
   const [pairCode, dropPairCode] = usePairCode();
-  const clearAccount = () => { clearPreviews(store.source); clearGoalDrafts(store); };
-  // A paired token can take the place of one that still works, so no token screen came before it to clear what the old one left.
-  const signIn = (token: string) => { clearAccount(); setKept(token); };
+  const clearDrafts = () => { clearTalkDrafts(store); clearGoalDrafts(store); actions.forget(); settingsEdits.forget(); };
+  const signIn = (token: string) => {
+    if (!samePerson(token, kept)) clearDrafts();
+    // Someone else starts on a new page: nothing this one still runs, holds or typed goes on under their token.
+    if (store.source instanceof HttpSource && !store.source.signInAs(token)) {
+      setKept(null);
+      store.credentialRefused();
+      return restart();
+    }
+    claimKeptWords();
+    setKept(token);
+  };
+  // Another window signed in or out: for anyone else this one asks for the token again, and its drafts are cleared.
+  useEffect(() => {
+    const changed = () => {
+      const token = readToken();
+      if (token !== null && samePerson(token, kept)) signIn(token); else setKept(null);
+    };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, [kept]);
   useLayoutEffect(() => {
-    if (entry) clearAccount();
-    else return startLive(store);
-  }, [store, entry, kept]);
+    if (!entry) return startLive(store);
+    clearPreviews(store.source);
+    if (kept === null) clearDrafts();
+  }, [store, entry]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
   useEffect(() => { if (!entry && push.state === "unknown") void push.start(); }, [entry, push]);
   const sought = nav.route.name === "talks" ? nav.route.card : undefined;

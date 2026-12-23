@@ -148,6 +148,8 @@ export class SettingsEdits {
     this.lost = lost;
     this.actions.note(W.settingsStale);
   }
+  /** Drops the changes still queued: they belong to the person who made them (lina#832). */
+  forget(): void { this.generation += 1; this.edits = []; this.lost = null; this.errors.clear(); this.notify(); }
   private notify(): void { this.version += 1; this.onChange(); }
 }
 

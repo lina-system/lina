@@ -1,6 +1,8 @@
 import { readStorage, storageOf, writeStorage, type StoreLike } from "./storage";
 
 export const TOKEN_KEY = "lina-app:token";
+/** Names one sign-in without its token, so a window can tell whether what it kept belongs to the one stored now. */
+export const SIGN_IN_KEY = "lina-app:sign-in";
 
 export function headerToken(token: string): boolean {
   for (let i = 0; i < token.length; i++) {
@@ -11,5 +13,9 @@ export function headerToken(token: string): boolean {
 }
 
 export const readToken = (storage: StoreLike | null = storageOf("local")) => readStorage(TOKEN_KEY, storage) || null;
-export const writeToken = (token: string, storage: StoreLike | null = storageOf("local")) => writeStorage(TOKEN_KEY, token, storage);
+export function writeToken(token: string, storage: StoreLike | null = storageOf("local")): boolean {
+  const another = readToken(storage) !== token;
+  if (another && !writeStorage(SIGN_IN_KEY, `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`, storage)) return false;
+  return writeStorage(TOKEN_KEY, token, storage);
+}
 export const forgetToken = (storage: StoreLike | null = storageOf("local")) => { writeStorage(TOKEN_KEY, null, storage); };
