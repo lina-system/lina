@@ -130,7 +130,7 @@ mod tests {
         for text in [
             "lina.example",
             "ftp://lina.example",
-            "https://user:secret@lina.example",
+            "https://user:secret@localhost",
             "https://",
         ] {
             assert_eq!(ServerUrl::parse(text), Err(InvalidServerUrl), "{text}");
