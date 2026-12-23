@@ -98,8 +98,11 @@ body:has(#goal-board) .workspace > header {
   background: var(--accent-fill);
   filter: brightness(0.92);
 }
-.g-make:popover-open {
+/* A menu of actions: the rail's and a held goal row's. */
+.g-make:popover-open,
+.g-menu {
   position: fixed;
+  z-index: 2;
   inset: calc(var(--frame-inset) + 6px) auto auto calc(var(--rail-width) - 6px);
   display: flex;
   flex-direction: column;
@@ -111,7 +114,7 @@ body:has(#goal-board) .workspace > header {
   background: var(--raised);
   box-shadow: var(--shadow-float);
 }
-.g-mini .g-make button {
+:is(.g-mini .g-make, .g-menu) button {
   justify-content: flex-start;
   gap: 10px;
   width: 100%;
@@ -768,19 +771,10 @@ body:has(#goal-board) .workspace > header {
   width: 12px;
   height: 12px;
 }
-/* A held row's menu, over the list's edge. The entry in hand is the focused one. */
+/* A held row's menu stands over the list's edge. The entry in hand is the focused one. */
 .g-menu {
-  position: fixed;
-  z-index: 2;
   left: calc(var(--g-width) - 20px);
-  display: flex;
-  flex-direction: column;
   width: 248px;
-  padding: 6px;
-  border: 1px solid var(--edge);
-  border-radius: var(--r-box);
-  background: var(--raised);
-  box-shadow: var(--shadow-float);
 }
 .g-menu > b {
   padding: 6px 10px 4px;
@@ -791,13 +785,6 @@ body:has(#goal-board) .workspace > header {
   line-height: 16px;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-.g-menu > button {
-  justify-content: flex-start;
-  gap: 10px;
-  min-height: 36px;
-  padding: 0 10px;
-  font-weight: 400;
 }
 .g-menu > button:is(:hover, :focus) {
   background: color-mix(in srgb, var(--label) 7%, transparent);

@@ -31,13 +31,14 @@
 /* A menu of actions. The entry in hand is the focused one. It is fixed, because the rail clips what leaves it. */
 .action-menu { position: fixed; z-index: 10; display: flex; flex-direction: column; width: 200px; padding: 6px; border: var(--line) solid var(--edge); border-radius: var(--r-box); background: var(--raised); box-shadow: var(--shadow-float); }
 .create > .action-menu { top: calc(var(--frame-inset) + 6px); left: calc(var(--rail-width) - 6px); }
-.app-sidebar[data-mode=rail] .action-menu > button { display: flex; align-items: center; gap: 10px; width: 100%; height: auto; min-height: 36px; padding: 0 10px; border-radius: var(--r-ctl); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); text-align: left; }
-.app-sidebar[data-mode=rail] .action-menu > button:focus { background: color-mix(in srgb, var(--label) 7%, transparent); }
-.app-sidebar[data-mode=rail] .action-menu > button > .icon { flex: none; width: 17px; height: 17px; color: var(--label-2); }
+.action-menu > b { padding: 6px 10px 4px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
+:is(.app-sidebar[data-mode=rail], .goal-list) .action-menu > button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; height: auto; min-height: 36px; padding: 0 10px; border-radius: var(--r-ctl); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); text-align: left; }
+:is(.app-sidebar[data-mode=rail], .goal-list) .action-menu > button:focus { background: color-mix(in srgb, var(--label) 7%, transparent); }
+:is(.app-sidebar[data-mode=rail], .goal-list) .action-menu > button > .icon { flex: none; width: 17px; height: 17px; color: var(--label-2); }
 .app-sidebar[data-mode=rail] .rail-head { flex: none; margin-bottom: 6px; }
 .app-sidebar[data-mode=rail] .destinations button:last-child { margin-top: auto; }
 .app-sidebar[data-mode=rail] .tab-face .mark { width: 30px; height: 30px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
-@media (pointer: coarse) { .app-sidebar[data-mode=rail] { --rail-item: var(--touch-min); } .app-sidebar[data-mode=rail] :is(.create, .action-menu) > button { min-width: var(--touch-min); min-height: var(--touch-min); } }
+@media (pointer: coarse) { .app-sidebar[data-mode=rail] { --rail-item: var(--touch-min); } .app-sidebar[data-mode=rail] .create > button, :is(.app-sidebar[data-mode=rail], .goal-list) .action-menu > button { min-width: var(--touch-min); min-height: var(--touch-min); } }
 /* A tablet keeps its single scroll owner within the desktop mat. */
 .stack[data-rail] { --rail: calc(var(--rail-width) + 8px); --navbar: var(--toolbar); padding: var(--frame-inset) var(--frame-inset) var(--frame-inset) var(--rail); }
 .stack[data-rail][data-layout=phone] { background: var(--sidebar); }
@@ -192,12 +193,8 @@
 .related-row > .plan-mark[data-state=in_progress] { border-width: 1.5px; background: radial-gradient(circle, var(--accent) 1.5px, transparent 2px); }
 @media (hover: hover) { .related-row:hover { background: var(--hover); } }
 
-/* A held row's menu on a wide window, over the list's edge. The entry in hand is the focused one. */
-.goal-menu { position: fixed; z-index: 6; left: calc(var(--rail) + var(--goals) - 20px); display: flex; flex-direction: column; width: 248px; padding: 6px; border: var(--line) solid var(--edge); border-radius: var(--r-box); background: var(--raised); box-shadow: var(--shadow-float); }
-.goal-menu > b { padding: 6px 10px 4px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
-.goal-list .goal-menu > button { justify-content: flex-start; gap: 10px; min-height: 36px; padding: 0 10px; border-radius: var(--r-ctl); color: var(--label); text-align: left; }
-.goal-list .goal-menu > button:focus { background: color-mix(in srgb, var(--label) 7%, transparent); }
-.goal-menu > button > .icon { flex: none; width: 17px; height: 17px; color: var(--label-2); }
+/* A held row's menu on a wide window stands over the list's edge. */
+.goal-list > .action-menu { left: calc(var(--rail) + var(--goals) - 20px); width: 248px; }
 .goal-row.is-renaming { flex-wrap: wrap; padding: 3px 8px 3px calc(var(--row-start) - 10px); }
 .is-renaming > .write-error { flex-basis: 100%; margin: 4px 0; }
 

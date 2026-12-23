@@ -10,6 +10,7 @@ import { clockAt } from "../../../client/src/time";
 import { KoreanInput } from "../korean-input";
 import { href, linkClick, navigate, selectTab, homeAgent, type Route } from "../router";
 import { useActions } from "../ui/actions";
+import { askFocus } from "../ui/ask-focus";
 import { BookmarkIcon, ChartIcon, ChevronIcon, CloseIcon, DockIcon, DoneIcon, FunnelIcon, HelpIcon, LinkIcon, MoreIcon, PencilIcon } from "../ui/icons";
 import { waitingCount } from "../ui/list-filters";
 import { AgentMark, agentName, ErrorLine, useApp, useResize } from "../ui/parts";
@@ -199,11 +200,12 @@ function GoalMenu({ goal, onClose, onRename }: { goal: GoalLine; onClose: () => 
     onClose();
     setTalkTarget(store, agent, { kind: "goal", id });
     navigate({ name: "talk", id: agent, side: side.stackOf(agent).at(-1) }, { pick: "home" });
-    window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".agent-talk-form textarea")?.focus());
+    // Asked once the old screen is gone, so its field does not take the cursor meant for this chat's.
+    window.setTimeout(() => askFocus("message", true));
   };
   const entry = (icon: ComponentChildren, name: string, act: () => void) =>
     <button type="button" role="menuitem" tabIndex={-1} onPointerMove={e => e.currentTarget.focus({ preventScroll: true })} onClick={act}>{icon}<span>{name}</span></button>;
-  return <div ref={menu} class="goal-menu" role="menu" aria-label={title} data-testid="goal-menu" onKeyDown={onKeyDown} onContextMenu={e => e.preventDefault()}>
+  return <div ref={menu} class="action-menu" role="menu" aria-label={title} data-testid="goal-menu" onKeyDown={onKeyDown} onContextMenu={e => e.preventDefault()}>
     <b class="one-line" aria-hidden="true">{title}</b>
     {entry(<LinkIcon />, linked ? T.unsolo : T.solo, () => { setSolo(linked ? null : id); toRow(); })}
     {goalStatus(store, agent, id) === "open" && entry(<BookmarkIcon />, T.quoteInChat, quote)}

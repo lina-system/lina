@@ -659,6 +659,7 @@ test("on a wide window holding a goal or Shift+F10 opens its menu, whose entries
   await page.getByRole("menuitem", { name: "대화에 인용" }).click();
   await expect(page).toHaveURL(/#\/talk\/ag-1$/);
   await expect(page.getByTestId("talk-target")).toContainText("릴리스 노트 정리 2");
+  await expect(page.getByRole("textbox", { name: "메시지" })).toBeFocused();
 });
 
 test("holding a goal on a phone or Space previews links until release and restores a previous solo", async ({ page }) => {
