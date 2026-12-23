@@ -42,13 +42,14 @@ const PUT_HEAD: &str = "INSERT INTO memory.external_message_heads (uid, current_
            IS DISTINCT FROM (EXCLUDED.current_uid, EXCLUDED.ingest_path)";
 
 /// The current version of each stored message, unless the collector saw it deleted.
+/// The head is looked up for each message: a join would read the whole history before `EARLIER` could stop at its limit.
 static CURRENT: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT m.message_id, m.content, m.ts, m.native, m.native->>'platform' AS source,
             m.native->>'account' AS account
         FROM ({}) AS m
-        LEFT JOIN memory.external_message_heads AS h ON h.uid = split_part(m.uid, '#', 1)
-        WHERE m.uid = coalesce(h.current_uid, split_part(m.uid, '#', 1))
+        WHERE m.uid = coalesce((SELECT h.current_uid FROM memory.external_message_heads AS h
+                WHERE h.uid = split_part(m.uid, '#', 1)), split_part(m.uid, '#', 1))
             AND coalesce(m.native->>'deleted', '') NOT IN ('1', 'true')",
         records::STORED
     )
