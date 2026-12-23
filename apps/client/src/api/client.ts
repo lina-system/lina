@@ -5,6 +5,8 @@ import type { components as World, paths as WorldPaths } from "./world.generated
 import type { components as Platform, paths as PlatformPaths } from "./platform.generated";
 
 export type WorkSearch = Json<GoalsPaths["/goals/search"]["post"]>;
+/** Why a call ran or did not (lina#586). */
+export type CallDecision = Json<PermissionPaths["/decisions/{id}"]["get"]>;
 export type WorkMatch = WorkSearch["matches"][number];
 export type WorkState = "planned" | "in_progress" | "waiting" | "done" | "stopped";
 export type SourceError = Platform["schemas"]["SourceError"];
