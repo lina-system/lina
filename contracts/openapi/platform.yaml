@@ -251,7 +251,7 @@ paths:
   /settings/dnd:
     get:
       operationId: getDnd
-      description: Read the single do-not-disturb state shared by every notification channel.
+      description: Read the single do-not-disturb state that every notification delivery follows.
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DndStatus'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
     put:
       operationId: putDnd
@@ -261,7 +261,7 @@ paths:
   /outgoing/released:
     get:
       operationId: listReleasedOutgoing
-      description: List outgoing notifications released by the single dispatcher for channel bridges.
+      description: List outgoing notifications released by the single dispatcher for messenger bridges.
       parameters:
         - {name: after, in: query, required: false, schema: {type: string, format: date-time}}
         - {name: after_id, in: query, required: false, schema: {type: string, format: uuid}}

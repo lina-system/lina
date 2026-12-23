@@ -26,7 +26,7 @@ The owner chose a new domain on 2026-12-18 (D1 in #1965).
 
 | Alternative | Why it loses |
 | --- | --- |
-| Widen `channels` and change the naming rule of [#1916](https://github.com/lina-system/lina/issues/1916) | A messenger has accounts, rooms, senders and delivery. A screen or a microphone has none of them, and needs sessions, never-capture rules and an expiry. "Channel" would stop naming one thing. |
+| Widen `channels` and change the naming rule of [#1916](https://github.com/lina-system/lina/issues/1916) | A messenger has accounts, rooms, senders and delivery. A screen or a microphone has none of them, and needs sessions, never-capture rules and an expiry. The word `channel` would stop naming one thing. |
 | Keep the originals in `memory` | `memory` would own both the source and what is refined from it. Its role is refined data only, and a withdrawal has to start with the owner of the original. |
 | Make everything a `talk` turn | A turn is something said to an agent. A screen read or overheard speech is addressed to nobody, would fill the conversation, and must expire while the conversation stays. |
 
