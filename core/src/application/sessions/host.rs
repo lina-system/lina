@@ -16,10 +16,12 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::goals;
@@ -101,6 +103,42 @@ pub struct Host<'a> {
     pub staged_asks: Mutex<BTreeMap<String, String>>,
     /// Per-turn latch tripped when saving a mutating call's result or dispatch update fails.
     pub mutations_blocked: AtomicBool,
+    /// The checks of the turn's MCP servers that are on their way to the store.
+    pub saves: Saves,
+}
+
+/// Saves of one turn, made one after the other in a task of their own. A save waits for a sign-in and the events lock,
+/// which a tool call of the same turn can hold, and the turn's loop polls that call: a loop that waited for the save
+/// would stop the call it waits for. The task ends once the host is gone and every save is made, so a turn that stops
+/// or fails loses none. A shutdown of the core ends a save with its transaction, and that check is not saved.
+#[derive(Default)]
+pub struct Saves(OnceLock<mpsc::UnboundedSender<BoxFuture<'static, ()>>>);
+
+impl Saves {
+    fn push(&self, save: impl Future<Output = ()> + Send + 'static) {
+        let queue = self.0.get_or_init(|| {
+            let (queue, mut saves) = mpsc::unbounded_channel::<BoxFuture<'static, ()>>();
+            tokio::spawn(async move {
+                while let Some(save) = saves.recv().await {
+                    save.await;
+                }
+            });
+            queue
+        });
+        let _ = queue.send(Box::pin(save));
+    }
+
+    /// Waits until every save pushed so far is made.
+    async fn made(&self) {
+        if self.0.get().is_none() {
+            return;
+        }
+        let (done, made) = oneshot::channel();
+        self.push(async move {
+            let _ = done.send(());
+        });
+        let _ = made.await;
+    }
 }
 
 pub struct Settling {
@@ -127,6 +165,62 @@ enum Staged {
     Card,
     Ready(String),
     Conflict,
+}
+
+/// A check of an MCP server, with the access the turn was given to it.
+struct Seen {
+    store: Store,
+    home: PathBuf,
+    agent: AgentId,
+    server: String,
+    access: Access,
+    kind: Kind,
+    ok: bool,
+    detail: Value,
+}
+
+impl Seen {
+    /// Records the check. A result that comes after a newer sign-in is dropped, so it cannot replace what that one
+    /// showed. A read that worked also starts the goal steps that wait for it, in the same transaction.
+    async fn save(self) {
+        // Held until the check is saved, so no sign-in or sign-out comes between the two.
+        let held = match &self.access.sign_in {
+            Some(sign_in) => match sign_in.hold().await {
+                Some(held) => Some(held),
+                None => return,
+            },
+            None => None,
+        };
+        let worked = matches!(self.kind, Kind::Read)
+            && self.ok
+            && held.as_ref().is_none_or(HeldSignIn::active);
+        let check = Check {
+            kind: self.kind,
+            entry: &self.access.entry,
+            sign_in: self.access.sign_in.as_ref().and_then(|s| s.id),
+            ok: self.ok,
+            detail: &self.detail,
+        };
+        if let Err(error) = self
+            .store
+            .scoped(&self.agent, async |tx| {
+                // The lock comes before the check's row, as in every writer that takes both. The order alone does not
+                // keep a turn from waiting for itself: that takes the task of its own this runs in ([`Saves`]).
+                if worked {
+                    tx.execute(crate::events::LOCK, &[]).await?;
+                }
+                checks::record(tx, &self.agent, &self.server, &check).await?;
+                if worked {
+                    mcp::read_worked(tx, &self.home, &self.agent, &self.server, &self.access)
+                        .await?;
+                }
+                Ok(())
+            })
+            .await
+        {
+            report(&error);
+        }
+    }
 }
 
 impl Host<'_> {
@@ -179,6 +273,10 @@ impl Host<'_> {
             let result = self.subagent_answer(call).await;
             let is_error = result.get("error").is_some();
             return (self.tools.fit(&call.tool, result.to_string()), is_error);
+        }
+        if call.tool == "plan" {
+            // A plan looks for the reads made before it. It holds no lock yet, so no save waits for it.
+            self.saved().await;
         }
         let arguments = Value::Object(call.arguments.clone());
         let mutating = self.tools.mutating(&call.tool, &arguments);
@@ -305,52 +403,33 @@ impl Host<'_> {
     }
 
     /// Keeps which tools a server listed to this agent.
-    pub async fn listed(&self, listed: &McpListed) {
+    pub fn listed(&self, listed: &McpListed) {
         let detail = json!({"tools": listed.tools});
-        self.checked(&listed.server, Kind::Tools, listed.ok, &detail)
-            .await;
+        self.checked(&listed.server, Kind::Tools, listed.ok, detail);
     }
 
-    /// Records a check of an MCP server with the entry and the sign-in this turn was given. A result that comes after a
-    /// newer sign-in is dropped, so it cannot replace what that one showed. A read that worked also starts the goal
-    /// steps that wait for it, in the same transaction.
-    async fn checked(&self, server: &str, kind: Kind, ok: bool, detail: &Value) {
+    /// Saves a check of an MCP server with the entry and the sign-in this turn was given, without waiting for it.
+    fn checked(&self, server: &str, kind: Kind, ok: bool, detail: Value) {
         let Some(access) = self.servers.get(server) else {
             return;
         };
-        // Held until the check is saved, so no sign-in or sign-out comes between the two.
-        let held = match &access.sign_in {
-            Some(sign_in) => match sign_in.hold().await {
-                Some(held) => Some(held),
-                None => return,
-            },
-            None => None,
-        };
-        let worked =
-            matches!(kind, Kind::Read) && ok && held.as_ref().is_none_or(HeldSignIn::active);
-        let check = Check {
+        let seen = Seen {
+            store: self.store.clone(),
+            home: self.home.clone(),
+            agent: self.agent.clone(),
+            server: server.to_owned(),
+            access: access.clone(),
             kind,
-            entry: &access.entry,
-            sign_in: access.sign_in.as_ref().and_then(|sign_in| sign_in.id),
             ok,
             detail,
         };
-        if let Err(error) = self
-            .scoped(async |tx| {
-                // Before the check's row, as every writer that takes this lock does, so no two wait for each other.
-                if worked {
-                    tx.execute(crate::events::LOCK, &[]).await?;
-                }
-                checks::record(tx, self.agent, server, &check).await?;
-                if worked {
-                    mcp::read_worked(tx, &self.home, self.agent, server, access).await?;
-                }
-                Ok(())
-            })
-            .await
-        {
-            report(&error);
-        }
+        self.saves.push(seen.save());
+    }
+
+    /// Waits until the checks this turn has seen so far are saved. Whoever waits here keeps every call of the turn
+    /// polled, or has dropped them all: one of them can hold a lock a save needs.
+    pub(crate) async fn saved(&self) {
+        self.saves.made().await;
     }
 
     /// Records the engine's result and the final state of any paths the call changed.
@@ -419,8 +498,7 @@ impl Host<'_> {
                     continue;
                 }
                 Pending::Read { server, tool } => {
-                    self.checked(&server, Kind::Read, !failed, &json!({"tool": tool}))
-                        .await;
+                    self.checked(&server, Kind::Read, !failed, json!({"tool": tool}));
                     continue;
                 }
                 Pending::Held { command, folder } => {

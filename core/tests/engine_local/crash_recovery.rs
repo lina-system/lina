@@ -40,6 +40,7 @@ fn new_host<'a>(
         settling: Default::default(),
         staged_asks: Default::default(),
         mutations_blocked: Default::default(),
+        saves: Default::default(),
     }
 }
 

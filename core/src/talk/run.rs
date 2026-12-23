@@ -958,6 +958,7 @@ pub async fn run(
                 settling: std::sync::Mutex::default(),
                 staged_asks: std::sync::Mutex::default(),
                 mutations_blocked: std::sync::atomic::AtomicBool::new(false),
+                saves: Default::default(),
             };
             let mut c = Conversing {
                 services,
@@ -1068,6 +1069,13 @@ pub async fn run(
             }
             if stopped {
                 c.stream.stop();
+            }
+            // `converse` has dropped the turn's calls, so none of them holds a lock a save needs. A stop waits no
+            // longer than for a line: the save goes on without the turn.
+            if stopped {
+                let _ = tokio::time::timeout(kept::STOPPED_KEEP, host.saved()).await;
+            } else {
+                host.saved().await;
             }
             let defer_settle = held_commit
                 .as_ref()
@@ -2864,7 +2872,7 @@ impl<'a> Conversing<'a, '_> {
                             crate::store::report(&err);
                         }
                     }
-                    Some(Report::Event(Event::McpListed(listed))) => host.listed(&listed).await,
+                    Some(Report::Event(Event::McpListed(listed))) => host.listed(&listed),
                     // A turn opens without `worker_activity`: the node is what keeps a part's moves (lina#166).
                     Some(Report::Event(Event::Noted { .. } | Event::Steered { .. } | Event::Subagent(_) | Event::SubagentProgress(_) | Event::Retry(_) | Event::CommandDeclared { .. } | Event::CommandStarted { .. })) => {}
                     Some(Report::Event(Event::Held)) => {
