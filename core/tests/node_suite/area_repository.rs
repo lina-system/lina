@@ -176,6 +176,9 @@ async fn a_node_with_only_its_own_credentials_clones_pushes_and_its_branch_is_me
     }
 }
 
+/// Where [`Hold::git`] notes the headers it sent, in the folder it ran in.
+const TRACE: &str = "curl-trace";
+
 /// One node's hold of one run, as it asks the core for the run's repository.
 #[derive(Clone)]
 struct Hold {
@@ -196,6 +199,8 @@ impl Hold {
             .env("NODE", format!("Authorization: Bearer {}", self.token))
             .env("CLAIM", format!("x-lina-claim: {}", self.claim))
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_TRACE_CURL", dir.join(TRACE))
+            .env("GIT_TRACE_CURL_NO_DATA", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
@@ -352,22 +357,27 @@ async fn a_node_reads_the_repository_of_the_run_it_holds_and_moves_only_the_run_
     assert!(!forced && said.contains("non-fast-forward"), "{said}");
     assert_eq!(tip(&area.bare(), &branch), Some(first.clone()));
 
-    // A fetch that names many commits it has comes compressed.
+    // Git compresses a fetch request over a kibibyte, which one that asks for this many commits always is.
     git(&clone, &["reset", "-q", "--hard", &first]);
-    for n in 0..64 {
-        git(
-            &clone,
-            &["commit", "-q", "--allow-empty", "-m", &n.to_string()],
-        );
-    }
+    git(&clone, &["commit", "-q", "--allow-empty", "-m", "Last"]);
     let work = area.forge.0.join("seed");
-    git(&work, &["commit", "-q", "--allow-empty", "-m", "Later"]);
+    for n in 0..64 {
+        let n = n.to_string();
+        git(&work, &["commit", "-q", "--allow-empty", "-m", &n]);
+        git(&work, &["branch", &format!("later-{n}")]);
+    }
     git(
         &work,
-        &["push", "-q", area.bare().to_str().unwrap(), "main"],
+        &["push", "-q", "--all", area.bare().to_str().unwrap()],
     );
+    let zipped = || {
+        let trace = fs::read_to_string(clone.join(TRACE)).unwrap();
+        trace.to_lowercase().contains("content-encoding: gzip")
+    };
+    assert!(!zipped());
     let (fetched, said) = hold.git(&clone, &["fetch", "origin"]);
     assert!(fetched, "{said}");
+    assert!(zipped(), "the fetch request was not compressed");
     let main = git(&clone, &["rev-parse", "origin/main"]);
     assert_eq!(Some(main), tip(&area.bare(), "main"));
     let last = git(&clone, &["rev-parse", "HEAD"]);
