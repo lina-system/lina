@@ -1,5 +1,6 @@
 //! The approval floor (ARCHITECTURE.md principle 7): the acts that ask the person right before they run, every time.
-//! Only an answer on the act's own card lets one through; a yes to an agent's question about it does not (lina#610).
+//! Only an answer on the act's own card lets one through; a yes to an agent's question about it does not (lina#610),
+//! apart from the codes in `YES_STILL_GRANTS`.
 //!
 //! Every approval card names a [`Code`], which is on exactly one of three lists: [`FLOOR`], [`RESERVED`] and [`PENDING`].
 
