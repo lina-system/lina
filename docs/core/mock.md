@@ -12,7 +12,7 @@ LINA requires a Magpie model gateway to run. `lina-mock-magpie` (`tests/mock-gat
 | `{"fail": <status>}` / `{"refuse": {status, body, headers?}}` | HTTP error (`408`/`429`/`5xx` retry up to 3x; `400` fatal) |
 | `{"parts": {"parts", "usage?", "model?"}}` / `{"hold": [...]}` / `"cut"` | ordered mixed deltas (each chunk names `model` when given), open hang, or premature EOF |
 
-Embeddings (`/embeddings`) return `404` on CLI; engine tests set `LINA_MOCK_MAGPIE`. A test sets the vectors with `embeddings`, the `usage` a reply carries with `embedding_usage`, and reads every request with `embedding_requests`.
+Embeddings (`/embeddings`) return `404` on CLI; engine tests set `LINA_MOCK_MAGPIE`. A test sets the vectors with `embeddings`, the `usage` a reply carries with `embedding_usage`, and reads every request with `embedding_requests`. The core reads `/magpie/quotas` on a timer, so it takes no scripted reply: it returns `404` until a test sets the answer with `quotas`, and `quota_requests` lists its requests.
 
 ## `scripts/mock-core.sh`
 

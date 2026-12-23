@@ -1,4 +1,4 @@
-//! Local HTTP mock for Magpie chat completions, `/models`, and `/embeddings`.
+//! Local HTTP mock for Magpie chat completions, `/models`, `/embeddings`, and `/magpie/quotas`.
 
 #![cfg_attr(not(test), warn(clippy::allow_attributes_without_reason))]
 
@@ -93,6 +93,8 @@ struct Shared {
     /// The `usage` object every vector reply carries; none when unset.
     embedding_usage: Arc<Mutex<Option<Value>>>,
     embedding_requests: Arc<Mutex<Vec<Request>>>,
+    quotas: Arc<Mutex<Option<Value>>>,
+    quota_requests: Arc<Mutex<Vec<Request>>>,
     background: Option<fn(&Request) -> Option<Reply>>,
     requests: Arc<Mutex<Vec<Request>>>,
     written: Arc<AtomicUsize>,
@@ -215,6 +217,13 @@ impl Magpie {
     pub fn embedding_requests(&self) -> Vec<Request> {
         self.shared.embedding_requests.lock().unwrap().clone()
     }
+    /// What `/magpie/quotas` answers from now on. The core reads it on a timer, so it is never part of the script.
+    pub fn quotas(&self, body: Value) {
+        *self.shared.quotas.lock().unwrap() = Some(body);
+    }
+    pub fn quota_requests(&self) -> Vec<Request> {
+        self.shared.quota_requests.lock().unwrap().clone()
+    }
     pub fn base_url(&self) -> String {
         format!("http://{}/v1", self.address)
     }
@@ -239,6 +248,15 @@ fn handle_conn(
         state.embedding_requests.lock().unwrap().push(req.clone());
         let usage = state.embedding_usage.lock().unwrap().clone();
         let _ = write_reply(socket, embedded(&state.embedder, usage, &req));
+        return;
+    }
+    if req.path.contains("/magpie/quotas") {
+        state.quota_requests.lock().unwrap().push(req);
+        let reply = match &*state.quotas.lock().unwrap() {
+            Some(body) => Reply::Status(200, body.to_string()),
+            None => err_reply(404, "no quotas"),
+        };
+        let _ = write_reply(socket, reply);
         return;
     }
     if let Some(reply) = models_reply(&req.path, &state.catalog, later) {

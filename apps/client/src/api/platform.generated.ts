@@ -458,6 +458,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** @description The used percent of every account window and how fast it rises. The core stores a sample of each window about every 10 minutes for 14 days. A rate is measured between stored samples: it counts only rises above the highest percent since the last reset, and is null until two samples show it. */
         get: operations["getQuota"];
         put?: never;
         post?: never;
@@ -1370,6 +1371,8 @@ export interface components {
             number: number;
             paused: boolean;
             plan: string;
+            /** @description The five-hour windows, which stop a model but are not drawn among the windows. */
+            shortWindows: components["schemas"]["QuotaWindow"][];
             /** @enum {string} */
             state: "ok" | "paused" | "reauth";
             unavailable: boolean;
@@ -1378,8 +1381,14 @@ export interface components {
         };
         QuotaService: {
             accounts: components["schemas"]["QuotaAccount"][];
+            /** @description The average over the accounts' main windows. */
             percent: number | null;
+            /** @description Always null. Read ratePerHour5h and ratePerHour7d. */
             ratePerHour: number | null;
+            /** @description The average 5-hour rate of the accounts' main windows whose rate is known. */
+            ratePerHour5h: number | null;
+            /** @description The average 7-day rate of the accounts' main windows whose rate is known. */
+            ratePerHour7d: number | null;
             service: string;
         };
         QuotaView: {
@@ -1393,8 +1402,19 @@ export interface components {
             key: string;
             left: number;
             percent: number;
+            /** @description Always null. Read ratePerHour5h and ratePerHour7d. */
             ratePerHour: number | null;
+            /** @description Percent per hour over the last 5 hours. */
+            ratePerHour5h: number | null;
+            /** @description Percent per hour over the last 7 days. */
+            ratePerHour7d: number | null;
             resetAt: number | null;
+            /** @description Whether the window is used up before resetAt at the 5-hour rate. Null when the rate or the reset is not known. */
+            runsOut5h: boolean | null;
+            /** @description Whether the window is used up before resetAt at the 7-day rate. Null when the rate or the reset is not known. */
+            runsOut7d: boolean | null;
+            /** @description The hours the samples behind ratePerHour7d really cover: under 168 while the history is shorter than 7 days. */
+            spanHours7d: number | null;
             warn: boolean;
         };
         RecordNode: {
@@ -2717,6 +2737,7 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
         };
     };
     getWorkSettings: {

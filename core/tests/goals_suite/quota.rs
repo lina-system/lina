@@ -1,0 +1,199 @@
+//! The stored samples of every account window and the rates `GET /quota` reads from them (lina#64).
+
+use std::time::{Duration, Instant};
+
+use chrono::{TimeDelta, Utc};
+use reqwest::Method;
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use tokio_postgres::Client;
+
+use crate::magpie::Magpie;
+use crate::server::{Core, TOKEN};
+use crate::{api_req, db_init, owner};
+
+fn account_id(provider: &str, name: &str) -> String {
+    let digest = Sha256::digest(format!("magpie:{provider}:{name}"));
+    digest[..6].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Stores samples of (hours ago, percent, hours from now to the reset the provider named).
+async fn seed(o: &Client, account: &str, window: &str, samples: &[(f64, f64, Option<f64>)]) {
+    for (ago, percent, reset) in samples {
+        o.execute(
+            "INSERT INTO public.quota_samples (account, window_key, at, percent, resets_at)
+             VALUES ($1, $2, now() - $3::float8 * interval '1 hour', $4, now() + $5::float8 * interval '1 hour')",
+            &[&account, &window, ago, percent, reset],
+        )
+        .await
+        .unwrap();
+    }
+}
+
+async fn quota(core: &Core) -> Value {
+    let answer = api_req(Method::GET, core, "/quota", Some(TOKEN), None)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 200);
+    answer.json().await.unwrap()
+}
+
+fn close(value: &Value, want: f64) {
+    let got = value.as_f64().unwrap_or_else(|| panic!("no number, not {want}"));
+    // The samples of one window are seeded by separate statements, milliseconds apart.
+    assert!((got - want).abs() < 1e-3, "{got} is not {want}");
+}
+
+#[tokio::test]
+async fn the_quota_read_serves_each_windows_pace_from_the_stored_samples() {
+    let db = db_init("quota_rates", &[]);
+    let o = owner(&db).await;
+    let [main, spare, short] =
+        [("claude", "main"), ("claude", "spare"), ("codex", "new")].map(|(p, n)| account_id(p, n));
+    // The last sample is a minute old, so the core takes none of its own during the test.
+    let last = 1.0 / 60.0;
+    let at = |ago: f64| ago + last;
+    // Used 10 to 40, reset, then used 0 to 25.
+    let weekly = [
+        (at(168.0), 10.0, Some(-90.0)),
+        (at(100.0), 40.0, Some(-90.0)),
+        (at(80.0), 5.0, Some(78.0)),
+        (at(5.0), 20.0, Some(78.0)),
+        (last, 25.0, Some(78.0)),
+    ];
+    seed(&o, &main, "weekly", &weekly).await;
+    // A dip from 40 to 38 with the same reset ahead.
+    let dip = [
+        (at(168.0), 10.0, Some(30.0)),
+        (at(100.0), 40.0, Some(30.0)),
+        (at(5.0), 38.0, Some(30.0)),
+        (last, 41.0, Some(30.0)),
+    ];
+    seed(&o, &main, "custom:7 days · Fable", &dip).await;
+    // The view leaves this one out of `windows`.
+    let five_hour = [(at(5.0), 0.0, Some(1.0)), (last, 90.0, Some(1.0))];
+    seed(&o, &main, "fiveHour", &five_hour).await;
+    let flat = [
+        (at(168.0), 50.0, None),
+        (at(5.0), 50.0, None),
+        (last, 50.0, None),
+    ];
+    seed(&o, &spare, "weekly", &flat).await;
+    let young = [
+        (at(30.0), 10.0, Some(100.0)),
+        (at(5.0), 40.0, Some(100.0)),
+        (last, 40.0, Some(100.0)),
+    ];
+    seed(&o, &short, "weekly", &young).await;
+
+    let resets = |hours| (Utc::now() + TimeDelta::hours(hours)).to_rfc3339();
+    let magpie = Magpie::start(vec![]);
+    magpie.quotas(json!({"data": [
+        {"provider": "claude", "name": "main", "windows": [
+            {"name": "5 hours", "used": 90, "resetsAt": resets(1)},
+            {"name": "7 days", "used": 25, "resetsAt": resets(78)},
+            {"name": "7 days · Fable", "used": 41, "resetsAt": resets(30)},
+        ]},
+        {"provider": "claude", "name": "spare", "windows": [{"name": "7 days", "used": 50}]},
+        {"provider": "codex", "name": "new", "windows": [{"name": "7 days", "used": 40, "resetsAt": resets(100)}]},
+    ]}));
+    let core = Core::start(&db, &magpie);
+    let view = quota(&core).await;
+    let service = |name: &str| {
+        let rows = view["quota"].as_array().unwrap();
+        rows.iter().find(|s| s["service"] == name).unwrap()
+    };
+    let claude = service("Claude");
+    let windows = &claude["accounts"][0]["windows"];
+
+    let week = &windows[0];
+    close(&week["ratePerHour5h"], 5.0 / 5.0);
+    close(&week["ratePerHour7d"], (30.0 + 25.0) / 168.0);
+    close(&week["spanHours7d"], 168.0);
+    assert_eq!(
+        (&week["runsOut5h"], &week["runsOut7d"]),
+        (&json!(true), &json!(false)),
+        "75 percent is left for 78 hours"
+    );
+
+    close(&windows[1]["ratePerHour5h"], 1.0 / 5.0);
+    close(&windows[1]["ratePerHour7d"], 31.0 / 168.0);
+
+    let kept_apart = &claude["accounts"][0]["shortWindows"];
+    assert_eq!(kept_apart[0]["key"], "fiveHour");
+    close(&kept_apart[0]["ratePerHour5h"], 90.0 / 5.0);
+    assert_eq!(kept_apart[0]["runsOut5h"], true);
+
+    let still = &claude["accounts"][1]["windows"][0];
+    assert_eq!(still["ratePerHour5h"], 0.0);
+    assert_eq!(still["ratePerHour7d"], 0.0);
+    assert_eq!(still["runsOut7d"], Value::Null, "it names no reset");
+
+    let new = &service("OpenAI")["accounts"][0]["windows"][0];
+    close(&new["spanHours7d"], 30.0);
+    close(&new["ratePerHour7d"], 1.0);
+    assert_eq!(
+        (&new["runsOut5h"], &new["runsOut7d"]),
+        (&json!(false), &json!(true))
+    );
+
+    close(&claude["ratePerHour5h"], (1.0 + 0.0) / 2.0);
+    close(&claude["ratePerHour7d"], 55.0 / 168.0 / 2.0);
+    assert_eq!(
+        magpie.quota_requests().len(),
+        1,
+        "a restarted core waits until the next sample is due"
+    );
+}
+
+#[tokio::test]
+async fn the_core_samples_every_window_and_keeps_fourteen_days() {
+    let db = db_init("quota_samples", &[]);
+    let o = owner(&db).await;
+    let day = 24.0;
+    seed(
+        &o,
+        "gone",
+        "weekly",
+        &[(14.1 * day, 3.0, None), (13.9 * day, 4.0, None)],
+    )
+    .await;
+    let magpie = Magpie::start(vec![]);
+    magpie.quotas(json!({"data": [
+        {"provider": "claude", "name": "main", "windows": [
+            {"name": "5 hours", "used": 12, "resetsAt": "2027-01-01T05:00:00Z"},
+            {"name": "7 days", "remaining": 60},
+        ]},
+        {"provider": "openrouter", "name": "key", "kind": "balance", "windows": [{"name": "Total", "used": 9}]},
+    ]}));
+    let _core = Core::start(&db, &magpie);
+    let stored = async || -> Vec<(String, String, f64, Option<f64>)> {
+        o.query(
+            "SELECT account, window_key, percent, extract(epoch FROM resets_at)::float8
+             FROM public.quota_samples ORDER BY percent",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut rows = stored().await;
+    while !rows.iter().any(|(account, ..)| account != "gone") {
+        assert!(Instant::now() < deadline, "the core took no sample: {rows:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        rows = stored().await;
+    }
+    let main = account_id("claude", "main");
+    assert_eq!(
+        rows,
+        [
+            ("gone".to_owned(), "weekly".to_owned(), 4.0, None),
+            (main.clone(), "fiveHour".to_owned(), 12.0, Some(1_798_779_600.0)),
+            (main, "weekly".to_owned(), 40.0, None),
+        ]
+    );
+}

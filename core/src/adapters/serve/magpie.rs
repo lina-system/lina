@@ -7,6 +7,7 @@ pub(super) mod world_usage;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
@@ -16,11 +17,13 @@ use axum::routing::get;
 use chrono::DateTime;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
-use super::{App, AppState, Refusal, Res, query, tagged_stamped};
+use super::{App, AppState, Refusal, Res, now, query, tagged_stamped};
 use crate::goals;
 use crate::goals::drive::person_zone;
 use crate::model::ModelError;
+use crate::quota::{self, History, Pace, Reading};
 use crate::settings;
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -38,6 +41,7 @@ const MAIN_WINDOW: [(&str, &str); 2] = [
     ("Cursor", "custom:Total"),
 ];
 const FIVE_HOURS: &str = "5 hours";
+const QUOTAS: &str = "/magpie/quotas?kept=1";
 /// A removed coding tool that older settings may still name (lina#973).
 const REMOVED_RUNNER: &str = "omo";
 
@@ -155,12 +159,56 @@ async fn models_state(State(app): AppState, headers: HeaderMap) -> Response {
     tagged_stamped(&headers, fields)
 }
 
-async fn quota(State(app): AppState, headers: HeaderMap) -> Response {
-    let fields = match fetch(&app, "/magpie/quotas?kept=1").await {
-        Ok(data) => quota_view(&data),
+async fn quota(State(app): AppState, headers: HeaderMap) -> Res {
+    let fields = match fetch(&app, QUOTAS).await {
+        Ok(data) => {
+            let history = app.shared(async |tx| History::read(tx).await).await?;
+            quota_view(&data, &history, now())
+        }
         Err(message) => json!({"quota": null, "missing": null, "errors": unread(message)}),
     };
-    tagged_stamped(&headers, fields)
+    Ok(tagged_stamped(&headers, fields))
+}
+
+/// Stores a sample of every account window each [`quota::EVERY`], the short ones the view keeps apart too.
+pub(super) async fn sampling_quota(app: Arc<App>) {
+    let store = &app.services.store;
+    let due = store
+        .shared_quiet(async |tx| quota::next_due(tx, now()).await)
+        .await
+        .unwrap_or_else(|error| {
+            crate::store::report(&error);
+            Duration::ZERO
+        });
+    let mut every = interval_at(Instant::now() + due, quota::EVERY);
+    every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        let accounts = match fetch(&app, QUOTAS).await {
+            Ok(data) => quota_accounts(&data, false),
+            Err(message) => {
+                eprintln!("lina-core: no quota sample: {message}");
+                Vec::new()
+            }
+        };
+        let readings: Vec<Reading> = accounts
+            .iter()
+            .flat_map(|account| {
+                account.windows.iter().map(|w| Reading {
+                    account: &account.id,
+                    window: &w.key,
+                    percent: w.percent,
+                    reset: w.reset,
+                })
+            })
+            .collect();
+        if let Err(error) = store
+            .shared_quiet(async |tx| quota::record(tx, now(), &readings).await)
+            .await
+        {
+            crate::store::report(&error);
+        }
+    }
 }
 
 async fn usage(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
@@ -182,8 +230,40 @@ struct Window {
     key: String,
     percent: f64,
     reset: Option<f64>,
-    /// A five-hour window stops a model but is never shown (lina#654).
+    /// A five-hour window stops a model but is never shown (lina#654): the view serves it apart from the others.
     short: bool,
+}
+
+/// A window's pace over the last five hours and over the last seven days.
+#[derive(Clone, Copy)]
+struct Paces {
+    five_hours: Option<Pace>,
+    seven_days: Option<Pace>,
+}
+
+impl Paces {
+    fn of(history: &History, account: &Account, window: &Window, now: f64) -> Self {
+        let samples = history.of(&account.id, &window.key);
+        Self {
+            five_hours: quota::pace(samples, now, quota::FIVE_HOURS),
+            seven_days: quota::pace(samples, now, quota::SEVEN_DAYS),
+        }
+    }
+}
+
+impl Window {
+    fn view(&self, paces: Paces, now: f64) -> Value {
+        let runs_out = |pace| quota::runs_out(self.percent, self.reset, now, pace);
+        json!({
+            "key": self.key, "percent": self.percent,
+            "left": (100.0 - self.percent).clamp(0.0, 100.0),
+            "resetAt": self.reset, "ratePerHour": null, "warn": false,
+            "ratePerHour5h": paces.five_hours.map(|p| p.per_hour),
+            "ratePerHour7d": paces.seven_days.map(|p| p.per_hour),
+            "spanHours7d": paces.seven_days.map(|p| p.hours),
+            "runsOut5h": runs_out(paces.five_hours), "runsOut7d": runs_out(paces.seven_days),
+        })
+    }
 }
 
 struct Account {
@@ -300,7 +380,11 @@ fn main_window<'a>(service: &str, windows: &'a [Window]) -> Option<&'a Window> {
     }
 }
 
-fn quota_view(data: &Value) -> Value {
+fn mean(values: &[f64]) -> Option<f64> {
+    (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+}
+
+fn quota_view(data: &Value, history: &History, now: f64) -> Value {
     let mut groups: Vec<(String, Vec<Account>)> = Vec::new();
     for account in quota_accounts(data, false) {
         let service = service_of(&account.provider);
@@ -321,32 +405,46 @@ fn quota_view(data: &Value) -> Value {
     let quota: Vec<Value> = groups
         .iter()
         .map(|(service, accounts)| {
-            let mains: Vec<f64> = accounts.iter().filter_map(|a| main_window(service, &a.windows).map(|m| m.percent)).collect();
-            let percent = (!mains.is_empty()).then(|| mains.iter().sum::<f64>() / mains.len() as f64);
+            let mains: Vec<(f64, Paces)> = accounts
+                .iter()
+                .filter_map(|a| {
+                    let main = main_window(service, &a.windows)?;
+                    Some((main.percent, Paces::of(history, a, main, now)))
+                })
+                .collect();
+            let percents: Vec<f64> = mains.iter().map(|(percent, _)| *percent).collect();
+            // An account whose pace is not known yet is left out of the average, not counted as zero.
+            let rate = |of: fn(&Paces) -> Option<Pace>| {
+                let known: Vec<f64> = mains.iter().filter_map(|(_, p)| of(p)).map(|p| p.per_hour).collect();
+                mean(&known)
+            };
+            let (five_hours, seven_days) = (rate(|p| p.five_hours), rate(|p| p.seven_days));
             let accounts: Vec<Value> = accounts
                 .iter()
                 .enumerate()
                 .map(|(index, account)| {
-                    let windows: Vec<Value> = account
-                        .windows
-                        .iter()
-                        .filter(|w| !w.short)
-                        .map(|w| json!({
-                            "key": w.key, "percent": w.percent,
-                            "left": (100.0 - w.percent).clamp(0.0, 100.0),
-                            "resetAt": w.reset, "ratePerHour": null, "warn": false,
-                        }))
-                        .collect();
+                    let windows = |short: bool| -> Vec<Value> {
+                        account
+                            .windows
+                            .iter()
+                            .filter(|w| w.short == short)
+                            .map(|w| w.view(Paces::of(history, account, w, now), now))
+                            .collect()
+                    };
                     json!({
                         "id": account.id, "number": index + 1, "plan": account.plan,
                         "paused": false, "active": false, "state": "ok",
-                        "unavailable": account.windows.is_empty(), "windows": windows,
+                        "unavailable": account.windows.is_empty(),
+                        "windows": windows(false), "shortWindows": windows(true),
                         "mainWindow": main_window(service, &account.windows).map(|m| &m.key),
                         "warn": false,
                     })
                 })
                 .collect();
-            json!({"service": service, "percent": percent, "ratePerHour": null, "accounts": accounts})
+            json!({
+                "service": service, "percent": mean(&percents), "ratePerHour": null,
+                "ratePerHour5h": five_hours, "ratePerHour7d": seven_days, "accounts": accounts,
+            })
         })
         .collect();
     json!({"quota": quota, "missing": missing, "errors": []})
@@ -513,7 +611,7 @@ async fn models(State(app): AppState, headers: HeaderMap) -> Res {
     let read = async {
         Ok((
             fetch(&app, "/models").await?,
-            fetch(&app, "/magpie/quotas?kept=1").await?,
+            fetch(&app, QUOTAS).await?,
         ))
     };
     let (magpie, errors) = match read.await {

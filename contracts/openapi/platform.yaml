@@ -153,7 +153,7 @@ paths:
         '409': {$ref: '#/components/responses/ErrorResponse'}
         '500': {$ref: '#/components/responses/ErrorResponse'}
   /quota:
-    get: {operationId: getQuota, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/QuotaView'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
+    get: {operationId: getQuota, description: 'The used percent of every account window and how fast it rises. The core stores a sample of each window about every 10 minutes for 14 days. A rate is measured between stored samples: it counts only rises above the highest percent since the last reset, and is null until two samples show it.', parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/QuotaView'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}}
   /usage:
     get:
       operationId: getUsage
@@ -503,10 +503,24 @@ components:
     CodexDeviceRequest: {type: object, additionalProperties: false, required: [ask], properties: {ask: {type: string, format: uuid}}}
     CodexDevicePrompt: {type: object, additionalProperties: false, required: [code], properties: {code: {type: string, nullable: true}}}
     DeviceAsk: {type: object, additionalProperties: false, required: [ok, device, action, state], properties: {ok: {type: boolean}, device: {type: string}, action: {type: string, enum: [restart, sign-in]}, state: {type: string, enum: [started]}}}
-    QuotaWindow: {type: object, required: [key, percent, left, resetAt, ratePerHour, warn], properties: {key: {type: string}, percent: {type: number}, left: {type: number}, resetAt: {type: number, nullable: true}, ratePerHour: {type: number, nullable: true}, warn: {type: boolean}}}
+    QuotaWindow:
+      type: object
+      required: [key, percent, left, resetAt, ratePerHour, ratePerHour5h, ratePerHour7d, spanHours7d, runsOut5h, runsOut7d, warn]
+      properties:
+        key: {type: string}
+        percent: {type: number}
+        left: {type: number}
+        resetAt: {type: number, nullable: true}
+        ratePerHour: {type: number, nullable: true, description: Always null. Read ratePerHour5h and ratePerHour7d.}
+        ratePerHour5h: {type: number, nullable: true, description: Percent per hour over the last 5 hours.}
+        ratePerHour7d: {type: number, nullable: true, description: Percent per hour over the last 7 days.}
+        spanHours7d: {type: number, nullable: true, description: 'The hours the samples behind ratePerHour7d really cover: under 168 while the history is shorter than 7 days.'}
+        runsOut5h: {type: boolean, nullable: true, description: Whether the window is used up before resetAt at the 5-hour rate. Null when the rate or the reset is not known.}
+        runsOut7d: {type: boolean, nullable: true, description: Whether the window is used up before resetAt at the 7-day rate. Null when the rate or the reset is not known.}
+        warn: {type: boolean}
     QuotaAccount:
       type: object
-      required: [id, number, plan, paused, active, state, unavailable, windows, mainWindow, warn]
+      required: [id, number, plan, paused, active, state, unavailable, windows, shortWindows, mainWindow, warn]
       properties:
         id: {type: string}
         number: {type: integer}
@@ -516,9 +530,19 @@ components:
         state: {type: string, enum: [ok, paused, reauth]}
         unavailable: {type: boolean}
         windows: {type: array, items: {$ref: '#/components/schemas/QuotaWindow'}}
+        shortWindows: {type: array, items: {$ref: '#/components/schemas/QuotaWindow'}, description: 'The five-hour windows, which stop a model but are not drawn among the windows.'}
         mainWindow: {type: string, nullable: true}
         warn: {type: boolean}
-    QuotaService: {type: object, required: [service, percent, ratePerHour, accounts], properties: {service: {type: string}, percent: {type: number, nullable: true}, ratePerHour: {type: number, nullable: true}, accounts: {type: array, items: {$ref: '#/components/schemas/QuotaAccount'}}}}
+    QuotaService:
+      type: object
+      required: [service, percent, ratePerHour, ratePerHour5h, ratePerHour7d, accounts]
+      properties:
+        service: {type: string}
+        percent: {type: number, nullable: true, description: The average over the accounts' main windows.}
+        ratePerHour: {type: number, nullable: true, description: Always null. Read ratePerHour5h and ratePerHour7d.}
+        ratePerHour5h: {type: number, nullable: true, description: The average 5-hour rate of the accounts' main windows whose rate is known.}
+        ratePerHour7d: {type: number, nullable: true, description: The average 7-day rate of the accounts' main windows whose rate is known.}
+        accounts: {type: array, items: {$ref: '#/components/schemas/QuotaAccount'}}
     UsageTokens: {type: object, required: [total, input, output, cacheRead], properties: {total: {type: integer, nullable: true}, input: {type: integer, nullable: true}, output: {type: integer, nullable: true}, cacheRead: {type: integer, nullable: true}}}
     UsageRow:
       type: object

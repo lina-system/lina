@@ -27,7 +27,7 @@ pub use lina_storage::large_files;
 pub(crate) use platform::assets::playbook;
 pub use platform::assets::{kits, skills};
 pub(crate) use platform::events;
-pub use platform::models::{judge, model};
+pub use platform::models::{judge, model, quota};
 pub use platform::{day, nodes, outgoing, scheduler, settings, views};
 pub(crate) use platform::{process, quoted, text};
 
