@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use crate::common::*;
 use crate::goal::stopped_setup;
-use crate::server::OTHER_ADDRESS;
+use crate::server::{NO_OWNER, OTHER_ADDRESS};
 use lina_core::goals::{Answer, EndedBy, Ending, Marked, Source};
 use tokio_postgres::NoTls;
 
@@ -46,7 +46,7 @@ async fn only_an_approval_from_an_owner_device_resumes_a_stopped_goal() {
     let (db, s, goal, _) = stopped_setup("resume_device").await;
     let card = ask(&s, goal).await;
     let m = keyed(vec![]);
-    let no_owner = Core::start(&db, &m);
+    let no_owner = Core::start_with_args(&db, &m, NO_OWNER);
     let core = owner_core(&db, &m, "resume-device", false);
     let shown = item(&core, card.0).await;
     assert_eq!(shown["on_person"], true);
