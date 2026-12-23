@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, SubsecRound as _, TimeDelta, Utc};
 use lina_core::capture::CaptureError;
 use lina_core::capture::coverage::{self, Recorded, Report, State, Switch, rfc3339};
 use lina_core::capture::outside::{self, Import};
@@ -404,6 +404,7 @@ async fn an_outside_summary_never_counts_a_screen_lina_read_and_ends_when_lina_r
             .await
             .unwrap()
     };
+    let elsewhere = rows_elsewhere(&owner).await;
     let Import::Read(kept) = pass(20, 21).await else {
         panic!("the summaries were not read");
     };
@@ -456,6 +457,13 @@ async fn an_outside_summary_never_counts_a_screen_lina_read_and_ends_when_lina_r
     assert_eq!(fs::read_to_string(&calls).unwrap(), before);
     let ended = listed(&store, outside::INSTANCE).await;
     assert_eq!(ended.state(at(43)), Some((State::Off, None)));
+    assert_eq!(pass(43, 53).await, Import::Cut);
+    let off = ended.latest.unwrap();
+    assert_eq!(
+        (off.from, off.until, off.switch),
+        (at(33), at(43), Switch::Off)
+    );
+    assert_eq!(rows_elsewhere(&owner).await, elsewhere);
 }
 
 #[tokio::test]
@@ -472,6 +480,15 @@ async fn a_failed_outside_program_keeps_nothing_and_shows_in_coverage() {
             format!("echo '{}'; echo half", summary("s1", 0, 10)),
             "output_invalid",
         ),
+        (
+            "capture_backwards",
+            format!(
+                "echo '{}'; echo '{}'",
+                summary("s1", 0, 10),
+                summary("s2", 10, 0)
+            ),
+            "output_invalid",
+        ),
     ];
     for (n, (name, script, code)) in (0..).zip(cases) {
         let (program, _) = stand_in(name, &script);
@@ -484,7 +501,7 @@ async fn a_failed_outside_program_keeps_nothing_and_shows_in_coverage() {
         assert_eq!(state, Some((State::Blocked, Some(code.to_owned()))));
     }
     let missing = Path::new("/nonexistent/summaries");
-    let told = outside::import(&store, missing, LIMIT, "core", at(22), at(23))
+    let told = outside::import(&store, missing, LIMIT, "core", at(23), at(24))
         .await
         .unwrap();
     assert_eq!(told, Import::Failed("command_missing"));
@@ -568,24 +585,24 @@ async fn every_route_of_the_domain_leaves_the_rest_of_the_store_as_it_was() {
         )
         .await
         .unwrap();
-    db.lina_core(&[
-        "keep",
-        "channels",
-        "pass",
-        "talk",
-        "mac-a",
-        "2026-12-01T00:00:00Z",
-        "4",
-    ]);
-    db.lina_core(&[
-        "keep",
-        "channels",
-        "failed",
-        "sms",
-        "mac-a",
-        "2026-12-01T00:00:00Z",
-        "grant_refused",
-    ]);
+    owner
+        .batch_execute(
+            "INSERT INTO public.settings (rev, by, base, settings)
+             VALUES (1, '{\"kind\": \"cli\"}', 0, '{\"channels\": {\"messages\": true, \"slack\": false, \"discord\": true}}')",
+        )
+        .await
+        .unwrap();
+    let just_now = DateTime::<Utc>::from(std::time::SystemTime::now());
+    let just_now = rfc3339(just_now.trunc_subsecs(0));
+    let old = "2026-12-01T00:00:00Z";
+    for (did, channel, at, more) in [
+        ("pass", "talk", old, "4"),
+        ("failed", "sms", old, "grant_refused"),
+        ("pass", "messages", just_now.as_str(), "2"),
+        ("pass", "slack", just_now.as_str(), "1"),
+    ] {
+        db.lina_core(&["keep", "channels", did, channel, "mac-a", at, more]);
+    }
     let (api, model) = serve(&db, "capture_routes");
     let before = rows_elsewhere(&owner).await;
 
@@ -676,13 +693,27 @@ async fn every_route_of_the_domain_leaves_the_rest_of_the_store_as_it_was() {
             .clone()
     };
     assert_eq!(entry("capture", "desk-screen")["state"], "covered");
-    assert_eq!(entry("channels", "talk")["state"], "not_recorded");
-    assert_eq!(entry("channels", "sms")["reason"], "grant_refused");
+    let (mac, fresh) = (Some("mac-a"), Some(just_now.as_str()));
+    for (channel, device, enabled, state, reason, read) in [
+        ("talk", mac, None, "not_recorded", None, Some(old)),
+        ("sms", mac, None, "blocked", Some("grant_refused"), None),
+        ("messages", mac, Some(true), "covered", None, fresh),
+        ("slack", mac, Some(false), "off", None, fresh),
+        // Switched on, but its first pass is still to come.
+        ("discord", None, Some(true), "not_recorded", None, None),
+    ] {
+        assert_eq!(
+            entry("channels", channel),
+            json!({"owner": "channels", "instance": channel, "kind": "periodic", "observes": "messages",
+                "device": device, "grade": "external", "enabled": enabled, "state": state, "reason": reason,
+                "last_read_at": read})
+        );
+    }
     assert_eq!(
-        entry("talk", "conversations")["last_keep_at"],
-        "2026-12-01T00:00:00Z"
+        entry("talk", "conversations"),
+        json!({"owner": "talk", "instance": "conversations", "kind": "submission", "observes": "messages",
+            "grade": "owner", "last_keep_at": old})
     );
-    assert!(entry("channels", "sms").get("id").is_none());
     let off = drive(
         Method::PATCH,
         "/capture/sources/{id}",

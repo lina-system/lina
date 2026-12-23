@@ -93,11 +93,11 @@ The current state is `not_recorded` once the last report is older than `stall_af
 {"id": "summary-1", "from": "2026-12-01T09:00:00Z", "until": "2026-12-01T09:10:00Z", "text": "Wrote a letter.", "title": "Editor"}
 ```
 
-- `title` is optional. No output means there was nothing to read. An exit code other than 0, a line that breaks this shape, more than 4 MiB, or a run of more than 30 seconds keeps nothing, and the pass is recorded as `blocked`.
+- `title` is optional. No output means there was nothing to read. An exit code other than 0, a line that breaks this shape, a summary the writer refuses, more than 4 MiB, or a run of more than 30 seconds keeps nothing, and the pass is recorded as `blocked`.
 - The program gets `HOME` and `PATH` and no other variable of the core.
 - Each pass asks again for the hour before the last good read, because a summary is written after the time it covers.
 - **No screen counts twice.** Once a source that observes `screen` has read, a summary that ends after that first read is `cut`. One that was kept before LINA's read arrived leaves `capture.counted_originals`, which is what readers of originals must use.
-- **The import ends when LINA reads the screen.** The next pass switches the source off and no longer runs the program. Expiry of the screen originals does not bring it back.
+- **The import ends when LINA reads the screen.** The next pass switches the source off and no longer runs the program. While the source is off, each pass is recorded as `off`. Expiry of the screen originals does not bring it back.
 - Forgetting these records in LINA does not delete that tool's own copy. The source's description says so.
 
 ## Which domain keeps an original
@@ -242,16 +242,7 @@ No other domain call to or from `capture` is allowed.
 - **Cards and questions.** `goals` owns them. `capture` reports its state, and the application layer opens a card through `goals` when the owner has to act.
 - **Shared platform.** Events, the usage ledger, the scheduler and `wire` stay platform modules. `capture` uses them and owns none of them.
 
-### Edits the boundary check needs
-
-`scripts/ci/check_domain_boundaries.py` skips a domain it does not know. With the current script, a `core/src/capture` module could import any domain, and any module could read a `capture` table, without a finding. These edits belong to [#2039](https://github.com/lina-system/lina/issues/2039) and land before the first capture code ([#1966](https://github.com/lina-system/lina/issues/1966)).
-
-1. Add `"capture"` to `DOMAINS` in `scripts/ci/domain_sql.py`. The check then covers the imports of the module, the SQL that names the `capture` schema, and the functions and views defined in it.
-2. Add `"capture": {"memory", "permissions"}` to `ARROWS` in `scripts/ci/check_domain_boundaries.py`. Without this entry, step 1 stops the script with a `KeyError` as soon as the module imports another domain.
-3. Add `"capture"` to the `memory` entry of `ARROWS`.
-4. Cover both directions in `tests/ci/test_check_domain_boundaries.py`: the allowed calls pass, and a call from `capture` to `talk` or `goals`, a call from `talk` to `capture`, and a direct read of a `capture` table each fail.
-
-`.github/domain-boundary-allowlist.txt` needs no entry. New code starts without known crossings.
+`scripts/ci/check_domain_boundaries.py` enforces the table ([#2039](https://github.com/lina-system/lina/issues/2039)). It fails on any other import to or from `capture`, and on SQL in another domain that names the `capture` schema. `.github/domain-boundary-allowlist.txt` has no entry for `capture`.
 
 ## What exists today
 

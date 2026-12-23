@@ -16,11 +16,11 @@ use tokio::io::AsyncReadExt as _;
 use tokio::process::Command;
 
 use super::CaptureError;
-use super::coverage::{Report, Switch, rfc3339};
+use super::coverage::{self, Report, Switch, rfc3339};
 use super::sources::{self, Kind, NewSource, Source};
 use super::writer::{self, Kept, Observation};
 use crate::process::kill_trees;
-use crate::store::Store;
+use crate::store::{Store, Transaction};
 
 pub const INSTANCE: &str = "outside-screen-summary";
 pub const DESCRIPTION: &str = "Screen summaries another tool made, read until LINA reads the screen itself. \
@@ -60,6 +60,18 @@ enum Next {
     Stop(Import),
 }
 
+fn report(since: DateTime<Utc>, now: DateTime<Utc>, switch: Switch) -> Report {
+    Report {
+        from: rfc3339(since),
+        until: rfc3339(now),
+        switch,
+        blocked: None,
+        last_read_at: None,
+        oldest_pending_at: None,
+        dropped: 0,
+    }
+}
+
 /// One pass over `[since, now)`, where `since` is when the pass before it ended.
 pub async fn import(
     store: &Store,
@@ -70,44 +82,62 @@ pub async fn import(
     now: DateTime<Utc>,
 ) -> Result<Import, CaptureError> {
     let next = store
-        .shared(async |tx| Ok(prepare(tx, device, since).await))
+        .shared(async |tx| Ok(prepare(tx, device, since, now).await))
         .await??;
     let (source, from) = match next {
         Next::Run(source, from) => (source, from),
         Next::Stop(import) => return Ok(import),
     };
     let read = run(program, limit, from, now).await;
-    let report = Report {
-        from: rfc3339(since),
-        until: rfc3339(now),
-        switch: Switch::On,
-        blocked: read.as_ref().err().map(|code| (*code).to_owned()),
-        last_read_at: read.is_ok().then(|| rfc3339(now)),
-        oldest_pending_at: None,
-        dropped: 0,
+    store
+        .shared(async |tx| Ok(keep(tx, &source, read, since, now).await))
+        .await?
+}
+
+async fn keep(
+    tx: &Transaction<'_>,
+    source: &Source,
+    read: Result<Vec<Observation>, &'static str>,
+    since: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<Import, CaptureError> {
+    let code = match read {
+        Ok(items) => {
+            let pass = Report {
+                last_read_at: Some(rfc3339(now)),
+                ..report(since, now, Switch::On)
+            };
+            match writer::periodic(tx, source, &items, &pass, now).await {
+                // The writer refused a summary before it kept any, so the pass failed like a garbled one.
+                Err(CaptureError::Invalid(_)) => "output_invalid",
+                kept => return Ok(Import::Read(kept?.0)),
+            }
+        }
+        Err(code) => code,
     };
-    let items = read.as_deref().unwrap_or_default();
-    let (kept, _) = store
-        .shared(async |tx| Ok(writer::periodic(tx, &source, items, &report, now).await))
-        .await??;
-    Ok(match read {
-        Ok(_) => Import::Read(kept),
-        Err(code) => Import::Failed(code),
-    })
+    let failed = Report {
+        blocked: Some(code.to_owned()),
+        ..report(since, now, Switch::On)
+    };
+    writer::periodic(tx, source, &[], &failed, now).await?;
+    Ok(Import::Failed(code))
 }
 
 async fn prepare(
-    tx: &crate::store::Transaction<'_>,
+    tx: &Transaction<'_>,
     device: &str,
     since: DateTime<Utc>,
+    now: DateTime<Utc>,
 ) -> Result<Next, CaptureError> {
     let source = sources::register(tx, &registration(device)).await?;
-    if sources::own_screen_reading(tx).await? {
+    let cut = sources::own_screen_reading(tx).await?;
+    if cut {
         sources::set_enabled(tx, source.id, false).await?;
-        return Ok(Next::Stop(Import::Cut));
     }
-    if !source.enabled {
-        return Ok(Next::Stop(Import::Off));
+    if cut || !source.enabled {
+        let off = coverage::check(&source, &report(since, now, Switch::Off), now)?;
+        coverage::record(tx, &source, &off).await?;
+        return Ok(Next::Stop(if cut { Import::Cut } else { Import::Off }));
     }
     let last = sources::list(tx)
         .await?
