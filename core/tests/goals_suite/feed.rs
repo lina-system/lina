@@ -1,0 +1,153 @@
+//! The feed settings and feedback routes (lina#815) against `contracts/openapi/memory.yaml`.
+
+use std::sync::OnceLock;
+
+use reqwest::Method;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::magpie::Magpie;
+use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS};
+use crate::settings::{conforms_to, contract};
+use crate::{api_json, db_init, start_gated};
+
+async fn send(
+    core: &Core,
+    op: &str,
+    path: &str,
+    from: &str,
+    body: Option<&Value>,
+) -> (u16, Value) {
+    static C: OnceLock<Value> = OnceLock::new();
+    let c = C.get_or_init(|| {
+        contract(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../contracts/openapi/memory.yaml"
+        )))
+    });
+    let method = Method::from_bytes(op.split_once(' ').unwrap().0.as_bytes()).unwrap();
+    let (status, answer) = api_json(core, method, path, Some(from), body).await;
+    conforms_to(c, op, status, &answer);
+    (status, answer)
+}
+
+async fn call(core: &Core, op: &str, path: &str, body: Value) -> (u16, Value) {
+    send(core, op, path, OWNER_ADDRESS, Some(&body)).await
+}
+
+async fn settings(core: &Core) -> Value {
+    let (status, held) = send(
+        core,
+        "GET /feed/settings",
+        "/feed/settings",
+        OWNER_ADDRESS,
+        None,
+    )
+    .await;
+    eq! { status, 200, "{held}" };
+    held
+}
+
+fn said(answer: &Value) -> &str {
+    answer["explanation"].as_str().unwrap()
+}
+
+#[tokio::test]
+async fn follows_and_feedback_are_explained_retried_undone_and_kept_over_a_restart() {
+    let db = db_init("feed_routes", &["alpha", "beta"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "feed-routes");
+
+    let empty = settings(&core).await;
+    eq! { empty["follows"], json!([]) };
+    eq! { empty["least_check_minutes"], json!(15) };
+    eq! { empty["agents"].as_array().unwrap().len(), 2 };
+    ok! { empty["guide"].as_str().unwrap().contains("every 6 hours") };
+
+    let new = json!({"request_id": Uuid::new_v4(), "kind": "topic", "subject": "Chess", "agents": ["alpha"]});
+    let post = "POST /feed/follows";
+    let (status, _) = send(&core, post, "/feed/follows", OTHER_ADDRESS, Some(&new)).await;
+    eq! { status, 403 };
+    let (status, added) = call(&core, post, "/feed/follows", new.clone()).await;
+    eq! { status, 200, "{added}" };
+    eq! { added["follow"]["check_minutes"], empty["default_check_minutes"] };
+    let name = empty["agents"][0]["name"].as_str().unwrap();
+    ok! { said(&added).contains(name) && said(&added).contains("every 6 hours"), "{added}" };
+    eq! { call(&core, post, "/feed/follows", new.clone()).await, (200, added.clone()) };
+
+    let mut bad = new.clone();
+    bad["request_id"] = json!(Uuid::new_v4());
+    eq! { call(&core, post, "/feed/follows", bad.clone()).await.1["error"]["code"], "already_followed" };
+    bad["subject"] = json!("Go");
+    bad["check_minutes"] = json!(14);
+    eq! { call(&core, post, "/feed/follows", bad.clone()).await.0, 400 };
+    bad["check_minutes"] = json!(15);
+    bad["agents"] = json!(["nobody"]);
+    eq! { call(&core, post, "/feed/follows", bad).await.0, 404 };
+
+    let path = format!("/feed/follows/{}", added["follow"]["id"].as_str().unwrap());
+    let edit = json!({"request_id": Uuid::new_v4(), "revision": 1, "agents": ["alpha", "beta"], "check_minutes": 90});
+    let (status, edited) = call(&core, "PATCH /feed/follows/{id}", &path, edit).await;
+    eq! { status, 200, "{edited}" };
+    ok! { said(&edited).contains("every 90 minutes"), "{edited}" };
+    let at = |revision: i64| json!({"request_id": Uuid::new_v4(), "revision": revision});
+    let pause = "POST /feed/follows/{id}/pause";
+    let (status, stale) = call(&core, pause, &format!("{path}/pause"), at(1)).await;
+    eq! { (status, &stale["error"]["code"]), (409, &json!("stale")) };
+    eq! { stale["current"], edited["follow"] };
+    let (_, paused) = call(&core, pause, &format!("{path}/pause"), at(2)).await;
+    ok! { said(&paused).starts_with("Paused."), "{paused}" };
+    let resume = "POST /feed/follows/{id}/resume";
+    let (_, resumed) = call(&core, resume, &format!("{path}/resume"), at(3)).await;
+    eq! { resumed["effect"], "resumed" };
+
+    let mut given = Vec::new();
+    for (signal, kind, target) in [
+        ("read", "item", "sample-1"),
+        ("save", "item", "sample-1"),
+        ("hide", "item", "sample-2"),
+        ("fewer", "item", "sample-3"),
+        ("exclude", "source", "news.example"),
+        ("exclude", "topic", "Chess"),
+    ] {
+        let body = json!({"request_id": Uuid::new_v4(), "signal": signal, "target_kind": kind, "target": target});
+        let op = "POST /feed/feedback";
+        let (status, answer) = call(&core, op, "/feed/feedback", body.clone()).await;
+        eq! { status, 200, "{answer}" };
+        eq! { call(&core, op, "/feed/feedback", body).await, (200, answer.clone()) };
+        given.push(answer);
+    }
+    let words: std::collections::BTreeSet<_> = given.iter().map(said).collect();
+    eq! { words.len(), given.len() };
+    ok! { said(&given[5]).contains("You still follow it"), "{}", given[5] };
+    // Opening a card is not a preference.
+    eq! { given[0]["settings_revision"], resumed["settings_revision"] };
+
+    let undo = "POST /feed/feedback/{id}/undo";
+    let undo_path = format!("/feed/feedback/{}/undo", given[5]["feedback"]["id"]);
+    let body = json!({"request_id": Uuid::new_v4()});
+    let (status, undone) = call(&core, undo, &undo_path, body).await;
+    eq! { (status, &undone["state"]["excluded"]), (200, &json!(false)) };
+    let body = json!({"request_id": Uuid::new_v4()});
+    eq! { call(&core, undo, "/feed/feedback/999999/undo", body).await.0, 404 };
+
+    let before = settings(&core).await;
+    eq! { before["follows"][0], resumed["follow"] };
+    let signals: Vec<_> = before["feedback"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["signal"].as_str().unwrap())
+        .collect();
+    eq! { signals, ["exclude", "fewer", "hide", "save"] };
+    drop(core);
+    let (core, _) = start_gated(&db, &magpie, "feed-routes-again");
+    eq! { settings(&core).await, before };
+
+    let remove = format!("{path}?request_id={}&revision=4", Uuid::new_v4());
+    let op = "DELETE /feed/follows/{id}";
+    let (status, removed) = send(&core, op, &remove, OWNER_ADDRESS, None).await;
+    eq! { (status, &removed["effect"]), (200, &json!("removed")) };
+    eq! { send(&core, op, &remove, OWNER_ADDRESS, None).await, (200, removed) };
+    eq! { settings(&core).await["follows"], json!([]) };
+}

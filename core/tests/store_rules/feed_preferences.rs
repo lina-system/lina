@@ -1,0 +1,518 @@
+//! What a person follows in their feed and their feedback on it (migration 0381, lina#815): the person's rows only, one
+//! rule for contradictory signals, nothing disclosed to an agent that does not check it, and no publication after a
+//! change made while a check is in flight. Item ids are samples: cards arrive with lina#818.
+
+use std::time::Duration;
+
+use lina_core::memory::feed::preferences::{
+    self as feed, Action, Effect, FeedbackChange, Follow, Interval, Refused, Signal, State,
+    Subject, Target, TargetState, Verdict,
+};
+use lina_core::store::{AgentId, Store, StoreError, Transaction};
+use tokio_postgres::Client;
+use tokio_postgres::error::SqlState;
+use uuid::Uuid;
+
+use crate::*;
+
+const AGENTS: &str = "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model'), ('beta', 'test-model')";
+
+async fn as_person<R>(
+    s: &Store,
+    holder: &str,
+    work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
+) -> R {
+    s.shared(async |tx| {
+        tx.execute("SELECT set_config('lina.holder', $1, true)", &[&holder])
+            .await?;
+        work(tx).await
+    })
+    .await
+    .unwrap()
+}
+
+async fn follow(s: &Store, kind: Subject, subject: &str, agents: &[&str]) -> Follow {
+    let agents: Vec<String> = agents.iter().map(|a| (*a).to_owned()).collect();
+    as_person(s, "owner", async |tx| {
+        feed::follow(
+            tx,
+            Uuid::new_v4(),
+            kind,
+            subject,
+            &agents,
+            Interval::Default,
+        )
+        .await
+    })
+    .await
+    .unwrap()
+    .follow
+}
+
+async fn say(s: &Store, signal: Signal, kind: Target, target: &str) -> FeedbackChange {
+    as_person(s, "owner", async |tx| {
+        feed::signal(tx, Uuid::new_v4(), signal, kind, target).await
+    })
+    .await
+    .unwrap()
+}
+
+async fn take_back(s: &Store, id: i64) -> FeedbackChange {
+    as_person(s, "owner", async |tx| {
+        feed::undo(tx, Uuid::new_v4(), id).await
+    })
+    .await
+    .unwrap()
+}
+
+async fn item(s: &Store, id: &str) -> TargetState {
+    as_person(s, "owner", async |tx| {
+        feed::item_states(tx, &[id.to_owned()]).await
+    })
+    .await[0]
+        .1
+}
+
+async fn due(s: &Store, agent: &str) -> Vec<String> {
+    s.scoped(&AgentId::new(agent), async |tx| feed::checks(tx).await)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|f| f.subject)
+        .collect()
+}
+
+async fn excluded(s: &Store, agent: &str, topics: &[&str], sources: &[&str]) -> bool {
+    let own = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    let (topics, sources) = (own(topics), own(sources));
+    s.scoped(&AgentId::new(agent), async |tx| {
+        feed::excluded(tx, &topics, &sources).await
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_follow_starts_from_nothing_and_is_edited_paused_resumed_and_removed_once_per_request() {
+    let (db, o) = open_owner("feed_follow_life").await;
+    exec(&o, AGENTS).await;
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let empty = as_person(&s, "owner", async |tx| feed::settings(tx).await).await;
+    assert_eq!((empty.revision, empty.follows.len()), (0, 0));
+    assert!(empty.feedback.is_empty());
+
+    let request = Uuid::new_v4();
+    let alpha = ["alpha".to_owned()];
+    let add = async |request: Uuid, subject: &str, interval: Interval| {
+        as_person(&s, "owner", async |tx| {
+            feed::follow(tx, request, Subject::Topic, subject, &alpha, interval).await
+        })
+        .await
+    };
+    let added = add(request, "City  Marathon", Interval::Default)
+        .await
+        .unwrap();
+    assert_eq!(added.effect, Effect::Added);
+    assert_eq!(
+        (added.follow.check_minutes, added.follow.interval_chosen),
+        (empty.default_check_minutes, false)
+    );
+    // A retry gets the first answer; another change may not reuse its id.
+    assert_eq!(
+        add(request, "City  Marathon", Interval::Default).await,
+        Ok(added.clone())
+    );
+    assert_eq!(
+        add(request, "Chess", Interval::Default).await,
+        Err(Refused::RequestReused)
+    );
+    assert!(matches!(
+        add(Uuid::new_v4(), "city marathon", Interval::Default).await,
+        Err(Refused::AlreadyFollowed(held)) if held.id == added.follow.id
+    ));
+    assert_eq!(
+        add(Uuid::new_v4(), "Chess", Interval::Minutes(14)).await,
+        Err(Refused::TooOften)
+    );
+
+    let id = added.follow.id;
+    let change = async |request: Uuid, revision: i64, action: Action<'_>| {
+        as_person(&s, "owner", async |tx| {
+            feed::change(tx, request, id, revision, action).await
+        })
+        .await
+    };
+    let both = ["beta".to_owned(), "alpha".to_owned()];
+    let edited = change(
+        Uuid::new_v4(),
+        1,
+        Action::Edit {
+            agents: Some(&both),
+            interval: Some(Interval::Minutes(15)),
+        },
+    )
+    .await
+    .unwrap()
+    .follow;
+    assert_eq!(edited.agents, ["alpha", "beta"]);
+    assert_eq!((edited.check_minutes, edited.revision), (15, 2));
+    assert!(matches!(
+        change(Uuid::new_v4(), 1, Action::Pause).await,
+        Err(Refused::Stale(now)) if *now == edited
+    ));
+
+    let pausing = Uuid::new_v4();
+    let paused = change(pausing, 2, Action::Pause).await.unwrap();
+    assert_eq!(paused.follow.state, State::Paused);
+    assert_eq!(change(pausing, 2, Action::Pause).await, Ok(paused));
+    assert!(due(&s, "beta").await.is_empty());
+    change(Uuid::new_v4(), 3, Action::Resume).await.unwrap();
+    assert_eq!(due(&s, "beta").await, ["City  Marathon"]);
+
+    let kept = as_person(&s, "owner", async |tx| feed::settings(tx).await).await;
+    assert_eq!((kept.revision, kept.follows[0].revision), (4, 4));
+    change(Uuid::new_v4(), 4, Action::Remove).await.unwrap();
+    assert_eq!(
+        change(Uuid::new_v4(), 5, Action::Resume).await,
+        Err(Refused::UnknownFollow)
+    );
+    let after = as_person(&s, "owner", async |tx| feed::settings(tx).await).await;
+    assert_eq!((after.revision, after.follows.len()), (5, 0));
+}
+
+#[tokio::test]
+async fn each_signal_has_its_own_effect_and_its_undo_restores_what_held_before() {
+    let (db, o) = open_owner("feed_signals").await;
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let none = TargetState::default();
+    let cases = [
+        (
+            Signal::Read,
+            Target::Item,
+            TargetState { read: true, ..none },
+        ),
+        (
+            Signal::Save,
+            Target::Item,
+            TargetState {
+                saved: true,
+                ..none
+            },
+        ),
+        (
+            Signal::Hide,
+            Target::Item,
+            TargetState {
+                hidden: true,
+                ..none
+            },
+        ),
+        (
+            Signal::Fewer,
+            Target::Item,
+            TargetState {
+                fewer: true,
+                ..none
+            },
+        ),
+        (
+            Signal::Fewer,
+            Target::Topic,
+            TargetState {
+                fewer: true,
+                ..none
+            },
+        ),
+        (
+            Signal::Exclude,
+            Target::Topic,
+            TargetState {
+                excluded: true,
+                ..none
+            },
+        ),
+        (
+            Signal::Exclude,
+            Target::Source,
+            TargetState {
+                excluded: true,
+                ..none
+            },
+        ),
+    ];
+    for (signal, kind, want) in cases {
+        let given = say(&s, signal, kind, "sample-1").await;
+        assert_eq!(given.state, want, "{signal:?} {kind:?}");
+        let undone = take_back(&s, given.feedback.id).await;
+        assert_eq!(undone.state, none, "undo of {signal:?} {kind:?}");
+        assert!(take_back(&s, given.feedback.id).await.repeated);
+    }
+    for (signal, kind) in [
+        (Signal::Exclude, Target::Item),
+        (Signal::Hide, Target::Topic),
+    ] {
+        let refused = as_person(&s, "owner", async |tx| {
+            feed::signal(tx, Uuid::new_v4(), signal, kind, "sample-1").await
+        })
+        .await;
+        assert_eq!(refused, Err(Refused::WrongTarget));
+    }
+
+    // Hiding wins over saving in either order, and a repeat is undone by one undo.
+    say(&s, Signal::Read, Target::Item, "sample-2").await;
+    let hide = say(&s, Signal::Hide, Target::Item, "sample-2").await;
+    let again = say(&s, Signal::Hide, Target::Item, "sample-2").await;
+    assert_eq!(
+        (again.repeated, again.feedback.id),
+        (true, hide.feedback.id)
+    );
+    let save = say(&s, Signal::Save, Target::Item, "sample-2").await;
+    assert!(save.state.hidden && save.state.saved);
+    assert!(save.explanation().contains("stays hidden"));
+    let shown = TargetState {
+        read: true,
+        saved: true,
+        ..none
+    };
+    assert_eq!(take_back(&s, hide.feedback.id).await.state, shown);
+    assert_eq!(item(&s, "sample-2").await, shown);
+
+    // An exclusion wins over a follow and over fewer, and its undo brings back the follow as it was.
+    let held = follow(&s, Subject::Topic, "Chess", &["alpha"]).await;
+    say(&s, Signal::Fewer, Target::Topic, "chess").await;
+    let out = say(&s, Signal::Exclude, Target::Topic, " CHESS ").await;
+    assert!(out.state.excluded && out.state.fewer && out.state.followed);
+    assert!(due(&s, "alpha").await.is_empty());
+    let back = take_back(&s, out.feedback.id).await;
+    assert!(!back.state.excluded && back.state.fewer);
+    assert_eq!(due(&s, "alpha").await, ["Chess"]);
+    let settings = as_person(&s, "owner", async |tx| feed::settings(tx).await).await;
+    assert_eq!(settings.follows, [held]);
+
+    // No signal makes a rule, a permission, a to-do, a goal or a notice.
+    assert_eq!(
+        count_of(
+            &o,
+            "SELECT (SELECT count(*) FROM memory.standing_rules) + (SELECT count(*) FROM permissions.call_grants)
+                + (SELECT count(*) FROM goals.todos) + (SELECT count(*) FROM goals.goals)
+                + (SELECT count(*) FROM talk.notices) + (SELECT count(*) FROM talk.messages)",
+            &[]
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn an_exclusion_holds_for_every_agent_and_names_no_source_to_one_that_does_not_check_it() {
+    let (db, o) = open_owner("feed_agents").await;
+    exec(&o, AGENTS).await;
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    follow(&s, Subject::Topic, "Chess", &["alpha", "beta"]).await;
+    let private = follow(&s, Subject::Source, "https://members.example/club", &["beta"]).await;
+    let alpha = agent(&db, "alpha").await;
+    let beta = agent(&db, "beta").await;
+
+    // Alpha reads its own follow and nothing of the private source, by table or by function.
+    let subjects = "SELECT subject FROM memory.feed_follows ORDER BY subject";
+    assert_eq!(query_strs(&alpha, subjects).await, ["Chess"]);
+    assert_eq!(
+        query_strs(&beta, subjects).await,
+        ["Chess", "https://members.example/club"]
+    );
+    assert_eq!(due(&s, "alpha").await, ["Chess"]);
+    let unassigned = s
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            feed::publish_check(tx, private.id, &[], &[]).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        (unassigned.verdict, unassigned.follow_revision),
+        (Verdict::Unassigned, None)
+    );
+
+    let out = say(
+        &s,
+        Signal::Exclude,
+        Target::Source,
+        "http://www.members.example/",
+    )
+    .await;
+    for name in ["alpha", "beta"] {
+        assert!(excluded(&s, name, &["Chess"], &["https://members.example/club/42"]).await);
+        assert!(!excluded(&s, name, &["Chess"], &["https://members.example.org/"]).await);
+    }
+    assert_eq!(due(&s, "beta").await, ["Chess"]);
+    assert_eq!(
+        count_of(&alpha, "SELECT count(*) FROM memory.feed_feedback", &[]).await,
+        0
+    );
+    refused! { &alpha, SqlState::INSUFFICIENT_PRIVILEGE =>
+        "SELECT memory.feed_settings_read()";
+        "SELECT * FROM memory.feed_item_states(ARRAY['sample-1'])";
+        "SELECT memory.feed_standing('owner')";
+        "SELECT * FROM memory.feed_requests";
+        "SELECT * FROM memory.feed_settings";
+        "SELECT memory.feed_follow_add(gen_random_uuid(), 'topic', 'Go', ARRAY['alpha'], NULL)";
+        "SELECT memory.feed_feedback_add(gen_random_uuid(), 'exclude', 'topic', 'Go')";
+        "UPDATE memory.feed_follows SET agents = ARRAY['alpha']";
+        "DELETE FROM memory.feed_feedback";
+    }
+    take_back(&s, out.feedback.id).await;
+    assert!(!excluded(&s, "alpha", &[], &["https://members.example/club/42"]).await);
+}
+
+#[tokio::test]
+async fn a_second_persons_settings_and_feedback_never_mix_with_the_owners() {
+    let (db, o) = open_owner("feed_people").await;
+    exec(&o, AGENTS).await;
+    let pid: i64 = one(
+        &o,
+        "INSERT INTO memory.people (name, owner) VALUES ('Second Person', false) RETURNING person_id",
+        &[],
+    )
+    .await;
+    let other = format!("roster:{pid}");
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let mine = follow(&s, Subject::Topic, "Chess", &["alpha"]).await;
+    let hidden = say(&s, Signal::Hide, Target::Item, "sample-1").await;
+    say(&s, Signal::Exclude, Target::Source, "news.example").await;
+
+    let (settings, state, out, undo, pause) = as_person(&s, &other, async |tx| {
+        Ok((
+            feed::settings(tx).await?,
+            feed::item_states(tx, &["sample-1".to_owned()]).await?,
+            feed::excluded(tx, &[], &["news.example".to_owned()]).await?,
+            feed::undo(tx, Uuid::new_v4(), hidden.feedback.id).await?,
+            feed::change(tx, Uuid::new_v4(), mine.id, 1, Action::Pause).await?,
+        ))
+    })
+    .await;
+    assert_eq!((settings.revision, settings.follows.len()), (0, 0));
+    assert_eq!((settings.feedback.len(), out), (0, false));
+    assert_eq!(state[0].1, TargetState::default());
+    assert_eq!(undo, Err(Refused::UnknownFeedback));
+    assert_eq!(pause, Err(Refused::UnknownFollow));
+
+    // The tables themselves, for the person and for an agent that acts for them.
+    let app = connect(&db.app_dsn()).await;
+    run(
+        &app,
+        "SELECT set_config('lina.holder', $1, false)",
+        &[&other],
+    )
+    .await;
+    let rows = "SELECT (SELECT count(*) FROM memory.feed_follows) + (SELECT count(*) FROM memory.feed_feedback)";
+    assert_eq!(count_of(&app, rows, &[]).await, 0);
+    act_as(&app, "alpha").await;
+    assert_eq!(count_of(&app, rows, &[]).await, 0);
+    assert_eq!(
+        count_of(&app, "SELECT count(*) FROM memory.feed_checks()", &[]).await,
+        0
+    );
+
+    as_person(&s, &other, async |tx| {
+        feed::signal(
+            tx,
+            Uuid::new_v4(),
+            Signal::Exclude,
+            Target::Topic,
+            "Chess",
+        )
+        .await
+    })
+    .await
+    .unwrap();
+    assert_eq!(due(&s, "alpha").await, ["Chess"]);
+    assert!(item(&s, "sample-1").await.hidden);
+}
+
+/// Returns once the server reports that the session `pid` waits for another session's lock.
+async fn until_blocked(o: &Client, pid: i32) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !one::<bool>(o, "SELECT cardinality(pg_blocking_pids($1)) > 0", &[&pid]).await {}
+    })
+    .await
+    .expect("the second session waits for the first");
+}
+
+#[tokio::test]
+async fn a_change_made_while_a_check_is_in_flight_stops_its_publication() {
+    let (db, o) = open_owner("feed_race").await;
+    exec(&o, AGENTS).await;
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let person = connect(&db.app_dsn()).await;
+    let checker = agent(&db, "alpha").await;
+    let (person_pid, checker_pid): (i32, i32) = (
+        one(&person, "SELECT pg_backend_pid()", &[]).await,
+        one(&checker, "SELECT pg_backend_pid()", &[]).await,
+    );
+    const PUBLISH: &str = "SELECT verdict, settings_revision
+        FROM memory.feed_publish_check($1, ARRAY['running'], ARRAY[$2::text])";
+
+    for (n, (verdict, change)) in [
+        (
+            "paused",
+            "memory.feed_follow_change(gen_random_uuid(), $1, 1, 'pause', NULL, false, NULL)",
+        ),
+        (
+            "removed",
+            "memory.feed_follow_change(gen_random_uuid(), $1, 1, 'remove', NULL, false, NULL)",
+        ),
+        (
+            "unassigned",
+            "memory.feed_follow_change(gen_random_uuid(), $1, 1, 'edit', ARRAY['beta'], false, NULL)",
+        ),
+        (
+            "excluded",
+            "memory.feed_feedback_add(gen_random_uuid(), 'exclude', 'source', $2)",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // Both parameters are used, so every change takes the same two.
+        let change = format!("SELECT ({change})->>'outcome' WHERE $1::uuid IS NOT NULL AND $2::text IS NOT NULL");
+        for person_first in [true, false] {
+            let id = follow(&s, Subject::Topic, &format!("race {n} {person_first}"), &["alpha"])
+                .await
+                .id;
+            let site = format!("{person_first}-{n}.example");
+            let page = format!("https://{site}/story");
+            let started: i64 = one(
+                &checker,
+                "SELECT settings_revision FROM memory.feed_checks() WHERE follow_id = $1",
+                &[&id],
+            )
+            .await;
+
+            if person_first {
+                // The change is made but not committed as the check publishes: the check waits, then sees it.
+                exec(&person, "BEGIN").await;
+                assert_eq!(one::<String>(&person, &change, &[&id, &site]).await, "done");
+                let (told, ()) = tokio::join!(r2::<String, i64>(&checker, PUBLISH, &[&id, &page]), async {
+                    until_blocked(&o, checker_pid).await;
+                    exec(&person, "COMMIT").await;
+                });
+                assert_eq!(told, (verdict.to_owned(), started + 1));
+            } else {
+                // The check publishes first: the change waits for it and stops the next publication.
+                exec(&checker, "BEGIN").await;
+                assert_eq!(
+                    r2::<String, i64>(&checker, PUBLISH, &[&id, &page]).await,
+                    ("allowed".to_owned(), started)
+                );
+                let (done, ()) = tokio::join!(one::<String>(&person, &change, &[&id, &site]), async {
+                    until_blocked(&o, person_pid).await;
+                    exec(&checker, "COMMIT").await;
+                });
+                assert_eq!(done, "done");
+                assert_eq!(
+                    r2::<String, i64>(&checker, PUBLISH, &[&id, &page]).await,
+                    (verdict.to_owned(), started + 1)
+                );
+            }
+        }
+    }
+}
