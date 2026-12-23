@@ -177,6 +177,29 @@ test("a memo opened and left untouched closes, on the page and after leaving the
   expect(screen.queryByRole("textbox")).toBeNull();
 });
 
+test("a press whose release never arrives does not stop the keyboard from selecting a paragraph", async () => {
+  const source = new SyntheticSource({ now: 1800000000 });
+  const feed = await source.readFeed();
+  if (feed.kind !== "data") throw new Error("Missing synthetic Feed");
+  const screen = render(shell(source)(<FeedArticle id={feed.data[0].id} />));
+  await act(async () => {});
+  const copies = Array.from(screen.container.querySelectorAll(".feed-copy"));
+  const selected = () => copies.map(copy => copy.closest("section")!.hasAttribute("data-selected")).indexOf(true);
+  fireEvent.mouseDown(copies[0]);
+  fireEvent.focusIn(copies[0]);
+  expect(selected()).toBe(-1);
+  fireEvent.keyDown(copies[0], { key: "Tab" });
+  fireEvent.focusIn(copies[1]);
+  expect(selected()).toBe(1);
+  fireEvent.mouseDown(copies[1]);
+  fireEvent.contextMenu(copies[1]);
+  fireEvent.focusIn(copies[0]);
+  expect(selected()).toBe(0);
+  fireEvent.mouseDown(copies[0], { button: 2 });
+  fireEvent.focusIn(copies[1]);
+  expect(selected()).toBe(1);
+});
+
 test("the timeline names the read it is still missing beside the posts it has", async () => {
   const unbuilt = { kind: "unbuilt", issue: "lina#807" } as const, pending = new Promise<never>(() => {});
   for (const [read, label] of [["readFeed", F.articles], ["readTimeline", F.posts]] as const) {

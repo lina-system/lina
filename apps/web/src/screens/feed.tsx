@@ -172,10 +172,11 @@ function Reader({ article, state }: { article: Article; state: ReadingState }) {
   const [selected, select] = useState<string>();
   useDismiss(!!selected, () => select(undefined));
   useLayoutEffect(() => {
-    // Selecting on the press would close an empty editor above and move the text before the release.
+    // Selecting on the press would close an empty editor above and move the text before the release. A context menu can
+    // swallow the release, so the menu and the next key end the press too.
     let pressed = false;
-    const press = (event: Event) => { pressed = event.type === "mousedown"; };
-    const presses = ["mousedown", "mouseup", "dragend"];
+    const press = (event: Event) => { pressed = event.type === "mousedown" && (event as MouseEvent).button === 0; };
+    const presses = ["mousedown", "mouseup", "dragend", "contextmenu", "keydown"];
     const pick = (event: Event) => {
       if (pressed) return;
       // Save and Cancel leave the page before this runs, so read the path the event was sent along.
