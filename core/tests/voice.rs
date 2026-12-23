@@ -604,6 +604,58 @@ fn a_situation_runs_on_the_earlier_turns_to_dos_mail_and_lines_its_message_assum
 }
 
 #[test]
+fn a_later_situation_does_not_find_the_work_records_of_an_earlier_one() {
+    let mut searches = 0;
+    let m = Magpie::answering(move |r| {
+        if r.body["model"] == "test-compare" {
+            return said(VERDICT_OK);
+        }
+        let last = last_msg(r);
+        let result = || j(last["content"].as_str().unwrap());
+        match last["tool_call_id"].as_str() {
+            Some("call_goal") => call(
+                "call_todo",
+                "todo_open",
+                json!({"what": "Pick the paraffin grade", "why": "The order waits on it", "options": ["Clear", "Blue"],
+                    "recommend": "Clear", "goal": result()["goal"]}),
+            ),
+            // Closing a goal's to-do writes a decision on the goal.
+            Some("call_todo") => call(
+                "call_close",
+                "todo_close",
+                json!({"todo": result()["todo"], "answer": "Clear paraffin", "source": "evidence"}),
+            ),
+            Some("call_find") => said("Aye, Keeper."),
+            None if searches == 0 => call(
+                "call_goal",
+                "goal_open",
+                json!({"title": "Stock the paraffin store", "purpose": "The light stays lit", "direction": "Buy paraffin",
+                    "expected": "Ten cans of paraffin.", "how": "proceed"}),
+            ),
+            _ => {
+                searches += 1;
+                call("call_find", "search", json!({"query": "paraffin"}))
+            }
+        }
+    });
+    let e = Env::with("voice_records_apart", m);
+    let sits = tern_sits(&[("low", "Keeper."), ("lit", "Keeper.")]);
+    write_tern(&e.set, json!([]), json!([TERN_Q]), sits);
+    e.check(&["--all-tools", "on"], &[], "tern");
+    let mut searched = e.reqs("test-model");
+    searched.retain(|r| last_msg(r)["tool_call_id"] == "call_find");
+    let found: Vec<Vec<&str>> = searched
+        .iter()
+        .map(|r| {
+            let hits = last_msg(r)["content"].as_str().unwrap();
+            let kinds = ["goal:", "todo:", "decision:"];
+            kinds.into_iter().filter(|k| hits.contains(k)).collect()
+        })
+        .collect();
+    assert_eq!(found, [vec!["goal:", "todo:", "decision:"], vec![]]);
+}
+
+#[test]
 fn every_deadline_of_the_invented_set_falls_after_the_day_of_the_run() {
     let long = regex::Regex::new(r"\b\d{1,2} [A-Z][a-z]+ \d{4}\b").unwrap();
     let iso = regex::Regex::new(r"\b\d{4}-\d{2}-\d{2}\b").unwrap();

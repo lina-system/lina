@@ -24,6 +24,8 @@ A situation carries what its expected answer assumes, so a needed question can b
 
 A set writes its days relative to the run, so no deadline in it has passed on the day it is read. In any text of `set.json`, `{day}` is the day of the run (UTC, as the agents' calendar shows it), `{day-3}` is three days earlier, and both are written `YYYY-MM-DD`; a `strftime` form after a bar writes the day another way, such as `{day+5|%-d %B %Y}` or `{day+2|%A}` for the weekday. A malformed one is refused before the run. `persona.md` and the blind set, whose situations state their own time, are read as they are.
 
+When a situation ends, the check blanks the text of its goals, to-dos and decisions. `search` returns every agent's work records, and a later situation, or a later run on the same database, must not find them.
+
 A situation's own `rubric` questions follow the set's; the total's `positions` cover the set's questions only. The long conversation holds every situation's `card`, `todos` and `mail`, and skips the `after` turn of a situation with `earlier` exchanges.
 
 | Check | Holds when |
