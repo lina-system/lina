@@ -675,6 +675,22 @@ async fn a_note_that_repeats_a_cause_of_the_core_is_not_read_as_one() {
     }
 }
 
+/// A run the core lost before runs kept a kind of failure is still told as lost.
+#[tokio::test]
+async fn a_run_lost_before_failure_kinds_were_kept_still_reads_as_lost() {
+    let s = Setup::new("recorded_failure_old_lost").await;
+    let core = s.start();
+    let (node, task) = (s.node().await, s.task("alpha", "Ask the vendors").await);
+    let lost = s.run(node, task).await.run;
+    s.lose(lost).await;
+    let sql =
+        "UPDATE goals.runs SET failure_kind = NULL WHERE run_id = $1 AND failure_kind = 'lost'";
+    assert_eq!(s.owner.execute(sql, &[&lost.0]).await.unwrap(), 1);
+    let found = s.look_up(&core, &format!("run:{}", lost.0)).await;
+    assert_eq!(found["record"]["cause"], "lost", "{found}");
+    assert_eq!(found["record"]["reason_in_words"], false, "{found}");
+}
+
 /// The list's limit counts the agent's own failures only: newer runs that wait for review, and newer failures of another
 /// agent, push none of them out.
 #[tokio::test]

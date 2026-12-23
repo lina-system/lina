@@ -29,7 +29,7 @@ const RUN: &str = concat!(
             AND d.data ->> 'kind' IN ('node_quiet', 'node_revoked')
             AND d.data @> jsonb_build_object('run_id', r.run_id) LIMIT 1),
         (SELECT p.run_id FROM goals.runs p WHERE p.task_id = r.task_id AND p.attempt = r.attempt - 1),
-        e.cause, coalesce(e.words, false)
+        e.cause, coalesce(e.words, false), coalesce(r.verified_by = 'core', false)
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
         LEFT JOIN LATERAL (
             SELECT 'task_dropped' AS cause, t.state_why <> '' AS words
@@ -121,8 +121,8 @@ pub(crate) async fn run(
     };
     let (text, kind, failed): (&str, Option<&str>, bool) = (row.get(2), row.get(3), row.get(4));
     let ended_with: Option<&str> = row.get(14);
-    // An agent's verdict is kept as the cause too. Only the core cancels a run or records that it was lost.
-    let by_core = row.get::<_, &str>(1) == "cancelled" || kind == Some("lost");
+    // An agent's verdict is kept as the cause too, with the agent as its author. Only the core cancels a run.
+    let by_core = row.get::<_, &str>(1) == "cancelled" || row.get(16);
     let code = run::recorded_cause(text).filter(|_| by_core);
     let kind = kind
         .filter(|_| failed)
