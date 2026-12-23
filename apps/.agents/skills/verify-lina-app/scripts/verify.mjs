@@ -1366,6 +1366,16 @@ const drivers = {
       await settled(page);
       return "없음 → 최대, model-a";
     });
+    await step("name the side to update for a core of another release, and nothing for the app's own or an unknown one", async () => {
+      const release = packageVersion(), notice = page.getByTestId("version-notice");
+      for (const [core, line] of [["0.0.1-alpha.1.1", "코어 업데이트 필요"], ["0.99.0", "앱 업데이트 필요"], [release + ".nightly.20261220", null], ["unknown", null]]) {
+        await openApp(page, "#/settings/advanced", "&core=" + encodeURIComponent(core));
+        await page.getByTestId("version-core").getByText(core, { exact: true }).waitFor();
+        if (line) await notice.getByText(line, { exact: true }).waitFor();
+        else check(!await notice.count(), "a core at " + core + " shows " + (await notice.allInnerTexts()).join());
+      }
+      return "코어 업데이트 필요, 앱 업데이트 필요, none, none";
+    });
   },
 
   async nodes(page, step) {
@@ -1638,6 +1648,38 @@ const drivers = {
       check(rows.length === 1 && rows[0] === "todo waiting", "the record holds " + JSON.stringify(rows));
       return "row 영수증 정리, record " + rows[0];
     });
+  },
+
+  async scenarios(page, step) {
+    const catalog = page.getByTestId("screen-scenarios"), hash = () => new URL(page.url()).hash;
+    await step("the row in 나 opens the catalog, which says 없음 without a row or a search field", async () => {
+      await openApp(page, "#/me");
+      await page.getByTestId("nav-scenarios").getByRole("link").click();
+      const empty = catalog.locator(".empty");
+      check((await text(empty)) === "없음", "the catalog reads " + (await catalog.innerText()));
+      check(hash() === "#/scenarios", "the address is " + hash());
+      check((await catalog.locator("a, input").count()) === 0, "the catalog has a row or a search field");
+      const box = await empty.boundingBox();
+      check(box.width === (page.viewportSize().width > 900 ? 520 : 358), "the empty state measures " + JSON.stringify(box));
+      return hash() + " " + (await catalog.innerText()).trim();
+    });
+    await step("a scenario's address says 없음 and its start button is off", async () => {
+      await openApp(page, "#/scenarios/one");
+      const detail = page.getByTestId("screen-scenario");
+      check((await text(detail.locator(".empty"))) === "없음", "the scenario reads " + (await detail.innerText()));
+      check(await detail.getByRole("button", { name: "대화로 시작" }).isDisabled(), "the start button is on");
+      return (await detail.innerText()).replace(/\s+/g, " ");
+    });
+    await step("Back opens the catalog and then 나", async () => {
+      await page.getByTestId("back").click();
+      await catalog.waitFor();
+      check(hash() === "#/scenarios", "the address is " + hash());
+      await page.getByTestId("back").click();
+      await page.getByTestId("screen-me").waitFor();
+      return hash();
+    });
+    await page.goto(APP_PATH + "#/scenarios");
+    await catalog.locator(".empty").waitFor();
   },
 
   async "phone-nav"(page, step) {
