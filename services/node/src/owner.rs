@@ -412,6 +412,22 @@ impl Ledger {
         Ok(entries)
     }
 
+    /// Whether a live owner recorded `dir`, an existing canonical path, as its temp folder.
+    ///
+    /// The entry is written before the folder and `owner.json` after it, so for a folder that was
+    /// found on disk this names the live owner even while `owner.json` is still missing.
+    pub fn has_live_temp_dir(
+        &self,
+        dir: &Path,
+        is_live: impl Fn(&Owner) -> bool,
+    ) -> io::Result<bool> {
+        Ok(self.read_all()?.iter().any(|entry| {
+            entry.kind == ObjectKind::TempDir
+                && is_live(&entry.owner)
+                && fs::canonicalize(&entry.id).is_ok_and(|path| path == dir)
+        }))
+    }
+
     /// Rewrites the ledger in place under its file lock, keeping only entries for which `keep` returns true.
     pub fn retain(&self, mut keep: impl FnMut(&LedgerEntry) -> bool) -> io::Result<()> {
         let mut file = match OpenOptions::new().read(true).write(true).open(&self.path) {

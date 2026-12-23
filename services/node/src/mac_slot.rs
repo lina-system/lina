@@ -963,7 +963,6 @@ where
     // Reclaim candidates: account -> SweepAccount
     let mut accounts: BTreeMap<String, SweepAccount> = BTreeMap::new();
     let mut temp_dirs: BTreeMap<PathBuf, (Uuid, i64, i64)> = BTreeMap::new();
-    let mut protected_temp_dirs: HashSet<PathBuf> = HashSet::new();
 
     match ledger.read_all() {
         Ok(entries) => {
@@ -1000,11 +999,6 @@ where
                     is_active_assignment,
                     now,
                 ) {
-                    // Remember active temp dirs so the runs/ scan cannot delete them before owner.json exists.
-                    if entry.kind == ObjectKind::TempDir {
-                        let path = PathBuf::from(&entry.id);
-                        protected_temp_dirs.insert(fs::canonicalize(&path).unwrap_or(path));
-                    }
                     continue;
                 }
                 if entry.kind == ObjectKind::TempDir {
@@ -1057,10 +1051,6 @@ where
                     accounts.remove(&rec.account);
                 }
             }
-            let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if protected_temp_dirs.contains(&canon) {
-                continue;
-            }
             let meta = match RunTemp::read_owner(&path) {
                 Ok(owner) => Some((owner.run, owner.claim_generation, owner.expires)),
                 Err(_) => path
@@ -1072,6 +1062,7 @@ where
             if let Some((run, claim_gen, expires)) = meta
                 && should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now)
             {
+                let canon = fs::canonicalize(&path).unwrap_or(path);
                 temp_dirs.entry(canon).or_insert((run, claim_gen, expires));
             }
         }
@@ -1202,10 +1193,30 @@ where
                 continue;
             }
         };
-        // Protect a reassigned live generation whose ledger entry exists before owner.json is written.
-        if protected_temp_dirs.contains(&safe_dir) {
-            reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
-            continue;
+        // Ask the ledger now, not when the sweep began: a run may have created this folder since.
+        match ledger.has_live_temp_dir(&safe_dir, |owner| {
+            !should_reclaim_assignment(
+                owner.run,
+                owner.claim_generation,
+                owner.expires,
+                is_active_assignment,
+                now,
+            )
+        }) {
+            Ok(false) => {}
+            Ok(true) => {
+                reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
+                continue;
+            }
+            Err(err) => {
+                let msg = format!("check temp dir {}: {err}", safe_dir.display());
+                let entry = outcomes.entry(key).or_default();
+                entry.remaining_ids.push(id.clone());
+                entry.errors.push(msg.clone());
+                report.remaining_ids.push(id);
+                report.errors.push(msg);
+                continue;
+            }
         }
         if let Ok(disk_owner) = RunTemp::read_owner(&safe_dir)
             && !should_reclaim_assignment(
@@ -2850,5 +2861,53 @@ git -c user.name=Slot -c user.email=slot@example.com commit -qm "slot commit"
         let remaining = ledger.read_all().unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].owner.claim_generation, 2);
+    }
+
+    #[test]
+    fn sweep_once_keeps_a_run_dir_created_after_its_ledger_read() {
+        let temp = TestDir::new("mac_sweep_mid_create");
+        let node = temp.path().join("node");
+        let homes = temp.path().join("homes");
+        fs::create_dir_all(&node).unwrap();
+        fs::create_dir_all(&homes).unwrap();
+        let helper = fake_mac_helper(
+            temp.path(),
+            &temp.path().join("state"),
+            &temp.path().join("helper.log"),
+        );
+        let config = MacAccountConfig {
+            helper: Some(helper),
+            home_root: Some(homes),
+        };
+        let node = fs::canonicalize(&node).unwrap();
+        let ledger = Ledger::in_folder(&node);
+        let now = unix_now();
+        let dir = |run: Uuid| node.join(RUNS_DIR).join(run.to_string());
+        let record = |run| {
+            let owner = Owner::new(run, Some(Uuid::new_v4()), now + 3600)
+                .unwrap()
+                .with_claim_generation(1);
+            ledger
+                .record(ObjectKind::TempDir, dir(run).to_string_lossy(), &owner)
+                .unwrap();
+        };
+        record(Uuid::new_v4());
+        let run = Uuid::new_v4();
+        let created = std::cell::Cell::new(false);
+        // The first check comes from an entry the sweep has read. Do there what
+        // prepare_run_temp does up to the write of owner.json.
+        let is_active = |r: Uuid, claim_generation: i64| {
+            if !created.replace(true) {
+                record(run);
+                fs::create_dir_all(dir(run)).unwrap();
+            }
+            r == run && claim_generation == 1
+        };
+        let report = sweep_once_with_assignments(&node, &config, &is_active, &|_| false, now);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        assert!(dir(run).exists(), "the sweep removed a live run's dir");
+        let kept = ledger.read_all().unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].owner.run, run);
     }
 }
