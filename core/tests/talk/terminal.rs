@@ -198,6 +198,7 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
             "call_mirror" => bash {"command": format!("rsync -a --delete site/ {HOST}:/srv/www/")};
             "call_daily" => bash {"command": ssh(DAILY, "rm -rf ~/work/tmp/a")};
             "call_daily_list" => bash {"command": ssh(DAILY, "ls ~/work")};
+            "call_daily_copy" => bash {"command": format!("scp -o BatchMode=yes -o ConnectTimeout=2 notes.md {DAILY}:.zshrc")};
             "call_screen" => bash {"command": SCREEN};
         };
         let r = rs! { bash("call_first", &first), says("I asked."), cs, says("Done.") };
@@ -257,8 +258,10 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
                 && is_carded("call_mirror")
                 && is_carded("call_daily")
                 && !is_carded("call_daily_list")
+                && is_carded("call_daily_copy")
         );
-        // A request for the screen is a command the rules judged and recorded before it could reach the helper.
+        // A command that asks for the screen is judged and recorded like any other. The core itself sends the helper no
+        // screen request yet (lina#654).
         let judged: i64 = q1(
             &db,
             "SELECT count(*) FROM permissions.decisions
@@ -273,11 +276,13 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
             .map(|c| vs(&c["todo"]["approval"], "code").to_owned())
             .collect();
         codes.sort();
-        // A copy to the joined node runs (lina#574); one to another host asks, and one that deletes there cannot be undone.
+        // A copy to the joined node runs (lina#574); one to a daily device or another host asks, and one that deletes
+        // there cannot be undone.
         assert_eq!(
             codes,
             [
                 "recursive_delete",
+                "remote_copy",
                 "remote_copy",
                 "system_service",
                 "unkept",

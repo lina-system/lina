@@ -413,6 +413,16 @@ pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> 
     Ok(own(tx).await?.into_iter().flat_map(|m| m.names).collect())
 }
 
+/// The names among `own_hosts` of the machines with a joined node. A plain copy with `scp` or `rsync` runs without
+/// approval only to these (lina#574): on a daily device it could write over the person's files.
+pub(crate) async fn node_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    let machines = own(tx).await?.into_iter();
+    Ok(machines
+        .filter(|m| m.node.is_some())
+        .flat_map(|m| m.names)
+        .collect())
+}
+
 pub(crate) async fn ssh_machine(
     tx: &Transaction<'_>,
     host: &str,
