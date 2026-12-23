@@ -1,5 +1,17 @@
 const machines = [
-  { name: '편집실', running: 1, cap: 2, on: true, line: '연결됨', keeper: 0, tools: [['탐색', '정상 · 로그인됨', '로그인']] },
+  {
+    name: '편집실',
+    running: 1,
+    cap: 2,
+    on: true,
+    line: '연결됨',
+    keeper: 0,
+    tools: [['탐색', '정상 · 로그인됨', '로그인']],
+    seen: '방금',
+    room: '메모리 6 GB · 프로세서 2.5개 · GPU 0개',
+    facts: ['리눅스', 'x86_64', '없음'],
+    space: '120 GB',
+  },
   {
     name: '조판실',
     running: 1,
@@ -9,8 +21,23 @@ const machines = [
     alert: true,
     keeper: 1,
     tools: [['탐색', '로그인 필요 · 2시간 전', '로그인']],
+    seen: '방금',
+    facts: ['macOS', 'aarch64', 'macOS 작업만'],
   },
-  { name: '녹음실', running: 0, cap: 1, on: false, line: '연결 끊김', alert: true, keeper: 3, tools: [] },
+  {
+    name: '녹음실',
+    running: 0,
+    cap: 1,
+    on: false,
+    line: '연결 끊김',
+    alert: true,
+    keeper: 3,
+    tools: [],
+    seen: '3시간 전',
+    room: '메모리 4 GB · 프로세서 2개 · GPU 0개',
+    facts: ['리눅스', 'x86_64', '없음'],
+    space: '40 GB',
+  },
 ]
 const modelNames = ['모델 가', '모델 나', '모델 다']
 const depths = ['낮음', '보통', '높음']
@@ -40,8 +67,8 @@ const setLines = (title, sub) =>
 const setRow = (title, sub = '', end = '', lead = '') => `<div class="set-row">${lead}${setLines(title, sub)}${end}</div>`
 const setLink = (route, title, sub = '', face = '') =>
   btn('go:' + route, face + setLines(title, sub) + icon('next'), 'set-row')
-const setGroup = (title, rows) =>
-  `<section class="set-group">${title ? `<h3>${title}</h3>` : ''}<div>${rows.join('')}</div></section>`
+const setGroup = (title, rows, aside = '') =>
+  `<section class="set-group">${title ? `<h3>${title}${aside ? `<span>${aside}</span>` : ''}</h3>` : ''}<div>${rows.join('')}</div></section>`
 const setPill = (text, tone) => `<small class="set-pill is-${tone}">${text}</small>`
 const setValue = (text) => `<small class="set-end">${text}</small>`
 const setQuota = (name, left) =>
@@ -55,6 +82,35 @@ const setPick = (label, options, chosen) =>
   `<label>${label}<select aria-label="${label}">${options.map((o) => `<option ${o === chosen ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`
 const setColumns = (main, aside) => `<div class="set-columns"><div>${main}</div><div>${aside}</div></div>`
 const setOffline = (m) => (m.on ? '' : setGroup('', [setRow(m.name + ' 연결 끊김', '새 작업을 받지 못함')]))
+// A disconnected node keeps its last values, each with the time it was read.
+const lastValues = (m) => (m.on ? '' : '마지막 값 ' + m.seen)
+const nodeStatus = (m) =>
+  setGroup('', [
+    setRow(
+      m.name,
+      `${m.line} · 마지막 확인 ${m.seen}<br>${m.room || '남은 자원 측정 안 됨'}`,
+      setPill(!m.on ? '연결 끊김' : m.room ? '사용 가능' : '연결됨', m.on ? 'done' : 'failed'),
+      setLead('servers'),
+    ),
+  ])
+const nodeFacts = (m) =>
+  setGroup(
+    '측정값',
+    [
+      ...['운영체제', '아키텍처'].map((name, i) => setRow(name, '', setValue(m.facts[i]))),
+      setRow('할당 방식', '', setValue('확인 안 됨')),
+      setRow('작업 조건', '', setValue(m.facts[2])),
+      setRow('여유 공간', '', setValue(m.space || '측정 안 됨') + (m.on && m.space ? setPill('사용 가능', 'done') : '')),
+    ],
+    lastValues(m),
+  )
+const nodePermissions = (m) => {
+  const tools = m.tools.length ? m.tools.map(([name, line]) => name + ' ' + line.split(' · ')[0]) : ['도구 없음']
+  return setGroup('앱 권한', [
+    ...['화면 기록', '화면 제어', '브라우저'].map((name) => setRow(name, '', setValue('확인 안 됨'))),
+    setRow('도구 접근', [...tools, lastValues(m)].filter(Boolean).join(' · ')),
+  ])
+}
 const setCrumbs = (above, title) =>
   mobile.matches
     ? ''
@@ -353,7 +409,7 @@ function nodePage(m) {
     flag('빠른 머신', m.cap > 1),
   ])
   const tools = m.tools.length
-    ? setGroup('도구', m.tools.map(([name, line, act]) => setRow(name, line, btn('flag:', act))))
+    ? setGroup('도구', m.tools.map(([name, line, act]) => setRow(name, line, btn('flag:', act))), lastValues(m))
     : ''
   const node = setGroup('노드', [
     setRow('노드 이름', m.name, btn('flag:', '편집')),
@@ -361,5 +417,10 @@ function nodePage(m) {
     setRow('토큰', '', btn('flag:', '교체', '', '토큰 교체')),
     setRow('노드', '', btn('flag:', '제거', 'set-danger', '노드 제거')),
   ])
-  return setPage(m.name, mobile.matches ? setOffline(m) + setColumns(own + tools, node) : setColumns(own + tools, setOffline(m) + node), { device: machines.indexOf(m) })
+  const main = own + tools + nodePermissions(m)
+  // A phone has no second column, so the state stands over the settings.
+  const body = mobile.matches
+    ? setOffline(m) + nodeStatus(m) + setColumns(main, node + nodeFacts(m))
+    : setColumns(main, setOffline(m) + node + nodeStatus(m) + nodeFacts(m))
+  return setPage(m.name, body, { device: machines.indexOf(m) })
 }

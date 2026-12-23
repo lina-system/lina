@@ -452,6 +452,7 @@ aside {
 .set-columns > div {
   min-width: 0;
 }
+.set-group + .set-columns,
 .set-columns > div + div {
   margin-top: 16px;
 }
