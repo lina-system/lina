@@ -2683,6 +2683,7 @@ aside h4 {
 }
 .deskArt b {
   position: absolute;
+  z-index: 1;
   left: 12px;
   top: 12px;
   padding: 2px 7px;

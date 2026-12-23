@@ -30,7 +30,7 @@ function RecentFiles({ tree, pinned = false }: { tree: DeskTree; pinned?: boolea
   if (!recent.length) return null;
   const title = pinned ? W.pinned : FILE_WORDS.recent;
   return <section class="desk-recent" aria-label={title}>
-    <h2 class="section-head"><span>{title}</span>{wide && <span class="desk-count">{recent.length}</span>}</h2>
+    <h2 class="section-head">{title}{wide && <> <span class="desk-count">{recent.length}</span></>}</h2>
     <div class="desk-cards">{recent.map(({ repo, entry: { path, changed_at, size } }) => {
       const cut = path.lastIndexOf("/"), name = path.slice(cut + 1), open = () => navigate({ name: "file", repo, path }, { pick: "desk" });
       const bytes = size == null ? null : sizeLabel(size).replace(" ", "\u00a0");
