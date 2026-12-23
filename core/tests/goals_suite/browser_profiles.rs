@@ -91,24 +91,20 @@ impl Rec {
         q1!(&self.s, &sql, need.profile)
     }
 
-    /// The run as the goal's card shows it.
+    /// The run as its task's card shows it.
     async fn shown(&self, run: RunId) -> Value {
-        let item =
-            sc! { &self.s, "alpha", |tx| goals::item(tx, self.goal.0, HOUR).await }.expect("goal");
+        let task: uuid::Uuid = q1!(
+            &self.s,
+            "SELECT task_id FROM goals.runs WHERE run_id = $1",
+            run.0
+        );
+        let item = sc! { &self.s, "alpha", |tx| goals::item(tx, task, HOUR).await }.expect("task");
         let item = serde_json::to_value(item).unwrap();
-        fn find(value: &Value, run: &str) -> Option<Value> {
-            match value {
-                Value::Object(o)
-                    if o.values().any(|v| v.as_str() == Some(run)) && o.contains_key("line") =>
-                {
-                    Some(value.clone())
-                }
-                Value::Object(o) => o.values().find_map(|v| find(v, run)),
-                Value::Array(a) => a.iter().find_map(|v| find(v, run)),
-                _ => None,
-            }
-        }
-        find(&item, &run.0.to_string()).unwrap_or_else(|| panic!("no run {run:?} in {item:#}"))
+        let runs = item["task"]["runs"].as_array().expect("the task's runs");
+        runs.iter()
+            .find(|r| r["run"] == run.0.to_string())
+            .unwrap_or_else(|| panic!("no run {run:?} in {item:#}"))
+            .clone()
     }
 }
 
@@ -149,8 +145,8 @@ async fn a_held_profile_keeps_the_next_run_waiting_until_its_own_generation_is_c
         (&shown["state"], &shown["line"]),
         (&"queued".into(), &BUSY.into())
     );
-    assert_ne!(
-        shown["no_node"], true,
+    assert_eq!(
+        shown["no_node"], false,
         "a wait is not a missing machine: {shown}"
     );
     // The browser cannot be closed under a run that still holds it.
