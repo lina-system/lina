@@ -20,6 +20,7 @@ LOGS = {
         "2026-12-18T08:20:01.2Z test desk::other ... ok\n",
     12: "##[error]Process completed with exit code 100.\n",
     21: "test desk::work_search_finds_related_work ... FAILED\n",
+    23: "test desk::other ... ok\n##[error]The operation was canceled.\n",
     61: "test desk::work_search_finds_related_work ... FAILED\n",
 }
 
@@ -32,6 +33,7 @@ class Repo:
         self.jobs: dict[tuple[int, int], list[dict]] = {}
         self.issues: list[dict] = []
         self.comments: dict[int, list[dict]] = {}
+        self.annotations: dict[int, str] = {}
         self.unlisted: set[int] = set()
         self.listing_lags = False
 
@@ -78,6 +80,8 @@ class Repo:
             return list(self.comments.get(int(parts[-2]), []))[(page - 1) * 100:page * 100]
         if page > 1:
             return {"jobs": [], "workflow_runs": []} if "actions" in route else []
+        if route.endswith("/annotations"):
+            return [{"message": self.annotations[int(parts[-2])]}] if int(parts[-2]) in self.annotations else []
         if route.endswith("/milestones"):
             return [{"title": "Upkeep (rolling)", "number": 9}]
         if route.endswith("/issues"):
@@ -329,6 +333,20 @@ def test_a_gate_over_cancelled_or_failed_parts_is_not_recorded_itself():
     repo.run(6, "tree-e", "success", [[(51, "Linux workspace (hash:1/3)", "success"),
                                        (52, "Rust tests (Linux)", "success")]])
     assert [line.split(" (job")[0] for line in _record(repo, 6)] == ["ledger: Linux workspace (hash:1/3)"]
+
+
+def test_a_part_that_hit_its_time_limit_is_recorded_and_one_cancelled_with_its_run_is_not():
+    repo = Repo()
+    # GitHub concludes both as cancelled; only the job's annotation tells them apart.
+    repo.run(2, "tree-b", "failure", [[(23, "Linux workspace (hash:1/3)", "cancelled"),
+                                       (24, "Linux workspace (hash:2/3)", "cancelled"),
+                                       (12, "Rust tests (Linux)", "failure")]])
+    repo.annotations = {23: "The job has exceeded the maximum execution time of 30m0s",
+                        24: "The run was canceled by @github-actions[bot]."}
+    repo.run(4, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success"),
+                                       (42, "Linux workspace (hash:2/3)", "success"),
+                                       (43, "Rust tests (Linux)", "success")]])
+    assert _record(repo, 4) == ["ledger: Linux workspace (hash:1/3) (job 23, tests [])"]
 
 
 def test_every_ci_job_that_only_reads_the_result_of_others_is_a_gate():
