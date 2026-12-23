@@ -317,7 +317,40 @@ async fn a_sign_out_that_cannot_be_written_still_ends_a_begun_sign_in() {
         assert_eq!(completed.generation, generation);
         assert!(a.route().await.is_ok());
     }
-    assert_eq!(a.provider.asked(), ["sign-in", "sign-in"]);
+
+    // The same when the file is ahead of memory.
+    let mut ahead = a.stored();
+    ahead.generation = 10;
+    a.rt.store.commit(&ahead).unwrap();
+    let begun = a.begin_sign_in().await;
+    a.rt.store
+        .set_write_hook(Some(Box::new(|_| Err(std::io::Error::other("disk full")))));
+    assert!(a.rt.proxy.revoke_grant(grant_id).await.is_err());
+    a.rt.store.set_write_hook(None);
+    let refused = soon(a.finish_sign_in(&begun)).await.unwrap().unwrap_err();
+    assert_eq!(refused.code, "account_conflict");
+
+    // A sign-in that is already with the provider is refused when its answer comes.
+    let running = a.begin_sign_in().await;
+    let asked = a.provider.asked().len();
+    let answering = a.provider.held.lock().await;
+    let signing_in = a.finish_sign_in(&running);
+    while a.provider.asked().len() == asked {
+        soon(a.provider.reached.notified()).await;
+    }
+    a.rt.store
+        .set_write_hook(Some(Box::new(|_| Err(std::io::Error::other("disk full")))));
+    assert!(a.rt.proxy.revoke_grant(grant_id).await.is_err());
+    a.rt.store.set_write_hook(None);
+    drop(answering);
+    let refused = soon(signing_in).await.unwrap().unwrap_err();
+    assert_eq!(refused.code, "grant_commit_failed");
+    assert!(a.route().await.is_err());
+
+    let again = a.begin_sign_in().await;
+    let completed = soon(a.finish_sign_in(&again)).await.unwrap().unwrap();
+    assert_eq!(completed.generation, 13);
+    assert_eq!(a.provider.asked(), ["sign-in"; 4]);
     a.end();
 }
 

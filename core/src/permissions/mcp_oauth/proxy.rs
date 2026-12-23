@@ -341,7 +341,10 @@ impl McpOAuthProxy {
         state.active = false;
         state.record.active = false;
         state.record.client_secret = None;
-        state.record.generation = state.record.generation.saturating_add(1);
+        // The file may be ahead of memory. If it cannot be read, memory alone counts.
+        let stored = self.store.get_by_id(grant_id).ok().flatten();
+        let stored = stored.map_or(0, |r| r.generation);
+        state.record.generation = state.record.generation.max(stored).saturating_add(1);
         state.signed_in = state.record.generation;
         state.record.tokens = TokenPair {
             access_token: String::new(),
