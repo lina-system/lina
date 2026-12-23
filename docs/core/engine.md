@@ -219,7 +219,7 @@ A successful call writes one `talk.calculations` row and returns `value`, `unit`
 
 ## Code kernel
 
-The `kernel` tool runs cells of Python or JavaScript in a program that stays up between calls, so a run loads its data once and works on it over many calls (lina#2002). Python runs as the machine's `python3`, JavaScript in the runtime's own Bun. The code is in `agent-runtime/packages/coding-agent/src/exec/code-kernel.ts` and `tools/kernel.ts`.
+The `kernel` tool runs cells of Python or JavaScript in a program that stays up between calls, so a run loads its data once and works on it over many calls (lina#2002). Python runs as the machine's `python3`, 3.11 or newer, JavaScript in the runtime's own Bun. The code is in `agent-runtime/packages/coding-agent/src/exec/code-kernel.ts` and `tools/kernel.ts`.
 
 **Who has it.** Only a worker run in a Linux container slot: its node sends `code_kernel` in `open`. A conversation's commands are judged one by one and a goal turn runs no program, so the core leaves the key out for both, and for a conversation's background parts. The node leaves it out for a whole-device or macOS account run, which has no container to hold the kernel's memory and leftover processes. A subagent sees the tool, as it sees all of its session's tools, but a call returns a line that sends it to `bash`.
 

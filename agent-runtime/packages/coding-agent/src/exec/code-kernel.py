@@ -2,6 +2,10 @@
 # The main thread reads requests from the socket. Each cell runs on a thread of its own, and all share one `__main__`.
 import sys
 
+# `subprocess._fork_exec`, which records the programs of a cell, came with 3.11.
+if sys.version_info < (3, 11):
+    sys.exit("The kernel needs Python 3.11 or newer; python3 here is " + sys.version.split()[0])
+
 # The working folder leads the path. A file there named like one of these modules must not take its place.
 path = sys.path[:]
 sys.path[:] = filter(None, path)
