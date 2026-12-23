@@ -99,8 +99,8 @@ export class Live {
 
   private healLater(): void {
     if (!this.store.healable()) { this.healTries = 0; this.clear("healing"); return; }
-    // With no socket the reconnect reads the failed lists again; a socket that outlived the failure brings no reconnect.
-    if (this.stopped || this.healing !== null || this.healTries >= HEAL_TRIES || (this.store.offline && !this.socket) || this.hidden()) return;
+    // With no socket the reconnect reads the failed lists again. A socket that outlived the network brings no reconnect, so those reads go on until one lands.
+    if (this.stopped || this.healing !== null || (this.store.offline ? !this.socket : this.healTries >= HEAL_TRIES) || this.hidden()) return;
     this.healing = this.host.setTimeout(() => { this.healing = null; void this.store.readFailed(); }, backoffMs(this.healTries++, this.host.random));
   }
 

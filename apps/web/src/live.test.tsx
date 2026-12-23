@@ -436,6 +436,22 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     expect(banners.at(-1)).toBe("");
   });
 
+  test("the banner leaves by itself when the network returns long after the reads failed on an open stream", async () => {
+    const source = new SyntheticSource(), read = source.read.bind(source);
+    let away = false;
+    source.read = ((name, id) => (away ? Promise.resolve({ kind: "failed", offline: true, at: nowSeconds() }) : read(name, id))) as Source["read"];
+    const { store, view } = openUi(source);
+    await stepUi(5_000);
+    away = true;
+    await act(async () => store.refresh());
+    await stepUi(10 * 60_000);
+    expect(view.getByTestId("connection-banner").textContent).toContain("연결 끊김");
+    expect(store.live).toBe("open");
+    away = false;
+    await stepUi(BACKOFF_MAX_MS);
+    expect(view.queryByTestId("connection-banner")).toBeNull();
+  });
+
   test("an outage is announced once, however often the to-dos are left and reopened", async () => {
     const source = new SyntheticSource();
     const { view } = openUi(source, "#/todos", false);
