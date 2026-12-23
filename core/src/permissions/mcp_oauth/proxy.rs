@@ -748,7 +748,7 @@ async fn handle_proxy_request(
                     RefreshError::Unavailable(why) => (
                         -32002,
                         format!(
-                            "MCP OAuth provider did not renew account '{account}'; the sign-in is kept, try again later ({why})"
+                            "MCP OAuth sign-in of account '{account}' was not renewed and is kept; try again later ({why})"
                         ),
                     ),
                 };
