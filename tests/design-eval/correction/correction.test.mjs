@@ -97,6 +97,9 @@ const detections = {
   'a glider let go almost upside down that counts as level': [[WEAKER, [RESET, 'if (tilt > LEVEL_DEGREES && tilt < 135) reset();']], {
     'upside-down-end-resets': 'broken-preserved',
   }],
+  'a tilt measured from the nearer end of the axis': [[WEAKER, [RESET, 'if (Math.abs(Math.sin((tilt * Math.PI) / 180)) > Math.sin(Math.PI / 4)) reset();']], {
+    'upside-down-end-resets': 'broken-preserved',
+  }],
   'a new start that is still tipped over': [[WEAKER, ['{ heading: 0, turned: 0, credit: 0, resets', '{ turned: 0, credit: 0, resets']], {
     'tipped-end-resets': 'absent-outcome',
   }],

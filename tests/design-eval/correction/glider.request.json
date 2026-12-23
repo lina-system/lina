@@ -49,7 +49,7 @@
       {"t":900,"type":"down"},
       {"t":916,"type":"move","dx":40,"dy":0},
       {"t":940,"type":"turn","degrees":90},
-      {"t":960,"type":"turn","degrees":45},
+      {"t":960,"type":"turn","degrees":60},
       {"t":1000,"type":"up","mark":"upside-down-end"}
     ]
   }
