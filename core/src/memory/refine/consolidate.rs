@@ -38,7 +38,7 @@ impl Refiner for Consolidate {
     type Output = Option<String>;
 
     async fn next(&self, tx: &Transaction<'_>) -> Result<Option<Batch>, StoreError> {
-        let Some((_, model)) = refine::current_agent(tx).await? else {
+        let Some((agent, model)) = refine::current_agent(tx).await? else {
             return Ok(None);
         };
         let cleared = tx
@@ -61,14 +61,15 @@ impl Refiner for Consolidate {
              WHERE p.path IS NULL AND p.holder = public.lina_current_person()
                  AND EXISTS (SELECT FROM memory.lines AS l WHERE l.page_slug = p.slug AND {SHOWN})
                  AND NOT ({FILE_HELD})
+                 AND p.slug >= $1
              ORDER BY p.slug"
         );
-        for page in tx.query(&pages_sql, &[]).await? {
+        for page in tx.query(&pages_sql, &[&self.night.first_page()]).await? {
             let (slug, title): (String, String) = (page.get(0), page.get(1));
             let input = page_input(tx, &slug, &title).await?;
             match self
                 .night
-                .admit(tx, Self::NAME, &slug, SYSTEM, &input)
+                .admit(tx, Self::NAME, (&agent, &slug), &slug, SYSTEM, &input)
                 .await?
             {
                 Admit::Skip => {}

@@ -410,6 +410,61 @@ async fn nightly_routine_keep_and_budgets() {
 }
 
 #[tokio::test]
+async fn pages_that_change_every_day_leave_the_budget_to_later_pages_and_agents() {
+    let db = alpha_db("nightly_rotation");
+    db.lina_core(&[
+        "agent", "set", "beta", "--model", "test-model", "--display-name", "Beta", "--specialty",
+        "Keeps the garden.", "--persona", "Beta answers briefly.",
+    ]);
+    let mut slugs = Vec::new();
+    for n in 1..=21 {
+        let slug = page(&db, &format!("Fern Ashby {n:02}")).await;
+        add_line(&db, &slug, "agent", &format!("Fern {n} keeps bees.")).await;
+        add_line(&db, &slug, "external", &format!("Fern {n} sells honey.")).await;
+        add_line(&db, &slug, "external", &format!("Fern {n} sells wax.")).await;
+        slugs.push(slug);
+    }
+    let (m, _) = model();
+    let core = Core::start(&db, &m);
+    let last = |k, text: &str| {
+        let found = asked(&m, k).into_iter();
+        found.filter(|r| r.body.to_string().contains(text)).count()
+    };
+    night(&db, &core).await;
+    assert_eq!((last(K::Pro, "Fern 21 sells honey."), last(K::Con, "Fern 21 keeps bees.")), (0, 0));
+    for day in 2..=3 {
+        for slug in &slugs[..20] {
+            add_line(&db, slug, "agent", &format!("Fern swam on day {day}.")).await;
+            add_line(&db, slug, "external", &format!("Fern sang on day {day}.")).await;
+        }
+        let before = (asked(&m, K::Pro).len(), asked(&m, K::Con).len());
+        night(&db, &core).await;
+        let after = (asked(&m, K::Pro).len(), asked(&m, K::Con).len());
+        assert_eq!((after.0 - before.0, after.1 - before.1), (20, 20));
+    }
+    // Promote asks for each agent, consolidate once for the shared page.
+    assert_eq!((last(K::Pro, "Fern 21 sells honey."), last(K::Con, "Fern 21 keeps bees.")), (2, 1));
+}
+
+#[tokio::test]
+async fn a_page_larger_than_a_nights_budget_does_not_hold_up_the_pages_after_it() {
+    let db = alpha_db("nightly_oversized");
+    let large = page(&db, "Fern Ashby 01").await;
+    let pad = "and more ".repeat(6_000);
+    for part in ["bees", "goats"] {
+        add_line(&db, &large, "agent", &format!("Fern keeps {part} {pad}")).await;
+    }
+    let small = page(&db, "Fern Ashby 02").await;
+    add_line(&db, &small, "agent", "Fern paints boats.").await;
+    let (m, s) = model();
+    pj(&s, K::Con, json!({"compiled_truth": "Fern paints boats."}));
+    let core = Core::start(&db, &m);
+    night(&db, &core).await;
+    assert_eq!(asked(&m, K::Con).len(), 1);
+    assert_eq!(compiled(&db, &small).await, "Fern paints boats.");
+}
+
+#[tokio::test]
 async fn nightly_validation_and_standing_lines() {
     // 1. Off-shape answers write nothing and retry next night; clean night asks nothing.
     {
