@@ -438,11 +438,8 @@ async fn a_refresh_works_from_the_grant_that_is_stored_when_its_turn_comes() {
     a.end();
 }
 
-#[tokio::test]
-async fn a_refresh_is_stored_after_the_request_that_needed_it_is_gone() {
-    let a = Account::start().await;
-    let route = a.route().await.unwrap();
-    let answering = a.provider.held.lock().await;
+/// Sends an engine request on a connection that the test can close.
+async fn ask_on_connection(a: &Account, route: &ProxyRouteGrant) -> TcpStream {
     let address = a.rt.proxy.bound_addr().unwrap();
     let mut engine = TcpStream::connect(address).await.unwrap();
     let body = r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#;
@@ -454,12 +451,42 @@ async fn a_refresh_is_stored_after_the_request_that_needed_it_is_gone() {
         body.len()
     );
     engine.write_all(request.as_bytes()).await.unwrap();
-    soon(a.provider.reached.notified()).await;
+    engine
+}
+
+/// Ends the request without an answer. The proxy closes the connection once it has dropped the request.
+async fn hang_up(mut engine: TcpStream) {
     engine.shutdown().await.unwrap();
     let mut answer = Vec::new();
-    // The proxy closes the connection once it has dropped the request.
     soon(engine.read_to_end(&mut answer)).await.unwrap();
     assert!(answer.is_empty());
+}
+
+#[tokio::test]
+async fn a_request_that_is_gone_before_its_turn_asks_for_nothing() {
+    let a = Account::start().await;
+    let route = a.route().await.unwrap();
+    let (id, key) = (a.record.grant_id, &a.record.key);
+    let running = a.rt.proxy.begin_sign_in(id, key, 1).await.unwrap();
+    let engine = ask_on_connection(&a, &route).await;
+    soon(a.rt.proxy.queued.notified()).await;
+    hang_up(engine).await;
+    // Turns come in order, so this one would come after a refresh that still waits.
+    let next = a.rt.proxy.begin_sign_in(id, key, 1);
+    let (next, ()) = tokio::join!(soon(next), async { drop(running) });
+    next.unwrap();
+    assert!(a.provider.asked().is_empty());
+    a.end();
+}
+
+#[tokio::test]
+async fn a_refresh_is_stored_after_the_request_that_needed_it_is_gone() {
+    let a = Account::start().await;
+    let route = a.route().await.unwrap();
+    let answering = a.provider.held.lock().await;
+    let engine = ask_on_connection(&a, &route).await;
+    soon(a.provider.reached.notified()).await;
+    hang_up(engine).await;
     drop(answering);
 
     // The next request waits for that refresh and needs none of its own.

@@ -477,11 +477,13 @@ impl McpOAuthProxy {
         grant_id: GrantId,
         expected_gen: u64,
     ) -> RefreshResult {
+        // Outside the task: a request that is gone before its turn leaves the line and asks for nothing.
+        let turn = self.take_turn(coord).await;
         let (proxy, coord) = (Arc::clone(self), Arc::clone(coord));
         // A provider may end the old refresh token when it answers. The new one must reach the store even if the
         // engine's request, and this future with it, is gone by then.
         tokio::spawn(async move {
-            let _turn = proxy.take_turn(&coord).await;
+            let _turn = turn;
             let result = proxy
                 .run_single_refresh(&coord, grant_id, expected_gen)
                 .await;
@@ -781,7 +783,7 @@ async fn handle_proxy_request(
                     RefreshError::Unavailable(why) => (
                         -32002,
                         format!(
-                            "MCP OAuth provider did not renew account '{account}'; the sign-in is kept, try again later ({why})"
+                            "MCP OAuth sign-in of account '{account}' was not renewed and is kept; try again later ({why})"
                         ),
                     ),
                 };
