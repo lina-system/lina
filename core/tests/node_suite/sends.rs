@@ -14,7 +14,7 @@ async fn ask(
     claim: &str,
     body: &Value,
 ) -> (StatusCode, Value) {
-    let resp = reqwest::Client::new()
+    let resp = lina_core::http_client::new()
         .post(format!(
             "{}/api/lina/node/runs/{run}/sends",
             lina_node::base(&h.core)

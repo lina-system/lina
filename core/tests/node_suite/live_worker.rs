@@ -223,7 +223,7 @@ async fn activity(h: &Harness, run: RunId) -> Vec<Value> {
         lina_node::base(&h.core),
         run.0
     );
-    reqwest::Client::new()
+    lina_core::http_client::new()
         .get(url)
         .header("x-lina-token", TOKEN)
         .send()
@@ -247,7 +247,7 @@ async fn cancel(h: &Harness, run: RunId) -> StatusCode {
         lina_node::base(&h.core),
         run.0
     );
-    reqwest::Client::new()
+    lina_core::http_client::new()
         .post(url)
         .header("x-lina-token", TOKEN)
         .header("x-forwarded-for", OWNER_ADDRESS)
@@ -718,7 +718,7 @@ async fn an_expired_claim_ends_the_worker_and_its_reads_and_usage_are_refused() 
 
     let scripted = h.scripted(&token);
     let read = async || {
-        reqwest::Client::new()
+        lina_core::http_client::new()
             .post(format!("{}/runs/{}/read", scripted.base, run.0))
             .bearer_auth(&scripted.token)
             .json(&json!({"claim": claim, "name": "lina_open", "args": {"ref": "msg:alpha:none"}}))

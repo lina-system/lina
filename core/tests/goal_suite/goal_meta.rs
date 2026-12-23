@@ -68,7 +68,10 @@ async fn a_title_with_no_known_client_is_refused_and_nothing_is_written() {
     let (_db, s, core, _m, goal) = open("goal_title_client").await;
     let before = kept(&s, goal).await;
     let path = format!("{}/goals/items/{}/title", api(&core), goal.0);
-    let bare = reqwest::Client::builder().no_proxy().build().unwrap();
+    let bare = lina_core::http_client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     for client in [None, Some("toaster")] {
         let mut q = bare
             .post(&path)

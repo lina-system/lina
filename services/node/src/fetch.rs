@@ -388,7 +388,7 @@ async fn ask(folder: &Path, sha256: Sha256) -> Result<(Response, u64), FetchErro
     let core = Core::new(&state.core, state.token).map_err(CallError::from)?;
     let url = core.large_file_url(sha256).await?;
     // No whole-request timeout: large files may take long to transfer.
-    let resp = reqwest::Client::new()
+    let resp = lina_core::http_client::new()
         .get(url)
         .send()
         .await

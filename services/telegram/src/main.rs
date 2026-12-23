@@ -896,7 +896,9 @@ async fn run(config: Config) -> Result<Infallible, Error> {
     let bot_token = required("TELEGRAM_BOT_TOKEN")?;
     let api = config.bot_api.trim_end_matches('/').to_owned();
     let client = Client {
-        http: reqwest::Client::builder().build().map_err(Error::http)?,
+        http: lina_core::http_client::builder()
+            .build()
+            .map_err(Error::http)?,
         bot: format!("{api}/bot{bot_token}"),
         files: format!("{api}/file/bot{bot_token}"),
         app_token: required("LINA_APP_TOKEN")?,

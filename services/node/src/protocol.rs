@@ -318,7 +318,9 @@ pub fn unreachable(error: reqwest::Error) -> LargeError {
 }
 
 fn client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder().timeout(CALL_TIMEOUT).build()
+    lina_core::http_client::builder()
+        .timeout(CALL_TIMEOUT)
+        .build()
 }
 
 fn api_url(core: &str) -> String {
@@ -864,7 +866,7 @@ async fn put_large(
         chunk.truncate(read);
         Ok::<_, io::Error>((read > 0).then_some((chunk, file)))
     });
-    let mut req = reqwest::Client::new()
+    let mut req = lina_core::http_client::new()
         .put(to)
         .header(CONTENT_LENGTH, size)
         .body(Body::wrap_stream(chunks));
