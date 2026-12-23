@@ -466,6 +466,82 @@ When the run finishes on a joined node, `verify::one` evaluates `done_when`, exi
 
 Callers poll `GET /api/lina/goals/shell-runs/{id}` to read `goal_state`, `task_state`, `verified`, and the latest attempt's `run_id`, `state`, `cause`, `exit_code`, raw `result` (`RESULT.md`), and `artifacts` list, and download uploaded artifacts via `GET /api/lina/runs/{run}/artifacts/{name}`. Ordinary shell goals (without `no_wake`) continue to wake their goal and app sessions as before.
 
+## Standing duties
+
+**Accepted design, not yet built (lina#2114).** Some work never finishes: dependencies stay current, domain boundaries hold, CI and the nightly run stay green, a deadline is kept. A routine with a `condition` and no pre-check asks a model on every check, and a goal left open for weeks breaks what `done`, the run and wake limits and the stuck rule mean. A **standing duty** is a record in the `goals` schema for such work. It holds no session.
+
+| Part | Built by |
+| --- | --- |
+| The record, its checks, incidents and receipts | [#2115](https://github.com/lina-system/lina/issues/2115) |
+| Telling the person once about an overdue or failing check, or an incident that outlives its goal | [#2116](https://github.com/lina-system/lina/issues/2116) |
+| A budget for each period | [#2117](https://github.com/lina-system/lina/issues/2117) |
+| Yielding to work the person started | [#2118](https://github.com/lina-system/lina/issues/2118) |
+| The "Looking after" list | [#2119](https://github.com/lina-system/lina/issues/2119) |
+| Events that move a check earlier | [#2120](https://github.com/lina-system/lina/issues/2120) |
+
+### The record
+
+A duty stores the responsible agent, the target, the criteria in the person's words, the actions it may take, the check, the next check due, the last good check with its evidence, the latest receipt line, a revision, and a pause or end condition. It owns no conversation and no runtime. Every change raises the revision and appends an event. A check result that arrives for an earlier revision is ignored. A paused or ended duty runs no check and opens no goal.
+
+The allowed actions describe the scope of the goals a duty opens. They grant nothing. An outward act still needs its own [permission](permissions.md).
+
+### The check
+
+At its due time from the shared scheduler, a duty runs either a trusted read-only [pre-check](routines.md#scheduled-pre-checks) or a [model-free shell run](#standalone-model-free-shell-runs) on a node. The check reads the current state and compares it with the criteria. Neither runner can return the three answers below today; #2115 extends them. A check names one kind of violation. States that can fail independently of each other belong in separate duties, so that one cannot hide the other. What a check must read before it may answer `ok` belongs to that check, as the [examples](#examples) show.
+
+| Result | Meaning | Effect |
+| --- | --- | --- |
+| `ok` | The state was read and meets the criteria. | Moves the last good check forward and ends the failure streak. The duty's open incident, if there is one, has recovered. |
+| `violation` | The state was read and breaks the criteria. | Moves the last good check forward, because the read worked, and ends the failure streak. Opens or updates the incident. |
+| `unknown` | The read failed, timed out or gave an unexpected answer. | Adds one to the failure streak. The last good check stays where it was, no incident opens or recovers, and no model turn is queued. |
+
+An [existing routine](routines.md#scheduled-pre-checks) keeps its current behavior: its failed pre-check still queues the usual turn.
+
+An outside event, such as a webhook, a new pull request or a failed run, only moves the next check earlier. It is never evidence of a violation. A long periodic recheck covers events that never arrived.
+
+### One goal per incident
+
+An incident is identified by the duty, the target, the kind of violation and a sequence number. The number increases only after the duty was `ok` again, so the same failure seen the next day is the same incident.
+
+In one transaction the core stores the observation, opens a goal for the incident or adds the evidence to the goal already open for it, and sets the next check. Two ticks that race, or a restart between them, leave one goal.
+
+An incident gets at most one goal over its whole life. The goal can end before the check is `ok` again, for example while a fix waits in an open pull request. The incident then stays open on the duty, later checks add their observations to it, and no second goal opens. The first check that still finds the violation after the goal ended tells the person once that the incident is open with no work under way, and shows the latest evidence ([#2116](https://github.com/lina-system/lina/issues/2116)). The person decides whether work goes on: a stopped goal can be resumed, and a done goal gets a [follow-up goal](#what-a-goals-card-reads-behind-its-face) when the person asks for one. The duty itself opens no second goal. A new problem of the same kind that appears before the next `ok` joins the same incident. After that one notice it is only recorded as an observation and sends no further notice.
+
+An `ok` recovers the incident and does not end a goal that is still running. After an `ok`, the next violation is a new incident with a new goal.
+
+The goal is an ordinary goal with its own session, limits and verification. Its digest carries the duty's criteria, why it woke, earlier actions on the incident and what is left of the budget. Text a check returns is quoted as outside data and is never an instruction.
+
+When the goal ends it writes one plain receipt line on the duty: what was checked or changed, the evidence and the cost. A goal that ends without one shows as `result unknown`. Neither proves recovery. Only a later `ok` check does.
+
+The rule of one goal per incident belongs to standing duties only. When a goal ends, the duty's next check still follows its own repeat and end conditions, and a later change of state is evaluated again then.
+
+### Quiet or dead
+
+A duty cannot report its own silence. The core finds every duty whose next check is past due plus a grace period and tells the person once per cause through [outgoing notifications](#outgoing-notifications-and-pacing). A first failure goes to the digest. A streak, or no good check for a set time, interrupts once, and recovery adds one line. A failing duty is never turned off silently. A duty pauses itself only when it overruns its budget, and the person is told at once.
+
+### Where the work runs
+
+The clock, the record and light reads stay in the core. Checkouts, builds, boundary checks and fixes run as goal tasks on a node. Runs a duty opened carry that origin and [yield first under pressure](nodes.md#long-runs-and-stops).
+
+### What the person sees
+
+One list, "Looking after", has one line per duty: its state (looking after, paused, ended), last check, next check, open incident and cost this month. Pause, end and muting notifications only are three separate actions, each one tap or one sentence. "Why did you wake, what did you do" is answered from the recorded observations and receipts, never from a free summary.
+
+### Examples
+
+| Duty | What the check reads | What counts as a violation | What goal opens | What proves recovery |
+| --- | --- | --- | --- | --- |
+| Keep dependencies current | A shell run on a node reads the lock files and the package registries' current releases and advisories. | A locked version has a published advisory, or is further behind than the criteria allow. A registry that does not answer is `unknown`. | Update the named packages and open a pull request with the test results. | The check reads the lock files on the default branch and finds no version outside the criteria. An open pull request is not enough. |
+| Keep domain boundaries intact | A shell run checks out the default branch and runs the repository's boundary check. | The check completes and lists a crossing the allowlist does not name. A failed checkout is `unknown`. | Remove the listed crossing, or ask the person when the boundary itself should change. | The same check passes on the default branch at a later commit. |
+| Keep CI and the nightly run green | Two duties, because each run can fail while the other is green. The first reads the latest finished push run of the CI workflow on the default branch. The second reads the latest finished nightly run of that workflow and when the last one started. A Release workflow that also runs at night gets its own duty. | For the first, the push run failed. For the second, the latest period has no green nightly run, whether the run failed or none started. A run still in progress changes nothing. | Find the cause and prepare the fix. For the second, first find out whether the nightly run failed or never started. Another failure of the same kind joins the goal while it is open. | For the first, the latest finished push run is green, including after a retry of its failed jobs. For the second, a later nightly run is green and started within its period. A green push run never stands in for a nightly run, which tests more. A rerun of an older commit does not count. |
+| Keep a deadline | A pre-check in the core reads the item's due time, its state and the result recorded for it. | The item is still open inside the lead time the criteria name. A changed due time is read again at each check. | Finish or prepare the part that is missing, and name what only the person can decide. | The item is closed with its result, or its due time moved outside the lead time. |
+
+### What is not a duty
+
+A single later look is a [follow-up](routines.md#follow-ups). A threshold that tells once and ends is a [monitor](routines.md#monitors). A plain scheduled report is a routine, and without a model it is a [built-in check](routines.md#built-in-read-only-checks). Routines and goals stay independent of duties: a routine may open a goal, a goal may register a routine, and a goal that ends leaves its result without ending or extending a routine.
+
+A cheap model pass that sorts checks before waking a goal, and a periodic question whether to keep a duty ([#2121](https://github.com/lina-system/lina/issues/2121)), wait for evidence from real duties.
+
 ## Stopping a run
 
 `POST /api/lina/runs/{run}/cancel` cancels a running attempt and clears its claim. The node sees the stop on its next poll. A late result cannot change the cancelled attempt. The task stays planned, and the goal stays open. The next goal turn sees `stopped by the person` in its digest. The usual wake rules still apply.
