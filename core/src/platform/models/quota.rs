@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use crate::store::{StoreError, Transaction};
 
+/// How often the core reads what the gateway keeps. That read asks no provider, so samples come only as often as the
+/// gateway itself reads.
 pub const EVERY: Duration = Duration::from_secs(10 * 60);
 const KEPT_FOR: Duration = Duration::from_secs(14 * 24 * 3600);
 pub const FIVE_HOURS: Duration = Duration::from_secs(5 * 3600);
@@ -15,10 +17,12 @@ pub const SEVEN_DAYS: Duration = Duration::from_secs(7 * 24 * 3600);
 /// little between reads. The shortest window is hours long, so a new reset is always further away than this.
 const SAME_RESET: f64 = 600.0;
 
-/// An account may list a window's name twice; the first is the one kept.
+/// A reading the gateway still keeps comes with the time it is already stored at, so it stays one sample. An account may
+/// list a window's name twice; the first is the one kept.
 const ADD: &str = "INSERT INTO public.quota_samples (account, window_key, at, percent, resets_at)
-    SELECT w.account, w.window_key, to_timestamp($1), w.percent, to_timestamp(w.reset)
-    FROM unnest($2::text[], $3::text[], $4::float8[], $5::float8[]) AS w(account, window_key, percent, reset)
+    SELECT w.account, w.window_key, to_timestamp(w.at), w.percent, to_timestamp(w.reset)
+    FROM unnest($1::text[], $2::text[], $3::float8[], $4::float8[], $5::float8[])
+        AS w(account, window_key, at, percent, reset)
     ON CONFLICT DO NOTHING";
 const PRUNE: &str = "DELETE FROM public.quota_samples WHERE at < to_timestamp($1)";
 const LAST: &str = "SELECT extract(epoch FROM max(at))::float8 FROM public.quota_samples";
@@ -29,6 +33,8 @@ const ALL: &str = "SELECT account, window_key, extract(epoch FROM at)::float8, p
 pub struct Reading<'a> {
     pub account: &'a str,
     pub window: &'a str,
+    /// When the gateway read it.
+    pub at: f64,
     pub percent: f64,
     pub reset: Option<f64>,
 }
@@ -74,7 +80,7 @@ impl History {
     }
 }
 
-/// Stores one sample of each window and removes those older than [`KEPT_FOR`].
+/// Stores the readings that are not stored yet and removes the samples older than [`KEPT_FOR`].
 pub async fn record(
     tx: &Transaction<'_>,
     now: f64,
@@ -82,16 +88,18 @@ pub async fn record(
 ) -> Result<(), StoreError> {
     let accounts: Vec<&str> = readings.iter().map(|r| r.account).collect();
     let windows: Vec<&str> = readings.iter().map(|r| r.window).collect();
+    let times: Vec<f64> = readings.iter().map(|r| r.at).collect();
     let percents: Vec<f64> = readings.iter().map(|r| r.percent).collect();
     let resets: Vec<Option<f64>> = readings.iter().map(|r| r.reset).collect();
-    tx.execute(ADD, &[&now, &accounts, &windows, &percents, &resets])
+    tx.execute(ADD, &[&accounts, &windows, &times, &percents, &resets])
         .await?;
     tx.execute(PRUNE, &[&(now - KEPT_FOR.as_secs_f64())])
         .await?;
     Ok(())
 }
 
-/// How long until the next sample is due, so a core that starts again keeps the pace of the one before it.
+/// How long a core that starts again waits before its first read. No sample is newer than the last read, so that read is
+/// never late; it comes early when the gateway's readings are older, and at once when they are older than [`EVERY`].
 pub async fn next_due(tx: &Transaction<'_>, now: f64) -> Result<Duration, StoreError> {
     let last: Option<f64> = tx.query_one(LAST, &[]).await?.get(0);
     Ok(last.map_or(Duration::ZERO, |at| {
@@ -123,12 +131,12 @@ fn rises(samples: &[Sample]) -> Vec<f64> {
         .collect()
 }
 
-/// Whether the window was reset between the read at `at`, which named the reset `old`, and this sample, which names `new`.
-/// A reset always gives the window a later reset time, so one that stays is a correction, or a gateway still serving what
-/// it kept from before the reset. A later time shows a reset in two cases:
-/// - The old time has passed: the window was reset as planned.
-/// - It has not, but the time moved ahead by more than the time between the reads, and less is used: the provider reset
-///   the window early. A sliding window, whose reset is always the same time away, moves only as fast as the clock.
+/// Whether the window was reset between the reading at `at`, which named the reset `old`, and this sample, which names
+/// `new`. A reset always gives the window a later reset time, so one that stays is a correction, or a kept reading from
+/// before the reset that came without its time. A later time shows a reset in two cases:
+/// - The old time had passed at this reading: the window was reset as planned.
+/// - It had not, but the time moved ahead by more than the time between the readings, and less is used: the provider
+///   reset the window early. A sliding window, whose reset is always the same time away, moves only as fast as the clock.
 fn was_reset(sample: &Sample, at: f64, old: f64, new: f64, high: f64) -> bool {
     let moved = new - old;
     let planned = old <= sample.at;
@@ -157,8 +165,8 @@ pub fn pace(samples: &[Sample], now: f64, span: Duration) -> Option<Pace> {
     })
 }
 
-/// Whether a window at `percent` is used up before its `reset` at this pace; `None` when the pace or the next reset is
-/// not known.
+/// Whether a window at `percent` is used up before its `reset` at this pace; `None` when the next reset is not known, or
+/// the pace of a window that is not full yet.
 pub fn runs_out(percent: f64, reset: Option<f64>, now: f64, pace: Option<Pace>) -> Option<bool> {
     let hours = (reset.filter(|at| *at > now)? - now) / 3600.0;
     let left = 100.0 - percent;
@@ -221,6 +229,11 @@ mod tests {
                     (0.4, 41.0, Some(60.0)),
                 ],
                 1.0,
+            ),
+            (
+                "a dip of a sliding window between readings hours apart",
+                &[(0.0, 40.0, Some(5.0)), (2.0, 38.0, Some(7.0))],
+                0.0,
             ),
             (
                 "a dip of a sliding window",

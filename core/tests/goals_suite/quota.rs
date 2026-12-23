@@ -30,6 +30,26 @@ async fn seed(o: &Client, account: &str, window: &str, samples: &[(f64, f64, Opt
     }
 }
 
+async fn samples(o: &Client, account: &str) -> i64 {
+    o.query_one(
+        "SELECT count(*) FROM public.quota_samples WHERE account = $1",
+        &[&account],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+/// Waits until the store holds `count` samples of `account`. The core stores a round's readings in one statement, so the
+/// others of that round are there too.
+async fn sampled(o: &Client, account: &str, count: i64) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while samples(o, account).await < count {
+        assert!(Instant::now() < deadline, "the core took no sample");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 async fn quota(core: &Core) -> Value {
     let answer = api_req(Method::GET, core, "/quota", Some(TOKEN), None)
         .send()
@@ -88,6 +108,8 @@ async fn the_quota_read_serves_each_windows_pace_from_the_stored_samples() {
         (last, 40.0, Some(100.0)),
     ];
     seed(&o, &short, "weekly", &young).await;
+    let two = [(at(1.0 / 6.0), 49.0, Some(78.0)), (last, 50.0, Some(78.0))];
+    seed(&o, &short, "monthly", &two).await;
 
     let resets =
         |hours| (DateTime::<Utc>::from(SystemTime::now()) + TimeDelta::hours(hours)).to_rfc3339();
@@ -99,7 +121,10 @@ async fn the_quota_read_serves_each_windows_pace_from_the_stored_samples() {
             {"name": "7 days · Fable", "used": 41, "resetsAt": resets(30)},
         ]},
         {"provider": "claude", "name": "spare", "windows": [{"name": "7 days", "used": 50}]},
-        {"provider": "codex", "name": "new", "windows": [{"name": "7 days", "used": 40, "resetsAt": resets(100)}]},
+        {"provider": "codex", "name": "new", "windows": [
+            {"name": "7 days", "used": 40, "resetsAt": resets(100)},
+            {"name": "30 days", "used": 50, "resetsAt": resets(78)},
+        ]},
     ]}));
     let core = Core::start(&db, &magpie);
     let view = quota(&core).await;
@@ -113,6 +138,7 @@ async fn the_quota_read_serves_each_windows_pace_from_the_stored_samples() {
     let week = &windows[0];
     close(&week["ratePerHour5h"], 5.0 / 5.0);
     close(&week["ratePerHour7d"], (30.0 + 25.0) / 168.0);
+    close(&week["spanHours5h"], 5.0);
     close(&week["spanHours7d"], 168.0);
     assert_eq!(
         (&week["runsOut5h"], &week["runsOut7d"]),
@@ -140,6 +166,9 @@ async fn the_quota_read_serves_each_windows_pace_from_the_stored_samples() {
         (&new["runsOut5h"], &new["runsOut7d"]),
         (&json!(false), &json!(true))
     );
+    let two = &service("OpenAI")["accounts"][0]["windows"][1];
+    close(&two["spanHours5h"], 1.0 / 6.0);
+    assert_eq!(two["runsOut5h"], true, "1 percent in 10 minutes");
 
     close(&claude["ratePerHour5h"], (1.0 + 0.0) / 2.0);
     close(&claude["ratePerHour7d"], 55.0 / 168.0 / 2.0);
@@ -167,44 +196,99 @@ async fn the_core_samples_every_window_and_keeps_fourteen_days() {
         {"provider": "claude", "name": "main", "windows": [
             {"name": "5 hours", "used": 12, "resetsAt": "2027-01-01T05:00:00Z"},
             {"name": "7 days", "remaining": 60},
+            {"name": "30 days", "used": 0, "notReadSince": "2026-01-01T05:00:00Z"},
+            {"name": "Told", "used": 0, "text": true},
+            {"name": "Free", "used": 0, "unlimited": true},
+        ]},
+        {"provider": "codex", "name": "ahead", "readAt": "2999-01-01T00:00:00Z", "windows": [
+            {"name": "7 days", "used": 50, "resetsAt": 1_798_779_600_000_000_000_i64},
         ]},
         {"provider": "openrouter", "name": "key", "kind": "balance", "windows": [{"name": "Total", "used": 9}]},
     ]}));
     let _core = Core::start(&db, &magpie);
-    let stored = async || -> Vec<(String, String, f64, Option<f64>)> {
-        o.query(
-            "SELECT account, window_key, percent, extract(epoch FROM resets_at)::float8
+    let main = account_id("claude", "main");
+    sampled(&o, &main, 1).await;
+    // The last column: whether the sample is dated at the core's own read.
+    let rows: Vec<(String, String, f64, Option<f64>, bool)> = o
+        .query(
+            "SELECT account, window_key, percent, extract(epoch FROM resets_at)::float8,
+                    at BETWEEN now() - interval '1 minute' AND now()
              FROM public.quota_samples ORDER BY percent",
             &[],
         )
         .await
         .unwrap()
         .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
-        .collect()
-    };
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut rows = stored().await;
-    while !rows.iter().any(|(account, ..)| account != "gone") {
-        assert!(
-            Instant::now() < deadline,
-            "the core took no sample: {rows:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        rows = stored().await;
-    }
-    let main = account_id("claude", "main");
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
+        .collect();
     assert_eq!(
         rows,
         [
-            ("gone".to_owned(), "weekly".to_owned(), 4.0, None),
+            ("gone".to_owned(), "weekly".to_owned(), 4.0, None, false),
             (
                 main.clone(),
                 "fiveHour".to_owned(),
                 12.0,
-                Some(1_798_779_600.0)
+                Some(1_798_779_600.0),
+                true
             ),
-            (main, "weekly".to_owned(), 40.0, None),
+            (main, "weekly".to_owned(), 40.0, None, true),
+            (
+                account_id("codex", "ahead"),
+                "weekly".to_owned(),
+                50.0,
+                None,
+                true
+            ),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_reading_the_gateway_keeps_is_one_sample_at_the_time_it_was_read() {
+    let db = db_init("quota_kept", &[]);
+    let o = owner(&db).await;
+    // Whole seconds, as the core stores them.
+    let now = DateTime::<Utc>::from(SystemTime::now()).timestamp();
+    let time = |hours: i64| {
+        let at = DateTime::from_timestamp(now, 0).unwrap() + TimeDelta::hours(hours);
+        at.to_rfc3339()
+    };
+    let [slid, kept, stand_in, new] =
+        ["slid", "kept", "stand-in", "new"].map(|name| account_id("claude", name));
+    // Three hours ago the gateway read 40 percent of these windows, to be reset two hours from now.
+    for account in [&slid, &kept, &stand_in] {
+        o.execute(
+            "INSERT INTO public.quota_samples (account, window_key, at, percent, resets_at)
+             VALUES ($1, 'weekly', $2::text::timestamptz, 40, $3::text::timestamptz)",
+            &[account, &time(-3), &time(2)],
+        )
+        .await
+        .unwrap();
+    }
+    let card = |name: &str, dated: &str, read: i64, used: i64, reset: i64| {
+        json!({"provider": "claude", "name": name, (dated): time(read), "windows": [
+            {"name": "7 days", "used": used, "resetsAt": time(reset)},
+        ]})
+    };
+    let magpie = Magpie::start(vec![]);
+    magpie.quotas(json!({"data": [
+        // Read again two hours later: the reset of a sliding window has moved as far as the clock.
+        card("slid", "readAt", -1, 38, 4),
+        card("kept", "readAt", -3, 40, 2),
+        card("stand-in", "asOf", -3, 40, 2),
+        card("new", "readAt", -3, 10, 2),
+    ]}));
+    // The newest sample is hours old, so the core reads at once.
+    let core = Core::start(&db, &magpie);
+    sampled(&o, &new, 1).await;
+    assert_eq!(
+        (samples(&o, &kept).await, samples(&o, &stand_in).await),
+        (1, 1),
+        "the gateway read each once"
+    );
+    let view = quota(&core).await;
+    let week = &view["quota"][0]["accounts"][0]["windows"][0];
+    close(&week["spanHours5h"], 2.0);
+    assert_eq!(week["ratePerHour5h"], 0.0, "a dip is no reset");
 }

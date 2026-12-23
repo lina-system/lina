@@ -458,7 +458,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The used percent of every account window and how fast it rises. The core stores a sample of each window about every 10 minutes for 14 days. A rate is measured between stored samples: it counts only rises above the highest percent since the last reset, and is null until two samples show it. */
+        /** @description The used percent of every account window and how fast it rises. The core reads what the gateway last read about every 10 minutes and keeps each new reading as a sample for 14 days, so samples come only as often as the gateway reads. A rate is measured between stored samples: it counts only rises above the highest percent since the last reset, and is null unless two samples show it and the last one lies within its 5 hours or 7 days. */
         get: operations["getQuota"];
         put?: never;
         post?: never;
@@ -1404,15 +1404,17 @@ export interface components {
             percent: number;
             /** @description Always null. Read ratePerHour5h and ratePerHour7d. */
             ratePerHour: number | null;
-            /** @description Percent per hour over the last 5 hours. */
+            /** @description Percent per hour over the last 5 hours, measured over the spanHours5h hours up to the last sample. */
             ratePerHour5h: number | null;
-            /** @description Percent per hour over the last 7 days. */
+            /** @description Percent per hour over the last 7 days, measured over the spanHours7d hours up to the last sample. */
             ratePerHour7d: number | null;
             resetAt: number | null;
-            /** @description Whether the window is used up before resetAt at the 5-hour rate. Null when the rate or the reset is not known. */
+            /** @description Whether the window is used up before resetAt at the 5-hour rate, which covers spanHours5h. True for a full window even when the rate is not known. Null when the reset is not known, or the rate of a window that is not full. */
             runsOut5h: boolean | null;
-            /** @description Whether the window is used up before resetAt at the 7-day rate. Null when the rate or the reset is not known. */
+            /** @description Whether the window is used up before resetAt at the 7-day rate, which covers spanHours7d. True for a full window even when the rate is not known. Null when the reset is not known, or the rate of a window that is not full. */
             runsOut7d: boolean | null;
+            /** @description The hours the samples behind ratePerHour5h really cover: under 5 while the history is shorter or the samples are far apart. A rate over a few minutes says little about the hours ahead. */
+            spanHours5h: number | null;
             /** @description The hours the samples behind ratePerHour7d really cover: under 168 while the history is shorter than 7 days. */
             spanHours7d: number | null;
             warn: boolean;

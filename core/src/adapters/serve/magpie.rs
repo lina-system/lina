@@ -41,6 +41,7 @@ const MAIN_WINDOW: [(&str, &str); 2] = [
     ("Cursor", "custom:Total"),
 ];
 const FIVE_HOURS: &str = "5 hours";
+/// What the gateway last read, however old: it asks no provider for this.
 const QUOTAS: &str = "/magpie/quotas?kept=1";
 /// A removed coding tool that older settings may still name (lina#973).
 const REMOVED_RUNNER: &str = "omo";
@@ -170,7 +171,8 @@ async fn quota(State(app): AppState, headers: HeaderMap) -> Res {
     Ok(tagged_stamped(&headers, fields))
 }
 
-/// Stores a sample of every account window each [`quota::EVERY`], the short ones the view keeps apart too.
+/// Reads what the gateway keeps each [`quota::EVERY`] and stores each new reading of every account window, the short ones
+/// the view keeps apart too.
 pub(super) async fn sampling_quota(app: Arc<App>) {
     let store = &app.services.store;
     let due = store
@@ -191,19 +193,27 @@ pub(super) async fn sampling_quota(app: Arc<App>) {
                 Vec::new()
             }
         };
+        let now = now();
         let readings: Vec<Reading> = accounts
             .iter()
             .flat_map(|account| {
-                account.windows.iter().map(|w| Reading {
-                    account: &account.id,
-                    window: &w.key,
-                    percent: w.percent,
-                    reset: w.reset,
-                })
+                // The gateway's clock may be ahead of this one.
+                let at = account.read_at.filter(|at| *at <= now).unwrap_or(now);
+                account
+                    .windows
+                    .iter()
+                    .filter(|w| !w.assumed)
+                    .map(move |w| Reading {
+                        account: &account.id,
+                        window: &w.key,
+                        at,
+                        percent: w.percent,
+                        reset: w.reset,
+                    })
             })
             .collect();
         if let Err(error) = store
-            .shared_quiet(async |tx| quota::record(tx, now(), &readings).await)
+            .shared_quiet(async |tx| quota::record(tx, now, &readings).await)
             .await
         {
             crate::store::report(&error);
@@ -230,6 +240,8 @@ struct Window {
     key: String,
     percent: f64,
     reset: Option<f64>,
+    /// The window has started again since the gateway last read it, so its 0 percent is no reading.
+    assumed: bool,
     /// A five-hour window stops a model but is never shown (lina#654): the view serves it apart from the others.
     short: bool,
 }
@@ -260,6 +272,7 @@ impl Window {
             "resetAt": self.reset, "ratePerHour": null, "warn": false,
             "ratePerHour5h": paces.five_hours.map(|p| p.per_hour),
             "ratePerHour7d": paces.seven_days.map(|p| p.per_hour),
+            "spanHours5h": paces.five_hours.map(|p| p.hours),
             "spanHours7d": paces.seven_days.map(|p| p.hours),
             "runsOut5h": runs_out(paces.five_hours), "runsOut7d": runs_out(paces.seven_days),
         })
@@ -270,6 +283,8 @@ struct Account {
     provider: String,
     id: String,
     plan: String,
+    /// When the gateway read the windows, if it says so.
+    read_at: Option<f64>,
     windows: Vec<Window>,
 }
 
@@ -313,7 +328,8 @@ fn account(card: &Value) -> Account {
                     .any(|p| p.trim().to_lowercase() == FIVE_HOURS),
             key,
             percent,
-            reset: reset_time(&w["resetsAt"]),
+            reset: unix_time(&w["resetsAt"]),
+            assumed: !w["notReadSince"].is_null(),
         });
     }
     windows.sort_by_key(|w| match w.key.as_str() {
@@ -328,6 +344,8 @@ fn account(card: &Value) -> Account {
             card["name"].as_str().unwrap_or_default()
         )),
         plan: nonempty(&card["plan"]).unwrap_or_default().to_owned(),
+        // An older reading served in place of a new one may be dated by `asOf` alone.
+        read_at: unix_time(&card["readAt"]).or_else(|| unix_time(&card["asOf"])),
         windows,
     }
 }
@@ -343,15 +361,14 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-fn reset_time(value: &Value) -> Option<f64> {
+fn unix_time(value: &Value) -> Option<f64> {
     match value {
         Value::Number(number) => {
             let n = number.as_f64()?;
-            if n > 1e11 {
-                Some(n / 1000.0)
-            } else {
-                (n > 0.0).then_some(n)
-            }
+            let seconds = if n > 1e11 { n / 1000.0 } else { n };
+            // The store refuses a time no calendar reaches, and with it every sample of the round.
+            let real = n > 0.0 && DateTime::from_timestamp(seconds as i64, 0).is_some();
+            real.then_some(seconds)
         }
         Value::String(time) => DateTime::parse_from_rfc3339(time)
             .ok()
@@ -986,10 +1003,12 @@ mod tests {
             provider: "openai".to_owned(),
             id: "acct".to_owned(),
             plan: "pro".to_owned(),
+            read_at: None,
             windows: vec![Window {
                 key: "weekly".to_owned(),
                 percent: 50.0,
                 reset,
+                assumed: false,
                 short: false,
             }],
         };
