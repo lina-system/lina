@@ -333,7 +333,7 @@ async fn the_app_cannot_call_the_functions_that_erase_or_read_without_checking_t
     for call in [
         "SELECT talk.erase_withheld(gen_random_uuid())",
         "SELECT memory.erase_withheld_sources('{1}', '{room}')",
-        "SELECT goals.erase_withheld_requests(gen_random_uuid(), '{room}')",
+        "SELECT goals.erase_withheld_requests(ARRAY[gen_random_uuid()], '{room}')",
         "SELECT talk.keep_from(1, 'room')",
         "SELECT talk.withhold_open_turns()",
         "SELECT * FROM memory.excluded_values('My room is 12.', 'person:other')",
