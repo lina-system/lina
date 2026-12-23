@@ -593,6 +593,79 @@ async fn routine_set_accepts_only_a_filename_and_keeps_the_previous_value_on_ref
 }
 
 #[tokio::test]
+async fn routine_set_refuses_an_unknown_state_or_a_blank_name_and_changes_nothing() {
+    let (db, owner, engine, model) = fixture("check_state").await;
+    let core = engine.core(&db, &model, &[]);
+    let set = |id: &str, args: Value| json!({"type":"tool_call", "id":id, "call":id, "tool":"routine_set", "arguments":args});
+    let named = |name: &str| json!({"name":name, "cron":"0 0 * * *", "zone":"UTC", "prompt":"Check for news."});
+    let refused = [
+        (
+            "active",
+            json!({"name":"watch", "state":"active", "prompt":"Changed."}),
+        ),
+        (
+            "upper",
+            json!({"name":"watch", "state":"ON", "prompt":"Changed."}),
+        ),
+        (
+            "paused",
+            json!({"name":"watch", "state":"paused", "prompt":"Changed."}),
+        ),
+        (
+            "type",
+            json!({"name":"watch", "state":false, "prompt":"Changed."}),
+        ),
+        ("empty", named("")),
+        ("blank", named(" \t")),
+    ];
+    let mut calls = vec![set("create", named("watch"))];
+    calls.extend(refused.iter().map(|(id, args)| set(id, args.clone())));
+    // Each turn replies: the core runs a turn once more for a message no reply followed (lina#599).
+    calls.push(answer_frame("tried", None, "Done."));
+    let words = format!("await:{}", Value::Array(calls));
+    let say = async |words: String| {
+        client()
+            .post(format!("{}/alpha/talk", core.agents))
+            .header("x-lina-token", TOKEN)
+            .json(&json!({"parts":[{"type":"text", "text":words}]}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+    };
+    say(words).await;
+    assert_eq!(engine.answer("create")["is_error"], false);
+    for (id, _) in &refused {
+        assert_eq!(engine.answer(id)["is_error"], true, "{id}");
+    }
+    let stored = async || {
+        scalar::<String>(
+            &owner,
+            "SELECT string_agg(name || '|' || state || '|' || prompt, ',') FROM public.routines",
+            &[],
+        )
+        .await
+    };
+    assert_eq!(stored().await, "watch|on|Check for news.");
+
+    // An update that leaves the state out keeps a paused routine paused.
+    // The core runs the calls of one turn at the same time, so each of these has its own.
+    for call in [
+        set("pause", json!({"name":"watch", "state":"off"})),
+        set("reword", json!({"name":"watch", "prompt":"Check again."})),
+    ] {
+        let reply = answer_frame(call["id"].as_str().unwrap(), None, "Done.");
+        say(format!("await:{}", json!([call, reply]))).await;
+    }
+    assert_eq!(engine.answer("reword")["is_error"], false);
+    assert_eq!(stored().await, "watch|off|Check again.");
+}
+
+#[tokio::test]
 async fn killing_the_core_stops_the_check_group_without_restarting_the_script() {
     use rustix::process::{Pid, test_kill_process};
     let (db, owner, engine, model) = fixture("check_kill").await;

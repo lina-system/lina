@@ -1,4 +1,4 @@
-"""scripts/ci/check_old_names.py: a name that gave way to a name of ARCHITECTURE.md fails when it comes back."""
+"""scripts/ci/check_old_names.py: a name that gave way to a name of ARCHITECTURE.md fails when it comes back, and so does a misused "channel"."""
 
 from __future__ import annotations
 
@@ -155,3 +155,65 @@ def test_a_listed_file_may_hold_only_the_kinds_it_is_listed_for(tmp_path: Path):
     proc = _check(tmp_path / "b", {"services/node/src/main.rs": moved + 'get("x-hermes-session-token")\n'})
     assert proc.returncode == 1
     assert "main.rs:2: old header name" in proc.stderr and "main.rs:1" not in proc.stderr
+
+
+@pytest.mark.parametrize(("path", "text", "line", "words"), [
+    ("docs/a.md", "# Push\n\nEvery notification channel obeys it.\n", 3, "notification channel"),
+    ("docs/a.md", "Send it once through a permitted channel.\n", 1, "channel."),
+    ("contracts/openapi/a.yaml", "get:\n  description: Rows for channel bridges.\n", 2, "channel bridges"),
+    ("contracts/openapi/a.yaml", "get: {description: 'Rows for channel bridges.', x: 1}\n", 1, "channel bridges"),
+    ("src/a.rs", "fn a() {}\n/// Kept until the release\n/// channel closes.\n", 3, "release channel"),
+    ("src/a.ts", "const a = 1; /* the event channel */\n", 1, "event channel"),
+    ("src/a.py", "a = 1  # the event channel\n", 1, "event channel"),
+    ("storage/postgres/migrations/0380_a.sql", "-- The event channel.\n", 1, "event channel"),
+    # A backtick in a fence hides nothing after it, nor does an open one past its paragraph.
+    ("docs/a.md", "```sh\necho `date`\n```\n\nThe event channel.\n\n```sh\nls\n```\n", 5, "event channel"),
+    ("docs/a.md", "An open ` mark.\n\nThe event channel and `code`.\n", 3, "event channel"),
+    ("contracts/openapi/a.yaml", "- description: Events\n    of the channel\n  name: channel\n", 2, "channel"),
+    # The domain's own files hold the bare word, not a known misuse.
+    ("docs/core/channels.md", "The channel bridges read it.\n", 1, "channel bridges"),
+])
+def test_channel_for_something_else_fails(tmp_path: Path, path: str, text: str, line: int, words: str):
+    proc = _check(tmp_path, {path: text})
+    assert proc.returncode == 1, proc.stderr
+    assert f"{path}:{line}: misused word {words!r}" in proc.stderr
+    assert proc.stderr.count(": misused word ") == 1, proc.stderr
+
+
+def test_channel_for_an_outside_messenger_passes(tmp_path: Path):
+    proc = _check(tmp_path, {
+        "docs/a.md": "A channel message from a Slack channel. The `channels` domain, `memory.channel_passes` and "
+                     "[it](core/channels.md) or [there](ci.md#the-word-channel). Delivery to public channels asks first.\n",
+        "docs/core/channels.md": "Each channel has rooms.\n",
+        "contracts/openapi/a.yaml": "  /channels/intake:\n    description: Intake of channel messages.\n    channel: {type: string}\n",
+        "src/a.rs": "// Runs one pass of each channel reader.\n",
+    })
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_channel_in_code_is_not_prose(tmp_path: Path):
+    proc = _check(tmp_path, {
+        "src/a.rs": 'let (tx, rx) = oneshot::channel(); let url = "https://x/ // the event channel"; // ChannelReader\n',
+        "src/a.ts": "const channel = `// the event channel`;\n",
+    })
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_channel_in_a_fence_or_an_api_schema_is_not_prose(tmp_path: Path):
+    proc = _check(tmp_path, {
+        "docs/a.md": "```rust\nlet channel = `x`;\n```\n\n- ~~~\n  the event channel\n  ~~~\n\n``a ` channel``\n",
+        "contracts/openapi/a.yaml": "a: {title: {type: string, enum: [channel, mail]}}\n"
+                                    "title:\n  type: object\n  properties:\n    channel: {type: string}\n",
+    })
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_a_listed_exception_may_use_channel_otherwise(tmp_path: Path):
+    text = "The event channel.\n"
+    proc = _check(tmp_path, {
+        "agent-runtime/docs/a.md": text,
+        "CHANGELOG.md": text,
+        "docs/ARCHITECTURE.md": text,
+        "storage/postgres/migrations/0379_a.sql": "-- " + text,
+    })
+    assert proc.returncode == 0, proc.stderr
