@@ -153,6 +153,11 @@ test("unsaved text outside a conversation holds the reload", async ({ page }) =>
   await task.fill("적던 할 일");
   const before = await running(page);
   await offerNewBuild(page, deploy);
+  // The offer stays until it is pressed, so it must leave the menu free.
+  await expect.poll(async () => {
+    const [offer, menu] = [await page.getByTestId("update-offer").boundingBox(), await page.locator(".app-sidebar").boundingBox()];
+    return offer!.y + offer!.height <= menu!.y || offer!.x >= menu!.x + menu!.width;
+  }).toBe(true);
   await press(page);
   await expect(page.getByTestId("toast")).toHaveText("저장하지 않은 글 있음");
   await expect(task).toHaveValue("적던 할 일");

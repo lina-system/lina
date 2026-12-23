@@ -211,6 +211,7 @@ button:disabled { cursor: default; }
 .stack ~ .toast-slot { bottom: calc(var(--phone-end) + 12px); }
 :has(.talk-controls) > .toast-slot:has(.update-offer) { bottom: calc(var(--chat-controls-height, 0px) + 44px + var(--safe-bottom)); }
 .stack:has(.talk-controls) ~ .toast-slot:has(.update-offer) { bottom: calc(var(--chat-controls-height, 0px) + 20px + var(--phone-end)); }
+.stack:has(> .app-sidebar[data-mode=bar]) ~ .toast-slot:has(.update-offer) { bottom: var(--scroll-end); }
 .toast { display: flex; align-items: center; gap: 14px; padding: 10px 16px; border-radius: var(--r-box); background: var(--toast-bg); color: var(--on-toast); box-shadow: var(--shadow-float); pointer-events: auto; animation: pop var(--motion-enter); }
 .toast-undo { color: var(--toast-action); font-weight: var(--w-strong); }
 .note, .bell { position: relative; }
