@@ -281,6 +281,25 @@ test("a scroll just before a new version is drawn keeps the place it reached", a
 });
 
 for (const [width, place] of [[1280, "talk/ag-1/reports"], [1280, "reports"], [390, "talk/ag-1/reports"]] as const) {
+  test(`${width}: an image drawn between a scroll and its event in ${place} keeps the place the scroll reached`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openCore(page, `#/${place}/${REPORT_IDS.long}`);
+    await expect(byId(page, "report-lead")).toBeVisible();
+    await expect(page.locator(".report-diagram[aria-busy], .report-image.is-loading")).toHaveCount(0);
+    await readHeading(page);
+    await heading(page).evaluate((el) => {
+      let scroller = el.parentElement!;
+      while (!/auto|scroll/.test(getComputedStyle(scroller).overflowY) || scroller.scrollHeight <= scroller.clientHeight) scroller = scroller.parentElement!;
+      const above = el.closest(".report")!.querySelector<HTMLElement>(".report-figure")!;
+      scroller.scrollTop -= 40;
+      above.style.minHeight = `${above.offsetHeight + 220}px`;
+    });
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    expect(Math.abs((await readingGap(page)) - 48)).toBeLessThanOrEqual(2);
+  });
+}
+
+for (const [width, place] of [[1280, "talk/ag-1/reports"], [1280, "reports"], [390, "talk/ag-1/reports"]] as const) {
   test(`${width}: a new version of the report in ${place} keeps the block being read, whatever it adds above`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     const core = await openCore(page, `#/${place}/${REPORT_IDS.long}`);
