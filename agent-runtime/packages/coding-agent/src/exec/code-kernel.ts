@@ -12,7 +12,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { OutputSink, OutputSummary } from "../tools/streaming-output";
 import { quotePosixArgv } from "../utils/shell-quote";
-import { type BashResult, executeBash } from "./bash-executor";
+import { type BashResult, drainAbortedShells, executeBash } from "./bash-executor";
 import javascriptKernel from "./code-kernel.js.txt" with { type: "text" };
 import pythonKernel from "./code-kernel.py" with { type: "text" };
 
@@ -259,11 +259,14 @@ class KernelProcess {
 	end(why: string): void {
 		this.ending ??= why;
 		this.#abort.abort();
-		this.#killGroup();
 	}
 
+	/**
+	 * Ends what is left in the group of a kernel that ended by itself. An aborted one is the shell's to end: it finds the
+	 * children that left the group through their parent, so the kernel must not die before the shell has looked.
+	 */
 	#killGroup(): void {
-		if (this.#pid === undefined) return;
+		if (this.#pid === undefined || this.#abort.signal.aborted) return;
 		try {
 			process.kill(-this.#pid, "SIGKILL");
 		} catch {
@@ -385,11 +388,15 @@ export class CodeKernels {
 		return this.#generations[language];
 	}
 
-	/** Ends every kernel and cell; nothing they started stays. */
-	dispose(): void {
+	/** Ends every kernel and cell. Settles once the shell has ended what they started: the engine must not exit before. */
+	async dispose(): Promise<void> {
 		this.#disposed = true;
-		for (const { process } of this.#processes.values()) process.end("the session ended");
+		const open = [...this.#processes.values()];
+		for (const { process } of open) process.end("the session ended");
 		for (const cell of this.#cells) if (cell.execution === "queued") void this.cancel(cell);
+		if (open.length === 0) return;
+		await Promise.all(open.map(({ gone }) => gone));
+		await drainAbortedShells(this.#host.place().sessionId);
 	}
 
 	#on(language: KernelLanguage): KernelCell[] {

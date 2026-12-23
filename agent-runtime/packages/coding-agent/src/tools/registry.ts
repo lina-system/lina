@@ -478,7 +478,7 @@ export interface ToolSession {
 	 */
 	queueServiceNotify?(entry: AsyncNotifyEntry): void;
 	/** Register cleanup that runs when this session is disposed; returns a handle that removes the cleanup. */
-	registerDisposeCallback?(callback: () => void): (() => void) | void;
+	registerDisposeCallback?(callback: () => void | Promise<void>): (() => void) | void;
 	/** Register cleanup that runs when this ToolSession adopts a different session ID. */
 	registerSessionChangeCallback?(callback: () => void): (() => void) | void;
 	getPlanModeState?: () => { enabled?: boolean; planFilePath?: string } | undefined;

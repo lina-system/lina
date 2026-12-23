@@ -331,7 +331,6 @@ export class Engine {
 		setCommandRunGuard(signal => guard.enterCommand(signal));
 		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
 		let session: AgentSession;
-		let engine: Engine;
 		const subagentEvents = new EventBus(),
 			gate = new SubagentGate(open.subagents),
 			boundToolResult = resultBound(open.result_max);
@@ -430,7 +429,7 @@ export class Engine {
 			throw error;
 		}
 		session.agent.setSteerSkipsWaitingCalls(true);
-		engine = new Engine(
+		const engine = new Engine(
 			session,
 			results,
 			verdicts,

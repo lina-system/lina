@@ -249,7 +249,8 @@ test("a kernel that crashes loses its cells, and the next cell starts a new gene
 	const engine = await h.open(await makeLayout(), { code_kernel });
 	const [crashed, next] = await turn(
 		engine,
-		cell("python", "import os\nprint('last words')\nos.kill(os.getpid(), 11)"),
+		// Raised in the cell's own thread: a signal to the process may end it only after the cell has reported itself done.
+		cell("python", "import signal\nprint('last words')\nsignal.raise_signal(signal.SIGSEGV)"),
 		cell("python", "1"),
 	);
 	expect(crashed).toMatchObject({ isError: true, details: { cells: [{ execution: "lost", generation: 1 }] } });
