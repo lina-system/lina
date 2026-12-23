@@ -315,9 +315,9 @@ END $$;
 REVOKE ALL ON FUNCTION capture.record_coverage(uuid, timestamptz, timestamptz, text, text, timestamptz, timestamptz, bigint, bigint, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION capture.record_coverage(uuid, timestamptz, timestamptz, text, text, timestamptz, timestamptz, bigint, bigint, timestamptz) TO lina_app;
 
--- The originals to count: the newest revision of each event, so an edit never counts twice. An outside summary kept
--- before LINA's own read of the same screen arrived drops out here, so the order of arrival never counts one screen
--- twice.
+-- The originals to count: the revision of each event that arrived last, so an edit never counts twice. An outside
+-- summary kept before LINA's own read of the same screen arrived drops out here, so the order of arrival never counts
+-- one screen twice.
 CREATE VIEW capture.counted_originals WITH (security_invoker = true) AS
 SELECT o.original_id, o.source_id, o.holder, o.native_event_id, o.revision, o.observed_at, o.observed_until,
     o.received_at, o.grade, o.payload_sha256, o.fields

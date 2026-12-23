@@ -771,7 +771,30 @@ async fn an_outside_import_switched_off_while_its_program_runs_keeps_nothing_and
             [(0, State::Blocked)],
             "{name}: the source was on for the whole pass"
         );
+        let latest = listed(&store, outside::INSTANCE).await.latest.unwrap();
+        assert_eq!(latest.blocked.as_deref(), Some("switched_off"));
     }
+}
+
+#[tokio::test]
+async fn an_outside_pass_reads_as_off_only_for_the_time_its_source_was_off() {
+    let (_db, store, _owner) = open("capture_part_off").await;
+    let missing = Path::new("/nonexistent/summaries");
+    let pass = async |since: i64, now: i64| {
+        let import = outside::import(&store, missing, LIMIT, "core", at(since), at(now)).await;
+        assert_eq!(import.unwrap(), Import::Off);
+    };
+    // The pass that registers the source.
+    pass(-10, 0).await;
+    switch_outside(&store, true, 0).await;
+    switch_outside(&store, false, 5).await;
+    pass(0, 10).await;
+    pass(10, 20).await;
+    let source = listed(&store, outside::INSTANCE).await.source;
+    assert_eq!(
+        told(&store, &source, -10, 20).await.0,
+        [(-10, State::Off), (0, State::Blocked), (5, State::Off)]
+    );
 }
 
 #[tokio::test]

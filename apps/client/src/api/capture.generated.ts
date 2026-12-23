@@ -104,7 +104,10 @@ export interface components {
         CoverageReport: {
             /** @description Why a switched-on source could not collect, such as grant_revoked or provider_blocked. */
             blocked?: string | null;
-            /** @default 0 */
+            /**
+             * @description A stream adds the items answered `off` since its last report.
+             * @default 0
+             */
             dropped: number;
             /** Format: date-time */
             from: string;
@@ -253,7 +256,7 @@ export interface components {
             sources: components["schemas"]["ListedSource"][];
         };
         /**
-         * @description `not_recorded`: no report covers the time. `stalled`: the process was alive but its reads or the extraction behind them stood still. `blocked`: a grant or a provider refused, named in `reason`. `covered`: reads came through, whether or not there was something to keep.
+         * @description `not_recorded`: no report covers the time. `stalled`: the process was alive but its reads or the extraction behind them stood still. `blocked`: the source could not collect, for the cause in `reason`, such as a refused grant, a failed program or `switched_off`. `covered`: reads came through, whether or not there was something to keep.
          * @enum {string}
          */
         State: "not_recorded" | "off" | "blocked" | "stalled" | "covered";

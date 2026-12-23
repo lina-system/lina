@@ -9,10 +9,10 @@ use regex::{Captures, Regex};
 use super::SECRET;
 
 /// In one run, in fours, or as 4-6-5. One separator throughout, so two phone numbers side by side are not a card. No
-/// card starts with 20 or 21, so a row of years is not one either.
+/// card starts with 20 or 21, so a row of years is not one either. A Korean card for domestic use starts with 9.
 static CARD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?-u:\b)(?:(?:2[2-7]|[3-6]\d)\d{14}|3[47]\d{13}|(?:2[2-7]|[3-6]\d)\d{2}(?:(?: \d{4}){3}|(?:-\d{4}){3})|3[47]\d{2}(?: \d{6} \d{5}|-\d{6}-\d{5}))(?-u:\b)",
+        r"(?-u:\b)(?:(?:2[2-7]|[3-689]\d)\d{14}|3[47]\d{13}|(?:2[2-7]|[3-689]\d)\d{2}(?:(?: \d{4}){3}|(?:-\d{4}){3})|3[47]\d{2}(?: \d{6} \d{5}|-\d{6}-\d{5}))(?-u:\b)",
     )
     .unwrap()
 });
@@ -159,6 +159,7 @@ mod tests {
             ("Paid with 4111 1111 1111 1111 today", "Paid with {S} today"),
             ("카드4111-1111-1111-1111로 결제", "카드{S}로 결제"),
             ("5555555555554444", "{S}"),
+            ("9410-1234-5678-9010 일시불", "{S} 일시불"),
             ("Amex 3782 822463 10005.", "Amex {S}."),
             ("계좌번호: 110-234-567890 김하나", "계좌번호: {S} 김하나"),
             ("신한 110-234-567890 으로 보내줘", "신한 {S} 으로 보내줘"),

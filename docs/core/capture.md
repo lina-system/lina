@@ -70,7 +70,7 @@ The mask looks for the common forms of passwords and credentials, card numbers, 
 - a resident registration number with neither a hyphen nor a label, and the national ID numbers of countries other than Korea and the US
 - a password nothing marks as one, and any number spoken as words
 
-The mask can also hide too much. In a row of four or more four-digit numbers, four in sequence can pass a card's check digit by chance and are then masked for good. Years from 2000 to 2199 cannot.
+The mask can also hide too much. In a row of four or more four-digit numbers, four in sequence can pass a card's check digit by chance and are then masked for good. A row of only years from 2000 to 2199 does not.
 
 | Outcome | When |
 | --- | --- |
@@ -100,7 +100,7 @@ The state of a time is computed from the interval that covers it and is never st
 | --- | --- |
 | `not_recorded` | No interval covers the time, as when the machine slept or the reader did not run |
 | `off` | An interval covers the time, and the switch was off, by the switch history or by the report |
-| `blocked` | A grant or a provider refused, named in `reason` |
+| `blocked` | The source could not collect, for the cause in `reason`, such as a refused grant, a failed program or `switched_off` |
 | `stalled` | The process reported, but its last good read or its oldest waiting observation is older than `stall_after_seconds` |
 | `covered` | Reads came through. With nothing kept and nothing dropped, the time was quiet. |
 
@@ -116,12 +116,12 @@ While it is on, every ten minutes the core runs `<program> <from> <until>` with 
 {"id": "summary-1", "from": "2026-12-01T09:00:00Z", "until": "2026-12-01T09:10:00Z", "text": "Wrote a letter.", "title": "Editor"}
 ```
 
-- `title` is optional. No output means there was nothing to read. An exit code other than 0, a line that breaks this shape, more than 4 MiB, or a run of more than 30 seconds keeps nothing, and the pass is recorded as `blocked`.
+- `title` is optional. No output means there was nothing to read. An exit code other than 0, a line that breaks this shape, more than 4 MiB, or a run of more than 30 seconds keeps nothing, and the pass is recorded as `blocked`. So is each later pass that gets the same broken output.
 - A summary the writer refuses, such as one with blank text or one that ends before it begins, is left out and counted as dropped, and the rest of the pass is kept. Each pass that reads it again counts it again.
 - The program gets `HOME` and `PATH` and no other variable of the core.
-- Each pass asks again for the hour before the last good read, because a summary is written after the time it covers. It never asks for time before the owner last switched the source on, and it leaves out a summary that began before that. If the owner switches it while the program runs, the pass keeps nothing and is recorded as `blocked` with the reason `switched_off`. The switch history still shows the part that was off as `off`.
+- Each pass asks again for the hour before the last good read, because a summary is written after the time it covers. It never asks for time before the owner last switched the source on, and it leaves out a summary that began before that. A pass that finds the source switched off, or switched while the program ran, keeps nothing. It is recorded as `blocked` with the reason `switched_off`, and the switch history shows the part that was off as `off`. When the owner switched the source on since the last pass, the time before that is `not_recorded`.
 - **No screen counts twice.** Once a source that observes `screen` has read, a summary that ends after that first read is `cut`. One that was kept before LINA's read arrived leaves `capture.counted_originals`. So does an earlier version of a summary the tool changed.
-- **The import ends when LINA reads the screen.** The next pass switches the source off and no longer runs the program. That pass is recorded as `blocked` with the reason `switched_off`, and the passes after it as `off`. Expiry of the screen originals does not bring it back.
+- **The import ends when LINA reads the screen.** The next pass switches the source off and no longer runs the program. The time since the pass before reads `blocked` with the reason `switched_off` if the source was on, and from then on the source reads `off`. Expiry of the screen originals does not bring it back.
 - Forgetting these records in LINA does not delete that tool's own copy. The source's description says so.
 
 ## Which domain keeps an original

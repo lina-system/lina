@@ -65,11 +65,11 @@ enum Next {
     Stop(Import),
 }
 
-fn report(since: DateTime<Utc>, now: DateTime<Utc>, switch: Switch) -> Report {
+fn report(since: DateTime<Utc>, now: DateTime<Utc>) -> Report {
     Report {
         from: rfc3339(since),
         until: rfc3339(now),
-        switch,
+        switch: Switch::On,
         blocked: None,
         last_read_at: None,
         oldest_pending_at: None,
@@ -104,20 +104,16 @@ fn is_off(source: &Source, now: DateTime<Utc>) -> bool {
     !source.enabled || source.switched_at >= now
 }
 
-/// Records a pass that did not collect. Only the switch history knows which part of it was off.
+/// Records a pass that did not collect. The switch history puts `off` over the part of it that was off.
 async fn record_off(
     tx: &Transaction<'_>,
     source: &Source,
     since: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Result<(), CaptureError> {
-    let given = if !source.enabled && source.switched_at <= since {
-        report(since, now, Switch::Off)
-    } else {
-        Report {
-            blocked: Some("switched_off".to_owned()),
-            ..report(since, now, Switch::On)
-        }
+    let given = Report {
+        blocked: Some("switched_off".to_owned()),
+        ..report(since, now)
     };
     let checked = coverage::check(source, &given, now)?;
     coverage::record(tx, source, &checked).await?;
@@ -151,7 +147,7 @@ async fn keep(
             let pass = Report {
                 last_read_at: Some(rfc3339(now)),
                 dropped: (read - items.len()) as u32,
-                ..report(since, now, Switch::On)
+                ..report(since, now)
             };
             let (kept, _) = writer::periodic(tx, source, &items, &pass, now).await?;
             return Ok(Import::Read(kept));
@@ -160,7 +156,7 @@ async fn keep(
     };
     let failed = Report {
         blocked: Some(code.to_owned()),
-        ..report(since, now, Switch::On)
+        ..report(since, now)
     };
     writer::periodic(tx, source, &[], &failed, now).await?;
     Ok(Import::Failed(code))
