@@ -149,6 +149,40 @@ describe("a list and its form", () => {
   });
 });
 
+describe("a form field that points to files", () => {
+  test("one file and several are chosen by name, a file that is gone is not offered, and the save sends their ids", async () => {
+    const notes = COMPARE.sources.notes as Extract<ViewDefinition["sources"][string], { kind: "records" }>;
+    const def: ViewDefinition = {
+      ...COMPARE,
+      sources: { ...COMPARE.sources, notes: { ...notes, fields: { ...notes.fields, against: { type: "items", of: "mixes" } } } },
+      layout: [...COMPARE.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)), { id: "new_note", kind: "input", source: "notes", fields: [{ key: "item", label: "Mix" }, { key: "against", label: "Against" }] }],
+    };
+    const core = new SyntheticViews().put(def, VIEW_EXAMPLE_DATA);
+    await open(def, host(core));
+    const form = within(part("new_note")), mix = form.getByRole<HTMLSelectElement>("combobox", { name: "Mix" }), against = within(form.getByRole("group", { name: "Against" }));
+    expect([...mix.options].map((o) => [o.textContent, o.disabled])).toEqual([["", false], ["mix-a", false], ["mix-b", false], ["mix-c", true]]);
+    fireEvent.change(mix, { target: { value: "f_a1" } });
+    for (const name of ["mix-a", "mix-b"]) fireEvent.click(against.getByRole("checkbox", { name }));
+    fireEvent.click(against.getByRole("checkbox", { name: "mix-a" }));
+    fireEvent.click(form.getByRole("button", { name: VIEW_WORD.add }));
+    await waitFor(() => expect(core.edits).toHaveLength(1));
+    expect(core.edits[0].change).toEqual({ add: { values: { item: "f_a1", against: ["f_b2"] } } });
+  });
+
+  test("a view that hides its files' names offers them by number", async () => {
+    const notes = COMPARE.sources.notes as Extract<ViewDefinition["sources"][string], { kind: "records" }>;
+    const def: ViewDefinition = {
+      ...COMPARE,
+      sources: { ...COMPARE.sources, notes: { ...notes, fields: { ...notes.fields, against: { type: "items", of: "mixes" } } } },
+      layout: [...COMPARE.layout, { id: "new_note", kind: "input", source: "notes", fields: [{ key: "item", label: "Mix" }, { key: "against", label: "Against" }] }],
+    };
+    await open(def, host(new SyntheticViews().put(def, VIEW_EXAMPLE_DATA)));
+    const form = within(part("new_note"));
+    expect([...form.getByRole<HTMLSelectElement>("combobox", { name: "Mix" }).options].map((o) => o.textContent)).toEqual(["", "1", "2", "3"]);
+    expect(within(form.getByRole("group", { name: "Against" })).getAllByRole("checkbox").map((box) => box.closest("label")!.textContent)).toEqual(["1", "2", "3"]);
+  });
+});
+
 describe("audio takes", () => {
   test("takes are listed with who changed them when names show, and a view that hides names lists nothing", async () => {
     const shown = { ...COMPARE, layout: COMPARE.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)) };

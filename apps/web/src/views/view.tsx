@@ -16,7 +16,7 @@ import { Sharing, type Agent } from "./view-sharing";
 import "../ui/list-filters.css";
 import { SEP, VIEW_WORD, W } from "../../../client/src/words";
 import {
-  choiceShape, confirmed, SINGLE_RECORD, fieldOf, hiddenSources, itemLabel, linkField, optionOf, partState, rowsOf, shown,
+  choiceShape, confirmed, SINGLE_RECORD, fieldOf, hiddenSources, itemLabel, linkField, optionOf, partState, rowsOf, shown, usable,
   type DeskRef, type EditRefusal, type LayoutPart, type PartState, type Row, type SourceData, type ViewChange, type ViewDefinition, type ViewEdit, type ViewIO, type ViewRead,
 } from "../../../client/src/views/view-model";
 
@@ -315,7 +315,7 @@ function Fields({ part, source, slot, readOnly, ctx, extra }: { part: LayoutPart
     e.preventDefault();
     if (!Object.values(values).some((v) => v.trim())) return focusFirst(e.currentTarget as HTMLFormElement);
     const typed: Record<string, unknown> = {};
-    for (const { key } of fields) { const f = fieldOf(ctx.def, source, key), v = values[key]; if (v === undefined || v === "") continue; typed[key] = f?.type === "number" ? Number(v) : f?.type === "bool" ? v === "true" : v; }
+    for (const { key } of fields) { const f = fieldOf(ctx.def, source, key), v = values[key]; if (v === undefined || v === "") continue; typed[key] = f?.type === "number" ? Number(v) : f?.type === "bool" ? v === "true" : f?.type === "items" ? v.split("\n") : v; }
     // What was typed while the save was on its way was not sent: only the values sent are cleared once saved.
     const sent = ctx.draft(slot);
     if (await ctx.edit(part, slot, source, { add: { values: { ...extra, ...typed } } }, ctx.view.sources[source]) && ctx.draft(slot) === sent) ctx.setDraft(slot, null);
@@ -324,9 +324,16 @@ function Fields({ part, source, slot, readOnly, ctx, extra }: { part: LayoutPart
     <form class="view-input" onSubmit={(e) => void submit(e)}>
       {fields.map(({ key, label: name }) => {
         const f = fieldOf(ctx.def, source, key), set = (v: string) => ctx.setDraft(slot, { ...values, [key]: v }, ctx.view.sources[source]?.version), value = values[key] ?? "";
+        const of = f?.of ?? "", files = rowsOf(ctx.view.sources[of]), picked = value ? value.split("\n") : [];
+        if (f?.type === "items") return (
+          <fieldset key={key} class="view-field view-files" disabled={readOnly}><legend>{name}</legend>
+            {files.map((it) => <label key={it.id}><input type="checkbox" name={key} value={it.id} checked={picked.includes(it.id)} disabled={!usable(it)} onChange={(e) => set((e.currentTarget.checked ? [...picked, it.id] : picked.filter((id) => id !== it.id)).join("\n"))} />{label(ctx, of, it)}</label>)}
+          </fieldset>
+        );
         return (
           <label key={key} class="view-field"><span>{name}</span>
             {f?.type === "choice" ? <select name={key} value={value} disabled={readOnly} onChange={(e) => set(e.currentTarget.value)}><option value="" />{f.options?.map(optionOf).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
+              : f?.type === "item" ? <select name={key} value={value} disabled={readOnly} onChange={(e) => set(e.currentTarget.value)}><option value="" />{files.map((it) => <option key={it.id} value={it.id} disabled={!usable(it)}>{label(ctx, of, it)}</option>)}</select>
               : f?.type === "bool" ? <input type="checkbox" name={key} checked={value === "true"} disabled={readOnly} onChange={(e) => set(String(e.currentTarget.checked))} />
               : f?.type === "number" ? <input type="number" name={key} value={value} disabled={readOnly} onInput={(e) => set(e.currentTarget.value)} />
               : f?.type === "date" ? <input type="date" name={key} value={value} disabled={readOnly} onInput={(e) => set(e.currentTarget.value)} />

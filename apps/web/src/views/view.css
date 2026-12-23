@@ -45,6 +45,12 @@
 .view-field select { appearance: none; padding-right: 28px; background: var(--select-arrow), var(--raised); }
 .view-input .view-field:has(> input[type="checkbox"]) { flex: none; }
 .view-field input[type="checkbox"] { width: 20px; height: 20px; margin: 12px 0; accent-color: var(--accent); }
+.view-files { margin: 0; padding: 0; border: 0; }
+.view-input .view-files { flex-basis: 100%; max-width: none; }
+.view-files legend { padding: 0; }
+.view-files label { display: flex; align-items: center; gap: 10px; min-height: var(--touch-min); font-weight: var(--w-regular); overflow-wrap: anywhere; }
+.view-files label:has(> :disabled) { color: var(--label-2); }
+.view-files input[type="checkbox"] { flex: none; margin: 0; }
 .view-button { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 8px; justify-self: start; min-height: var(--control); padding: 0 var(--inset); border-radius: var(--r-block); background: var(--accent-fill); box-shadow: 0 1px 2px color-mix(in srgb, var(--accent-fill) 28%, transparent); color: var(--on-accent); font-size: var(--t-label); line-height: var(--lh-label); font-weight: var(--w-strong); }
 .view-button:disabled { background: var(--fill); box-shadow: none; color: var(--label-2); }
 .view-button.is-quiet { border: var(--line) solid var(--separator); background: var(--raised); box-shadow: var(--lift); color: var(--label); }
