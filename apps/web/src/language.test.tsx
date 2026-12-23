@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { W } from "../../client/src/words";
 import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
 import { navigate } from "./router";
-import { openApp, typeText } from "./test/helpers";
+import { openApp, openGate, typeText } from "./test/helpers";
 
 const KEY = "lina-app:language", DRAFT = "쓰던 말";
 afterEach(async () => {
@@ -46,6 +46,18 @@ test("a setting that lost to another window's save holds the change back and is 
   await waitFor(() => expect(group.getByText(W.updateSetting)).toBeTruthy());
   expect(localStorage.getItem(KEY)).toBeNull();
   expect(view.getByTestId("settings-conflict").textContent).toContain("모래톱");
+});
+
+test("a setting that waits between its write and the next read holds the change back", async () => {
+  const source = makeSrc(), view = await openApp("#/settings/devices", { source }), again = openGate(), read = source.read.bind(source);
+  vi.spyOn(source, "read").mockImplementation((async (route: Parameters<typeof read>[0], id?: string) => { if (route === "settings") await again.promise; return read(route, id); }) as typeof source.read);
+  fireEvent.click(await view.findByRole("switch", { name: "모래톱 켜기" }));
+  await waitFor(() => expect([source.settingsWrites.length, view.store.writing]).toEqual([1, 0]));
+  await go("language");
+  const group = await choose(view, "English");
+  await waitFor(() => expect(group.getByText(W.updateBusy)).toBeTruthy());
+  expect(localStorage.getItem(KEY)).toBeNull();
+  await act(async () => again.open());
 });
 
 test("a browser that cannot keep the choice says so and stays as it is", async () => {
