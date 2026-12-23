@@ -246,14 +246,17 @@ async fn a_feed_gives_dates_to_entries_and_each_is_a_range_of_its_source() {
 async fn a_date_the_store_cannot_hold_costs_neither_the_entry_nor_the_read() {
     let c = TurnCtx::new("source_odd_dates").await;
     let dates = [
-        ("2026-06-01T00:00:00+23:00", Some("2026-06-01")),
-        ("+99999-06-01", None),
-        ("15 Jun 99999 12:00:00 GMT", None),
-        ("-999-01-01", None),
-        ("Mon, 15 Jun 2026 09:00:00 KST", Some("2026-06-15")),
+        ("2026-06-01T00:00:00+23:00", Some("2026-06-01"), false),
+        ("+99999-06-01", None, false),
+        ("15 Jun 99999 12:00:00 GMT", None, false),
+        ("-999-01-01", None, false),
+        ("00- 01- 01", None, false),
+        ("000-01- 01", None, false),
+        ("2016-12-31T23:59:60.999999999Z", Some("2016-12-31"), true),
+        ("Mon, 15 Jun 2026 09:00:00 KST", Some("2026-06-15"), false),
     ];
     let (mut text, mut entries) = (String::new(), Vec::new());
-    for (n, (date, _)) in dates.iter().enumerate() {
+    for (n, (date, ..)) in dates.iter().enumerate() {
         let start = text.chars().count();
         text += &format!("## Item {n}\nPublished: {date}");
         entries.push(json!({"key": n.to_string(), "title": format!("Item {n}"), "published": date, "updated": date,
@@ -271,8 +274,8 @@ async fn a_date_the_store_cannot_hold_costs_neither_the_entry_nor_the_read() {
     c.settled(1).await;
 
     let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
-    let kept = "SELECT jsonb_build_array(published_on, published_at, updated_at) FROM memory.source_entries ORDER BY n";
-    let expected = dates.map(|(_, day)| json!([day, null, null]));
+    let kept = "SELECT jsonb_build_array(published_on, published_at IS NOT NULL, updated_at IS NOT NULL) FROM memory.source_entries ORDER BY n";
+    let expected = dates.map(|(_, day, time)| json!([day, time, time]));
     assert_eq!(rows(&store, kept).await, expected);
     let pages =
         "SELECT jsonb_build_array(origin, published_on) FROM memory.sources ORDER BY origin";
@@ -289,10 +292,39 @@ async fn a_date_the_store_cannot_hold_costs_neither_the_entry_nor_the_read() {
 }
 
 #[tokio::test]
-async fn an_entrys_title_keeps_nothing_its_text_hides() {
-    let c = TurnCtx::new("source_title_mask").await;
-    let title = "-----BEGIN PRIVATE KEY----- aW52ZW50ZWQ";
-    let text = format!("## {title}\n\n> aW52ZW50ZWQ= -----END PRIVATE KEY-----");
+async fn a_page_with_a_date_the_store_cannot_hold_is_kept_without_it() {
+    let c = TurnCtx::new("source_odd_page_dates").await;
+    let front = "---\npublished: \"000-01- 01\"\n---\n\nA page.";
+    let meta = r#"<meta property="article:published_time" content="000-01- 01">A page."#;
+    let mut frames = web_read(json!({
+        "type":"read", "kind":"web_page", "source":"https://example.test/front", "text": front
+    }));
+    frames.insert(
+        2,
+        json!({"type":"read", "tool":"read", "call":"f", "kind":"web_page",
+        "source":"https://example.test/meta", "text": meta}),
+    );
+    c.stand_in.next(&frames);
+    c.post("Read the news.").await;
+    c.settled(1).await;
+
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let pages =
+        "SELECT jsonb_build_array(origin, published_on) FROM memory.sources ORDER BY origin";
+    assert_eq!(
+        rows(&store, pages).await,
+        [
+            json!(["https://example.test/front", null]),
+            json!(["https://example.test/meta", null])
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_title_masked_only_on_its_own_stays_masked() {
+    let c = TurnCtx::new("source_title_alone").await;
+    let title = "password=hunter2secret&user=bob";
+    let text = format!("## {title}\n\n> Words.");
     c.stand_in.next(&web_read(json!({
         "type":"read", "kind":"web_page", "source":"https://example.test/old", "text": text,
         "feed":{"total":1, "entries":[{"key":"urn:1", "title":title, "start":0, "end":text.chars().count()}]}
@@ -301,7 +333,25 @@ async fn an_entrys_title_keeps_nothing_its_text_hides() {
     c.settled(1).await;
 
     let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
-    let kept = "SELECT jsonb_build_array(e.title, s.body) FROM memory.source_entries e JOIN memory.sources s USING (source_id)";
+    let kept = rows(&store, "SELECT to_jsonb(title) FROM memory.source_entries").await;
+    assert_eq!(kept.len(), 1);
+    assert!(!kept[0].to_string().contains("hunter2secret"), "{kept:?}");
+}
+
+#[tokio::test]
+async fn an_entrys_title_and_key_keep_nothing_its_text_hides() {
+    let c = TurnCtx::new("source_title_mask").await;
+    let title = "-----BEGIN PRIVATE KEY----- aW52ZW50ZWQ";
+    let text = format!("## {title}\n\n> aW52ZW50ZWQ= -----END PRIVATE KEY-----");
+    c.stand_in.next(&web_read(json!({
+        "type":"read", "kind":"web_page", "source":"https://example.test/old", "text": text,
+        "feed":{"total":1, "entries":[{"key":title, "title":title, "start":0, "end":text.chars().count()}]}
+    })));
+    c.post("Read the news.").await;
+    c.settled(1).await;
+
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let kept = "SELECT jsonb_build_array(e.title, e.entry_key, s.body) FROM memory.source_entries e JOIN memory.sources s USING (source_id)";
     let kept = rows(&store, kept).await;
     assert_eq!(kept.len(), 1);
     assert!(!kept[0].to_string().contains("aW52ZW50ZWQ"), "{kept:?}");

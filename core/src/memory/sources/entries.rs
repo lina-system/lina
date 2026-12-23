@@ -1,6 +1,6 @@
 //! The entries of a feed an agent read, each a range of the source that shows them.
 
-use chrono::{DateTime, NaiveDate};
+use chrono::{DateTime, NaiveDate, SecondsFormat};
 use sha2::{Digest, Sha256};
 
 use super::dates;
@@ -96,7 +96,11 @@ fn moment(stamp: &str) -> (Option<NaiveDate>, Option<String>) {
         Ok(time) => match dates::iso(&time.format("%Y-%m-%d").to_string()) {
             Some(day) => {
                 let known = time.offset().local_minus_utc().abs() < OFFSETS;
-                (Some(day), known.then(|| time.to_rfc3339()))
+                // PostgreSQL refuses a leap second with a fraction.
+                (
+                    Some(day),
+                    known.then(|| time.to_rfc3339_opts(SecondsFormat::Secs, false)),
+                )
             }
             None => (None, None),
         },
@@ -158,6 +162,12 @@ mod tests {
             ("+99999-06-01", (None, None)),
             ("15 Jun 99999 12:00:00 GMT", (None, None)),
             ("-999-01-01", (None, None)),
+            ("00- 01- 01", (None, None)),
+            ("000-01- 01", (None, None)),
+            (
+                "2016-12-31T23:59:60.999999999Z",
+                some("2016-12-31", Some("2016-12-31T23:59:60+00:00")),
+            ),
             ("yesterday", (None, None)),
             ("0000-01-01T00:00:00Z", (None, None)),
         ] {

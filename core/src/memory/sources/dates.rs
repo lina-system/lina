@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use chrono::{DateTime, NaiveDate};
+use chrono::{DateTime, Datelike, NaiveDate};
 use regex::Regex;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -88,11 +88,9 @@ fn stamp_day(stamp: &str) -> Option<NaiveDate> {
 }
 
 pub(super) fn iso(s: &str) -> Option<NaiveDate> {
-    // PostgreSQL has no year zero, and chrono reads signed and longer years it refuses. One would abort the source insert.
-    if s.starts_with("0000") || s.len() != 10 || !s.starts_with(|c: char| c.is_ascii_digit()) {
-        return None;
-    }
-    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
+    // chrono reads the year zero, signed and longer years. PostgreSQL refuses them, which would abort the source insert.
+    let day = NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()?;
+    (1..=9999).contains(&day.year()).then_some(day)
 }
 
 fn unique<T: PartialEq>(mut items: impl Iterator<Item = T>) -> Option<T> {
