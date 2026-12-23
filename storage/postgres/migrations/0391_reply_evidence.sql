@@ -16,7 +16,8 @@
 --     todo_evidence_changed ON goals.todo_evidence; DROP FUNCTION goals.attach_replies(), goals.todo_evidence_changed(),
 --     goals.todo_replies(uuid); delete the `reply` rows; restore goals.todo_evidence_shown(uuid), the primary key, the
 --     kind check and both NOT NULL as in 0282; DROP FUNCTION
---     memory.thread_replies(text, text, text, bigint), memory.channel_thread(bigint), memory.channel_message_shown(bigint);
+--     memory.thread_replies(text, text, text, bigint), memory.channel_thread(bigint), memory.channel_message_free(bigint),
+--     memory.channel_message_shown(bigint);
 --     DROP INDEX memory.channel_rooms_key, goals.todo_evidence_settles; drop the constraint todo_evidence_reply_check.
 
 ALTER TABLE goals.todo_evidence
@@ -79,6 +80,16 @@ BEGIN
     FOR KEY SHARE SKIP LOCKED;
 END $$;
 REVOKE ALL ON FUNCTION memory.thread_replies(text, text, text, bigint) FROM PUBLIC;
+
+-- Whether no other transaction is deleting the message, and none can until this one ends.
+CREATE FUNCTION memory.channel_message_free(message bigint) RETURNS boolean
+    LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM FROM memory.channel_messages AS m WHERE m.message_id = channel_message_free.message
+    FOR KEY SHARE SKIP LOCKED;
+    RETURN FOUND;
+END $$;
+REVOKE ALL ON FUNCTION memory.channel_message_free(bigint) FROM PUBLIC;
 
 -- A stored message as the board may show it, and no row while it may not: its room was left out, its account is no
 -- longer read, or a machine is held on its outside channel. A message with no text shows its attachments' names.
@@ -148,16 +159,14 @@ BEGIN
         DELETE FROM goals.todo_evidence AS e USING (
             SELECT l.todo_id, l.source
             FROM goals.todo_evidence AS l
-            JOIN memory.channel_messages AS m ON m.message_id = l.source
             WHERE l.kind = 'reply' AND (l.source = stored OR l.todo_id = ANY (asked))
-                AND memory.channel_thread(l.source) = in_thread
+                AND memory.channel_thread(l.source) = in_thread AND memory.channel_message_free(l.source)
                 AND NOT EXISTS (
                     SELECT FROM public.intake_decisions AS d
                     CROSS JOIN LATERAL memory.thread_replies(d.thread_key, d.source_id, d.sender, l.source) AS r(reply)
                     WHERE d.target_id = l.todo_id AND d.thread_key = in_thread AND d.source = 'outside'
                         AND d.route = 'owner_todo' AND r.reply = l.source)
             FOR UPDATE OF l SKIP LOCKED
-            FOR KEY SHARE OF m SKIP LOCKED
         ) AS stale
         WHERE e.todo_id = stale.todo_id AND e.source = stale.source AND e.kind = 'reply';
         INSERT INTO public.events (source, kind, id)
