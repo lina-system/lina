@@ -356,6 +356,8 @@ impl Restore<'_> {
     }
 
     fn to_make(&self) -> Result<Made, Error> {
+        // Before the list, so that the list never names the folder it is in: starting over removes what it names.
+        fs::create_dir_all(&self.home)?;
         let mut made = Made::default();
         for repo in &self.manifest.repositories {
             for url in [self.forge, &self.staged_forge()] {

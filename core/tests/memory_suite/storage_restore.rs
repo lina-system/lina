@@ -143,8 +143,9 @@ impl Rig {
     pub fn backup(&self) -> Output {
         self.backup_command().output().unwrap()
     }
+    /// In the new `LINA_HOME`, as docs/operations/install.md has it.
     pub fn new_forge(&self) -> String {
-        format!("file://{}/new-repos/{{repo}}.git", self.dir.display())
+        format!("file://{}/new-home/repos/{{repo}}.git", self.dir.display())
     }
     /// Runs `storage` with `args` as the new server does.
     fn new_server(&self, args: &[&str]) -> Output {
@@ -254,7 +255,7 @@ async fn a_restore_into_a_clean_cluster_brings_the_whole_installation_back() {
     eq! { access(&c).await, accessed };
     ok! { before["talk.messages"] == 1 && before["goals.artifacts"] == 1 };
     for repo in ["inbox", "films", "brain"] {
-        eq! { head(&r.dir.join("new-repos"), repo), head(&r.dir.join("repos"), repo) };
+        eq! { head(&r.dir.join("new-home/repos"), repo), head(&r.dir.join("repos"), repo) };
     }
     let home = r.new_home();
     let mode = |p: &str| fs::metadata(home.join(p)).unwrap().permissions().mode() & 0o777;
@@ -613,7 +614,7 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
     let (is, was): (i64, i64) = (q1!(c, last), q1!(r.c, last));
     eq! { is, was };
     let history = |path: &str| {
-        let bare = r.dir.join("new-repos/brain.git");
+        let bare = r.dir.join("new-home/repos/brain.git");
         git_cfg(&bare, &[], &["log", "--all", "--format=%H", "--", path])
     };
     ok! { history("people/ivy.md").is_empty() && !history("people/oak.md").is_empty() };
