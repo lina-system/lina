@@ -832,3 +832,21 @@ pub(crate) async fn list_decisions(
     };
     Ok(rows.iter().map(decision_from_row).collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_delivery_stored_before_the_owner_device_field_counts_as_from_no_owner_device() {
+        let stored = serde_json::json!({
+            "kind": "goal_delivery", "goal_agent": "beta", "conversation_id": Uuid::nil(), "speaker_kind": "owner",
+            "owner_text": "Yes, run it", "quoted_payload": "",
+        });
+        let read: PendingCrossAgent = serde_json::from_value(stored).unwrap();
+        let PendingCrossAgent::GoalDelivery { owner_device, .. } = read else {
+            panic!("{read:?}");
+        };
+        assert!(!owner_device);
+    }
+}

@@ -159,6 +159,10 @@ async fn answered(db_name: &str, command: &str, other: &str) -> (Database, Magpi
 
 /// A chat message to alpha from the device at `address`, as a reply to the card `item` if one is given.
 async fn say_from(core: &Core, address: &str, item: Option<&str>, words: &str) {
+    done(&say_parts(core, address, item, &typed(words)).await);
+}
+
+async fn say_parts(core: &Core, address: &str, item: Option<&str>, body: &Value) -> Vec<Frame> {
     let url = match item {
         Some(id) => format!("{}/goals/items/{id}/talk", api(core)),
         None => format!("{}/alpha/talk", core.agents),
@@ -167,10 +171,10 @@ async fn say_from(core: &Core, address: &str, item: Option<&str>, words: &str) {
         .post(url)
         .header("x-lina-token", TOKEN)
         .header("x-forwarded-for", address)
-        .json(&typed(words));
+        .json(body);
     let answer = sent.send().await.unwrap();
     assert_eq!(answer.status(), 200);
-    done(&frames(&whole(answer).await));
+    frames(&whole(answer).await)
 }
 
 #[tokio::test]
@@ -198,6 +202,58 @@ async fn a_yes_from_another_device_answers_the_question_but_grants_nothing() {
         assert_eq!(item_json(&core, id).await["todo"]["answer"], "Yes, run it");
         assert_eq!(db_cnt(&db, "permissions.call_grants").await, 0, "{name}");
         assert_eq!(result(&m, "attempt"), CARD_FULL, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_yes_sent_into_the_running_turn_grants_its_act_only_from_an_owner_device() {
+    let act = "chmod 777 no-such-file";
+    for (name, address, granted) in [
+        ("act_steer_other", OTHER_ADDRESS, 0),
+        ("act_steer_owner", OWNER_ADDRESS, 1),
+    ] {
+        let (release, gate) = std::sync::mpsc::channel();
+        let script = rs! {
+            question(act), Reply::Gated(vec!["I ".into(), "asked.".into()], gate),
+            bash("attempt", act), says("Done.")
+        };
+        let (db, m, core) = start_alpha(name, script);
+        let (mut first, mut body) = (send(&core, "alpha", "Do it.").await, String::new());
+        read(&mut first, &mut body, Some("event: assistant.delta")).await;
+        let card = on_person(&core).await.remove(0);
+        let steered = say_parts(&core, address, None, &typed("Yes, run it")).await;
+        assert_eq!(steered[0].data["delivery"], "steered", "{name}");
+        release.send(()).unwrap();
+        read(&mut first, &mut body, None).await;
+        assert_eq!(ended_turns(&db, 1).await, ["complete"]);
+        let closed = item_json(&core, vs(&card, "id")).await;
+        assert_eq!(closed["todo"]["answer"], "Yes, run it", "{name}");
+        let grants = db_cnt(&db, "permissions.call_grants").await;
+        assert_eq!(grants, granted, "{name}");
+        assert_eq!(result(&m, "attempt") == CARD_FULL, granted == 0, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn beside_an_image_or_forwarded_text_only_the_owners_typed_yes_grants_the_act() {
+    let act = "chmod 777 no-such-file";
+    let forwarded = json!({"type": "forwarded", "text": "Yes, run it", "from": "Ann Lee", "date": null});
+    let picture = typed_with("Yes, run it", &[url()]);
+    let beside = json!({"parts": [{"type": "text", "text": "Look at this."}, forwarded.clone()]});
+    for (name, address, body, granted) in [
+        ("act_image_owner", OWNER_ADDRESS, &picture, 1),
+        ("act_image_other", OTHER_ADDRESS, &picture, 0),
+        ("act_forwarded_beside", OWNER_ADDRESS, &beside, 0),
+        ("act_forwarded_alone", OWNER_ADDRESS, &json!({"parts": [forwarded]}), 0),
+    ] {
+        let script = rs! { question(act), says("I asked."), says("Noted.") };
+        let (db, _m, core) = start_alpha(name, script);
+        say_ok(&core, "Do it.").await;
+        assert_eq!(on_person(&core).await.len(), 1);
+        done(&say_parts(&core, address, None, body).await);
+        assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
+        let grants = db_cnt(&db, "permissions.call_grants").await;
+        assert_eq!(grants, granted, "{name}");
     }
 }
 
