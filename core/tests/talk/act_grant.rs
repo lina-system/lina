@@ -287,7 +287,12 @@ async fn an_earlier_yes_lets_no_act_run_once_an_approval_needs_a_passkey() {
     };
     let (db, m, core) = start_agents("act_grant_before_passkey", &["alpha"], script);
     say_ok(&core, "Do it.").await;
-    say_ok(&core, "Yes, run it").await;
+    let yes = client()
+        .post(format!("{}/alpha/talk", core.agents))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
+        .json(&typed("Yes, run it"));
+    done(&frames(&whole(yes.send().await.unwrap()).await));
     let unused = "permissions.call_grants WHERE used_at IS NULL";
     assert_eq!(db_cnt(&db, unused).await, 1, "the yes granted the act");
     db_batch(&db, PASSKEY_ON).await;
