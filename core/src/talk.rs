@@ -938,6 +938,7 @@ pub(crate) async fn insert_message(
             let item = native.as_ref().and_then(|n| n.pointer("/ref/id")?.as_str());
             let typed = input.typed();
             let said = follow_up::Said {
+                uid,
                 item,
                 typed: &typed,
                 words: input.words(),
