@@ -69,7 +69,7 @@ Negation ("잊지 마"), quoted or reported speech, and questions request nothin
 
 **Matching boundaries.** A sentence states an excluded detail when it holds every word of the scope, in any order, with Korean particles and closed compounds. The value is each word with a digit after the scope up to the next clause, otherwise the phrase after "is" or before "이야" or "입니다", otherwise the nearest word with a digit before it. Case and separators inside a number do not matter. For a sentence that does not name the scope, the agent passes the person's exact words as `values`. Not recognized: a number spelled in words, a translation, a part of the value ("the twelfth floor"), a value inside a picture, and a later message that paraphrases the scope without the agent calling `exclude`. The owner's own Brain files are not checked.
 
-**What the result reports.** `forget` names what is `still_kept` on its own (the source message of a forgotten line, or a line another message supports), what is `pending` (session files for up to 25 hours, backups for up to 30 days, a queued Brain purge) and what is `outside_control`.
+**What the result reports.** `forget` names what is `still_kept` on its own (the source messages of a forgotten line), what is `pending` (session files for up to 25 hours, backups for up to 30 days, a queued Brain purge) and what is `outside_control`.
 
 ## Reading reactions (proposal)
 

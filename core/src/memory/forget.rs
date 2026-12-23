@@ -25,10 +25,6 @@ const CANDIDATE_LINES: &str = "SELECT l.line_id, l.text
     WHERE l.agent_id IN ('*', public.lina_current_agent()) AND l.state IN ('current', 'contested')";
 
 const LINE_SOURCES: &str = "SELECT DISTINCT message_id FROM memory.line_sources WHERE line_id = $1";
-const SUPPORTED_LINES: &str =
-    "SELECT DISTINCT line_id FROM memory.line_sources WHERE message_id = $1";
-const LIVE_LINES: &str = "SELECT line_id FROM memory.lines
-    WHERE line_id = ANY($1) AND state IN ('current', 'contested') ORDER BY line_id";
 const PAGE_EXISTS: &str = "SELECT EXISTS (SELECT FROM memory.pages WHERE slug = $1)";
 const FORGET_LINE: &str = "SELECT outcome, page_slug, page_path, in_file, page_id, line_text FROM memory.forget_line($1, $2, $3, $4)";
 const FORGET_SOURCE: &str = "SELECT outcome, affected_pages FROM memory.forget_source($1, $2, $3)";
@@ -299,8 +295,7 @@ pub struct Outcome {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub already_forgotten: Vec<String>,
     pub reason: &'static str,
-    /// Managed records that still hold the detail on their own: a forgotten line's source message, or a line another
-    /// source of a forgotten message supports.
+    /// Managed records that still hold the detail on their own: a forgotten line's source messages.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub still_kept: Vec<String>,
     /// Copies out of every reader's reach that a later cleanup erases.
@@ -470,12 +465,10 @@ async fn run_tx(
         TargetRef::Source(_) | TargetRef::Rule(_) | TargetRef::Style(_) => 2,
         TargetRef::Message(_) | TargetRef::Page(_) | TargetRef::Channel(_) => 3,
     });
-    let (mut sources, mut supported) = (Vec::new(), Vec::new());
+    let mut sources = Vec::new();
     for target in refs {
-        match target {
-            TargetRef::Line(id) => sources.extend(line_sources(tx, *id).await?),
-            TargetRef::Message(uid) => supported.extend(supported_lines(tx, uid).await?),
-            _ => {}
+        if let TargetRef::Line(id) = target {
+            sources.extend(line_sources(tx, *id).await?);
         }
     }
     let mut removed = vec![false; refs.len()];
@@ -595,17 +588,11 @@ async fn run_tx(
         .await?;
     }
 
-    let mut still_kept: Vec<String> = records::live_uids(tx, &sources)
+    let still_kept = records::live_uids(tx, &sources)
         .await?
         .into_iter()
         .map(|uid| format!("msg:{uid}"))
         .collect();
-    let lines = tx.query(LIVE_LINES, &[&supported]).await?;
-    still_kept.extend(
-        lines
-            .iter()
-            .map(|row| format!("line:{}", row.get::<_, i64>(0))),
-    );
 
     Ok(Outcome {
         forgotten,
@@ -619,14 +606,6 @@ async fn run_tx(
 
 async fn line_sources(tx: &Transaction<'_>, line: i64) -> Result<Vec<i64>, StoreError> {
     let rows = tx.query(LINE_SOURCES, &[&line]).await?;
-    Ok(rows.iter().map(|row| row.get(0)).collect())
-}
-
-async fn supported_lines(tx: &Transaction<'_>, uid: &str) -> Result<Vec<i64>, StoreError> {
-    let Some(message) = records::message_id(tx, uid).await? else {
-        return Ok(Vec::new());
-    };
-    let rows = tx.query(SUPPORTED_LINES, &[&message]).await?;
     Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 

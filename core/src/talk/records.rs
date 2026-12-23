@@ -623,16 +623,6 @@ pub(crate) async fn message_words(
         .and_then(|row| row.get(0)))
 }
 
-pub(crate) async fn message_id(tx: &Transaction<'_>, uid: &str) -> Result<Option<i64>, StoreError> {
-    Ok(tx
-        .query_opt(
-            "SELECT message_id FROM talk.messages WHERE uid = $1",
-            &[&uid],
-        )
-        .await?
-        .map(|row| row.get(0)))
-}
-
 /// The `uid` of each of `messages` that is still kept and readable by the caller.
 pub(crate) async fn live_uids(
     tx: &Transaction<'_>,
