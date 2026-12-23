@@ -397,13 +397,15 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req), { again: true })), notices = store.get("notices")?.notices;
   useEffect(() => push.tell(notices), [notices]);
   const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null)), entry = store.source instanceof HttpSource && (kept === null || store.denied);
-  useEffect(() => { if (store.source instanceof HttpSource) void shareSession(kept); }, [store, kept]);
+  // A refused session is taken back, and shared again once the core takes it, the same token entered again included.
+  useEffect(() => { if (store.source instanceof HttpSource) void shareSession(store.denied ? null : kept); }, [store, kept, store.denied]);
   useLayoutEffect(() => {
     if (entry) { clearPreviews(store.source); clearGoalDrafts(store); }
     else return startLive(store);
   }, [store, entry]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
-  useEffect(() => { if (!entry && push.state === "unknown") void push.start(); }, [entry, push]);
+  // The entered token may belong to another pairing, and the core answers a push only to the one its device is saved under.
+  useEffect(() => { if (!entry && push.state !== "loading") void push.start(); }, [entry, push]);
   const sought = nav.route.name === "talks" ? nav.route.card : undefined;
   useEffect(() => {
     if (WORK_ONLY) return;

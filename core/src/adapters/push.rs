@@ -377,6 +377,10 @@ pub async fn push_message(
     wake: &str,
     pairing: Option<PairingId>,
 ) -> Result<Option<String>, StoreError> {
+    // PostgreSQL refuses a NUL in a text value, so no push has one in its name.
+    if wake.contains('\0') {
+        return Ok(None);
+    }
     let Some(row) = tx.query_opt(WOKEN, &[&wake, &pairing.map(|p| p.0)]).await? else {
         return Ok(None);
     };

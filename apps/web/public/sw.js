@@ -90,8 +90,9 @@ async function contentOf(wake) {
       cache: "no-store",
       signal: AbortSignal.timeout(READ_LIMIT_MS),
     });
-    // The core refused the session this device holds, so the device was removed: it asks for no more pushes.
-    if (response.status === 401 && token) {
+    // The core refused the session this device holds, so the device was removed: it asks for no more pushes. The app may
+    // have kept a new session here since the read began, and that one was not refused.
+    if (response.status === 401 && token && (await (await cache.match(absolute("session")))?.text()) === token) {
       await cache.delete(absolute("session"));
       await (await self.registration.pushManager.getSubscription())?.unsubscribe();
     }

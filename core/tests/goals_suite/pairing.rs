@@ -631,6 +631,7 @@ async fn a_push_is_read_only_over_the_session_of_the_pairing_it_was_sent_to() {
         (Some(laptop.as_str()), wake.as_str(), 404),
         (Some(TOKEN), &wake, 404),
         (Some(&phone), "not-a-push", 404),
+        (Some(&phone), "a%00b", 404),
         (None, &wake, 401),
     ] {
         eq! { read(tok, wake).await.0, refused };

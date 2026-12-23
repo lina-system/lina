@@ -352,6 +352,36 @@ async fn after_a_restart_a_device_gets_what_changed_while_the_core_was_down_and_
     eq! { self::shown(content(&core, &shown[0]).await), show(second, "Book the band") };
 }
 
+/// lina#2146: a core that stops after it reserved its pushes sends them on the next start, under the same ids.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_reserved_before_a_stop_is_sent_once_after_it_and_not_for_an_item_that_closed() {
+    let (st, ds, core) = Setup::start("push_reserved", &["phone", "tablet"]).await;
+    drop(core);
+    let kept = st.open("Pick the venue").await;
+    let closed = st.open("Book the band").await;
+    let owed = sh! { &st.s, |tx| push::push_owed(tx).await };
+    eq! { owed.len(), 4 };
+    let rows: i64 = q1! { &st.s, "SELECT count(*) FROM public.pushes WHERE message IS NULL" };
+    eq! { rows, 4, "reserved, unsent" };
+    st.answer(closed).await;
+    let _core = st.core();
+    let sent = st.svc.after(2).await;
+    tokio::time::sleep(IDLE).await;
+    eq! { st.svc.taken().len(), 2, "one show per device, nothing for the closed item" };
+    for d in &ds {
+        let p = sent.iter().find(|p| p.device == d.name).unwrap();
+        let o = owed
+            .iter()
+            .find(|o| {
+                o.tag == format!("todo:{}", kept.0) && o.subscription.endpoint.ends_with(d.name)
+            })
+            .unwrap();
+        let wake = d.read(p);
+        eq! { wake["type"], "show" };
+        eq! { wake["tag"].as_str().unwrap(), o.wake };
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approval_is_pushed_in_the_core_s_words_and_a_question_with_its_recommended_option() {
     let (st, ds, core) = Setup::start("push_words", &["phone"]).await;

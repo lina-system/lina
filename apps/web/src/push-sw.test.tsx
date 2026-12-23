@@ -6,7 +6,9 @@ import type { PushMessage, PushShowMessage, PushSubscriptionRequest, PushSubscri
 import { App } from "./app";
 import { BOARD_BASE } from "../../client/src/api/client";
 import type { WriteResult } from "../../client/src/data/source";
+import { HttpSource } from "../../client/src/data/http-source";
 import { Store } from "../../client/src/data/store";
+import { TOKEN_KEY } from "../../client/src/data/token";
 import { SYNTHETIC_PUSH_KEY, SyntheticPushManager, SyntheticSource } from "./data/synthetic-source";
 import { foldReason } from "../../client/src/model/fold";
 import { APP_NAME, stampManifest, WORK_ONLY } from "./mode";
@@ -23,6 +25,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+  localStorage.removeItem(TOKEN_KEY);
   document.body.innerHTML = "";
 });
 
@@ -527,6 +530,69 @@ describe("service worker & PWA manifest", () => {
     expect(drawn(sw)).toEqual(generic);
     expect(sw.unsubscribed()).toBe(ended);
     expect(caches.kept.size).toBe(token && !ended ? 1 : 0);
+  });
+
+  test("a refusal of the session before the one the app holds now leaves the new session and the subscription", async () => {
+    const caches = sessionCaches();
+    caches.kept.set("/app/session", "token-a");
+    const core = (async () => { caches.kept.set("/app/session", "token-b"); return new Response(null, { status: 401 }); }) as unknown as typeof fetch;
+    const sw = worker([], SCOPE, { caches, fetch: core });
+    await sw.push(wake);
+    expect(drawn(sw)).toEqual(generic);
+    expect([caches.kept.get("/app/session"), sw.unsubscribed()]).toEqual(["token-b", 0]);
+  });
+
+  test("a core that never answers is given up after ten seconds, and the generic line shows", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    const silent = ((_: URL, init: RequestInit) => new Promise((_resolve, reject) => {
+      init.signal!.addEventListener("abort", () => reject(limit.signal.reason));
+      limit.abort(new DOMException("late", "TimeoutError"));
+    })) as unknown as typeof fetch;
+    const sw = worker([], SCOPE, { fetch: silent });
+    await sw.push(wake);
+    expect(timeout).toHaveBeenCalledWith(10_000);
+    expect(drawn(sw)).toEqual(generic);
+  });
+
+  // The worker reads with the copy the app keeps it, and the core answers only the pairing the device is saved under.
+  test("the app shares its session with the worker, takes it back when refused or forgotten, and saves the device again after a token is entered", async () => {
+    const caches = sessionCaches();
+    vi.stubGlobal("caches", caches);
+    vi.stubEnv("BASE_URL", "/app/");
+    localStorage.setItem(TOKEN_KEY, "token-a");
+    const saved: (string | null)[] = [];
+    const core = (async (url: string, init: RequestInit) => {
+      const headers = new Headers(init.headers), path = url.split("?")[0].slice(BOARD_BASE.length);
+      if (path === "/push/subscriptions") { saved.push(headers.get("X-Lina-Token")); return Response.json({ ok: true, id: "0".repeat(32), created: false }); }
+      const body = path === "/goals/items" ? { items: [] } : path === "/agents" ? { agents: [] } : path === "/push/key" ? { version: 1, enabled: true, publicKey: SYNTHETIC_PUSH_KEY } : null;
+      if (!body) return new Response(null, { status: 404 });
+      // The core tags its reads, so an unchanged one comes back as 304.
+      return headers.get("If-None-Match") === '"same"' ? new Response(null, { status: 304 }) : Response.json(body, { headers: { ETag: '"same"' } });
+    }) as unknown as typeof fetch;
+    const dev = browser({ permission: "granted" });
+    await dev.manager!.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(SYNTHETIC_PUSH_KEY) });
+    const store = new Store(new HttpSource("web", { fetch: core, webSocket: class { close() {} } as unknown as new (url: string) => WebSocket }));
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: true, media: q, addEventListener() {}, removeEventListener() {} }));
+    window.history.replaceState(null, "", "/app/#/settings/devices");
+    const view = render(<App store={store} pushHost={dev.host} />);
+    const copy = () => caches.kept.get("/app/session");
+    const enter = (token: string) => {
+      fireEvent.input(view.getByLabelText("앱 토큰"), { target: { value: token } });
+      fireEvent.click(view.getByRole("button", { name: "들어가기" }));
+    };
+    await waitFor(() => expect([copy(), saved]).toEqual(["token-a", ["token-a"]]));
+
+    act(() => store.credentialRefused());
+    await waitFor(() => expect(copy()).toBeUndefined());
+    enter("token-a");
+    await waitFor(() => expect([copy(), saved]).toEqual(["token-a", ["token-a", "token-a"]]));
+
+    fireEvent.click(await view.findByTestId("forget-device"));
+    await waitFor(() => expect(copy()).toBeUndefined());
+    enter("token-b");
+    await waitFor(() => expect([copy(), saved]).toEqual(["token-b", ["token-a", "token-a", "token-b"]]));
   });
 
   test("a locked device whose storage cannot be opened shows the generic line and keeps its subscription", async () => {
