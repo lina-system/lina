@@ -301,55 +301,38 @@ test("the rail marks Settings and Nodes on its settings button, Me on the person
   await expect(page.getByTestId("toggle-goals")).toHaveAttribute("aria-expanded", "true");
 });
 
-for (const width of [768, 1440]) {
-  test(`the + menu stands clear of the rail that clips it and starts a to-do with the keyboard alone at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await gotoSynthetic(page, "#/feed");
-    await page.getByTestId("create").focus();
-    await page.keyboard.press("Enter");
-    const last = page.getByTestId("create-todo"), box = (await last.boundingBox())!;
-    expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.dataset.testid, [box.x + box.width - 4, box.y + box.height / 2])).toBe("create-todo");
-    await page.keyboard.press("ArrowDown");
-    await expect(last).toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect(page.locator(".quick-add-form input").first()).toBeFocused();
-    await expect(page.getByTestId("create-menu")).toHaveCount(0);
-  });
-}
-
-for (const [width, from, entry] of [
-  [1440, "#/feed?page=search", "todo"], [768, "#/talk/ag-3/me", "todo"], [768, "#/talk/ag-1/me", "message"],
-  [1440, "#/goals/G1", "todo"], [1440, "#/talk", "message"],
-] as const) {
-  test(`the + menu at ${width}px on ${from} starts a ${entry} with the cursor in its field`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await gotoSynthetic(page, from, "", null);
-    await page.getByTestId("create").click();
-    await page.getByTestId(`create-${entry}`).click();
-    await expect(entry === "todo" ? page.locator(".quick-add-form input").first() : page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" })).toBeFocused();
-  });
-}
-
-test("a new message from a chat that its panel covers opens the chat with the cursor in its field", async ({ page }) => {
-  await page.setViewportSize({ width: 900, height: 900 });
-  await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo");
-  await page.getByTestId("talk-panel").click();
-  await page.getByTestId("toggle-goals").click();
+test("the LINA symbol tops the rail in the version its scheme asks for and goes home", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await gotoSynthetic(page, "#/desk");
+  const symbol = page.getByTestId("sidebar").getByRole("button").first();
+  await expect(symbol).toHaveAccessibleName("LINA 홈");
+  const drawing = symbol.locator(".brand-symbol"), picture = () => drawing.evaluate(el => fetch(getComputedStyle(el).backgroundImage.slice(5, -2)).then(file => file.text()));
+  expect(await drawing.boundingBox()).toMatchObject({ width: 26, height: 26 });
+  const light = await picture();
+  expect(light, "a dark drop on the light scheme").toContain('fill="#1f212b"');
+  await page.emulateMedia({ colorScheme: "dark" });
+  const night = await picture();
+  expect(night, "a white drop on the dark scheme").toContain('fill="#ffffff"');
+  await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+  expect(await picture()).toBe(light);
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+  expect(await picture()).toBe(night);
+  await symbol.click();
   await expect(page.getByTestId("goal-list")).toBeVisible();
-  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-form", "page");
-  await page.getByTestId("create").click();
-  await page.getByTestId("create-message").click();
-  await expect(page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" })).toBeFocused();
+  await expect(page.getByTestId("nav-home")).toHaveAttribute("aria-current", "page");
 });
 
-test("Search opened by its shortcut closes the + menu", async ({ page }) => {
+test("in forced colours the brand picture follows the system's palette, not the chosen theme", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await gotoSynthetic(page, "#/feed");
-  await page.getByTestId("create").click();
-  await expect(page.getByTestId("create-menu")).toBeVisible();
-  await page.keyboard.press("Control+k");
-  await expect(page.getByTestId("search-palette")).toBeVisible();
-  await expect(page.getByTestId("create-menu")).toHaveCount(0);
+  await gotoSynthetic(page, "#/desk");
+  const picture = () => page.locator(".brand-symbol").evaluate(el => fetch(getComputedStyle(el).backgroundImage.slice(5, -2)).then(file => file.text()));
+  for (const [system, chosen, drop] of [["dark", "light", "#ffffff"], ["light", "dark", "#1f212b"]] as const) {
+    await page.emulateMedia({ forcedColors: "active", colorScheme: system });
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, chosen);
+    expect(await picture(), `${system} palette`).toContain(`fill="${drop}"`);
+  }
 });
 
 test("unfolding the list beside a panel in a narrow window leaves the kept fold choice alone", async ({ page }) => {
@@ -364,8 +347,16 @@ test("unfolding the list beside a panel in a narrow window leaves the kept fold 
   await expect(list).toBeVisible();
   await toggle.click();
   await expect(strip).toBeVisible();
+  // Unfolded by hand, then widened past the squeeze: the kept choice decides again.
+  await toggle.click();
+  await expect(list).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(strip).toBeVisible();
+  await page.setViewportSize({ width: 1024, height: 900 });
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
+  await expect(strip).toBeVisible();
+  await page.reload();
   await expect(strip).toBeVisible();
 });
 

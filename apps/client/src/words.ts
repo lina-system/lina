@@ -50,7 +50,7 @@ export const W = {
   mcpLogin: "외부 서비스 로그인", mcpDefault: "기본 계정", mcpRoute: "서버 이름", mcpAccount: "계정", callback: "콜백 URL", openLogin: "브라우저에서 로그인", badCallback: "잘못된 콜백 URL", nextLogin: "다른 방식으로 로그인", loggedIn: "로그인됨", signOutMcp: "로그아웃", finishLogin: "로그인 완료",
   appToken: "앱 토큰", appTokenUnkept: "이 브라우저에는 보관할 수 없음", appTokenRefused: "거절된 토큰",
   lensNoToken: "앱 토큰 없음", lensTokenRefused: "앱 토큰 거절됨", lensNoAgent: "에이전트 없음", enter: "들어가기",
-  thisDevice: "이 기기", versionGroup: "버전", appVersion: "앱", coreVersion: "코어", forgetDevice: "이 기기에서 잊기",
+  thisDevice: "이 기기", versionGroup: "버전", appVersion: "앱", coreVersion: "코어", updateNeeded: { app: "앱 업데이트 필요", core: "코어 업데이트 필요" }, forgetDevice: "이 기기에서 잊기",
   due: "마감일", done: "완료", notDone: "완료 안 됨", agents: "에이전트", goals: "목표", sidebar: "메뉴", wordmark: "LINA",
   activity: "활동", search: "검색", searchNone: "결과 없음", searchClear: "검색어 지우기", panel: "패널", resize: "폭 조절", sheetTaller: "전체 높이로", sheetShorter: "절반 높이로", back: "뒤로", ask: "질문",
   dueOverdue: "지남", dueToday: "오늘", dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
@@ -124,7 +124,7 @@ export const W = {
     const last = name.charCodeAt(name.length - 1) - 0xac00;
     return `${name}${last >= 0 && last < 11172 && last % 28 ? "과" : "와"} 대화 ›`;
   },
-  panelWide: "크게 보기", atLeast: (n: number) => `${n}+`, readMore: "더 보기", quickAdd: "할 일 추가", create: "새로 만들기", newMessage: "새 메시지", newTodo: "새 할 일", assignee: "담당", quickAddField: "할 일",
+  panelWide: "크게 보기", atLeast: (n: number) => `${n}+`, readMore: "더 보기", quickAdd: "할 일 추가", assignee: "담당", quickAddField: "할 일",
   save: "저장", errTextMax: (n: number) => `글은 ${n}자까지`, saveFailed: "저장하지 못함 · 다시 시도",
   errGuide: (rules: string, subject: string) => `글쓰기 규칙 · ${rules} 없는 ${subject}만 저장됨`,
   errGuideAny: (subject: string) => `글쓰기 규칙에 맞지 않는 ${subject} · 번호, 명령·옵션, 경로, 내부 이름, 괄호, 앞의 '이름: ' 꼬리표는 뺌`,

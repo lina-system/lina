@@ -606,15 +606,12 @@ test("on a wide window related work stands beside its row, inside the window, wi
   expect((await place("G2")).below, "the row is lower on a panel the window's foot holds up").toBeGreaterThan(upper.below);
 });
 
-test("on a wide window holding a goal or Shift+F10 opens its menu, whose entries open related work, quote the goal in chat and rename it", async ({ page }) => {
+test("on a wide window a right-click on a goal or Shift+F10 opens its menu, whose entries open related work, quote the goal in chat and rename it", async ({ page }) => {
   test.skip(phoneViewport(page), "wide layout only");
   await page.goto(`${APP}#/talk/ag-2`);
   const row = goal(page, "G1"), menu = page.getByRole("menu", { name: "릴리스 노트 정리" }), entries = menu.getByRole("menuitem"), panel = list(page).getByTestId("goal-solo");
   const before = page.url();
-  await row.hover();
-  await page.mouse.down();
-  await expect(menu).toBeVisible();
-  await page.mouse.up();
+  await row.click({ button: "right" });
   await expect(entries).toHaveText(["관련 작업 보기", "대화에 인용", "이름 바꾸기"]);
   await expect(page).toHaveURL(before);
   await expect(entries.nth(0)).toBeFocused();
@@ -735,7 +732,7 @@ test("a refused rename keeps its field, the typed name and the reason in the row
   await expect(error).toHaveText("이 기기에서는 바꿀 수 없음");
 });
 
-test("Search opened by its shortcut closes a held goal's menu for good", async ({ page }) => {
+test("Search opened by its shortcut closes a goal's menu for good", async ({ page }) => {
   test.skip(phoneViewport(page), "wide layout only");
   await page.goto(`${APP}#/talk/ag-1`);
   await chatReady(page);
@@ -822,6 +819,25 @@ test("quoting a goal from its row sends a draft that was left without its destin
   await expect.poll(() => posts).toEqual([talkPath("G1")]);
 });
 
+test("on a wide window a long mouse press stays a click, and a held finger opens the menu and leaves it open", async ({ page, browserName }) => {
+  test.skip(phoneViewport(page), "wide layout only");
+  await page.goto(`${APP}#/talk/ag-1`);
+  await chatReady(page);
+  const row = goal(page, "G1"), menu = page.getByTestId("goal-menu");
+  // Longer than the 360 ms a hold takes.
+  await row.click({ delay: 600 });
+  await expect(page).toHaveURL(/#\/threads\/ag-1\/G1$/);
+  await expect(menu).toHaveCount(0);
+  if (browserName !== "chromium") return;
+  const other = goal(page, "G2"), box = (await other.boundingBox())!, before = page.url();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + 40, y: box.y + box.height / 2 }] });
+  await expect(menu).toBeVisible();
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  await expect(page).toHaveURL(before);
+});
+
 test("holding a goal on a phone or Space previews links until release and restores a previous solo", async ({ page }) => {
   await page.goto(`${APP}#/talk/ag-1`);
   await openList(page);
@@ -832,19 +848,6 @@ test("holding a goal on a phone or Space previews links until release and restor
     await expect(panel).toBeVisible();
     await page.mouse.up();
     await expect(panel).toHaveCount(0);
-  } else {
-    // The menu a hold opens outlives the release, wherever that is, and the next hold works again.
-    const menu = page.getByTestId("goal-menu");
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await row.hover();
-      await page.mouse.down();
-      await expect(menu).toBeVisible();
-      await page.mouse.move(page.viewportSize()!.width - 4, 400);
-      await page.mouse.up();
-      await expect(menu).toBeVisible();
-      await page.keyboard.press("Escape");
-      await expect(menu).toHaveCount(0);
-    }
   }
   await expect(page).toHaveURL(before);
   const other = await related(page, "G2");

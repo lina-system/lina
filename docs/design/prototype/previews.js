@@ -48,6 +48,9 @@ const esc = (s) =>
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
+// The brand's small drawing (lina-symbol-small.svg and its dark version), for heights under 36px.
+const brandSymbol = () =>
+  `<svg class="g-symbol" aria-hidden="true" viewBox="40.65 27.57 450.01 450.01"><path style="fill:light-dark(#3a62f0,#5c86ff)" d="M222.146 209.515A377 377 0 0 1 357.83 78.71A13 13 0 0 1 376.72 86.45A233 233 0 0 1 337.06 293.08A144 144 0 0 1 449.71 337.42A13 13 0 0 1 450.26 354.76A144 144 0 0 1 372.883 402.257A26 26 0 0 0 358.07 371.09A220 220 0 0 1 255.46 281.88A364 364 0 0 1 222.146 209.515Z"/><path style="fill:light-dark(#1f212b,#ffffff)" d="M190.98 74.68A377.00 377.00 0 0 0 244.31 288.58A233.00 233.00 0 0 0 352.99 383.05A13 13 0 0 1 355.05 405.89A233.00 233.00 0 0 1 213.71 443.76A144.00 144.00 0 0 1 78.79 284.95A233.00 233.00 0 0 1 110.59 189.64A610.00 610.00 0 0 0 165.67 69.88A13 13 0 0 1 190.98 74.68Z"/></svg>`
 const btn = (key, label, cls = '', title = '') =>
   `<button type="button" data-do="${key}" class="${cls}" ${title ? `aria-label="${title}" title="${title}"` : ''}>${label}</button>`
 const by = (a) => `<span class="who" style="--ink:var(--agent-${a})">${portrait(a)}${names[a]}</span>`

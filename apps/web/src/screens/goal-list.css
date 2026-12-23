@@ -17,30 +17,28 @@
 /* The rail stands on the mat: destinations from the top, the person at the foot. */
 .split[data-rail] > .sidebar { padding: 0; border: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .app-sidebar, .destinations { display: flex; align-items: center; }
-.app-sidebar[data-mode=rail] { --rail-box: 42px; --rail-item: clamp(34px, (100dvh - 116px) / 7, 42px); flex-direction: column; width: var(--rail-width); overflow-y: auto; scrollbar-width: none; padding-block: 6px 0; }
+.app-sidebar[data-mode=rail] { --rail-box: 42px; --rail-item: clamp(34px, (100dvh - 122px) / 7, 42px); flex-direction: column; width: var(--rail-width); overflow-y: auto; scrollbar-width: none; padding-block: 10px 0; }
 .app-sidebar[data-mode=rail] .destinations { flex-direction: column; flex: 1; gap: 6px; }
 .app-sidebar[data-mode=rail] button { position: relative; display: grid; place-items: center; flex: none; width: var(--rail-box); height: var(--rail-item); min-height: 0; border-radius: var(--r-box); color: var(--label-2); transition: background-color var(--motion); }
 .app-sidebar[data-mode=rail] button:hover { background: var(--hover); }
 .app-sidebar[data-mode=rail] :is(button[aria-current], .open-search[aria-expanded=true]) { background: var(--flat-select); color: var(--flat-ink); }
 [data-look=rail-b] .app-sidebar[data-mode=rail] button[aria-current]::before { content: ""; position: absolute; left: calc(-1 * var(--gap)); width: 3px; height: 50%; border-radius: var(--r-pill); background: currentColor; }
 .app-sidebar[data-mode=rail] button > .icon { width: 20px; height: 20px; }
-.app-sidebar[data-mode=rail] .create { flex: none; margin-bottom: 18px; }
-.app-sidebar[data-mode=rail] .create > button { width: 36px; height: 36px; border-radius: var(--r-ctl); background: var(--accent-fill); color: var(--on-accent); box-shadow: var(--shadow-accent); }
+.app-sidebar[data-mode=rail] .brand-home { height: 36px; margin-bottom: 20px; }
+/* The brand's small drawing, for heights under 36px. The files carry the brand's own colours, which no token may restate. */
+.brand-symbol { width: 26px; height: 26px; background: url("../brand/lina-symbol-small.svg") center / contain no-repeat; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .brand-symbol { background-image: url("../brand/lina-symbol-small-dark.svg"); } }
+:root[data-theme="dark"] .brand-symbol { background-image: url("../brand/lina-symbol-small-dark.svg"); }
+/* Forced colours paint the rail in the system's palette, whatever theme was chosen, so the picture follows the system there. */
+@media (forced-colors: active) and (prefers-color-scheme: light) { :root[data-theme] .brand-symbol { background-image: url("../brand/lina-symbol-small.svg"); } }
+@media (forced-colors: active) and (prefers-color-scheme: dark) { :root[data-theme] .brand-symbol { background-image: url("../brand/lina-symbol-small-dark.svg"); } }
 :is(.app-sidebar, .goal-list) .mark { box-shadow: var(--shadow-face); }
-.app-sidebar[data-mode=rail] .create > button:hover { filter: brightness(0.92); }
-.app-sidebar[data-mode=rail] .create > button > .icon { width: 18px; height: 18px; }
-/* A menu of actions. The entry in hand is the focused one. It is fixed, because the rail clips what leaves it. */
-.action-menu { position: fixed; z-index: 10; display: flex; flex-direction: column; width: 200px; padding: 6px; border: var(--line) solid var(--edge); border-radius: var(--r-box); background: var(--raised); box-shadow: var(--shadow-float); }
-/* Above search and pages (z-index 50 and 31), which stand beside the rail. */
-.create > .action-menu { z-index: 51; top: calc(var(--frame-inset) + 6px); left: calc(var(--rail-width) - 6px); }
-.action-menu > b { padding: 6px 10px 4px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
-:is(.app-sidebar[data-mode=rail], .goal-list) .action-menu > button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; height: auto; min-height: 36px; padding: 0 10px; border-radius: var(--r-ctl); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); text-align: left; }
-:is(.app-sidebar[data-mode=rail], .goal-list) .action-menu > button:focus { background: color-mix(in srgb, var(--label) 7%, transparent); }
-:is(.app-sidebar[data-mode=rail], .goal-list) .action-menu > button > .icon { flex: none; width: 17px; height: 17px; color: var(--label-2); }
+/* A picture covers the edge its face draws, so the edge is drawn once more above it. */
+:is(.app-sidebar, .goal-list) .mark:has(> .mark-picture)::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inherit; }
 .app-sidebar[data-mode=rail] .rail-head { flex: none; margin-bottom: 6px; }
 .app-sidebar[data-mode=rail] .destinations button:last-child { margin-top: auto; }
 .app-sidebar[data-mode=rail] .tab-face .mark { width: 30px; height: 30px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
-@media (pointer: coarse) { .app-sidebar[data-mode=rail] { --rail-item: var(--touch-min); } .app-sidebar[data-mode=rail] .create > button, :is(.app-sidebar[data-mode=rail], .goal-list) .action-menu > button { min-width: var(--touch-min); min-height: var(--touch-min); } }
+@media (pointer: coarse) { .app-sidebar[data-mode=rail] { --rail-item: var(--touch-min); } .app-sidebar[data-mode=rail] .brand-home { min-width: var(--touch-min); min-height: var(--touch-min); } }
 /* A tablet keeps its single scroll owner within the desktop mat. */
 .stack[data-rail] { --rail: calc(var(--rail-width) + 8px); --navbar: var(--toolbar); padding: var(--frame-inset) var(--frame-inset) var(--frame-inset) var(--rail); }
 .stack[data-rail][data-layout=phone] { background: var(--sidebar); }
@@ -197,7 +195,13 @@
 @media (hover: hover) { .related-row:hover { background: var(--hover); } }
 
 /* A held row's menu on a wide window stands over the list's edge. */
-.goal-list > .action-menu { left: calc(var(--rail) + var(--goals) - 20px); width: 248px; }
+/* A menu of actions. The entry in hand is the focused one. It is fixed, because the list clips what leaves it. */
+.goal-list > .action-menu { position: fixed; z-index: 10; display: flex; flex-direction: column; left: calc(var(--rail) + var(--goals) - 20px); width: 248px; padding: 6px; border: var(--line) solid var(--edge); border-radius: var(--r-box); background: var(--raised); box-shadow: var(--shadow-float); }
+.action-menu > b { padding: 6px 10px 4px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
+.goal-list > .action-menu > button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; height: auto; min-height: 36px; padding: 0 10px; border-radius: var(--r-ctl); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); text-align: left; }
+.goal-list > .action-menu > button:focus { background: color-mix(in srgb, var(--label) 7%, transparent); }
+.goal-list > .action-menu > button > .icon { flex: none; width: 17px; height: 17px; color: var(--label-2); }
+@media (pointer: coarse) { .goal-list > .action-menu > button { min-height: var(--touch-min); } }
 .goal-row.is-renaming { flex-wrap: wrap; padding: 3px 8px 3px calc(var(--row-start) - 10px); }
 .goal-row.is-renaming > :is(.note, .write-error) { flex-basis: 100%; }
 .is-renaming > .write-error { margin: 4px 0; }

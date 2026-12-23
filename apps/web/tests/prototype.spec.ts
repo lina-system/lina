@@ -109,6 +109,36 @@ test("desktop keeps the goal list through agent switches; its own button folds i
   await expect(page).toHaveURL(origin + "#goal/1");
 });
 
+test("desktop rail holds five destinations; the Timeline is a Feed tab, Nodes and Scenarios open from the person's menu", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
+  await page.goto(origin + "#desk");
+  const rail = page.locator("#goal-board .g-mini"), names = ["홈", "피드", "데스크", "검색", "설정"];
+  await expect(rail.getByRole("button").first()).toHaveAccessibleName("LINA 홈");
+  await expect(rail.locator("nav button")).toHaveCount(names.length);
+  for (const [i, name] of names.entries()) await expect(rail.locator("nav button").nth(i)).toHaveAccessibleName(name);
+  await button(page, "피드").click();
+  await button(page, "타임라인").click();
+  await expect(page).toHaveURL(origin + "#world");
+  await expect(rail.locator("nav button.active")).toHaveAccessibleName("피드");
+  await button(page, "아티클").click();
+  await expect(page).toHaveURL(origin + "#feed");
+  for (const [name, hash] of [["노드", "#nodes"], ["시나리오", "#scenario"]]) {
+    await rail.locator('[data-do="profile"]').click();
+    await page.locator("#profile-menu").getByRole("button", { name, exact: true }).click();
+    await expect(page).toHaveURL(origin + hash);
+  }
+});
+
+test("desktop opens a goal's menu with a right-click", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
+  await page.goto(origin + "#talk/0");
+  const row = page.locator('#goal-board [data-goal="0"] button').first(), menu = page.getByRole("menu");
+  await row.click({ button: "right" });
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+});
+
 test("phone navigates one page at a time and restores the filtered visit", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) > 900, "Phone navigation");
   await page.goto(origin + "#desk");

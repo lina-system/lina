@@ -52,11 +52,8 @@ const goalSidebar = (() => {
     control('width', icon('dock'), open ? '목표 목록 접기' : '목표 목록 펼치기', 'g-icon g-resize', `aria-expanded="${open}"`)
   const mini = () => {
     const navButton = (k) =>
-      btn('go:' + k, icon(k), page === k || (k === 'home' && atHome()) ? 'active' : '', labels[k])
-    const entry = (what, i, text) =>
-      control('make:' + what, `${icon(i)}<span>${text}</span>`, '', '', 'role="menuitem" popovertarget="g-make" popovertargetaction="hide"')
-    const make = `<button type="button" class="g-new" popovertarget="g-make" aria-haspopup="menu" aria-label="새로 만들기" title="새로 만들기">${icon('plus')}</button><div id="g-make" class="g-make" role="menu" aria-label="새로 만들기" popover>${entry('message', 'chat', '새 메시지')}${entry('todo', 'todo', '새 할 일')}</div>`
-    return `<div class="g-mini">${make}<nav>${['home', 'feed', 'world', 'scenario', 'desk', 'search', 'settings', 'nodes'].map(navButton).join('')}</nav><div class="g-end">${profileButton('')}</div></div>`
+      btn('go:' + k, icon(k), page === k || (k === 'home' && atHome()) || (k === 'feed' && page === 'world') ? 'active' : '', labels[k])
+    return `<div class="g-mini">${btn('go:home', brandSymbol(), 'g-brand', 'LINA 홈')}<nav>${['home', 'feed', 'desk', 'search', 'settings'].map(navButton).join('')}</nav><div class="g-end">${profileButton('')}</div></div>`
   }
   const kept = (a) => goals.filter((g) => g.a === a)
   const tones = { '작업 중': 'online', 온라인: 'online', 오프라인: 'offline' }
@@ -280,7 +277,6 @@ const goalSidebar = (() => {
       layer.querySelector('[data-g="width"]').focus({ preventScroll: true })
       return
     }
-    if (k === 'make') return go(v === 'todo' ? 'todo' : 'talk/' + agent)
     if (k === 'dismiss') return dismiss()
     closeMenu(true)
     if (k === 'rename') return rename(i)
@@ -345,6 +341,7 @@ const goalSidebar = (() => {
     if (!e.target.closest('.g-menu')) closeMenu()
     const b = e.target.closest('.g-item button')
     if (!b || e.button !== 0) return
+    if (!mobile.matches && e.pointerType === 'mouse') return
     press = { btn: b, id: +b.closest('[data-goal]').dataset.goal, x: e.clientX, y: e.clientY, active: false }
     press.timer = setTimeout(() => {
       if (!mobile.matches) {
@@ -365,10 +362,12 @@ const goalSidebar = (() => {
   for (const event of ['pointerup', 'pointercancel', 'blur', 'pagehide'])
     window.addEventListener(event, finish)
   document.addEventListener('contextmenu', (e) => {
-    if (e.target.closest('.g-item button, .g-menu')) e.preventDefault()
+    const row = e.target.closest('.g-item button')
+    if (row || e.target.closest('.g-menu')) e.preventDefault()
+    if (row && !mobile.matches) openMenu(+row.closest('[data-goal]').dataset.goal)
   })
   document.addEventListener('keydown', (e) => {
-    if (m4 || (!mobile.matches && !open) || $('#share').open || $('#profile-menu').open || $('#g-make:popover-open') || e.isComposing) return
+    if (m4 || (!mobile.matches && !open) || $('#share').open || $('#profile-menu').open || e.isComposing) return
     if (e.key === 'Enter') suppress = null
     const menu = menuOf()
     if (menu) {

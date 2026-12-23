@@ -62,7 +62,7 @@ interface FieldProps {
 
 export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, quote, children, card, goalPicker, placeholder, goal, reading, onReading }: FieldProps) {
   const form = useRef<HTMLDivElement>(null), picker = useRef<HTMLInputElement>(null), focusField = () => form.current?.querySelector("textarea")?.focus();
-  useAskedFocus("message", focusField);
+  useAskedFocus(focusField);
   const [caret, setCaret] = useState(0), [picked, setPicked] = useState<{ readonly list: string; readonly at: number }>({ list: "", at: 0 }), [dismissed, setDismissed] = useState<string | null>(null), [dropping, setDropping] = useState(false);
   // Pictures are read one file at a time, so what is attached is read from here and not from a render that has gone by.
   const current = useRef(attached);

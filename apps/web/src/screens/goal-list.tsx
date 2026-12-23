@@ -53,7 +53,7 @@ export function useGoalNavigation() {
 export const GoalNavigation = createContext<ReturnType<typeof useGoalNavigation> | null>(null);
 export const useGoals = () => useContext(GoalNavigation)!;
 
-// A press held this long opens the row's menu, or on a phone peeks at its related work; a pointer that moves further first is scrolling or dragging.
+// A finger held this long opens the row's menu, which a mouse opens with a right-click. On a phone a hold peeks at the related work. A pointer that moves further first is scrolling or dragging.
 const HOLD_MS = 360, HOLD_SLOP_PX = 9;
 const toggle = (list: string[], id: string) => list.includes(id) ? list.filter(v => v !== id) : [...list, id];
 export function goalProgress(item: GoalLine["item"]) {
@@ -80,7 +80,9 @@ function Row({ goal, decision, active, related, preview, openMenu }: { goal: Goa
       aria-haspopup={wide ? "menu" : undefined} aria-keyshortcuts={wide ? "Shift+F10" : undefined}
       onPointerDown={e => {
         if (e.button !== 0 || !e.isPrimary) return;
-        cancel(); held.current = false; start.current = { x: e.clientX, y: e.clientY };
+        cancel(); held.current = false;
+        if (wide && e.pointerType === "mouse") return;
+        start.current = { x: e.clientX, y: e.clientY };
         const link = e.currentTarget, pointer = e.pointerId;
         timer.current = window.setTimeout(() => {
           if (!link.isConnected) return;
@@ -95,7 +97,7 @@ function Row({ goal, decision, active, related, preview, openMenu }: { goal: Goa
       }} onPointerLeave={cancel} onPointerCancel={release} onLostPointerCapture={release}
       onDragStart={e => { cancel(); if (held.current) e.preventDefault(); }} onDragEnd={release}
       // WebKit takes the focus off a pressed link, so a blur ends a preview but not the press.
-      onContextMenu={e => { if (held.current) e.preventDefault(); }} onBlur={() => preview(null)}
+      onContextMenu={e => { if (wide || held.current) e.preventDefault(); if (wide) openMenu(id); }} onBlur={() => preview(null)}
       onKeyDown={e => { if (wide && (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) { e.preventDefault(); openMenu(id); } else if (e.key === " ") { e.preventDefault(); if (!e.repeat) preview(heldAt(id, e.currentTarget)); } }}
       onKeyUp={e => { if (e.key === " ") { e.preventDefault(); release(); } }}
       onClick={e => { if (held.current && e.detail) { e.preventDefault(); held.current = false; } else linkClick(e, "home"); }}>
@@ -162,7 +164,7 @@ const PILL: Partial<Record<string, string>> = { in_progress: "active", waiting: 
 
 const linkedGoals = ({ goal }: GoalLine["item"]) => [...(goal.follows ? [[goal.follows, T.earlier]] : []), ...goal.followed_by.map(id => [id, T.later])];
 
-/** What a held row offers: its related work, a quote of the goal in its agent's chat and a new name. */
+/** What a right-click on a row offers: its related work, a quote of the goal in its agent's chat and a new name. */
 function GoalMenu({ goal, onClose, onRename }: { goal: GoalLine; onClose: () => void; onRename: () => void }) {
   const { store } = useApp(), { solo, setSolo } = useGoals(), side = useSideNav(), { id, agent, title } = goal, linked = solo === id;
   const menu = useRef<HTMLDivElement>(null), close = useRef(onClose);
@@ -191,7 +193,7 @@ function GoalMenu({ goal, onClose, onRename }: { goal: GoalLine; onClose: () => 
     requestAnimationFrame(() => requestAnimationFrame(() => {
       // A side panel without room beside the chat covers it, so the quote needs the chat on its own.
       const covered = !!document.querySelector("[inert] .agent-talk-form");
-      askFocus("message", !covered);
+      askFocus(!covered);
       if (covered) navigate({ name: "talk", id: agent }, { pick: "home" });
     }));
   };
