@@ -59,6 +59,9 @@ test("search finds a tool by part of its name, says what it belongs to, and Back
   });
   expect(rows[0].textContent).toContain("릴리스 노트 정리");
   expect(rows[1].textContent).not.toContain("릴리스 노트 정리");
+  const [, folder] = source.viewCore.list().filter((view) => view.title === "전시 일정표").map((view) => view.repo);
+  expect(folder).toBeTruthy();
+  expect(rows[1].textContent).toContain(folder);
   fireEvent.click(rows[1]);
   await waitFor(() => expect(window.location.hash).toBe("#/views/view_00000000000b"));
   window.history.back();

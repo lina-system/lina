@@ -5,7 +5,8 @@ test("a pinned tool opens from the menu after a reload and is found by part of i
   test.skip(!["wide", "phone"].includes(info.project.name));
   const wide = info.project.name === "wide", star = page.getByRole("button", { name: "Review queue 핀 고정", exact: true });
   await gotoSynthetic(page, "#/desk");
-  await star.click();
+  if (wide) await star.press("Space");
+  else await star.tap();
   await expect(star).toHaveAttribute("aria-pressed", "true");
   await page.reload();
   await expect(star).toHaveAttribute("aria-pressed", "true");
