@@ -9,7 +9,10 @@
 #   - upgrades, and asserts that the backup is where the output says and that what was said is still there;
 #   - writes to the upgraded store, runs the restore command as printed, and asserts that the previous release answers
 #     with what was said before the upgrade and without the later write;
-#   - upgrades a second time, which keeps the first backup.
+#   - kills an upgrade halfway through replacing the programs, runs the command again, and asserts that the restore
+#     command each of the two runs printed gives back the whole previous release with its data;
+#   - upgrades with a migration that fails, and asserts that a second failing run and the run that then finishes both
+#     print that same backup and restore command again.
 set -euo pipefail
 
 if (($# != 3)); then
@@ -77,6 +80,19 @@ programs() {
     (cd "$root" && find lina-* install.sh lina-server.service app skills store -type f -exec sha256sum {} + | sort -k 2)
 }
 
+# printed <label> <output>: the value after the label's last line
+printed() {
+    sed -n "s/^$1: *//p" "$2" | tail -n 1
+}
+
+# go_back <restore command> <what>: runs it as printed; the whole previous release is back, with nothing of the newer one
+go_back() {
+    bash -c "$1" >"$tmp/restore.out" 2>&1 || fail "$2: the printed restore command failed: $1"
+    old "$2"
+    [[ $(person show) == *Before* ]] || fail "$2: the restored store is not the one of the backup: $(person show)"
+    diff "$tmp/programs" <(programs) || fail "$2: the programs are not exactly the previous release's"
+}
+
 heard() {
     talk >"$tmp/history.json"
     grep -qF "$said" "$tmp/history.json"
@@ -126,8 +142,8 @@ expect "a failed backup stops the upgrade; programs, store and server are untouc
 install_from "$candidate" >"$tmp/upgrade.out" 2>&1 || fail "the upgrade failed"
 new_version=$("$root/lina-core" --version)
 [[ $new_version != "$old_version" ]] || fail "the upgrade left $old_version"
-backup=$(sed -n 's/^Backup: *//p' "$tmp/upgrade.out" | tail -n 1)
-restore=$(sed -n 's/^Restore it: *//p' "$tmp/upgrade.out" | tail -n 1)
+backup=$(printed Backup "$tmp/upgrade.out")
+restore=$(printed "Restore it" "$tmp/upgrade.out")
 [[ ${backup##*/} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && -s $backup/db.dump && $restore == "bash "* ]] || fail "the output names no dated backup or no restore command: '$backup', '$restore'"
 heard || fail "the upgraded server lost what was said"
 expect "$new_version runs, and the output names the backup $backup"
@@ -136,17 +152,60 @@ expect "$new_version runs, and the output names the backup $backup"
 
 person set --name After
 [[ $(person show) == *After* ]] || fail "the write to the upgraded store is not there"
-bash -c "$restore" >"$tmp/restore.out" 2>&1 || fail "the printed restore command failed: $restore"
-old "after the restore"
-[[ $(person show) == *Before* ]] || fail "the restored store is not the one of the backup: $(person show)"
-diff "$tmp/programs" <(programs | grep -v ' lina-agent-runtime$') || fail "the restore did not bring the programs back"
+go_back "$restore" "after the restore"
 expect "the printed command brings $old_version back with its data"
 
-# --- once more -------------------------------------------------------------------------------------------------
+# --- an upgrade killed while it replaces the programs ----------------------------------------------------------
 
-install_from "$candidate" >"$tmp/again.out" 2>&1 || fail "the second upgrade failed"
-[[ $("$root/lina-core" --version) == "$new_version" ]] || fail "the second upgrade did not install $new_version"
-heard || fail "the second upgrade lost what was said"
-[[ -s $backup/db.dump && $(find "$root/backups" -name db.dump | wc -l) == 2 ]] || fail "the second upgrade did not keep both backups"
-expect "a second upgrade works and keeps the first backup"
+mkdir "$tmp/kill"
+cat >"$tmp/kill/mv" <<EOF
+#!/usr/bin/env bash
+if [[ \$1 == */lina-node ]]; then
+    kill -KILL \$PPID
+    exit 1
+fi
+exec $(command -v mv) "\$@"
+EOF
+chmod 755 "$tmp/kill/mv"
+if PATH=$tmp/kill:$PATH install_from "$candidate" >"$tmp/killed.out" 2>&1; then
+    fail "the upgrade was not killed"
+fi
+[[ $("$root/lina-core" --version) == "$old_version" && -e $root/lina-agent-runtime ]] || fail "the kill did not leave parts of both releases"
+install_from "$candidate" >"$tmp/recovered.out" 2>&1 || fail "the run after the killed one failed"
+[[ $("$root/lina-core" --version) == "$new_version" ]] || fail "the run after the killed one did not install $new_version"
+heard || fail "the run after the killed one lost what was said"
+killed_restore=$(printed "Restore it" "$tmp/killed.out")
+recovered_restore=$(printed "Restore it" "$tmp/recovered.out")
+[[ $killed_restore == "bash "* && $recovered_restore == "bash "* && $killed_restore != "$recovered_restore" ]] || fail "the two runs did not print a restore command each: '$killed_restore', '$recovered_restore'"
+person set --name After
+go_back "$recovered_restore" "after the restore the second run printed"
+person set --name After
+go_back "$killed_restore" "after the restore the killed run printed"
+expect "both restore commands around a killed upgrade give back the whole $old_version with its data"
+
+# --- a migration that fails -------------------------------------------------------------------------------------
+
+# A store that has applied a later migration refuses the candidate's.
+db "INSERT INTO public.schema_migrations (version, name) VALUES ('9999', 'check_upgrade')" >/dev/null
+if install_from "$candidate" >"$tmp/migrate.out" 2>&1; then
+    fail "the upgrade went on after a failed migration"
+fi
+grep -q "lina-core migrate failed" "$tmp/migrate.out" || fail "the upgrade did not stop at the migration"
+way_back=$(printed Backup "$tmp/migrate.out")$'\n'$(printed "Restore it" "$tmp/migrate.out")
+[[ -s $(printed Backup "$tmp/migrate.out")/db.dump ]] || fail "the failed run named no backup: $way_back"
+again() {
+    [[ $(printed Backup "$1")$'\n'$(printed "Restore it" "$1") == "$way_back" ]] || fail "$2 does not print the way back again"
+}
+if install_from "$candidate" >"$tmp/migrate-again.out" 2>&1; then
+    fail "the second run went on after a failed migration"
+fi
+again "$tmp/migrate-again.out" "a second failing run"
+db "DELETE FROM public.schema_migrations WHERE version = '9999'" >/dev/null
+install_from "$candidate" >"$tmp/finished.out" 2>&1 || fail "the run after the failed migration was fixed failed"
+again "$tmp/finished.out" "the run that finishes"
+heard || fail "the finished upgrade lost what was said"
+install_from "$candidate" >"$tmp/last.out" 2>&1 || fail "a run on the upgraded server failed"
+[[ -z $(printed Backup "$tmp/last.out") ]] || fail "a run after the upgrade finished still prints its way back"
+[[ -s $backup/db.dump && $(find "$root/backups" -name db.dump | wc -l) == 4 ]] || fail "the four upgrades did not keep one backup each"
+expect "runs after a failed migration print its backup and restore command until the upgrade finishes"
 echo "check_upgrade: passed from $old_version to $new_version"
