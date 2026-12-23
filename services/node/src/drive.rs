@@ -1015,7 +1015,11 @@ async fn observed(
     let tool_version = match given.pinned.as_ref() {
         Some(pin) => pin.tool_version.clone(),
         None if tool.name != ENGINE && mounted => {
-            let home = (tool.kind == Kind::Agent).then(|| agent_home(temp));
+            // In a container slot the run's home is beside its temp folder, and what the check unpacks there is used again.
+            let home = (tool.kind == Kind::Agent).then(|| match image {
+                Some(_) => temp.with_file_name("home"),
+                None => agent_home(temp),
+            });
             crate::upkeep::version(tool, program, home.as_deref())
                 .await
                 .ok()
@@ -2460,6 +2464,42 @@ esac
         });
         let resumed = observed(&given, &folder, tool, program, root, None).await.unwrap();
         assert_eq!(resumed.tool_version, None);
+    }
+
+    // lina#2037: an agent unpacks itself into its home, so its version check uses the home its run gets.
+    #[tokio::test]
+    async fn an_agents_version_check_uses_the_home_of_its_run() {
+        let temp = TempDir::new("agent_check_home");
+        let root = temp.path();
+        script(root, "oci", "#!/bin/sh\necho sha256:retained\n");
+        script(root, "agent", "#!/bin/sh\necho \"$HOME\"\n");
+        let mut cfg = ContainerConfig {
+            image: "stable".into(),
+            runtime: Some(root.join("oci")),
+            memory_mib: 1024,
+            cpus: 1.0,
+        };
+        let tool = lina_core::goals::contract::node_tools::TOOLS
+            .iter()
+            .find(|t| t.kind == Kind::Agent)
+            .unwrap();
+        let task = Uuid::new_v4();
+        let mut given: Given = serde_json::from_value(
+            json!({"run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":task,"goal":Uuid::new_v4()}),
+        )
+        .unwrap();
+        given.setup = Some(lina_core::goals::contract::runtime::setup(Some(tool.name), None, None, None, None));
+        let folder = Folder::open(root, task).unwrap();
+        let owner = Owner::for_run(given.run, given.goal, Duration::from_secs(90)).unwrap();
+        let (run, program) = (root.join("run"), root.join("agent"));
+        let tmp = run.join("tmp");
+        for (container, home) in [
+            (None, tmp.join("home")),
+            (Some((&mut cfg, root, &owner)), run.join("home")),
+        ] {
+            let seen = observed(&given, &folder, tool, &program, &tmp, container).await.unwrap();
+            assert_eq!(seen.tool_version.as_deref(), home.to_str());
+        }
     }
 
     #[tokio::test]
