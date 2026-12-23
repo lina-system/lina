@@ -544,7 +544,9 @@ describe("moving through the lens (lina#82)", () => {
       rebuildPageContainer: keep,
       onEvenHubEvent: (callback) => ((touch = callback as typeof touch), () => {}),
     };
-    new Lens(bridge, source, { setTimeout: (handler) => handler(), random: () => 0 }).start();
+    /** The lens's timers: they run at once, or wait for the test while `held`. */
+    const timers = { held: false, waiting: [] as { ms: number; run: () => void }[] };
+    new Lens(bridge, source, { setTimeout: (run, ms) => (timers.held ? timers.waiting.push({ ms, run }) : run()), random: () => 0 }).start();
     await settle();
     const after = async (event: unknown) => {
       touch(event);
@@ -558,7 +560,7 @@ describe("moving through the lens (lina#82)", () => {
       await settle();
       return pages.at(-1)!;
     };
-    return { sent, after, ask, glasses };
+    return { sent, after, ask, glasses, timers };
   }
 
   test("a double press goes one message back and from the first to the newest, and a press goes one forward", async () => {
@@ -576,26 +578,66 @@ describe("moving through the lens (lina#82)", () => {
     expect((await after(swipe(2))).text).toBe(upTo(3));
   });
 
-  test("while a question waits, a double press goes back through the messages and a press returns to the options", async () => {
+  test("while a question waits, a double press goes back, a press goes forward, and only a press at the newest message returns to the options", async () => {
     const { after } = await open(["화요일", "목요일"]);
     expect((await after(DOUBLE)).text).toBe(`결정 필요\n\n${upTo(3)}\n\n언제가 좋아요?`);
     expect((await after(DOUBLE)).text).toBe(`결정 필요\n\n${upTo(3)}`);
+    expect(await after(PRESS)).toEqual({ text: `결정 필요\n\n${upTo(3)}\n\n언제가 좋아요?`, options: [] });
     expect((await after(PRESS)).options).toHaveLength(2);
   });
 
   test.each([
-    ["on an older message", [DOUBLE, DOUBLE, PRESS], 2],
-    ["back at the newest", [DOUBLE, PRESS], 3],
-    ["by swipe", [swipe(1)], 2],
-  ])("a question that arrives while the person reads %s is announced, and is answered only after a press opened its options", async (_where, gestures, shown) => {
+    ["on an older message", [DOUBLE, DOUBLE, PRESS], 2, 2],
+    ["back at the newest", [DOUBLE, PRESS], 3, 0],
+    ["by swipe", [swipe(1)], 2, 2],
+  ])("a question that arrives while the person reads %s is announced, and is answered only after a press at the newest message opened its options", async (_where, gestures, shown, behind) => {
     const { sent, after, ask } = await open();
     for (const gesture of gestures) await after(gesture);
     const { text } = await ask(["화요일", "목요일"]);
     await after(LIST);
     expect(sent).toEqual([]);
     expect(text.startsWith(`결정 필요\n\n${upTo(shown)}`)).toBe(true);
+    for (let press = 0; press < behind; press += 1) expect((await after(PRESS)).options).toEqual([]);
     expect((await after(PRESS)).options).toEqual(["화요일", "목요일"]);
     expect(sent).toEqual([]);
+    await after(LIST);
+    expect(sent).toEqual(["화요일"]);
+  });
+
+  test("options that a press opened take no answer until one second after the glasses drew them", async () => {
+    const { sent, after, glasses, timers } = await open(["화요일", "목요일"]);
+    await after(DOUBLE);
+    timers.held = true;
+    let drew: (drawn: boolean) => void = () => {};
+    glasses.accept = () => new Promise((settled) => (drew = settled));
+    await after(PRESS);
+    expect(timers.waiting).toEqual([]);
+    drew(true);
+    await settle();
+    expect((await after(LIST)).options).toEqual(["목요일", "화요일"]);
+    expect(sent).toEqual([]);
+    expect(timers.waiting.map((timer) => timer.ms)).toEqual([1000]);
+    timers.waiting[0].run();
+    await after(LIST);
+    expect(sent).toEqual(["목요일"]);
+  });
+
+  test("the pause of options that were closed again does not end that of the ones opened next", async () => {
+    const { sent, after, timers } = await open(["화요일", "목요일"]);
+    timers.held = true;
+    for (const gesture of [DOUBLE, PRESS, DOUBLE, PRESS]) await after(gesture);
+    for (const timer of timers.waiting.slice(0, -1)) timer.run();
+    await after(LIST);
+    expect(sent).toEqual([]);
+    timers.waiting.at(-1)!.run();
+    await after(LIST);
+    expect(sent).toEqual(["화요일"]);
+  });
+
+  test("options that open by themselves take an answer at once", async () => {
+    const { sent, after, ask, timers } = await open();
+    timers.held = true;
+    expect((await ask(["화요일", "목요일"])).options).toHaveLength(2);
     await after(LIST);
     expect(sent).toEqual(["화요일"]);
   });

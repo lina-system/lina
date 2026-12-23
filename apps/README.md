@@ -29,9 +29,9 @@ The maker's documents disagree on whether a text container reports a swipe, so e
 | On the lens | Press | Double press | Swipe up | Swipe down |
 | --- | --- | --- | --- | --- |
 | A question's options | Sends the highlighted option | Shows the conversation | Highlight up (by the glasses) | Highlight down (by the glasses) |
-| The conversation while a question waits | Returns to the options, with the next option on the first row | One message back; from the first, to the newest | One message back | One message forward |
+| The conversation while a question waits | One message forward; at the newest, opens the options with the next one on the first row | One message back; from the first, to the newest | One message back | One message forward |
 | The conversation with no question | One message forward | One message back; from the first, to the newest | One message back | One message forward |
 
-The glasses move the highlight by swipe alone and an app cannot set it. To choose another option without a swipe, double press and then press: the next option is now on the first row, where the highlight starts. The option sent is always the one drawn on the highlighted row: until the glasses confirm that they drew the newest page, a press on an option sends nothing. A page they refuse is sent again at the next gesture.
+The glasses move the highlight by swipe alone and an app cannot set it. To choose another option without a swipe, double press and then press: the next option is now on the first row, where the highlight starts. Options that a press opened take no answer until one second after the glasses drew them. The option sent is always the one drawn on the highlighted row: until the glasses confirm that they drew the newest page, a press on an option sends nothing. A page they refuse is sent again at the next gesture.
 
-A question that arrives after you moved through the conversation does not open its options by itself. While a question waits and its options are closed, `결정 필요` stands above the conversation. The next press opens the options, and a press after that sends the highlighted one: two presses meant to read on can still answer.
+A question that arrives after you moved through the conversation does not open its options by itself. While a question waits and its options are closed, `결정 필요` stands above the conversation. A press goes on reading; at the newest message it opens the options. The pause of one second makes it less likely that a press meant to read on sends an answer, but a later one still does.

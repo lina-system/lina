@@ -16,6 +16,9 @@ export interface View { readonly conversation: Conversation | null; readonly sta
 
 const WIDTH = 576, HEIGHT = 288, TEXT_HEIGHT = 144, ROWS = Math.floor(HEIGHT / ROW_HEIGHT), QUESTION_ROWS = Math.floor(TEXT_HEIGHT / ROW_HEIGHT);
 
+/** How long options that a press opened take no answer: that press may have been meant to read on, and so may the next one. */
+const PAUSE_MS = 1000;
+
 const turned = <T,>(list: readonly T[], first = 0): readonly T[] => [...list.slice(first), ...list.slice(0, first)];
 
 export function pageOf(view: View, me: string): Page {
@@ -64,6 +67,8 @@ export class Lens {
   private drawn: string | null = null; private draws = 0;
   /** Whether the glasses confirmed the newest page. Until then the lens may show an older one, and a press on its list answers nothing (lina#82). */
   private shown = false;
+  /** Whether a press opened the options and their pause is not over. */
+  private pausing = false;
   private drawing: Promise<unknown> = Promise.resolve(); private started = false; private cursor: string | null = null; private attempt = 0;
   constructor(private readonly bridge: LensBridge, private readonly source: Source, private readonly host: LensHost = { setTimeout: (h, ms) => setTimeout(h, ms), random: Math.random }) {}
   start(): void { this.bridge.onEvenHubEvent((e) => this.touch(e)); this.draw(); void this.load(); this.connect(); }
@@ -82,6 +87,7 @@ export class Lens {
       if (run !== this.draws) return;
       this.shown = shown;
       if (!shown) this.drawn = null;
+      else if (this.pausing) this.host.setTimeout(() => { if (run === this.draws) this.pausing = false; }, PAUSE_MS);
     });
   }
 
@@ -136,7 +142,7 @@ export class Lens {
     if (!touch || !conversation) return;
     const { question, lines } = conversation, last = lines.length - 1;
     if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent) {
-      if (question && this.view.options && this.shown) void this.answer(question.id, turned(question.options, this.view.first)[touch.index]);
+      if (question && this.view.options && this.shown && !this.pausing) void this.answer(question.id, turned(question.options, this.view.first)[touch.index]);
       return;
     }
     if (question && this.view.options) {
@@ -151,8 +157,10 @@ export class Lens {
     // The maker's documents disagree on whether text reports a swipe, so a double press and a press reach all a swipe does (lina#82).
     else if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) read(end > 0 ? end - 1 : null);
     // The list's highlight moves by swipe alone and cannot be set: each return puts the next option on the first row.
-    else if (touch.type === OsEventTypeList.CLICK_EVENT && question) this.set({ options: true, end: null, first: ((this.view.first ?? 0) + 1) % question.options.length });
-    else if (touch.type === OsEventTypeList.SCROLL_BOTTOM_EVENT || touch.type === OsEventTypeList.CLICK_EVENT) read(end + 1 >= last ? null : end + 1);
+    else if (touch.type === OsEventTypeList.CLICK_EVENT && question && end === last) {
+      this.pausing = true;
+      this.set({ options: true, end: null, first: ((this.view.first ?? 0) + 1) % question.options.length });
+    } else if (touch.type === OsEventTypeList.SCROLL_BOTTOM_EVENT || touch.type === OsEventTypeList.CLICK_EVENT) read(end + 1 >= last ? null : end + 1);
   }
 
   private async answer(id: string, option: string | undefined): Promise<void> {
