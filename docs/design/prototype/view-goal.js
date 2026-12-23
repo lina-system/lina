@@ -83,7 +83,7 @@ const goalTalk = (() => {
     const g = goals[id],
       rec = records[id],
       destination = g.title + '에 메시지'
-    return `<section class="workspace gt-view">${head(g)}<main><div class="page chat gt-log">${initial(g)}${progress(g)}<div class="gt-new" aria-live="polite">${rec.log.map((m) => bubble(g, m.body, m.time)).join('')}</div></div></main><div class="dock"><form class="composer glass" id="goal-send"><div class="chips">${replyChip('goal:' + id)}</div><div class="gt-target"><span>보낼 곳</span><b>${g.title}</b></div><div class="field"><textarea name="goalText" rows="1" aria-label="${destination}" placeholder="${destination}" required>${esc(rec.draft)}</textarea><button class="primary send" aria-label="${g.title}에 보내기">${icon('send')}</button></div></form></div></section>`
+    return `<section class="workspace gt-view">${head(g)}${coreNotice}<main><div class="page chat gt-log">${initial(g)}${progress(g)}<div class="gt-new" aria-live="polite">${rec.log.map((m) => bubble(g, m.body, m.time)).join('')}</div></div></main><div class="dock"><form class="composer glass" id="goal-send"><div class="chips">${replyChip('goal:' + id)}</div><div class="gt-target"><span>보낼 곳</span><b>${g.title}</b></div><div class="field"><textarea name="goalText" rows="1" aria-label="${destination}" placeholder="${destination}" required>${esc(rec.draft)}</textarea><button class="primary send" aria-label="${g.title}에 보내기">${icon('send')}</button></div></form></div></section>`
   }
   document.addEventListener('input', (e) => {
     if (e.target.name === 'goalText' && current.page === 'goal') {
