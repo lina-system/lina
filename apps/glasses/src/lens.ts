@@ -3,8 +3,9 @@ import type { AgentList, AgentTalkHistory, Items, SettingsView } from "../../cli
 import { backoffMs } from "../../client/src/data/live";
 import type { ReadResult, Source } from "../../client/src/data/source";
 import { firstChat } from "../../client/src/model";
+import { optionAnswer } from "../../client/src/model/card";
 import { W } from "../../client/src/words";
-import { conversationOf, cut, optionLabel, ROW_HEIGHT, rowsOf, windowText, type Conversation } from "./conversation";
+import { conversationOf, cut, optionLabel, ROW_HEIGHT, rowsOf, windowText, type Conversation, type Question } from "./conversation";
 
 export interface LensBridge {
   createStartUpPageContainer(container: CreateStartUpPageContainer): Promise<StartUpPageCreateResult>;
@@ -71,7 +72,7 @@ export class Lens {
     const [items, history] = await Promise.all([this.read(this.source.read("items"), "items", newest), this.read(this.source.agentTalkHistory(id), "history", newest, W.historyFailed)]);
     if (!items || !history || !newest()) return;
     const conversation = conversationOf(history, items.items);
-    const asked = conversation.question?.id !== this.view.conversation?.question?.id;
+    const asked = conversation.question?.item.id !== this.view.conversation?.question?.item.id;
     this.set({ conversation, status: null, ...(asked ? { options: true } : {}) });
   }
 
@@ -100,7 +101,7 @@ export class Lens {
     if (!touch || !conversation) return;
     const { question, lines } = conversation, last = lines.length - 1;
     if (question && this.view.options) {
-      if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent && !this.answering) void this.answer(question.id, question.options[touch.index]);
+      if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent && !this.answering) void this.answer(question, question.options[touch.index]);
       else if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) this.set({ options: false });
       return;
     }
@@ -110,12 +111,12 @@ export class Lens {
     else if (touch.type === OsEventTypeList.CLICK_EVENT && question) this.set({ options: true, end: null });
   }
 
-  private async answer(id: string, option: string | undefined): Promise<void> {
+  private async answer({ item }: Question, option: string | undefined): Promise<void> {
     if (option === undefined) return;
     this.answering = true;
     try {
-      const result = await this.source.answer(id, { option });
-      if (this.view.conversation?.question?.id !== id) return;
+      const result = await this.source.answer(item.id, optionAnswer(item, option));
+      if (this.view.conversation?.question?.item.id !== item.id) return;
       if (!result.ok) return this.set({ status: result.detail ?? W.writeFailed });
       this.set({ status: null });
       await this.load();
