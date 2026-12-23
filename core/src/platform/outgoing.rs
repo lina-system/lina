@@ -934,7 +934,7 @@ pub async fn read_notifications_enabled(tx: &Transaction<'_>) -> Result<bool, St
         .is_none_or(|r| notifications_enabled(&r.settings)))
 }
 
-/// Turns notifications on or off for every channel and class, and returns whether that changed anything. Nothing from
+/// Turns notifications on or off for every delivery and class, and returns whether that changed anything. Nothing from
 /// before the change is sent after it, in either direction. The app, the API and core tools all write this one value.
 pub async fn write_notifications_enabled(
     tx: &Transaction<'_>,

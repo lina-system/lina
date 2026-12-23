@@ -816,11 +816,11 @@ async fn a_result_with_file_and_status_page_checks_requires_both_observations_an
     let h = Harness::new("run_check_two_checks").await;
     let (_, token) = h.join("worker").await;
     let (addr, server) = status_page("ready").await;
-    let live_url = format!("http://{addr}/status");
+    let live_url = format!("http://page.lina.test:{}/status", addr.port());
     let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dead_addr = dead_listener.local_addr().unwrap();
     drop(dead_listener);
-    let dead_url = format!("http://{dead_addr}/status");
+    let dead_url = format!("http://page.lina.test:{}/status", dead_addr.port());
     let _runner = h.runner("machine", &token, 1, &[]);
 
     for (name, url, file_body, report_proof, expected) in [
