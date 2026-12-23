@@ -33,7 +33,8 @@ async fn chat_answer(
 /// or one whose whole text is one of its options, by label or number, when no other open card has that option. Any
 /// other message ends its wait: it goes ahead on its recommendation, which the turn is told. A judgement's card, an approval card, a
 /// secret's card and one not shown yet are left as they are: an approval card ends only on its own approve or reject
-/// (lina#772), whatever the message says or whichever card it replies to.
+/// (lina#772), whatever the message says or whichever card it replies to. A question the person put on hold is answered
+/// only on its card: a message about something else may well be "2" or "yes" while it waits (lina#607).
 pub(crate) async fn heard(
     tx: &Transaction<'_>,
     conversation: Uuid,
@@ -61,12 +62,14 @@ pub(crate) async fn heard(
         answered.extend(chat_answer(tx, row, &answer).await?);
         return Ok((Vec::new(), answered));
     }
+    let waiting = |r: &&OpenQuestion| shown_clarify(r) && !r.on_hold;
     let labelled = rows
         .iter()
-        .filter(|r| shown_clarify(r) && matches(r).is_some())
+        .filter(waiting)
+        .filter(|r| matches(r).is_some())
         .count();
     let mut went = Vec::new();
-    for r in rows.iter().filter(|r| shown_clarify(r)) {
+    for r in rows.iter().filter(waiting) {
         if let Some(answer) = matches(r).filter(|_| labelled == 1) {
             answered.extend(chat_answer(tx, r, &answer).await?);
         } else if goals::todo_default(tx, r.todo, Ending::Heard)
