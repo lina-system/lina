@@ -819,7 +819,7 @@ async fn wake_turn(
     digest_uid: Option<String>,
     why: &str,
 ) -> Result<(Turn, String), StoreError> {
-    // A forget holds this lock from before it withdraws a summary, so the digest stored here never quotes one it missed.
+    // A forget takes this lock and then the conversation. Taking the conversation first would deadlock with it.
     tx.execute(crate::events::LOCK, &[]).await?;
     let choice = crate::settings::goal_model(tx).await?;
     let mut turn =

@@ -433,8 +433,15 @@ async fn a_wake_starting_during_a_forget_goes_out_without_what_it_withdraws() {
 #[tokio::test]
 async fn a_forget_crossing_a_wake_leaves_no_withdrawn_text_in_the_stored_digest() {
     let (agent, target) = (AgentId::new("alpha"), [TargetRef::Message("u40".into())]);
-    for wake_first in [true, false] {
-        let g = goal(&format!("forget_wake_{wake_first}"), 40).await;
+    // Where the forget is held up when the wake starts: nowhere, before it withdraws the summary, and after.
+    let before_it = "LOCK TABLE memory.forgotten IN SHARE MODE";
+    let after_it = "SELECT FROM talk.message_parts FOR UPDATE";
+    for (n, held_up) in [None, Some(before_it), Some(after_it)]
+        .into_iter()
+        .enumerate()
+    {
+        let wake_first = held_up.is_none();
+        let g = goal(&format!("forget_wake_{n}"), 40).await;
         g.summary(0, 0, 9, "Named a private address.").await;
         g.summary(0, 10, 19, "Asked for prices.").await;
         let order = g.order("Forget msg:u40.").await;
@@ -456,20 +463,25 @@ async fn a_forget_crossing_a_wake_leaves_no_withdrawn_text_in_the_stored_digest(
             let (forgotten, woken) = tokio::join!(forgetting, waking);
             (forgotten, woken.unwrap())
         } else {
-            // The forget has withdrawn the summary and waits for a part of the message when the wake starts.
+            let hold = held_up.unwrap();
             let part = "INSERT INTO talk.message_parts (message_id, ordinal, agent_id, kind, content)
                 SELECT message_id, 0, 'alpha', 'reply_quote', 'ask 40' FROM talk.messages WHERE uid = 'u40'";
             g.owner.execute(part, &[]).await.unwrap();
             let parts = owner_client(&g.database).await;
             parts
-                .batch_execute("BEGIN; SELECT FROM talk.message_parts FOR UPDATE")
+                .batch_execute(&format!("BEGIN; {hold}"))
                 .await
                 .unwrap();
             let waking = async {
                 g.blocked(1).await;
                 g.store
                     .scoped(&agent, async |tx| {
-                        goals::test_admit_wake(tx, &agent, g.conv).await
+                        let woken = goals::test_admit_wake(tx, &agent, g.conv).await?;
+                        // What a caller writes next can need the events lock.
+                        let lock =
+                            "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))";
+                        tx.execute(lock, &[]).await?;
+                        Ok(woken)
                     })
                     .await
             };
