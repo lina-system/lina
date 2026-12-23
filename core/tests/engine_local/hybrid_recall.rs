@@ -1132,3 +1132,97 @@ async fn offline_correction_comparison_reports_lost_corrections_false_certainty_
     }
     owner.batch_execute("RESET lina.agent_id").await.unwrap();
 }
+
+/// Controlled vectors that repeat the distances published in lina#2285, not embeddings of the texts.
+#[tokio::test]
+async fn calibrated_model_ranks_a_distant_correction_and_returns_nothing_for_an_unrelated_query() {
+    const MODEL: &str = "hub/opengateway/sionic-ai/comsat-embed-ko-8b-preview";
+    const UNRELATED: &str = "양자컴퓨터 초전도 큐비트 냉각기";
+    let db = support::database("hybrid_recall_calibrated");
+    let owner = owner_client(&db).await;
+    for id in ["alpha", "beta"] {
+        db.lina_core(&["agent", "set", id, "--model", "test-model"]);
+    }
+    set_served(&owner, M1024, Some(MODEL)).await;
+    // Name, agent, text, distance from the account query (axis 0) and from the unrelated one (axis 1).
+    let rows = [
+        ("old", "alpha", "결제계좌는 가람은행입니다", 0.3481, 0.9),
+        (
+            "correction",
+            "alpha",
+            "송금 입금처를 나래은행으로 바꿨습니다",
+            0.6104,
+            0.9,
+        ),
+        (
+            "distant",
+            "alpha",
+            "대금은 이제 다온은행으로 받습니다",
+            0.7123,
+            0.95,
+        ),
+        ("gone", "alpha", "입금처는 없어진 은행입니다", 0.3, 0.3),
+        ("private", "beta", "입금처는 다른 은행입니다", 0.3, 0.3),
+        (
+            "decoy-0",
+            "alpha",
+            "결제계좌 화면 색상 회의",
+            0.7737,
+            0.7737,
+        ),
+        ("decoy-1", "alpha", "결제계좌 메뉴 번역 점검", 0.81, 0.82),
+        ("decoy-2", "alpha", "결제계좌 버튼 위치 논의", 0.85, 0.86),
+        ("decoy-3", "alpha", "결제계좌 도움말 오타", 0.9, 0.88),
+        ("decoy-4", "alpha", "결제계좌 아이콘 교체", 0.95, 0.94),
+        ("decoy-5", "alpha", "결제계좌 안내문 글꼴", 0.9858, 0.9858),
+        ("no-word", "alpha", "점심은 국수로 먹었습니다", 0.78, 0.8),
+    ];
+    for (i, (name, agent, text, account, unrelated)) in rows.into_iter().enumerate() {
+        let uid = format!("{agent}:{name}");
+        let ts = format!("2026-01-{:02}T00:00:00Z", i + 1);
+        insert_msg(&owner, &uid, agent, "user", "agent", text, &ts, false).await;
+        let (a, u) = (1.0 - account, 1.0 - unrelated);
+        let mut vector = vec![0.0_f32; 2048];
+        vector[0] = a;
+        vector[1] = u;
+        vector[100 + i] = (1.0 - a * a - u * u).sqrt();
+        put_msg_vector(&owner, &uid, MODEL, &vector).await;
+    }
+    owner
+        .execute(
+            "UPDATE talk.messages SET forgotten_at = now() WHERE uid = 'alpha:gone'",
+            &[],
+        )
+        .await
+        .unwrap();
+
+    let gateway = Magpie::start(vec![]);
+    gateway.embeddings_asked(|_, text| {
+        Embed::Vector(match text {
+            "결제계좌" => basis(2048, 0),
+            UNRELATED => basis(2048, 1),
+            _ => basis(2048, 99),
+        })
+    });
+    let engine = StandIn::new("hybrid_recall", "calibrated");
+    let core = launch(&db, &gateway, &engine, MODEL);
+
+    let account = run_search(&core, &engine, "account", "결제계좌").await;
+    assert!(account.get("vector_leg").is_none(), "{account}");
+    let refs = hit_refs(&account);
+    let place = |name: &str| refs.iter().position(|r| *r == format!("msg:alpha:{name}"));
+    assert_eq!(place("old"), Some(0), "{account}");
+    assert!(place("correction").is_some_and(|n| n < 6), "{account}");
+    assert!(place("distant").is_some(), "{account}");
+    assert!(
+        place("decoy-5").is_some(),
+        "a shared word still finds text: {account}"
+    );
+    assert_eq!(place("no-word"), None, "{account}");
+    assert_eq!(place("gone"), None, "{account}");
+    assert!(!refs.contains(&"msg:beta:private".to_owned()), "{account}");
+
+    let unrelated = run_search(&core, &engine, "unrelated", UNRELATED).await;
+    assert!(unrelated.get("vector_leg").is_none(), "{unrelated}");
+    assert_eq!(hit_refs(&unrelated), Vec::<String>::new(), "{unrelated}");
+}
