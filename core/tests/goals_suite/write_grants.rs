@@ -161,6 +161,51 @@ async fn only_an_owner_device_answers_a_write_card() {
 }
 
 #[tokio::test]
+async fn a_write_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
+    let r = Rec::new("write_grant_accepts").await;
+    let task = r.task("publish").await;
+    r.node("web").await;
+    let card = r.card(task, "web", TARGET).await.unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let (core, _folder) = start_gated(&r.db, &magpie, "write-grant-accepts");
+    let path = format!("/goals/items/{}", card.0);
+    let answer = format!("{path}/answer");
+    for (from, reason) in [
+        (None, "device_unknown"),
+        (Some(OTHER_ADDRESS), "not_owner_device"),
+    ] {
+        let (_, item) = api_json(&core, Method::GET, &path, from, None).await;
+        let none = json!({"options": [], "reason": reason});
+        assert_eq!(item["todo"]["accepts"], none, "{from:?}");
+        for option in ["approve", "reject"] {
+            let body = json!({"option": option});
+            let (status, said) = api_json(&core, Method::POST, &answer, from, Some(&body)).await;
+            assert_eq!(
+                (status, &said["error"]["code"]),
+                (403, &json!("not_owner_device")),
+                "{from:?}"
+            );
+        }
+    }
+
+    let owner = Some(OWNER_ADDRESS);
+    let (_, item) = api_json(&core, Method::GET, &path, owner, None).await;
+    let every = json!({"options": ["approve", "reject"], "reason": null});
+    assert_eq!(item["todo"]["accepts"], every);
+    // The answer names the request that the device read.
+    let target = &item["todo"]["approval"]["target"];
+    let other = json!({"option": "approve", "target": "Write /srv/other"});
+    let (status, said) = api_json(&core, Method::POST, &answer, owner, Some(&other)).await;
+    assert_eq!(
+        (status, &said["error"]["code"]),
+        (409, &json!("approval_mismatch"))
+    );
+    let body = json!({"option": "approve", "target": target});
+    let (status, said) = api_json(&core, Method::POST, &answer, owner, Some(&body)).await;
+    assert_eq!(status, 200, "{said}");
+}
+
+#[tokio::test]
 async fn a_rejected_write_card_is_not_reopened_beside_another_pending_write_of_its_task() {
     let r = Rec::new("write_grant_reopen_held").await;
     let (task, node) = (r.task("publish").await, r.node("web").await);
