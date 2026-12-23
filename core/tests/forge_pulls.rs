@@ -1953,10 +1953,11 @@ async fn a_base_that_holds_the_head_is_recorded_once_and_a_red_run_never_merges(
     assert!(c.pull_request(&link).await.merges.is_empty());
 }
 
-/// A store for the copy to keep what it pushed in.
-async fn sync_store(name: &str) -> Store {
+/// A store for the copy to keep what it pushed in, and its database, which is dropped with the value.
+async fn sync_store(name: &str) -> (Database, Store) {
     let database = support::database(&format!("pulls_{name}"));
-    Store::connect(&database.app_dsn(), 2).await.unwrap()
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    (database, store)
 }
 
 fn bare(dir: &Path, repo: &str, hash: &str) {
@@ -2135,7 +2136,7 @@ async fn the_branches_of_a_named_repository_go_outside_and_a_branch_moved_there_
     push(&notes, "main", "n.txt", "kept inside\n");
     let forge = Git::new(&forge_url(&forge_dir), &root.join("home"));
     let address = forge_url(&outside);
-    let store = sync_store("sync").await;
+    let (_database, store) = sync_store("sync").await;
     let mut sync = OutsideSync::new(Some(&address), vec!["album".to_owned()], true)
         .unwrap()
         .unwrap();
@@ -2174,7 +2175,7 @@ async fn the_branches_of_a_sha_256_repository_go_outside() {
     assert_eq!(main.len(), 64);
     let forge = Git::new(&forge_url(&forge_dir), &root.join("home"));
     let address = forge_url(&outside);
-    let store = sync_store("sync_sha256").await;
+    let (_database, store) = sync_store("sync_sha256").await;
     let mut sync = OutsideSync::new(Some(&address), vec!["album".to_owned()], true)
         .unwrap()
         .unwrap();

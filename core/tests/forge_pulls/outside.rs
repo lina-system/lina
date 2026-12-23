@@ -11,6 +11,8 @@ struct Hosts {
     album: PathBuf,
     forge: Git,
     store: Store,
+    // After the store, so that its connections close before the database goes.
+    _database: Database,
 }
 
 /// A script the repository `album` of `host` runs before it takes a push.
@@ -39,8 +41,10 @@ impl Hosts {
         let album = clone_of(&root, &forge_dir, "album", "album");
         push(&album, "main", "a.txt", "one\n");
         let forge = Git::new(&forge_url(&forge_dir), &root.join("home"));
+        let (database, store) = sync_store(name).await;
         Self {
-            store: sync_store(name).await,
+            store,
+            _database: database,
             root,
             forge_dir,
             outside,
