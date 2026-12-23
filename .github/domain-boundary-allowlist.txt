@@ -285,10 +285,10 @@ storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_c
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.sources  # permanent: the trigger locks cited sources like a foreign key
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.spans  # permanent: the trigger locks cited sources like a foreign key
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read talk.messages  # permanent: the trigger locks cited sources like a foreign key
-storage/postgres/migrations/0380_forget_expand_ask_results.sql:talk.forget_message read memory.forgotten
-storage/postgres/migrations/0380_forget_expand_ask_results.sql:talk.forget_message read memory.line_sources
-storage/postgres/migrations/0380_forget_expand_ask_results.sql:talk.forget_message read memory.lines
-storage/postgres/migrations/0380_forget_expand_ask_results.sql:talk.forget_message read memory.pages
-storage/postgres/migrations/0380_forget_expand_ask_results.sql:talk.forget_message write memory.forgotten
-storage/postgres/migrations/0380_forget_expand_ask_results.sql:talk.forget_message write memory.line_sources
-storage/postgres/migrations/0380_forget_expand_ask_results.sql:talk.forget_message write memory.sources
+storage/postgres/migrations/0383_forget_expand_ask_results.sql:talk.forget_message read memory.forgotten
+storage/postgres/migrations/0383_forget_expand_ask_results.sql:talk.forget_message read memory.line_sources
+storage/postgres/migrations/0383_forget_expand_ask_results.sql:talk.forget_message read memory.lines
+storage/postgres/migrations/0383_forget_expand_ask_results.sql:talk.forget_message read memory.pages
+storage/postgres/migrations/0383_forget_expand_ask_results.sql:talk.forget_message write memory.forgotten
+storage/postgres/migrations/0383_forget_expand_ask_results.sql:talk.forget_message write memory.line_sources
+storage/postgres/migrations/0383_forget_expand_ask_results.sql:talk.forget_message write memory.sources
