@@ -1141,6 +1141,34 @@ async fn a_message_changed_while_the_model_reads_it_is_read_again() {
     );
 }
 
+#[tokio::test]
+async fn a_finding_the_check_does_not_clear_in_full_is_left_out() {
+    let rules = [
+        likes(JAZZ, "media", "quiet jazz", "own"),
+        likes("Rushing the index bores me", "method", "rushing", "own"),
+    ];
+    let magpie = Magpie::answering(move |request| {
+        let system = system(request);
+        if system.starts_with(EXTRACT) {
+            says(&extracted(&rules, &input(request)))
+        } else if system.starts_with(CHECK) {
+            let mut answer = checked(&rules, &input(request));
+            answer["findings"][1] = json!({"n": 2, "source": "own"});
+            says(&answer)
+        } else {
+            says(&json!({"conclusions": [], "confirm": [], "compiled_truth": "Nothing new."}))
+        }
+    });
+    let life = Life::on("self_refiner_half_checked", &["alpha"], magpie).await;
+    life.switch("alpha", "on");
+    let said = format!("{JAZZ}. Rushing the index bores me.");
+    life.turn("alpha", "2026-12-01T20:00:00Z", "Well?", &said)
+        .await;
+    life.night().await;
+    eq!(life.evidence("alpha", "quiet jazz").await.1, 1);
+    ok!(life.taste("alpha", "rushing").await.is_none());
+}
+
 /// Waits until `count` sessions of this store wait for a lock.
 async fn waiting(owner: &Client, count: i64) {
     let sql = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";

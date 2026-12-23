@@ -160,18 +160,17 @@ pub(super) struct Finding {
 
 #[derive(Deserialize)]
 struct Checked {
-    findings: Vec<Verdict>,
+    findings: Vec<Value>,
 }
 
+/// `protected` and `world` have no default: a check that leaves one out has not cleared the finding.
 #[derive(Clone, Copy, Deserialize)]
 pub(super) struct Verdict {
     n: usize,
     source: Source,
     #[serde(default)]
     independent: bool,
-    #[serde(default)]
     protected: bool,
-    #[serde(default)]
     world: bool,
 }
 
@@ -547,9 +546,14 @@ impl Refiner for Episodes<'_> {
         let Some(checked) = refine::parse_json::<Checked>(&answer) else {
             return Some(Outcome::Passed(UNREADABLE));
         };
-        // A finding the check says nothing of is not confirmed, so it goes nowhere.
+        let verdicts: Vec<Verdict> = checked
+            .findings
+            .into_iter()
+            .filter_map(|v| serde_json::from_value(v).ok())
+            .collect();
+        // A finding the check says nothing of, or not all of it, is not confirmed, so it goes nowhere.
         let confirmed = findings.into_iter().zip(1..).filter_map(|(finding, n)| {
-            let verdict = checked.findings.iter().find(|v| v.n == n)?;
+            let verdict = verdicts.iter().find(|v| v.n == n)?;
             (!verdict.protected).then_some((finding, *verdict))
         });
         Some(Outcome::Read(confirmed.collect()))
