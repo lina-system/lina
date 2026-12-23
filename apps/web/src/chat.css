@@ -113,7 +113,7 @@
 .talk-card .item-card-status > .one-line { white-space: normal; overflow-wrap: anywhere; }
 .talk-card .item-card-tiles { padding-bottom: var(--inset); }
 /* A title's touch area reaches down behind the options, so they stand above it. */
-.talk-card .item-card-tiles:has(+ .item-card-reason) { position: relative; z-index: 1; }
+.stack .talk-card .item-card-tiles:has(+ .item-card-reason) { position: relative; z-index: 1; }
 /* Keep the 19px mark inside its own button so the card edge cannot clip the touch target. */
 .stack .agent-talk button.item-card-mark { display: grid; place-items: center; width: var(--hit); height: var(--hit); border: 0; border-radius: 0; background: none; }
 .stack .agent-talk button.item-card-mark::after { position: static; box-sizing: border-box; width: 19px; height: 19px; border: 1.6px solid var(--field-line); border-radius: var(--r-round); }
