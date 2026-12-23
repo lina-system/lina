@@ -1,6 +1,7 @@
 // A view opened from the Desk, a card or a goal: always by its id, so a moved folder or a new definition opens the same view.
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { Source } from "../../../client/src/data/source";
+import type { Store } from "../../../client/src/data/store";
 import { href, linkClick } from "../router";
 import { FrameClose } from "../screens/details";
 import { agentName, Box, useApp } from "../ui/parts";
@@ -50,27 +51,64 @@ export function ViewRoute({ id }: { id: string }) {
   return <ViewScreen id={id} io={host} frame={frame} />;
 }
 
-/** Every view the person may know of, from the core's list; `null` while it is read or when it cannot be. */
-export function useViews(): readonly ViewSummary[] | null {
-  const { store } = useApp(), [views, setViews] = useState<readonly ViewSummary[] | null>(null);
-  useEffect(() => {
-    let live = true, reading = false, again = false;
-    const read = async () => {
-      if (reading) { again = true; return; }
-      reading = true;
-      do {
-        again = false;
-        const result = await store.source.views().catch(() => null);
-        if (live) setViews(result?.ok ? result.views : null);
-      } while (live && again);
-      reading = false;
+/** What is known of the core's list. `views` is null while it was never read; `failed` says that the last read did not work. */
+interface ViewListState { readonly views: readonly ViewSummary[] | null; readonly failed: boolean }
+const NOT_READ: ViewListState = { views: null, failed: false };
+/** Live messages come every few seconds, and for this list the core reads every repository, so they renew it at most this often. */
+const LIST_PAUSE_MS = 60_000;
+/** Places that open together, such as the rail and the Desk, share one read. */
+const LIST_FRESH_MS = 3000;
+
+/** One list for every place that shows tools. It is read when a place opens, and forgotten when the last one closes. */
+class ViewListReader {
+  state = NOT_READ;
+  private readonly places = new Set<() => void>();
+  private reading = false;
+  private again = false;
+  private askedAt = 0;
+  private use = 0;
+  private stop = () => {};
+
+  constructor(private readonly store: Store) {}
+
+  watch(changed: () => void): () => void {
+    if (!this.places.size) this.stop = this.store.watchView((urgent) => { if (urgent || Date.now() - this.askedAt >= LIST_PAUSE_MS) void this.read(); });
+    this.places.add(changed);
+    if (!this.reading && (!this.state.views || this.state.failed || Date.now() - this.askedAt >= LIST_FRESH_MS)) void this.read();
+    return () => {
+      this.places.delete(changed);
+      if (this.places.size) return;
+      this.stop();
+      this.use += 1; this.reading = this.again = false; this.state = NOT_READ;
     };
-    void read();
-    const stop = store.watchView(() => void read());
-    return () => { live = false; stop(); };
-  }, [store]);
-  return views;
+  }
+
+  private async read(): Promise<void> {
+    if (this.reading) { this.again = true; return; }
+    const use = this.use;
+    this.reading = true;
+    do {
+      this.again = false; this.askedAt = Date.now();
+      const result = await this.store.source.views().catch(() => null);
+      if (use !== this.use) return;
+      // A read that only failed keeps the last list. A refusal or a core without tools does not.
+      this.state = result?.ok ? { views: result.views, failed: false } : result?.status === 404 ? { views: [], failed: false } : { views: result?.status === 403 ? null : this.state.views, failed: true };
+      for (const changed of this.places) changed();
+    } while (this.again);
+    this.reading = false;
+  }
 }
+
+const readers = new WeakMap<Store, ViewListReader>();
+export function useViewList(): ViewListState {
+  const { store } = useApp(), [, draw] = useState(0);
+  let reader = readers.get(store);
+  if (!reader) readers.set(store, reader = new ViewListReader(store));
+  useEffect(() => reader.watch(() => draw((n) => n + 1)), [reader]);
+  return reader.state;
+}
+/** Every view the person may know of, from the core's list; `null` while it is read or when it cannot be. */
+export const useViews = () => useViewList().views;
 
 export function ViewRows({ views, desk = false }: { views: readonly ViewSummary[]; desk?: boolean }) {
   const { selected } = useApp();

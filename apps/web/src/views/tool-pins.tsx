@@ -10,7 +10,7 @@ import { useViews } from "./view-route";
 
 /** Only ids, in the order they were pinned: names and access always come from the core's list. */
 const KEY = "lina-app:tool-pins", watchers = new Set<() => void>();
-const read = (): string[] => { const saved = readJson<unknown>("local", KEY, []); return Array.isArray(saved) ? saved.filter((id) => typeof id === "string") : []; };
+const read = (): string[] => { const saved = readJson<unknown>("local", KEY, []); return Array.isArray(saved) ? [...new Set(saved.filter((id) => typeof id === "string"))] : []; };
 
 function toggle(id: string) {
   const pins = read();

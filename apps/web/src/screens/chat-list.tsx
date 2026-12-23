@@ -5,7 +5,7 @@ import { KoreanInput } from "../korean-input";
 import { WORK_ONLY } from "../mode";
 import { firstChat, sidebarAgents } from "../../../client/src/model";
 import { ToolResults, useWorkSearch, WorkResults } from "./work-search";
-import { useViews } from "../views/view-route";
+import { useViewList } from "../views/view-route";
 import { PinnedRailTools } from "../views/tool-pins";
 import { activeTab, back, currentPath, homeList, href, linkClick, navigate, openPage, parse, recentFor, selectTab, tabStart, type Destination, type Route } from "../router";
 import { containsText } from "../../../client/src/text-match";
@@ -18,7 +18,7 @@ import { ListFilters, waitingCount } from "../ui/list-filters";
 import { NoMatch } from "../ui/no-match";
 import { AgentMark, CountPair, useApp, useDismiss } from "../ui/parts";
 import { APP_VERSION } from "../version";
-import { SEP, THREAD_WORD, WORK_GROUP, W } from "../../../client/src/words";
+import { SEP, THREAD_WORD, WORK_GROUP, VIEW_WORD, W } from "../../../client/src/words";
 import { clearPreviews, hasMessage } from "./talk";
 
 export function NavRow({ to, icon, label, name, count, current, testid, children }: { to: Route; icon?: ComponentChildren; label: string; name?: string; count?: number; current: boolean; testid: string; children?: ComponentChildren }) {
@@ -83,13 +83,13 @@ function TalkRow({ match, name, onPick }: { match: TalkMatch; name: string; onPi
 }
 
 function SearchPalette({ current, onClose }: { current?: Route; onClose: () => void }) {
-  const { model } = useApp(), [text, setText] = useState(() => new URLSearchParams(location.hash.split("?")[1]).get("q") ?? ""), work = useWorkSearch(text), { remote, pick } = useTalkSearch(text.trim(), current);
+  const { model, store } = useApp(), [text, setText] = useState(() => new URLSearchParams(location.hash.split("?")[1]).get("q") ?? ""), work = useWorkSearch(text), { remote, pick } = useTalkSearch(text.trim(), current);
   const chips = [THREAD_WORD.all, W.talk, W.goal, WORK_GROUP.file, W.feed];
   const [chip, setChip] = useState(() => Number(new URLSearchParams(location.hash.split("?")[1]).get("scope")) || 0), list = useRef<HTMLUListElement>(null);
   useLayoutEffect(() => { if (list.current) list.current.scrollTop = 0; }, [chip, text]);
   const conversation = chip === 0 || chip === 1;
   const match = containsText(text.trim().toLowerCase()), rows = sidebarAgents(model).filter((a) => conversation && match(a.name.toLowerCase()));
-  const views = useViews(), tools = text.trim() && chip === 0 ? views?.filter((view) => match(view.title.toLowerCase())) ?? [] : [];
+  const { views, failed } = useViewList(), tools = text.trim() && chip === 0 ? views?.filter((view) => match(view.title.toLowerCase())) ?? [] : [];
   const results = !text.trim()
     ? model.agentGoals.flatMap(({ agent, goals }) => goals.map(({ id, title }) => ({ kind: "goal" as const, id, title, agent: agent.id })))
     : work?.kind === "found" ? work.matches : [];
@@ -119,7 +119,8 @@ function SearchPalette({ current, onClose }: { current?: Route; onClose: () => v
         ) : null}
         {work?.kind === "failed" ? <p class="search-note" role="status" data-testid="work-search-failed">{work.offline ? W.offline : W.readFailed()}</p> : null}
         {remote?.kind === "failed" ? <p class="search-note" role="status" data-testid="search-failed">{remote.offline ? W.offline : W.readFailed()}</p> : null}
-        {work?.kind === "found" && remote?.kind === "found" && !rows.length && !tools.length && !matches.length && !talks.length ? <NoMatch onClear={() => setText("")} testid="search-none" /> : null}
+        {text.trim() && chip === 0 && failed && !views ? <p class="search-note" role="status" data-testid="tool-search-failed">{store.offline ? W.offline : W.readFailed(VIEW_WORD.views)}</p> : null}
+        {work?.kind === "found" && remote?.kind === "found" && (chip !== 0 || views) && !rows.length && !tools.length && !matches.length && !talks.length ? <NoMatch onClear={() => setText("")} testid="search-none" /> : null}
       </div>
   );
 }

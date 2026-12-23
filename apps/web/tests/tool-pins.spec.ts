@@ -28,3 +28,18 @@ test("a pinned tool opens from the menu after a reload and is found by part of i
   await page.goBack();
   await expect(page.getByRole("textbox", { name: "검색" })).toHaveValue("queue");
 });
+
+test("the pinned tools stay inside a short window", async ({ page }, info) => {
+  test.skip(info.project.name !== "wide");
+  await page.addInitScript(() => localStorage.setItem("lina-app:tool-pins", JSON.stringify(["view_7c2e91a04b6d", "view_3f9a1c20b7de"])));
+  await page.setViewportSize({ width: 1024, height: 385 });
+  await gotoSynthetic(page, "#/desk");
+  await page.getByTestId("pinned-tools").click();
+  const menu = page.getByRole("menu", { name: "핀 고정" }), last = menu.getByRole("menuitem").last();
+  await expect(menu.getByRole("menuitem")).toHaveCount(2);
+  await page.keyboard.press("End");
+  await expect(last).toBeFocused();
+  const [box, item] = [(await menu.boundingBox())!, (await last.boundingBox())!];
+  expect(box.y + box.height).toBeLessThanOrEqual(385);
+  expect(item.y + item.height).toBeLessThanOrEqual(box.y + box.height);
+});

@@ -1,11 +1,12 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { SyntheticSource } from "../data/synthetic-source";
 import { VIEW_EXAMPLES } from "../data/synthetic-views";
-import { openApp } from "../test/helpers";
+import { openApp, settle } from "../test/helpers";
+import { W } from "../../../client/src/words";
 
 const QUEUE = "view_7c2e91a04b6d", PIN = { name: "Review queue 핀 고정", exact: true };
-afterEach(async () => { await act(async () => cleanup()); localStorage.clear(); });
+afterEach(async () => { await act(async () => cleanup()); localStorage.clear(); vi.restoreAllMocks(); });
 
 test("a pinned tool opens from the rail after a restart, and unpinning only takes the shortcut away", async () => {
   const app = await openApp("#/desk", { source: new SyntheticSource() });
@@ -59,11 +60,72 @@ test("search finds a tool by part of its name, says what it belongs to, and Back
   });
   expect(rows[0].textContent).toContain("릴리스 노트 정리");
   expect(rows[1].textContent).not.toContain("릴리스 노트 정리");
-  const [, folder] = source.viewCore.list().filter((view) => view.title === "전시 일정표").map((view) => view.repo);
-  expect(folder).toBeTruthy();
-  expect(rows[1].textContent).toContain(folder);
+  expect(rows[1].textContent).toContain(W.deskInbox);
   fireEvent.click(rows[1]);
   await waitFor(() => expect(window.location.hash).toBe("#/views/view_00000000000b"));
   window.history.back();
   await waitFor(() => expect((app.getByRole("textbox", { name: "검색" }) as HTMLInputElement).value).toBe("일정"));
+});
+
+test("live messages do not read the tool list again and again, and the rail and the Desk share one read", async () => {
+  const source = new SyntheticSource(), read = vi.spyOn(source, "views");
+  localStorage.setItem("lina-app:tool-pins", JSON.stringify([QUEUE]));
+  const app = await openApp("#/desk", { source });
+  await app.findByTestId("pinned-tools");
+  await app.findByTestId("desk-views");
+  // One read when the screens open and one when the live stream does, however many places show tools.
+  await waitFor(() => expect(read.mock.calls.length).toBeGreaterThanOrEqual(2));
+  await act(async () => settle());
+  const opened = 2, now = Date.now(), clock = vi.spyOn(Date, "now");
+  expect(read).toHaveBeenCalledTimes(opened);
+  for (let i = 0; i < 5; i += 1) await act(async () => app.store.refreshViews(false));
+  expect(read).toHaveBeenCalledTimes(opened);
+  clock.mockReturnValue(now + 61_000);
+  await act(async () => app.store.refreshViews(false));
+  expect(read).toHaveBeenCalledTimes(opened + 1);
+  await act(async () => app.store.refreshViews(true));
+  expect(read).toHaveBeenCalledTimes(opened + 2);
+});
+
+test("a tool list that could not be read again keeps the tools, and a refused one leaves no name", async () => {
+  const source = new SyntheticSource();
+  localStorage.setItem("lina-app:tool-pins", JSON.stringify([QUEUE]));
+  const app = await openApp("#/desk", { source });
+  await app.findByTestId("pinned-tools");
+  const read = vi.spyOn(source, "views").mockResolvedValue({ ok: false, status: 0 });
+  await act(async () => { app.store.refreshViews(true); await settle(); });
+  expect(read).toHaveBeenCalled();
+  expect([app.queryByTestId("pinned-tools"), app.queryByTestId("desk-views")]).not.toContain(null);
+  read.mockResolvedValue({ ok: false, status: 403 });
+  await act(async () => { app.store.refreshViews(true); await settle(); });
+  expect([app.queryByTestId("pinned-tools"), app.queryByTestId("desk-views")]).toEqual([null, null]);
+});
+
+test("search says that the tools could not be read instead of finding nothing", async () => {
+  const source = new SyntheticSource();
+  vi.spyOn(source, "views").mockResolvedValue({ ok: false, status: 0 });
+  const answers: Promise<unknown>[] = [], work = source.searchWork.bind(source), talk = source.searchTalk.bind(source);
+  source.searchWork = (...args) => { const answer = work(...args); answers.push(answer); return answer; };
+  source.searchTalk = (...args) => { const answer = talk(...args); answers.push(answer); return answer; };
+  const app = await openApp("#/talk", { source });
+  fireEvent.click(app.getByTestId("chat-search"));
+  fireEvent.input(app.getByRole("textbox", { name: "검색" }), { target: { value: "Review queue" } });
+  expect((await app.findByTestId("tool-search-failed")).textContent).toBe(W.readFailed("도구"));
+  await waitFor(() => expect(answers).toHaveLength(2));
+  await act(async () => { await Promise.all(answers); });
+  expect(app.queryByTestId("search-none")).toBeNull();
+});
+
+test("the open menu keeps the focus when the tool in hand goes away", async () => {
+  const source = new SyntheticSource(), list = source.viewCore.list.bind(source.viewCore), ids = list().map((view) => view.id);
+  localStorage.setItem("lina-app:tool-pins", JSON.stringify([...ids, ids[0]]));
+  const app = await openApp("#/talk", { source });
+  fireEvent.click(await app.findByTestId("pinned-tools"));
+  const items = () => app.getAllByRole("menuitem");
+  expect(items()).toHaveLength(ids.length);
+  expect(document.activeElement).toBe(items()[0]);
+  source.viewCore.list = () => list().filter((view) => view.id !== ids[0]);
+  await act(async () => app.store.refreshViews(true));
+  await waitFor(() => expect(items()).toHaveLength(ids.length - 1));
+  expect(document.activeElement).toBe(items()[0]);
 });

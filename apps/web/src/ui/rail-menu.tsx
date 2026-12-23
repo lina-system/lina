@@ -9,7 +9,13 @@ export function RailMenu({ kind, icon, label, testid, menuTestid, disabled, entr
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null), opener = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null);
   const items = () => [...menu.current!.querySelectorAll("button")];
-  useLayoutEffect(() => { if (open) items()[0].focus({ preventScroll: true }); }, [open]);
+  useLayoutEffect(() => {
+    if (!open) return;
+    menu.current!.style.setProperty("--menu-top", `${menu.current!.getBoundingClientRect().top}px`);
+    items()[0].focus({ preventScroll: true });
+  }, [open]);
+  // The entry in hand can go away while the menu is open.
+  useLayoutEffect(() => { if (open && document.activeElement === document.body) items()[0]?.focus({ preventScroll: true }); }, [entries.length]);
   useDismiss(open, () => setOpen(false), { ref: root, preventDefault: true });
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape") { e.preventDefault(); setOpen(false); opener.current?.focus({ preventScroll: true }); return; }

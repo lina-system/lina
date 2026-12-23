@@ -5,7 +5,7 @@ import { ActivityIcon, DoneIcon, FileIcon, NoteIcon, PanelIcon, ReportIcon } fro
 import { agentName, useApp } from "../ui/parts";
 import { useOpen } from "../ui/side-nav";
 import type { ViewSummary } from "../../../client/src/views/view-model";
-import { SEP, VIEW_WORD, WORK_GROUP } from "../../../client/src/words";
+import { SEP, VIEW_WORD, WORK_GROUP, W } from "../../../client/src/words";
 
 type Search = { query: string } & (
   | { kind: "found"; matches: readonly WorkMatch[] }
@@ -35,11 +35,11 @@ const key = (hit: WorkMatch) => "id" in hit ? hit.id : hit.kind === "idea" ? hit
 
 /** Tools whose name holds the text. Two of one name are told apart by their goal or folder and their agent. */
 export function ToolResults({ tools }: { tools: readonly ViewSummary[] }) {
-  const { model } = useApp();
+  const { model, store } = useApp(), inbox = store.get("desk")?.inbox.repo ?? "inbox";
   return tools.length ? <>
     <li class="search-heading"><h2>{VIEW_WORD.views}</h2></li>
     {tools.map((tool) => <li key={tool.id}><button type="button" class="search-row" data-testid="search-row" data-kind="tool" onClick={() => navigate({ name: "view", id: tool.id })}>
-      <PanelIcon /><span class="search-lines"><span class="title wrap-line">{tool.title}</span><span class="sub one-line">{[VIEW_WORD.view, (tool.goal && model.items.get(tool.goal)?.title) || tool.repo, agentName(model, tool.owner)].filter(Boolean).join(SEP)}</span></span>
+      <PanelIcon /><span class="search-lines"><span class="title wrap-line">{tool.title}</span><span class="sub one-line">{[VIEW_WORD.view, (tool.goal && model.items.get(tool.goal)?.title) || (tool.repo === inbox ? W.deskInbox : tool.repo), agentName(model, tool.owner)].filter(Boolean).join(SEP)}</span></span>
     </button></li>)}
   </> : null;
 }
