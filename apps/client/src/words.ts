@@ -73,6 +73,7 @@ export const W = {
     return hours ? `${hours}시간 ${minutes}분 남음` : `${minutes}분 남음`;
   },
   readFailed: (source?: string) => (source ? `읽기 실패: ${source}` : "읽기 실패"),
+  callRan: "허용", callHeld: "실행 안 함", ruleUnnamed: "규칙 이름 없음",
   loading: "불러오는 중", notFound: "찾을 수 없음", empty: "없음", send: "보내기", sendWhyBusy: "보내는 중",
   justNow: JUST_NOW, writeFailed: "보내지 못함", answerField: "답 달기", answered: "답함", undo: "되돌리기", cancel: "취소", retry: "다시 시도",
   untitled: "제목 없음", newest: (time: string) => `가장 최근 ${time}`, needsCheck: "확인 필요", waitReview: "검증 중",
