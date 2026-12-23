@@ -280,20 +280,29 @@ async fn the_import_adds_no_more_than_the_days_calls_have_left() {
 #[tokio::test]
 async fn all_accounts_import_their_newest_messages_first_within_the_days_calls() {
     let db = support::database("backfill_accounts");
-    // The account connected first has the older message of each pair.
-    let messages: Vec<Value> = (0..6)
+    // The account connected first has the older message of each pair, the last one only the oldest message.
+    let mut messages: Vec<Value> = (0..6)
         .map(|n| {
             let (channel, room) = if n % 2 == 0 {
                 ("kakao", "k")
             } else {
                 ("slack", "s")
             };
-            collected(channel, Some(OWN), room, &format!("{room}-{n}"), "mira", n)
+            collected(
+                channel,
+                Some(OWN),
+                room,
+                &format!("{room}-{n}"),
+                "mira",
+                n + 1,
+            )
         })
         .collect();
+    messages.push(collected("line", Some(OWN), "l", "l-0", "mira", 0));
     keep(&db, &spool("backfill_accounts", &messages));
     connect(&db, "backfill_accounts_kakao", "kakao", "k", OWN);
     connect(&db, "backfill_accounts_slack", "slack", "s", OWN);
+    connect(&db, "backfill_accounts_line", "line", "l", OWN);
     let c = owner(&db).await;
     batch!(
         c,
@@ -302,15 +311,17 @@ async fn all_accounts_import_their_newest_messages_first_within_the_days_calls()
     let said = backfill(&db);
     ok! { said.contains("brought in 3 earlier messages; the rest waits"), "{said}" };
     eq! { imported(&c).await, ["s-5", "k-4", "s-3"] };
-    // An account that has started and one that is behind go on in the same order.
+    let started = "SELECT channel FROM channels.backfills JOIN channels.accounts USING (account_id) ORDER BY channel";
+    eq! { rows! { c, started }, ["kakao", "slack"] };
+    // Accounts that have started and one that has not go on in the same order.
     batch!(
         c,
         "UPDATE channels.messages SET history_read = true WHERE NOT live;
         DELETE FROM memory.extraction_call_events"
     );
     let said = backfill(&db);
-    ok! { said.contains("brought in 3 earlier messages; nothing older is left"), "{said}" };
-    eq! { imported(&c).await, ["s-5", "k-4", "s-3", "k-2", "s-1", "k-0"] };
+    ok! { said.contains("brought in 4 earlier messages; nothing older is left"), "{said}" };
+    eq! { imported(&c).await, ["s-5", "k-4", "s-3", "k-2", "s-1", "k-0", "l-0"] };
     ok! { backfill(&db).contains("brought in 0 earlier messages; nothing older is left") };
 }
 
