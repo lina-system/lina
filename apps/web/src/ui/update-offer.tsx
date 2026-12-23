@@ -33,9 +33,8 @@ export function UpdateOffer({ covered }: { covered: boolean }) {
   const update = async () => {
     setSaving(true);
     const held = await reloadKeepingDrafts(store, account);
-    if (held === null) return;
     setSaving(false);
-    actions.note({ busy: W.updateBusy, unsaved: W.updateUnsaved, failed: W.updateFailed }[held]);
+    actions.note({ busy: W.updateBusy, unsaved: W.updateUnsaved, failed: W.updateFailed, stopped: W.updateStopped }[held]);
   };
   return <div class="toast update-offer" role="status" data-testid="update-offer"><span>{W.updateReady}</span><button type="button" class="toast-undo" disabled={saving} onClick={() => void update()}>{W.updateNow}</button></div>;
 }

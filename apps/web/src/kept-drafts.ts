@@ -11,7 +11,7 @@ import { viewTextUnsaved } from "./views/view";
 // One build writes what the next one reads: a change to what a kept draft holds takes a new format.
 const FORMAT = 1;
 export interface KeptDrafts { readonly format: number; readonly account: string; readonly chats: readonly KeptChat[]; readonly goals: readonly KeptGoalDraft[]; }
-export type ReloadHeld = "busy" | "unsaved" | "failed";
+export type ReloadHeld = "busy" | "unsaved" | "failed" | "stopped";
 
 // A random name for the stored sign-in, so that kept drafts name their account without a copy of its token.
 const ACCOUNT_KEY = "lina-app:drafts-account";
@@ -27,6 +27,7 @@ export function accountOf(source: Source): string | null {
 // IndexedDB, since attached pictures outgrow session storage. The key in session storage keeps each tab's drafts its own.
 // A key starts with the time it was made, so what a closed tab left behind can be told by its age.
 const DATABASE = "lina-app", DRAFTS = "drafts", TAB_KEY = "lina-app:kept-drafts", LEFT_BEHIND_MS = 7 * 24 * 60 * 60 * 1000;
+const NEW_PAGE_MS = 15_000;
 
 async function inDrafts<T>(run: (drafts: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   const opening = indexedDB.open(DATABASE, 1);
@@ -55,8 +56,8 @@ function heldBy(store: Store): ReloadHeld | null {
   return unsavedText() ? "unsaved" : null;
 }
 
-/** Reloads the page with every unsent draft kept for `account` at the next start, or says why the page stayed as it is. */
-export async function reloadKeepingDrafts(store: Store, account: string | null): Promise<ReloadHeld | null> {
+/** Reloads the page with every unsent draft kept for `account` at the next start. It returns only when the page stays, with the reason. */
+export async function reloadKeepingDrafts(store: Store, account: string | null): Promise<ReloadHeld> {
   const key = `${Date.now()}:${newMessageId()}`;
   let kept: string | null = null, held = heldBy(store);
   try {
@@ -76,7 +77,12 @@ export async function reloadKeepingDrafts(store: Store, account: string | null):
       } else {
         if (!writeStorage(TAB_KEY, key, storageOf("session"))) throw new Error("session storage refused the drafts' key");
         window.location.reload();
-        return null;
+        await new Promise((resolve) => setTimeout(resolve, NEW_PAGE_MS));
+        // This page is still here. A new one that came now would lose what is typed from here on.
+        window.stop();
+        writeStorage(TAB_KEY, null, storageOf("session"));
+        held = "stopped";
+        break;
       }
       held = heldBy(store);
     }

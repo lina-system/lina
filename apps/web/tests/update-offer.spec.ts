@@ -188,6 +188,24 @@ for (const [what, refuse] of [
   });
 }
 
+test("a reload that brings no new page gives the old one back with its drafts", async ({ page }) => {
+  const { deploy, holdPage } = await serveBuilds(page);
+  await page.goto(`${APP}#/talk/ag-1`);
+  await writeChat(page);
+  const before = await running(page);
+  await offerNewBuild(page, deploy);
+  holdPage();
+  // A page that is being left takes no commands, a faked clock's included, so its wait for the new one is made short beforehand.
+  await page.evaluate(() => { const wait = window.setTimeout; window.setTimeout = ((run: () => void, ms?: number) => wait(run, ms === 15_000 ? 500 : ms)) as typeof setTimeout; });
+  await press(page);
+  await expect(page.getByTestId("toast")).toHaveText("새 버전을 열지 못함");
+  await field(page).press("End");
+  await page.keyboard.type(" 더");
+  await expect(field(page)).toHaveValue(`${CHAT} 더`);
+  expect(await running(page)).toBe(before);
+  expect(await keptKeys(page)).toEqual([]);
+});
+
 for (const [who, token, text] of [["the same account gets", null, CHAT], ["an account that signs in meanwhile does not get", "token-b", ""]] as const) {
   test(`${who} the drafts kept for the reload`, async ({ page, context }) => {
     const { deploy } = await serveBuilds(page);
