@@ -1,0 +1,50 @@
+# Apps that no screen read, capture or input may reach, whatever a policy or an approval says.
+# One bundle id per line. An entry also covers every id below it: `com.1password` covers
+# `com.1password.browser-helper`. Letter case is ignored, as macOS ignores it.
+# This is the only copy: the helper compiles it in, and any other program that needs it must do the same.
+
+# Password managers and one-time codes
+com.1password
+com.agilebits
+com.bitwarden
+com.callpod
+com.dashlane
+com.hicknhacksoftware.macpass
+com.keepersecurity
+com.lastpass
+com.markmcguill.strongbox
+com.nordsec.nordpass
+com.sibersystems
+com.yubico
+in.sinew
+me.proton.pass
+org.keepassx
+org.keepassxc
+
+# Keychain and Passwords
+com.apple.keychainaccess
+com.apple.passwords
+com.apple.security
+
+# Authentication and consent prompts of macOS
+com.apple.accessibility.universalaccessauthwarn
+com.apple.authenticationservicescore
+com.apple.authorizationhost
+com.apple.corelocationagent
+com.apple.coreservices.uiagent
+com.apple.localauthentication
+com.apple.localauthenticationremoteservice
+com.apple.loginwindow
+com.apple.securityagent
+com.apple.usernotificationcenter
+
+# System Settings, and its panes that run as their own process
+com.apple.settings
+com.apple.systempreferences
+com.apple.touch-id-settings
+com.apple.users-groups-settings
+
+# LINA: the helper, the apps and the node. The node has no bundle id today, so it is refused as unresolved.
+app.lina
+app.lina-os
+system.lina

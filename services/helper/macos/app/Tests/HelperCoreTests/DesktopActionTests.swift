@@ -20,6 +20,15 @@ final class DesktopActionTests: XCTestCase {
             XCTAssertEqual(response.error?.detail, grant, name)
         }
     }
+    func testExcludedListCoversIdsBelowAnEntryOnly() {
+        for id in ["com.1password.browser-helper", "com.apple.Passwords", "com.apple.SecurityAgent", "system.lina.proto"] {
+            XCTAssertTrue(ExcludedApps.contains(id), id)
+        }
+        for id in ["com.apple.Safari", "com.apple.settingsimposter", "com.example.com.1password"] {
+            XCTAssertFalse(ExcludedApps.contains(id), id)
+        }
+    }
+
     func testUnknownKeysRejectedByEveryHandlerWithoutCallingOS() throws {
         let actions = SystemActions.registry(home: NSTemporaryDirectory(), probe: {
             ["accessibility": .bool(true), "screen_recording": .bool(true)]
