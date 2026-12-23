@@ -181,9 +181,9 @@ The core owns writes. A future read can use a database replica or Forge mirror. 
 
 **Server settings.** `backup.target` (an absolute folder on the server or a mounted disk), `backup.schedule` (`daily` or `weekly`) and `backup.keep_days` in `public.settings` say where, how often and for how long the core backs itself up ([decision](https://github.com/lina-system/lina/issues/587#issuecomment-7643965571)). A new install has no target, so it takes no backup. With a target the defaults are daily and 30 days. Set them with [`storage schedule`](#lina-core-storage-schedule) or `PATCH /api/lina/settings`.
 
-The core (`core/src/application/upkeep/backup.rs`) looks once a minute and runs `lina-core storage backup` when one is due. A failed backup is tried again after an hour. A failure, or no good backup within twice the interval, opens one to-do that names the last good backup and the cause. The next good backup closes it. A new target that fails gets its own to-do in place of the old one. A good backup that lacks a file the store names opens another to-do, once for each new loss, because the earlier sets that still hold the file end after 30 days.
+The core (`core/src/application/upkeep/backup.rs`) looks once a minute and runs `lina-core storage backup` when one is due. A failed backup is tried again after an hour. A failure, or no good backup within twice the interval, opens one to-do that names the last good backup and the cause. The next good backup closes it. A new target that fails gets its own to-do in place of the old one. A good backup that lacks a file the store names opens another to-do, once for each new loss, because the earlier sets that still hold the file end after 30 days. It takes the place of the one before and names every file that is still lost, up to 50, the new ones first.
 
-The core does not write into the target by itself when the folder has none of the earlier backups, as when its disk is not mounted, or when another copy of this server, such as the one it was restored from, wrote there last. The to-do says which. A backup you run by hand opens the folder again. The to-do goes to the person's agent, so a server where `person set --lina-agent` never ran gets none.
+The core does not write into the target by itself when the folder has none of the earlier backups, as when its disk is not mounted, or when another copy of this server, such as the one it was restored from, wrote there last. The to-do says which. A backup you run by hand with `LINA_HOME` set opens the folder again. A folder that does not answer within 20 seconds, as when a network disk has gone away, counts as a failed backup, and the rest of the core goes on. A backup that is still running after one interval counts as failed too. The to-do goes to the person's agent, so a server where `person set --lina-agent` never ran gets none.
 
 A recovery point is one backup set: the dump, the Forge bundles, the built-in large-file store, the installation files and the uploads no commit holds yet. With `--large-files` the objects stay in the external store, so keep a daily whole-store snapshot of it for 30 days and record its name with the set. Off-site copies are outside this design.
 
@@ -191,7 +191,7 @@ External storage needs only per-key permissions. The design works without object
 
 [`storage restore`](#lina-core-storage-restore) puts one set into a clean cluster and folder and opens the store last, after its contents are checked and the withdrawals made since the backup are applied.
 
-**Withdrawals.** A backup cannot know what the person forgot, left out or revoked after it was taken. `withdrawals.json` beside the sets holds what a restore needs to repeat those requests: ids, digests, the names and paths of forgotten pages and the keys of rooms, never the text of anything. Only its owner can read it. The core updates it within seconds of a change while a target is set, and each backup with `LINA_HOME` updates it before it starts and after it ends. A target that is away at that moment gets them at the next look. A restore needs the file: without it, or with another installation's, it stops.
+**Withdrawals.** A backup cannot know what the person forgot, left out or revoked after it was taken. `withdrawals.json` beside the sets holds what a restore needs to repeat those requests: ids, digests, the names and paths of forgotten pages and the keys of rooms, never the text of anything or a token. Revoked means paired devices, Desk allowances, tool servers, approvals, removed [nodes](nodes.md#removing-a-node-or-replacing-its-token) and node tokens that a renewal replaced. An approval that was used after the backup counts as revoked, so the restored server asks again before it repeats the act. Only its owner can read it. The core updates it within seconds of a change while a target is set, and each backup with `LINA_HOME` updates it before it starts and after it ends. A backup without `LINA_HOME` does not write it. A target that is away at that moment gets them at the next look. A restore needs the file: without it, or with another installation's, it stops.
 
 Forgetting removes the database references and the file's reachable Brain history (#95). The core must record the affected bucket and hashes before removing the references. It checks for remaining references in that bucket while protecting concurrent reuse. It keeps shared objects and immediately deletes each unreferenced object, skipping the seven-day wait. If enumeration or deletion fails, the request stays pending for retry. An already absent object needs no further deletion.
 
@@ -236,6 +236,11 @@ One backup at a time writes into a folder: a second one waits for the first. A s
 only once it is whole and on the disk. The earlier one is `<UTC date>.replaced` for that moment, and `list` and `restore`
 find it there if the backup stops.
 
+A worse set never replaces a better one of the same day. When the new set has no `manifest.json`, or lacks a file that the
+earlier one did not lack, the earlier one stays as `<UTC date>.1`, the next one as `.2`, and the backup prints that name and
+exits `0`. Restore it with that name in place of the date. It goes when a later set of that day lacks nothing it has, and
+otherwise after the same days as every set.
+
 Only the user who runs the command can open the day's folder, also when others can open `<folder>`: a dump holds the whole store without its row security. This needs a disk with Unix permissions. Use a folder that only you can write, because an account that can write there can read or replace a backup while it is made, and run commands as you. Backups made before lina#2602 keep the permissions they had. Close them with `chmod -R go-rwx <folder>/20??-??-??*`, which also follows a link with such a name.
 
 After a successful backup, the [command](../../core/src/cli/storage_backup.rs) removes leftover `*.partial` folders and backup folders older than `--keep` (default `30` days). Even with a longer `--keep`, it prunes `db.dump` and `brain.bundle` after `30` days. The same 30 days end `files/` and `manifest.json`. This cleanup runs when the command runs.
@@ -251,7 +256,7 @@ runs in Docker also needs `--store-container <name>` among the flags of `lina-co
 
 ## `lina-core storage list`
 
-`lina-core storage list <folder>` prints one line for each day: whether the set is whole, how many files were already lost, what it holds and when it was taken. It compares sizes and reads no contents.
+`lina-core storage list <folder>` prints one line for each set, by its day or by the name it was kept under: whether the set is whole, how many files were already lost, what it holds and when it was taken. It compares sizes and reads no contents.
 
 ## `lina-core storage withdrawals`
 
@@ -280,11 +285,19 @@ repository that is already there, and a set with a missing or damaged payload or
 `pg_restore` reads no dump of a newer `pg_dump`, so restore with the tools that took the dump, or newer ones: pass
 `--store-container` when the backup had it.
 
-A restore that stops half way has opened nothing. Run the same command again: it removes what it made and starts over.
+A restore that stops half way has opened nothing. Run the same command again: it removes what the stopped one made and starts
+over. It takes a place in `LINA_HOME` or among the repositories only at the end, and only one that is still free. What a
+new server wrote there meanwhile stays, and the restore then refuses the folder. Only what is written into a folder that the
+restore already put in its place goes with that folder.
 References that had nothing behind them at backup time are printed and do not stop it. A new one does.
 
 The restored server keeps the backup schedule, but writes into the folder of the original only after you run
 `storage backup` into it once. Do that when the original is gone. For a recovery drill, choose another folder.
+
+A node you removed after the backup is removed in the restored store. A node whose token you replaced after the backup is
+still listed but not joined, also when it had joined again with the new token, because the backup does not know that token.
+Run `lina-core node renew <name>` and join it again. A node that first joined after the backup is not in the restored store:
+invite it. The runs that a removed or replaced node had in progress at the backup are queued again.
 
 The restored server is not held: routines and notices that came due since the backup can run again when it starts (#587).
 

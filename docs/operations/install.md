@@ -130,11 +130,16 @@ needs no app and no account:
    restored: /mnt/backup/lina/2026-12-23 of 2026-12-23T16:49:11.317670Z into the store lina and /srv/lina-server
    ```
 
+   If the list shows an earlier set of that day, such as `<date>.1`, it has a file that the later one lacks: restore it by
+   that name, or copy the file from it.
+
    A damaged or missing file ends the restore with exit `1` and a line that names it, and the store stays closed. Choose
    another day of `storage list`, or put the file back and run the same command again.
 4. Put the store passwords you chose into `$LINA_HOME/env`, because the restored file has the old ones. Then start
-   `lina-server` and open a conversation.
-5. When the old server is gone for good, run `lina-core storage backup` once with the same folder. Until then the new
+   `lina-server` and open a conversation. [Renew](../core/nodes.md#removing-a-node-or-replacing-its-token) each node whose
+   token you replaced after the backup, and invite each node that joined after it.
+5. When the old server is gone for good, run `lina-core storage backup` once with the same folder and
+   `LINA_HOME` set. Until then the new
    server leaves that folder alone and says so in a to-do, so a drill cannot replace the backups of a server in use.
 
 The [restore command](../core/storage.md#lina-core-storage-restore) says what each check covers.
