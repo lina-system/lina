@@ -235,7 +235,7 @@ The copy list holds corrected and deleted texts. Every text carries a marker wit
 
 ## 3. Recommendation
 
-**Direction: keep interpretations over time, with a history kept apart from the evidence (`B-history`), together with the four intake rules. It is not ready to be adopted as a contract.**
+**Direction: keep interpretations over time, with a history kept apart from the evidence (`B-history`), together with the four intake rules, of which rule 1 has to change (see the later rule below). It is not ready to be adopted as a contract.**
 
 What the runs support:
 
@@ -272,11 +272,12 @@ What this changes here:
 | Point | Effect of the rule |
 | --- | --- |
 | Former view after a correction (H03, H12, X4 to X6, Ada in H11) | It stays, with its words. This is what `B-history` does. |
-| Observer that a correction leaves out (H05, H11, X7) | The view stays, because a correction withdraws nothing. The harness expects it to be gone. Whether the current answer should still be unsettled is not said. **Not measured.** |
+| Observer that a correction leaves out (H05, H11, X7) | The view stays, because a correction withdraws nothing. The harness expects it to be gone. The current answer stays unsettled, as the harness expects: where a correction leaves no confirmed new content, what was drawn from the old fact is marked uncertain (#2195). **The kept view is not measured.** |
 | Event withdrawn because the event it was built on is corrected (X2) | Neither the event nor the view on it is withdrawn. The harness expects the view to be gone. **Not measured.** |
 | Withdrawn World event (H06 to H08, H14, X1, X3, R1) | World events are never withdrawn, so these histories describe the store of today, not the intended behaviour. They stand in for a deletion; none of them contains a request to forget. |
 | The same histories read as a request to forget | An understanding that stands on its own stays without its quote. The harness expects the whole view to be gone in H06 to H08 and X1, and the second view in H14. Whether a view with one source stands on its own or only restates it is not settled here. X3, where another source supports the view, agrees with the rule. **Not measured.** |
 | A message that is really forgotten (the probe in section 2) | That the event built on it stays agrees with the rule. Its detail also stays, and the rule erases it where it copies or quotes the message. |
+| Intake rule 1, which refuses a copy | A design decision of the same day (#2195) says that the same original counts as one piece of evidence and is never a reason to hide or refuse a record. Rule 1 refuses the record, in R2 even a genuine later event. A contract would keep the record and count its original once. **Not measured.** |
 | Copy list with deleted words | A copy, so it may not stay after a request to forget. |
 | World's written rules and `memory.withdraw_world_event_interpretations` | They withdraw World events and the interpretations built on them after a correction, after a source is forgotten and when a room is excluded. All three differ from the rule. This note changes none of them. |
 
