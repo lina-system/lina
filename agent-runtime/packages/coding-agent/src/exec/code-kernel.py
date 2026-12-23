@@ -9,7 +9,8 @@ if sys.version_info < (3, 11):
 # The working folder leads the path. A file there named like one of these modules must not take its place.
 path = sys.path[:]
 sys.path[:] = filter(None, path)
-import ast, asyncio, ctypes, inspect, io, json, linecache, multiprocessing.util, os, select, signal, socket
+# `multiprocessing` is not among them: it keeps the `__main__` it first sees, which has to be the cells'.
+import _posixsubprocess, ast, asyncio, ctypes, inspect, io, json, linecache, os, re, select, signal, socket
 import subprocess, threading, time, traceback, types
 
 sys.path[:] = path
@@ -17,6 +18,10 @@ sys.path[:] = path
 __name__ = "lina_kernel"
 
 FRAME_CHARS = 32_768
+# How long the watcher has to end a kernel whose engine is gone before the kernel does it itself. Provisional.
+WATCHER_SECONDS = 5
+# The programs of `multiprocessing` that serve every cell.
+SHARED_HELPER = re.compile(rb"\b(?:resource_tracker|forkserver) import ")
 
 
 class Cell:
@@ -93,7 +98,11 @@ def watch(kernel, connection, alive):
     ends.register(alive, 0)
     if any(end == alive for end, _ in ends.poll()):
         return
-    # A stopped kernel starts nothing more. Its children go first, while their parent still names them.
+    end_kernel(kernel)
+
+
+def end_kernel(kernel):
+    """Run beside the kernel: a stopped one starts nothing more. Its children go first, while their parent still names them."""
     os.kill(kernel, signal.SIGSTOP)
     try:
         end_children(kernel)
@@ -105,6 +114,17 @@ def watch(kernel, connection, alive):
             pass
 
 
+def apart(work):
+    """Runs `work` in a process that is no child of this one, so a cell that waits for all of its children does not wait for it."""
+    if (child := os.fork()) == 0:
+        try:
+            if os.fork() == 0:
+                work()
+        finally:
+            os._exit(0)
+    os.waitpid(child, 0)
+
+
 def start_watcher(connection):
     """
     Starts `watch` in a process of its own, since a cell in a long C call lets no thread of the kernel run. Returns the
@@ -112,16 +132,13 @@ def start_watcher(connection):
     """
     kernel = os.getpid()
     alive, held = os.pipe()
-    if (child := os.fork()) == 0:
-        try:
-            # Forked twice, so a cell that waits for all of its children does not wait for this process.
-            if os.fork() == 0:
-                os.close(held)
-                os.closerange(0, 3)
-                watch(kernel, connection.fileno(), alive)
-        finally:
-            os._exit(0)
-    os.waitpid(child, 0)
+
+    def watcher():
+        os.close(held)
+        os.closerange(0, 3)
+        watch(kernel, connection.fileno(), alive)
+
+    apart(watcher)
     os.close(alive)
     return held
 
@@ -212,14 +229,15 @@ def main():
     for name in ("fork", "forkpty", "posix_spawn", "posix_spawnp"):
         setattr(os, name, recorded(getattr(os, name)))
     subprocess._fork_exec = recorded(subprocess._fork_exec)
-    launch_helper = multiprocessing.util.spawnv_passfds
+    # `multiprocessing`, and packages like it, start their programs through this function itself.
+    launch_helper = _posixsubprocess.fork_exec
     launch_worker = recorded(launch_helper)
 
-    def spawn(path, args, passfds):
-        # The other programs started this way, the fork server and the resource tracker, serve every cell.
-        return (launch_worker if "--multiprocessing-fork" in args else launch_helper)(path, args, passfds)
+    def fork_exec(args, *rest):
+        shared = any(SHARED_HELPER.search(os.fsencode(arg)) for arg in args)
+        return (launch_helper if shared else launch_worker)(args, *rest)
 
-    multiprocessing.util.spawnv_passfds = spawn
+    _posixsubprocess.fork_exec = fork_exec
     cells = {}
 
     def evaluate(code):
@@ -298,9 +316,9 @@ def main():
             elif (cell := cells.get(request["id"])) is not None:
                 interrupt(cell)
     # The engine is gone, and the watcher ends this process with everything below it. A cell can have ended the watcher.
-    time.sleep(5)
-    end_children(kernel)
-    os.kill(kernel, signal.SIGKILL)
+    time.sleep(WATCHER_SECONDS)
+    apart(lambda: end_kernel(kernel))
+    signal.pause()
 
 
 main()

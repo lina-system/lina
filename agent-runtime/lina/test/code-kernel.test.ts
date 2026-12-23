@@ -224,6 +224,7 @@ test("a call and the cancel of its cell in one message give its result once and 
 		cell("python", "kept"),
 	);
 	expect([ran!, cancelled!].filter(answer => answer.text.includes("already delivered"))).toHaveLength(1);
+	for (const answer of [ran!, cancelled!]) expect(answer.details.cells).toMatchObject([{ execution: "cancelled" }]);
 	expect(kept).toMatchObject({ first: "5", details: { generations: { python: 1 } } });
 }, 90_000);
 
@@ -408,6 +409,24 @@ test("a forked child that runs to the end of its cell exits with its own status 
 	expect(asked(h.recorder.chatBodies.at(-1)!, "True")).toBeGreaterThan(0);
 }, 90_000);
 
+test("a script with a pool of spawned workers gets back objects of its own classes", async () => {
+	const layout = await makeLayout();
+	await Bun.write(
+		path.join(layout.project, "job.py"),
+		[
+			"import multiprocessing",
+			"class Row:",
+			"    def __init__(self, n): self.n = n",
+			"if __name__ == '__main__':",
+			"    with multiprocessing.get_context('spawn').Pool(1) as pool:",
+			"        print('rows', [row.n for row in pool.map_async(Row, [1, 2]).get(30)])",
+		].join("\n"),
+	);
+	const engine = await h.open(layout, { code_kernel });
+	const [ran] = await turn(engine, cell("python", "import runpy\n_ = runpy.run_path('job.py', run_name='__main__')"));
+	expect(ran!.text).toContain("rows [1, 2]");
+}, 90_000);
+
 test("a kernel whose watcher is gone still ends with its engine", async () => {
 	const layout = await makeLayout();
 	const engine = await h.open(layout, { code_kernel });
@@ -422,7 +441,9 @@ test("a kernel whose watcher is gone still ends with its engine", async () => {
 				"    try: same = int(pid) != os.getpid() and open(f'/proc/{pid}/cmdline', 'rb').read() == own",
 				"    except OSError: continue",
 				"    if same: os.kill(int(pid), signal.SIGKILL)",
-				"started = [os.getpid()] + [subprocess.Popen([program], start_new_session=away).pid for away in (False, True)]",
+				// One in a session of its own, and one in the kernel's group that has lost its parent.
+				"orphan = subprocess.run(['sh', '-c', program + ' > /dev/null 2>&1 & echo $!'], capture_output=True, text=True).stdout",
+				"started = [os.getpid(), subprocess.Popen([program], start_new_session=True).pid, int(orphan)]",
 				"open('pids', 'w').write(' '.join(map(str, started)))",
 			].join("\n")}`,
 		),

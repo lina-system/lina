@@ -198,7 +198,7 @@ export class KernelTool implements AgentTool<typeof kernelSchema, KernelToolDeta
 		}
 		if (ended(cell)) {
 			// A `cancel` of the same message can have taken the result.
-			if (cell.delivery === "delivered") throw new ToolError(await this.#take(cell));
+			if (cell.delivery === "delivered") return { ...this.#answer([await this.#take(cell)], [cell]), isError: true };
 			cell.delivery = "delivered";
 			const { text, meta } = await this.#report(cell);
 			return {
