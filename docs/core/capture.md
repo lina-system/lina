@@ -133,12 +133,13 @@ The owner decided on 2026-12-18 (D3) that captured originals are deleted after 3
 
 | What | Kept |
 | --- | --- |
-| Captured text: transcripts, screen text, typed text, sound as text, imported text and links, another tool's records | 30 days from the received time |
+| Captured text: transcripts, screen text, typed text, sound as text, another tool's records | 30 days from the received time |
 | A captured original that a typed record points to | While the record exists. When no record points to it and its 30 days are over, the next expiry pass deletes it. |
 | Photos and files the owner sends on purpose, by import or in a conversation | Until the owner deletes them |
+| Text and links the owner imports on purpose, with no conversation (provisional) | Until the owner deletes them |
 | Summaries, lines, typed records and day pages | Expiry never removes them |
 
-Only a typed record keeps an original past 30 days. A summary, a line, a day page or a turn that cites one does not.
+Among originals that expire, only one a typed record points to is kept past 30 days. A summary, a line, a day page or a turn that cites one does not.
 
 `capture` expires its own originals only. Conversations and messenger messages follow the rules of `talk` and `channels`.
 
@@ -203,4 +204,4 @@ No other domain call to or from `capture` is allowed.
 
 - **When the glasses may listen** ([#1970](https://github.com/lina-system/lina/issues/1970)). Code that depends on it waits for the owner's decision.
 - **Which outside steps may be on by default**, and under which retention terms ([#1971](https://github.com/lina-system/lina/issues/1971)). They are off until then.
-- **Whether text and links the owner imports on purpose expire after 30 days.** The table above expires them. Retention is one value per source, so a different answer changes that value.
+- **Whether text and links the owner imports on purpose expire after 30 days.** The table above keeps them until the owner deletes them, as a provisional default. Retention is one value per source, so a different answer changes that value.
