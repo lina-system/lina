@@ -1068,6 +1068,12 @@ header {
 .on:after {
   margin-left: auto;
 }
+.switch.unknown:after {
+  margin-inline: auto;
+}
+.set-row > button:disabled {
+  opacity: 0.5;
+}
 main,
 .inside {
   flex: 1;

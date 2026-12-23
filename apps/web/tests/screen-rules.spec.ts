@@ -34,18 +34,19 @@ test.describe("this device's notifications", () => {
       },
     });
     const session = await page.context().newCDPSession(page);
-    const drawn = () => page.getByTestId("push-switch").locator(".switch").evaluate((el) => ({ filled: getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)", knob: getComputedStyle(el, "::after").content !== "none" }));
+    const drawn = () => page.getByTestId("push-switch").locator(".switch").evaluate((el) => { const knob = getComputedStyle(el, "::after"), centre = parseFloat(knob.left) + parseFloat(knob.width) / 2 + new DOMMatrix(knob.transform).m41; return { filled: getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)", knob: knob.content !== "none", side: Math.sign(Math.round(centre - el.getBoundingClientRect().width / 2)) }; });
     const announced = async () => (await session.send("Accessibility.getFullAXTree")).nodes.filter(({ name, role, ignored }) => !ignored && name?.value === "알림 받기" && role?.value !== "StaticText" && role?.value !== "InlineTextBox")
       .map(({ role, properties }) => ({ role: role?.value, checked: properties?.find(({ name }) => name === "checked")?.value.value, disabled: properties?.find(({ name }) => name === "disabled")?.value.value }));
     await page.goto("/app/#/settings/alerts");
     await expect(page.getByTestId("push-line")).toHaveText("알림 설정을 읽지 못함");
     expect(await announced()).toEqual([{ role: "button", checked: undefined, disabled: true }]);
-    expect(await drawn()).toEqual({ filled: false, knob: false });
+    // Between the two sides: a knob on either one would claim off or on.
+    expect(await drawn()).toEqual({ filled: true, knob: true, side: 0 });
     readable = true;
     await page.reload();
     await expect(page.getByTestId("push-line")).toHaveText("코어에서 꺼짐");
     expect(await announced()).toEqual([{ role: "switch", checked: "false", disabled: true }]);
-    expect(await drawn()).toEqual({ filled: true, knob: true });
+    expect(await drawn()).toEqual({ filled: true, knob: true, side: -1 });
   });
 });
 

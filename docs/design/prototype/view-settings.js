@@ -20,7 +20,8 @@ const settingChanges = [
   ['녹음실 끔', '12월 16일 21:40 · 앱'],
   ['편집실 동시 작업 2', '12월 15일 18:05 · CLI'],
 ]
-let undoing = false
+let undoing = false,
+  pushOn = true
 let settingQuery = ''
 Object.assign(paths, {
   agents: 'M12 4v4M5 8h14v11H5zM2 13v3M22 13v3M9 12.5v2M15 12.5v2',
@@ -96,13 +97,13 @@ const usageRows = () =>
 const settingPages = {
   alerts: [
     '알림',
-    () => '알림 받기 켜짐',
+    () => (pushOn === null ? '알림 설정을 읽지 못함' : `알림 받기 ${pushOn ? '켜짐' : '꺼짐'}`),
     () =>
       setGroup(mobile.matches ? '' : '알림', [
         setRow(
           '알림 받기',
-          '',
-          '<button type="button" role="switch" aria-checked="true" aria-label="알림 받기" data-do="flag"><i class="switch on"></i></button>',
+          pushOn === null ? '알림 설정을 읽지 못함' : '',
+          `<button type="button" ${pushOn === null ? 'disabled' : `role="switch" aria-checked="${pushOn}"`} aria-label="알림 받기" data-do="flag"><i class="switch ${pushOn === null ? 'unknown' : pushOn ? 'on' : ''}"></i></button>`,
           mobile.matches ? '' : setLead('bell'),
         ),
       ]),

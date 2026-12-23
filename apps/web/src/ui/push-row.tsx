@@ -17,10 +17,10 @@ export function usePushFor(source: Source, host: PushHost, ready: Promise<void>,
 // Why the switch cannot be turned on, for every state that disables it.
 const LINE: Record<Exclude<PushState, "loading" | "ready" | "on">, string> = { off: W.pushCoreOff, unknown: W.pushUnknown, home: W.pushAddToHome, unsupported: W.pushUnsupported, blocked: W.pushBlocked };
 
-/** A switch whose state was not read. Every ARIA switch without a checked value is read out as off, so this is a plain disabled button; its look is `.switch.is-unread`. */
+/** A switch whose state was not read. Every ARIA switch without a checked value is read out as off, so this is a plain disabled button; its look is `.switch.is-unknown`. */
 const UnreadSwitch = ({ lead, label }: { lead?: ComponentChildren; label: string }) => (
   <button type="button" class="push-switch" disabled data-testid="push-switch">
-    {lead}<span class="push-label">{label}</span><span class="switch is-unread" aria-hidden="true" />
+    {lead}<span class="push-label">{label}</span><span class="switch is-unknown" aria-hidden="true" />
   </button>
 );
 
