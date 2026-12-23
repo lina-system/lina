@@ -32,6 +32,7 @@ async fn harness(name: &str) -> Harness {
         match request.body["messages"][0]["content"].as_str() {
                 Some("limited") => Reply::Limited(7),
                 Some("overloaded") => Reply::Status(529, "overloaded".into()),
+                Some("odd status") => Reply::Status(600, "odd".into()),
                 Some("half") => Reply::Hold(vec!["pears ".into()]),
                 Some("only done") => Reply::Raw("data: [DONE]\n\n".into()),
                 Some("named") => Reply::Named(
@@ -633,6 +634,21 @@ async fn a_usage_that_nests_too_deep_to_read_back_settles_with_its_count() {
 #[tokio::test]
 async fn a_usage_with_a_key_that_cannot_be_read_back_settles_with_its_count() {
     settles_with_its_count("requests_counted_key", "counted with a number's key").await;
+}
+
+/// lina#2038: HTTP lets a gateway answer up to 999, and the ledger holds no status past 599.
+#[tokio::test]
+async fn a_status_the_ledger_cannot_hold_does_not_keep_the_runs_requests_from_settling() {
+    let t = taken("requests_odd_status").await;
+    let [odd, whole] = [(); 2].map(|()| Uuid::new_v4());
+    ask(&t, odd, "odd status").await.text().await.unwrap();
+    ask(&t, whole, "counted").await.text().await.unwrap();
+    seen_to_end(&t, whole).await;
+    stop(&t).await;
+    let rows = settled(&t, 2).await;
+    for want in [cut_off(odd, None), answered(whole, Some(14))] {
+        assert!(rows.contains(&want), "{want:?} is missing from {rows:?}");
+    }
 }
 
 #[tokio::test]

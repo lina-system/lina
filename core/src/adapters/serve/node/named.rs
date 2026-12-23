@@ -19,8 +19,8 @@ const USAGE: usize = 16 * 1024;
 /// How deep an event nests at most, as `serde_json` has it.
 const DEPTH: u32 = 127;
 
-/// One event. Only a member of the object itself names the model or gives the usage, and the last one when it is
-/// repeated, as a JSON parser reads it.
+/// One event. Only a member of the object itself names the model or gives the usage. A repeated member counts as its last
+/// one, as a JSON parser reads it.
 #[derive(Default)]
 pub(super) struct Event {
     at: At,
@@ -35,6 +35,9 @@ pub(super) struct Event {
     bare: bool,
     /// The choice's member being read is `finish_reason`.
     reason: bool,
+    /// The choice being read gave its reason.
+    ends: bool,
+    /// A choice gave its reason.
     finished: bool,
     /// The text of the `usage` member when it is an object or a list, up to more than [`USAGE`].
     usage: Vec<u8>,
@@ -224,6 +227,8 @@ impl Event {
                         Member::Choices => (self.bare, self.finished) = (false, false),
                         Member::Other => {}
                     }
+                } else if self.in_choice() && self.reason {
+                    self.ends = false;
                 }
                 match byte {
                     b'"' => Some(self.string(false)),
@@ -258,6 +263,9 @@ impl Event {
     }
 
     fn close(&mut self) -> At {
+        if self.in_choice() {
+            self.finished |= std::mem::take(&mut self.ends);
+        }
         self.depth -= 1;
         self.objects >>= 1;
         if self.depth == 0 { At::End } else { At::Next }
@@ -285,7 +293,7 @@ impl Event {
                 self.reason = text.as_deref() == Some("finish_reason");
             } else if self.reason {
                 // Some gateways give an empty one with each part of an answer that goes on.
-                self.finished |= text.as_deref() != Some("");
+                self.ends = text.as_deref() != Some("");
             }
         } else if key {
             self.member = match text.as_deref() {
@@ -334,22 +342,42 @@ mod tests {
 
     use super::{Event, Named};
 
+    /// The model an event named, its usage, whether its choices are an empty list and whether one of them finished.
+    type Said = (Named, Option<Value>, bool, bool);
+
     /// The same answer from the event parsed whole.
-    fn parsed(event: &[u8]) -> Named {
+    fn parsed(event: &[u8]) -> Said {
         let Ok(Value::Object(event)) = serde_json::from_slice(event) else {
-            return Named::NotYet;
+            return (Named::NotYet, None, false, false);
         };
-        match event.get("model").and_then(Value::as_str) {
+        let named = match event.get("model").and_then(Value::as_str) {
             None | Some("") => Named::NotYet,
             Some(id) if super::super::usage::model_id(id) => Named::Model(id.to_owned()),
             Some(_) => Named::Other,
-        }
+        };
+        let usage = event.get("usage");
+        let choices = event.get("choices").and_then(Value::as_array);
+        let finished = |choice: &Value| {
+            choice["finish_reason"]
+                .as_str()
+                .is_some_and(|r| !r.is_empty())
+        };
+        (
+            named,
+            usage.filter(|u| u.is_object() || u.is_array()).cloned(),
+            choices.is_some_and(Vec::is_empty),
+            choices.is_some_and(|choices| choices.iter().any(finished)),
+        )
     }
 
-    fn read(parts: &[&[u8]]) -> Named {
+    fn read(parts: &[&[u8]]) -> Said {
         let mut event = Event::default();
         parts.iter().for_each(|part| event.read(part));
-        event.named()
+        let usage = event
+            .usage()
+            .map(|usage| serde_json::from_slice(usage).unwrap());
+        let (bare, finished) = (event.bare(), event.finished());
+        (event.named(), usage, bare, finished)
     }
 
     #[test]
@@ -372,6 +400,17 @@ mod tests {
             format!(r#"{{"model":"{longest}m"}}"#),
             format!(r#"{{"model":"{}"}}"#, "\\u006d".repeat(128)),
             format!(r#"{{"model":"{}"}}"#, "m".repeat(9000)),
+            r#"{"choices":[{"finish_reason":"stop","finish_reason":null}],"usage":{"total_tokens":7}}"#.into(),
+            r#"{"choices":[{"finish_reason":null,"finish_reason":"stop"}]}"#.into(),
+            r#"{"choices":[{"finish_reason":"stop"},{"finish_reason":null}]}"#.into(),
+            r#"{"choices":[{"finish_reason":"stop","finish_reason":{"finish_reason":"stop"}},{"finish_reason":""}]}"#.into(),
+            r#"{"choices":[{"f\u0069nish_reason":"stop","delta":{"finish_reason":null}}],"us\u0061ge":{"a":[{}]}}"#.into(),
+            r#"{"choices":[{"finish_reason":"stop"}],"choices":[]}"#.into(),
+            r#"{"choices":[],"choices":[{"delta":{}}]}"#.into(),
+            r#"{"choices":{"finish_reason":"stop"},"finish_reason":"stop"}"#.into(),
+            r#"{"choices":[[{"finish_reason":"stop"}],"finish_reason","stop"]}"#.into(),
+            r#"{"usage":{"total_tokens":7},"usage":null}"#.into(),
+            r#"{"usage":[1],"usage":{"usage":{"total_tokens":8}},"x":{"usage":{"total_tokens":9}}}"#.into(),
             r#"[{"model":"gw-1"}]"#.into(),
             r#""model""#.into(),
             "[DONE]".into(),
@@ -389,9 +428,13 @@ mod tests {
     /// Every event one byte away from a good one: a byte left out, put in or changed.
     #[test]
     fn an_event_that_is_no_json_names_nothing() {
-        let good = "{\"model\":\"gw-1\",\"a\":[1,-0.5e+3,10E2,true,false,null,{},[],\"\\n\\u00e9 \u{e9}\u{20ac}\u{1f34b}\"],\"b\":{\"c\":0}}";
+        let good = "{\"model\":\"gw-1\",\"a\":[1,-0.5e+3,10E2,true,false,null,{},[],\"\\n\\u00e9 \u{e9}\u{20ac}\u{1f34b}\"],\"b\":{\"c\":0},\"usage\":{\"n\":7},\"choices\":[{\"finish_reason\":\"stop\"}]}";
         let good = good.as_bytes();
-        assert_eq!(read(&[good]), Named::Model("gw-1".into()));
+        let usage = serde_json::json!({"n": 7});
+        assert_eq!(
+            read(&[good]),
+            (Named::Model("gw-1".into()), Some(usage), false, true)
+        );
         let puts = b" \"\\/{}[]:,.+-0129eEutfnalsr\x00\x1f\x7f\x80\xa0\xbf\xc1\xc3\xe0\xed\xf0\xf4\xf5\xff";
         let check = |event: Vec<u8>| {
             let shown = String::from_utf8_lossy(&event).into_owned();
@@ -407,7 +450,7 @@ mod tests {
             }
         }
         for left_open in [&good[..good.len() - 1], b"{\"model\":\"gw-1\" oops}"] {
-            assert_eq!(read(&[left_open]), Named::NotYet);
+            assert_eq!(read(&[left_open]), (Named::NotYet, None, false, false));
         }
         let deep = |depth: usize| {
             let (open, close) = ("[".repeat(depth), "]".repeat(depth));

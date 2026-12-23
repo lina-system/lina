@@ -180,7 +180,9 @@ async fn settle_run(
             response_model: request["named"].as_str(),
             status: request["status"]
                 .as_u64()
-                .and_then(|s| u16::try_from(s).ok()),
+                .and_then(|s| u16::try_from(s).ok())
+                // HTTP carries up to 999, and the ledger refuses the whole run for one past 599.
+                .filter(|s| (100..=599).contains(s)),
             ..Attempt::default()
         };
         // A row already there is the run's own report, which stays as it is.
