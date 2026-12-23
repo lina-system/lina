@@ -1,8 +1,8 @@
 //! Invariant tests for #1953: replies needing a pre-send check stream nothing to clients,
 //! in-progress history, notices, or receipts before the check passes; retries relaunch from clean
 //! session history; stop, interrupt, and restart match a failed check; unavailable checks follow
-//! the consumer's safe path; and unchecked turns stream unchanged. The scripted engine also forces a turn whose calls hold
-//! every store connection.
+//! the consumer's safe path; and unchecked turns stream unchanged. The scripted engine also forces turns whose loop waits
+//! for what their own calls or cover hold, and what ends or answers a call that outlived such a wait.
 
 #[allow(dead_code, reason = "standalone test uses a subset of support helpers")]
 mod support;
@@ -21,7 +21,8 @@ use lina_core::talk::presend::{
 };
 use lina_core::talk::{self, TestFrame, TestServices, Turn};
 use serde_json::{Value, json};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::task::JoinHandle;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
@@ -120,15 +121,17 @@ for step in steps:
             if frame.get("type") == "hold":
                 open(os.path.join(plan_dir, "hold-seen"), "w").write("ok")
             if frame.get("type") == "tool_result":
-                open(os.path.join(plan_dir, f"tool-{frame['id']}.json"), "w").write(json.dumps(frame))
+                result = os.path.join(plan_dir, f"tool-{frame['id']}.json")
+                open(result + ".part", "w").write(json.dumps(frame))
+                os.replace(result + ".part", result)
                 break
-    elif step["type"] == "wait_masked":
+    elif step["type"] == "wait_frame":
         while True:
             raw = sys.stdin.readline()
             if not raw:
                 sys.exit(0)
-            if json.loads(raw).get("type") == "masked":
-                open(os.path.join(plan_dir, "masked"), "w").write("ok")
+            if step["frame"].items() <= json.loads(raw).items():
+                open(os.path.join(plan_dir, step["file"]), "w").write("ok")
                 break
     elif step["type"] == "wait_verdict":
         while True:
@@ -303,6 +306,10 @@ async fn seed_turn_for(own: &Client, agent: &str) -> Turn {
     )
     .await
     .unwrap();
+    queue_turn(own, agent, conversation).await
+}
+
+async fn queue_turn(own: &Client, agent: &str, conversation: Uuid) -> Turn {
     let turn_id = Uuid::new_v4();
     own.execute(
         "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
@@ -2510,7 +2517,7 @@ async fn a_turn_whose_calls_hold_every_store_connection_stores_its_usage_and_end
             {"type": "usage", "model": "test-model", "input": 100, "output": 10, "cache_read": 0, "cache_write": 0,
              "started_at": 1_767_225_600_000_u64, "duration_ms": 20, "failed": false},
             {"type": "mask", "id": "m1", "texts": ["notes"]},
-            {"type": "wait_masked"},
+            {"type": "wait_frame", "frame": {"type": "masked"}, "file": "masked"},
             {"type": "wait_tool_result"},
             {"type": "wait_tool_result"},
             {"type": "line", "line": assistant_line("a1", 100, "Found nothing.")},
@@ -2653,6 +2660,82 @@ async fn a_call_that_outlives_its_engine_does_not_answer_a_call_of_the_next() {
     assert_eq!(snapshot(&own, &svc, &turn).await.turn_state, "complete");
 }
 
+/// Runs `turn` on the scripted engine. The turn is stopped once the sender sends; dropping it stops nothing.
+fn run_turn(
+    svc: &TestServices,
+    eng: &ScriptedEngine,
+    turn: &Turn,
+) -> (JoinHandle<()>, oneshot::Sender<()>) {
+    let (stop, stopped) = oneshot::channel();
+    let engine = talk::test_engine(eng.script.clone(), eng.dir.join("home"));
+    let (svc, turn) = (svc.clone(), clone_turn(turn));
+    let running = tokio::spawn(async move {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let stopped = async move {
+            if stopped.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
+        talk::test_run_turn(&svc, &engine, turn, tx, stopped).await;
+    });
+    (running, stop)
+}
+
+/// A line of a page that every agent reads.
+async fn seed_line(own: &Client, text: &str) -> i64 {
+    own.batch_execute(
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-slate', '*', 'concept', 'Barn', '') ON CONFLICT DO NOTHING",
+    )
+    .await
+    .unwrap();
+    own.query_one(
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         VALUES ('*', 'page-slate', '2026-11-20', 'agent', $1) RETURNING line_id",
+        &[&text],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+/// Has `asking` run, and gives its message, which can order a forget.
+async fn order_of(own: &Client, asking: &Turn) -> i64 {
+    own.execute(
+        "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1",
+        &[&asking.id],
+    )
+    .await
+    .unwrap();
+    own.query_one(
+        "SELECT message_id FROM talk.messages WHERE turn_id = $1",
+        &[&asking.id],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+/// Forgets the line for alpha in the open transaction of `alpha`.
+async fn forget_line(
+    alpha: &Client,
+    line: i64,
+    order: i64,
+) -> Result<String, tokio_postgres::Error> {
+    alpha
+        .batch_execute(
+            "SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+        )
+        .await?;
+    let forgot = alpha
+        .query_one(
+            "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+            &[&line, &order],
+        )
+        .await?;
+    Ok(forgot.get(0))
+}
+
 const EVENTS: &str = "hashtextextended('public.events', 0)";
 const QUOTED: &str = "agent:alpha:quoted";
 
@@ -2665,7 +2748,7 @@ struct Overtaken {
     svc: TestServices,
     eng: ScriptedEngine,
     turn: Turn,
-    running: tokio::task::JoinHandle<()>,
+    running: JoinHandle<()>,
     line: i64,
     order: i64,
 }
@@ -2680,35 +2763,8 @@ impl Overtaken {
         let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
         let turn = seed_turn_for(&own, "beta").await;
         let asking = seed_turn_for(&own, "alpha").await;
-        own.batch_execute(
-            "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
-             VALUES ('page-slate', '*', 'concept', 'Barn', '')",
-        )
-        .await
-        .unwrap();
-        let line: i64 = own
-            .query_one(
-                "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
-                 VALUES ('*', 'page-slate', '2026-11-20', 'agent', $1) RETURNING line_id",
-                &[&FACT],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        own.execute(
-            "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1",
-            &[&asking.id],
-        )
-        .await
-        .unwrap();
-        let order: i64 = own
-            .query_one(
-                "SELECT message_id FROM talk.messages WHERE turn_id = $1",
-                &[&asking.id],
-            )
-            .await
-            .unwrap()
-            .get(0);
+        let line = seed_line(&own, FACT).await;
+        let order = order_of(&own, &asking).await;
         let hit = |reference: String| {
             json!({"hits": [{"ref": reference, "kind": "line", "excerpt": FACT}]}).to_string()
         };
@@ -2750,12 +2806,7 @@ impl Overtaken {
             ]),
         );
         let svc = services(store, eng.dir.join("home"), Arc::new(Disabled));
-        let engine = talk::test_engine(eng.script.clone(), eng.dir.join("home"));
-        let (s, t) = (svc.clone(), clone_turn(&turn));
-        let running = tokio::spawn(async move {
-            let (tx, _rx) = mpsc::unbounded_channel();
-            talk::test_run_turn(&s, &engine, t, tx, std::future::pending()).await;
-        });
+        let (running, _) = run_turn(&svc, &eng, &turn);
         eng.wait_for("tool-c1.json").await;
         // What an earlier forget of something every agent reads leaves for the reads under way.
         own.batch_execute("INSERT INTO memory.shared_forget_marks DEFAULT VALUES")
@@ -2775,12 +2826,7 @@ impl Overtaken {
     }
 
     /// Alpha forgets the line. Gives the process of its session, and its outcome.
-    async fn forget(
-        &self,
-    ) -> (
-        i32,
-        tokio::task::JoinHandle<Result<String, tokio_postgres::Error>>,
-    ) {
+    async fn forget(&self) -> (i32, JoinHandle<Result<String, tokio_postgres::Error>>) {
         let alpha = owner(&self.db).await;
         let pid = alpha
             .query_one("SELECT pg_backend_pid()", &[])
@@ -2789,18 +2835,8 @@ impl Overtaken {
             .get(0);
         let (line, order) = (self.line, self.order);
         let forget = tokio::spawn(async move {
-            alpha
-                .batch_execute(
-                    "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
-                )
-                .await?;
-            let outcome = alpha
-                .query_one(
-                    "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
-                    &[&line, &order],
-                )
-                .await?
-                .get(0);
+            alpha.batch_execute("BEGIN").await?;
+            let outcome = forget_line(&alpha, line, order).await?;
             alpha.batch_execute("COMMIT").await?;
             Ok::<String, tokio_postgres::Error>(outcome)
         });
@@ -2808,10 +2844,7 @@ impl Overtaken {
     }
 
     /// Checks that both end, and that neither is ended for the other's sake.
-    async fn both_end(
-        self,
-        forget: tokio::task::JoinHandle<Result<String, tokio_postgres::Error>>,
-    ) {
+    async fn both_end(self, forget: JoinHandle<Result<String, tokio_postgres::Error>>) {
         let forgot = tokio::time::timeout(WAIT, forget)
             .await
             .expect("the forget ends")
@@ -2835,7 +2868,7 @@ impl Overtaken {
             .await
             .unwrap()
             .get(0);
-        assert_eq!(result, "Memory changed while reading; try again.");
+        assert_eq!(result, SCRUBBED);
     }
 }
 
@@ -2898,4 +2931,474 @@ async fn a_scrub_beside_the_first_pass_of_a_forget_ends_and_so_does_the_forget()
         .await
         .unwrap();
     t.both_end(forget).await;
+}
+
+const SCRUBBED: &str = "Memory changed while reading; try again.";
+/// A stop ends a turn within this (docs/core/engine.md).
+const STOPPED: Duration = Duration::from_secs(5);
+
+/// Whether a session waits for the advisory lock `key`.
+fn waits_at(key: i64) -> String {
+    format!(
+        "SELECT count(*) > 0 FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+         WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted
+             AND ((classid::bigint << 32) | objid::bigint) = {key}"
+    )
+}
+
+async fn lock(locker: &Client, key: i64) {
+    let sql = format!("SELECT pg_advisory_lock({key})");
+    locker.batch_execute(&sql).await.unwrap();
+}
+
+async fn unlock(locker: &Client, key: i64) {
+    let sql = format!("SELECT pg_advisory_unlock({key})");
+    locker.batch_execute(&sql).await.unwrap();
+}
+
+/// Creates the function `talk.hold_at`, a trigger that waits for the advisory lock its argument names.
+async fn holds(own: &Client) {
+    own.batch_execute(
+        "CREATE FUNCTION talk.hold_at() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_advisory_xact_lock_shared(TG_ARGV[0]::bigint); RETURN NEW; END $$",
+    )
+    .await
+    .unwrap();
+}
+
+fn search_call(id: &str, call: &str, query: &str) -> Value {
+    json!({"type": "tool_call", "id": id, "call": call, "tool": "search", "arguments": {"query": query}})
+}
+
+fn usage(input: u32) -> Value {
+    json!({"type": "usage", "model": "test-model", "input": input, "output": 10, "cache_read": 0, "cache_write": 0,
+        "started_at": 1_767_225_600_000_u64, "duration_ms": 20, "failed": false})
+}
+
+fn result_line(call: &str, tool: &str) -> Value {
+    let line = json!({"type": "message", "id": "t-slate", "message": {
+        "role": "toolResult", "toolCallId": call, "toolName": tool, "isError": false,
+        "content": [{"type": "text", "text": "Rowan keeps slate whistles in the barn."}]
+    }});
+    json!({"type": "line", "line": line.to_string()})
+}
+
+fn last_words() -> Value {
+    json!([
+        {"type": "line", "line": assistant_line("a9", 900, "Nothing to share.")},
+        {"type": "settled", "says": 1, "outcome": "completed"}
+    ])
+}
+
+/// The cover has the row of the conversation and has not committed. The turn's loop waits for that row, to scrub a
+/// result that something forgotten overtook.
+struct HeldCover {
+    _db: support::Database,
+    own: Client,
+    locker: Client,
+    svc: TestServices,
+    turn: Turn,
+    running: JoinHandle<()>,
+    stop: Option<oneshot::Sender<()>>,
+}
+
+impl HeldCover {
+    const COMMIT: i64 = 177_310;
+
+    async fn start(name: &str) -> Self {
+        let db = support::database(name);
+        let own = owner(&db).await;
+        let locker = owner(&db).await;
+        let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+        // The older turn is longer than what a cover leaves of this small window, and short enough to be its own
+        // summary, so no model is asked.
+        let older = seed_turn(&own).await;
+        let words = "Rowan paints the barn door blue. ".repeat(20);
+        own.execute(
+            "UPDATE talk.messages SET content = $2, content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex')
+             WHERE turn_id = $1",
+            &[&older.id, &words],
+        )
+        .await
+        .unwrap();
+        own.execute(
+            "UPDATE talk.turns SET state = 'complete', ended_at = now() WHERE turn_id = $1",
+            &[&older.id],
+        )
+        .await
+        .unwrap();
+        holds(&own).await;
+        own.batch_execute(&format!(
+            "UPDATE world.agents SET context_window = 400;
+             CREATE TRIGGER hold_cover BEFORE INSERT ON memory.summaries
+                 FOR EACH ROW EXECUTE FUNCTION talk.hold_at({});",
+            Self::COMMIT
+        ))
+        .await
+        .unwrap();
+        lock(&locker, Self::COMMIT).await;
+        let turn = queue_turn(&own, AGENT, older.conversation).await;
+
+        let eng = ScriptedEngine::new(
+            name,
+            json!([
+                [
+                    search_call("c1", "s1", "slate"),
+                    {"type": "wait_tool_result"},
+                    usage(390),
+                    search_call("c2", "s2", "cobalt"),
+                    {"type": "wait_file", "file": "write"},
+                    result_line("s1", "search"),
+                    {"type": "wait_tool_result"},
+                    {"type": "held"},
+                    {"type": "sleep_forever"}
+                ],
+                last_words()
+            ]),
+        );
+        let svc = services(store, eng.dir.join("home"), Arc::new(Disabled));
+        let (running, stop) = run_turn(&svc, &eng, &turn);
+        let late = "the cover does not come to its commit";
+        until(&own, &waits_at(Self::COMMIT), late).await;
+        // What a forget of something every agent reads leaves for the reads under way.
+        own.batch_execute("INSERT INTO memory.shared_forget_marks DEFAULT VALUES")
+            .await
+            .unwrap();
+        eng.touch("write");
+        let scrub = "SELECT count(*) > 0 FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'
+                AND query LIKE 'UPDATE talk.conversations%SET stale = true%'";
+        until(&own, scrub, "the scrub does not wait for the cover").await;
+        Self {
+            _db: db,
+            own,
+            locker,
+            svc,
+            turn,
+            running,
+            stop: Some(stop),
+        }
+    }
+
+    /// Waits at most `bound` for the end of the turn. Gives its final state, whether the cover was stored, and what is left
+    /// of the overtaken result.
+    async fn ends(self, bound: Duration, late: &str) -> (String, i64, String) {
+        tokio::time::timeout(bound, self.running)
+            .await
+            .expect(late)
+            .unwrap();
+        let state = snapshot(&self.own, &self.svc, &self.turn).await.turn_state;
+        let sql = "SELECT (SELECT count(*) FROM memory.summaries), content FROM talk.messages WHERE tool_call_id = 's1'";
+        let row = self.own.query_one(sql, &[]).await.unwrap();
+        (state, row.get(0), row.get(1))
+    }
+}
+
+#[tokio::test]
+async fn a_scrub_that_waits_for_the_turns_own_cover_does_not_block_the_turn() {
+    let t = HeldCover::start("turn_cover").await;
+    unlock(&t.locker, HeldCover::COMMIT).await;
+    assert_eq!(
+        t.ends(WAIT, "the turn ends once its cover goes on").await,
+        ("complete".to_owned(), 1, SCRUBBED.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn a_stop_ends_a_turn_whose_scrub_waits_for_its_own_cover() {
+    let mut t = HeldCover::start("turn_cover_stop").await;
+    t.stop.take().unwrap().send(()).unwrap();
+    // The cover never went on, so it is not stored. What was read before the forget is gone all the same.
+    assert_eq!(
+        t.ends(STOPPED, "the stop ends the turn within its bound")
+            .await,
+        ("interrupted".to_owned(), 0, SCRUBBED.to_owned())
+    );
+}
+
+/// The search of a turn ended while the turn's loop waited to store a usage. `gate` keeps the forget mark locked, so
+/// nothing was read since.
+struct EndedSearch {
+    _db: support::Database,
+    own: Client,
+    locker: Client,
+    gate: Client,
+    svc: TestServices,
+    eng: ScriptedEngine,
+    turn: Turn,
+    running: JoinHandle<()>,
+    gone: i64,
+    order: i64,
+}
+
+impl EndedSearch {
+    const SEARCH: i64 = 177_311;
+    const USAGE: i64 = 177_312;
+    const GONE: &str = "Rowan keeps slate whistles in the barn.";
+    const LEFT: &str = "Rowan keeps slate kettles in the barn.";
+
+    async fn start(name: &str) -> Self {
+        let db = support::database(name);
+        let own = owner(&db).await;
+        let locker = owner(&db).await;
+        let gate = owner(&db).await;
+        let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+        let turn = seed_turn_for(&own, "beta").await;
+        let asking = seed_turn_for(&own, "alpha").await;
+        let order = order_of(&own, &asking).await;
+        let gone = seed_line(&own, Self::GONE).await;
+        seed_line(&own, Self::LEFT).await;
+        holds(&own).await;
+        own.batch_execute(&format!(
+            "CREATE TRIGGER hold_search BEFORE INSERT ON talk.tool_calls
+                 FOR EACH ROW WHEN (NEW.call_id = 's1') EXECUTE FUNCTION talk.hold_at({});
+             CREATE TRIGGER hold_usage BEFORE INSERT ON public.model_calls
+                 FOR EACH ROW WHEN (NEW.purpose = 'turn') EXECUTE FUNCTION talk.hold_at({});",
+            Self::SEARCH,
+            Self::USAGE
+        ))
+        .await
+        .unwrap();
+        lock(&locker, Self::SEARCH).await;
+        lock(&locker, Self::USAGE).await;
+
+        let eng = ScriptedEngine::new(
+            name,
+            json!([
+                [
+                    search_call("c1", "s1", "slate"),
+                    usage(100),
+                    {"type": "wait_tool_result"},
+                    {"type": "wait_file", "file": "pause"},
+                    {"type": "held"},
+                    {"type": "sleep_forever"}
+                ],
+                [
+                    search_call("c2", "s2", "slate"),
+                    {"type": "wait_tool_result"},
+                    {"type": "line", "line": assistant_line("a1", 100, "Found the kettles.")},
+                    {"type": "settled", "says": 1, "outcome": "completed"}
+                ]
+            ]),
+        );
+        let svc = services(store, eng.dir.join("home"), Arc::new(Disabled));
+        let (running, _) = run_turn(&svc, &eng, &turn);
+        until(&own, &waits_at(Self::SEARCH), "the search is not held").await;
+        let late = "the loop does not wait to store the usage";
+        until(&own, &waits_at(Self::USAGE), late).await;
+        gate.batch_execute(LOCK_MARK).await.unwrap();
+        unlock(&locker, Self::SEARCH).await;
+        let_one_read_the_mark(&own, &gate).await;
+        Self {
+            _db: db,
+            own,
+            locker,
+            gate,
+            svc,
+            eng,
+            turn,
+            running,
+            gone,
+            order,
+        }
+    }
+
+    /// Lets the loop go on, and gives the final state of the turn.
+    async fn end(self) -> String {
+        self.eng.touch("pause");
+        tokio::time::timeout(WAIT, self.running)
+            .await
+            .expect("the turn ends once its loop goes on")
+            .unwrap();
+        snapshot(&self.own, &self.svc, &self.turn).await.turn_state
+    }
+}
+
+const LOCK_MARK: &str = "BEGIN; LOCK TABLE memory.shared_forget_marks IN ACCESS EXCLUSIVE MODE";
+
+/// Lets the one call that waits to read the forget mark read it. `gate` has the mark locked before, and again once
+/// the transaction of that read has ended, which is the last a search does in the store.
+async fn let_one_read_the_mark(own: &Client, gate: &Client) {
+    let waits = "SELECT count(*) > 0 FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+        WHERE datname = current_database() AND NOT granted AND relation = 'memory.shared_forget_marks'::regclass";
+    until(own, waits, "the call does not make its last check").await;
+    gate.batch_execute("COMMIT").await.unwrap();
+    gate.batch_execute(LOCK_MARK).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_search_that_a_forget_overtook_while_it_waited_hides_nothing_from_the_next() {
+    let t = EndedSearch::start("turn_search_again").await;
+    assert_eq!(
+        forget_line(&t.gate, t.gone, t.order).await.unwrap(),
+        "forgotten"
+    );
+    t.gate.batch_execute("COMMIT").await.unwrap();
+    unlock(&t.locker, EndedSearch::USAGE).await;
+    let (first, second) = (t.eng.path("tool-c1.json"), t.eng.path("tool-c2.json"));
+    assert_eq!(t.end().await, "complete");
+
+    let first = fs::read_to_string(first).unwrap();
+    assert!(first.contains(SCRUBBED), "{first}");
+    let second = fs::read_to_string(second).unwrap();
+    assert!(
+        second.contains(EndedSearch::LEFT),
+        "the next search leaves out what was not forgotten: {second}"
+    );
+    assert!(!second.contains(EndedSearch::GONE), "{second}");
+}
+
+#[tokio::test]
+async fn a_search_whose_second_check_fails_is_answered_and_the_turn_goes_on() {
+    let t = EndedSearch::start("turn_search_unverified").await;
+    t.gate
+        .batch_execute("ALTER TABLE memory.shared_forget_marks RENAME TO marks_away; COMMIT")
+        .await
+        .unwrap();
+    unlock(&t.locker, EndedSearch::USAGE).await;
+    t.eng.wait_for("tool-c1.json").await;
+    t.gate
+        .batch_execute("ALTER TABLE memory.marks_away RENAME TO shared_forget_marks")
+        .await
+        .unwrap();
+    let answer = fs::read_to_string(t.eng.path("tool-c1.json")).unwrap();
+    assert!(
+        answer.contains("Could not verify memory freshness"),
+        "{answer}"
+    );
+    assert_eq!(t.end().await, "complete");
+}
+
+/// The late answer of the first engine and a call of the second one share the call id the model gave them.
+#[tokio::test]
+async fn a_late_answer_leaves_the_result_of_the_next_engine_its_own_mark() {
+    const SEARCH: i64 = 177_314;
+    let db = support::database("turn_replaced_mark");
+    let own = owner(&db).await;
+    let locker = owner(&db).await;
+    let gate = owner(&db).await;
+    let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+    let turn = seed_turn(&own).await;
+    let line = seed_line(&own, EndedSearch::GONE).await;
+    holds(&own).await;
+    own.batch_execute(&format!(
+        "CREATE TRIGGER hold_search BEFORE INSERT ON talk.tool_calls
+             FOR EACH ROW WHEN (NEW.tool_name = 'search') EXECUTE FUNCTION talk.hold_at({SEARCH})"
+    ))
+    .await
+    .unwrap();
+    lock(&locker, SEARCH).await;
+
+    let open = json!({"ref": format!("line:{line}")});
+    let eng = ScriptedEngine::new(
+        "turn_replaced_mark",
+        json!([
+            [
+                search_call("c1", "same", "slate"),
+                {"type": "wait_file", "file": "held"},
+                {"type": "line", "line": assistant_line("a1", 100, "A first try.")},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ],
+            [
+                {"type": "tool_call", "id": "c1", "call": "same", "tool": "open", "arguments": open},
+                {"type": "wait_tool_result"},
+                {"type": "wait_file", "file": "late"},
+                result_line("same", "open"),
+                {"type": "wait_frame", "frame": {"type": "continue", "id": "c1"}, "file": "continued"},
+                {"type": "line", "line": assistant_line("a2", 200, "Found the whistles.")},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ]
+        ]),
+    );
+    let boundary = Arc::new(ScriptedBoundary::new(
+        vec![CheckOutcome::Retry, CheckOutcome::Pass],
+        SafePath::HoldBack,
+    ));
+    let svc = services(store, eng.dir.join("home"), boundary);
+    let (running, _) = run_turn(&svc, &eng, &turn);
+    until(
+        &own,
+        &waits_at(SEARCH),
+        "the first engine's call is not held",
+    )
+    .await;
+    eng.touch("held");
+    eng.wait_for("tool-c1.json").await;
+    let answer = fs::read_to_string(eng.path("tool-c1.json")).unwrap();
+    assert!(answer.contains(r#""gate": true"#), "{answer}");
+    gate.batch_execute(LOCK_MARK).await.unwrap();
+    unlock(&locker, SEARCH).await;
+    let_one_read_the_mark(&own, &gate).await;
+    gate.batch_execute("COMMIT").await.unwrap();
+    eng.touch("late");
+    tokio::time::timeout(WAIT, running)
+        .await
+        .expect("the second engine may go on after its result is stored")
+        .unwrap();
+    assert_eq!(snapshot(&own, &svc, &turn).await.turn_state, "complete");
+}
+
+/// The engine pauses while a call is open. Then the turn is stopped, and only then does the call end. Gives the final
+/// state of the turn.
+async fn stop_while_an_answer_is_awaited(name: &str, by_person: bool) -> String {
+    const SEARCH: i64 = 177_313;
+    let db = support::database(name);
+    let own = owner(&db).await;
+    let locker = owner(&db).await;
+    let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+    let turn = seed_turn(&own).await;
+    holds(&own).await;
+    own.batch_execute(&format!(
+        "CREATE TRIGGER hold_search BEFORE INSERT ON talk.tool_calls
+             FOR EACH ROW EXECUTE FUNCTION talk.hold_at({SEARCH})"
+    ))
+    .await
+    .unwrap();
+    lock(&locker, SEARCH).await;
+
+    let mut steps = vec![search_call("c1", "s1", "slate"), json!({"type": "held"})];
+    if by_person {
+        steps.push(usage(100));
+    } else {
+        // The fourth such call is refused, and the fifth ends the turn.
+        for n in 2..=5 {
+            steps.push(search_call(&format!("c{n}"), &format!("s{n}"), "slate"));
+        }
+    }
+    steps.push(json!({"type": "wait_frame", "frame": {"type": "stop"}, "file": "stopped"}));
+    steps.push(json!({"type": "sleep_forever"}));
+    let eng = ScriptedEngine::new(name, json!([steps, last_words()]));
+    let svc = services(store, eng.dir.join("home"), Arc::new(Disabled));
+    let (running, stop) = run_turn(&svc, &eng, &turn);
+    until(&own, &waits_at(SEARCH), "the call is not held").await;
+    if by_person {
+        // The loop stores the usage after it took the pause.
+        let stored = "SELECT count(*) > 0 FROM public.model_calls WHERE purpose = 'turn'";
+        until(&own, stored, "the loop does not take the pause").await;
+        stop.send(()).unwrap();
+    }
+    eng.wait_for("stopped").await;
+    unlock(&locker, SEARCH).await;
+    let ended = tokio::time::timeout(WAIT, running)
+        .await
+        .expect("the turn ends once it is stopped");
+    assert!(ended.is_ok(), "the stop breaks the turn: {ended:?}");
+    assert_eq!(
+        fs::read_to_string(eng.path("starts")).unwrap(),
+        "1",
+        "a turn that is stopping starts an engine"
+    );
+    snapshot(&own, &svc, &turn).await.turn_state
+}
+
+#[tokio::test]
+async fn a_stop_while_a_paused_turn_awaits_an_answer_ends_it_as_stopped() {
+    let state = stop_while_an_answer_is_awaited("turn_paused_stop", true).await;
+    assert_eq!(state, "interrupted");
+}
+
+#[tokio::test]
+async fn the_limit_on_repeats_ends_a_paused_turn_that_awaits_an_answer() {
+    let state = stop_while_an_answer_is_awaited("turn_paused_limit", false).await;
+    assert_eq!(state, "failed");
 }
