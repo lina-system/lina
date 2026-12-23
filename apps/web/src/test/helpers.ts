@@ -35,7 +35,7 @@ export async function openGoalTab(view: { findByRole(role: string, options: { na
   fireEvent.click(await view.findByRole("tab", { name: GOAL_TAB_WORD[tab] }));
 }
 
-/** The profile menu, opened from the owner's button: the notices, the scheme and the way to Settings are in it. */
+/** The profile menu, opened from the owner's button: the notices, the notification switch, the scheme and the way to Settings are in it. */
 export function openProfile(view: { getByTestId(id: string): HTMLElement }): HTMLElement {
   fireEvent.click(view.getByTestId("person"));
   return view.getByTestId("profile-menu");

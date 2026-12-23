@@ -1322,18 +1322,28 @@ const drivers = {
     const header = page.getByRole("banner");
     await step("open the profile menu from the owner's card; it starts on its notices row", async () => {
       await openApp(page, "#/talk");
+      check(!await page.getByTestId("notification-switch").count(), "the notification switch shows on Home");
       await page.getByRole("button", { name: "나", exact: true }).click();
       await page.getByTestId("person").click();
       const menu = page.getByTestId("profile-menu"), bell = menu.getByTestId("bell");
       await bell.waitFor();
       if (page.viewportSize().width > 900) check(await bell.evaluate((element) => element === document.activeElement), "the menu did not open on its notices row");
-      check(!await menu.getByRole("switch").count(), "the profile menu holds a switch");
       if (page.viewportSize().width > 900) await page.keyboard.press("Escape"); else await page.goBack();
       await menu.waitFor({ state: "detached" });
       check(await page.getByTestId("person").evaluate((element) => element === document.activeElement), "closing the menu did not return the focus to the owner's card");
       await page.getByTestId("person").click();
       await bell.waitFor();
       return "opened, closed and opened again";
+    });
+    await step("turn every device's notifications off and on in the profile menu", async () => {
+      const toggle = page.getByTestId("profile-menu").getByTestId("notification-switch");
+      for (const [on, word] of [[false, "꺼짐"], [true, "켜짐"]]) {
+        await toggle.click();
+        await page.locator('[data-testid="profile-menu"] [data-testid="notification-switch"][aria-checked="' + on + '"]').waitFor();
+        check((await toggle.innerText()).includes(word), "the switch does not say " + word);
+        check((await page.getByRole("dialog").count()) === (page.viewportSize().width > 900 ? 1 : 0), "the switch opened another dialog");
+      }
+      return "off, then on";
     });
     await step("choose each scheme in the same menu; Me shows the choice, a reload keeps it and the system scheme stores none", async () => {
       const chosen = () => page.evaluate(() => [document.documentElement.dataset.theme ?? null, localStorage.getItem("lina-app:theme")]);
@@ -1354,22 +1364,13 @@ const drivers = {
       await page.getByTestId("theme-system").click();
       return "dark, light, system; light and dark after a reload";
     });
-    await step("save the two daily times and inspect model choices and usage", async () => {
+    await step("inspect model choices and usage", async () => {
       await page.getByTestId("profile-menu").getByRole("link", { name: "설정", exact: true }).click();
       const back = header.getByRole("button", { name: "설정", exact: true });
       const section = async (name) => {
         await page.getByTestId("index-" + name).getByRole("link").click();
         await page.locator('[data-testid="setting-page"][data-page="' + name + '"]').waitFor();
       };
-      await section("alerts");
-      const hours = page.getByTestId("settings-dnd"), times = hours.locator('input[type="time"]');
-      await times.first().fill("22:15");
-      await times.last().fill("07:10");
-      await hours.locator('button[type="submit"]').click();
-      await hours.getByRole("button", { name: "시간 삭제" }).waitFor();
-      check(await times.first().inputValue() === "22:15" && await times.last().inputValue() === "07:10", "hours changed");
-      await back.click();
-      check((await page.getByTestId("index-alerts").innerText()).includes("22:15~07:10"), "the index does not show the hours");
       await section("models");
       await page.getByTestId("model-use-goal").getByRole("combobox").first().waitFor();
       check(!await page.getByTestId("model-use-embedding").locator("button,select").count(), "editable embedding");

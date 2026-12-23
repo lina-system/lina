@@ -11,7 +11,6 @@ test("the profile menu opens on its notices row, sets the scheme Me shows and cl
   const menu = within(openProfile(view));
   expect(document.activeElement).toBe(menu.getByTestId("bell"));
   expect(menu.getByTestId("bell-unread").textContent).toContain(W.unread(2));
-  expect(menu.queryByRole("switch")).toBeNull();
 
   const scheme = within(menu.getByRole("group", { name: W.theme }));
   for (const [name, theme] of [[W.themeDark, "dark"], [W.themeLight, "light"], [W.themeSystem, undefined]] as const) {
@@ -50,4 +49,15 @@ test("the notices opened from Me close back to their row, which then counts none
   fireEvent.click(menu.getByTestId("bell"));
   fireEvent.click(menu.getByTestId("close-notices"));
   expect(document.activeElement).toBe(menu.getByTestId("bell"));
+});
+
+test("the person's dot is lit only while the live connection is open", async () => {
+  const view = await openApp("#/talk", { wide: true });
+  const dot = () => view.getByTestId("tab-presence").getAttribute("data-tone");
+  act(() => view.store.setLive("open"));
+  expect(dot()).toBe("online");
+  act(() => view.store.setLive("connecting"));
+  expect(dot()).toBeNull();
+  act(() => view.store.setLive("down"));
+  expect(dot()).toBeNull();
 });

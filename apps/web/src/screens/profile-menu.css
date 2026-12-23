@@ -1,8 +1,5 @@
-/* The rail's portrait: a dot for unread notices, a disc only while do-not-disturb is on. */
+/* The rail's portrait: a dot for unread notices. */
 .person-unread { position: absolute; top: -1px; right: -1px; width: 8px; height: 8px; border-radius: var(--r-round); background: var(--accent); box-shadow: 0 0 0 2px var(--sidebar); }
-.person-quiet { display: grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: var(--r-round); background: var(--accent-fill); color: var(--on-accent); }
-.person-quiet > .icon { width: 12px; height: 12px; }
-.split[data-rail=compact] .person-quiet { position: absolute; right: 0; bottom: 0; box-shadow: 0 0 0 2px var(--sidebar); }
 
 /* Me: two columns of 520 px where they fit, one below that. */
 .list.settings.me-screen { --page-wide: 1092px; --row-tall: 65px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); align-items: start; gap: 16px 20px; }

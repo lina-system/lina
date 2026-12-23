@@ -2,7 +2,6 @@ const $ = (s) => document.querySelector(s),
   mobile = matchMedia('(max-width:900px)')
 let page = 'desk',
   m4 = options.get('scope') === 'm4',
-  quietHours = ['22:15', '07:10'],
   noticeTimer,
   search = ''
 function notify(s) {
@@ -198,10 +197,7 @@ const actions = {
   rule: () => {},
   flag: () => {},
   add: () => {},
-  saveHours: () => {
-    const times = [...document.querySelectorAll('.hours input')].map((input) => input.value)
-    if (times.every(Boolean) && times[0] !== times[1]) quietHours = times
-  },
+  devicePush: () => (pushOn = !pushOn),
   file: (i) => go('desk/' + i),
   folder: (i) => (folder = folders[i]),
   useCSV: () => go('desk/3', { calculator: true }),

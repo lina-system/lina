@@ -14,10 +14,12 @@ const schemes = [
   ['system', '시스템', 'nodes'],
 ]
 let scheme = 'light',
+  notifyAll = true,
   noticesOpen = false
 const unreadNotices = () => noticeList.filter((n) => n.unread).length
-const staysInProfile = ['theme']
+const staysInProfile = ['notifyAll', 'theme']
 const meActions = {
+  notifyAll: () => (notifyAll = !notifyAll),
   theme: (next) => {
     scheme = next
     setTheme(next === 'dark' || (next === 'system' && matchMedia('(prefers-color-scheme: dark)').matches))
@@ -59,6 +61,7 @@ function meView() {
 function profileRows(page = false) {
   const unread = unreadNotices()
   return `${btn('notices', icon('bell') + `<span>알림${unread ? ` · 읽지 않음 ${unread}` : ''}</span>` + icon('next'))}
+    <button type="button" role="switch" aria-checked="${notifyAll}" data-do="notifyAll">${icon('bell')}<span>모든 기기 알림</span><small>${notifyAll ? '켜짐' : '꺼짐'}</small><i class="switch ${notifyAll ? 'on' : ''}"></i></button>
     <div class="pm-mode">${icon('eye')}<span>화면 모드</span><div role="group" aria-label="화면 모드">${schemes.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${scheme === k}">${name}</button>`).join('')}</div></div>
     <hr>
     ${btn('go:settings', icon('gear') + '<span>설정</span>' + icon('next'))}

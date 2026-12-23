@@ -6,6 +6,7 @@ import { PhonePage } from "../ui/phone-page";
 import { SEP, W } from "../../../client/src/words";
 import { SchemeRow } from "./appearance";
 import { NoticeList, useNotices } from "./bell";
+import { NotificationSwitch } from "./notification-switch";
 import { Group, Lines } from "./settings-parts";
 import "./profile-menu.css";
 
@@ -35,6 +36,7 @@ function ProfileRows({ onRead, onLeave, onClose }: { onRead: () => void; onLeave
   const { store } = useApp(), unread = store.get("notices")?.unread;
   return <>
     <button type="button" class="profile-row" onClick={onRead} data-focus data-testid="bell"><BellIcon /><span>{W.bell}{unread ? <span data-testid="bell-unread">{SEP}{W.unread(unread)}</span> : null}</span><ChevronIcon /></button>
+    <NotificationSwitch />
     <SchemeRow />
     <a class="profile-row" href={href({ name: "settings" })} onClick={(e) => { onLeave(); linkClick(e); }} data-testid="profile-settings"><GearIcon /><span>{W.settings}</span><ChevronIcon /></a>
     {onClose ? <button type="button" class="profile-row" aria-label={`${W.profile} ${W.close}`} onClick={onClose} data-testid="profile-close"><span>{W.profile} {W.close}</span><small aria-hidden="true">{W.escKey}</small></button> : null}

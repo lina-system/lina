@@ -90,10 +90,10 @@ for (const phone of [false, true]) {
       )
     return s
   }
-  // The scheme is set on Me and in its profile menu, never in the menu itself.
+  // The notification switch and the scheme are set on Me and in its profile menu, never in the menu itself.
   const onlyInProfile = (html, where) => {
     assert.equal((html.match(/data-do="go:me"/g) || []).length, 1, where + ' profile button')
-    assert(!/data-do="theme/.test(html), where + ' sets the scheme outside Me')
+    assert(!/data-do="(?:notifyAll|theme)/.test(html), where + ' sets notifications or the scheme outside Me')
   }
   for (const m4 of [false, true]) {
     const path = phone ? 'menu' : 'desk'
@@ -161,7 +161,9 @@ for (const phone of [false, true]) {
   run('m4=false')
   const profile = run('profileRows()')
   check('profile', profile)
-  assert.match(profile, /data-do="notices"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="theme:system" aria-pressed="false"[^]*data-do="go:settings"/)
+  assert.match(profile, /data-do="notices"[^]*role="switch" aria-checked="true" data-do="notifyAll"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="theme:system" aria-pressed="false"[^]*data-do="go:settings"/)
+  assert.match(run(`notifyAll=false;profileRows()`), /aria-checked="false" data-do="notifyAll"[^]*꺼짐/)
+  run('notifyAll=true')
   if (phone) {
     for (const path of ['home', 'related/1', 'profile']) check(path, run(`current=parse('${path}');screen(current)`))
     // Share and the profile menu are pages on a phone. Nothing is drawn from the bottom.

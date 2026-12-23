@@ -24,7 +24,6 @@ export const TargetIcon = () => <Icon><path d="M21 12a9 9 0 1 1-9-9M16 12a4 4 0 
 export const MoreIcon = () => <Icon><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /><circle cx="5" cy="12" r="1" /></Icon>;
 export const CloseIcon = () => <Icon><path d="M6 6l12 12M6 18 18 6" /></Icon>;
 export const LinkIcon = () => <Icon size={16}><path transform="rotate(-45 12 12)" d="M9.5 16.5H7a4.5 4.5 0 0 1 0-9h2.5M14.5 7.5H17a4.5 4.5 0 0 1 0 9h-2.5M8.5 12h7" /></Icon>;
-export const QuietIcon = () => <Icon><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5z" /><path d="M10 20a2 2 0 0 0 4 0M4 3.5l16 17" /></Icon>;
 export const ActivityIcon = () => <Icon size={19}><path d="M3 12h4l3-7 4 14 3-7h4" /></Icon>;
 export const PanelIcon = () => <Icon size={20}><rect x="3.5" y="5" width="17" height="14" rx="3" /><path d="M14.5 5v14" /></Icon>;
 export const SearchIcon = () => <Icon><path d="m21 21-4.34-4.34" /><circle cx="11" cy="11" r="8" /></Icon>;
@@ -34,7 +33,6 @@ export const CodeIcon = () => <Icon size={16}><path d="m8.5 7.5-4.5 4.5 4.5 4.5M
 export const DocsIcon = () => <Icon size={16}><path d="M6.5 3.5h7l4 4v13h-11z" /><path d="M13.5 3.5v4h4M9 12h6M9 15.5h6" /></Icon>;
 export const ResearchIcon = () => <Icon size={16}><circle cx="10.5" cy="10.5" r="6" /><path d="m15 15 5 5" /></Icon>;
 export const DeviceKindIcon = () => <Icon size={16}><rect x="3.5" y="5" width="17" height="11" rx="2" /><path d="M9 19.5h6M12 16v3.5" /></Icon>;
-export const NodeIcon = () => <Icon><path d="M2 4h20v12H2zM12 16v4m-5 0h10" /></Icon>;
 export const ServerIcon = () => <Icon><rect x="3.5" y="4" width="17" height="7" rx="1.5" /><rect x="3.5" y="13" width="17" height="7" rx="1.5" /><path d="M7 7.5h.5M7 16.5h.5" /></Icon>;
 export const ScenarioIcon = () => <Icon><path d="M13 5h8M13 12h8M13 19h8M3 17l2 2 4-4M3 7l2 2 4-4" /></Icon>;
 export const EyeIcon = () => <Icon><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" /><circle cx="12" cy="12" r="3" /></Icon>;

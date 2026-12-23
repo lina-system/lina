@@ -325,9 +325,6 @@ button:is(.set-row, .node-row):hover {
 .set-form.lines {
   grid-template-columns: minmax(0, 1.65fr) minmax(112px, 1fr);
 }
-.set-form.hours {
-  grid-template-columns: 1fr 1fr auto;
-}
 .set-form label {
   display: grid;
   gap: 6px;
