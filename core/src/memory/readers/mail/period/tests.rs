@@ -24,7 +24,7 @@ async fn only_complete_mail_ranges_count() {
                 "messages" if q.contains("pageToken=two")=>json!({"messages":[{"id":"middle"},{"id":"end"}]}),
                 "messages" if q.contains("labelIds=SENT")=>json!({"messages":[{"id":"middle"}]}),
                 "messages"=>json!({"messages":[{"id":"early"},{"id":"start"},{"id":"excluded"}],"nextPageToken":"two"}),
-                id=>json!({"id":id,"labelIds":["INBOX","SENT"],"internalDate":match id {"early"=>"999", "start"=>"1000", "end"=>"3000", _=>"2000"},"payload":{"headers":[]}}),
+                id=>json!({"id":id,"threadId":id,"labelIds":["INBOX","SENT"],"internalDate":match id {"early"=>"999", "start"=>"1000", "end"=>"3000", _=>"2000"},"payload":{"headers":[]}}),
             })
         }
     }));
@@ -106,4 +106,31 @@ async fn a_scheduled_count_never_fetches_a_body_or_a_left_out_thread() {
     assert_eq!(counted.unwrap().unwrap(), Count::Complete(1));
     let asked = |id: &str| (id.to_owned(), true);
     assert_eq!(*calls.lock().unwrap(), [asked("kept"), asked("late")]);
+}
+
+#[tokio::test]
+async fn a_scheduled_count_without_a_thread_is_incomplete() {
+    let routes = Router::new().fallback(get(|uri: Uri| async move {
+        let sent = uri.query().unwrap_or("").contains("labelIds=SENT");
+        Json(match uri.path().rsplit('/').next().unwrap() {
+            "profile" => json!({"emailAddress": "alpha@example.test"}),
+            "messages" if sent => json!({"resultSizeEstimate": 0}),
+            "messages" => json!({"messages": [{"id": "threadless"}]}),
+            id => json!({"id": id, "labelIds": ["INBOX"], "internalDate": "2000", "payload": {"headers": []}}),
+        })
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let token = Secret::from("fixture".to_owned());
+    let mailbox = Mailbox::open(&root, &token, &[]).await.unwrap();
+    let counted = mailbox
+        .count(
+            DateTime::from_timestamp(1, 0).unwrap(),
+            DateTime::from_timestamp(3, 0).unwrap(),
+            &HashSet::from(["out".to_owned()]),
+            &Progress::default(),
+        )
+        .await;
+    assert!(matches!(counted, Some(Err(_))));
 }

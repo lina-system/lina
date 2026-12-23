@@ -216,14 +216,12 @@ impl<'a> Mailbox<'a> {
             .and_then(|v| v.parse().ok())
             .and_then(DateTime::from_timestamp_millis)
             .ok_or_else(incomplete)?;
-        if !(start..end).contains(&when)
-            || excluded.contains(
-                mail.thread_id
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&id),
-            )
-        {
+        if !(start..end).contains(&when) {
+            return Ok(false);
+        }
+        // Without its thread nobody can say whether the owner left the message out.
+        let thread = mail.thread_id.as_deref().filter(|s| !s.is_empty());
+        if excluded.contains(thread.ok_or_else(incomplete)?) {
             return Ok(false);
         }
         if !mail.label_ids.iter().any(|v| v == label) {

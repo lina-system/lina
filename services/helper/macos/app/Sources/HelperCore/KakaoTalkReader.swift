@@ -148,7 +148,7 @@ public enum KakaoTalkReader {
             LEFT JOIN NTChat AS c ON c.ZCHATID = m.ZCHATID
             LEFT JOIN NTUser AS u ON u.ZUSERID = m.ZAUTHORID
             WHERE m.ZLOGID > ?1
-              AND CAST(m.ZCHATID AS TEXT) NOT IN (SELECT value FROM json_each(?2))
+              AND coalesce(CAST(m.ZCHATID AS TEXT), '0') NOT IN (SELECT value FROM json_each(?2))
             ORDER BY m.ZLOGID ASC
             """
         var stmt: OpaquePointer?

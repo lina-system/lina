@@ -80,7 +80,8 @@ final class ChannelReadersTests: XCTestCase {
         filename: String = "kakao.db",
         hardwareUUID: String,
         userID: String,
-        rows: [(logID: Int64, chatID: Int64, title: String, authorID: Int64, nick: String, phone: String?, sentAt: Double, text: String, attachment: String?)]
+        rows: [(logID: Int64, chatID: Int64, title: String, authorID: Int64, nick: String, phone: String?, sentAt: Double, text: String, attachment: String?)],
+        withoutChat: [Int64] = []
     ) throws -> URL {
         let plainURL = dir.appendingPathComponent("plain-\(filename)")
         var db: OpaquePointer?
@@ -94,7 +95,7 @@ final class ChannelReadersTests: XCTestCase {
             CREATE TABLE NTUser (ZUSERID INTEGER PRIMARY KEY, ZNICKNAME TEXT, ZPHONENUMBER TEXT);
             CREATE TABLE NTChatMessage (
                 ZLOGID INTEGER PRIMARY KEY,
-                ZCHATID INTEGER NOT NULL,
+                ZCHATID INTEGER,
                 ZAUTHORID INTEGER NOT NULL,
                 ZSENTAT REAL NOT NULL,
                 ZMESSAGE TEXT NOT NULL,
@@ -107,6 +108,9 @@ final class ChannelReadersTests: XCTestCase {
             try execSQL(db, "INSERT OR REPLACE INTO NTUser VALUES (\(row.authorID), '\(row.nick)', \(phoneSQL));")
             let attSQL = row.attachment.map { "'\($0)'" } ?? "NULL"
             try execSQL(db, "INSERT INTO NTChatMessage VALUES (\(row.logID), \(row.chatID), \(row.authorID), \(row.sentAt), '\(row.text)', \(attSQL));")
+        }
+        for logID in withoutChat {
+            try execSQL(db, "UPDATE NTChatMessage SET ZCHATID = NULL WHERE ZLOGID = \(logID);")
         }
         try execSQL(db, "VACUUM;")
         sqlite3_close(db)
@@ -354,6 +358,26 @@ final class ChannelReadersTests: XCTestCase {
         let sent = transport.reports.flatMap { $0.messages ?? [] }
         XCTAssertEqual(sent.map(\.id), ["2", "rcs-1", "sms-ok-1", "sms-ok-2"])
         XCTAssertEqual(cursors.cursor(for: "kakao"), 3)
+    }
+
+    func testAKakaoRowWithoutAChatIsLeftOutOnlyAsItsOwnRoom() throws {
+        let dir = try makeTempDir()
+        let store = try buildEncryptedKakaoStore(
+            in: dir,
+            hardwareUUID: "HW-UUID-1",
+            userID: "user-1",
+            rows: [
+                (1, 10, "Out", 2, "Sam", nil, 1_797_238_800, "Left out.", nil),
+                (2, 11, "None", 2, "Sam", nil, 1_797_238_900, "No chat.", nil),
+            ],
+            withoutChat: [2]
+        )
+        let config = KakaoTalkStoreConfig(storePath: store.path, userID: "user-1", hardwareUUIDProvider: { "HW-UUID-1" })
+        for (out, stays) in [("10", "0"), ("0", "10")] {
+            let read = try KakaoTalkReader.readNew(
+                config: config, afterRowID: 0, leftOut: [ChannelRoom(account: "user-1", room: out)])
+            XCTAssertEqual(read.messages.map(\.room), [stays])
+        }
     }
 
     func testNoAnswerAboutRoomsMeansNoRead() async throws {
