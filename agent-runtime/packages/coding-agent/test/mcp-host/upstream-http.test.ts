@@ -1164,7 +1164,7 @@ describe("handshake-era Streamable HTTP failures", () => {
 		["a scope named like a secret", { scope: "token:read" }],
 		[
 			"more text than the message shows",
-			{ scope: "token:read", detail: Array.from({ length: 150 }, (_, i) => `n${i}`) },
+			{ scope: "token:read", detail: Array.from({ length: 450 }, (_, i) => `n${i}`) },
 		],
 	])("signs in with what the server said, not with what is shown: %s", async (_label, extra) => {
 		const body = {
@@ -1179,6 +1179,7 @@ describe("handshake-era Streamable HTTP failures", () => {
 		const { url: challenged } = serve(() => Response.json({ authorization: body }, { status: 401, headers }));
 		const other = await rejectionOf((await legacyUpstream(challenged)).request("tools/list"));
 
+		expect((failure as MCPTransportError).answer).toBe(`HTTP 401: ${JSON.stringify(body)}`);
 		expect(extractOAuthEndpoints(failure as Error)).toMatchObject({
 			tokenUrl: "https://auth.example.com/token",
 			scopes: "token:read",

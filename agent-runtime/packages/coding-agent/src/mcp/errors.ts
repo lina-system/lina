@@ -35,7 +35,8 @@ interface MCPTransportErrorOptions {
 	cause?: unknown;
 }
 
-const MAX_MESSAGE_CHARS = 1_000;
+/** The most of a server's answer that an error message shows. */
+export const MAX_MESSAGE_CHARS = 1_000;
 const MAX_ANSWER_CHARS = 4_000;
 const MAX_DATA_CHARS = 2_000;
 const MAX_TRACE_ID_CHARS = 128;
@@ -199,7 +200,7 @@ function quotedEnd(text: string, quote: string, at: number): number {
 	const quotes = new RegExp(QUOTE, "gi");
 	quotes.lastIndex = at;
 	for (let found = quotes.exec(text); found; found = quotes.exec(text)) {
-		if (!found[0].toLowerCase().endsWith(sign.toLowerCase())) continue;
+		if (!found[0].endsWith(sign)) continue;
 		const more = found[0].length - quote.length;
 		// Fewer backslashes: the text around this one ends here.
 		if (more < 0) return found.index;

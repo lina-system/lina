@@ -226,6 +226,127 @@ describe("sign-in after a refused connection", () => {
 		expect(oauthDiscovery.analyzeAuthError(refused).requiresAuth).toBe(true);
 	});
 
+	it.each([
+		[
+			"a gateway page that says so far down",
+			502,
+			`<p>${"x".repeat(1_300)} at line 403, see docs.example.com/authentication`,
+		],
+		["a failed request with a number in a masked value", 500, "failed for token=req-401-x"],
+		[
+			"a long JSON-RPC message",
+			400,
+			JSON.stringify({
+				jsonrpc: "2.0",
+				id: 1,
+				error: { code: -32_000, message: `${"x".repeat(1_300)} authentication` },
+			}),
+		],
+	])("takes no other fault for a missing sign-in: %s", async (_label, status, body) => {
+		expect(oauthDiscovery.analyzeAuthError(await refusal(refusing(body, status))).requiresAuth).toBe(false);
+	});
+
+	it("still knows a sign-in that a server fault names where it is shown", async () => {
+		expect(oauthDiscovery.analyzeAuthError(await refusal(refusing("unauthorized", 500))).requiresAuth).toBe(true);
+	});
+
+	it("knows after a failed restart that the server asks for a sign-in", async () => {
+		let refuse = false;
+		const server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			async fetch(request) {
+				if (request.method !== "POST") return new Response(null, { status: request.method === "GET" ? 405 : 200 });
+				const { id, method } = (await request.json()) as { id?: number; method: string };
+				if (id === undefined) return new Response(null, { status: 202 });
+				if (refuse)
+					return Response.json({
+						jsonrpc: "2.0",
+						id,
+						error: { code: -32_000, message: `Invalid "token": unauthorized` },
+					});
+				const result =
+					method === "initialize"
+						? { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "jug", version: "1.0.0" } }
+						: {};
+				return Response.json({ jsonrpc: "2.0", id, result });
+			},
+		});
+		const workDir = TempDir.createSync("@omp-mcp-restart-");
+		const manager = new MCPManager(workDir.path());
+		stop = async () => {
+			await manager.disconnectAll();
+			await server.stop(true);
+			await workDir.remove();
+		};
+		const config: MCPServerConfig = { type: "http", url: `http://127.0.0.1:${server.port}/mcp`, timeout: 5_000 };
+		await manager.connectServers({ jug: config }, {});
+		await manager.waitForStartup(0);
+		refuse = true;
+		const failed = await manager.restartServer("jug").then(
+			() => undefined,
+			(error: Error) => error,
+		);
+		expect(failed?.message).toStartWith('Failed to restart MCP server "jug": ');
+		expect(`${Bun.inspect(failed)}`).not.toContain("unauthorized");
+		expect(oauthDiscovery.analyzeAuthError(failed as Error).requiresAuth).toBe(true);
+	});
+
+	it("masks a secret in the registration address of the server's answer", async () => {
+		const server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			fetch(request) {
+				const { pathname, origin } = new URL(request.url);
+				if (pathname === "/register") return Response.json({ error: "unapproved_client" }, { status: 403 });
+				if (request.method !== "POST") return new Response(null, { status: 404 });
+				const registration_endpoint = `${origin}/register?token=s3cret-b`;
+				return Response.json(
+					{ authorization_url: `${origin}/authorize`, token_url: `${origin}/token`, registration_endpoint },
+					{ status: 401 },
+				);
+			},
+		});
+		stop = () => server.stop(true);
+		const authStorage = new AuthStorage(new SqliteAuthCredentialStore(new Database(":memory:")));
+		try {
+			const reauth = reauthorizeMcpServer(
+				"jug",
+				{
+					filePath: "/nonexistent/mcp.json",
+					scope: "user",
+					discovered: true,
+					config: { type: "http", url: `http://127.0.0.1:${server.port}/mcp`, timeout: 5_000 },
+				},
+				{ authStorage, silent: true, onAuth: () => {} },
+			);
+			await expect(reauth).rejects.toThrow("/register?token=[redacted] → HTTP 403");
+		} finally {
+			authStorage.close();
+		}
+	});
+
+	it("keeps what a subprocess said on its way out, masked where it is shown", async () => {
+		const args = ["-e", `console.error("token: s3cret-b"); process.exit(1)`];
+		const failed = (await refusal({
+			type: "stdio",
+			command: process.execPath,
+			args,
+			timeout: 10_000,
+		})) as MCPTransportError;
+		expect(failed.message).toContain("token: [redacted]");
+		expect(failed.answer).toContain("token: s3cret-b");
+	});
+
+	it("shortens a very long address that it refuses to open", async () => {
+		const flow = runMcpOAuthFlow({ authUrl: `/${"a".repeat(5_000)}`, tokenUrl: token_url } as McpOAuthFlowRunOptions);
+		const error = (await flow.then(
+			() => undefined,
+			(failure: Error) => failure,
+		)) as Error;
+		expect(error.message.length).toBeLessThanOrEqual(1_000);
+	});
+
 	it("masks a secret in an address that it refuses to open", async () => {
 		const flow = runMcpOAuthFlow({
 			authUrl: "/authorize?token=s3cret-b",

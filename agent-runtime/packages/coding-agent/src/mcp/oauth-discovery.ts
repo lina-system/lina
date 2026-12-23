@@ -8,7 +8,7 @@ import * as AIError from "@lina-agent-runtime/ai/error";
 import type { FetchImpl } from "@lina-agent-runtime/ai/types";
 import { wrapFetchForExtraCa } from "@lina-agent-runtime/utils";
 import { withTimeoutSignal } from "../utils/fetch-timeout";
-import { serverAnswer } from "./errors";
+import { MAX_MESSAGE_CHARS, MCPTransportError, sanitizeDiagnosticText, serverAnswer } from "./errors";
 
 /** Per-request abort deadline for each OAuth discovery metadata fetch. */
 const DISCOVERY_FETCH_TIMEOUT_MS = 10_000;
@@ -257,11 +257,12 @@ export function extractOAuthEndpoints(error: Error): OAuthEndpoints | null {
  */
 export function analyzeAuthError(error: Error, serverUrl?: string): AuthDetectionResult {
 	// No auth required unless the error carries an HTTP auth status / auth-failure phrasing.
-	// The error carries the status, and the server's own words may be masked in it.
-	const refused = [error, serverAnswer(error)].some(said =>
-		AIError.is(AIError.classify(said), AIError.Flag.AuthFailed),
-	);
-	if (!refused) {
+	// The wording may decide, and it can be masked in the message, so the answer counts too: no more of it than a message
+	// shows, and none of a server fault (5xx), whose page may say anything.
+	const serverFault =
+		error instanceof MCPTransportError && error.failure === "http_status" && Number(error.code) >= 500;
+	const wording = serverFault ? undefined : serverAnswer(error).slice(0, MAX_MESSAGE_CHARS);
+	if (![error, wording].some(said => AIError.is(AIError.classify(said), AIError.Flag.AuthFailed))) {
 		return { requiresAuth: false };
 	}
 
@@ -464,7 +465,15 @@ export interface OAuthIssuerRejection {
  * `/mcp add` / `/mcp reauth` can report it instead of a generic failure.
  */
 export class OAuthIssuerMismatchError extends Error {
-	constructor(readonly rejections: OAuthIssuerRejection[]) {
+	readonly rejections: OAuthIssuerRejection[];
+
+	constructor(rejected: OAuthIssuerRejection[]) {
+		// The addresses come from the server's unmasked answer.
+		const rejections = rejected.map(r => ({
+			authServer: sanitizeDiagnosticText(r.authServer),
+			advertisedBy: sanitizeDiagnosticText(r.advertisedBy),
+			issuer: sanitizeDiagnosticText(r.issuer),
+		}));
 		const details = rejections
 			.map(
 				r =>
@@ -473,6 +482,7 @@ export class OAuthIssuerMismatchError extends Error {
 			.join("; ");
 		super(`Could not discover OAuth endpoints: ${details} (RFC 8414 §3.3 requires an exact match).`);
 		this.name = "OAuthIssuerMismatchError";
+		this.rejections = rejections;
 	}
 }
 
