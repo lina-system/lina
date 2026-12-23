@@ -1150,6 +1150,116 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
 }
 
 #[tokio::test]
+async fn forgetting_the_message_that_confirmed_a_line_withdraws_the_line_until_confirmed_again() {
+    let db = db_init("forget_confirmation", &["a", "b"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let forge = repository(&tmp_dir("forget-confirmation"));
+    let conv = open_conv(&c, "a", "app").await;
+    let said = async |uid: &str, state: &str, text: &str| {
+        insert_turn_msg(&c, conv, "a", state, uid, Some("person:owner"), text).await
+    };
+    let (_, gone, _) = said("a:m1", "complete", "The delivery is on Friday.").await;
+    let (_, kept, _) = said("a:m2", "complete", "The courier rings twice.").await;
+    let source: i64 = q1!(
+        c,
+        "INSERT INTO talk.messages (uid, source, scope, role, content, content_sha256, conversation_id)
+         VALUES ('messages:courier', 'messages', 'agents', 'user', 'Friday. I ring twice.', 'x', 'messages:room')
+         RETURNING message_id"
+    );
+    let (delivery, courier) = ("Parcel arrives Friday.", "The courier rings twice.");
+    let confirm = async |line: i64, by: i64| {
+        sc! { &s, "a", |tx| {
+            tx.execute("SELECT memory.confirm_line($1, $2, false)", &[&line, &by]).await?;
+            Ok(())
+        } }
+    };
+    let mut lines = Vec::new();
+    for (text, by) in [(delivery, gone), (courier, kept)] {
+        let line: i64 = sc! { &s, "a", |tx| Ok(tx.query_one(
+            "SELECT memory.add_line(memory.page_of('person:owner', false), NULL, current_date, $1, ARRAY[$2::bigint])",
+            &[&text, &source],
+        ).await?.get(0)) };
+        confirm(line, by).await;
+        lines.push(line);
+    }
+    ex!(
+        c,
+        "SELECT memory.set_compiled('person:owner', 'A Friday parcel by a loud courier.')"
+    );
+    pages::sync(&s, &forge).await.unwrap();
+    ex!(
+        c,
+        "WITH cached AS (
+             INSERT INTO memory.ask_cache (agent_id, holder, question_key, about_key, holders_key, versions_hash, answer, citations)
+             VALUES ('b', 'owner', 'when', '', 'owner', 'v', 'Friday', '[]') RETURNING cache_id
+         )
+         INSERT INTO memory.ask_cache_deps (cache_id, agent_id, holder, kind, item_id)
+         SELECT cache_id, 'b', 'owner', 'line', $1 FROM cached",
+        lines[0]
+    );
+    let page: i64 = q1!(
+        c,
+        "SELECT page_id FROM memory.pages WHERE slug = 'person:owner'"
+    );
+    let path = format!("Refinements/{page}.md");
+    // What each agent's briefing and the published file say of the two lines.
+    let shown = async || {
+        pages::sync(&s, &forge).await.unwrap();
+        let file = forge.read(BRAIN, None, &path).await.unwrap();
+        let mut texts = vec![String::from_utf8(file).unwrap()];
+        for name in ["a", "b"] {
+            let agent = AgentId::new(name);
+            texts.push(sc! { &s, name, |tx| {
+                Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
+            } });
+        }
+        texts
+            .iter()
+            .map(|t| (t.contains(delivery), t.contains(courier)))
+            .collect::<Vec<_>>()
+    };
+    eq!(shown().await, [(true, true); 3]);
+
+    let (turn, _, _) = said("a:m3", "running", "Delete msg:a:m1 from memory.").await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        turn,
+        &[TargetRef::Message("a:m1".into())],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    let confirmations: Vec<Option<i64>> = rows!(
+        c,
+        "SELECT confirmed_by FROM memory.lines WHERE line_id = ANY ($1) ORDER BY line_id",
+        lines
+    );
+    eq!(confirmations, [None, Some(kept)]);
+    let withdrawn: Vec<(i64, Vec<i64>)> = rows!(
+        c,
+        "SELECT line_id, sources FROM memory.line_events WHERE kind = 'unconfirmed'"
+        => |r| (r.get(0), r.get(1))
+    );
+    eq!(withdrawn, [(lines[0], vec![gone])]);
+    let compiled: String = q1!(
+        c,
+        "SELECT compiled_truth FROM memory.pages WHERE page_id = $1",
+        page
+    );
+    eq!(compiled, "");
+    eq!(cnt!(c, "memory.ask_cache"), 0);
+    eq!(shown().await, [(false, true); 3]);
+
+    let (_, again, _) = said("a:m4", "complete", "Yes, the delivery is on Friday.").await;
+    confirm(lines[0], again).await;
+    eq!(shown().await, [(true, true); 3]);
+}
+
+#[tokio::test]
 async fn forget_batch_message_and_line_in_either_order() {
     check_batch_pair("batch_message", |_, _, _, line| {
         [TargetRef::Message("report".into()), TargetRef::Line(line)]
