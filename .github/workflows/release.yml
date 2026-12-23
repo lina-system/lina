@@ -406,15 +406,15 @@ jobs:
         with:
           name: mock-magpie-${{ matrix.target }}
           path: mock
-      # The newest published release, which the candidate must upgrade from and go back to (docs/development/versioning.md).
+      # The published release just before this version, which it must upgrade from and go back to (docs/development/versioning.md).
       - name: Download the previous release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
           TARGET: ${{ matrix.target }}
         run: |
-          tag="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --json tagName \
-            --jq "map(.tagName | select(. != \"v$VERSION\")) | first")"
+          tag="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1000 --json tagName \
+            --jq '.[].tagName' | bash scripts/release/previous_release.sh "v$VERSION")"
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir previous \
             --pattern "lina-server-*-$TARGET.tar.gz" --pattern SHA256SUMS
       # An artifact does not keep the executable bit.
