@@ -15,14 +15,13 @@ use super::{
 use crate::goals::forge_outside::{SyncRef, sync_ref_keep, sync_refs};
 use crate::store::{Store, StoreError};
 
-/// How long a repository whose copy failed, or a ref the outside host refused, is left alone, so an outside host that
-/// refuses is not asked on every pass.
+/// How long a repository whose copy failed is left alone, and the refused refs of one once every other ref had its turn,
+/// so an outside host that refuses is not asked on every pass.
 const RETRY: Duration = Duration::from_secs(300);
 /// How many refs one push names, so its command line stays within the system's limit.
 const BATCH: usize = 500;
 /// How many pushes one [`push`] lets end without an answer before it leaves the rest for the next pass. Of a full
-/// batch, the halves down to the push of one ref alone are ten pushes, so every pass finds at least one ref that causes
-/// it.
+/// batch, the halves down to the push of one ref alone are ten pushes, so every pass settles at least one ref.
 const UNANSWERED: usize = 12;
 /// Why a ref is left as it is outside: somebody else's commits are on it, and no push is forced over them.
 const THEIRS: &str = "the outside host holds other commits under this name";
@@ -131,6 +130,9 @@ enum Last {
         inside: Refs,
         /// The outside refs that were refused, each with the object it was to name, or `None` for a deletion.
         refused: HashMap<String, Option<String>>,
+        /// The pass gave up before every ref had its turn. The next one goes on with the rest.
+        unfinished: bool,
+        /// When the refused refs began to rest.
         at: Instant,
     },
     Failed(Instant, String),
@@ -162,8 +164,9 @@ pub(super) enum Took {
 
 /// Pushes each change on its own terms: one that is refused holds back no other. Some hosts refuse a whole push for
 /// one ref in it (a `pre-receive` hook, a file over the size limit), or hang up, answer an HTTP error or take longer
-/// than `limit` over it. Such a push is halved until the refs that cause it are alone. The last changes go first. What
-/// went through before a failure is returned with the failure.
+/// than `limit` over it. Such a push is halved until the refs that cause it are alone. The last changes go first. A
+/// change that is missing from the answers had no turn before the bound of [`UNANSWERED`]. An error means that the host
+/// is down; what went through before it is returned with it.
 pub(super) async fn push(
     dir: &Path,
     to: &str,
@@ -176,6 +179,9 @@ pub(super) async fn push(
         .map(|batch| batch.iter().collect())
         .collect();
     while let Some(batch) = batches.pop() {
+        if unanswered == UNANSWERED {
+            break;
+        }
         let mut args = vec!["push".to_owned(), "--porcelain".to_owned()];
         // A `push.followTags` of the machine's own settings would publish tags nobody named.
         args.push("--no-follow-tags".to_owned());
@@ -261,20 +267,16 @@ pub(super) async fn push(
             !arrived
         });
         unanswered += 1;
-        let error = CommitError::from(error);
         match left[..] {
             [] => (),
             [change] if batch.len() == 1 => {
-                took.insert(change.name.clone(), Took::Refused(cause(&error)));
+                took.insert(change.name.clone(), Took::Refused(cause(&error.into())));
             }
             [change] => batches.push(vec![change]),
             _ => {
                 let (one, other) = left.split_at(left.len() / 2);
                 batches.extend([one.to_vec(), other.to_vec()]);
             }
-        }
-        if unanswered == UNANSWERED && !batches.is_empty() {
-            return (took, Err(error));
         }
     }
     (took, Ok(()))
@@ -444,22 +446,26 @@ impl OutsideSync {
             .map_err(ForgeError::Io)?;
         let from = forge.url(repo);
         let inside = listed(&scratch.0, &from).await?;
-        // A refused ref waits out `RETRY` unless the Forge moves it; the others go on meanwhile.
-        let (mut resting, mut at) = (HashMap::new(), Instant::now());
+        // A refused ref waits out `RETRY` unless the Forge moves it; the others go on meanwhile. The wait begins once no
+        // ref is left without a turn, so passes that give up never push the same refs again without a pause.
+        let (mut resting, mut since) = (HashMap::new(), None);
         if let Some(Last::Copied {
             inside: was,
             refused,
-            at: tried,
+            unfinished,
+            at,
         }) = self.last.get(repo)
         {
-            let due = !refused.is_empty() && tried.elapsed() >= RETRY;
-            if *was == inside && !due {
+            let due = !unfinished && !refused.is_empty() && at.elapsed() >= RETRY;
+            if *was == inside && !due && !unfinished {
                 return Ok(());
             }
             if !due && !refused.is_empty() {
-                (resting, at) = (refused.clone(), *tried);
+                resting = refused.clone();
+                since = (!unfinished).then_some(*at);
             }
         }
+        let mut unfinished = false;
         let mut refused = HashMap::new();
         if let Some(object) = inside.values().next() {
             let to = self.url.replace("{repo}", repo);
@@ -526,6 +532,7 @@ impl OutsideSync {
                 keep(store, repo, &place, &mut rows, settled).await?;
             }
             let (took, deleted) = push(&dir, &to, &deletions, self.push_limit).await;
+            unfinished |= took.len() < deletions.len();
             let mut settled = Vec::new();
             for (name, answer) in took {
                 let mut row = rows[&name].clone();
@@ -578,7 +585,7 @@ impl OutsideSync {
                 // The Forge may have moved a ref since it was listed: what was fetched is what is pushed and kept.
                 let held = listed(&dir, ".").await?;
                 wanted.retain(|(source, _)| held.contains_key(source));
-                // The refs refused before go last, so when a pass gives up, the next one gets further.
+                // As in `gone`, the refs refused before go last.
                 let before =
                     |name: &String| rows.get(name).is_some_and(|row| row.refused.is_some());
                 wanted.sort_by_key(|(_, name)| !before(name));
@@ -595,6 +602,7 @@ impl OutsideSync {
                 let mut settled = Vec::new();
                 for (source, name) in wanted {
                     let Some(answer) = took.get(&name) else {
+                        unfinished = true;
                         continue;
                     };
                     let was = rows.get(&name);
@@ -631,7 +639,8 @@ impl OutsideSync {
             Last::Copied {
                 inside,
                 refused,
-                at,
+                unfinished,
+                at: since.filter(|_| !unfinished).unwrap_or_else(Instant::now),
             },
         );
         Ok(())
@@ -639,12 +648,14 @@ impl OutsideSync {
 
     /// The outside branches this copy made whose branch the Forge deleted. A Forge without any branch lost its
     /// repository rather than each branch of it, and the outside copy may be the only one left, so nothing is deleted
-    /// then. A tag, and a branch the scope no longer names, stay outside.
+    /// then. A tag, and a branch the scope no longer names, stay outside. The branches refused before come first, which
+    /// [`push`] takes last, so when a pass gives up, the next one gets further even after a restart.
     fn gone(&self, inside: &Refs, rows: &HashMap<String, SyncRef>) -> Vec<(String, SyncRef)> {
         if !inside.keys().any(|name| name.starts_with("refs/heads/")) {
             return Vec::new();
         }
-        rows.iter()
+        let mut gone: Vec<_> = rows
+            .iter()
             .filter(|(name, row)| {
                 row.ours
                     && row.source.starts_with("refs/heads/")
@@ -652,7 +663,9 @@ impl OutsideSync {
                     && self.scope.outside(&row.source).as_ref() == Some(*name)
             })
             .map(|(name, row)| (name.clone(), row.clone()))
-            .collect()
+            .collect();
+        gone.sort_by_key(|(name, row)| (row.refused.is_none(), name.clone()));
+        gone
     }
 }
 

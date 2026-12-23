@@ -98,6 +98,33 @@ impl Hosts {
         tip(&self.outside, "album", branch)
     }
 
+    /// Pushes `object` from the album's clone to the Forge as the branch `a` and as 14 branches the outside host hangs
+    /// up on, or deletes them there when it is empty. The host counts each push it gets from now on.
+    fn push_many(&self, object: &str) {
+        let counted = format!(
+            "echo push >> '{}'\ngrep -q refs/heads/bad && kill -9 $PPID\nexit 0",
+            self.root.join("pushes").display()
+        );
+        hook(&self.outside, "pre-receive", &counted);
+        let mut specs = vec![format!("{object}:refs/heads/a")];
+        specs.extend((0..14).map(|n| format!("{object}:refs/heads/bad{n:02}")));
+        let mut args = vec!["push", "--quiet", "origin"];
+        args.extend(specs.iter().map(String::as_str));
+        git(&self.album, &args);
+    }
+
+    /// The copy of [`Hosts::push_many`]'s branches, for a test that deletes them.
+    async fn copy_many(&self) {
+        self.push_many("HEAD");
+        fs::remove_file(self.outside.join("album.git/hooks/pre-receive")).unwrap();
+        self.sync().drive(&self.store, &self.forge).await;
+    }
+
+    fn pushes(&self) -> usize {
+        let counted = fs::read_to_string(self.root.join("pushes")).unwrap();
+        counted.lines().count()
+    }
+
     async fn refused(&self) -> Vec<(String, String)> {
         let q = "SELECT name, refused FROM goals.forge_sync_refs WHERE refused IS NOT NULL ORDER BY name";
         let rows = self.store.shared(async |tx| Ok(tx.query(q, &[]).await?));
@@ -465,23 +492,61 @@ async fn a_branch_the_host_hangs_up_on_beside_a_moved_one_holds_back_no_other() 
 async fn many_branches_the_host_hangs_up_on_cost_a_bounded_pass_and_later_ones_get_further() {
     let h = Hosts::setup("sync_many").await;
     h.sync().drive(&h.store, &h.forge).await;
-    let pushes = h.root.join("pushes");
-    let counted = format!(
-        "echo push >> '{}'\ngrep -q refs/heads/bad && kill -9 $PPID\nexit 0",
-        pushes.display()
-    );
-    hook(&h.outside, "pre-receive", &counted);
-    let mut specs = vec!["HEAD:refs/heads/a".to_owned()];
-    specs.extend((0..14).map(|n| format!("HEAD:refs/heads/bad{n:02}")));
-    let mut args = vec!["push", "--quiet", "origin"];
-    args.extend(specs.iter().map(String::as_str));
-    git(&h.album, &args);
+    h.push_many("HEAD");
     h.sync().drive(&h.store, &h.forge).await;
-    assert_eq!(fs::read_to_string(&pushes).unwrap().lines().count(), 12);
+    assert_eq!(h.pushes(), 12);
     for _ in 0..3 {
         h.sync().drive(&h.store, &h.forge).await;
     }
     assert!(h.copied("a"));
+}
+
+#[tokio::test]
+async fn many_deletions_the_host_hangs_up_on_get_further_with_each_restart() {
+    let h = Hosts::setup("sync_many_gone").await;
+    h.copy_many().await;
+    h.push_many("");
+    // Each core starts with what the store says was refused, and `a` is the last of the others.
+    for _ in 0..4 {
+        h.sync().drive(&h.store, &h.forge).await;
+    }
+    assert_eq!(h.at("a"), None);
+}
+
+/// One core meets more changes the host hangs up on than one pass settles.
+async fn a_pass_that_gives_up_rests_only_what_was_refused(h: &Hosts, object: &str) {
+    let mut sync = h.sync();
+    sync.drive(&h.store, &h.forge).await;
+    h.push_many(object);
+    sync.drive(&h.store, &h.forge).await;
+    assert_eq!(h.pushes(), 12);
+    let refused = h.refused().await.len();
+    assert!((1..14).contains(&refused), "{refused}");
+    push(&h.album, "next", "n.txt", "next\n");
+    sync.drive(&h.store, &h.forge).await;
+    assert!(h.copied("next"));
+    // The rest has its turn without a wait, and then everything the host refused rests.
+    for _ in 0..4 {
+        sync.drive(&h.store, &h.forge).await;
+    }
+    assert_eq!(h.at("a"), tip(&h.forge_dir, "album", "a"));
+    assert_eq!(h.refused().await.len(), 14);
+    let settled = h.pushes();
+    sync.drive(&h.store, &h.forge).await;
+    assert_eq!(h.pushes(), settled);
+}
+
+#[tokio::test]
+async fn a_new_branch_does_not_wait_for_many_the_host_hangs_up_on() {
+    let h = Hosts::setup("sync_left").await;
+    a_pass_that_gives_up_rests_only_what_was_refused(&h, "HEAD").await;
+}
+
+#[tokio::test]
+async fn a_new_branch_does_not_wait_for_many_deletions_the_host_hangs_up_on() {
+    let h = Hosts::setup("sync_left_gone").await;
+    h.copy_many().await;
+    a_pass_that_gives_up_rests_only_what_was_refused(&h, "").await;
 }
 
 #[tokio::test]
