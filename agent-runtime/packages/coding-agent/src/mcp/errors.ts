@@ -117,11 +117,21 @@ export function serverAnswer(error: Error): string {
 }
 
 /**
- * What the server said, for a decision by its words. A word under a quoted name counts (`Invalid "token": unauthorized`),
- * one inside a plain value does not (`token=req-401`), and neither does one further on than a message is long.
+ * What a plain value holds is no wording: `token=req-401` asks for no sign-in. These run one after the other, so that
+ * `Invalid bearer token: unauthorized` keeps its last word. They decide only; {@link sanitizeDiagnosticText} masks.
  */
+const PLAIN_VALUES = [
+	/\b((?:Bearer|Basic)\s+)(?![\w.~+/-]+\s*=\s*")[^\s,;]+/gi,
+	/([?&](?:access[-_]?token|api[-_]?key|key|token|secret|password)=)[^&#\s]+/gi,
+	/((?:authorization|api[-_]?key|private[-_]?key|access[-_]?key|token|secret|passw(?:or)?d|pwd|credential)\s*[:=]\s*)[^\s,;}]+/gi,
+];
+
+/** What the server said, for a decision by its words: without its plain values, and no more than a message is long. */
 export function serverWording(error: MCPTransportError): string {
-	return mask(error.answer, plainRanges(error.answer)).slice(0, MAX_MESSAGE_CHARS);
+	return PLAIN_VALUES.reduce((text, value) => text.replace(value, `$1${MASKED}`), error.answer).slice(
+		0,
+		MAX_MESSAGE_CHARS,
+	);
 }
 
 /**
@@ -243,20 +253,14 @@ function valueAt(text: string, at: number): Range {
 	return [start, start + (matchAt(String.raw`[^\s,}\]]+`, text, start)?.length ?? 0)];
 }
 
-/** The one word after each plain name. */
-function plainRanges(text: string): Range[] {
-	return WORD_AFTER.flatMap(([name, word]) =>
-		Array.from(text.matchAll(name), ({ 0: found, index }): Range => {
-			const at = index + found.length;
-			return [at, at + (matchAt(word, text, at)?.length ?? 0)];
-		}),
-	);
-}
-
 function secretRanges(text: string): Range[] {
-	const ranges = plainRanges(text);
-	for (const name of [SCHEME, PLAIN_NAME]) {
-		for (const { 0: found, index } of text.matchAll(name)) ranges.push(valueAt(text, index + found.length));
+	const ranges: Range[] = [];
+	for (const [name, word] of WORD_AFTER) {
+		for (const { 0: found, index } of text.matchAll(name)) {
+			const at = index + found.length;
+			ranges.push([at, at + (matchAt(word, text, at)?.length ?? 0)]);
+			if (name !== QUERY_NAME) ranges.push(valueAt(text, at));
+		}
 	}
 	for (const found of text.matchAll(QUOTED_NAME)) {
 		const name = found[2].replace(/\\+u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(Number.parseInt(code, 16)));
@@ -265,13 +269,13 @@ function secretRanges(text: string): Range[] {
 		if (matchAt(String.raw`(?:null|true|false)(?![^\s,;}\]"'])`, text, at) === undefined)
 			ranges.push(valueAt(text, at));
 	}
-	return ranges;
+	return ranges.filter(([start, end]) => end > start).sort((a, b) => a[0] - b[0]);
 }
 
-function mask(text: string, ranges: Range[]): string {
+function maskSecrets(text: string): string {
 	let masked = "";
 	let shown = -1;
-	for (const [start, end] of ranges.filter(([from, to]) => to > from).sort((a, b) => a[0] - b[0])) {
+	for (const [start, end] of secretRanges(text)) {
 		if (start > shown) masked += text.slice(Math.max(shown, 0), start) + MASKED;
 		shown = Math.max(shown, end);
 	}
@@ -281,8 +285,9 @@ function mask(text: string, ranges: Range[]): string {
 /** `value` as a person or an agent may read it: its secrets masked, and at most `maxChars` long. */
 export function sanitizeDiagnosticText(value: string, maxChars = MAX_MESSAGE_CHARS): string {
 	// A server chooses the length. A secret follows its name, so one that this cuts is still masked.
-	const text = value.slice(0, maxChars * 4).replace(FETCH_VERBOSE_ADVICE, "");
-	return mask(text, secretRanges(text)).slice(0, maxChars).trim();
+	return maskSecrets(value.slice(0, maxChars * 4).replace(FETCH_VERBOSE_ADVICE, ""))
+		.slice(0, maxChars)
+		.trim();
 }
 
 function sanitizeData(value: unknown, depth: number, seen: WeakSet<object>): unknown {

@@ -260,10 +260,29 @@ describe("sign-in after a refused connection", () => {
 	it.each([
 		[500, `Invalid "token": unauthorized`],
 		[502, JSON.stringify({ authorization: "401 Unauthorized" })],
-	])("reads a sign-in that a server fault names behind a mask: %i", async (status, body) => {
+		[400, "Invalid bearer token: unauthorized"],
+		[503, "Invalid credentials: unauthorized"],
+		[400, "GET /v1?token=abc unauthorized"],
+		[400, `token=${"x".repeat(1_400)} unauthorized`],
+	])("reads a sign-in that an answer names behind or beside a mask: case %#", async (status, body) => {
 		const refused = await refusal(refusing(body, status, HINTS));
-		expect(refused.message).not.toMatch(/unauthorized/i);
 		expect(oauthDiscovery.analyzeAuthError(refused)).toMatchObject({ requiresAuth: true, scopes: "mcp:write" });
+	});
+
+	it("reads a sign-in in an error that a transport error wraps", () => {
+		const wrap = (cause: Error) =>
+			new MCPTransportError({
+				transport: "http",
+				stage: "receive",
+				failure: "unknown",
+				message: "The stream ended",
+				retryable: false,
+				cause,
+			});
+		const raw = new Error("unauthorized");
+		expect(oauthDiscovery.analyzeAuthError(wrap(raw)).requiresAuth).toBe(true);
+		expect(oauthDiscovery.analyzeAuthError(wrap(wrap(raw))).requiresAuth).toBe(true);
+		expect(oauthDiscovery.analyzeAuthError(wrap(new Error("reset"))).requiresAuth).toBe(false);
 	});
 
 	it("masks a secret that the token endpoint's refusal repeats", async () => {
