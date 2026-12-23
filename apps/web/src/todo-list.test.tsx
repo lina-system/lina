@@ -152,7 +152,8 @@ describe("todo list, grouping, quick add, finished paging and kept cards", () =>
       await waitFor(() => expect(window.location.hash).toMatch(/^#\/todos\?chat=ag-\d&card=T2$/));
       const card = await waitFor(() => vOpt.container.querySelector<HTMLElement>("[data-testid=item-card][data-item=T2]")!);
       await waitFor(() => expect(card.classList.contains("is-marked")).toBe(true));
-      expect([...card.querySelectorAll(".item-card-tile")].map((t) => t.textContent)).toEqual(["금요일 오후", "월요일 오전"]);
+      expect([...card.querySelectorAll(".item-card-tile")].map((t) => t.textContent)).toEqual(["금요일 오후 추천", "월요일 오전"]);
+      expect(card.querySelector(".item-card-tiles + .item-card-reason")?.textContent).toBe("금요일 오후가 사용량이 가장 적어요.");
       vOpt.unmount();
     }
 

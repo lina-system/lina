@@ -6,7 +6,7 @@ import { cardOf, type Card } from "../../../client/src/model/card";
 import { assignedOther, ownTodo } from "../../../client/src/model/items";
 import { heldQuestion } from "../../../client/src/model/todos";
 import { dayLabel, dueLabel } from "../../../client/src/time";
-import { DETAIL_WORD, SEP, W } from "../../../client/src/words";
+import { DETAIL_WORD, PUSH_RECOMMEND, SEP, W } from "../../../client/src/words";
 import { useActions } from "./actions";
 import { AgentMark, agentName, ErrorLine, OutputFace, useApp } from "./parts";
 import { PreparedLines } from "./prepared";
@@ -16,6 +16,8 @@ export function useCards(): (item: Item) => Card {
   const { model, store } = useApp(), actions = useActions(), rows = store.listed();
   return (item) => cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(item.id) });
 }
+
+const HelpMark = () => <svg class="item-card-help" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" /><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01" /></svg>;
 
 /** `target`: a goal with no count shows the goal's own icon in place of the dash. */
 export function CardMark({ card, target = false }: { card: Card; target?: boolean }) {
@@ -86,10 +88,10 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, atta
     <div class={look ? `item-card ${look}` : "item-card"} data-testid="item-card" data-item={id} role={card.folded ? "group" : undefined} aria-label={card.folded ? (card.status ? `${card.title}${SEP}${card.status}` : card.title) : undefined}>
       {glass ? <Glass radius={14} /> : null}
       <div class="item-card-row">
-        {plain ? <svg class="item-card-help" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" /><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01" /></svg> : asks ? null : <CardMark card={card} target={wide && attached !== undefined} />}
+        {plain ? <HelpMark /> : asks ? null : <CardMark card={card} target={wide && attached !== undefined} />}
         <span class="item-card-text">
           {dockLabel}
-          {card.above && !plain ? <span class="item-card-above one-line">{card.above}</span> : null}
+          {card.above && !plain ? <span class={`item-card-above one-line${card.judgement ? " is-judgement" : ""}`}><HelpMark />{card.above}</span> : null}
           {selected ? <span class="item-card-title">{card.title}</span> : <button type="button" class="item-card-title" onClick={() => openItem({ kind: "item", id: item.id })}>{card.title}</button>}
           {card.above && plain ? <span class="item-card-above one-line">{card.above}</span> : null}
           {card.approval?.line ? <span class={`item-card-command${card.approval.code ? " is-code" : ""}`}>{card.approval.line}</span> : null}
@@ -111,13 +113,14 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, atta
             <button key={option.value} type="button" class={`item-card-tile${option.recommended ? " is-recommended" : ""}`} disabled={busy || (left !== null && left <= 0 && option.value === "approve")} onClick={() => void actions.choose(id, { option: option.value })}>
               {option.picture ? <img src={option.picture} alt="" /> : null}
               <span class="item-card-word">
-                {option.recommended ? <svg class="item-card-star" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" /></svg> : null}
                 {option.label}
+                {option.recommended ? <>{" "}<span class="item-card-pick">{PUSH_RECOMMEND}</span></> : null}
               </span>
             </button>
           ))}
         </div>
       ) : null}
+      {card.options.length && card.reason ? <p class="item-card-reason">{card.reason}</p> : null}
       {card.rest ? <button type="button" class="item-card-rest" disabled={busy} onClick={() => void actions.choose(id, { rest: "as_recommended" })}>{W.restAsRecommended}</button> : null}
       {card.spend ? (
         <div class="item-card-spend" data-testid="item-card-spend">

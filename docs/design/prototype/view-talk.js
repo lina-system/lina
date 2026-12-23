@@ -40,7 +40,7 @@ const taskRow = (t, i) =>
 function askCard(t, i) {
   return t.done
     ? `<div id="task${i}" class="ask settled">${icon('check')}<div><strong>${esc(t.title)}</strong><small>${esc(t.done)}</small></div></div>`
-    : `<div id="task${i}" class="ask ${t.kind}"><small>${askWord[t.kind]} · ${names[t.a]} · ${t.goal}</small><strong>${esc(t.title)}</strong><span>${esc(t.note)}</span><div class="options">${decisions(t, i)}</div></div>`
+    : `<div id="task${i}" class="ask ${t.kind}"><small>${askWord[t.kind]} · ${names[t.a]} · ${t.goal}</small><strong>${esc(t.title)}</strong>${t.kind === 'approve' ? `<span>${esc(t.note)}</span>` : ''}<div class="options">${decisions(t, i)}</div>${t.kind === 'approve' ? '' : `<span>${esc(t.note)}</span>`}</div>`
 }
 const monitorCard = (m) =>
   btn(

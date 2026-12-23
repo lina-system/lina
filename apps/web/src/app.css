@@ -499,6 +499,8 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .item-card-command.is-code { font-family: var(--font-mono); }
 .item-card.is-struck .item-card-title { color: var(--label-2); text-decoration: line-through; }
 .item-card-above, .item-card-status, .item-card-answer { min-width: 0; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
+.item-card-above > .item-card-help { width: 14px; height: 14px; margin-inline-end: 6px; vertical-align: -2px; stroke: currentColor; }
+.item-card-above.is-judgement { color: var(--orange-text); }
 .item-card-status { display: flex; }
 .item-card-due { display: flex; flex: none; align-items: center; gap: 12px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); font-variant-numeric: tabular-nums; }
 .item-card.is-question .item-card-status { font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
@@ -521,15 +523,16 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .item-card-ring-track { stroke: var(--separator); }
 .item-card-ring-dash { stroke: var(--label-3); stroke-width: 2.6; stroke-linecap: round; }
 .item-card-ring-fill { stroke: var(--dot, var(--label-3)); }
-/* A card's buttons: round and outlined, their words in the accent; 36 px tall with a pointer and a full target on a
-   phone. A question's wrap in a row, the recommended one first, filled and marked with a star; an approval's two split
-   the card, approving first and filled. An option with a picture is the picture over the same button, two to a row. */
+/* A card's buttons: round and outlined; 36 px tall with a pointer and a full target on a phone. A question's wrap in
+   a row, the recommended one first, filled and marked in words, the reason under them; an approval's two split the
+   card, approving first and filled. An option with a picture is the picture over the same button, two to a row. */
 .item-card-tiles { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 12px; }
 .item-card-tiles.is-pictures { display: grid; grid-template-columns: repeat(2, minmax(0, 240px)); gap: 12px; }
-.item-card-tile, .item-card-tile > img + .item-card-word { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 0; min-height: 36px; padding: 0 16px; border: 1px solid var(--separator); border-radius: var(--r-pill); color: var(--accent); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
+.item-card-tile, .item-card-tile > img + .item-card-word { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 0; min-height: 36px; padding: 0 16px; border: 1px solid var(--separator); border-radius: var(--r-pill); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
 .stack :is(.item-card-tile, .item-card-tile > img + .item-card-word) { min-height: var(--hit); }
 .item-card-word { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; }
-.item-card-star { flex: none; width: 14px; height: 14px; fill: currentColor; }
+.item-card-pick { flex: none; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
+.item-card-reason { margin: 0; padding: 0 16px 12px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); overflow-wrap: anywhere; }
 .item-card-tiles.is-pictures .item-card-tile { display: grid; justify-content: stretch; gap: 8px; min-height: 0; padding: 0; border: 0; border-radius: var(--r-ctl); }
 .item-card-tile > img { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: var(--r-row); object-fit: cover; }
 .item-card-tiles:not(.is-pictures) .item-card-tile.is-recommended, .is-recommended > img + .item-card-word, .item-card.is-approval .item-card-tile:first-child { border-color: var(--accent-fill); background: var(--choice-bg); color: var(--choice-ink); }

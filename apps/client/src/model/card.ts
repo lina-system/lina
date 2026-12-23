@@ -72,6 +72,10 @@ export interface Card {
   readonly id: string; readonly mark: Mark; readonly title: string; readonly struck: boolean; readonly agent: string;
   /** An open question's small line above its title: that it is a question, whose it is and which goal it belongs to. */
   readonly above: string | null;
+  /** A judgement recommends nothing, and its small line says that it is one. */
+  readonly judgement: boolean;
+  /** Why the question is asked or its recommendation made, shown under its options; empty when there is nothing to say. */
+  readonly reason: string;
   readonly status: string; readonly folded: boolean; readonly options: readonly CardOption[]; readonly pictures: boolean;
   readonly rest: boolean; readonly approval: { readonly line: string | null; readonly code: boolean; readonly wraps: boolean } | null; readonly file: ResultFile | null;
   readonly spend: Spend | null;
@@ -83,7 +87,7 @@ const closed = (item: Item) => item.state === "done" || item.state === "dropped"
 
 export function cardOf(item: Item, context: CardContext): Card {
   const name = context.names.get(item.agent) ?? "";
-  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, above: null, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: item.state === "done" ? resultFile(item, context.rows) : null, spend: null };
+  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, above: null, judgement: false, reason: "", status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: item.state === "done" ? resultFile(item, context.rows) : null, spend: null };
   if (item.kind === "task") return { ...card, mark: { kind: "task", step: item.state === "not_started" ? "not_started" : item.state === "done" ? "passed" : "going" } };
   if (item.kind === "goal") {
     const spend = spendOf(item);
@@ -124,7 +128,7 @@ export function cardOf(item: Item, context: CardContext): Card {
       approval: { line: words.about ?? null, code: words.command, wraps: words.beside.length > 0 },
     };
   }
-  const asked = goalAsk(item), recommend = item.todo.recommend;
+  const asked = goalAsk(item), { judgement } = item.todo, recommend = judgement ? undefined : item.todo.recommend;
   const options = choices(item).map((value): CardOption => ({ value, ...optionOf(answerLabel(item, value)), recommended: value === recommend }));
   // Gone ahead, the card says what was taken and that it was taken by default; another option is the person's correction.
   const taken = wentAhead ? optionOf(answerLabel(item, item.todo.answer ?? recommend ?? "")).label.replace(/\s+/g, " ").trim() : "";
@@ -135,7 +139,8 @@ export function cardOf(item: Item, context: CardContext): Card {
   const owner = (asked && !item.line) || !goal?.title ? name : goal.title;
   return {
     ...card, mark, struck, title: todoTitle(item, goal?.title),
-    above: mark.kind === "question" ? [W.ask, name, owner === name ? null : owner].filter(Boolean).join(SEP) : null,
+    judgement, reason: asked ? "" : item.todo.reason.trim(),
+    above: mark.kind === "question" ? [judgement ? W.judgement : W.ask, name, owner === name ? null : owner].filter(Boolean).join(SEP) : null,
     status: wentAhead ? `${W.byDefault}${SEP}${taken}` : mark.kind === "question" ? "" : owner,
     options: [...options.filter((option) => option.recommended), ...options.filter((option) => !option.recommended)],
     pictures: options.every((option) => option.picture !== null),
