@@ -17,8 +17,8 @@ for (const name of ["spawn", "spawnSync"]) {
 	const start = Bun[name];
 	Bun[name] = (command, options) =>
 		Array.isArray(command)
-			? start(command, { env: process.env, ...options })
-			: start({ env: process.env, ...command });
+			? start(command, { ...options, env: options?.env ?? process.env })
+			: start({ ...command, env: command.env ?? process.env });
 }
 globalThis.require = createRequire(path.join(process.cwd(), "cell.js"));
 

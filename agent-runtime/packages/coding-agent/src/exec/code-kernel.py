@@ -9,8 +9,8 @@ if sys.version_info < (3, 11):
 # The working folder leads the path. A file there named like one of these modules must not take its place.
 path = sys.path[:]
 sys.path[:] = filter(None, path)
-import ast, asyncio, ctypes, inspect, io, json, linecache, os, select, signal, socket, subprocess, threading
-import traceback, types
+import ast, asyncio, ctypes, inspect, io, json, linecache, multiprocessing.util, os, select, signal, socket
+import subprocess, threading, time, traceback, types
 
 sys.path[:] = path
 # Python shows a deprecation warning only for code of `__main__`, which is the cells and not this file.
@@ -95,12 +95,14 @@ def watch(kernel, connection, alive):
         return
     # A stopped kernel starts nothing more. Its children go first, while their parent still names them.
     os.kill(kernel, signal.SIGSTOP)
-    end_children(kernel)
-    os.kill(kernel, signal.SIGKILL)
     try:
-        os.killpg(kernel, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+        end_children(kernel)
+    finally:
+        os.kill(kernel, signal.SIGKILL)
+        try:
+            os.killpg(kernel, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def start_watcher(connection):
@@ -132,8 +134,9 @@ def end_children(kernel, started=None):
     children = {}
     for name in filter(str.isdigit, os.listdir("/proc")):
         try:
-            with open(f"/proc/{name}/stat") as stat:
-                parent = int(stat.read().rpartition(")")[2].split()[1])
+            # Bytes: Linux cuts a program's name at 15 of them, which can split a character.
+            with open(f"/proc/{name}/stat", "rb") as stat:
+                parent = int(stat.read().rpartition(b")")[2].split()[1])
         except OSError:
             continue
         children.setdefault(parent, []).append(int(name))
@@ -143,7 +146,7 @@ def end_children(kernel, started=None):
     for pid in below:
         try:
             os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
 
 
@@ -209,6 +212,14 @@ def main():
     for name in ("fork", "forkpty", "posix_spawn", "posix_spawnp"):
         setattr(os, name, recorded(getattr(os, name)))
     subprocess._fork_exec = recorded(subprocess._fork_exec)
+    launch_helper = multiprocessing.util.spawnv_passfds
+    launch_worker = recorded(launch_helper)
+
+    def spawn(path, args, passfds):
+        # The other programs started this way, the fork server and the resource tracker, serve every cell.
+        return (launch_worker if "--multiprocessing-fork" in args else launch_helper)(path, args, passfds)
+
+    multiprocessing.util.spawnv_passfds = spawn
     cells = {}
 
     def evaluate(code):
@@ -230,13 +241,19 @@ def main():
         name = f"<cell {cell.id}>"
         linecache.cache[name] = (len(source), None, source.splitlines(True), name)
         failure = None
+        status = 0
         try:
             try:
                 execute(source, name)
             finally:
-                with cell.lock:
-                    cells.pop(cell.id, None)
+                # Another thread can have held the lock when a cell forked, and in the child nobody lets go of it.
+                if os.getpid() == kernel:
+                    with cell.lock:
+                        cells.pop(cell.id, None)
         except BaseException as error:
+            status = 1
+            if isinstance(error, SystemExit) and (error.code is None or isinstance(error.code, int)):
+                status = (error.code or 0) & 0xFF
             # The kernel's own frames lead the traceback; the cell's start at the first frame of its code.
             frames = error.__traceback__
             while frames is not None and not frames.tb_frame.f_code.co_filename.startswith("<cell "):
@@ -244,8 +261,9 @@ def main():
             failure = "".join(traceback.format_exception(type(error), error, frames))
         if os.getpid() != kernel:
             # A forked child that ran on to the end of the cell: only the kernel reports the cell.
-            sys.__stderr__.write(failure or "")
-            os._exit(0 if failure is None else 1)
+            if status:
+                sys.__stderr__.write(failure)
+            os._exit(status)
         started = {pid for pid, starter in list(starters.items()) if starter is cell}
         # Only now: killed under the cell, a worker could take a lock along that the cell's own cleanup waits for.
         if cell.interrupted and started:
@@ -279,8 +297,10 @@ def main():
                 cell.thread.start()
             elif (cell := cells.get(request["id"])) is not None:
                 interrupt(cell)
-    # The engine is gone, and the watcher ends this process with everything below it.
-    signal.pause()
+    # The engine is gone, and the watcher ends this process with everything below it. A cell can have ended the watcher.
+    time.sleep(5)
+    end_children(kernel)
+    os.kill(kernel, signal.SIGKILL)
 
 
 main()

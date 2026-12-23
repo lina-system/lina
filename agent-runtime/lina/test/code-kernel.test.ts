@@ -44,11 +44,18 @@ const GO = call("bash", { command: "touch go" });
 const asked = (body: { messages: Array<{ content: unknown }> }, text: string): number =>
 	body.messages.filter(message => textOf(message.content).includes(text)).length;
 
+/** Python that makes `program`: Linux cuts its name at 15 bytes, within a character. */
+const PROGRAM = [
+	"import os, subprocess, time",
+	"program = './분석-데이터모음.sh'",
+	"open(program, 'w').write('#!/bin/sh\\nsleep 600\\n:\\n')",
+	"os.chmod(program, 0o755)",
+].join("\n");
 /** Starts a child in the kernel's group and one in a session of its own, writes the three numbers down and never ends. */
 const HANGING: Record<Language, string> = {
 	python: [
-		"import os, subprocess",
-		"started = [os.getpid()] + [subprocess.Popen(['sleep', '600'], start_new_session=away).pid for away in (False, True)]",
+		PROGRAM,
+		"started = [os.getpid()] + [subprocess.Popen([program], start_new_session=away).pid for away in (False, True)]",
 		"open('pids.new', 'w').write(' '.join(map(str, started)))",
 		"os.rename('pids.new', 'pids')",
 		// One long C call: no other thread of the kernel gets to run.
@@ -63,9 +70,9 @@ const HANGING: Record<Language, string> = {
 };
 const PIDS = call("bash", { command: "until [ -e pids ]; do sleep 0.02; done" });
 /** Settles once none of the processes written down runs; one that stays fails the test at its time limit. */
-async function noneLeft(project: string, count = 3): Promise<void> {
+async function noneLeft(project: string): Promise<void> {
 	const pids = (await Bun.file(path.join(project, "pids")).text()).split(" ");
-	expect(pids).toHaveLength(count);
+	expect(pids).toHaveLength(3);
 	for (const pid of pids) {
 		for (;;) {
 			const stat = await fs.readFile(`/proc/${pid}/stat`, "utf8").catch(() => undefined);
@@ -208,6 +215,18 @@ test("two calls of one message that wait for the same cell get its result once",
 	expect(answers.filter(answer => answer.text.includes("[py-1 completed; python"))).toHaveLength(1);
 }, 90_000);
 
+test("a call and the cancel of its cell in one message give its result once and keep the kernel", async () => {
+	const engine = await h.open(await makeLayout(), { code_kernel });
+	const [, ran, cancelled, kept] = await turn(
+		engine,
+		cell("python", "kept = 5"),
+		{ parts: [cell("python", "import time\nwhile True: time.sleep(0.01)"), act("cancel", { cell: "py-2" })] },
+		cell("python", "kept"),
+	);
+	expect([ran!, cancelled!].filter(answer => answer.text.includes("already delivered"))).toHaveLength(1);
+	expect(kept).toMatchObject({ first: "5", details: { generations: { python: 1 } } });
+}, 90_000);
+
 test("cancel interrupts a Python cell and keeps the kernel; a JavaScript cell takes its kernel along", async () => {
 	const layout = await makeLayout();
 	const engine = await h.open(layout, DETACH_SOON);
@@ -231,11 +250,15 @@ test("cancel interrupts a Python cell and keeps the kernel; a JavaScript cell ta
 test.each(["cancel", "stop"] as const)("%s ends the programs of a Python cell and leaves an earlier cell's", async how => {
 	const layout = await makeLayout();
 	const engine = await h.open(layout, DETACH_SOON);
-	const earlier = cell("python", "import os, subprocess, time\nearlier = subprocess.Popen(['sleep', '600'])");
+	const earlier = cell("python", `${PROGRAM}\nearlier = subprocess.Popen([program])`);
 	const leaving = cell(
 		"python",
 		[
-			"started = [subprocess.Popen(['sleep', '600'], start_new_session=away).pid for away in (False, True)]",
+			"started = [subprocess.Popen([program], start_new_session=away).pid for away in (False, True)]",
+			"import multiprocessing",
+			"worker = multiprocessing.get_context('spawn').Process(target=time.sleep, args=(600,))",
+			"worker.start()",
+			"started.append(worker.pid)",
 			"open('pids.new', 'w').write(' '.join(map(str, started)))",
 			"os.rename('pids.new', 'pids')",
 			"while True: time.sleep(0.01)",
@@ -250,7 +273,7 @@ test.each(["cancel", "stop"] as const)("%s ends the programs of a Python cell an
 		engine.send({ type: "stop" });
 		expect((await settled).settled.outcome).toBe("stopped");
 	}
-	await noneLeft(layout.project, 2);
+	await noneLeft(layout.project);
 	await turn(engine, cell("python", "print('earlier', earlier.poll())"), act("wait"));
 	expect(JSON.stringify(engine.seen)).toContain("earlier None");
 }, 90_000);
@@ -358,6 +381,57 @@ test("forked children print beside their cell, and only the kernel reports it", 
 	expect(next!.first).toBe("[0, 1, 2, 3, 4, 5, 6, 7]");
 }, 90_000);
 
+test("a forked child that runs to the end of its cell exits with its own status while other threads print", async () => {
+	const engine = await h.open(await makeLayout(), { code_kernel });
+	const [forked] = await turn(
+		engine,
+		cell(
+			"python",
+			[
+				"import os, sys, threading",
+				"over = threading.Event()",
+				"def chatter():",
+				"    while not over.is_set(): print('x' * 200)",
+				"for _ in range(3): threading.Thread(target=chatter).start()",
+				"codes = []",
+				"for n in range(20):",
+				"    if (pid := os.fork()) == 0: sys.exit(n % 2 * 3)",
+				"    codes.append(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))",
+				"over.set()",
+				"open('codes', 'w').write(str(codes == [0, 3] * 10))",
+			].join("\n"),
+			{ timeout: 30 },
+		),
+		call("bash", { command: "cat codes" }),
+	);
+	expect(forked!.details.cells).toMatchObject([{ execution: "completed" }]);
+	expect(asked(h.recorder.chatBodies.at(-1)!, "True")).toBeGreaterThan(0);
+}, 90_000);
+
+test("a kernel whose watcher is gone still ends with its engine", async () => {
+	const layout = await makeLayout();
+	const engine = await h.open(layout, { code_kernel });
+	await turn(
+		engine,
+		cell(
+			"python",
+			`${PROGRAM}\n${[
+				"import signal",
+				"own = open('/proc/self/cmdline', 'rb').read()",
+				"for pid in filter(str.isdigit, os.listdir('/proc')):",
+				"    try: same = int(pid) != os.getpid() and open(f'/proc/{pid}/cmdline', 'rb').read() == own",
+				"    except OSError: continue",
+				"    if same: os.kill(int(pid), signal.SIGKILL)",
+				"started = [os.getpid()] + [subprocess.Popen([program], start_new_session=away).pid for away in (False, True)]",
+				"open('pids', 'w').write(' '.join(map(str, started)))",
+			].join("\n")}`,
+		),
+	);
+	process.kill(engine.pid, "SIGKILL");
+	await engine.exited;
+	await noneLeft(layout.project);
+}, 90_000);
+
 test("a cell that breaks the kernel's connection loses the kernel, not the engine", async () => {
 	const engine = await h.open(await makeLayout(), { code_kernel });
 	const [broken, next] = await turn(
@@ -382,10 +456,10 @@ test("files of the project do not stand in for the kernel's modules, nor its own
 	const [py, js] = await turn(
 		engine,
 		cell("python", "import mine\nmine.value"),
-		cell("javascript", "Bun.spawnSync(['sh', '-c', 'echo \"<$BUN_BE_BUN>\"']).stdout.toString().trim()"),
+		cell("javascript", "[undefined, { env: undefined }].map(options => Bun.spawnSync(['sh', '-c', 'echo \"<$BUN_BE_BUN>\"'], options).stdout.toString().trim()).join()"),
 	);
 	expect(py!.first).toBe("3");
-	expect(js!.first).toBe('"<>"');
+	expect(js!.first).toBe('"<>,<>"');
 }, 90_000);
 
 test("cell output is masked and bounded as command output is", async () => {

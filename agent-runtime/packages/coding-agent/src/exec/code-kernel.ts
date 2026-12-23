@@ -78,6 +78,8 @@ export interface KernelCell {
 	generation: number;
 	/** The first cell of a generation that replaced another. */
 	fresh: boolean;
+	/** Its kernel has its code. */
+	sent: boolean;
 	startedAt?: number;
 	endedAt?: number;
 	/** Why the kernel ended under the cell, or could not start for it. */
@@ -356,6 +358,7 @@ export class CodeKernels {
 			delivery: "attached",
 			generation: this.#generations[language],
 			fresh: false,
+			sent: false,
 		};
 		const delivered = this.#cells.filter(other => other.delivery === "delivered");
 		const dropped = new Set(delivered.slice(0, -KEPT_CELLS));
@@ -381,7 +384,7 @@ export class CodeKernels {
 			const { process } = this.#processes.get(cell.language)!;
 			// A cell the kernel has not been sent yet is just not sent. JavaScript has no way to interrupt a function, so
 			// only the end of its kernel ends a cell.
-			if (!process.up) await this.#settle(cell, ending);
+			if (!cell.sent) await this.#settle(cell, ending);
 			else if (cell.language === "javascript") process.end(`${cell.id} had to be stopped`);
 			else {
 				process.interrupt(cell);
@@ -439,7 +442,9 @@ export class CodeKernels {
 		const { process } = this.#processes.get(language) ?? this.#open(language);
 		process.ready.promise.then(
 			() => {
-				if (cell.execution === "running" && !process.ending) process.run(cell);
+				if (cell.execution !== "running" || process.ending) return;
+				cell.sent = true;
+				process.run(cell);
 			},
 			// The kernel's end settles the cell.
 			() => {},

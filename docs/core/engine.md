@@ -242,7 +242,7 @@ A call waits `detach_ms`, 30 seconds on a node, for its cell. A cell that needs 
 
 | Event | Kernel and objects | Cells |
 | --- | --- | --- |
-| `cancel` or a cell's time limit, Python | Kept, unless the cell does not react to the interrupt within 2 seconds; then the kernel ends | The cell is `cancelled` or `timed_out`; if the kernel ends, the other cells of the language are `lost`. The child processes the cell started end once it has let go, with everything below them; those of other cells stay. A process that has lost its parent, one that a thread starts after the cell's end, and the shared helper processes of `multiprocessing` (`forkserver`) with their workers stay until the kernel ends |
+| `cancel` or a cell's time limit, Python | Kept, unless the cell does not react to the interrupt within 2 seconds; then the kernel ends | The cell is `cancelled` or `timed_out`; if the kernel ends, the other cells of the language are `lost`. The child processes the cell started end once it has let go, with everything below them; those of other cells stay, except that a pool that several cells share belongs to the cell that started its workers. A pool in a `with` block can need more than the 2 seconds to close, and then the kernel ends. A process that has lost its parent, one that a thread starts after the cell's end, and the shared helper processes of `multiprocessing` (`forkserver`) with their workers stay until the kernel ends |
 | `cancel` or a cell's time limit, JavaScript | Ends, because a running function cannot be interrupted | As above |
 | `cancel` before the cell started | Kept | `cancelled`; it never runs |
 | `restart` | Ends; the generation rises | Running ones are `lost`, waiting ones run in the new generation |
