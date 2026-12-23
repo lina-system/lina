@@ -586,7 +586,8 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
   test("an outage is announced once when the stream returns before the to-dos can be read", async () => {
     const source = new SyntheticSource(), read = source.read.bind(source);
     let away = false;
-    source.read = ((name, id) => (away ? Promise.resolve({ kind: "failed", offline: true, at: nowSeconds() }) : read(name, id))) as Source["read"];
+    // Slow to fail, and stepped faster than that below: an outage that ends before the answer is drawn as ended.
+    source.read = ((name, id) => (away ? new Promise((resolve) => setTimeout(() => resolve({ kind: "failed", offline: true, at: nowSeconds() }), 500)) : read(name, id))) as Source["read"];
     const { store, view } = openUi(source);
     await stepUi(5_000);
     const region = view.getByTestId("connection-status"), said = trackWords(view.container, () => region.textContent ?? "");
@@ -595,7 +596,7 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     await stepUi(20_000);
     away = true;
     source.setStreamDown(false);
-    await stepUi(60_000);
+    for (let ms = 0; ms < 60_000; ms += 100) await stepUi(100);
     expect(source.stream.at(-1)?.open).toBe(true);
     expect(said).toEqual(["", "연결 끊김"]);
     away = false;
