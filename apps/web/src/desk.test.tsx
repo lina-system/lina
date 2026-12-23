@@ -416,3 +416,17 @@ test("OfficePreview strips docx altChunk/javascript links and escapes HTML in xl
   expect(xCont.querySelector("td")!.textContent).toBe('<img src=x onerror="parent.pwned=1">');
   expect(xCont.querySelector("img")).toBeNull();
 });
+
+test("a file whose address cannot be fetched says so as a lost connection only while the device is offline", async () => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  source.deskFile = async () => ({ ok: true, kind: "large", size: 4, url: "/large" });
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("network")));
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  const offline = await openApp("#/desk/inbox/notes.txt", { source });
+  await offline.findByText(/연결 끊김/);
+  offline.unmount();
+  online.mockReturnValue(true);
+  const refused = await openApp("#/desk/inbox/notes.txt", { source });
+  await refused.findByText(/읽기 실패/);
+  online.mockRestore();
+});

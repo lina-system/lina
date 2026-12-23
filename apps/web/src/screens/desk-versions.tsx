@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Address, Lookup, Version, VersionSource } from "../../../client/src/data/desk-versions";
-import type { DeskFile, Source, WriteResult } from "../../../client/src/data/source";
+import type { DeskFile, ReadResult, Source, WriteResult } from "../../../client/src/data/source";
 import { DESK_WORD, previewOf, sizeLabel } from "../../../client/src/model/desk";
 import { dateClock } from "../../../client/src/time";
 import { useApp, useMedia } from "../ui/parts";
@@ -50,6 +50,12 @@ export function DeskVersions(props: FileProps) {
   return frame ? <>{frame.bar(actions)}{frame.body(frame.preview)}</> : actions;
 }
 
+type ReadFailure = "failed" | "offline" | "denied";
+const failureOf = (result: ReadResult<unknown>): ReadFailure => result.kind !== "failed" ? "failed" : result.denied ? "denied" : result.offline ? "offline" : "failed";
+/** A line for what could not be read; reading again helps unless the access was refused. */
+const FailedLine = ({ failure, what, retry }: { failure: ReadFailure; what?: string; retry: () => void }) =>
+  <p class="version-line" role="status">{failure === "offline" ? W.offline : W.readFailed(what)} {failure !== "denied" && <button type="button" class="text-button" onClick={retry}>{W.retry}</button>}</p>;
+
 /** The first line of a version's message. The core ends a run's title with the run's id, which says nothing to a reader. */
 const changeLine = (message: string) => message.split("\n")[0].replace(/ \(run [\da-f-]{36}\)$/, "");
 
@@ -70,16 +76,16 @@ function versionName(path: string, number: number) {
 }
 
 export function VersionPanel({ repo, path, file, etag, api, source, lookup, onChanged, download: current, frame }: VersionProps) {
-  const [panel, setPanel] = useState<Panel>({ kind: "closed" }), [versions, setVersions] = useState<readonly Version[] | "failed" | null>(null);
+  const [panel, setPanel] = useState<Panel>({ kind: "closed" }), [versions, setVersions] = useState<readonly Version[] | ReadFailure | null>(null), [reads, setReads] = useState(0);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), row = useRef<HTMLDivElement>(null);
   const [changes, setChanges] = useState<ReadonlyMap<string, readonly [number, number]>>(new Map());
   const address = { repo, path }, preview = previewOf(path), text = preview === "text" || preview === "markdown";
   const draft = fileState(lookup, repo, path) === "draft";
   useEffect(() => {
     let live = true;
-    void api.history({ repo, path }).then((result) => { if (live) setVersions(result.kind === "data" && result.data.versions.length ? result.data.versions : "failed"); });
+    void api.history({ repo, path }).then((result) => { if (live) setVersions(result.kind === "data" && result.data.versions.length ? result.data.versions : failureOf(result)); });
     return () => { live = false; };
-  }, [api, repo, path]);
+  }, [api, repo, path, reads]);
   const listed = Array.isArray(versions) ? versions : [], count = listed.length;
   const counted = Boolean(frame) && text && count > 1 && count <= COUNTED;
   useEffect(() => {
@@ -169,7 +175,7 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
         </div>
         {frame && editing && <span class="version-editing">{DESK_WORD.editing}</span>}
         {shown ? <p class="version-line" data-testid="version-line">{REPORT_WORD.version(number)}{SEP}{shown.author.kind === "person" ? V.person : W.agents}{SEP}{shown.author.name}{SEP}<time dateTime={new Date(shown.at * 1000).toISOString()}>{dateClock(shown.at)}</time></p>
-          : versions === "failed" ? <p class="version-line" role="status">{W.readFailed(REPORT_WORD.history)}</p> : null}
+          : typeof versions === "string" ? <FailedLine failure={versions} what={REPORT_WORD.history} retry={() => { setVersions(null); setReads(reads + 1); }} /> : null}
       </div>
       {panel.kind === "compare" && text && <Diff api={api} file={address} from={panel.commit} to={listed[0].commit} label={`${REPORT_WORD.version(number)} → ${REPORT_WORD.version(count)}`} head={frame && name} />}
       {editing && <Editor name={name} panel={panel} busy={busy} focused={Boolean(frame)} setPanel={setPanel} cancel={close} retry={() => compare(panel)} save={(content, tag) => write(() => api.save(address, content, { kind: "edit", etag: tag }))} />}
@@ -263,14 +269,16 @@ const Counts = ({ added, removed }: { added: number; removed: number }) => <span
 
 /** `head` is the file's name in a window's own pane, which sets the two texts side by side where it is wide enough. */
 function Diff({ api, file, from, to, label, head }: { api: VersionSource; file: Address; from: string; to: string; label: string; head?: string }) {
-  const [diff, setDiff] = useState<string | null | false>(null), roomy = useMedia("(min-width: 1200px)");
+  const [diff, setDiff] = useState<string | null>(null), [failure, setFailure] = useState<ReadFailure | null>(null), [reads, setReads] = useState(0), roomy = useMedia("(min-width: 1200px)");
   useEffect(() => {
     let current = true;
     setDiff(null);
-    void api.diff(file, from, to).then((result) => { if (current) setDiff(result.kind === "data" ? result.data.diff : false); });
+    setFailure(null);
+    void api.diff(file, from, to).then((result) => { if (!current) return; if (result.kind === "data") setDiff(result.data.diff); else setFailure(failureOf(result)); });
     return () => { current = false; };
-  }, [api, file.repo, file.path, from, to]);
-  if (!diff) return <p class="version-line" role="status">{diff === null ? W.loading : diff === false ? W.readFailed() : `${label}${SEP}${V.same}`}</p>;
+  }, [api, file.repo, file.path, from, to, reads]);
+  if (failure) return <FailedLine failure={failure} retry={() => setReads(reads + 1)} />;
+  if (!diff) return <p class="version-line" role="status">{diff === null ? W.loading : `${label}${SEP}${V.same}`}</p>;
   const rows = diffRows(diff), [added, removed] = countRows(diff);
   return <>
     <p class="version-line" data-testid="version-diff-sum">{head && <CommitIcon />}<b>{label}</b><span class="version-gap">{SEP}</span>{V.added(added)}{SEP}{V.removed(removed)}</p>

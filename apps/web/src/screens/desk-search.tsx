@@ -15,7 +15,7 @@ type Search =
   | { readonly kind: "searching" }
   | { readonly kind: "hits"; readonly hits: readonly Hit[] }
   | { readonly kind: "none" }
-  | { readonly kind: "failed" };
+  | { readonly kind: "failed"; readonly offline: boolean };
 
 const IDLE: Search = { kind: "idle" };
 /** The keys that open the search over everything (SearchLayer), shown in the empty field. */
@@ -45,7 +45,7 @@ export function DeskSearch({ children, folded = false, focused = false }: { chil
     if (abort.signal.aborted) return;
     running.current = null;
     if (result.kind === "failed" && result.denied) store.credentialRefused();
-    if (result.kind !== "data") return setSearch({ kind: "failed" });
+    if (result.kind !== "data") return setSearch({ kind: "failed", offline: result.kind === "failed" && result.offline });
     const { hits } = result.data;
     setSearch(hits.length ? { kind: "hits", hits } : { kind: "none" });
   };
@@ -69,7 +69,7 @@ function Results({ search, brain, onClear }: { search: Search; brain: string | n
     case "idle": return null;
     case "searching": return <p class="empty" role="status" aria-busy="true">{W.loading}</p>;
     case "none": return <NoMatch onClear={onClear} />;
-    case "failed": return <p class="empty" role="status">{W.readFailed()}</p>;
+    case "failed": return <p class="empty" role="status">{search.offline ? W.offline : W.readFailed()}</p>;
     case "hits":
       return (
         <ul class="rows desk-search-list" aria-label={FILE_WORDS.search} data-testid="desk-search-hits">

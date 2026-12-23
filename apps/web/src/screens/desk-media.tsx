@@ -41,7 +41,10 @@ export function fetchContent(content: Content): Promise<Blob | Response> {
 }
 
 export async function download(url: string, options?: Pick<RequestInit, "headers" | "signal">): Promise<Response> {
-  const response = await fetch(url, { ...options, credentials: "omit" });
+  const response = await fetch(url, { ...options, credentials: "omit" }).catch((error: unknown) => {
+    // A browser reports a refused address and a lost connection alike, so only a device that is offline is called that.
+    throw navigator.onLine || options?.signal?.aborted ? error : Object.assign(new Error(W.offline), { status: 0 });
+  });
   if (!response.ok) {
     const code = response.status === 403 ? (await readJsonError(response)).code : null;
     throw Object.assign(new Error(String(response.status)), { status: response.status, code });
