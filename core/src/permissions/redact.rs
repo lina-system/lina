@@ -720,31 +720,35 @@ pub(crate) fn stored_json(content: &Value) -> Value {
     json(content, stored, |name, text| conceal(name, text, false))
 }
 
-/// [`captured`] for a JSON value. A number written as a JSON number is masked too.
+/// [`captured`] for a JSON value. A number written as a JSON number is masked too, and the name of an array labels each
+/// number in it.
 pub(crate) fn captured_json(content: &Value) -> Value {
     fn hides(name: &str, text: &str) -> bool {
         conceal(name, text, false) || numbers::named(name, text)
     }
-    fn digits(content: Value) -> Value {
+    fn digits(name: &str, content: Value) -> Value {
         match content {
-            Value::Number(n) if captured(&n.to_string()) != n.to_string() => {
+            Value::Number(n)
+                if captured(&n.to_string()) != n.to_string() || hides(name, &n.to_string()) =>
+            {
                 Value::String(SECRET.into())
             }
-            Value::Array(items) => Value::Array(items.into_iter().map(digits).collect()),
+            Value::String(text) if numbers::named(name, &text) => Value::String(SECRET.into()),
+            Value::Array(items) => {
+                Value::Array(items.into_iter().map(|item| digits(name, item)).collect())
+            }
             Value::Object(map) => Value::Object(
                 map.into_iter()
-                    .map(|(name, value)| match value {
-                        Value::Number(n) if hides(&name, &n.to_string()) => {
-                            (name, Value::String(SECRET.into()))
-                        }
-                        value => (name, digits(value)),
+                    .map(|(name, value)| {
+                        let value = digits(&name, value);
+                        (name, value)
                     })
                     .collect(),
             ),
             other => other,
         }
     }
-    digits(json(content, captured, hides))
+    digits("", json(content, captured, hides))
 }
 
 fn json(content: &Value, mask: fn(&str) -> String, hides: fn(&str, &str) -> bool) -> Value {

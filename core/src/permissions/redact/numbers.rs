@@ -1,6 +1,7 @@
 //! The common forms of card, bank account and national ID numbers in text a device collected. A number in a phone's
 //! shape stays.
 
+use std::iter::successors;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
@@ -10,15 +11,12 @@ use super::SECRET;
 /// In one run, in fours, or as 4-6-5. One separator throughout, so two phone numbers side by side are not a card.
 static CARD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?-u:\b)(?P<value>[2-6]\d{15}|3[47]\d{13}|[2-6]\d{3}(?:(?: \d{4}){3}|(?:-\d{4}){3})|3[47]\d{2}(?: \d{6} \d{5}|-\d{6}-\d{5}))(?-u:\b)",
+        r"(?-u:\b)(?:[2-6]\d{15}|3[47]\d{13}|[2-6]\d{3}(?:(?: \d{4}){3}|(?:-\d{4}){3})|3[47]\d{2}(?: \d{6} \d{5}|-\d{6}-\d{5}))(?-u:\b)",
     )
     .unwrap()
 });
 static IBAN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?-u:\b)(?P<value>[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?)(?-u:\b)",
-    )
-    .unwrap()
+    Regex::new(r"(?-u:\b)[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?(?-u:\b)").unwrap()
 });
 /// A Korean resident or foreigner registration number (a birth date, then a digit for century and sex), or a US social
 /// security number.
@@ -48,8 +46,8 @@ static PHONE: LazyLock<Regex> = LazyLock::new(|| {
 
 pub(super) fn mask(text: &str) -> String {
     let text = labelled(text);
-    let text = replace(&text, &IBAN, |caps| iban(&caps["value"]));
-    let text = replace(&text, &CARD, |caps| luhn(&caps["value"]));
+    let text = checked(&text, &IBAN, iban);
+    let text = checked(&text, &CARD, luhn);
     replace(&text, &NATIONAL_ID, |_| true)
 }
 
@@ -63,9 +61,44 @@ fn labelled(text: &str) -> String {
 
 /// Whether the field `name` labels `value` as one of these numbers.
 pub(super) fn named(name: &str, value: &str) -> bool {
-    let name = name.replace(['_', '-', '.'], " ");
+    let mut words = String::new();
+    let mut lower = false;
+    for c in name.chars() {
+        if lower && c.is_uppercase() {
+            words.push(' ');
+        }
+        lower = c.is_lowercase();
+        words.push(if matches!(c, '_' | '-' | '.') { ' ' } else { c });
+    }
+    // An array is often named in the plural.
+    let name = words.strip_suffix('s').unwrap_or(&words);
     // A label inside the value hides its own number only, not the whole field.
     labelled(&format!("{name}: {value}")) != format!("{name}: {}", labelled(value))
+}
+
+/// Masks each number `pattern` finds whose check digits hold. An ordinary group, such as a year or a currency, can stand
+/// beside it and be part of the match, so the match is also tried without its last groups and from each later group on.
+fn checked(text: &str, pattern: &Regex, holds: fn(&str) -> bool) -> String {
+    const GAPS: [char; 2] = [' ', '-'];
+    let mut masked = String::new();
+    let (mut copied, mut at) = (0, 0);
+    while let Some(found) = pattern.find_at(text, at) {
+        let mut shorter = successors(Some(found.as_str()), |value| {
+            value.rfind(GAPS).map(|end| &value[..end])
+        });
+        if let Some(value) = shorter.find(|value| holds(value)) {
+            // Two numbers that share a group become one mask.
+            if found.start() >= copied {
+                masked.push_str(&text[copied..found.start()]);
+                masked.push_str(SECRET);
+            }
+            copied = copied.max(found.start() + value.len());
+        }
+        let next = found.as_str().find(GAPS);
+        at = next.map_or(found.end(), |gap| found.start() + gap + 1);
+    }
+    masked.push_str(&text[copied..]);
+    masked
 }
 
 /// Masks the `value` that ends each match `hides` agrees to.
@@ -99,9 +132,12 @@ pub(crate) fn luhn(text: &str) -> bool {
     (13..=19).contains(&numbers.len()) && sum.is_multiple_of(10)
 }
 
-/// The check digits of an account number.
+/// The check digits of an account number, which has at least 15 characters.
 fn iban(value: &str) -> bool {
     let compact = value.replace(' ', "");
+    if compact.len() < 15 {
+        return false;
+    }
     let rest = compact[4..].chars().chain(compact[..4].chars());
     let left = rest
         .filter_map(|c| c.to_digit(36))
@@ -129,6 +165,13 @@ mod tests {
             ("계좌번호 123-10-1234-5678", "계좌번호 {S}"),
             ("account number is 12345678", "account number is {S}"),
             ("IBAN GB82 WEST 1234 5698 7654 32 PAID", "IBAN {S} PAID"),
+            // An ordinary group beside the number is not part of it.
+            ("Exp 2029 4111 1111 1111 1111 CVC", "Exp 2029 {S} CVC"),
+            ("Order 5678 4111 1111 1111 1111", "Order 5678 {S}"),
+            ("ES91 2100 0418 4502 0005 1332 EUR", "{S} EUR"),
+            ("BE68 5390 0754 7034 EUR", "{S} EUR"),
+            ("SE45 5000 0000 0583 9825 7466 SEK", "{S} SEK"),
+            ("ES91 2100 0418 4502 0005 1332 1250 EUR", "{S} 1250 EUR"),
             ("주민번호 900101-1234567", "주민번호 {S}"),
             ("외국인 900101-5234567 등록", "외국인 {S} 등록"),
             ("주민등록번호는 9001011234567", "주민등록번호는 {S}"),
@@ -154,6 +197,8 @@ mod tests {
             "농협 김하나 01012345678",
             "신한은행 1599-8000, 우리은행 02-2002-3000",
             "주문번호 20261224-0001234, 1,250,000원",
+            "4111 1111 1111 1112 and 2029 5678 1234 5678 9012",
+            "ES91 2100 0418 4502 0005 1333 EUR, room AB12 CDEF GHIJ",
             "2026-12-24 09:30, epoch 1790000000000, build 20261224093015",
         ] {
             assert_eq!(captured(text), text);
@@ -175,6 +220,18 @@ mod tests {
             json!({"account_number": SECRET, "cardNumber": SECRET, "계좌번호": SECRET,
                 "phone": "010-1234-5678", "bank_account": "010-1234-5678", "name": "Sora Vale", "width": 1440,
                 "class_number": 123_456_789, "kibana": "123456789", "password": SECRET, "login": {"pin": SECRET}})
+        );
+    }
+
+    #[test]
+    fn a_compound_name_and_the_name_of_an_array_label_their_numbers() {
+        let fields = json!({"account_number": ["110234567890", 110_234_567_891_u64, "010-1234-5678"],
+            "bankAccountNumber": "110234567890", "accountNumbers": [["110-234-567890"]], "sizes": [110_234_567, "110234567"],
+            "discountNumber": "110234567890"});
+        assert_eq!(
+            captured_json(&fields),
+            json!({"account_number": [SECRET, SECRET, "010-1234-5678"], "bankAccountNumber": SECRET,
+                "accountNumbers": [[SECRET]], "sizes": [110_234_567, "110234567"], "discountNumber": "110234567890"})
         );
     }
 
