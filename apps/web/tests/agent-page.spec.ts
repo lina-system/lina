@@ -101,10 +101,14 @@ test("a monitor shows its condition and keeps earlier outcomes across manual che
   await expect(rows.nth(1)).toContainText("사전 확인으로 건너뜀");
   await expect(rows.last()).toContainText("변경 없음");
   const columns = await rows.evaluateAll((items) => items.map((item) => {
-    const box = (selector: string) => item.querySelector(selector)!.getBoundingClientRect();
-    return { mark: Math.round(box(".fire-dot").left), gap: Math.round(box(".lines").left - box(".fire-dot").right) };
+    const left = (selector: string) => Math.round(item.querySelector(selector)!.getBoundingClientRect().left);
+    // The line is a pseudo-element, which has no box to measure: it stands under the mark when both name one column.
+    const line = getComputedStyle(item, "::after"), column = getComputedStyle(item.querySelector(".fire-dot")!).gridColumnStart;
+    return { mark: left(".fire-dot"), title: left("strong"), line: line.content === "none" ? "last" : line.gridColumnStart === column ? "under the mark" : "aside" };
   }));
-  expect(columns).toEqual(columns.map(() => ({ mark: columns[0].mark, gap: 12 })));
+  const { mark, title } = columns[0];
+  expect(title - mark).toBe(32);
+  expect(columns).toEqual(["under the mark", "under the mark", "last"].map((line) => ({ mark, title, line })));
   expect(await findClippedText(side)).toEqual([]);
   await side.getByRole("button", { name: "일시 중지" }).click();
   const resume = side.getByRole("button", { name: "재개" });

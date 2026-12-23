@@ -39,7 +39,7 @@ button.agent-now:hover { background: var(--hover); }
 /* The routines stand on the panel itself: a line under each, then its schedule and last run. */
 .row.routine .lines::before { content: none; }
 .routine + .routine { margin-top: var(--gap); }
-.routine-line { display: flex; align-items: center; gap: var(--compact-gap); border-bottom: var(--line) solid var(--separator); }
+.routine-line { display: flex; align-items: center; gap: var(--gap); border-bottom: var(--line) solid var(--separator); }
 .routine-line > .row-button { display: flex; flex: 1; align-items: center; min-width: 0; padding-inline: 0; text-align: left; }
 /* The next run gives way before the name does: its clock takes a line of its own. */
 .routine-line .lines { flex: 1 1 auto; }
