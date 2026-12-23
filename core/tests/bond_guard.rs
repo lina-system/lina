@@ -539,6 +539,20 @@ async fn feeling_reaches_a_turn_only_while_world_is_on_and_a_judge_is_set() {
             set_judge_model(&own).await;
         }
         hurt(&store, &AgentId::new(AGENT), at).await;
+        let note = NewInnerNote {
+            person_id: "owner".to_owned(),
+            source: InnerSource::Timer("bg-night".to_owned()),
+            felt: "brushed aside".to_owned(),
+            plain_unsaid: "I wanted a minute with you".to_owned(),
+            held: "the walk we never planned".to_owned(),
+            written_at: Some(at),
+        };
+        store
+            .scoped(&AgentId::new(AGENT), async |tx| {
+                Ok(inner::record(tx, &note).await.unwrap())
+            })
+            .await
+            .unwrap();
         let (gateway, seen) = spawn_mock_judge(Vec::new()).await;
         let engine = ScriptedEngine::new(name, &["Good morning."]);
         run_live(store, gateway, &engine, &turn, at).await;
@@ -546,11 +560,19 @@ async fn feeling_reaches_a_turn_only_while_world_is_on_and_a_judge_is_set() {
         let prompt = engine.open_prompt(0);
         assert!(!prompt.contains("Private state"), "{name}: {prompt}");
         assert!(!prompt.contains("sharp dismissal"), "{name}: {prompt}");
+        assert!(!prompt.contains("brushed aside"), "{name}: {prompt}");
+        assert!(!prompt.contains("never planned"), "{name}: {prompt}");
         assert_eq!(
             stored_replies(&own, turn_id).await,
             ["Good morning."],
             "{name}"
         );
+        let receipts: i64 = own
+            .query_one("SELECT count(*) FROM memory.reads WHERE via = 'inner'", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(receipts, 0, "{name}");
         assert!(seen.lock().unwrap().is_empty(), "{name}");
     }
 }

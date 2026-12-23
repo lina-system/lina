@@ -3,7 +3,8 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use lina_core::memory::inner::{
-    self, InnerError, InnerSource, InnerState, MAX_HELD_ITEMS, NewInnerNote, OWNER_PERSON_ID,
+    self, InnerError, InnerSource, InnerState, MAX_ADMITTED_ITEMS, MAX_HELD_ITEMS, NewInnerNote,
+    OWNER_PERSON_ID,
 };
 use lina_core::store::{AgentId, Store};
 use lina_core::world::bonds::{
@@ -910,6 +911,59 @@ async fn inner_notes_withdraw_and_clear_claim_on_same_transaction_message_correc
     .await;
     assert!(!confirmed);
     exec(&owner, "COMMIT").await;
+}
+
+#[tokio::test]
+async fn list_current_returns_the_latest_note_the_latest_held_lines_and_the_latest_admitted_ones() {
+    const ADMITTED: i64 = MAX_ADMITTED_ITEMS + 2;
+    const HELD: i64 = MAX_HELD_ITEMS as i64 + 2;
+    let (db, owner) = open_owner("inner_notes_list_current").await;
+    seed_agent(&owner, "alpha").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let start = ts("2026-12-01T00:00:00Z");
+    let at = |minute: i64| Some(start + chrono::Duration::minutes(minute));
+
+    let (current, admitted, held, latest) = store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let record = async |minute: i64, held: &str| {
+                let note = NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Timer(format!("t:{minute}")),
+                    felt: "steady".to_owned(),
+                    plain_unsaid: "Unsaid.".to_owned(),
+                    held: held.to_owned(),
+                    written_at: at(minute),
+                };
+                inner::record(tx, &note).await.unwrap()
+            };
+            let mut admitted = Vec::new();
+            for minute in 0..ADMITTED {
+                admitted.push(record(minute, "said later").await);
+            }
+            // The first written is the last admitted, so the two orders cannot be confused.
+            for (order, note) in (100..).zip(admitted.iter().rev()) {
+                let token = inner::claim_admission(tx, *note, Uuid::new_v4(), at(order))
+                    .await?
+                    .unwrap();
+                assert!(inner::confirm_admission(tx, *note, token, at(order)).await?);
+            }
+            let mut held = Vec::new();
+            for minute in 200..200 + HELD {
+                held.push(record(minute, "still held").await);
+            }
+            let latest = record(300, "").await;
+            let current = inner::list_current(tx, OWNER_PERSON_ID).await?;
+            Ok((current, admitted, held, latest))
+        })
+        .await
+        .unwrap();
+
+    // Newest first: the note with no held line, the newest held ones, then the ones admitted last.
+    let mut expected = vec![latest];
+    expected.extend(held.iter().rev().take(MAX_HELD_ITEMS));
+    expected.extend(admitted[..admitted.len() - 2].iter().rev());
+    let current: Vec<Uuid> = current.iter().map(|note| note.note_id).collect();
+    assert_eq!(current, expected);
 }
 
 #[tokio::test]

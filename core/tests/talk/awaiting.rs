@@ -196,13 +196,14 @@ async fn a_failed_turn_gets_no_extra_turn_and_the_next_turn_carries_its_message(
     assert_eq!(stored(&db).await.0, ["failed", "complete"]);
 }
 
-const FEELING_LIVE: &str = r#"SELECT world.set_enabled(true, now());
+pub(crate) const FEELING_LIVE: &str = r#"SELECT world.set_enabled(true, now());
     INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
         '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]');"#;
 
 /// The decision point a judge request asks about, with its facts.
-fn judged(request: &Request) -> Option<(String, Value)> {
-    let asked: Value = serde_json::from_str(&text_of(arr(&request.body["messages"]).last()?)).ok()?;
+pub(crate) fn judged(request: &Request) -> Option<(String, Value)> {
+    let asked: Value =
+        serde_json::from_str(&text_of(request.body["messages"].as_array()?.last()?)).ok()?;
     Some((asked["point"].as_str()?.to_owned(), asked["facts"].clone()))
 }
 
