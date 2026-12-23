@@ -85,6 +85,10 @@ rule_ids! {
         TurnLimits = "policy.block.turn_limits",
         /// The turn made the same call too many times.
         Repeated = "policy.block.repeated",
+        /// A report the person's stop or new message interrupted.
+        InterruptedReport = "policy.block.interrupted_report",
+        /// Whether a memory was forgotten since could not be read, so none was looked up.
+        MemoryUnverified = "policy.block.memory_unverified",
         /// The call's id already names another call of the conversation.
         ReusedCall = "policy.block.reused_call",
         /// The result of an earlier call that changes something was not saved in this turn.

@@ -21,7 +21,8 @@ const STAGE_APPROVED: &str = "INSERT INTO talk.tool_calls
     VALUES ($1, CASE WHEN EXISTS (
         SELECT FROM talk.tool_calls WHERE conversation_id = $1 AND call_id = $2 AND turn_id <> $4
             AND question ->> 'version' = $6 AND question ->> 'kind' = 'approval'
-        ) THEN $2 || ':' || $4::uuid::text ELSE $2 END, $3, $4, 'staged', $5, $7, 'not_sent', $2)
+        ) THEN $2 || ':' || $4::uuid::text ELSE $2 END, $3, $4, 'staged', $5, $7,
+        CASE WHEN $7 THEN 'unknown' ELSE 'not_sent' END, $2)
     ON CONFLICT DO NOTHING
     RETURNING call_id";
 

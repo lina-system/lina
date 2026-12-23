@@ -200,6 +200,32 @@ async fn the_history_names_each_calls_decision_whose_read_gives_its_rule_and_lab
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[tokio::test]
+async fn a_call_id_used_twice_in_one_turn_gives_each_call_its_own_verdict() {
+    let c = TurnCtx::new("verdict_reused_id").await;
+    let (mut read, mut wipe) = (command("read", "echo a"), command("wipe", "rm -rf /"));
+    for frame in [&mut read, &mut wipe] {
+        frame["call"] = json!("same");
+    }
+    c.post(&awaiting(&json!([
+        made("made-1", &[("same", "bash")]),
+        read,
+        json!({"type": "wait", "for": "verdict"}),
+        made("made-2", &[("same", "bash")]),
+        wipe,
+        answer_frame("said", None, "Done.")
+    ])))
+    .await;
+    assert_eq!(c.answer("read")["verdict"], "allow");
+    assert_eq!(c.answer("wipe")["verdict"], "block");
+    let mut rules = Vec::new();
+    for (_, id) in decisions(&c.history().await, "Done.") {
+        let row = decision(&c, id.expect("each call names its decision")).await;
+        rules.push(row["evidence"]["rule"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(rules, ["policy.bash.read_only", "policy.block.hard_line"]);
+}
+
 /// The paths a chat with a scratch folder does not reach on a machine that holds commands to it.
 #[tokio::test]
 async fn a_call_let_through_with_no_hold_names_its_rule() {
@@ -396,6 +422,215 @@ async fn a_detached_subagents_call_names_its_rule_as_a_subagents() {
         })
         .await;
     }
+}
+
+const GRANTED: &str = "chmod 777 granted";
+
+/// A chat whose person approved [`GRANTED`], and the turn that asked.
+async fn granted(name: &str) -> (TurnCtx, Store, Uuid, Uuid) {
+    let c = TurnCtx::with_server(name, &[], crate::server::owner_args).await;
+    c.post(&awaiting(&json!([command("asked", GRANTED)]))).await;
+    unkept::answer(&c, &c.on_person().await[0], "approve").await;
+    let store = Store::connect(&c.database.app_dsn(), 2).await.unwrap();
+    let conversation = c
+        .scalar("SELECT conversation_id FROM talk.turns LIMIT 1", &[])
+        .await;
+    let turn = c.turns().await[0].0;
+    (c, store, conversation, turn)
+}
+
+/// The kind and the rule of each verdict stored for a call.
+async fn stored(c: &TurnCtx, call: &str) -> Vec<String> {
+    c.col(
+        "SELECT kind || ' ' || (evidence ->> 'rule') FROM permissions.decisions
+         WHERE evidence ->> 'call' = $1 ORDER BY decision_id",
+        &[&call],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_call_stopped_while_it_is_staged_stores_only_that_it_did_not_run() {
+    let (c, store, conversation, turn) = granted("verdict_stopped").await;
+    let agent = AgentId::new("alpha");
+    let ran = Arc::new(AtomicUsize::new(0));
+    let host = new_host(
+        &store,
+        &agent,
+        conversation,
+        turn,
+        counting_tools(&c.core.home, Arc::clone(&ran)),
+        c.core.home.clone(),
+        c.core.home.clone(),
+    );
+    c.owner
+        .batch_execute(
+            "CREATE FUNCTION talk.hold_stage() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 PERFORM pg_advisory_xact_lock(58601);
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER hold_stage BEFORE INSERT ON talk.tool_calls
+                 FOR EACH ROW EXECUTE FUNCTION talk.hold_stage();",
+        )
+        .await
+        .unwrap();
+    // An earlier call's result fails to save while this one waits inside its staging.
+    let stop = async || {
+        wait_until("the call never reached its staging", async || {
+            c.scalar::<bool>(
+                "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+                    WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted)",
+                &[],
+            )
+            .await
+            .then_some(())
+        })
+        .await;
+        host.mutations_blocked.store(true, Ordering::SeqCst);
+        c.owner
+            .batch_execute("SELECT pg_advisory_unlock(58601)")
+            .await
+            .unwrap();
+    };
+    let hold = async || {
+        host.mutations_blocked.store(false, Ordering::SeqCst);
+        c.owner
+            .batch_execute("SELECT pg_advisory_lock(58601)")
+            .await
+            .unwrap();
+    };
+
+    let hosted = serde_json::from_value(tool_call("hosted", "mutate_target", json!({}))).unwrap();
+    hold().await;
+    let ((_, is_error), ()) = tokio::join!(host.tool_call(&hosted), stop());
+    assert!(is_error);
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+    let asked = serde_json::from_value(command("approved", GRANTED)).unwrap();
+    hold().await;
+    let (verdict, ()) = tokio::join!(host.ask(&asked), stop());
+    let verdict: Verdict = verdict.into();
+    assert!(matches!(verdict, Verdict::Block { .. }), "{verdict:?}");
+
+    for call in ["hosted", "approved"] {
+        assert_eq!(
+            stored(&c, call).await,
+            ["blocked policy.block.unsaved_result"],
+            "{call}"
+        );
+    }
+    let staged: i64 = c
+        .scalar(
+            "SELECT count(*) FROM talk.tool_calls WHERE call_id IN ('hosted', 'approved')",
+            &[],
+        )
+        .await;
+    let unused: i64 = c
+        .scalar(
+            "SELECT count(*) FROM permissions.call_grants WHERE used_at IS NULL",
+            &[],
+        )
+        .await;
+    assert_eq!(
+        (staged, unused),
+        (0, 1),
+        "the approval is still there to use"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_dispatch_update_never_leaves_two_verdicts_for_a_call() {
+    let (c, store, conversation, turn) = granted("verdict_dispatch").await;
+    let agent = AgentId::new("alpha");
+    let ran = Arc::new(AtomicUsize::new(0));
+    let host = new_host(
+        &store,
+        &agent,
+        conversation,
+        turn,
+        counting_tools(&c.core.home, Arc::clone(&ran)),
+        c.core.home.clone(),
+        c.core.home.clone(),
+    );
+    c.owner
+        .batch_execute(
+            "CREATE FUNCTION talk.fail_dispatch() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 RAISE EXCEPTION 'simulated dispatch update failure';
+             END $$;
+             CREATE TRIGGER fail_dispatch BEFORE UPDATE OF dispatch ON talk.tool_calls
+                 FOR EACH ROW EXECUTE FUNCTION talk.fail_dispatch();",
+        )
+        .await
+        .unwrap();
+    let verdict_of = |allowed: bool, rule: &str| {
+        if allowed {
+            format!("allowed {rule}")
+        } else {
+            "blocked policy.block.unrecorded".to_owned()
+        }
+    };
+
+    let hosted = serde_json::from_value(tool_call("hosted", "mutate_target", json!({}))).unwrap();
+    let (_, is_error) = host.tool_call(&hosted).await;
+    assert_eq!(ran.load(Ordering::SeqCst), usize::from(!is_error));
+    assert_eq!(
+        stored(&c, "hosted").await,
+        [verdict_of(!is_error, "policy.host_tool")]
+    );
+
+    host.mutations_blocked.store(false, Ordering::SeqCst);
+    let asked = serde_json::from_value(command("approved", GRANTED)).unwrap();
+    let verdict: Verdict = host.ask(&asked).await.into();
+    let allowed = matches!(verdict, Verdict::Allow);
+    assert_eq!(
+        stored(&c, "approved").await,
+        [verdict_of(allowed, "approval.grant")]
+    );
+}
+
+/// A subagent's search is let through at its ask, so a later refusal of the same call adds no second verdict.
+#[tokio::test]
+async fn a_subagents_search_refused_after_its_ask_keeps_its_one_verdict() {
+    let c = TurnCtx::new("verdict_subagent_once").await;
+    let go = c.stand_in.home.join("go");
+    let mut sub_ask = ask("sub-ask", "search", json!({"query": "notes"}), "read", None);
+    let mut sub_call = tool_call("sub-call", "search", json!({"query": "notes"}));
+    for frame in [&mut sub_ask, &mut sub_call] {
+        frame["call"] = json!("sub");
+        frame["subagent"] = json!(true);
+    }
+    let message = awaiting(&json!([
+        sub_ask,
+        json!({"type": "wait", "for": "verdict"}),
+        json!({"type": "wait", "file": go}),
+        sub_call,
+        answer_frame("said", None, "Done.")
+    ]));
+    let answered = |id: &str| c.stand_in.sent().iter().any(|f| f["id"] == id);
+    let talking = c.post(&message);
+    tokio::pin!(talking);
+    wait_talking(
+        &mut talking,
+        || answered("sub-ask"),
+        "the ask had no verdict",
+    )
+    .await;
+    c.owner
+        .batch_execute("REVOKE EXECUTE ON FUNCTION memory.forget_mark() FROM lina_app")
+        .await
+        .unwrap();
+    fs::write(&go, "").unwrap();
+    // The turn may end as soon as the search has its result.
+    tokio::select! {
+        _ = &mut talking => {}
+        () = wait_until("the search had no result", async || {
+            answered("sub-call").then_some(())
+        }) => {}
+    }
+    assert_eq!(c.answer("sub-call")["is_error"], true);
+    assert_eq!(stored(&c, "sub").await, ["allowed policy.host_tool"]);
 }
 
 #[tokio::test]

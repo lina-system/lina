@@ -867,7 +867,7 @@ export interface components {
             call_id: string;
             /**
              * Format: int64
-             * @description The decision that says why the call ran or did not (getDecision), read when the owner opens the call. Absent for a call made before verdicts were stored.
+             * @description The decision that says why the call ran or did not (getDecision), read when the owner opens the call. Absent for a call made before verdicts were stored, one the engine ended without asking the core, and one whose refusal could not be stored.
              */
             decision?: number;
             found?: components["schemas"]["Found"];

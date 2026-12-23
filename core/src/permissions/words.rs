@@ -144,6 +144,8 @@ fn blocked(rule: BlockRule) -> &'static str {
         BlockRule::OutsideScratch => "임시 폴더 밖 쓰기",
         BlockRule::TurnLimits => "이 턴에서 쓸 수 없는 도구",
         BlockRule::Repeated => "같은 호출을 너무 많이 반복함",
+        BlockRule::InterruptedReport => "중단된 보고서",
+        BlockRule::MemoryUnverified => "기억이 최신인지 확인하지 못함",
         BlockRule::ReusedCall => "이미 쓴 호출 번호",
         BlockRule::UnsavedResult => "앞선 호출의 결과를 저장하지 못함",
         BlockRule::Unrecorded => "기록을 남기지 못해 실행하지 않음",
