@@ -905,6 +905,12 @@ export function restoreChats(store: Store, kept: readonly KeptChat[]): void {
   }
 }
 
+/** What is unsent in this window belongs to the person who wrote it, not to the one who signs in next. */
+export function clearChats(store: Store): void {
+  for (const [agent] of openChats(store)) setTalkTarget(store, agent, null);
+  outboxes.delete(store.source);
+}
+
 export function TalkHead({ agent }: { agent: string }) {
   const { model } = useApp(), side = useSideNav(), known = model.agents.some((each) => each.id === agent);
   const parts = <>{known ? <AgentMark id={agent} /> : null}<h1 class="one-line" data-testid="screen-title"><span data-testid={known ? "agent-talk-name" : undefined}>{known ? agentName(model, agent) : W.talk}</span></h1></>;

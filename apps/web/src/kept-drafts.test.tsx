@@ -33,7 +33,7 @@ async function enterInAnotherWindow(token: string) {
   cleanup();
 }
 
-async function startAgain(meanwhile: () => unknown) {
+async function startAgain(meanwhile: (core: SyntheticSource) => unknown) {
   writeToken("token-a");
   localStorage.setItem("lina-app:drafts-account", "account-a");
   const core = new SyntheticSource(), goal = core.scene.rows.find((row) => row.id === "G1")!;
@@ -42,7 +42,7 @@ async function startAgain(meanwhile: () => unknown) {
     chats: [{ agent: "ag-1", target: null, refusal: null, unsent: [], goalSends: [], draft: { text: CHAT, attached: NONE, afterThis: false, prior: null, quote: null } }],
     goals: [{ key: JSON.stringify(["ag-1", "G1", goal.conversation_id]), text: GOAL, attached: NONE, sends: [], error: undefined }],
   };
-  await meanwhile();
+  await meanwhile(core);
   setWide(true);
   window.history.replaceState(null, "", "/app/#/talk/ag-1");
   render(<Boot source={() => signedIn(core)} label={null} drafts={drafts} />);
@@ -66,8 +66,21 @@ test("kept drafts are not restored once another account signed in from another w
   expect(await fields()).toEqual(["", ""]);
 });
 
+test("restored drafts do not pass to the account that signs in once the core refuses the token that wrote them", async () => {
+  let refusing = true;
+  await startAgain((core) => {
+    const read = core.read.bind(core);
+    core.read = ((name, id) => (refusing ? Promise.resolve({ kind: "failed", offline: false, denied: true, at: 0 }) : read(name, id))) as typeof core.read;
+  });
+  await screen.findByTestId("token-entry");
+  refusing = false;
+  await enter("token-b");
+  await waitFor(() => expect(screen.queryByTestId("token-entry")).toBeNull());
+  expect(await fields()).toEqual(["", ""]);
+});
+
 test("kept drafts are not restored for the account that signs in on the token screen", async () => {
-  await startAgain(forgetToken);
+  await startAgain(() => forgetToken());
   await enter("token-b");
   await waitFor(() => expect(screen.queryByTestId("token-entry")).toBeNull());
   expect(await fields()).toEqual(["", ""]);
