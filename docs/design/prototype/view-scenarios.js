@@ -88,10 +88,10 @@ function gallery() {
         if (entries.length)
           return `<section class="scenario-group"><h3>${mine ? '내 시나리오' : '공식'}<small>${entries.length}</small></h3><ul class="scenario-list">${entries.map(scenarioRow).join('')}</ul></section>`
         return mine && !query
-          ? `<p class="scenario-empty"><span class="scenario-mark">${icon('scenario')}</span>저장한 시나리오 없음</p>`
+          ? `<p class="scenario-empty framed"><span class="scenario-mark">${icon('scenario')}</span>저장한 시나리오 없음</p>`
           : ''
       })
-      .join('') || '<p>검색 결과 없음</p>'
+      .join('') || `<p class="scenario-empty"><span class="scenario-mark">${icon('search')}</span>결과 없음</p>`
   )
 }
 function scenarios(id) {

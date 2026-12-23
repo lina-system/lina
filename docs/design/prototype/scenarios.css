@@ -1,5 +1,5 @@
 main:has(> .page:is(.scenario, .recipe)) {
-  background: var(--talk-ground);
+  background: var(--bg-2);
 }
 .page:is(.scenario, .recipe) {
   width: min(100%, 584px);
@@ -40,6 +40,7 @@ main:has(> .page:is(.scenario, .recipe)) {
   margin: 0;
   padding: 4px 16px;
   list-style: none;
+  border: 1px solid var(--edge);
   background: var(--card-raised);
   border-radius: var(--r-item);
   box-shadow: var(--card-shadow);
@@ -95,43 +96,36 @@ li + li > .scenario-row {
 }
 .scenario-empty {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  min-height: 44px;
-  margin: 12px 0 0;
-  padding: 0 16px;
-  color: var(--label-2);
+  gap: 18px;
+  margin: 16px 0 0;
+  padding: 36px 32px 32px;
+  border: 1px solid transparent;
+  border-radius: var(--r-item);
+  color: var(--label);
+  font-size: var(--t-title);
+  line-height: var(--lh-title);
+  font-weight: var(--w-strong);
+}
+.scenario-empty.framed {
+  border-color: var(--edge);
+  background: var(--card-raised);
+  box-shadow: var(--card-shadow);
 }
 .scenario-mark {
-  display: none;
+  display: grid;
+  place-items: center;
+  width: 68px;
+  height: 68px;
+  border-radius: var(--r-card);
+  background: var(--soft);
+  box-shadow: var(--card-shadow);
+  color: var(--accent);
 }
-@media (min-width: 901px) {
-  .scenario-empty {
-    flex-direction: column;
-    gap: 18px;
-    width: min(100%, 420px);
-    margin: 20px auto 0;
-    padding: 36px 32px 32px;
-    background: var(--card-raised);
-    border-radius: var(--r-item);
-    box-shadow: var(--card-shadow);
-    color: var(--label);
-    font-size: var(--t-title);
-    line-height: var(--lh-title);
-    font-weight: var(--w-strong);
-  }
-  .scenario-mark {
-    display: grid;
-    place-items: center;
-    width: 68px;
-    height: 68px;
-    border-radius: var(--r-card);
-    background: var(--soft);
-    color: var(--accent);
-  }
-  .scenario-mark .icon {
-    width: 30px;
-    height: 30px;
-  }
+.scenario-mark .icon {
+  width: 30px;
+  height: 30px;
 }
 .recipe h2 {
   margin: 4px 0 8px;
@@ -145,6 +139,7 @@ li + li > .scenario-row {
   font-weight: var(--w-strong);
 }
 .recipe .sample {
+  border: 1px solid var(--edge);
   background: var(--card-raised);
   border-radius: var(--r-item);
   box-shadow: var(--card-shadow);
