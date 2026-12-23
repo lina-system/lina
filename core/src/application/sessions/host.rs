@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::goals;
+use crate::memory::exclusion;
 use crate::permissions::ask::todo::{self, Todo, content_version};
 use crate::permissions::ask::{Question, act_key};
 use crate::permissions::decision;
@@ -174,6 +175,12 @@ impl Host<'_> {
         if mutating && self.mutations_blocked.load(Ordering::SeqCst) {
             let result = json!({"error": MUTATION_BLOCKED});
             return (self.tools.fit(&call.tool, result.to_string()), true);
+        }
+        if mutating
+            && call.tool != "exclude"
+            && let Some(refusal) = self.withheld(&arguments).await
+        {
+            return (json!({"error": refusal}).to_string(), true);
         }
         let question = self.tools.question(&call.tool, &arguments);
         let staged = match &question {
@@ -673,8 +680,30 @@ impl Host<'_> {
         }
     }
 
+    /// Why a call that would keep a detail the person excluded does not run: its record would outlive the turn.
+    async fn withheld(&self, arguments: &Value) -> Option<String> {
+        let text = arguments.to_string();
+        match self
+            .scoped(async |tx| exclusion::withholds(tx, self.turn, &text).await)
+            .await
+        {
+            Ok(false) => None,
+            Ok(true) => Some(exclusion::REFUSED.to_owned()),
+            Err(error) => {
+                report(&error);
+                Some(UNKEPT.to_owned())
+            }
+        }
+    }
+
     pub async fn ask(&self, ask: &Ask) -> Verdict {
         let mutating = Self::ask_mutating(ask);
+        // A command and its paths go into append-only decision rows, also when it only reads.
+        if (mutating || ask.tool == "bash" || ask.targets.is_some())
+            && let Some(reason) = self.withheld(&json!([ask.arguments, ask.targets])).await
+        {
+            return Verdict::Block { reason };
+        }
         // Only a command over `ssh` (lina#614) or a copy with `scp` or `rsync` (lina#574) needs the person's own machines.
         let text = (ask.server.is_none() && ask.tool == "bash")
             .then(|| ask.arguments.get("command").and_then(Value::as_str))

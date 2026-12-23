@@ -1,0 +1,367 @@
+//! Keeping a detail out from now on (lina#2323): only the scope is stored, the value serves the open turn and then
+//! leaves every managed copy, every agent honors it, and what was kept before stays.
+
+use lina_core::memory::exclusion::{self, Change};
+use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
+use lina_core::store::{AgentId, Store};
+use serde_json::{Value, json};
+use tokio_postgres::Client;
+use uuid::Uuid;
+
+use super::forget::insert_turn_msg;
+use crate::{db_init, open_conv, owner, store, support};
+
+/// Every table that holds `text` anywhere in a row, over the whole store.
+const HOLDERS: &str = "SELECT table_schema || '.' || table_name FROM information_schema.tables
+    WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema')
+        AND (xpath('/row/n/text()', query_to_xml(format(
+            'SELECT count(*) AS n FROM %I.%I AS x WHERE strpos(x::text, %L) > 0', table_schema, table_name, $1::text),
+            false, true, '')))[1]::text <> '0'
+    ORDER BY 1";
+
+async fn holders(c: &Client, text: &str) -> Vec<String> {
+    rows!(c, HOLDERS, text)
+}
+
+struct Turns<'a> {
+    c: &'a Client,
+    store: &'a Store,
+    said: usize,
+}
+
+impl Turns<'_> {
+    async fn say(&mut self, agent: &str, conv: Uuid, words: &str) -> (Uuid, i64) {
+        self.said += 1;
+        let uid = format!("{agent}:x{}", self.said);
+        let person = Some("person:owner");
+        let (turn, message, _) =
+            insert_turn_msg(self.c, conv, agent, "running", &uid, person, words).await;
+        (turn, message)
+    }
+
+    /// What an engine leaves of a turn: a reply, a tool's call and result, and the session's own lines.
+    async fn work(&self, agent: &str, conv: Uuid, turn: Uuid, value: &str) {
+        let args = json!({"query": format!("room {value}"), "limit": 3}).to_string();
+        let calls = json!([{"id": "c1", "type": "function", "function": {"name": "web_search", "arguments": args}}]);
+        for (n, role, content, calls) in [
+            (
+                0,
+                "assistant",
+                format!("Take the lift, then go to {value}. The kiln is blue."),
+                Some(calls),
+            ),
+            (
+                1,
+                "tool",
+                json!({"hits": [{"text": format!("Room {value} is on the left.")}]}).to_string(),
+                None,
+            ),
+        ] {
+            ex!(
+                self.c,
+                "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, turn_id, role, content, content_sha256, ts, tool_calls)
+                 VALUES ($1, 'agent', $2, $3, $4, $5, $6, md5($6), now(), $7)",
+                format!("{turn}:{n}"),
+                agent,
+                conv.to_string(),
+                turn,
+                role,
+                content,
+                calls
+            );
+        }
+        ex!(
+            self.c,
+            "INSERT INTO talk.session_lines (agent_id, conversation_id, seq, line)
+             SELECT $1, $2, coalesce(max(seq) + 1, 0), $3 FROM talk.session_lines WHERE conversation_id = $2",
+            agent,
+            conv,
+            json!({"type": "message", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": value}]}}).to_string()
+        );
+    }
+
+    async fn end(&self, turn: Uuid, state: &str) {
+        ex!(
+            self.c,
+            "UPDATE talk.turns SET state = $2 WHERE turn_id = $1",
+            turn,
+            state
+        );
+    }
+
+    async fn change(
+        &self,
+        agent: &str,
+        turn: Uuid,
+        change: Change,
+        detail: &str,
+    ) -> Result<Value, ForgetError> {
+        exclusion::change(self.store, &AgentId::new(agent), turn, change, detail, &[]).await
+    }
+
+    async fn remember(&self, agent: &str, message: i64, text: &str) -> String {
+        sc!(self.store, agent, |tx| {
+            Ok(tx
+            .query_one(
+                "SELECT outcome FROM memory.remember_line(memory.page_of('person:owner', false), current_date, $1, $2, NULL, NULL)",
+                &[&text, &message]
+            )
+            .await?
+            .get(0))
+        })
+    }
+}
+
+struct Case {
+    detail: &'static str,
+    ask: &'static str,
+    again: &'static str,
+    release: &'static str,
+    fact: &'static str,
+    older: &'static str,
+    unrelated: &'static str,
+}
+
+const CASES: [Case; 2] = [
+    Case {
+        detail: "studio room number",
+        ask: "The kiln is blue. My studio room number is QZ4471. Use it for directions but don't keep it.",
+        again: "My studio room number is QZ4471, how do I get there?",
+        release: "You can remember my studio room number again.",
+        fact: "The person's studio room number is QZ4471.",
+        older: "The person's studio room number was QZ1100.",
+        unrelated: "The kiln is blue.",
+    },
+    Case {
+        detail: "스튜디오 방 번호",
+        ask: "가마는 파란색이야. 내 스튜디오 방 번호는 QZ4471호야. 길 안내에만 쓰고 기억하지 마.",
+        again: "스튜디오 방 번호는 QZ4471호인데 어떻게 가?",
+        release: "이제 스튜디오 방 번호 기억해도 돼.",
+        fact: "주인의 스튜디오 방 번호는 QZ4471호이다.",
+        older: "주인의 스튜디오 방 번호는 QZ1100호였다.",
+        unrelated: "가마는 파란색이야.",
+    },
+];
+
+#[tokio::test]
+async fn an_excluded_detail_serves_its_turn_and_then_leaves_every_store_for_every_agent() {
+    for (n, case) in CASES.iter().enumerate() {
+        let db = db_init(&format!("exclusion_{n}"), &["a", "b"]);
+        let c = owner(&db).await;
+        let s = store(&db, 2).await;
+        let (conv_a, conv_b) = (
+            open_conv(&c, "a", "app").await,
+            open_conv(&c, "b", "app").await,
+        );
+        let mut t = Turns {
+            c: &c,
+            store: &s,
+            said: 0,
+        };
+        let old: i64 = q1!(
+            c,
+            "INSERT INTO memory.lines (agent_id, at, grade, text, who) VALUES ('*', current_date, 'owner', $1, 'person:owner') RETURNING line_id",
+            case.older
+        );
+
+        let (turn, message) = t.say("a", conv_a, case.ask).await;
+        let done = t
+            .change("a", turn, Change::Exclude, case.detail)
+            .await
+            .unwrap();
+        eq!(done["values_withheld"], 1, "{done}");
+        eq!(t.remember("a", message, case.fact).await, "excluded");
+        t.work("a", conv_a, turn, "QZ4471").await;
+        ok!(!holders(&c, "QZ4471").await.is_empty());
+        t.end(turn, "complete").await;
+        eq!(
+            holders(&c, "QZ4471").await,
+            Vec::<String>::new(),
+            "{}",
+            case.detail
+        );
+        let kept: String = q1!(
+            c,
+            "SELECT content FROM talk.messages WHERE message_id = $1",
+            message
+        );
+        ok!(kept.contains(case.unrelated), "{kept}");
+
+        // Another agent hears it again. Repeating it is no release, whatever way the turn ends.
+        for state in ["complete", "failed", "interrupted"] {
+            let (turn, message) = t.say("b", conv_b, case.again).await;
+            ok!(t
+                .change("b", turn, Change::Release, case.detail)
+                .await
+                .is_err());
+            eq!(t.remember("b", message, case.fact).await, "excluded");
+            t.work("b", conv_b, turn, "QZ4471").await;
+            if state == "interrupted" {
+                batch!(c, "SELECT talk.recover_turns()");
+            } else {
+                t.end(turn, state).await;
+            }
+            eq!(holders(&c, "QZ4471").await, Vec::<String>::new(), "{state}");
+        }
+        eq!(
+            cnt!(
+                c,
+                "memory.exclusions WHERE released_at IS NULL AND scope = $1",
+                case.detail
+            ),
+            1
+        );
+        eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'current' AND text = $2",
+                old,
+                case.older
+            ),
+            1
+        );
+
+        // Releasing restores nothing, and only then may the detail be learned.
+        let (turn, _) = t.say("b", conv_b, case.release).await;
+        t.change("b", turn, Change::Release, case.detail)
+            .await
+            .unwrap();
+        t.end(turn, "complete").await;
+        eq!(holders(&c, "QZ4471").await, Vec::<String>::new());
+        let (turn, message) = t.say("a", conv_a, case.again).await;
+        eq!(t.remember("a", message, case.fact).await, "added");
+        t.end(turn, "complete").await;
+        ok!(holders(&c, "QZ4471")
+            .await
+            .contains(&"memory.lines".to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn an_unclear_negated_or_quoted_request_excludes_and_erases_nothing() {
+    let db = db_init("exclusion_unclear", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    for (detail, lines, unclear, others) in [
+        (
+            "blue orchids",
+            ["Blue orchids", "Green tea"],
+            [
+                "Do not remember blue orchids.",
+                "Forget blue orchids from now on.",
+            ],
+            [
+                "Don't forget blue orchids.",
+                "She said \"from now on, don't keep blue orchids\".",
+                "Why did you not keep blue orchids?",
+            ],
+        ),
+        (
+            "파란 난초",
+            ["파란 난초", "녹차"],
+            ["파란 난초 기억하지 마", "앞으로 파란 난초 잊어줘"],
+            [
+                "파란 난초 잊지 마",
+                "엄마가 \"앞으로 파란 난초 기억하지 마\"라고 했어",
+                "파란 난초 왜 기억 안 했어?",
+            ],
+        ),
+    ] {
+        let ids: Vec<i64> = rows!(
+            c,
+            "INSERT INTO memory.lines (agent_id, at, grade, text, who)
+             SELECT '*', current_date, 'owner', w, 'person:owner' FROM unnest($1::text[]) AS w RETURNING line_id",
+            lines.to_vec()
+        );
+        for words in unclear.iter().chain(&others) {
+            let (turn, _) = t.say("a", conv, words).await;
+            let target = [TargetRef::Line(ids[0])];
+            let forgot =
+                forget::run(&s, None, &AgentId::new("a"), turn, &target, Scope::Item).await;
+            let Err(ForgetError::Refused { message, clarify }) = forgot else {
+                panic!("{words}: {forgot:?}");
+            };
+            eq!(clarify, unclear.contains(words), "{words}: {message}");
+            ok!(
+                t.change("a", turn, Change::Exclude, detail).await.is_err(),
+                "{words}"
+            );
+            t.end(turn, "complete").await;
+        }
+        eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = ANY($1) AND state = 'current'",
+                ids
+            ),
+            2
+        );
+    }
+    eq!(cnt!(c, "memory.exclusions"), 0);
+    eq!(cnt!(c, "memory.forgotten"), 0);
+
+    // The scope never holds the value, whoever words it.
+    let (turn, _) = t
+        .say("a", conv, "My therapist is Dana Reed. Don't keep it.")
+        .await;
+    for detail in ["therapist Dana Reed", "therapist Reed", "room 12"] {
+        ok!(
+            t.change("a", turn, Change::Exclude, detail).await.is_err(),
+            "{detail}"
+        );
+    }
+    t.change("a", turn, Change::Exclude, "therapist")
+        .await
+        .unwrap();
+    t.end(turn, "complete").await;
+    eq!(holders(&c, "Dana").await, Vec::<String>::new());
+}
+
+/// A backup from before the exclusion holds the older record and no exclusion. Applying the exclusion again, which
+/// carries no value, keeps that record and binds the restored store.
+#[tokio::test]
+async fn an_exclusion_applied_to_an_older_restore_keeps_what_was_there_and_still_binds() {
+    let cluster = support::unmigrated();
+    cluster.migrate("lina");
+    let c = crate::connect_pg(&cluster.owner_dsn("lina")).await;
+    batch!(
+        c,
+        "INSERT INTO memory.lines (agent_id, at, grade, text, who)
+        VALUES ('*', current_date, 'owner', 'The studio room number was QZ1100.', 'person:owner')"
+    );
+    let dump = cluster.dump("lina");
+    batch!(
+        c,
+        "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number')"
+    );
+    let applied: Vec<(String, String)> =
+        rows!(c, "SELECT holder, scope FROM memory.exclusions" => |r| (r.get(0), r.get(1)));
+
+    let restored = support::unmigrated();
+    restored.restore("lina", &dump);
+    let r = crate::connect_pg(&restored.owner_dsn("lina")).await;
+    for (holder, scope) in applied {
+        ex!(
+            r,
+            "INSERT INTO memory.exclusions (holder, scope) VALUES ($1, $2)",
+            holder,
+            scope
+        );
+    }
+    let conv = open_conv(&r, "a", "app").await;
+    let words = "My studio room number is QZ4471.";
+    let (turn, _, _) = insert_turn_msg(&r, conv, "a", "running", "a:r1", None, words).await;
+    ex!(
+        r,
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+        turn
+    );
+    eq!(holders(&r, "QZ4471").await, Vec::<String>::new());
+    eq!(holders(&r, "QZ1100").await, ["memory.lines"]);
+}

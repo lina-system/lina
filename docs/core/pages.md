@@ -49,6 +49,26 @@ Setting `about` to another served agent's exact ID writes the line to `agent:<id
 
 The local checks recognize common English and Korean command and date forms. They catch arithmetic equations and a new total that sums the whole numbers in the source message. They cannot establish the meaning of every paraphrase or trace calculations across earlier messages.
 
+## Forgetting the past and excluding the future
+
+Two requests that sound alike have different effects, and the core decides which one the person's current message makes. An agent's proposal never widens it.
+
+| The person says | Tool | Effect |
+| --- | --- | --- |
+| "Forget line:12", "Forget blue orchids", "line:12 잊어줘", "방금 말한 거 기억하지 마" | `forget` | Withdraws that record at once. A new statement from an independent message may be learned; a replay of the forgotten one may not. |
+| "Use it for directions but don't keep it", "앞으로 스튜디오 방 번호는 기억하지 마" | `exclude` | Keeps nothing of that kind of detail from now on. Older records stay. |
+| "Do not remember blue orchids", "파란 난초 기억하지 마" | neither | Erases nothing. The agent asks which one is meant. |
+
+Negation ("잊지 마"), quoted or reported speech, and questions request nothing. A target needs no ID when its words match exactly one line. Two matches ask.
+
+**What an exclusion stores.** `memory.exclusions` holds the scope alone, such as "studio room number", for every agent of that person until `release`. The core refuses a scope that holds a digit or the value the message states. While a turn is open, `talk.withheld` holds the value it may use. Read-only lookups may carry it. A call that would write a record, a file or a command with it is refused. When the turn ends, by completing, failing, stopping or crash recovery, the same transaction replaces the value with `[not kept]` in the turn's messages, tool calls, results and checks, drops its session lines and detached jobs, and deletes the value. Summaries, extraction and vectors read only ended turns or the erased text. Long results and engine working files of that turn that hold the value are removed after it. After a crash they expire with the regular sweeps, within 25 hours and 30 days.
+
+**Repeating and releasing.** A new message that states the detail is withheld in the same way, whichever agent hears it, and `remember` and extraction refuse a line that states it. Only words such as "you can remember it again" or "이제 기억해도 돼" release it. A release restores nothing, because no value was stored. An exclusion holds no value, so applying it to a restored store is safe. [#1584](https://github.com/lina-system/lina/issues/1584) owns applying it before a restored store is read.
+
+**Matching boundaries.** A sentence states an excluded detail when it holds every word of the scope, in any order, with Korean particles and closed compounds. The value is each word with a digit after the scope up to the next clause, otherwise the phrase after "is" or before "이야" or "입니다", otherwise the nearest word with a digit before it. Case and separators inside a number do not matter. For a sentence that does not name the scope, the agent passes the person's exact words as `values`. Not recognized: a number spelled in words, a translation, a part of the value ("the twelfth floor"), a value inside a picture, and a later message that paraphrases the scope without the agent calling `exclude`. The owner's own Brain files are not checked.
+
+**What the result reports.** `forget` names what is `still_kept` on its own (the source message of a forgotten line, or a line another message supports), what is `pending` (session files for up to 25 hours, backups for up to 30 days, a queued Brain purge) and what is `outside_control`.
+
 ## Reading reactions (proposal)
 
 The rules below are a design proposal for the person refiner and `remember`. They are not implemented: the current extraction request in `core/src/memory/refine/person.rs` counts the details of an accepted proposal as said by the person.

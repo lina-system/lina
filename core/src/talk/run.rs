@@ -25,6 +25,7 @@ use super::{Kind, Mode, Turn, cold, compact, end_frames, send, steer, subagent};
 use crate::events;
 use crate::goals::session;
 use crate::host::Host;
+use crate::memory::exclusion;
 use crate::memory::sources::{self, Held, Original};
 use crate::model::{self, Call, Part, Purpose, cache};
 use crate::permissions::redact;
@@ -864,6 +865,7 @@ pub async fn run(
     stop: impl Future<Output = ()>,
     finished: impl FnOnce(),
 ) -> Option<String> {
+    let began = SystemTime::now();
     let mut stop = pin!(stop);
     let started = tokio::select! {
         biased;
@@ -1098,6 +1100,16 @@ pub async fn run(
     }
     let follow_up = matches!(ended, Ended::UnansweredLimit(_));
     let hold_reply = stream.hold;
+    // Read before the turn settles, since settling erases the values.
+    let withheld = turn
+        .scoped(&services.store, async |tx| {
+            exclusion::withheld(tx, turn.id).await
+        })
+        .await
+        .unwrap_or_else(|error| {
+            crate::store::report(&error);
+            Vec::new()
+        });
     match ended {
         Ended::Completed | Ended::RoundLimit => {
             if held_commit
@@ -1205,6 +1217,22 @@ pub async fn run(
             carry(services, &turn, said, !hold_reply).await;
             let last = interrupt(services, &turn).await;
             end_frames(&frames, Frame::RunCancelled { message_id: last });
+        }
+    }
+    if !withheld.is_empty() {
+        let folders = [
+            services.home.join("tool-results"),
+            services
+                .home
+                .join(policy::ENGINE)
+                .join("sessions")
+                .join(turn.conversation.to_string()),
+        ];
+        let removed = tokio::task::spawn_blocking(move || {
+            exclusion::remove_files(folders.to_vec(), &withheld, began);
+        });
+        if let Err(error) = removed.await {
+            eprintln!("lina-core: removing the files that hold an excluded detail: {error}");
         }
     }
     services.running.ended(turn.conversation);

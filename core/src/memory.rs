@@ -5,6 +5,7 @@ pub mod ask;
 pub mod briefing;
 pub(crate) mod channel_notice;
 pub(crate) mod corrections;
+pub mod exclusion;
 pub mod expand;
 pub mod forget;
 pub mod inner;

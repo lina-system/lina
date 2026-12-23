@@ -3,7 +3,9 @@
 //! before any deletion occurs.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -12,7 +14,7 @@ use crate::memory::pages;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::records;
 
-mod korean;
+pub(super) mod korean;
 
 const ORDER_CTX: &str =
     "SELECT message_id, uid, conversation_id, turn_seq, turn_state, speaker, person_ref,
@@ -22,6 +24,11 @@ const CANDIDATE_LINES: &str = "SELECT l.line_id, l.text
     FROM memory.lines AS l
     WHERE l.agent_id IN ('*', public.lina_current_agent()) AND l.state IN ('current', 'contested')";
 
+const LINE_SOURCES: &str = "SELECT DISTINCT message_id FROM memory.line_sources WHERE line_id = $1";
+const SUPPORTED_LINES: &str =
+    "SELECT DISTINCT line_id FROM memory.line_sources WHERE message_id = $1";
+const LIVE_LINES: &str = "SELECT line_id FROM memory.lines
+    WHERE line_id = ANY($1) AND state IN ('current', 'contested') ORDER BY line_id";
 const FORGET_LINE: &str = "SELECT outcome, page_slug, page_path, in_file, page_id, line_text FROM memory.forget_line($1, $2, $3, $4)";
 const FORGET_SOURCE: &str = "SELECT outcome, affected_pages FROM memory.forget_source($1, $2, $3)";
 const FORGET_SPAN: &str = "SELECT outcome, affected_pages FROM memory.forget_span($1, $2, $3)";
@@ -148,6 +155,30 @@ const STOPWORDS: &[&str] = &[
     "note",
 ];
 
+const NOT_KEPT: &[&str] = &[
+    "do not keep",
+    "don't keep",
+    "dont keep",
+    "do not remember",
+    "don't remember",
+    "dont remember",
+    "do not save",
+    "don't save",
+    "dont save",
+    "do not store",
+    "don't store",
+    "dont store",
+    "stop keeping",
+    "stop remembering",
+];
+
+pub(super) const UNCLEAR: &str = "Nothing was erased. Ask whether to delete what is already kept, or only to stop keeping it from now on (the exclude tool).";
+pub(super) const OUTSIDE_CONTROL: &str = "Text already sent to a model provider, another person or another app is outside LINA's control.";
+const BACKUPS: &str = "A backup made before now holds a copy until it expires, at most 30 days.";
+const SESSION_FILES: &str =
+    "Working files of the engine's session may hold a copy for at most 25 hours.";
+const BRAIN_HISTORY: &str = "The Brain repository still holds a copy; its purge is queued.";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     Item,
@@ -249,15 +280,15 @@ impl TargetRef {
 }
 
 #[derive(Debug)]
-struct Order {
-    message_id: i64,
+pub(super) struct Order {
+    pub(super) message_id: i64,
     uid: String,
     turn_state: String,
     speaker: String,
-    person_ref: String,
-    content: String,
+    pub(super) person_ref: String,
+    pub(super) content: String,
     has_own_text: bool,
-    prev_msg_uid: Option<String>,
+    pub(super) prev_msg_uid: Option<String>,
     prev_msg_count: i32,
 }
 
@@ -267,6 +298,14 @@ pub struct Outcome {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub already_forgotten: Vec<String>,
     pub reason: &'static str,
+    /// Managed records that still hold the detail on their own: a forgotten line's source message, or a line another
+    /// source of a forgotten message supports.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub still_kept: Vec<String>,
+    /// Copies out of every reader's reach that a later cleanup erases.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<&'static str>,
+    pub outside_control: &'static str,
 }
 
 #[derive(Debug)]
@@ -277,7 +316,7 @@ pub enum ForgetError {
 }
 
 impl ForgetError {
-    fn refuse(message: impl Into<String>, clarify: bool) -> Self {
+    pub(super) fn refuse(message: impl Into<String>, clarify: bool) -> Self {
         Self::Refused {
             message: message.into(),
             clarify,
@@ -360,7 +399,7 @@ pub async fn run(
         })
         .await;
 
-    let outcome = match (res, refusal) {
+    let mut outcome = match (res, refusal) {
         (_, Some(err)) => return Err(err),
         (Ok(Some(out)), None) => out,
         (Ok(None), None) => {
@@ -377,6 +416,12 @@ pub async fn run(
                     "brain repository cleanup is pending retry: {error}"
                 ))
             })?;
+    }
+    if !outcome.forgotten.is_empty() {
+        outcome.pending = vec![SESSION_FILES, BACKUPS];
+        if pages::has_pending_repo_purge(store).await? {
+            outcome.pending.push(BRAIN_HISTORY);
+        }
     }
 
     Ok(outcome)
@@ -424,6 +469,14 @@ async fn run_tx(
         TargetRef::Source(_) | TargetRef::Rule(_) | TargetRef::Style(_) => 2,
         TargetRef::Message(_) | TargetRef::Page(_) | TargetRef::Channel(_) => 3,
     });
+    let (mut sources, mut supported) = (Vec::new(), Vec::new());
+    for target in refs {
+        match target {
+            TargetRef::Line(id) => sources.extend(line_sources(tx, *id).await?),
+            TargetRef::Message(uid) => supported.extend(supported_lines(tx, uid).await?),
+            _ => {}
+        }
+    }
     let mut removed = vec![false; refs.len()];
     let include_history = scope == Scope::PageAndHistory;
     let message = &order.message_id;
@@ -541,14 +594,42 @@ async fn run_tx(
         .await?;
     }
 
+    let mut still_kept: Vec<String> = records::live_uids(tx, &sources)
+        .await?
+        .into_iter()
+        .map(|uid| format!("msg:{uid}"))
+        .collect();
+    let lines = tx.query(LIVE_LINES, &[&supported]).await?;
+    still_kept.extend(
+        lines
+            .iter()
+            .map(|row| format!("line:{}", row.get::<_, i64>(0))),
+    );
+
     Ok(Outcome {
         forgotten,
         already_forgotten,
         reason: "forgotten",
+        still_kept,
+        pending: Vec::new(),
+        outside_control: OUTSIDE_CONTROL,
     })
 }
 
-async fn load_order(tx: &Transaction<'_>, turn: Uuid) -> Result<Order, ForgetError> {
+async fn line_sources(tx: &Transaction<'_>, line: i64) -> Result<Vec<i64>, StoreError> {
+    let rows = tx.query(LINE_SOURCES, &[&line]).await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+async fn supported_lines(tx: &Transaction<'_>, uid: &str) -> Result<Vec<i64>, StoreError> {
+    let Some(message) = records::message_id(tx, uid).await? else {
+        return Ok(Vec::new());
+    };
+    let rows = tx.query(SUPPORTED_LINES, &[&message]).await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+pub(super) async fn load_order(tx: &Transaction<'_>, turn: Uuid) -> Result<Order, ForgetError> {
     let Some(row) = tx.query_opt(ORDER_CTX, &[&turn]).await? else {
         return Err(ForgetError::refuse(
             "this turn holds no live message from the person to authorize forgetting",
@@ -568,7 +649,8 @@ async fn load_order(tx: &Transaction<'_>, turn: Uuid) -> Result<Order, ForgetErr
     })
 }
 
-fn validate_order(order: &Order, refs: &[TargetRef], scope: Scope) -> Result<(), ForgetError> {
+/// Whether the turn is open and answers the person's own words.
+pub(super) fn validate_speaker(order: &Order) -> Result<(), ForgetError> {
     if order.turn_state != "running" {
         return Err(ForgetError::refuse(
             "stale turn: forgetting requires the person's current active turn",
@@ -581,11 +663,20 @@ fn validate_order(order: &Order, refs: &[TargetRef], scope: Scope) -> Result<(),
             false,
         ));
     }
-    if !has_forget_intent(&order.content) {
-        return Err(ForgetError::refuse(
-            "the person's message does not request forgetting or deleting anything",
-            false,
-        ));
+    Ok(())
+}
+
+fn validate_order(order: &Order, refs: &[TargetRef], scope: Scope) -> Result<(), ForgetError> {
+    validate_speaker(order)?;
+    match request(&order.content) {
+        Request::Forget => {}
+        Request::Unclear => return Err(ForgetError::refuse(UNCLEAR, true)),
+        Request::None => {
+            return Err(ForgetError::refuse(
+                "the person's message does not request forgetting or deleting anything",
+                false,
+            ));
+        }
     }
     if scope == Scope::Item && asks_history(&order.content) {
         return Err(ForgetError::refuse(
@@ -647,16 +738,16 @@ async fn authorize_target(
         .trim_end_matches(['.', '!'])
         .to_ascii_lowercase();
     let exact = |word: &str, term: &str| word == term;
-    let (may_mean, surely_means): (Means, Means) = if korean::object(&lower).is_some() {
+    let (may_mean, surely_means): (Means, Means) = if korean::command(&lower).is_some() {
         (korean::may_mean, korean::surely_means)
     } else {
         (exact, exact)
     };
-    let (terms, previous, elsewhere) = match korean::object(&lower) {
-        Some(object) => (
-            korean::terms(object),
-            korean::is_previous_message(object),
-            korean::asks_source_or_page(object),
+    let (terms, previous, elsewhere) = match korean::command(&lower) {
+        Some(command) => (
+            korean::terms(command.object),
+            korean::is_previous_message(command.object),
+            korean::asks_source_or_page(command.object),
         ),
         None => (
             significant_terms(&lower),
@@ -715,7 +806,7 @@ async fn authorize_target(
 }
 
 fn explicit_refs(text: &str) -> BTreeSet<TargetRef> {
-    let in_korean = korean::object(text.trim().trim_end_matches(['.', '!'])).is_some();
+    let in_korean = korean::command(text.trim().trim_end_matches(['.', '!'])).is_some();
     let mut found = BTreeSet::new();
     for raw in text.split_whitespace() {
         let token = raw
@@ -733,7 +824,26 @@ fn explicit_refs(text: &str) -> BTreeSet<TargetRef> {
     found
 }
 
-fn has_forget_intent(text: &str) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Request {
+    Forget,
+    /// "Do not remember blue orchids": it may mean the past record, future keeping, or both.
+    Unclear,
+    None,
+}
+
+/// Whether the words speak of what comes later rather than of what is already kept.
+pub(super) fn from_now_on(lower: &str) -> bool {
+    static LATER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"\b(?:from now on|in (?:the )?future|going forward|again|any ?more|after this|next time|never)\b|앞으로|이제부터|지금부터|다음부터|향후|다시는|더\s*이상",
+        )
+        .unwrap()
+    });
+    LATER.is_match(lower)
+}
+
+fn request(text: &str) -> Request {
     let lower = text
         .trim()
         .trim_end_matches(['.', '!'])
@@ -747,60 +857,71 @@ fn has_forget_intent(text: &str) -> bool {
             )
         })
     {
-        return false;
+        return Request::None;
     }
-    if korean::object(lower).is_some() {
-        return korean::is_clear(lower, !explicit_refs(lower).is_empty());
-    }
-    let negated = [
-        "do not forget",
-        "don't forget",
-        "dont forget",
-        "never forget",
-        "do not delete",
-        "don't delete",
-        "dont delete",
-        "do not remove",
-        "don't remove",
-        "dont remove",
-        "do not erase",
-        "don't erase",
-        "dont erase",
-    ];
-    if negated.iter().any(|p| lower.contains(p)) {
-        return false;
-    }
-    let phrases = [
-        "do not keep",
-        "don't keep",
-        "dont keep",
-        "do not remember",
-        "don't remember",
-        "dont remember",
-        "do not save",
-        "don't save",
-        "dont save",
-        "do not store",
-        "don't store",
-        "dont store",
-        "stop keeping",
-        "stop remembering",
-        "take out",
-        "wipe out",
-        "get rid of",
-    ];
-    let verbs = [
-        "forget", "delete", "remove", "erase", "purge", "wipe", "scrub", "withdraw", "drop",
-        "clear",
-    ];
-    let Some(object) = phrases
-        .iter()
-        .chain(&verbs)
-        .find_map(|verb| lower.strip_prefix(verb)?.strip_prefix(' '))
-    else {
-        return false;
+    let (clear, explicit, not_kept) = if let Some(command) = korean::command(lower) {
+        let explicit = !explicit_refs(lower).is_empty();
+        (
+            korean::is_clear(lower, explicit),
+            explicit,
+            command.not_kept && !korean::is_previous_message(command.object),
+        )
+    } else {
+        let negated = [
+            "do not forget",
+            "don't forget",
+            "dont forget",
+            "never forget",
+            "do not delete",
+            "don't delete",
+            "dont delete",
+            "do not remove",
+            "don't remove",
+            "dont remove",
+            "do not erase",
+            "don't erase",
+            "dont erase",
+        ];
+        if negated.iter().any(|p| lower.contains(p)) {
+            return Request::None;
+        }
+        let removals = [
+            "take out",
+            "wipe out",
+            "get rid of",
+            "forget",
+            "delete",
+            "remove",
+            "erase",
+            "purge",
+            "wipe",
+            "scrub",
+            "withdraw",
+            "drop",
+            "clear",
+        ];
+        let object_of = |verbs: &[&str]| {
+            verbs
+                .iter()
+                .find_map(|verb| Some(lower.strip_prefix(verb)?.strip_prefix(' ')?.to_owned()))
+        };
+        let kept = object_of(NOT_KEPT);
+        let not_kept = kept.is_some() && !is_deictic(lower);
+        let Some(object) = kept.or_else(|| object_of(&removals)) else {
+            return Request::None;
+        };
+        let explicit = !explicit_refs(&object).is_empty();
+        (is_clear(&object, explicit), explicit, not_kept)
     };
-    if explicit_refs(object).is_empty() {
+    match (clear, explicit) {
+        (false, _) => Request::None,
+        (true, false) if not_kept || from_now_on(lower) => Request::Unclear,
+        (true, _) => Request::Forget,
+    }
+}
+
+fn is_clear(object: &str, explicit: bool) -> bool {
+    if !explicit {
         return !object.contains([':', ',', '.', '!'])
             && !object.trim().is_empty()
             && !object
@@ -819,8 +940,8 @@ fn has_forget_intent(text: &str) -> bool {
 fn asks_history(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let lower = lower.trim().trim_end_matches(['.', '!']);
-    if let Some(object) = korean::object(lower) {
-        return korean::asks_history(object);
+    if let Some(command) = korean::command(lower) {
+        return korean::asks_history(command.object);
     }
     [
         " and its history",
@@ -857,29 +978,22 @@ fn asks_page(lower: &str) -> bool {
 
 fn is_deictic(lower: &str) -> bool {
     let lower = lower.strip_prefix("please ").unwrap_or(lower);
-    [
-        "do not keep",
-        "don't keep",
-        "dont keep",
-        "forget",
-        "delete",
-        "remove",
-        "erase",
-    ]
-    .iter()
-    .filter_map(|verb| lower.strip_prefix(verb)?.strip_prefix(' '))
-    .any(|object| {
-        matches!(
-            object,
-            "this"
-                | "what i just said"
-                | "that last message"
-                | "the last message"
-                | "my last message"
-                | "this message"
-                | "that message"
-        )
-    })
+    NOT_KEPT
+        .iter()
+        .chain(&["forget", "delete", "remove", "erase"])
+        .filter_map(|verb| lower.strip_prefix(verb)?.strip_prefix(' '))
+        .any(|object| {
+            matches!(
+                object,
+                "this"
+                    | "what i just said"
+                    | "that last message"
+                    | "the last message"
+                    | "my last message"
+                    | "this message"
+                    | "that message"
+            )
+        })
 }
 
 fn style_match_text(line: &crate::memory::style::StyleLine) -> String {
@@ -916,15 +1030,27 @@ mod tests {
 
     #[test]
     fn intent_accepts_clear_forget_and_rejects_reads_and_negations() {
-        assert!(has_forget_intent("Forget line:12"));
-        assert!(has_forget_intent("Do not keep this."));
-        assert!(has_forget_intent(
-            "Please delete page:notes and its history."
-        ));
-        assert!(!has_forget_intent("Show me line:12"));
-        assert!(!has_forget_intent("What did I say about bees?"));
-        assert!(!has_forget_intent("Do not forget my dentist appointment."));
-        assert!(!has_forget_intent("Keep line:12 in memory."));
+        for (text, wanted) in [
+            ("Forget line:12", Request::Forget),
+            ("Do not keep this.", Request::Forget),
+            ("Do not remember what I just said.", Request::Forget),
+            ("Please delete page:notes and its history.", Request::Forget),
+            ("Forget blue orchids.", Request::Forget),
+            ("파란 난초 잊어줘", Request::Forget),
+            ("방금 말한 거 기억하지 마", Request::Forget),
+            ("line:12 기억하지 마", Request::Forget),
+            ("Do not remember blue orchids.", Request::Unclear),
+            ("Forget blue orchids from now on.", Request::Unclear),
+            ("파란 난초 기억하지 마", Request::Unclear),
+            ("앞으로 파란 난초 잊어줘", Request::Unclear),
+            ("Show me line:12", Request::None),
+            ("What did I say about bees?", Request::None),
+            ("Do not forget my dentist appointment.", Request::None),
+            ("Keep line:12 in memory.", Request::None),
+            ("파란 난초 잊지 마", Request::None),
+        ] {
+            assert_eq!(request(text), wanted, "{text}");
+        }
     }
 
     #[test]
@@ -940,7 +1066,7 @@ mod tests {
                 BTreeSet::from([TargetRef::Page(page.into())]),
                 "{text}"
             );
-            assert!(has_forget_intent(text), "{text}");
+            assert_eq!(request(text), Request::Forget, "{text}");
         }
     }
 

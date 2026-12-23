@@ -20,6 +20,8 @@ use super::{
 mod agent_skill;
 #[path = "turn/approval_check.rs"]
 mod approval_check;
+#[path = "turn/exclusions.rs"]
+mod exclusions;
 #[path = "turn/figure_checks.rs"]
 mod figure_checks;
 #[path = "turn/learned_findings.rs"]
@@ -409,6 +411,7 @@ fn arguments(tool: &str) -> Value {
             json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "The room is free on Monday."})
         }
         "day_start" => json!({"hour": 6}),
+        "exclude" => json!({"action": "list"}),
         "expand" => json!({"ref": "sum:999999999"}),
         "forget" => json!({"refs": ["line:1"]}),
         "goal_open" => {
