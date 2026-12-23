@@ -3,6 +3,7 @@ import { useService } from "../data/use-service";
 import { linkClick } from "../router";
 import { SettingRow } from "./settings-parts";
 import { SearchIcon } from "../ui/icons";
+import { NoMatch } from "../ui/no-match";
 import { AgentMark, agentName, Disclosure, useApp } from "../ui/parts";
 import { SCENARIO_WORD as S, SEP, W } from "../../../client/src/words";
 import "./scenarios.css";
@@ -27,17 +28,17 @@ export function ScenarioCatalog() {
   const { store } = useApp();
   const result = useService(store.source.readScenarios);
   const [query, setQuery] = useState("");
-  const all = result?.kind === "data" ? result.data : [], words = query.trim();
-  const entries = all.filter(item => [item.name, ...item.inputs].join(" ").includes(words));
-  return <div class="scenario-catalog" data-testid="screen-scenarios">
+  const all = result?.kind === "data" ? result.data : [], words = query.trim().toLowerCase();
+  const entries = all.filter(item => [item.name, ...item.inputs].join(" ").toLowerCase().includes(words));
+  return <div class="scenario-catalog" data-testid="screen-scenarios" data-search>
     {!result && <p class="scenario-loading" role="status">{W.loading}</p>}
     {result?.kind === "unbuilt" && <EmptyCard title={W.empty} />}
     {all.length > 0 && <input type="search" aria-label={S.search} placeholder={S.search}
       value={query} onInput={event => setQuery(event.currentTarget.value)} />}
     {result?.kind === "data" && !words && !all.some(item => item.mine) && <EmptyCard title={S.none} />}
-    {words && !entries.length && <p class="empty scenario-empty">
-      <span class="scenario-mark" aria-hidden="true"><SearchIcon /></span>{W.searchNone}
-    </p>}
+    {words && !entries.length && <div class="empty scenario-empty">
+      <span class="scenario-mark" aria-hidden="true"><SearchIcon /></span><NoMatch onClear={() => setQuery("")} />
+    </div>}
     {[true, false].map(mine => {
       const group = entries.filter(item => item.mine === mine);
       return group.length ? <section key={String(mine)}>

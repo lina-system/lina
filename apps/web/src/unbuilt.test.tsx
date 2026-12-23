@@ -200,8 +200,14 @@ test("the catalog lists only returned scenarios and tells loading, none saved an
   fireEvent.input(screen.getByRole("searchbox", { name: S.search }), { target: { value: " 영수증 " } });
   expect(rows()).toHaveLength(1);
   expect(screen.queryByText(S.none)).toBeNull();
+  fireEvent.input(screen.getByRole("searchbox"), { target: { value: "CSV" } });
+  expect(rows().map(([address]) => address)).toEqual(["#/scenarios/a%2Fb"]);
   fireEvent.input(screen.getByRole("searchbox"), { target: { value: "없는 이름" } });
-  expect(catalog.textContent).toBe(W.searchNone);
+  expect(catalog.textContent).toBe(W.searchNone + W.searchClear);
+  expect(screen.getByRole("status").textContent).toBe(W.searchNone);
+  fireEvent.click(screen.getByRole("button", { name: W.searchClear }));
+  expect(rows()).toHaveLength(2);
+  expect(document.activeElement).toBe(screen.getByRole("searchbox"));
   screen.unmount();
 
   read.mockResolvedValue({ kind: "data", data: [...official, { id: "mine", name: "저녁 일정", mine: true, inputs: ["취재 일정"] }] });

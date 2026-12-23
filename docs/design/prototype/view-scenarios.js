@@ -83,7 +83,7 @@ function gallery() {
     [true, false]
       .map((mine) => {
         const entries = recipes.filter(
-          (r) => !!r.mine === mine && (r.name + ' ' + r.input + ' ' + r.description).includes(query),
+          (r) => !!r.mine === mine && (r.name + ' ' + r.input + ' ' + r.description).toLowerCase().includes(query.trim().toLowerCase()),
         )
         if (entries.length)
           return `<section class="scenario-group"><h3>${mine ? '내 시나리오' : '공식'}<small>${entries.length}</small></h3><ul class="scenario-list">${entries.map(scenarioRow).join('')}</ul></section>`
@@ -91,9 +91,15 @@ function gallery() {
           ? `<p class="scenario-empty framed"><span class="scenario-mark">${icon('scenario')}</span>저장한 시나리오 없음</p>`
           : ''
       })
-      .join('') || `<p class="scenario-empty"><span class="scenario-mark">${icon('search')}</span>결과 없음</p>`
+      .join('') || `<p class="scenario-empty"><span class="scenario-mark">${icon('search')}</span>결과 없음<button type="button" id="recipeClear">검색어 지우기</button></p>`
   )
 }
+document.addEventListener('click', ({ target }) => {
+  if (target.id !== 'recipeClear') return
+  query = $('#recipeSearch').value = ''
+  $('#gallery').innerHTML = gallery()
+  $('#recipeSearch').focus()
+})
 function scenarios(id) {
   if (id == null)
     return `<div class="page scenario"><div class="searchbox">${icon('search')}<input id="recipeSearch" placeholder="시나리오 검색" value="${esc(query)}"></div><div id="gallery">${gallery()}</div></div>`

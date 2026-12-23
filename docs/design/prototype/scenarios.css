@@ -113,6 +113,15 @@ li + li > .scenario-row {
   background: var(--card-raised);
   box-shadow: var(--card-shadow);
 }
+.scenario-empty button {
+  padding-inline: 16px;
+  border: 1px solid var(--edge);
+  background: var(--card-raised);
+  color: var(--label);
+}
+.scenario-empty button:hover {
+  background: var(--hover);
+}
 .scenario-mark {
   display: grid;
   place-items: center;

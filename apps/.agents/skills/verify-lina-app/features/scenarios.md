@@ -11,8 +11,8 @@ The scenario catalog lists saved and official scenarios and opens one scenario's
 ## Intended behavior
 
 - The catalog is `#/scenarios`. While the read is open it says `불러오는 중`. Without a service it says `없음` and shows no search field, no row and no example.
-- The empty state is one raised card with an icon and a centered title. From 900 px wide it fills a centered 520 px column, and Back and the page title stand at the left edge of the page. On a phone it fills the page column.
-- When a service returns scenarios, `내 시나리오` comes before `공식`. Each heading carries its count, and each row shows the name, the inputs on one line and a chevron. With no saved scenario the card says `저장한 시나리오 없음` above the official list. A search with no match says `결과 없음` under a search icon, without a card.
+- The empty state is one raised card with an icon and a centered title. From 900 px wide it fills a centered 520 px column, and Back and the page title stand at the left edge of the page. Beside an open item, and on a phone, it fills its column.
+- When a service returns scenarios, `내 시나리오` comes before `공식`. Each heading carries its count, and each row shows the name, the inputs on one line and a chevron. With no saved scenario the card says `저장한 시나리오 없음` above the official list. Search ignores letter case. With no match it says `결과 없음` under a search icon, without a card, and `검색어 지우기` brings the rows back and returns to the field.
 - One scenario is `#/scenarios/<id>`. Without a service it says `없음` and `대화로 시작` stays off.
 - Back from the catalog opens `나`. Back from a scenario opens the catalog.
 
