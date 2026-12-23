@@ -847,13 +847,13 @@ async fn a_finding_whose_wake_is_cut_off_by_a_restart_wakes_once_more() {
     let owner = owner_client(&db).await;
     let agent = AgentId::new("alpha");
     let idle = idle_conversation(&owner, &agent).await;
-    let never = stand_in.home.join("never");
-    // The refused request shows that the core has read the opening line before it.
+    // The refused request shows that the core has read the opening line before it. No stop comes, so the engine waits
+    // until the core is gone.
     stand_in.next(&[
         opening_line(),
         json!({"type": "detach_task", "id": "d1", "call": "c1", "label": "x", "task": "x", "context": ""}),
         json!({"type": "wait", "for": "detach_accepted"}),
-        json!({"type": "wait", "file": never.to_str().unwrap()}),
+        json!({"type": "wait", "for": "stop"}),
     ]);
     let job = found(&store, &agent, idle, "c1").await;
     wait_until("the wake reads its opening line", async || {
