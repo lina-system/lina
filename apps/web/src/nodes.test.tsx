@@ -48,6 +48,10 @@ describe("nodes screen", () => {
       await view.findByTestId("screen-nodes");
       expect(window.location.hash).toBe("#/settings/device");
       expect(view.getByTestId("nav-settings").getAttribute("aria-current")).toBe("page");
+      if (wide) {
+        expect(view.getByTestId("settings-menu").querySelector("[aria-current=page]")?.textContent).toBe(W.nodes);
+        expect(view.queryByTestId("back")).toBeNull();
+      }
       await act(async () => cleanup());
     }
   });
@@ -142,7 +146,7 @@ describe("change a node from its page", () => {
     typeName(view, "모래톱/둘");
     fireEvent.click(view.getByTestId("node-save"));
     await waitFor(() => expect(view.getByTestId("node-name").textContent).toContain("모래톱/둘"));
-    expect([view.getAllByTestId("node-name"), view.getByTestId("device-page").querySelector(".detail-title")?.textContent]).toEqual([[expect.anything()], "모래톱/둘"]);
+    expect([view.getAllByTestId("node-name"), view.getByTestId("screen-title").textContent]).toEqual([[expect.anything()], "모래톱/둘"]);
   });
 
   test.each(["모래톱/", "/둘//셋"])("a new name %s keeps its slashes in the address, the page and the list's link", async (name) => {
@@ -151,7 +155,7 @@ describe("change a node from its page", () => {
     typeName(view, name);
     fireEvent.click(view.getByTestId("node-save"));
     await waitFor(() => expect(window.location.hash).toBe(device(name)));
-    await waitFor(() => expect(view.getByTestId("device-page").querySelector(".detail-title")?.textContent).toBe(name));
+    await waitFor(() => expect(view.getByTestId("screen-title").textContent).toBe(name));
     expect(view.getByTestId("node-name").textContent).toContain(name);
     await act(async () => { window.location.hash = "#/nodes"; });
     await waitFor(() => expect(view.getAllByTestId("node-row").flatMap((r) => [...r.querySelectorAll("a")].map((a) => a.getAttribute("href")))).toContain(device(name)));

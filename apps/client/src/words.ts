@@ -166,7 +166,7 @@ export const W = {
   nodePressure: { ok: "사용 가능", backpressure: "배정 대기", drain: "배정 중단" }, nodeDisk: "디스크 공간 확인 필요",
   nodes: "노드", nodeJoin: "노드 추가", nodeName: "노드 이름", nodeInvite: "코드 받기", nodeWaiting: "참여 대기", nodeJoined: "참여함",
   nodeValid: (time: string) => `${time} 동안 유효`, toolFailed: (tool: string, why: string) => `${tool} ${why}`,
-  osWord: { linux: "리눅스", macos: "macOS" } as Readonly<Record<string, string>>, cpuCount: (n: number) => `프로세서 ${n}개`, memoryGb: (n: number) => `메모리 ${n} GB`, gpuCount: (n: number) => `GPU ${n}개`,
+  osWord: { linux: "리눅스", macos: "macOS" } as Readonly<Record<string, string>>, cpuWord: "프로세서", memoryWord: "메모리", gpuWord: "GPU", cpuCount: (n: number) => `프로세서 ${n}개`, memoryGb: (n: number) => `메모리 ${n} GB`, gpuCount: (n: number) => `GPU ${n}개`,
   errNodeName: "이름이 올바르지 않음", errNodeExists: "이미 참여한 이름", errNoKeeper: "맡을 에이전트 없음",
   nodesEmpty: "노드 없음", nodeKeeper: "맡은 에이전트", nodeToken: "토큰", renew: "교체", takeOut: "제거", nodeRenew: "토큰 교체", nodeRemove: "노드 제거", errNameTaken: "이미 있는 이름", errNoAgent: "없는 에이전트",
   connected: "연결됨", statusOnly: "상태만 보기", concurrency: "동시 작업",

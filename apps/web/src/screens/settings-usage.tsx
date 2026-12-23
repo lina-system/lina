@@ -2,7 +2,10 @@ import type { Routes } from "../../../client/src/api/client";
 import { agentName, useApp } from "../ui/parts";
 import { usageWords as U } from "../../../client/src/usage-words";
 import { W } from "../../../client/src/words";
+import { SETTINGS_WORD as S } from "../../../client/src/settings-words";
 import { Group, SettingRow } from "./settings-parts";
+import { EmptyCard, Stats } from "./settings/parts";
+import { ChartIcon, PlugIcon } from "../ui/icons";
 import "./settings-usage.css";
 
 type Sums = Routes["agentUsage"]["total"];
@@ -32,25 +35,29 @@ function UsageRow({ name, sums, testid }: { name: string; sums: Sums; testid: st
 const missing = (status: string) => status === "pending" ? W.loading : W.readFailed();
 
 export function SettingsUsage() {
-  const { model, store } = useApp(), status = store.status("agentUsage");
+  const { model, store, wide } = useApp(), status = store.status("agentUsage");
   const usage = status === "ok" ? store.get("agentUsage") : undefined, other = usage?.noAgent;
+  if (!usage) return <Group title={U.title} testid="settings-usage"><SettingRow title={missing(status)} /></Group>;
+  const rows = [
+    ...usage.agents.map((row) => <UsageRow key={row.agent} testid="usage-agent" name={agentName(model, row.agent) || W.talkUnknownAgent} sums={row} />),
+    ...(other && periods.some((p) => other[p] || other.unmeasured[p] || other.failed[p]) ? [<UsageRow key="" testid="usage-unassigned" name={W.lensNoAgent} sums={other} />] : []),
+  ];
+  if (!wide) return <Group title={U.title} testid="settings-usage"><UsageRow testid="usage-total" name={U.total} sums={usage.total} />{rows}</Group>;
   return (
-    <Group title={U.title} testid="settings-usage">
-      {usage ? <>
-        <UsageRow testid="usage-total" name={U.total} sums={usage.total} />
-        {usage.agents.map((row) => <UsageRow key={row.agent} testid="usage-agent" name={agentName(model, row.agent) || W.talkUnknownAgent} sums={row} />)}
-        {other && periods.some((p) => other[p] || other.unmeasured[p] || other.failed[p]) &&
-          <UsageRow testid="usage-unassigned" name={W.lensNoAgent} sums={other} />}
-      </> : <SettingRow title={missing(status)} />}
-    </Group>
+    <div data-testid="settings-usage">
+      <Stats testid="usage-total" rows={periods.map((period) => ({ name: U[period], value: usage.total[period], unit: S.unit.token, note: U.calls(usage.total.unmeasured[period], usage.total.failed[period]) || undefined }))} />
+      {periods.every((period) => !usage.total[period] && !usage.total.unmeasured[period] && !usage.total.failed[period]) && <section class="settings-group settings-card"><EmptyCard icon={<ChartIcon />} title={S.noTokens} testid="usage-empty" /></section>}
+      {rows.length > 0 && <Group title={W.agents}>{rows}</Group>}
+    </div>
   );
 }
 
 export function Connections() {
-  const { store } = useApp(), status = store.status("connections");
+  const { store, wide } = useApp(), status = store.status("connections");
   const connections = status === "ok" ? store.get("connections")?.connections : undefined;
+  if (wide && connections?.length === 0) return <section class="settings-group" data-testid="settings-connections"><h2 class="settings-head"><span>{S.services}</span></h2><div class="settings-card"><EmptyCard icon={<PlugIcon />} title={S.noServices} /></div></section>;
   return (
-    <Group label={U.connections} testid="settings-connections">
+    <Group title={wide ? S.services : undefined} label={U.connections} testid="settings-connections">
       {!connections ? <SettingRow title={missing(status)} /> : connections.length === 0 ? <SettingRow title={W.empty} />
         : connections.map(({ name, ok }) => <SettingRow key={name} title={name} value={ok ? W.connected : W.needsCheck} valueTone={ok ? undefined : "is-red"} testid="connection" />)}
     </Group>

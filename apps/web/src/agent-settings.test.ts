@@ -18,7 +18,7 @@ test("an owner sends only changed fields, retains a refused edit, and sees the r
   const panel = within(await app.findByTestId("side-panel"));
   await panel.findByText("아직 관계 기록이 없어요.");
   expect(panel.queryByText("취향")).toBeNull();
-  expect(Array.from(app.getByTestId("side-panel").querySelectorAll<HTMLInputElement | HTMLSelectElement>("input:not([type=radio], [type=color]), select"), (field) => field.name)).toEqual(["display_name", "specialty", "model", "reasoning_effort", "timezone"]);
+  expect(Array.from(app.getByTestId("side-panel").querySelectorAll<HTMLInputElement | HTMLSelectElement>("input:not([type=radio], [type=color]), select"), (field) => field.name)).toEqual(["display_name", "specialty", "model", "timezone", "reasoning_effort"]);
   const name = panel.getByLabelText("이름"), color = panel.getByLabelText<HTMLInputElement>("다른 색"), save = panel.getByRole("button", { name: "저장" });
   const held = app.getByTestId("agent-talk-name").textContent;
   fireEvent.input(name, { target: { value: " " } });

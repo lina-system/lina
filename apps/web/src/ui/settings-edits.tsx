@@ -1,10 +1,10 @@
 import { createContext } from "preact";
 import { useMemo, useState } from "preact/hooks";
-import type { DndState, DndStatus, Settings, SettingsPatch, SettingsView, SettingsWritten } from "../../../client/src/api/client";
+import type { DndState, DndStatus, Settings, SettingsChange, SettingsPatch, SettingsView, SettingsWritten } from "../../../client/src/api/client";
 import { SETTINGS_REVISED } from "../../../client/src/data/live";
 import type { WriteResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
-import { mergePatch } from "../../../client/src/model/settings";
+import { diffSettings, mergePatch } from "../../../client/src/model/settings";
 import { W } from "../../../client/src/words";
 import type { Actions } from "./actions";
 import { needContext } from "./parts";
@@ -15,7 +15,11 @@ export const settingsError = (result: Extract<WriteResult<unknown>, { ok: false 
 
 interface Edit { readonly id: number; readonly key: string; readonly patch: SettingsPatch; }
 
+/** Changes that lost to another window's save, kept until the person saves them again or takes what is saved. */
+export interface HeldEdits { readonly mine: readonly SettingsChange[]; readonly elsewhere: readonly SettingsChange[]; }
+
 export class SettingsEdits {
+  private lost: { readonly edits: readonly Edit[]; readonly before: Settings } | null = null;
   private edits: Edit[] = [];
   private readonly errors = new Map<string, string>();
   private sending: Promise<void> = Promise.resolve();
@@ -24,6 +28,7 @@ export class SettingsEdits {
   private rolling = false;
   private savingDnd = false;
   private basis: string | null = null;
+  private basisSettings: Settings = {};
   private pending = 0;
   version = 0;
 
@@ -62,28 +67,44 @@ export class SettingsEdits {
   }
   get rollingBack() { return this.rolling; }
 
+  get held(): HeldEdits | null {
+    const saved = this.view?.settings;
+    if (!this.lost || !saved) return null;
+    const mine = diffSettings(saved, this.lost.edits.reduce<Settings>((s, e) => mergePatch(s, e.patch), saved));
+    return mine.length ? { mine, elsewhere: diffSettings(this.lost.before, saved) } : null;
+  }
+  saveHeld(): void {
+    const edits = this.lost?.edits ?? [];
+    this.dropHeld();
+    for (const { key, patch } of edits) this.change(key, patch);
+  }
+  dropHeld(): void { this.lost = null; this.notify(); }
+
   settings(): Settings { return this.edits.reduce<Settings>((s, e) => mergePatch(s, e.patch), this.view?.settings ?? {}); }
   error(key: string) { return this.errors.get(key); }
+  dismiss(key: string): void { this.errors.delete(key); this.notify(); }
 
   change(key: string, patch: SettingsPatch): void {
     if (!this.writable) return;
     const edit: Edit = { id: this.nextId++, key, patch };
+    if (this.lost) { const edits = this.lost.edits.filter((each) => each.key !== key); this.lost = edits.length ? { ...this.lost, edits } : null; }
     this.edits.push(edit); this.errors.delete(key); this.notify();
     void this.inTurn(key, (rev) => this.store.write((s) => s.patchSettings(patch, rev), { refresh: false }), () => {
       this.edits = this.edits.filter((e) => e.id !== edit.id);
+      this.basisSettings = mergePatch(this.basisSettings, patch);
     });
   }
 
   rollback(): Promise<void> {
     if (!this.writable || this.rolling) return Promise.resolve();
     this.rolling = true; this.errors.delete(ROLLBACK_KEY); this.notify();
-    return this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => {}).then(() => {
+    return this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => { this.basisSettings = this.view?.settings ?? {}; }).then(() => {
       this.rolling = false; this.notify();
     });
   }
 
   private inTurn(key: string, send: (revision: string) => Promise<WriteResult<SettingsWritten>>, sent: () => void): Promise<void> {
-    if (this.pending++ === 0) this.basis = this.view?.revision.id ?? null;
+    if (this.pending++ === 0) { this.basis = this.view?.revision.id ?? null; this.basisSettings = this.view?.settings ?? {}; }
     const generation = this.generation;
     const run = async () => {
       try {
@@ -104,7 +125,13 @@ export class SettingsEdits {
   }
 
   private async dropQueued(): Promise<void> { this.generation += 1; this.edits = []; await this.store.invalidate(SETTINGS_REVISED); }
-  private async stale(): Promise<void> { await this.dropQueued(); this.actions.note(W.settingsStale); }
+  private async stale(): Promise<void> {
+    const lost = this.edits.length ? { edits: [...(this.lost?.edits ?? []), ...this.edits], before: this.lost?.before ?? this.basisSettings } : this.lost;
+    await this.dropQueued();
+    // Shown only once the saved copy is read again: saving it earlier would lose to the same revision a second time.
+    this.lost = lost;
+    this.actions.note(W.settingsStale);
+  }
   private notify(): void { this.version += 1; this.onChange(); }
 }
 

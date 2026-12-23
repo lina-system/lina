@@ -31,7 +31,7 @@ export function KoreanInput({ label, placeholder, value, onValue, inline = false
   return (
     <label class={inline ? "note is-inline" : "note"}>
       {inline ? <span class="visually-hidden">{label}</span> : label}
-      <Tag placeholder={inline ? (placeholder ?? label) : undefined} ref={ref as never} type={multiline ? undefined : "text"} rows={multiline ? 1 : undefined} lang="ko" name="lina-note" inputMode="text"
+      <Tag placeholder={placeholder ?? (inline ? label : undefined)} ref={ref as never} type={multiline ? undefined : "text"} rows={multiline ? 1 : undefined} lang="ko" name="lina-note" inputMode="text"
         enterKeyHint={onEnter ? "send" : "done"} autoCapitalize="none" autoCorrect="on" spellcheck autoComplete="off" disabled={disabled} defaultValue={value}
         onCompositionStart={() => { composing.current = true; }}
         onCompositionEnd={(e: CompositionEvent) => { composing.current = false; commit(e.currentTarget as Field); }}

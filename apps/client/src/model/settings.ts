@@ -1,7 +1,9 @@
 import levels from "../../../../contracts/models/efforts.json" with { type: "json" };
 import type { Effort } from "../api/client";
-import type { AgentCard, MachineTool, NodeInvite, NodesView, RecordNode, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
+import type { AgentCard, MachineTool, ModelUsesView, NodeInvite, NodesView, RecordNode, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
 import { ago, dateClock } from "../time";
+import { MODEL_USES } from "../model-uses-words";
+import { SETTINGS_WORD } from "../settings-words";
 import { serviceName, SEP, W } from "../words";
 
 export const BUILTIN_RUNNER = "lina-engine", CAP_MIN = 1, CAP_MAX = 16, RULE_SIZES = ["S", "M", "L"] as const, ACCESS = ["read-only", "workspace-write", "full"] as const;
@@ -130,7 +132,14 @@ export function warningLines(view: SettingsModels, settings: Settings): string[]
 export const effortOf = (value: string | undefined | null, settings: Settings) => parseModel(value, settings)?.effort ?? null;
 export const effortWord = (effort: string) => isEffort(effort) ? W.effortWord[effort] : effort;
 export const agentLine = (agent: Pick<AgentCard, "model" | "reasoning_effort">, settings: Settings, models: readonly SettingsModel[]) =>
-  !agent.model ? W.empty : [modelLabel(agent.model, settings, models), agent.reasoning_effort ? effortWord(agent.reasoning_effort) : ""].filter(Boolean).join(SEP);
+  !agent.model ? SETTINGS_WORD.noModel : [modelLabel(agent.model, settings, models), agent.reasoning_effort ? effortWord(agent.reasoning_effort) : ""].filter(Boolean).join(SEP);
+export interface AppliedModel { readonly use: "talk" | "goal"; readonly value: string; readonly source: "agent" | "uses" | null; }
+// The core serves no agent without a model, so a goal choice gives it nothing to run on (docs/core/model-uses.md).
+export function appliedModels(agent: Pick<AgentCard, "model" | "reasoning_effort">, uses: ModelUsesView["uses"] | undefined, settings: Settings, models: readonly SettingsModel[]): AppliedModel[] {
+  const own = agentLine(agent, settings, models), goal = uses?.goal;
+  if (!agent.model) return (["talk", "goal"] as const).map((use) => ({ use, value: own, source: null }));
+  return [{ use: "talk", value: own, source: "agent" }, goal ? { use: "goal", value: agentLine(goal, settings, models), source: "uses" } : { use: "goal", value: own, source: "agent" }];
+}
 export const pickModel = (model: SettingsModel) => modelValue(model, null);
 
 export function quotaWord(model: SettingsModel, now: number, until: (seconds: number) => string, stale = false): { text: string; tone: "" | "is-red" | "is-grey" } {
@@ -208,15 +217,69 @@ function changeWords(change: SettingsChange, settings: Settings, models: readonl
   };
   if (parts[0] === "worker" && parts[1] === "runners" && parts[2]) return [runnerMap[parts[3]]?.(runnerName(parts[2], settings)) ?? `${runnerName(parts[2], settings)} ${parts.slice(3).join(".")}`];
   if (parts[0] === "devices" && parts[1] === "nodes" && parts[2]) return [deviceMap[parts[3]]?.(parts[2]) ?? `${parts[2]} ${parts.slice(3).join(".")}`];
-  return [change.path];
+  const { label, to: after } = changeValue(change, settings, models);
+  return [[label, after].filter(Boolean).join(" ")];
 }
 
+export interface ChangedValue { readonly label: string; readonly from: string; readonly to: string; }
+
+function changeValue(change: SettingsChange, settings: Settings, models: readonly SettingsModel[]): ChangedValue {
+  const parts = change.path.split("."), field = parts.at(-1) ?? change.path;
+  const both = (label: string, word: (value: unknown) => string): ChangedValue => ({ label, from: word(change.from), to: word(change.to) });
+  const model = (none: string) => (v: unknown) => (typeof v === "string" ? modelLabel(v, settings, models) : none);
+  const effort = (none: string) => (v: unknown) => (typeof v === "string" ? effortWord(v) : none);
+  const flag = (onWhenAbsent: boolean, reversed = false) => (v: unknown) => ((typeof v === "boolean" ? v !== reversed : onWhenAbsent) ? W.switchOn : W.switchOff);
+  const plainWord = (none: string) => (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : none);
+  const moment = (v: unknown) => (typeof v === "string" ? dateClock(Date.parse(v) / 1000) : W.empty);
+  if (isEntry(parts)) {
+    const thing = parts[2] === "aliases" ? W.alias(field) : parts[1] === "runners" ? runnerName(field, settings) : field;
+    return { label: change.to === null ? W.remove(thing) : change.from === null ? W.added(thing) : thing, from: "", to: "" };
+  }
+  if (change.path === "worker.default_runner") return both(W.defaultRunner, (v) => runnerName(typeof v === "string" ? v : BUILTIN_RUNNER, settings));
+  if (change.path === "worker.models.fallback") return both(W.fallbackModel, model(W.empty));
+  if (parts[0] === "worker" && parts[1] === "models" && parts[2] === "defaults") return both(`${W.modeDefault(field)} ${W.model}`, model(W.defaultValue));
+  if (parts[0] === "worker" && parts[1] === "runners" && parts.length === 4) {
+    const name = runnerName(parts[2], settings);
+    const access = (v: unknown) => (typeof v === "string" && Object.hasOwn(W.accessWord, v) ? W.accessWord[v] : W.defaultValue);
+    if (field === "on") return both(name, flag(true));
+    if (field === "model") return both(`${name} ${W.model}`, (v) => [model(W.ownModel)(v), typeof v === "string" && effortOf(v, settings) ? effortWord(effortOf(v, settings)!) : ""].filter(Boolean).join(SEP));
+    if (field === "fallback_model") return both(`${name} ${W.fallbackModel}`, model(W.followDefault));
+    if (field === "access") return both(`${name} ${W.access}`, access);
+  }
+  if (parts[0] === "devices" && parts[1] === "nodes" && parts.length === 4) {
+    const name = parts[2];
+    if (field === "off") return both(`${name} ${W.takesWork}`, flag(true, true));
+    if (field === "cap" || field === "named_cap") return both(`${name} ${W.concurrency}`, plainWord(String(CAP_MIN)));
+    if (field === "no_repo") return both(`${name} ${W.repoWork}`, flag(true, true));
+    if (field === "fast") return both(`${name} ${W.fastMachine}`, flag(false));
+  }
+  if (parts[0] === "model_uses") {
+    const goal = parts[1] === "goal", name = goal ? W.goal : [MODEL_USES.subagent, parts[2]].filter(Boolean).join(" "), none = goal ? MODEL_USES.agentDefault : MODEL_USES.parent;
+    return field === "reasoning_effort" ? both(`${name} ${W.effort}`, effort(none)) : both(`${name} ${W.model}`, model(none));
+  }
+  if (parts[0] === "dnd") {
+    if (field === "daily_start" || field === "daily_end") return both(`${W.dnd} ${field === "daily_start" ? W.dndStart : W.dndEnd}`, plainWord(W.empty));
+    if (field === "zone") return both(`${W.dnd} ${W.timezone}`, plainWord(W.empty));
+    return field === "enabled" ? both(W.dnd, flag(false)) : both(`${W.dnd} ${W.dndEnd}`, moment);
+  }
+  return both(change.path, (v) => (v === null ? W.empty : JSON.stringify(v)));
+}
+
+export function changedValues(changes: readonly SettingsChange[], settings: Settings, models: readonly SettingsModel[]): ChangedValue[] {
+  return entriesOf(changes).flatMap((change) => change.path === "worker.routing"
+    ? ruleWords(change.from, change.to, settings).map((label) => ({ label, from: "", to: "" }))
+    : [changeValue(change, settings, models)]);
+}
+
+const entriesOf = (changes: readonly SettingsChange[]) =>
+  changes.flatMap((c) => diffEntries(c.from, c.to, c.path, (p, f, t) => isEntry(p.split(".")) && (!isObject(f) || !isObject(t))));
+
 export function changesLine(line: SettingsAuditLine, settings: Settings, models: readonly SettingsModel[]): string {
-  const words = line.changes.flatMap((c) => diffEntries(c.from, c.to, c.path, (p, f, t) => isEntry(p.split(".")) && (!isObject(f) || !isObject(t)))).flatMap((c) => changeWords(c, settings, models));
+  const words = entriesOf(line.changes).flatMap((c) => changeWords(c, settings, models));
   return !words.length ? W.noChange : words.length > 1 ? `${words[0]} ${W.more(words.length - 1)}` : words[0];
 }
 
-export const historyLine = (line: SettingsAuditLine, settings: Settings, models: readonly SettingsModel[]): { title: string; sub: string } => ({
-  title: changesLine(line, settings, models),
-  sub: [dateClock(line.at), line.by && (W.byKind[line.by.kind] ?? line.by.kind), line.by?.device !== "local" && line.by?.device].filter(Boolean).join(SEP),
-});
+export const historyLine = (line: SettingsAuditLine, settings: Settings, models: readonly SettingsModel[]): { title: string; sub: string; at: string; place: string } => {
+  const at = dateClock(line.at), place = [line.by && (W.byKind[line.by.kind] ?? line.by.kind), line.by?.device !== "local" && line.by?.device].filter(Boolean).join(SEP);
+  return { title: changesLine(line, settings, models), at, place, sub: [at, place].filter(Boolean).join(SEP) };
+};

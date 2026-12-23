@@ -4,11 +4,12 @@ import { SETTINGS_REVISED } from "../../../client/src/data/live";
 import { EFFORTS, effortWord, modelGroups, modelName, pickModel } from "../../../client/src/model/settings";
 import { MODEL_USES as M } from "../../../client/src/model-uses-words";
 import { clock } from "../../../client/src/time";
+import { SETTINGS_WORD as S } from "../../../client/src/settings-words";
 import { useActions } from "../ui/actions";
 import { ErrorLine, useApp } from "../ui/parts";
 import { settingsError } from "../ui/settings-edits";
 import { SEP, W } from "../../../client/src/words";
-import { Group, SettingRow } from "./settings-parts";
+import { Group, Lines, Pill, SettingRow } from "./settings-parts";
 import "./model-uses.css";
 
 type Uses = ModelUsesView["uses"];
@@ -34,7 +35,7 @@ function patchFor(uses: Uses, { edits }: Draft): ModelUsesPatch | undefined {
 }
 
 export function ModelUses() {
-  const { store } = useApp(), actions = useActions();
+  const { store, wide } = useApp(), actions = useActions();
   const settings = store.get("settings"), view = store.get("modelUses"), models = store.get("settingsModels");
   const [draft, setDraft] = useState<Draft>();
   const [saving, setSaving] = useState(false);
@@ -42,7 +43,7 @@ export function ModelUses() {
   useEffect(() => { store.ensure([["modelUses"]]); }, [store]);
 
   const status = store.status("modelUses"), gateway = store.status("settingsModels");
-  const connected = gateway === "ok" && models?.errors.length === 0;
+  const connected = gateway === "ok" && models?.errors.length === 0, gatewayWord = connected ? W.connected : gateway === "pending" ? W.connecting : W.readFailed();
   const groups = modelGroups(models?.models ?? []);
   const revision = settings?.revision.id;
   const locked = !settings?.writable || !view?.writable || store.status("settings") !== "ok" || status !== "ok" || saving;
@@ -82,7 +83,7 @@ export function ModelUses() {
     return (
       <li key={use} class="row settings-row" data-testid={`model-use-${use}`}>
         <div class="settings-form model-use-fields">
-          <label>{title}<select aria-label={`${title} ${W.model}`} value={current.model} disabled={disabled || (!connected && !saved)}
+          <label>{wide ? <span class="model-use-name"><span class={use === "goal" ? "settings-lead is-goal" : "settings-lead"} aria-hidden="true">{title[0]}</span><Lines title={title} sub={current.model ? undefined : inherit} /></span> : title}<select aria-label={`${title} ${W.model}`} value={current.model} disabled={disabled || (!connected && !saved)}
             onChange={({ currentTarget }) => edit(use, { model: currentTarget.value, effort: currentTarget.value ? current.effort : undefined })}>
             <option value="">{inherit}</option>
             {current.model && !listed && <option value={current.model}>{current.model}</option>}
@@ -102,21 +103,23 @@ export function ModelUses() {
   }
 
   return (
-    <>
-      <Group title={M.title} testid="model-uses">
-        <SettingRow title={M.gateway} value={connected ? W.connected : gateway === "pending" ? W.connecting : W.readFailed()} testid="model-gateway" />
+      <Group title={M.title} testid="model-uses" aside={wide ? <span class="settings-gateway" data-testid="model-gateway">{M.gateway} <Pill text={gatewayWord} tone={connected ? "done" : gateway === "pending" ? "neutral" : "failed"} /></span> : undefined}>
+        {wide ? null : <SettingRow title={M.gateway} value={gatewayWord} testid="model-gateway" />}
         {view && rows.map((use) => row(view.uses, use))}
         {view && <li>
           <div class="model-use-actions">
             <button type="button" class="settings-save" disabled={locked || conflict || !patch || unchecked} onClick={save}>{W.save}</button>
-            {draft && <button type="button" class="text-button" disabled={saving} onClick={drop}>{W.cancel}</button>}
+            {draft && <button type="button" class="text-button" disabled={saving} onClick={drop}>{W.undo}</button>}
           </div>
           <ErrorLine line={error} />
         </li>}
         {status !== "ok" && <SettingRow title={status === "pending" ? W.loading : [W.readFailed(), view && W.asOf(clock(view.at))].filter(Boolean).join(SEP)}
           control={status !== "pending" && <button type="button" class="text-button" onClick={() => store.invalidate([["modelUses"]])}>{W.retry}</button>} />}
       </Group>
-      {view && <Group title={M.embedding}><SettingRow title={view.uses.embedding.model} testid="model-use-embedding" /></Group>}
-    </>
   );
+}
+
+export function EmbeddingModel() {
+  const view = useApp().store.get("modelUses");
+  return view ? <Group title={M.embedding}><SettingRow title={S.embedding} value={view.uses.embedding.model} testid="model-use-embedding" /></Group> : null;
 }

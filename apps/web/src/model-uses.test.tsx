@@ -20,7 +20,7 @@ async function openUses(settings: SettingsScript | null = null) {
   const model = (use: string) => row(use).getByRole<HTMLSelectElement>("combobox", { name: new RegExp(`${W.model}$`) });
   const effort = (use: string) => row(use).getByRole<HTMLSelectElement>("combobox", { name: new RegExp(`${W.effort}$`) });
   const form = within(app.getByTestId("model-uses")), saveButton = () => form.getByRole<HTMLButtonElement>("button", { name: W.save });
-  const save = () => fireEvent.click(saveButton()), saved = () => waitFor(() => expect(form.queryByRole("button", { name: W.cancel })).toBeNull());
+  const save = () => fireEvent.click(saveButton()), saved = () => waitFor(() => expect(form.queryByRole("button", { name: W.undo })).toBeNull());
   return { app, store, source, write, form, model, effort, saveButton, save, saved };
 }
 

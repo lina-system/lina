@@ -22,7 +22,7 @@ async function openSet(hash: string, opts: { wide?: boolean; source?: SyntheticS
   const synthetic = opts.source ?? makeSrc();
   const view = render(<App store={new Store(synthetic)} />);
   await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
-  await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings], [data-testid=setting-page] .rows, [data-testid=setting-page] form, [data-testid=device-page] .rows")).not.toBeNull());
+  await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings], [data-testid=setting-page] .rows, [data-testid=setting-page] form, [data-testid=setting-page] [data-testid=push-row], [data-testid=device-page] .rows")).not.toBeNull());
   return { view, synthetic };
 }
 
@@ -153,10 +153,10 @@ describe("settings screen, controls, concurrency, readonly and history summary",
 
   test("pickers (model, effort, access, fallback, default-runner) and opaque runner title", async () => {
     const vPick = await openSet("#/settings/runner/codex/model");
-    expect(vPick.view.getAllByTestId("model-group").map((g) => g.querySelector("h2")?.textContent)).toEqual(["Claude", "ChatGPT"]);
+    expect(vPick.view.getAllByTestId("model-group").map((g) => g.querySelector("h2")?.textContent)).toEqual([W.model]);
     const choices = vPick.view.getAllByRole("radio");
-    expect(choices.map((c) => c.getAttribute("aria-label"))).toEqual(["model-a · 남은 양 72% · 3시간 후", "model-b · 남은 양 40% · 2일 후", "model-c · 다 씀"]);
-    expect([vPick.view.container.textContent?.includes("model-d"), choices[2].getAttribute("aria-checked"), choices[2].querySelector(".is-red")?.textContent]).toEqual([false, "true", W.usedUp]);
+    expect(choices.map((c) => c.getAttribute("aria-label"))).toEqual(["model-a · Claude · 남은 양 72% · 3시간 후", "model-b · Claude · 남은 양 40% · 2일 후", "model-c · ChatGPT · 다 씀"]);
+    expect([vPick.view.container.textContent?.includes("model-d"), choices[2].getAttribute("aria-checked"), choices[2].querySelector(".is-red")?.textContent]).toEqual([false, "true", `ChatGPT · ${W.usedUp}`]);
     const pPick = vi.spyOn(vPick.synthetic, "patchSettings");
     fireEvent.click(choices[0]);
     await waitFor(() => expect(vPick.view.getAllByRole("radio")[0].getAttribute("aria-checked")).toBe("true"));
@@ -182,17 +182,20 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     await waitFor(() => expect(vFb.synthetic.scene.settings.revisions[7].worker?.runners?.codex).not.toHaveProperty("fallback_model"));
     vFb.view.unmount();
 
+    const vOff = (await openSet("#/settings/default-runner")).view;
+    await waitFor(() => expect(vOff.getByRole("radio", { name: `model-d · ChatGPT · ${W.switchOff}` })).toBeTruthy());
+    vOff.unmount();
     const sDef = makeSrc();
     sDef.scene.settings.revisions[3].worker!.runners!.dsh.on = false;
     const vDef = await openSet("#/settings/default-runner", { source: sDef });
-    expect(vDef.view.getAllByRole("radio").map((c) => c.textContent)).toEqual([W.ownModel, "model-a", "model-c"]);
+    expect(titles(vDef.view.getAllByRole("radio"))).toEqual([W.ownModel, "model-a", "model-c"]);
     const pDef = vi.spyOn(sDef, "patchSettings");
-    fireEvent.click(vDef.view.getByRole("radio", { name: "model-c" }));
+    fireEvent.click(vDef.view.getByRole("radio", { name: `model-c · ChatGPT · ${W.usedUp}` }));
     await waitFor(() => expect(pDef).toHaveBeenCalledWith({ worker: { default_runner: "codex" } }, expect.any(String)));
     vDef.view.unmount();
 
     const vRun = (await openSet("#/settings/runner/codex")).view;
-    expect(vRun.getByTestId("setting-page").querySelector("h1")?.textContent).toBe("model-c");
+    expect(vRun.getByTestId("screen-title").textContent).toBe("model-c");
     expect([vRun.queryByTestId("argv"), vRun.getByTestId("setting-page").textContent?.match(/codex|exec/)]).toEqual([null, null]);
   });
 
@@ -301,16 +304,16 @@ describe("settings screen, controls, concurrency, readonly and history summary",
   test("readonly mode, empty settings defaults, models-down staleness, live SSE updates, wide crumb & history lines", async () => {
     const sRo = makeSrc("readonly");
     const vRo = await openSet("#/settings", { source: sRo });
-    expect([vRo.view.queryByTestId("read-only"), vRo.view.queryByRole("switch")]).toEqual([null, null]);
+    expect([vRo.view.getByTestId("read-only").textContent, vRo.view.queryByRole("switch")]).toEqual([W.settingsReadOnly, null]);
     expect([...vRo.view.getByTestId("screen-settings").querySelectorAll("button")].every((c) => c.disabled)).toBe(true);
     vRo.view.unmount();
     for (const wide of [false, true]) {
       for (const page of ["default-runner", "fallback", "runner/codex/model", "runner/codex", "device/모래톱", "devices", "alerts", "advanced", "models", "history"]) {
         const { view } = await openSet(`#/settings/${page}`, { source: again(sRo), wide });
         const scopes = [...view.queryAllByTestId("setting-page"), ...view.queryAllByTestId("device-page")];
-        await waitFor(() => expect(scopes.at(-1)?.querySelector(".rows, .empty, form")).not.toBeNull());
+        await waitFor(() => expect(scopes.at(-1)?.querySelector(".rows, .empty, form, [data-testid=push-row]")).not.toBeNull());
         expect(scopes.map((s) => s.dataset.page)).toContain(page);
-        expect(scopes.flatMap((s) => [...s.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input, select, textarea")]).filter((c) => !c.disabled)).toEqual([]);
+        expect(scopes.flatMap((s) => [...s.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input, select, textarea")]).filter((c) => !c.disabled && !c.matches(".settings-copy"))).toEqual([]);
         expect([view.queryByTestId("rule-form"), view.queryByTestId("rollback")]).toEqual([null, null]);
         view.unmount();
       }
@@ -343,10 +346,10 @@ describe("settings screen, controls, concurrency, readonly and history summary",
       `model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`,
     ]);
     vDown.unmount();
-    for (const p of ["#/settings/runner/codex/model", "#/settings/fallback", "#/settings/models"]) {
+    for (const [p, providers] of [["#/settings/runner/codex/model", ["Claude · ", "Claude · ", "ChatGPT · "]], ["#/settings/fallback", ["", "", ""]], ["#/settings/models", ["", "", ""]]] as const) {
       const vp = (await openSet(p, { source: again(sDown) })).view;
       await waitFor(() => expect(vp.getByTestId("models-stale").textContent).toBe(lineDown));
-      expect(vp.getAllByTestId("choice").map((r) => r.querySelector(".settings-value")?.textContent)).toEqual(["확인 못 함", "확인 못 함", "확인 못 함"]);
+      expect(vp.getAllByTestId("choice").map((r) => r.querySelector(".settings-value")?.textContent)).toEqual(providers.map((provider) => `${provider}확인 못 함`));
       vp.unmount();
     }
 

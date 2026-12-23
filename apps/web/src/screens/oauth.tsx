@@ -1,5 +1,6 @@
 import { useLayoutEffect, useState } from "preact/hooks";
 import type { OAuth, Source } from "../../../client/src/data/source";
+import { SETTINGS_WORD as S } from "../../../client/src/settings-words";
 import { W } from "../../../client/src/words";
 import "./oauth.css";
 
@@ -84,7 +85,7 @@ export function OAuthForm({ source, agents }: Props) {
   }}>
     <fieldset disabled={busy || !ready}>
       <label>{W.agents}<select value={current} onChange={e => setAgent(e.currentTarget.value)}>{agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
-      <label>{W.mcpRoute}<input required value={route} onInput={e => setRoute(e.currentTarget.value)} /></label>
+      <label>{W.mcpRoute}<input required placeholder={S.example.server} value={route} onInput={e => setRoute(e.currentTarget.value)} /></label>
       <label>{W.mcpAccount}<input placeholder={W.mcpDefault} value={account} onInput={e => setAccount(e.currentTarget.value)} /></label>
     </fieldset>
     {stage.kind === "cancelled" && <span role="status">{W.loginCancelled}</span>}

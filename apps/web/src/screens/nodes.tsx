@@ -4,14 +4,19 @@ import { useState } from "preact/hooks";
 import type { NodeInvite, RecordNode } from "../../../client/src/api/client";
 import type { Source, WriteResult } from "../../../client/src/data/source";
 import { KoreanInput } from "../korean-input";
-import { capOf, devicesOf, hasReport, joinCommand, nodeLine, nodeMeasure } from "../../../client/src/model/settings";
+import { capOf, connectionWord, devicesOf, hasReport, joinCommand, nodeLine, nodeMeasure, type DeviceRow } from "../../../client/src/model/settings";
 import { back, currentPath, href, navigate, openPage } from "../router";
 import { span } from "../../../client/src/time";
 import { ErrorLine, Link, useApp, useDismiss } from "../ui/parts";
 import { PhonePage } from "../ui/phone-page";
 import { useSettingsEdits } from "../ui/settings-edits";
+import { SETTINGS_WORD as S } from "../../../client/src/settings-words";
 import { CODE_WORD, SEP, W } from "../../../client/src/words";
-import { ChoiceRow, Group, pageHref, SettingRow } from "./settings-parts";
+import { LaptopIcon } from "../ui/icons";
+import { ChoiceRow, Group, pageHref, Pill, SettingRow } from "./settings-parts";
+import { ToolSignIn } from "./settings/machine-tools";
+import { Columns, DialogHead, ReadOnly, Stats } from "./settings/parts";
+import { HeaderEnd, SettingsShell } from "./settings/shell";
 import { writeError } from "./write-error";
 import "./nodes.css";
 
@@ -24,15 +29,23 @@ export function joinStep(invite: NodeInvite | null, nodes: readonly RecordNode[]
   return node ? { kind: "joined", node } : { kind: "invited", invite };
 }
 
-function NodeForm({ title, testid, step, onClose, busy, children }: { title: string; testid: string; step: string; onClose: () => void; busy?: boolean; children: ComponentChildren }) {
+type FormAction = { word: string; disabled: boolean; run: () => void; testid: string; danger?: boolean };
+type NodeFormProps = { title: string; testid: string; step: string; onClose: () => void; busy?: boolean; error?: string; action?: FormAction; children: ComponentChildren };
+function NodeForm({ title, testid, step, onClose, busy, error, action, children }: NodeFormProps) {
   const { wide } = useApp();
   useDismiss(wide, onClose);
-  if (!wide) return <PhonePage title={title} testid={testid} step={step} closeId="node-close" onBack={onClose} bodyClass="node-form">{children}</PhonePage>;
+  const send = (look: string) => action && <button type="button" class={look} disabled={action.disabled} onClick={action.run} data-testid={action.testid}>{action.word}</button>;
+  if (!wide) return <PhonePage title={title} testid={testid} step={step} closeId="node-close" onBack={onClose} bodyClass="node-form">{children}<ErrorLine line={error} />{send("settings-sheet-button")}</PhonePage>;
   return createPortal(<>
     <div class="settings-scrim" aria-hidden="true" onClick={onClose} />
-    <div class="settings-sheet" role="dialog" aria-modal="true" aria-label={title} data-testid={testid} data-step={step}>
+    <div class="settings-sheet settings-dialog" role="dialog" aria-modal="true" aria-label={title} data-testid={testid} data-step={step}>
+      <DialogHead title={title} disabled={busy} onClose={onClose} />
       {children}
-      <button type="button" class="settings-sheet-button" disabled={busy} onClick={onClose} data-testid="node-close">{step === "invited" || step === "joined" ? W.close : W.cancel}</button>
+      <ErrorLine line={error} />
+      <span class="settings-ask-actions">
+        <button type="button" class="settings-plain" disabled={busy} onClick={onClose} data-testid="node-close">{step === "invited" || step === "joined" ? W.close : W.cancel}</button>
+        {send(action?.danger ? "settings-save is-danger" : "settings-save")}
+      </span>
     </div>
   </>, document.body);
 }
@@ -47,19 +60,16 @@ function JoinSheet({ onClose, renewed = null }: { onClose: () => void; renewed?:
     if (result.ok) setInvite(result.data); else setError(writeError("invite", result));
     setBusy(false);
   };
-  const copy = (command: string) => void navigator.clipboard?.writeText(command).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); });
+  const copy = () => void navigator.clipboard?.writeText(command).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); });
+  const action: FormAction | undefined = step.kind === "naming" ? { word: W.nodeInvite, disabled: !text || busy, run: () => void send(), testid: "node-invite" }
+    : step.kind === "invited" ? { word: copied ? CODE_WORD.copied : CODE_WORD.copy, disabled: false, run: copy, testid: "node-copy" } : undefined;
   return (
-      <NodeForm title={W.nodeJoin} testid="node-sheet" step={step.kind} onClose={onClose}>
+      <NodeForm title={W.nodeJoin} testid="node-sheet" step={step.kind} onClose={onClose} error={step.kind === "naming" ? error : undefined} action={action}>
         {step.kind === "naming" ? (
-          <>
-            <KoreanInput label={W.nodeName} value={name} onValue={setName} onEnter={() => void send()} disabled={busy} autoFocus />
-            <ErrorLine line={error} />
-            <button type="button" class="settings-sheet-button" disabled={!text || busy} onClick={() => void send()} data-testid="node-invite">{W.nodeInvite}</button>
-          </>
+          <KoreanInput label={W.nodeName} placeholder={S.example.node} value={name} onValue={setName} onEnter={() => void send()} disabled={busy} autoFocus />
         ) : step.kind === "invited" ? (
           <>
             <pre class="md-code node-command" data-testid="node-command"><code>{command}</code></pre>
-            <button type="button" class="settings-sheet-button" onClick={() => copy(command)} data-testid="node-copy">{copied ? CODE_WORD.copied : CODE_WORD.copy}</button>
             <p class="settings-sheet-text" data-testid="node-waiting">{[W.nodeWaiting, W.nodeValid(span(step.invite.expires_in))].join(SEP)}</p>
           </>
         ) : (
@@ -79,36 +89,52 @@ function NodeRow({ name, load, assigned = "", state, alert = false, live }: { na
       <Link href={to} class="node-cells" current={selected === to} label={[name, load && `${W.nodeLoad} ${load}`, assigned && `${W.nodeAssigned} ${assigned}`, state].filter(Boolean).join(SEP)}>
         <span class="title wrap-line">{name}</span><span>{load}</span><span>{assigned}</span><span class={alert ? "sub wrap-line is-red" : "sub wrap-line"}>{state}</span>
       </Link>
-      {live && <div class="sub node-capacity" data-testid="node-capacity">{[
-        live.disk_mib === 0 ? W.nodeDisk : W.nodePressure[live.pressure],
-        W.memoryGb(Number((live.avail_memory_mib / 1024).toFixed(1))),
-        W.cpuCount(Number(live.avail_cpus.toFixed(2))), W.gpuCount(live.free_gpus.length),
-      ].join(SEP)}</div>}
+      {live && <div class="sub node-capacity" data-testid="node-capacity">{[roomState(live), roomLine(live)].join(SEP)}</div>}
     </li>
   );
 }
 
-export function NodesScreen() {
+export const roomState = (live: NonNullable<RecordNode["live"]>) => live.disk_mib === 0 ? W.nodeDisk : W.nodePressure[live.pressure];
+export const roomLine = (live: NonNullable<RecordNode["live"]>) => [W.memoryGb(Number((live.avail_memory_mib / 1024).toFixed(1))), W.cpuCount(Number(live.avail_cpus.toFixed(2))), W.gpuCount(live.free_gpus.length)].join(SEP);
+
+function NodeHealth({ row, live }: { row: DeviceRow; live?: RecordNode["live"] }) {
+  const failing = row.tools.find((tool) => tool.state === "failing" && tool.failure?.kind === "no_token");
+  return <SettingRow to={pageHref(`device/${row.name}`)} lead={<span class="settings-lead"><LaptopIcon /></span>} title={row.name} sub={row.connected && live ? [roomState(live), roomLine(live)].join(SEP) : nodeLine(row)} testid="node-health"
+    control={row.connected && failing ? <ToolSignIn machine={row.name} tool={failing} /> : row.connected === null ? undefined : <Pill text={connectionWord(row)} tone={row.connected ? "done" : "failed"} />} />;
+}
+
+export const NodesScreen = () => <SettingsShell page="nodes"><NodesPage /></SettingsShell>;
+
+function NodesPage() {
   const { store, wide, page } = useApp(), edits = useSettingsEdits(), [joining, setJoining] = useState(false), devices = store.get("devices");
-  if (!devices) return <p class="empty">{store.status("devices") === "pending" ? W.loading : W.readFailed()}</p>;
+  if (!devices) return <div class="list settings nodes"><p class="empty">{store.status("devices") === "pending" ? W.loading : W.readFailed()}</p></div>;
   const rows = devicesOf(edits.settings(), devices).filter((r) => r.role === "work"), waiting = devices.nodes.filter((n) => !hasReport(n));
+  const capOfRow = (name: string, fallback: number | undefined) => devices.nodes.find((node) => node.name === name)?.live?.cap ?? fallback;
   const join = (look: string) => <button type="button" class={look} onClick={() => wide ? setJoining(true) : openPage("join")} data-testid="node-join">{W.nodeJoin}</button>;
+  const table = (
+    <ul class="rows group-card" aria-label={W.nodes}>
+      <li class="node-cells node-head" aria-hidden="true"><span>{W.machine}</span><span>{W.nodeLoad}</span><span>{W.nodeAssigned}</span><span>{W.nodeState}</span></li>
+      {rows.map((row) => {
+        const live = devices.nodes.find((node) => node.name === row.name)?.live, cap = capOfRow(row.name, capOf(row));
+        return <NodeRow key={row.name} name={row.name} load={cap === undefined ? String(row.running) : `${row.running} / ${cap}`} live={row.connected && !wide ? live : undefined} assigned={row.device.off ? W.switchOff : W.switchOn} state={nodeLine(row)} alert={row.connected === false || row.tools.some((tool) => tool.state === "failing")} />;
+      })}
+      {waiting.map((node) => <NodeRow key={node.name} name={node.name} state={W.nodeWaiting} />)}
+    </ul>
+  );
   return (
     <div class="list settings nodes" data-testid="screen-nodes">
+      <ReadOnly />
       {rows.length || waiting.length ? (
         <>
-          <div class="node-bar">{join("text-button")}</div>
-          <ul class="rows group-card" aria-label={W.nodes}>
-            <li class="node-cells node-head" aria-hidden="true"><span>{W.machine}</span><span>{W.nodeLoad}</span><span>{W.nodeAssigned}</span><span>{W.nodeState}</span></li>
-            {rows.map((row) => {
-              const live = devices.nodes.find((node) => node.name === row.name)?.live;
-              const cap = live ? live.cap : capOf(row);
-              return <NodeRow key={row.name} name={row.name} load={cap === undefined ? String(row.running) : `${row.running} / ${cap}`} live={row.connected ? live : undefined} assigned={row.device.off ? W.switchOff : W.switchOn} state={nodeLine(row)} alert={row.connected === false || row.tools.some((tool) => tool.state === "failing")} />;
-            })}
-            {waiting.map((node) => <NodeRow key={node.name} name={node.name} state={W.nodeWaiting} />)}
-          </ul>
+          {wide ? null : <div class="node-bar">{join("text-button")}</div>}
+          {wide ? <Columns slim main={<>{table}{rows.length > 0 && <Group title={S.health} testid="nodes-health">{rows.map((row) => <NodeHealth key={row.name} row={row} live={devices.nodes.find((node) => node.name === row.name)?.live} />)}</Group>}</>} aside={<Stats testid="nodes-summary" rows={[
+            { name: S.running, value: rows.reduce((sum, row) => sum + row.running, 0), unit: S.unit.work },
+            { name: S.limit, value: rows.reduce((sum, row) => sum + (capOfRow(row.name, capOf(row)) ?? 0), 0), unit: S.unit.work },
+            { name: S.offlineNodes, value: rows.filter((row) => row.connected === false).length, unit: S.unit.node },
+          ]} />} /> : table}
         </>
-      ) : <div class="nodes-empty"><h2>{W.nodesEmpty}</h2>{join("settings-save")}</div>}
+      ) : <div class="nodes-empty"><h2>{W.nodesEmpty}</h2>{wide ? null : join("settings-save")}</div>}
+      {wide ? <HeaderEnd>{join("settings-save")}</HeaderEnd> : null}
       {(wide ? joining : page === "join") ? <JoinSheet onClose={wide ? () => setJoining(false) : back} /> : null}
     </div>
   );
@@ -146,13 +172,12 @@ function ActionSheet({ kind, node, onClose, onRenewed }: { kind: ActionKind; nod
       finish(list ?? href({ name: "nodes" }));
     });
   };
+  const action: FormAction | undefined = kind === "rename" ? { word: W.save, disabled: !typed || typed === node.name || busy, run: rename, testid: "node-save" }
+    : kind === "keeper" ? undefined : { word: title, disabled: typed !== node.name || busy, run: confirm, testid: "node-confirm", danger: kind === "remove" };
   return (
-      <NodeForm title={[node.name, title].join(SEP)} testid="node-action-sheet" step={kind} onClose={dismiss} busy={busy}>
+      <NodeForm title={[node.name, title].join(SEP)} testid="node-action-sheet" step={kind} onClose={dismiss} busy={busy} error={error} action={action}>
         {kind === "rename" ? (
-          <>
-            <KoreanInput label={W.nodeName} value={text} onValue={setText} onEnter={rename} disabled={busy} autoFocus />
-            <button type="button" class="settings-sheet-button" disabled={!typed || typed === node.name || busy} onClick={rename} data-testid="node-save">{W.save}</button>
-          </>
+          <KoreanInput label={W.nodeName} value={text} onValue={setText} onEnter={rename} disabled={busy} autoFocus />
         ) : kind === "keeper" ? (
           <ul class="rows settings-sheet-list" aria-label={W.nodeKeeper}>
             {agents.map((agent) => <ChoiceRow key={agent.id} title={agent.name} chosen={agent.id === node.keeper} disabled={busy} onChoose={() => void send((s) => s.updateNode(node.name, { keeper: agent.id }), onClose)} />)}
@@ -161,10 +186,8 @@ function ActionSheet({ kind, node, onClose, onRenewed }: { kind: ActionKind; nod
           <>
             <p class="settings-sheet-text" data-testid="node-confirm-text">{[node.name, title].join(SEP)}</p>
             <KoreanInput label={W.nodeName} value={text} onValue={setText} onEnter={confirm} disabled={busy} autoFocus />
-            <button type="button" class="settings-sheet-button" disabled={typed !== node.name || busy} onClick={confirm} data-testid="node-confirm">{title}</button>
           </>
         )}
-        <ErrorLine line={error} />
       </NodeForm>
   );
 }
@@ -175,7 +198,7 @@ export function NodeActions({ node, locked }: { node: RecordNode; locked: boolea
   const close = () => { setSheet(null); if (!wide) back(); };
   const keeper = store.get("agents")?.agents.find((a) => a.id === node.keeper)?.name ?? node.keeper;
   const act = (kind: ActionKind, word: string, label: string, testid: string) => (
-    <button type="button" class={kind === "remove" ? "text-button settings-danger" : "text-button"} aria-label={label} disabled={locked} onClick={() => wide ? setSheet({ kind }) : openPage(kind)} data-testid={testid}>{word}</button>
+    <button type="button" class={kind !== "remove" ? "text-button" : wide ? "settings-save is-danger" : "text-button settings-danger"} aria-label={label} disabled={locked} onClick={() => wide ? setSheet({ kind }) : openPage(kind)} data-testid={testid}>{word}</button>
   );
   return (
     <>

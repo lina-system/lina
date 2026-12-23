@@ -28,6 +28,9 @@ import { FrameClose, ItemScreen } from "./screens/details";
 import { ResultScreen } from "./screens/results";
 import { NodesScreen } from "./screens/nodes";
 import { SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
+import { inSettings } from "./screens/settings/find";
+import { settingAncestors } from "./screens/settings/pages";
+import { HeaderSlot, SettingsColumn } from "./screens/settings/shell";
 import { SidePanel } from "./screens/side-panel";
 import { AgentTalk, clearPreviews, TalkHead, TalkPanelButton } from "./screens/talk";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
@@ -260,18 +263,20 @@ function useScrollKeeping(panes: Panes, keys: Record<keyof Panes, string>, saved
 }
 
 function WideFrame({ route, tab, title, titleNode, tools, stack, panesRef, panesClass, panesStyle, children, after }: { route: Route; tab?: string; title?: ComponentChildren; titleNode?: ComponentChildren; tools?: ComponentChildren; stack?: readonly string[]; panesRef?: RefObject<HTMLDivElement | null>; panesClass: string; panesStyle?: Record<string, string>; children: ComponentChildren; after?: ComponentChildren }) {
-  const goals = useGoals(), { page } = useApp();
+  const goals = useGoals(), { page } = useApp(), [slot, setSlot] = useState<HTMLElement | null>(null);
+  const settings = inSettings(route), nested = route.name === "setting" && settingAncestors(route.page).length > 0;
   const showList = !WORK_ONLY && activeTab() === "home" && goals.open;
   return (
     <div class={`split${tab === "talk" ? " is-talk" : ""}`} data-rail={WORK_ONLY ? undefined : "compact"} data-layout="wide" data-tab={tab} data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <aside class="sidebar"><Sidebar current={route} /></aside>
       {showList && <GoalList route={route} />}
+      {settings && <SettingsColumn route={route} />}
       <div class="content" inert={page === "search"}>
-        <PageHeader kind="toolbar" tools={<><InstallLabel />{tools}</>}>
-          {stack && <PageBack stack={stack} />}
+        <PageHeader kind="toolbar" tools={<><InstallLabel />{settings && <span class="settings-header-end" ref={setSlot} />}{tools}</>}>
+          {stack && (!settings || nested) && <PageBack stack={stack} />}
           <div class="toolbar-title">{titleNode ?? <ToolbarName title={String(title ?? "")} />}<Freshness /></div>
         </PageHeader>
-        <div class={panesClass} data-testid="panes" ref={panesRef} style={panesStyle}>{children}</div>
+        <div class={panesClass} data-testid="panes" ref={panesRef} style={panesStyle}><HeaderSlot.Provider value={slot}>{children}</HeaderSlot.Provider></div>
       </div>
       {after}
       {!WORK_ONLY && <SearchLayer />}
@@ -299,13 +304,13 @@ function TalkShell({ route, drawn, stack }: { route: Route; drawn: boolean; stac
 
 function FrameBody({ route }: { route: Route }) {
   const { wide } = useApp();
-  if (wide && route.name === "setting") return <><div class="detail-sheet-bar"><FrameClose /></div><Screen route={route} /></>;
   if (route.name !== "todos" || route.panel?.kind !== "detail") return <Screen route={route} />;
   return <div data-testid="todo-panel">{wide && <TodoPanelHead panel={route.panel} />}<TodoPanelBody panel={route.panel} /></div>;
 }
 
 function WideShell({ route, stack, scroll }: { route: Route; stack: readonly string[]; scroll: Readonly<Record<string, number>> }) {
-  const { model, store, page } = useApp(), frame = isFrame(route) ? route : null, base = baseOf(route, stack), tab = tabOf(base);
+  // A device opens in the page's own pane, beside the settings menu, not over the list it came from.
+  const { model, store, page } = useApp(), device = isFrame(route) && route.name === "setting", frame = isFrame(route) && !device ? route : null, base = device ? route : baseOf(route, stack), tab = tabOf(base);
   const alone = base.name === "thread" || base.name === "setting" || base.name === "article" || base.name === "scenario";
   const listRoute: Route = base.name === "home" ? { name: "todos" } : isList(base) || alone ? base : (lastListIn(stack, tab) ?? defaultListFor(base));
   const detailRoute = frame ?? (isList(route) || route.name === "home" || alone ? null : route), panel = !frame && listRoute.name === "todos" ? (listRoute.panel ?? null) : null;
@@ -313,9 +318,9 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
   useScrollKeeping({ list: listRef, detail: detailRef }, { list: listRoute.name === "todos" ? href({ name: "todos" }) : href(listRoute), detail: detailRoute ? href(detailRoute) : panel ? href(listRoute) : "", main: "" }, scroll);
   return (
     <WideFrame route={listRoute} stack={WORK_ONLY ? undefined : stack} title={page === "compose" ? FEED_WORD.compose : titleOf(listRoute, model, store)} titleNode={listRoute.name === "thread" ? <ThreadHead route={listRoute} /> : null}
-      tools={WORK_ONLY ? <Bell /> : listRoute.name === "feed" ? <FeedTool /> : null}
+      tools={WORK_ONLY ? <Bell /> : listRoute.name === "feed" ? <FeedTool /> : device ? <FrameClose /> : null}
       panesClass={detailRoute ? "panes" : panel ? "talk-panes" : "panes is-folded"}>
-      <section class={listRoute.name === "thread" ? "pane talk-pane" : "pane list-pane"} ref={listRef} aria-label={titleOf(listRoute, model, store)}><Screen route={listRoute} /></section>
+      <section class={listRoute.name === "thread" ? "pane talk-pane" : "pane list-pane"} ref={listRef} aria-label={titleOf(listRoute, model, store)}>{device ? <div class="detail-frame" data-testid="detail-frame" data-frame="panel"><Screen route={listRoute} /></div> : <Screen route={listRoute} />}</section>
       {detailRoute ? (
         <section class="pane detail-pane" ref={detailRef} aria-label={titleOf(detailRoute, model, store)} data-testid="detail-pane">
           {frame ? <div class="detail-frame" data-testid="detail-frame" data-frame="panel"><FrameBody key={href(frame)} route={frame} /></div> : <Screen route={detailRoute} />}
