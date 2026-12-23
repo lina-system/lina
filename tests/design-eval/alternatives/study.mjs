@@ -1,8 +1,8 @@
 // Checks a whole study: the comparison, the experiments, the choice and the finished artifact.
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { same } from '../correction/judge.mjs';
 import { createRecord, supersede } from '../correction/record.mjs';
 import { runInOrder } from './order.mjs';
 import { feasibility, onCopy, tryOut } from './trial.mjs';
@@ -28,6 +28,7 @@ function validate(study) {
   if (picked) {
     need(picked.by && picked.words, 'a choice needs the person and their exact words');
     need(picked.by !== recommendation?.by, 'a recommendation is not the person\'s choice');
+    need([study, ...(study.corrections ?? [])].some(({ by }) => by === picked.by), `"${picked.by}" chose, but gave no instruction here`);
   }
   const ids = alternatives.map(({ id }) => id);
   for (const named of [picked, recommendation, ...(study.experiments ?? []).map(({ on }) => ({ id: on })),
@@ -52,6 +53,9 @@ const problems = ({ answers, conditions }) => [
 export async function checkStudy(file, { limit = 4 } = {}) {
   const study = validate(JSON.parse(readFileSync(file, 'utf8')));
   const at = (dir) => resolve(dirname(file), dir);
+  for (const { id, dir, picture } of study.alternatives) {
+    need(existsSync(join(at(dir), picture ?? 'artifact.mjs')), `"${id}" has no ${picture ?? 'artifact.mjs, and names no picture'}`);
+  }
   const { ask, settled, interaction, recommendation, leftOut = [], unexpected = [] } = study;
   const first = onCopy(at(study.original), {}, (copy) => createRecord(study, copy));
   const record = (study.corrections ?? []).reduce(supersede, first);
@@ -76,12 +80,14 @@ export async function checkStudy(file, { limit = 4 } = {}) {
     const { works, values, answers, conditions, error } = results.get(id);
     return { works, values, problems: problems({ answers, conditions }), shown: answers.paths, error };
   };
+  const answersOf = (key) => results.get(key).answers;
   const alternatives = compared.map(({ id, approach }, i) => {
     const result = summary(named('alternative', id));
-    // The same movement for both inputs is the same approach in other colours.
-    const twin = compared.slice(0, i).find((other) =>
-      isDeepStrictEqual(results.get(named('alternative', other.id)).answers.paths, result.shown));
-    const answers = results.get(named('alternative', id)).answers.verdict === 'met';
+    const { verdict, reason } = answersOf(named('alternative', id));
+    // The same movement for both inputs is the same approach in other colours. What does not move is not compared by movement.
+    const earlier = [{ id: 'original', key: 'original' }, ...compared.slice(0, i).map((other) => ({ id: other.id, key: named('alternative', other.id) }))];
+    const twin = reason === 'missing-observation' ? undefined : earlier.find(({ key }) => same(answersOf(key).paths, result.shown));
+    const answers = verdict === 'met';
     return {
       id, approach, label: answers ? 'working study' : 'study that does not answer the hand', sameAs: twin?.id, ...result,
     };
@@ -96,7 +102,10 @@ export async function checkStudy(file, { limit = 4 } = {}) {
     }
   }
   for (const { id, check, reason } of left) {
-    if (check.verdict === 'untried') missing.push(`"${id}" was called impossible without a check`);
+    if (check.verdict === 'untried') {
+      missing.push(check.conditions ? `"${id}" was called impossible, but its check did not run: ${check.error ?? 'it showed nothing to judge'}`
+        : `"${id}" was called impossible without a check`);
+    }
     if (check.verdict === 'works' && !reason) missing.push(`"${id}" was called impossible, but a small check works`);
   }
   if (ask === 'result') {
@@ -104,7 +113,7 @@ export async function checkStudy(file, { limit = 4 } = {}) {
     if (picked && !results.get('chosen').works) missing.push(`the chosen version fails: ${summary('chosen').problems.join(', ')}`);
     if (!study.finished) missing.push('there is no finished artifact to use');
     else if (!results.get('finished').works) missing.push(`the finished artifact fails: ${summary('finished').problems.join(', ')}`);
-    else if (picked && !isDeepStrictEqual(summary('finished').shown, summary('chosen').shown)) {
+    else if (picked && !same(summary('finished').shown, summary('chosen').shown)) {
       missing.push('the finished artifact no longer moves like the chosen version');
     }
   }

@@ -41,7 +41,7 @@ function measure(evidence, { path, as, from, to }) {
 }
 
 // Saved evidence may be read by another Node build, whose Math functions can differ in the last bit.
-function same(a, b) {
+export function same(a, b) {
   if (typeof a === 'number' && typeof b === 'number') {
     return Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
   }

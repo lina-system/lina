@@ -57,6 +57,7 @@ function controlsOf(card, controls = {}) {
 
 function draw(until = Infinity) {
   for (const { id, front, path } of cards) {
+    if (!path) continue;
     const trace = trial.trace(id);
     const end = Math.max(1, trace.at(-1).t);
     front.style.height = `${trace.findLast(({ t }) => t <= until).state.open}px`;
@@ -87,9 +88,13 @@ function send(event) {
 }
 
 async function open(view) {
-  const versions = await Promise.all(views[view].map(async (version) => ({ ...version, ...await import(`./${version.dir}/artifact.mjs`) })));
-  trial = session(versions, study.action.start);
-  cards = versions.map(({ id, approach, controls }) => {
+  const versions = await Promise.all(views[view].map(async (version) => ({ ...version, ...(version.picture ? {} : await import(`./${version.dir}/artifact.mjs`)) })));
+  trial = session(versions.filter(({ picture }) => !picture), study.action.start);
+  cards = versions.map(({ id, approach, controls, dir, picture }) => {
+    if (picture) {
+      const image = element('img', { src: `${dir}/${picture}`, alt: approach });
+      return { id, node: element('article', {}, element('h2', { textContent: id }), element('p', { textContent: approach }), image) };
+    }
     const front = element('div', { className: 'front' }, ...study.action.start.labels.map((text) => element('div', { className: 'label', textContent: text })));
     const chart = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     chart.setAttribute('viewBox', '0 0 100 48');

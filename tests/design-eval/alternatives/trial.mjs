@@ -1,23 +1,35 @@
 // Tries an artifact on a private copy: the constraints, and whether it answers the hand at all.
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
-import { judge } from '../correction/judge.mjs';
+import { join, relative } from 'node:path';
+import { judge, same } from '../correction/judge.mjs';
 import { capture, revisionOf } from '../shared/runner.mjs';
 import { tuning } from './session.mjs';
 
 /** Writes the artifact with these control values to a new folder. The only way a trial value outlives its trial. */
 export function keep(dir, values, into) {
+  let controls;
+  if (Object.keys(values).length > 0) {
+    controls = JSON.parse(readFileSync(join(dir, 'controls.json'), 'utf8'));
+    const tuned = tuning(controls);
+    for (const [name, value] of Object.entries(values)) tuned.set(name, value);
+    for (const [name, value] of Object.entries(tuned.values)) controls[name].value = value;
+  }
   mkdirSync(into);
-  cpSync(dir, into, { recursive: true });
-  if (Object.keys(values).length === 0) return;
-  const file = join(into, 'controls.json');
-  const controls = JSON.parse(readFileSync(file, 'utf8'));
-  const tuned = tuning(controls);
-  for (const [name, value] of Object.entries(values)) tuned.set(name, value);
-  for (const [name, value] of Object.entries(tuned.values)) controls[name].value = value;
-  writeFileSync(file, `${JSON.stringify(controls, null, 2)}\n`);
+  try {
+    cpSync(dir, into, { recursive: true });
+    // A copied link would write through to the original, and the `dereference` of cpSync leaves nested links alone.
+    for (const entry of readdirSync(into, { recursive: true, withFileTypes: true })) {
+      if (!entry.isSymbolicLink()) continue;
+      const link = join(entry.parentPath, entry.name);
+      rmSync(link);
+      copyFileSync(join(dir, relative(into, link)), link);
+    }
+    if (controls) writeFileSync(join(into, 'controls.json'), `${JSON.stringify(controls, null, 2)}\n`);
+  } catch (error) {
+    rmSync(into, { recursive: true });
+    throw error;
+  }
 }
 
 /** An artifact runs as ordinary code, so it gets a copy: what it writes beside itself goes away with the trial. */
@@ -44,10 +56,11 @@ function answersTheHand(dir, action, evidence, { watch, turn, instead }) {
   const unmet = (reason) => ({ verdict: 'unmet', reason, paths });
 
   const error = evidence.error ?? other.error;
-  if (error || [...paths.asPlayed, ...paths.instead].includes(undefined)) return { ...unmet('missing-observation'), detail: error };
-  if (!isDeepStrictEqual(capture(dir, action).steps, evidence.steps)) return unmet('not-repeatable');
+  // JSON turns NaN and Infinity into null, so null is no observation either.
+  if (error || [...paths.asPlayed, ...paths.instead].some((value) => value === undefined || value === null)) return { ...unmet('missing-observation'), detail: error };
+  if (!same(capture(dir, action).steps, evidence.steps)) return unmet('not-repeatable');
   const after = (path) => path.slice(turnStep + 1, turnStep + 1 + instead.length);
-  return isDeepStrictEqual(after(paths.asPlayed), after(paths.instead)) ? unmet('same-either-way') : { verdict: 'met', paths };
+  return same(after(paths.asPlayed), after(paths.instead)) ? unmet('same-either-way') : { verdict: 'met', paths };
 }
 
 /** One trial of one version against the record's conditions and the interaction check. */
@@ -60,11 +73,12 @@ export function tryOut(record, interaction, dir, values = {}) {
   });
 }
 
-/** "Impossible" is never an answer: a claim is untried, or a small check worked, or that one check did not. */
+/** "Impossible" is never an answer: a claim is untried, or a small check worked, or that one check did not. A check that broke or showed nothing tried nothing. */
 export function feasibility(probe, dir) {
   if (!probe) return { verdict: 'untried' };
   const { action, choices } = probe;
   const record = { source: {}, action, choices, corrections: [], assumptions: [], preferences: [] };
   const report = onCopy(dir, {}, (copy) => judge(record, { candidate: capture(copy, action), revision: revisionOf(copy) }));
-  return { verdict: report.applied ? 'works' : 'this-check-did-not-work', error: report.error, conditions: report.conditions };
+  const broke = report.error || report.conditions.some(({ reason }) => reason === 'missing-observation');
+  return { verdict: report.applied ? 'works' : broke ? 'untried' : 'this-check-did-not-work', error: report.error, conditions: report.conditions };
 }

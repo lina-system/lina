@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -72,6 +72,61 @@ test('the same approach in another colour is not another alternative', async () 
   assert.equal(report.ends, 'not finished');
 });
 
+/** The shipped study with only these alternatives, and without what refers to the others. */
+const comparing = (alternatives, more = {}) => ({ ask: 'inspiration', alternatives, experiments: [], unexpected: [], recommendation: undefined, choice: undefined, ...more });
+
+test('a copy is found through a rounding difference, on the other input only, and beside the original', async () => {
+  const { file, dir } = studyWith(comparing([
+    shipped.alternatives[0],
+    { id: 'rounded', approach: 'A copy.', dir: 'artifacts/rounded' },
+    { id: 'as-is', approach: 'As it is now.', dir: shipped.original },
+    { id: 'other-half', approach: 'Slower after pushing on.', dir: 'artifacts/other-half' },
+  ]));
+  for (const [name, factor] of [['rounded', '1.0000000000001'], ['other-half', "(event.t === 400 && event.dy > 0 ? 0.5 : 1)"]]) {
+    cpSync(artifact('follow'), join(dir, 'artifacts', name), { recursive: true });
+    const source = join(dir, 'artifacts', name, 'artifact.mjs');
+    writeFileSync(source, `${readFileSync(source, 'utf8').replace('export function create(', 'function follow(')}
+export function create(...args) {
+  const drawer = follow(...args);
+  return { send: (event) => drawer.send(event.type === 'move' ? { ...event, dy: event.dy * ${factor} } : event), observe: () => drawer.observe() };
+}
+`);
+  }
+  const report = await checkStudy(file);
+  assert.deepEqual(report.alternatives.map(({ id, sameAs }) => [id, sameAs]),
+    [['follow', undefined], ['rounded', 'follow'], ['as-is', 'original'], ['other-half', undefined]]);
+});
+
+test('two different pictures can end a request for inspiration, and each has to exist', async () => {
+  const picture = (id) => ({ id, approach: `Picture ${id}.`, dir: `artifacts/${id}`, picture: 'drawer.svg' });
+  const { file, dir } = studyWith(comparing([picture('still'), picture('other')]));
+  await assert.rejects(checkStudy(file), /"other" has no drawer.svg/);
+  mkdirSync(join(dir, 'artifacts/other'));
+  writeFileSync(join(dir, 'artifacts/other/drawer.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  const report = await checkStudy(file);
+  assert.deepEqual([report.ends, report.missing], ['labelled studies', []]);
+  await assert.rejects(check(comparing([{ ...picture('still'), picture: undefined }])), /"still" has no artifact.mjs, and names no picture/);
+});
+
+test('an open question needs two approaches, and a picture is none for a result', async () => {
+  const few = /at least two approaches/;
+  assert.match((await check(comparing([shipped.alternatives[0]]))).missing.join(), few);
+  const still = { id: 'still', approach: 'A picture.', dir: 'artifacts/still', picture: 'drawer.svg' };
+  assert.match((await check(comparing([shipped.alternatives[0], still], { ask: 'result' }))).missing.join(), few);
+});
+
+test('a study that could not be compared or attributed is refused', async () => {
+  const [first, second] = shipped.interaction.instead;
+  await assert.rejects(check({ interaction: { ...shipped.interaction, instead: [first, { ...second, t: 550 }] } }), /same moments/);
+  await assert.rejects(check({ choice: { ...shipped.choice, words: '' } }), /exact words/);
+  await assert.rejects(check({ recommendation: undefined, choice: { ...shipped.choice, by: 'agent' } }), /"agent" chose, but gave no instruction/);
+});
+
+test('a chosen version that fails the corrected conditions does not end the study', async () => {
+  const { missing } = await check({ choice: { ...shipped.choice, set: {} } });
+  assert.match(missing[0], /the chosen version fails: all-out/);
+});
+
 test('a settled direction skips the comparison and still needs a checked result', async () => {
   const settled = { choice: undefined, settled: shipped.choice };
   const report = await check(settled);
@@ -84,7 +139,7 @@ test('inspiration can end with labelled studies, a requested result cannot', asy
   const changes = {
     alternatives: [...shipped.alternatives,
       { id: 'clip', approach: 'A film of the drawer.', dir: 'artifacts/clip' },
-      { id: 'still', approach: 'A picture of the drawer.', dir: 'artifacts/still' }],
+      { id: 'still', approach: 'A picture of the drawer.', dir: 'artifacts/still', picture: 'drawer.svg' }],
     choice: undefined, finished: undefined,
   };
   const studies = await check({ ...changes, ask: 'inspiration' });
@@ -100,6 +155,22 @@ test('a polished recording meets every condition and still fails the interaction
   assert.deepEqual([clip.answers.verdict, clip.answers.reason, clip.works], ['unmet', 'same-either-way', false]);
   assert.equal(attempt('still').answers.reason, 'missing-observation');
   for (const name of ['follow', 'notches', 'lever']) assert.equal(attempt(name).answers.verdict, 'met', name);
+});
+
+test('a recording that breaks on another input does not answer the hand', () => {
+  const dir = mkdtempSync(join(temp, 'recording-'));
+  const { asPlayed } = attempt('follow').answers.paths;
+  writeFileSync(join(dir, 'artifact.mjs'), `const HAND = ${JSON.stringify(shipped.action.events.map(({ dy }) => dy ?? 0))};
+const OPEN = ${JSON.stringify(asPlayed.slice(1))};
+export function create({ labels }) {
+  const state = { open: 0, labels };
+  let i = 0;
+  return { send({ dy = 0 }) { state.open = dy === HAND[i] ? OPEN[i] : NaN; i += 1; }, observe: () => state };
+}
+`);
+  const recording = tryOut(record, shipped.interaction, dir);
+  assert.deepEqual(recording.answers.paths.asPlayed, asPlayed);
+  assert.deepEqual([recording.answers.reason, recording.works], ['missing-observation', false]);
 });
 
 test('an artifact that moves by chance does not pass as answering the hand', () => {
@@ -121,6 +192,31 @@ test('nothing is called impossible without a small check', async () => {
   edit(join(dir, 'probes/throw/artifact.mjs'), 'state.open += speed * passed;', '');
   const failed = await checkStudy(file);
   assert.equal(failed.leftOut[0].check.verdict, 'this-check-did-not-work');
+  assert.deepEqual(failed.missing, []);
+});
+
+test('a check that broke or showed nothing is no check', async () => {
+  const [entry] = shipped.leftOut;
+  const broken = {
+    'a syntax error': (probe) => writeFileSync(probe, 'export function create() {'),
+    'a missing import': (probe) => writeFileSync(probe, "import './gone.mjs';"),
+    'no artifact': (probe) => rmSync(probe),
+    'nothing to judge': (probe) => edit(probe, 'observe: () => state', 'observe: () => ({})'),
+  };
+  for (const [name, spoil] of Object.entries(broken)) {
+    const { file, dir } = studyWith({ leftOut: [{ ...entry, reason: undefined }] });
+    spoil(join(dir, 'probes/throw/artifact.mjs'));
+    const report = await checkStudy(file);
+    assert.deepEqual([report.leftOut[0].check.verdict, report.ends], ['untried', 'not finished'], name);
+    assert.match(report.missing[0], /called impossible, but its check did not run: ./, name);
+  }
+
+  // It breaks only after everything it had to show.
+  const action = { ...entry.probe.action, events: [...entry.probe.action.events, { t: 300, type: 'frame' }] };
+  const { file, dir } = studyWith({ leftOut: [{ ...entry, probe: { ...entry.probe, action } }] });
+  edit(join(dir, 'probes/throw/artifact.mjs'), 'const passed = t - now;', "if (t === 300) throw new Error('late');\n      const passed = t - now;");
+  const [{ check: late }] = (await checkStudy(file)).leftOut;
+  assert.deepEqual([late.verdict, late.error], ['untried', 'Error: late']);
 });
 
 const START = shipped.action.start;
@@ -157,6 +253,51 @@ test('input after a control was changed goes on from the replayed state', () => 
   trial.tune('follow', 'reach', 2);
   trial.send({ t: 32, type: 'move', dy: 10 });
   assert.deepEqual(trial.trace('follow').map(({ state }) => state.open), [0, 0, 80, 100]);
+});
+
+test('what one artifact does to its input or its starting data reaches no other artifact and no replay', () => {
+  const greedy = {
+    id: 'greedy',
+    create: (start) => {
+      start.labels.pop();
+      const state = { open: 0, labels: start.labels };
+      return { send(event) { event.dy *= 0.5; state.open += event.dy || 0; }, observe: () => state };
+    },
+  };
+  const alone = session([{ id: 'follow', ...follow }], START);
+  const beside = session([greedy, { id: 'follow', ...follow }], START);
+  for (const trial of [alone, beside]) for (const event of structuredClone(shipped.action.events)) trial.send(event);
+  assert.equal(openAt(alone.trace('follow'), 300), 120);
+  assert.deepEqual(beside.trace('follow'), alone.trace('follow'));
+  const first = beside.trace('greedy');
+  beside.reset('greedy');
+  beside.tune('follow', 'reach', 1);
+  assert.deepEqual([beside.trace('greedy'), beside.trace('follow')], [first, alone.trace('follow')]);
+});
+
+test('a trial does not write through a linked control file', () => {
+  const dir = join(mkdtempSync(join(temp, 'linked-')), 'notches');
+  cpSync(artifact('notches'), dir, { recursive: true });
+  const shared = join(dir, '..', 'shared.json');
+  cpSync(join(dir, 'controls.json'), shared);
+  rmSync(join(dir, 'controls.json'));
+  symlinkSync('../shared.json', join(dir, 'controls.json'));
+  const before = readFileSync(shared, 'utf8');
+  tryOut(record, shipped.interaction, dir, { notch: 80 });
+  keep(dir, { notch: 80 }, join(dir, '..', 'kept'));
+  assert.equal(readFileSync(shared, 'utf8'), before);
+  assert.equal(JSON.parse(readFileSync(join(dir, '..', 'kept', 'controls.json'), 'utf8')).notch.value, 80);
+});
+
+test('a refused or failed keep leaves no folder behind', () => {
+  const dir = join(mkdtempSync(join(temp, 'keep-')), 'notches');
+  cpSync(artifact('notches'), dir, { recursive: true });
+  const kept = join(dir, '..', 'kept');
+  assert.throws(() => keep(dir, { notch: 999 }, kept), RangeError);
+  assert.equal(existsSync(kept), false);
+  assert.throws(() => keep(dir, {}, join(dir, 'inside')));
+  assert.equal(existsSync(join(dir, 'inside')), false);
+  keep(dir, { notch: 80 }, kept);
 });
 
 test('trials leave the original byte-identical, even when the artifact saves its own setting', () => {

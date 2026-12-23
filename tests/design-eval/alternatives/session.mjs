@@ -22,7 +22,8 @@ export function session(artifacts, start) {
   const runs = new Map(artifacts.map(({ id, create, controls }) => [id, { create, tuning: tuning(controls) }]));
 
   function step(run, event) {
-    run.artifact.send(event);
+    // Its own copy: an artifact that changes the event must not change it for the others or for a replay.
+    run.artifact.send(structuredClone(event));
     run.trace.push({ t: event.t, state: structuredClone(run.artifact.observe()) });
   }
   function replay(run) {
