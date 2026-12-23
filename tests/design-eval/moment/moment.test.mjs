@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -292,6 +292,97 @@ ${readFileSync(artifact, 'utf8')}`);
   assert.match(stderr, /another command is writing/);
   restrict(file, nell, 'shelf-session', { from: 2500, to: 4000 });
   assert.equal(existsSync(correction), false);
+});
+
+test('a case that a command is still writing blocks restriction and removal, so it cannot come back afterwards', () => {
+  const spans = { restrict: (file) => restrict(file, nell, 'shelf-session', { from: 2500, to: 4000 }), remove: (file) => remove(file, nell, 'shelf-session') };
+  for (const act of Object.values(spans)) {
+    // With a case, a resume holds its lock. Without one, a hand-over was killed before it put the case in place.
+    for (const finished of [true, false]) {
+      const file = decided();
+      const correction = finished ? handOver(file, nell, 'reed-jumped', shelf, request).correction : `${file}.reed-jumped.correction.json`;
+      const saved = readFileSync(file, 'utf8');
+      writeFileSync(`${correction}.next`, 'Then it jumped here.');
+      assert.throws(() => act(file), /another command is writing this record; if none is running, delete .*correction\.json\.next/);
+      assert.equal(readFileSync(file, 'utf8'), saved, 'the owner is not told that anything was withheld');
+
+      rmSync(`${correction}.next`);
+      act(file);
+      assert.deepEqual([correction, `${correction}.next`].map((path) => existsSync(path)), [false, false]);
+    }
+  }
+});
+
+test('a project opened through a link shares its lock and its cases with the real file', () => {
+  const file = decided();
+  const link = join(mkdtempSync(join(temp, 'link-')), 'link.json');
+  symlinkSync(file, link);
+  writeFileSync(`${file}.next`, '');
+  assert.throws(() => grant(link, nell, 'Oren Pike'), /another command is writing/);
+  rmSync(`${file}.next`);
+
+  const { correction } = handOver(link, nell, 'reed-jumped', shelf, request);
+  assert.equal(existsSync(correction), true);
+  restrict(file, nell, 'shelf-session', { from: 2500, to: 4000 });
+  assert.equal(existsSync(correction), false);
+});
+
+test('access is checked while the project is held, not on an earlier copy', () => {
+  const file = decided();
+  const held = [];
+  const session = { person: nell.person, get project() { held.push(existsSync(`${file}.next`)); return nell.project; } };
+  grant(file, session, 'Oren Pike');
+  assert.deepEqual(held, [true]);
+});
+
+test('a new decision takes the case of the old one away', () => {
+  const file = decided();
+  const { correction } = handOver(file, nell, 'reed-jumped', shelf, request);
+  decide(file, nell, 'reed-jumped', { action: 'drag-300', says: 'I meant the fern after all.' });
+  assert.equal(existsSync(correction), false);
+});
+
+test('another recording cannot take the name of one that a moment refers to', () => {
+  const file = decided();
+  remove(file, nell, 'shelf-session');
+  const other = inventRecording(shelf, { speech: speechWith('jumped', { speaker: 'Oren Pike', text: 'Lovely, keep it.' }) });
+  assert.throws(() => supply(file, nell, other), /name of a recording that moments refer to/);
+  assert.equal(find(file, nell, 'reed-jumped').source.available, false);
+  supply(file, nell, { ...other, id: 'second' });
+});
+
+test('a span that ends before it starts is refused, when supplied and later', () => {
+  const file = decided();
+  const backwards = { from: 1900, to: 300 };
+  const recording = { ...inventRecording(shelf, { withheld: [backwards] }), id: 'second' };
+  assert.throws(() => supply(file, nell, recording), /from start to end/);
+  assert.throws(() => restrict(file, nell, 'shelf-session', backwards), /needs a start and an end/);
+});
+
+test('words without a time are withheld when only other words lie outside the permission', () => {
+  const speech = speechWith('jumped', { from: null, to: null });
+  const file = projectWith(inventRecording(shelf, { speech, to: 6200 }));
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /Then it jumped|meant to do that/);
+  // With everything permitted, they stay.
+  assert.match(readFileSync(projectWith(inventRecording(shelf, { speech })), 'utf8'), /Then it jumped/);
+});
+
+test('a field outside the documented format is not written down', () => {
+  const recording = { ...inventRecording(shelf, { withheld: [{ from: 3900, to: 5000 }] }), transcript: 'Then it jumped here.' };
+  assert.doesNotMatch(readFileSync(projectWith(recording), 'utf8'), /Then it jumped/);
+});
+
+test('with nothing pointed at, the only action so far is inferred and marked so', () => {
+  const recording = inventRecording(shelf, { speech: speechWith('felt-right', { from: 2210, to: 2290 }) });
+  const { inferred: [link], open } = find(noted('felt-right', recording), nell, 'it');
+  assert.deepEqual([link.action, link.because], ['drag-300', 'It is the only action so far.']);
+  assert.deepEqual(about(open, 'action'), []);
+});
+
+test('a reading that quotes the recording is refused, because the words may be withheld later', () => {
+  const file = projectWith(inventRecording(shelf));
+  const reading = { judgement: 'positive', says: 'Unlike "Then it jumped here."' };
+  assert.throws(() => note(file, nell, { id: 'it', recording: 'shelf-session', comment: 'felt-right', reading }), /quotes the recording/);
 });
 
 test('a decision that quotes the recording is refused, so removal leaves none of its words', () => {

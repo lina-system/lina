@@ -1,7 +1,7 @@
 // Models who may find a moment, in one JSON file per project. It is not the product's access control: whoever can
 // read the file can read everything in it, and a session is believed about who it is.
-import { readFileSync, realpathSync, rmSync } from 'node:fs';
-import { replace, writeRecord } from '../correction/record.mjs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { discard, replace, writeRecord } from '../correction/record.mjs';
 import { digest } from '../shared/runner.mjs';
 import { describe } from './moment.mjs';
 import { actionsOf, isTimed, permitted, restricted } from './recording.mjs';
@@ -32,7 +32,8 @@ const update = (file, session, who, change) => replace(realpathSync(file), () =>
 });
 
 const momentOf = (project, id) => need(project.moments.find((moment) => moment.id === id), `there is no moment "${id}"`);
-const caseFile = (file, id) => `${file}.${id}.correction.json`;
+// A link is followed first, so a case is found again whichever name the project was opened by.
+const caseFile = (file, id) => `${realpathSync(file)}.${id}.correction.json`;
 
 export function start(file, { project, person }) {
   writeRecord(file, { id: project, owner: person, access: [person], recordings: [], moments: [] });
@@ -49,14 +50,18 @@ export function revoke(file, session, person) {
   });
 }
 
-/** Only the permitted part is ever written down. `version` names the recording as it was supplied. */
+const isSpan = (span) => isTimed(span) && span.from <= span.to;
+
+/** Only the permitted part of the documented fields is ever written down. `version` names the recording as it was supplied. */
 export function supply(file, session, recording) {
   update(file, session, enterAsOwner, (project) => {
-    const { permission } = recording;
+    const { id, artifact, permission, start: startedWith, frames, speech } = recording;
     need(permission.project === project.id, 'this recording is not permitted for this project');
-    need([permission, ...permission.withheld].every(isTimed), 'a permission needs the times it covers');
-    need(!project.recordings.some(({ id }) => id === recording.id), `"${recording.id}" is already here`);
-    project.recordings.push({ ...permitted(recording), version: digest(recording) });
+    need([permission, ...permission.withheld].every(isSpan), 'a permission needs the times it covers, from start to end');
+    need(!project.recordings.some((other) => other.id === id), `"${id}" is already here`);
+    // A moment keeps the name of a removed recording, and would show the new one as its source.
+    need(!project.moments.some((moment) => moment.recording === id), `"${id}" is the name of a recording that moments refer to; supply this one under another`);
+    project.recordings.push({ ...permitted({ id, artifact, permission, start: startedWith, frames, speech }), version: digest(recording) });
   });
 }
 
@@ -68,6 +73,7 @@ export function note(file, session, { id, recording: name, comment, reading }) {
     const segment = need(recording.speech.find((other) => other.id === comment), `there is no comment "${comment}"`);
     need(!reading || segment.text, 'words that were not heard cannot be read as good or bad');
     need(!reading || ['positive', 'negative'].includes(reading.judgement), 'a reading is positive or negative');
+    need(!reading || !quotes(reading.says ?? '', recording), 'the reading quotes the recording; say it in your own words');
     project.moments.push({ id, recording: name, version: recording.version, comment,
       reading: reading && { by: session.person, judgement: reading.judgement, says: reading.says } });
   });
@@ -118,7 +124,7 @@ export function decide(file, session, id, { action: name, says }) {
     need(says, 'a decision needs words');
     need(!quotes(says, recording), 'the decision quotes the recording; say it in your own words');
     moment.decision = { by: session.person, action: name, from: action.from, to: action.to, says };
-    rmSync(caseFile(file, id), { force: true });
+    discard(caseFile(file, id));
   });
 }
 
@@ -149,14 +155,14 @@ function buildCase(file, project, id, dir, request) {
 
 // A case holds events and words from the recording, so it goes when they do.
 function dropCases(file, project, recording) {
-  for (const moment of project.moments) if (moment.recording === recording) rmSync(caseFile(file, moment.id), { force: true });
+  for (const moment of project.moments) if (moment.recording === recording) discard(caseFile(file, moment.id));
 }
 
 export function restrict(file, session, name, span) {
   update(file, session, enterAsOwner, (project) => {
     const index = project.recordings.findIndex(({ id }) => id === name);
     need(index >= 0, `there is no recording "${name}"`);
-    need(isTimed(span) && span.from <= span.to, 'a restriction needs a start and an end');
+    need(isSpan(span), 'a restriction needs a start and an end');
     const recording = restricted(project.recordings[index], span);
     project.recordings[index] = recording;
     const hidden = new Set(recording.speech.filter(({ withheld }) => withheld).map(({ id }) => id));

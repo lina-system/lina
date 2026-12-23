@@ -74,7 +74,11 @@ action. Every other drag is added as a `preserve` choice on the state path `watc
 project, and its `notCompared` names drags that the replay could not reach.
 
 `restrict` and `remove` delete that record. `remove` keeps the decision and its interval, but no words, frames or reading.
-For that reason `decide` refuses a decision that repeats three words in a row from the recording, or all of a shorter comment.
+For that reason `decide` and `note` refuse a decision or a reading that repeats three words in a row from the recording, or all
+of a shorter comment. The name of a removed recording cannot be given to another one while a moment refers to it.
+
+Both are refused while a command writes the correction record, so that it cannot come back. If a command was killed, its
+`.next` file can still hold words from the recording: delete the file that the message names, then restrict or remove again.
 
 ## Limits
 
@@ -85,6 +89,6 @@ For that reason `decide` refuses a decision that repeats three words in a row fr
 - A frame after a withheld part can still show the result of what happened in it. Withhold those frames too.
 - A copy somebody made of the recording, the output or the correction record is out of reach of `restrict` and `remove`.
 - A decision in a person's own words can still paraphrase the recording, and that echo stays after `remove`. A quote in
-  another spelling or language is not noticed either.
+  another spelling or language, from another recording, or from a part already withheld is not noticed either.
 - Only one command at a time writes a project, and `hand-over` holds it while it replays. Another command is refused
   meanwhile, and has to be run again.

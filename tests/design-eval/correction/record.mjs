@@ -83,19 +83,34 @@ export function supersede(record, { by, instruction, choices, assumptions = [], 
 
 export const readRecord = (file) => validate(JSON.parse(readFileSync(file, 'utf8')));
 
-/**
- * Creating <file>.next is the lock, and renaming it into place both publishes the record and unlocks it.
- * A process that stops here leaves the previous record whole.
- */
-export function replace(file, make) {
+/** Creating <file>.next is the lock. */
+function lock(file) {
   const next = `${file}.next`;
-  let handle;
   try {
-    handle = openSync(next, 'wx');
+    return { next, handle: openSync(next, 'wx') };
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
     throw new Error(`another command is writing this record; if none is running, delete ${next}`);
   }
+}
+
+/** Takes a record away under its lock, so a command that is still writing it cannot bring it back. */
+export function discard(file) {
+  const { next, handle } = lock(file);
+  try {
+    closeSync(handle);
+    rmSync(file, { force: true });
+  } finally {
+    rmSync(next, { force: true });
+  }
+}
+
+/**
+ * Renaming <file>.next into place both publishes the record and unlocks it.
+ * A process that stops here leaves the previous record whole.
+ */
+export function replace(file, make) {
+  const { next, handle } = lock(file);
   try {
     const record = make();
     writeFileSync(handle, `${JSON.stringify(record, null, 2)}\n`);

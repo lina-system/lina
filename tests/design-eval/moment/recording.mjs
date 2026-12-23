@@ -14,10 +14,11 @@ export function hiddenFrom({ frames, permission: { from, to, withheld } }) {
 /** Replaces everything `hides(from, to)` covers with the bare fact that something was withheld. */
 function withhold(recording, hides) {
   const frames = recording.frames.map((frame) => (hides(frame.t, frame.t) ? { t: frame.t, withheld: true } : frame));
+  // Words without a time cannot be shown to lie outside what is hidden, whether frames or other words mark it.
+  const anyHidden = hiddenFrom(recording) < Infinity || recording.speech.some((segment) => isTimed(segment) && hides(segment.from, segment.to));
   const speech = recording.speech.map((segment) => {
     const { id, speaker, from, to } = segment;
-    // Words without a time cannot be shown to lie outside what is hidden.
-    const hidden = isTimed(segment) ? hides(from, to) : hiddenFrom(recording) < Infinity;
+    const hidden = isTimed(segment) ? hides(from, to) : anyHidden;
     return hidden ? { id, speaker, from, to, withheld: true } : segment;
   });
   const { start, ...rest } = recording;
