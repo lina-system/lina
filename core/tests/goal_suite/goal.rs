@@ -1794,7 +1794,7 @@ async fn a_yes_that_names_its_goal_in_chat_grants_the_act_only_from_an_owner_dev
     talk_item(&core, goal.0, "Tidy the folder.").await;
     wait_settled(&s, conv).await;
     let sql = "SELECT turn_id FROM talk.turns WHERE conversation_id = $1";
-    let turn: Uuid = q1(&s, sql, &[&conv]).await;
+    let turn: Uuid = sq1(&s, "alpha", sql, &[&conv]).await;
     let yes = format!("Yes, run it for goal {}", goal.0);
     let options = [yes.clone(), "No".to_owned()];
     // A question of the goal's session, as `clarify` stores it with its act.

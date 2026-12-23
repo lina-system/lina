@@ -163,6 +163,15 @@ async fn say_from(core: &Core, address: &str, item: Option<&str>, words: &str) {
 }
 
 async fn say_parts(core: &Core, address: &str, item: Option<&str>, body: &Value) -> Vec<Frame> {
+    frames(&whole(post_parts(core, address, item, body).await).await)
+}
+
+async fn post_parts(
+    core: &Core,
+    address: &str,
+    item: Option<&str>,
+    body: &Value,
+) -> reqwest::Response {
     let url = match item {
         Some(id) => format!("{}/goals/items/{id}/talk", api(core)),
         None => format!("{}/alpha/talk", core.agents),
@@ -174,7 +183,7 @@ async fn say_parts(core: &Core, address: &str, item: Option<&str>, body: &Value)
         .json(body);
     let answer = sent.send().await.unwrap();
     assert_eq!(answer.status(), 200);
-    frames(&whole(answer).await)
+    answer
 }
 
 #[tokio::test]
@@ -280,12 +289,13 @@ async fn a_later_no_from_the_owner_takes_an_unused_yes_to_the_same_act_back() {
     assert_eq!(result(&m, "attempt"), CARD_FULL);
 }
 
+/// A running turn only stores the message it takes, so its yes settles no card.
 #[tokio::test]
-async fn a_yes_sent_into_the_running_turn_grants_its_act_only_from_an_owner_device() {
+async fn a_yes_the_running_turn_takes_closes_no_question_and_grants_nothing() {
     let act = "chmod 777 no-such-file";
-    for (name, address, granted) in [
-        ("act_steer_other", OTHER_ADDRESS, 0),
-        ("act_steer_owner", OWNER_ADDRESS, 1),
+    for (name, address) in [
+        ("act_steer_other", OTHER_ADDRESS),
+        ("act_steer_owner", OWNER_ADDRESS),
     ] {
         let (release, gate) = std::sync::mpsc::channel();
         let script = rs! {
@@ -301,11 +311,57 @@ async fn a_yes_sent_into_the_running_turn_grants_its_act_only_from_an_owner_devi
         release.send(()).unwrap();
         read(&mut first, &mut body, None).await;
         assert_eq!(ended_turns(&db, 1).await, ["complete"]);
+        let asked = item_json(&core, vs(&card, "id")).await;
+        assert_ne!(asked["state"], "done", "{name}");
+        assert!(asked["todo"]["answer"].is_null(), "{name}: {asked}");
+        assert_eq!(db_cnt(&db, "permissions.call_grants").await, 0, "{name}");
+        assert_eq!(result(&m, "attempt"), CARD_FULL, "{name}");
+    }
+}
+
+/// A message sent while the turn ends, after its last take, opens a turn of its own.
+#[tokio::test]
+async fn a_yes_that_comes_as_the_turn_ends_grants_its_act_only_from_an_owner_device() {
+    for (name, address, granted) in [
+        ("act_late_other", OTHER_ADDRESS, 0),
+        ("act_late_owner", OWNER_ADDRESS, 1),
+    ] {
+        let script =
+            rs! { question("chmod 777 no-such-file"), says("I asked."), says("Noted.") };
+        let (db, _m, core) = start_alpha(name, script);
+        let own = owner(&db).await;
+        own.batch_execute(
+            "CREATE FUNCTION memory.hold_end() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_xact_lock(610); RETURN NEW; END $$;
+             CREATE TRIGGER hold_end BEFORE UPDATE ON talk.turns FOR EACH ROW
+                WHEN (OLD.state = 'running' AND NEW.state = 'complete') EXECUTE FUNCTION memory.hold_end();
+             SELECT pg_advisory_lock(610);",
+        )
+        .await
+        .unwrap();
+        let first = send(&core, "alpha", "Do it.").await;
+        let waits = "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+            WHERE datname = current_database() AND locktype = 'advisory' AND classid = 0 AND objid = 610 AND NOT granted)";
+        until("the end of the turn is not held", || async {
+            let held: bool = own.query_one(waits, &[]).await.unwrap().get(0);
+            held.then_some(())
+        })
+        .await;
+        let card = on_person(&core).await.remove(0);
+        // The core has queued the message once it answers.
+        let late = post_parts(&core, address, None, &typed("Yes, run it")).await;
+        own.batch_execute("SELECT pg_advisory_unlock(610)")
+            .await
+            .unwrap();
+        whole(first).await;
+        let late = frames(&whole(late).await);
+        done(&late);
+        assert_ne!(late[0].data["delivery"], "steered", "{name}");
+        assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
         let closed = item_json(&core, vs(&card, "id")).await;
         assert_eq!(closed["todo"]["answer"], "Yes, run it", "{name}");
         let grants = db_cnt(&db, "permissions.call_grants").await;
         assert_eq!(grants, granted, "{name}");
-        assert_eq!(result(&m, "attempt") == CARD_FULL, granted == 0, "{name}");
     }
 }
 
