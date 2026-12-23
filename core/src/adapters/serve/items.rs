@@ -1108,7 +1108,8 @@ async fn answer_todo(
                  WHERE todo_id=$1 AND keeper=$2 AND approval->>'code'='mcp_connect'",
                 &[&todo.0, &keeper.as_str()],
             ).await?;
-            let pre_told = goals::todo_told(tx, todo).await?;
+            // Any to-do, since a goal's card that asks for a write in a folder has no once key.
+            let pre_told = goals::todo_went(tx, todo).await?;
             if expected.any() || matches!(answer, Answer::Option(APPROVE)) {
                 let binding = pre_told.as_ref().and_then(|told| {
                     crate::permissions::ask::todo::approval_binding(

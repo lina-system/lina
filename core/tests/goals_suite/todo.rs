@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::magpie::Magpie;
-use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS};
+use crate::server::{Core, NO_OWNER, OTHER_ADDRESS, OWNER_ADDRESS};
 use crate::{
     api_get, api_json, close_todo, db_init, events_after, new_task, new_todo, open_goal, open_todo,
     plan, start_gated, store,
@@ -277,7 +277,7 @@ async fn ending_and_opening_again_follow_one_rule_whether_or_not_owner_devices_a
     let s = store(&db, 1).await;
     {
         let m = Magpie::start(Vec::new());
-        let plain = Core::start(&db, &m);
+        let plain = Core::start_with_args(&db, &m, NO_OWNER);
         ends_and_opens_again(&s, &plain, None).await;
     }
     let m = Magpie::start(Vec::new());
