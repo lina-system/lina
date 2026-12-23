@@ -43,8 +43,9 @@ const setGroup = (title, rows) =>
   `<section class="set-group">${title ? `<h3>${title}</h3>` : ''}<div>${rows.join('')}</div></section>`
 const setPill = (text, tone) => `<small class="set-pill is-${tone}">${text}</small>`
 const setValue = (text) => `<small class="set-end">${text}</small>`
-const setQuota = (name, left) =>
-  `<div class="set-row set-quota"><span class="set-lines"><span>${name}</span><progress max="100" value="${left}" aria-label="${name} 남은 양"></progress></span>${setValue(left ? `남은 양 ${left}%` : '다 씀')}</div>`
+// One line per service. Without a limit there is no number and no bar.
+const setQuota = (service, text, left) =>
+  `<div class="set-row set-quota"><span class="set-lines"><span>${service}</span>${left == null ? '' : `<progress max="100" value="${left}" aria-label="${service} 남은 양"></progress>`}</span>${setValue(text)}</div>`
 const setLead = (key) => `<span class="set-lead">${icon(key)}</span>`
 const setChoice = (title, detail, on, off) =>
   `<button type="button" role="radio" class="set-choice" aria-checked="${on}" data-do="flag" ${off ? 'disabled' : ''}><i class="set-radio"></i>${setLines(title, detail)}</button>`
@@ -160,7 +161,11 @@ const settingPages = {
         ]) +
           setGroup('기본값', [setLink('settings/default-runner', '기본 모델', modelNames[0])]),
         `<section class="set-group"><h3>접근 권한</h3><div class="set-form">${modelNames.map((m, i) => setPick(m, accessWords, accessWords[i])).join('')}</div></section>` +
-          setGroup('남은 양', [setQuota(modelNames[0], 72), setQuota(modelNames[1], 40), setQuota(modelNames[2], 0)]),
+          setGroup('남은 양', [
+            setQuota('서비스 가', '가장 적은 한도 · 남은 양 40% · 2일 후', 40),
+            setQuota('서비스 나', '다 씀 · 5시간 후', 0),
+            setQuota('서비스 다', '한도 정보 없음'),
+          ]),
       ),
   ],
 }
