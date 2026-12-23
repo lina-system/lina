@@ -256,7 +256,10 @@ CREATE FUNCTION goals.erase_withheld_requests(turn uuid, withheld text[]) RETURN
         blocker_reason = talk.erase_in_text(l.blocker_reason, withheld),
         last_failure_sig = talk.erase_in_text(l.last_failure_sig, withheld),
         end_note = talk.erase_in_text(l.end_note, withheld)
-    WHERE erase_withheld_requests.turn IN (l.turn_id, l.answer_turn_id);
+    -- A message that joined a running turn left its own id there instead of the turn's.
+    WHERE erase_withheld_requests.turn IN (l.turn_id, l.answer_turn_id)
+        OR EXISTS (SELECT FROM talk.messages AS m WHERE m.turn_id = erase_withheld_requests.turn
+                   AND m.uid = 'agent:' || l.agent || ':' || replace(l.turn_id::text, '-', ''));
 $$;
 
 -- Takes the withheld values out of everything the turn wrote. The session's lines go whole, since an engine's stored

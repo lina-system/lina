@@ -427,7 +427,8 @@ async fn said(
                 if typed.trim().is_empty() {
                     None
                 } else {
-                    let intake_id = request.id.unwrap_or_else(Uuid::new_v4);
+                    // The turn takes the same id, or its request ledger row could not be found by it (lina#2323).
+                    let intake_id = *request.id.get_or_insert_with(Uuid::new_v4);
                     let intake_req = IntakeRequest {
                         request_key: owner_chat_intake_key(&agent, intake_id),
                         agent: agent.as_str().to_owned(),

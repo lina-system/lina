@@ -376,11 +376,28 @@ async fn a_cut_request_summary_keeps_no_part_of_an_excluded_value() {
             summary
         );
     }
+    // A message that joined the running turn: its ledger row carries the message's id, not the turn's.
+    let joined = Uuid::new_v4();
+    ex!(
+        c,
+        "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, turn_id, role, speaker, content, content_sha256, ts)
+         VALUES ($1, 'agent', 'a', $2, $3, 'user', 'owner', $4, md5($4), now())",
+        format!("agent:a:{}", joined.simple()),
+        conv.to_string(),
+        turn,
+        "Is QZ4471 upstairs?"
+    );
+    ex!(
+        c,
+        "INSERT INTO goals.request_ledger (request_key, agent, turn_id, summary, next_action)
+         VALUES ('joined', 'a', $1, 'Is QZ4471 upstairs?', 'answer owner request')",
+        joined
+    );
     t.end(turn, "complete").await;
     eq!(holders(&c, "QZ44").await, Vec::<String>::new());
     let kept: Vec<String> = rows!(
         c,
-        "SELECT summary FROM goals.request_ledger ORDER BY request_key"
+        "SELECT summary FROM goals.request_ledger WHERE request_key <> 'joined' ORDER BY request_key"
     );
     ok!(kept[0].starts_with("The kiln is blue. x"), "{kept:?}");
     ok!(kept[1].contains("Don't keep it."), "{kept:?}");
