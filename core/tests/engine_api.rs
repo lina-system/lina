@@ -505,6 +505,7 @@ async fn owner_agent_settings_returns_taste_summary_after_adoption_only() {
                         made_from_keys: Vec::new(),
                         whereabouts_time: None,
                         whereabouts_days: Vec::new(),
+                        visit: None,
                         note: None,
                         at_rfc3339: Some(format!("{day}T12:00:00Z")),
                     },

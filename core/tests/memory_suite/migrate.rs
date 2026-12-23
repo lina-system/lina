@@ -1655,6 +1655,34 @@ async fn the_world_tastes_migration_keeps_existing_legacy_taste_rows_and_extends
 }
 
 #[tokio::test]
+async fn the_visit_reasons_migration_keeps_what_was_counted_and_asks_later_visits_for_a_reason() {
+    let (store, c) = store_below(&number_of("_visit_reasons.sql")).await;
+    let visit = "world.record_taste_evidence('taste', 'place', label, 'like', 1::smallint, 'conversation:' || day,
+        'conversation', day, 'agent_reaction', 'msg:' || day, '1', NULL, NULL, NULL, NULL, 'real', false, '{}', NULL,
+        '{}', NULL, NULL)";
+    batch! { c, &format!("SET lina.agent_id = 'alpha';
+        INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha');
+        SELECT v.* FROM (VALUES ('old pier', date '2026-12-01'), ('old pier', '2026-12-02'), ('old pier', '2026-12-03'),
+            ('new pier', '2026-12-01'), ('new pier', '2026-12-02')) AS seen(label, day), LATERAL {visit} AS v") };
+    let rows = "SELECT jsonb_build_array(
+        (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM world.tastes AS t),
+        (SELECT jsonb_agg(to_jsonb(e) - 'is_visit' - 'visit_reason' - 'lacks_only_reason' ORDER BY evidence_seq) FROM world.taste_evidence AS e),
+        (SELECT jsonb_agg(to_jsonb(h) ORDER BY event_id) FROM world.taste_events AS h))";
+    let before: Value = q1! { c, rows };
+    eq! { before[1].as_array().unwrap().len(), 5 };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, rows };
+    eq! { after, before };
+    // One more visit of the kind that made the first a taste and the second nearly one: it changes neither.
+    let later: Vec<(String, i32)> = rows! { c, &format!("SELECT v.status, v.support_episodes
+        FROM (VALUES ('new pier', date '2026-12-04'), ('old pier', '2026-12-04')) AS seen(label, day), LATERAL {visit} AS v
+        ORDER BY label") => |r| (r.get(0), r.get(1)) };
+    eq! { later, [("candidate".to_owned(), 2), ("adopted".to_owned(), 3)] };
+}
+
+#[tokio::test]
 async fn the_world_bonds_migration_keeps_existing_world_rows_and_protects_new_tables() {
     let (store, c) = store_below(&number_of("_world_bonds.sql")).await;
     batch! { c, "INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha'), ('beta', 'test-model', 'Beta');" };

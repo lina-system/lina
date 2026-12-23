@@ -863,6 +863,7 @@ fn evidence(batch: &Batch, finding: &Finding, verdict: Verdict, at: Ref) -> Epis
             .collect(),
         whereabouts_time: time,
         whereabouts_days: days,
+        visit: None,
         note: None,
         at_rfc3339: None,
     }

@@ -279,6 +279,59 @@ impl SourceKind {
     }
 }
 
+/// What may give a visit to a place a reason, each counting the same. One more goes here and in the domain
+/// `world.visit_reason`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisitReason {
+    Learned,
+    Company,
+}
+
+impl VisitReason {
+    pub const ALL: [Self; 2] = [Self::Learned, Self::Company];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Learned => "learned",
+            Self::Company => "company",
+        }
+    }
+
+    fn parse(raw: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|reason| reason.as_str() == raw)
+            .unwrap_or_else(|| panic!("world.visit_reason enforces the reason, got {raw:?}"))
+    }
+}
+
+/// How evidence for a taste relates to being at a place. A bare visit is kept and does not count (gate rule 1). For a
+/// place, evidence that does not say is a bare visit, and so is a World event that names no reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visit {
+    NotThere,
+    Bare,
+    For(VisitReason),
+}
+
+impl Visit {
+    fn reason(self) -> Option<VisitReason> {
+        match self {
+            Self::For(reason) => Some(reason),
+            Self::NotThere | Self::Bare => None,
+        }
+    }
+
+    fn decode(is_visit: Option<bool>, reason: Option<&str>) -> Option<Self> {
+        Some(match (is_visit?, reason) {
+            (false, _) => Self::NotThere,
+            (true, None) => Self::Bare,
+            (true, Some(reason)) => Self::For(VisitReason::parse(reason)),
+        })
+    }
+}
+
 /// Reason a candidate label was refused before entering `world.tastes`.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LabelError {
@@ -378,6 +431,7 @@ pub struct EpisodeEvidenceInput {
     pub made_from_keys: Vec<String>,
     pub whereabouts_time: Option<String>,
     pub whereabouts_days: Vec<String>,
+    pub visit: Option<Visit>,
     pub note: Option<String>,
     pub at_rfc3339: Option<String>,
 }
@@ -441,6 +495,8 @@ pub struct TasteEvidenceRow {
     pub root_source_keys: Vec<String>,
     pub made_from_keys: Vec<String>,
     pub eligible: bool,
+    /// `None` for what is no visit to a place, and for a row from before visits were told apart.
+    pub visit: Option<Visit>,
     pub world_event_id: Option<Uuid>,
     pub observation_id: Option<Uuid>,
     pub message_id: Option<i64>,
@@ -477,7 +533,8 @@ pub async fn record_evidence(
             "SELECT taste_id, status, origin_kind, eligible, support_episodes, support_days, contrary_episodes
              FROM world.record_taste_evidence(
                  $1, $2, $3, $4, $5, $6, $7, $8::text::date, $9, $10, $11,
-                 $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22::text::timestamptz
+                 $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22::text::timestamptz,
+                 $23, $24
              )",
             &[
                 &input.record_kind.as_str(),
@@ -502,6 +559,8 @@ pub async fn record_evidence(
                 &input.whereabouts_days,
                 &input.note,
                 &input.at_rfc3339,
+                &input.visit.map(|visit| visit != Visit::NotThere),
+                &input.visit.and_then(Visit::reason).map(VisitReason::as_str),
             ],
         )
         .await?;
@@ -656,7 +715,7 @@ pub async fn inspect_internal(
             "SELECT taste_id, episode_key, episode_kind, observed_on::text, source_kind,
                     source_ref, source_revision, sign, origin_kind, person_asserted,
                     root_source_keys, made_from_keys, eligible, world_event_id,
-                    observation_id, message_id, goal_id
+                    observation_id, message_id, goal_id, is_visit, visit_reason::text
              FROM world.taste_evidence
              WHERE taste_id = $1 AND NOT is_legacy
              ORDER BY observed_on, created_at, journal_uid",
@@ -683,6 +742,7 @@ pub async fn inspect_internal(
             observation_id: r.get(14),
             message_id: r.get(15),
             goal_id: r.get(16),
+            visit: Visit::decode(r.get(17), r.get(18)),
         })
         .collect();
     let hist_rows = tx

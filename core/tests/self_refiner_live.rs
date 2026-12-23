@@ -307,6 +307,7 @@ async fn a_liking_breaks_an_equal_tie_in_talk_and_never_in_work() {
                 made_from_keys: Vec::new(),
                 whereabouts_time: None,
                 whereabouts_days: Vec::new(),
+                visit: None,
                 note: None,
                 at_rfc3339: None,
             };

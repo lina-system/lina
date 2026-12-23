@@ -9,7 +9,8 @@ use lina_core::talk;
 use lina_core::world::events::{self, EventCorrection, EventKind, NewEvent, TrustGrade};
 use lina_core::world::tastes::{
     self, EpisodeEvidenceInput, EpisodeKind, FROZEN_BLOCK_CAP, FROZEN_INTRO, OriginKind,
-    RecordKind, SourceKind, StatedWhereaboutsInput, TasteKind, TasteStatus, Valence,
+    RecordKind, SourceKind, StatedWhereaboutsInput, TasteKind, TasteStatus, Valence, Visit,
+    VisitReason,
 };
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -99,6 +100,8 @@ fn taste_ev(
         made_from_keys: Vec::new(),
         whereabouts_time: None,
         whereabouts_days: Vec::new(),
+        // A visit to a place counts only with a reason, and most tests here are about the other rules.
+        visit: (kind == TasteKind::Place).then_some(Visit::For(VisitReason::Learned)),
         note: None,
         at_rfc3339: Some(format!("{day}T12:00:00Z")),
     }
@@ -411,6 +414,7 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
                     made_from_keys: Vec::new(),
                     whereabouts_time: Some("evenings".to_owned()),
                     whereabouts_days: vec!["Fridays".to_owned()],
+                    visit: None,
                     note: None,
                     at_rfc3339: Some("2026-12-01T18:00:00Z".to_owned()),
                 },
@@ -454,6 +458,7 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
                         made_from_keys: Vec::new(),
                         whereabouts_time: Some("mornings".to_owned()),
                         whereabouts_days: vec!["weekdays".to_owned()],
+                        visit: None,
                         note: None,
                         at_rfc3339: Some(format!("{day}T09:00:00Z")),
                     },
@@ -662,6 +667,7 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
                             made_from_keys: Vec::new(),
                             whereabouts_time: Some("afternoons".to_owned()),
                             whereabouts_days: vec!["Thursdays".to_owned()],
+                            visit: None,
                             note: None,
                             at_rfc3339: Some(format!("{day}T15:00:00Z")),
                         },
@@ -1411,7 +1417,7 @@ async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_casc
     }
     assert!(block_world.contains("quiet bakery (from your world)"));
 
-    // Rule 7: an action chosen from this taste and its derived post/quote add NO new count.
+    // Rule 7: an action chosen from this taste and its derived post/quote add NO new count, with a reason for the visit too.
     let otx = oc.transaction().await.unwrap();
     let e_choice = events::commit_event(
         &otx,
@@ -1579,6 +1585,369 @@ async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_casc
         .get(0);
     otx.commit().await.unwrap();
     check! { leaked => 0; }
+}
+
+/// Evidence of alpha about the harbor library on one day of December, from a conversation of that day.
+fn library(day: &str, episode: &str, visit: Option<Visit>) -> EpisodeEvidenceInput {
+    EpisodeEvidenceInput {
+        visit,
+        ..taste_ev(
+            TasteKind::Place,
+            "harbor library",
+            Valence::Like,
+            Valence::Like,
+            &format!("{episode}:{day}"),
+            day,
+            SourceKind::AgentReaction,
+            &format!("msg:{episode}:{day}"),
+        )
+    }
+}
+
+const LEARNED: Option<Visit> = Some(Visit::For(VisitReason::Learned));
+const COMPANY: Option<Visit> = Some(Visit::For(VisitReason::Company));
+
+#[tokio::test]
+async fn a_visit_counts_for_a_place_only_with_a_reason_while_whereabouts_count_each_time() {
+    let (db, owner) = open_owner("world_tastes_visits").await;
+    seed_agent(&owner, "alpha", "Alpha.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+
+    let (id, been) = store
+        .scoped(&alpha, async |tx| {
+            let mut been = None;
+            let mut last = None;
+            for day in ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"] {
+                been = Some(
+                    tastes::record_evidence(
+                        tx,
+                        &EpisodeEvidenceInput {
+                            record_kind: RecordKind::Whereabouts,
+                            target_kind: TasteKind::Whereabouts,
+                            ..library(day, "conv", None)
+                        },
+                    )
+                    .await?,
+                );
+                // Said to be bare, or not said at all; in a conversation or a goal.
+                let mut goal = library(day, "goal", None);
+                goal.episode_kind = EpisodeKind::Goal;
+                for visit in [library(day, "conv", Some(Visit::Bare)), goal] {
+                    let kept = tastes::record_evidence(tx, &visit).await?;
+                    assert!(!kept.eligible, "a bare visit counted on {day}");
+                    last = Some(kept);
+                }
+                // The same place under another kind and spelling.
+                let mut spelled = library(day, "conv", None);
+                spelled.target_kind = TasteKind::Topic;
+                spelled.label = "The Harbor  Library".to_owned();
+                assert!(!tastes::record_evidence(tx, &spelled).await?.eligible);
+            }
+            // A caller from before visits were told apart names none, so its place is a bare visit too.
+            let older = tx
+                .query_one(
+                    "SELECT eligible, support_episodes FROM world.record_taste_evidence(
+                         'taste', 'place', 'harbor library', 'like', 1::smallint, 'conv:old', 'conversation', '2026-12-05',
+                         'agent_reaction', 'msg:old', '1', NULL, NULL, NULL, NULL, 'real', false, '{}', NULL, '{}',
+                         NULL, NULL)",
+                    &[],
+                )
+                .await?;
+            assert_eq!((older.get(0), older.get(1)), (false, 0));
+            let last = last.unwrap();
+            assert_eq!(
+                (last.status, last.support_episodes, last.support_days),
+                (TasteStatus::Candidate, 0, 0)
+            );
+            Ok((last.taste_id, been.unwrap()))
+        })
+        .await
+        .unwrap();
+    // Whereabouts say how often the agent is there, so the same visits adopt them.
+    assert_eq!(
+        (been.status, been.support_episodes, been.support_days),
+        (TasteStatus::Adopted, 4, 4)
+    );
+
+    // Three with a reason over two days adopt the taste, and more bare ones change nothing.
+    let (adopted, after, detail) = store
+        .scoped(&alpha, async |tx| {
+            let two = [
+                library("2026-12-06", "a", LEARNED),
+                library("2026-12-06", "b", COMPANY),
+            ];
+            for visit in two {
+                let one = tastes::record_evidence(tx, &visit).await?;
+                assert_eq!((one.eligible, one.status), (true, TasteStatus::Candidate));
+            }
+            let third = library("2026-12-07", "c", LEARNED);
+            let adopted = tastes::record_evidence(tx, &third).await?;
+            let bare = library("2026-12-08", "d", Some(Visit::Bare));
+            tastes::record_evidence(tx, &bare).await?;
+            // Bad ones count no more than good ones, so two of them do not send it back.
+            let mut after = None;
+            for day in ["2026-12-09", "2026-12-10"] {
+                let mut bad = library(day, "e", Some(Visit::Bare));
+                bad.reaction_valence = Valence::Dislike;
+                after = Some(tastes::record_evidence(tx, &bad).await?);
+            }
+            let after = after.unwrap();
+            assert_eq!(after.contrary_episodes, 0);
+            let detail = tastes::inspect_internal(tx, id).await?.unwrap();
+            Ok((adopted, after, detail))
+        })
+        .await
+        .unwrap();
+    assert_eq!(adopted.taste_id, id);
+    for state in [&adopted, &after] {
+        assert_eq!(
+            (state.status, state.support_episodes, state.support_days),
+            (TasteStatus::Adopted, 3, 2)
+        );
+    }
+    // Every row is kept with what it was.
+    let visits: Vec<_> = detail.evidence.iter().map(|e| e.visit).collect();
+    let mut expected = vec![Some(Visit::Bare); 9];
+    expected.extend([LEARNED, COMPANY, LEARNED]);
+    expected.extend([Some(Visit::Bare); 3]);
+    assert_eq!(visits, expected);
+}
+
+#[tokio::test]
+async fn the_store_takes_the_known_visit_reasons_and_no_other() {
+    let (db, owner) = open_owner("world_tastes_visit_reasons").await;
+    seed_agent(&owner, "alpha", "Alpha.").await;
+    let alpha = agent(&db, "alpha").await;
+    let record = async |kind: [&str; 2], label: &str, visit: Option<bool>, reason: Option<&str>| {
+        alpha
+            .query_one(
+                "SELECT eligible FROM world.record_taste_evidence(
+                     $1, $2, $3, 'like', 1::smallint, 'conv:1', 'conversation', '2026-12-01', 'agent_reaction', 'msg:1',
+                     '1', NULL, NULL, NULL, NULL, 'real', false, '{}', NULL, '{}', NULL, NULL, $4, $5)",
+                &[&kind[0], &kind[1], &label, &visit, &reason],
+            )
+            .await
+    };
+    let place = ["taste", "place"];
+    for reason in VisitReason::ALL {
+        let label = format!("{} pier", reason.as_str());
+        let row = record(place, &label, None, Some(reason.as_str())).await;
+        assert!(row.unwrap().get::<_, bool>(0), "{reason:?}");
+    }
+    // A liking of a place the agent did not go to is no visit, and counts like any other.
+    let row = record(place, "far island", Some(false), None).await;
+    assert!(row.unwrap().get::<_, bool>(0));
+    for (kind, visit, reason) in [
+        (place, None, Some("weather")),
+        (place, None, Some("")),
+        (place, Some(true), Some("Learned")),
+        (place, Some(false), Some("learned")),
+        (["taste", "media"], None, Some("learned")),
+        (["whereabouts", "whereabouts"], None, Some("weather")),
+        // A taste under this kind would share its record with where the agent was.
+        (["taste", "whereabouts"], None, None),
+    ] {
+        let refused = record(kind, "refused pier", visit, reason).await;
+        assert_eq!(
+            refused.unwrap_err().code(),
+            Some(&SqlState::CHECK_VIOLATION),
+            "{kind:?} {visit:?} {reason:?}"
+        );
+    }
+    let kept: i64 = one(
+        &owner,
+        "SELECT count(*) FROM world.tastes WHERE label = 'refused pier'",
+        &[],
+    )
+    .await;
+    assert_eq!(kept, 0);
+}
+
+/// Commits one World event of `participants` on a day of December and returns it.
+async fn world_visit(
+    tx: &lina_core::store::Transaction<'_>,
+    day: &str,
+    participants: &[&str],
+    made_from: Vec<String>,
+) -> events::CommittedEvent {
+    let views = participants
+        .iter()
+        .map(|p| ((*p).into(), "At the pier.".into()));
+    let event = NewEvent {
+        event_id: None,
+        kind: EventKind::Event,
+        occurred_at_rfc3339: format!("{day}T09:00:00Z"),
+        participants: participants.iter().map(|p| (*p).into()).collect(),
+        cause: format!("walk {day} {made_from:?}"),
+        caused_by_event_id: None,
+        summary: "A walk to the pier.".into(),
+        outcome: None,
+        made_from,
+        trust_grade: TrustGrade::External,
+        participant_views: views.collect(),
+    };
+    events::commit_event(tx, &event).await.unwrap()
+}
+
+fn event_ev(
+    label: &str,
+    event: &events::CommittedEvent,
+    observation: Uuid,
+    day: &str,
+    visit: Option<Visit>,
+) -> EpisodeEvidenceInput {
+    EpisodeEvidenceInput {
+        episode_kind: EpisodeKind::WorldEvent,
+        world_event_id: Some(event.event_id),
+        observation_id: Some(observation),
+        origin_kind: OriginKind::World,
+        visit,
+        ..taste_ev(
+            TasteKind::Place,
+            label,
+            Valence::Like,
+            Valence::Like,
+            &format!("world:event:{}", event.event_id),
+            day,
+            SourceKind::AgentReaction,
+            &events::event_source_ref(event.event_id, event.revision),
+        )
+    }
+}
+
+#[tokio::test]
+async fn a_world_visit_has_the_company_its_event_names_and_is_as_old_as_its_root() {
+    let (db, owner) = open_owner("world_tastes_world_visits").await;
+    seed_agent(&owner, "alpha", "Alpha.").await;
+    seed_agent(&owner, "beta", "Beta.").await;
+    let owner_store = OwnerStore::connect(db.owner_dsn().parse().unwrap(), 1)
+        .await
+        .unwrap();
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+
+    let mut client = owner_store.client().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    tx.execute(
+        "SELECT world.set_enabled(true, '2026-11-30T00:00:00Z')",
+        &[],
+    )
+    .await
+    .unwrap();
+    let alone = world_visit(&tx, "2026-12-01", &["alpha"], Vec::new()).await;
+    let both = world_visit(&tx, "2026-12-01", &["alpha", "beta"], Vec::new()).await;
+    let theirs = world_visit(&tx, "2026-12-01", &["beta", "gamma"], Vec::new()).await;
+    let heard = events::record_heard_from_observation(
+        &tx,
+        None,
+        "alpha",
+        theirs.observation_ids[0],
+        "Beta was at the pier with a friend.",
+        Some("2026-12-02T09:00:00Z"),
+    )
+    .await
+    .unwrap();
+    // Two retellings on the next day, one of the bare visit and one of two visits at once.
+    let roots = |events: &[&events::CommittedEvent]| {
+        let of = |e: &&events::CommittedEvent| events::event_source_ref(e.event_id, e.revision);
+        events.iter().map(of).collect::<Vec<_>>()
+    };
+    let retold = world_visit(&tx, "2026-12-02", &["alpha", "beta"], roots(&[&alone])).await;
+    let other = world_visit(&tx, "2026-12-01", &["alpha"], Vec::new()).await;
+    let joined = world_visit(&tx, "2026-12-02", &["alpha"], roots(&[&both, &other])).await;
+    tx.commit().await.unwrap();
+
+    let bare = Some(Visit::Bare);
+    store
+        .scoped(&alpha, async |tx| {
+            // The observations of an event are in the order of its participants' names.
+            for (label, event, observation, visit, kept) in [
+                ("silent pier", &alone, alone.observation_ids[0], None, bare),
+                // It cannot be said not to have been there, and nobody else was, whatever the caller says.
+                (
+                    "denied pier",
+                    &alone,
+                    alone.observation_ids[0],
+                    Some(Visit::NotThere),
+                    bare,
+                ),
+                (
+                    "claimed pier",
+                    &alone,
+                    alone.observation_ids[0],
+                    COMPANY,
+                    bare,
+                ),
+                (
+                    "shared pier",
+                    &both,
+                    both.observation_ids[0],
+                    COMPANY,
+                    COMPANY,
+                ),
+                ("heard pier", &theirs, heard, COMPANY, bare),
+            ] {
+                let input = event_ev(label, event, observation, "2026-12-01", visit);
+                let out = tastes::record_evidence(tx, &input).await?;
+                let row = tastes::inspect_internal(tx, out.taste_id).await?.unwrap();
+                assert_eq!(row.evidence[0].visit, kept, "{label}");
+                assert_eq!(out.eligible, kept == COMPANY, "{label}");
+            }
+
+            // Counted visits all go back to one day: the retelling is as old as the bare visit it retells.
+            let mut last = None;
+            for (event, day, visit) in [
+                (&alone, "2026-12-01", bare),
+                (&both, "2026-12-01", LEARNED),
+                (&other, "2026-12-01", LEARNED),
+                (&retold, "2026-12-02", COMPANY),
+                // A bare visit made of two others does not make them one.
+                (&joined, "2026-12-02", bare),
+            ] {
+                let seen = event.observation_ids[0];
+                let input = event_ev("root pier", event, seen, day, visit);
+                last = Some(tastes::record_evidence(tx, &input).await?);
+            }
+            let last = last.unwrap();
+            assert_eq!(
+                (last.status, last.support_episodes, last.support_days),
+                (TasteStatus::Candidate, 3, 1)
+            );
+
+            // One that is out for another reason as well dates nothing.
+            let recap = EpisodeEvidenceInput {
+                source_kind: SourceKind::Summary,
+                ..event_ev(
+                    "recap pier",
+                    &alone,
+                    alone.observation_ids[0],
+                    "2026-12-01",
+                    None,
+                )
+            };
+            tastes::record_evidence(tx, &recap).await?;
+            let told = event_ev(
+                "recap pier",
+                &retold,
+                retold.observation_ids[0],
+                "2026-12-02",
+                COMPANY,
+            );
+            tastes::record_evidence(tx, &told).await?;
+            let there = event_ev(
+                "recap pier",
+                &both,
+                both.observation_ids[0],
+                "2026-12-01",
+                LEARNED,
+            );
+            let last = tastes::record_evidence(tx, &there).await?;
+            assert_eq!((last.support_episodes, last.support_days), (2, 2));
+            Ok(())
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
