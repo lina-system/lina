@@ -86,8 +86,11 @@ export class HttpSource implements Source {
   }
 
   read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id));
-  /** From here on a request goes out only while the stored token is this one: another window may store someone else's (lina#832). */
-  signInAs(token: string): void { this.signedIn = token; }
+  /**
+   * Binds this source to the first token it is given: a request goes out only while the stored token is that one, so work
+   * one person started never goes on as another (lina#832). False for any other token, which needs a source of its own.
+   */
+  signInAs(token: string): boolean { this.signedIn ??= token; return this.signedIn === token; }
   private withToken(headers: Record<string, string>): Record<string, string> | null {
     const token = this.token();
     if (this.signedIn !== null && token !== this.signedIn) return null;

@@ -17,12 +17,12 @@ export function setWide(wide = true): void {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener() {}, removeEventListener() {} }));
 }
 
-export async function openApp<S extends Source = SyntheticSource>(hash = "#/", options: { wide?: boolean; source?: S; waitDetail?: boolean; label?: AppLabel | null; pushHost?: PushHost } = {}) {
+export async function openApp<S extends Source = SyntheticSource>(hash = "#/", options: { wide?: boolean; source?: S; waitDetail?: boolean; label?: AppLabel | null; pushHost?: PushHost; restart?: () => void } = {}) {
   setWide(options.wide ?? true);
   window.history.replaceState(null, "", `/app/${hash}`);
   const source = (options.source ?? new SyntheticSource({ now: Math.floor(Date.now() / 1000) })) as S;
   const store = new Store(source);
-  const view = render(createElement(App, { store, label: options.label, pushHost: options.pushHost }));
+  const view = render(createElement(App, { store, label: options.label, pushHost: options.pushHost, restart: options.restart }));
   await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
   if (options.waitDetail ?? /^#\/(goals|items|cards)\//.test(hash)) {
     await waitFor(() => expect(view.container.querySelector("article.detail")).not.toBeNull());

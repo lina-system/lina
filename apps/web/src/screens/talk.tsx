@@ -4,7 +4,8 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact
 import { type AgentTalkEvent, type AgentTalkHistory, type Item, newMessageId, sentMessageId, type TalkRequest, type ToolStep } from "../../../client/src/api/client";
 import type { Source, TalkResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
-import { readJson, storageOf, writeJson } from "../../../client/src/data/storage";
+import { readJson, readStorage, storageOf, writeJson, writeStorage } from "../../../client/src/data/storage";
+import { SIGN_IN_KEY } from "../../../client/src/data/token";
 import { Markdown, plainLine } from "../markdown";
 import { storedTitle } from "../../../client/src/model";
 import { itemOpen } from "../../../client/src/model/items";
@@ -625,8 +626,18 @@ let sentKeys = 0;
 export function clearTalkDrafts(store: Store) {
   outboxes.delete(store.source);
   clearTalkTargets(store);
+  dropKeptWords();
+}
+function dropKeptWords() {
   const session = storageOf("session");
   for (const key of Object.keys(session ?? {})) if (key.startsWith(STEERS_KEY) || key.startsWith(REPORT_DRAFT_KEY)) session?.removeItem?.(key);
+}
+/** Words this window kept under another sign-in are dropped before anything draws them. */
+export function claimKeptWords() {
+  const session = storageOf("session"), signIn = readStorage(SIGN_IN_KEY);
+  if (readStorage(SIGN_IN_KEY, session) === signIn) return;
+  dropKeptWords();
+  writeStorage(SIGN_IN_KEY, signIn, session);
 }
 
 interface KeptSteer { readonly id: string; readonly message: string; readonly at: number; }

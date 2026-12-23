@@ -133,7 +133,7 @@ test("a typed answer still waiting for its undo never goes out once someone else
   if (question.kind !== "todo") throw Error("missing question");
   Object.assign(question.todo, { options: [], recommend: "" });
   window.history.replaceState(null, "", "/app/#/items/T2");
-  const view = render(<App store={new Store(signedIn(core))} />);
+  const restart = vi.fn(), view = render(<App store={new Store(signedIn(core))} restart={restart} />);
   const field = within(await view.findByTestId("decision-answer")).getByRole("textbox") as HTMLTextAreaElement;
   typeText(field, "비밀 답");
   fireEvent.submit(field.closest("form")!);
@@ -145,7 +145,7 @@ test("a typed answer still waiting for its undo never goes out once someone else
   // Closing the page sends at once whatever still waits for its undo.
   await act(async () => { window.dispatchEvent(new Event("pagehide")); await settle(); });
   expect(answer).not.toHaveBeenCalled();
-  await view.findByTestId("decision-answer");
+  expect(restart).toHaveBeenCalledTimes(1);
   expect(view.container.textContent).not.toContain("비밀 답");
 });
 
