@@ -7,6 +7,7 @@ use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
 use lina_core::memory::keep::channels::{self, ChannelMessage};
 use lina_core::memory::pages;
 use lina_core::store::AgentId;
+use lina_core::world::bonds::{self, BondEventInput, EventKind, OWNER_PERSON_ID};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -1406,6 +1407,62 @@ async fn forget_concurrent_batch_lines_do_not_deadlock() {
         ),
         0
     );
+}
+
+/// An appraisal locks the messages it read before the agent's bond, and a forgotten message locks that bond (lina#179).
+#[tokio::test]
+async fn forget_of_two_messages_takes_no_bond_lock_while_it_waits_for_a_message() {
+    let db = db_init("forget_bond_lock", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("a");
+    let conv = open_conv(&c, "a", "app").await;
+    let said = async |state: &str, uid: &str, words: &str| {
+        insert_turn_msg(&c, conv, "a", state, uid, Some("person:owner"), words).await
+    };
+    said("complete", "a:first", "You never listen.").await;
+    let (_, second, _) = said("complete", "a:second", "Not once.").await;
+    let refs = ["a:first", "a:second"].map(|uid| TargetRef::Message(uid.into()));
+    let names = refs.each_ref().map(TargetRef::display);
+    let order = format!("Forget {}.", names.join(" and "));
+    let (turn, _, _) = said("running", "a:order", &order).await;
+    let at = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
+    let mut felt = BondEventInput::deriver_reading(EventKind::RoughWords, "e", at.date_naive(), at);
+    felt.about_phrase = Some("a sharp word".to_owned());
+    s.scoped(&agent, async |tx| {
+        Ok(bonds::apply(tx, &felt).await.unwrap())
+    })
+    .await
+    .unwrap();
+
+    let forgetting = s
+        .scoped(&agent, async |tx| {
+            // What an appraisal does when it commits, with the forget between its two locks.
+            tx.execute(
+                "SELECT FROM talk.messages WHERE message_id = $1 FOR SHARE",
+                &[&second],
+            )
+            .await?;
+            let (s, agent, refs) = (s.clone(), agent.clone(), refs.clone());
+            let task = tokio::spawn(async move {
+                forget::run(&s, None, &agent, turn, &refs, Scope::Item).await
+            });
+            let waits = async {
+                while cnt!(c, "pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'") == 0 {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(10), waits)
+                .await
+                .expect("the forget waits for the second message");
+            tx.batch_execute("SET LOCAL lock_timeout = '500ms'").await?;
+            bonds::lock_pair(tx, OWNER_PERSON_ID).await?;
+            Ok(task)
+        })
+        .await
+        .expect("the appraisal gets the bond lock");
+    let out = forgetting.await.unwrap().unwrap();
+    assert_eq!(out.forgotten, names);
 }
 
 #[tokio::test]

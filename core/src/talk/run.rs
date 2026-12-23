@@ -1230,7 +1230,7 @@ pub async fn run(
                 crate::store::report(&error);
             }
             carry(services, &turn, said, !hold_reply).await;
-            let last = interrupt(services, &turn).await;
+            let last = interrupt(services, &turn, matches!(ended, Ended::HeldBack)).await;
             end_frames(&frames, Frame::RunCancelled { message_id: last });
         }
     }
@@ -4493,13 +4493,17 @@ fn mended(message: &Value) -> Option<Value> {
     Some(mended)
 }
 
-async fn interrupt(services: &Services, turn: &Turn) -> String {
+async fn interrupt(services: &Services, turn: &Turn, held_back: bool) -> String {
     let res = turn
         .scoped(&services.store, async |tx| {
             // Withdraw opened cards before updating turn state (goals mutations take events lock first).
             crate::talk::tool_calls::withdraw(tx, turn.id).await?;
             super::approval::interrupted(tx, turn.id).await?;
-            super::awaiting::stopped(tx, turn).await?;
+            if held_back {
+                super::awaiting::held_back(tx, turn).await?;
+            } else {
+                super::awaiting::stopped(tx, turn).await?;
+            }
             if super::interrupted(tx, turn).await? {
                 events::append(tx, &turn.agent).await?;
             }

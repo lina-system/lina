@@ -156,6 +156,9 @@ const OWED: &str = concat!(
 /// The turn the person stopped heard them: what they said in it is not owed again.
 const STOPPED: &str = "UPDATE talk.messages SET native = coalesce(native, '{}'::jsonb) || jsonb_build_object('carried', $1::uuid)
     WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'";
+/// Takes back the mark of turn `$2` alone, so what it carried awaits again.
+const UNCARRY: &str = "UPDATE talk.messages AS m SET native = m.native - 'carried'
+    FROM talk.turns AS t WHERE t.turn_id = m.turn_id AND t.conversation_id = $1 AND m.native ->> 'carried' = $2::uuid::text";
 
 /// The block of what awaits, for the opening say of `turn`, and the mark that it carries it.
 pub(crate) async fn carry(
@@ -204,6 +207,13 @@ pub(crate) async fn stopped(tx: &Transaction<'_>, turn: &Turn) -> Result<(), Sto
     Ok(())
 }
 
+/// The check withheld the reply of `turn`, so the person heard nothing: what the turn carried and what they said in it
+/// await the next turn. The open request parts it carried do so by its state.
+pub(super) async fn held_back(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
+    tx.execute(UNCARRY, &[&turn.conversation, &turn.id]).await?;
+    super::request_parts::held_back(tx, turn).await
+}
+
 async fn is_owed(
     tx: &Transaction<'_>,
     conversation: Uuid,
@@ -225,13 +235,18 @@ pub(crate) enum Owed {
     Rest,
 }
 
-/// The person's last message and the whole reply of turn `$2`, while it is the last turn of app conversation `$1`. A turn
-/// the core opened, an extra one among them, has no message of the person, so it is never asked for more itself.
-const LAST_REPLY: &str = "SELECT m.content, a.reply
+/// The person's last message, the whole reply of turn `$2` to it, and the turn it was said in, while `$2` is the last turn
+/// of app conversation `$1`. A turn opened for unanswered messages answers the ones it carried. Any other turn the core
+/// opened, one for a promised rest among them, has no message of the person, so it is never asked for more itself.
+const LAST_REPLY: &str = "SELECT m.content, a.reply, m.turn_id
     FROM talk.turns AS t
     JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id AND c.kind = 'app'
-    JOIN LATERAL (SELECT content FROM talk.messages WHERE turn_id = t.turn_id AND role = 'user' AND speaker = 'owner'
-        ORDER BY message_id DESC LIMIT 1) AS m ON true
+    JOIN LATERAL (SELECT p.content, p.turn_id FROM talk.messages AS p WHERE p.role = 'user' AND p.speaker = 'owner'
+        AND (p.turn_id = t.turn_id
+            OR (p.native ->> 'carried' = t.turn_id::text AND NOT p.native ? 'reset_turn'
+                AND p.turn_id IN (SELECT turn_id FROM talk.turns WHERE conversation_id = $1)
+                AND EXISTS (SELECT FROM talk.messages AS o WHERE o.turn_id = t.turn_id AND o.native -> 'awaiting' = '{}'::jsonb)))
+        ORDER BY p.message_id DESC LIMIT 1) AS m ON true
     JOIN LATERAL (SELECT string_agg(content, E'\\n\\n' ORDER BY message_id) AS reply FROM talk.messages
         WHERE turn_id = t.turn_id AND role = 'assistant' AND content <> '') AS a ON a.reply IS NOT NULL
     WHERE t.conversation_id = $1 AND t.turn_id = $2 AND t.state = 'complete' AND NOT talk.routine_turn(t.turn_id)
@@ -243,18 +258,17 @@ async fn last_reply(
     conversation: Uuid,
     ended: Uuid,
 ) -> Result<Option<(String, String)>, StoreError> {
-    if !context::feeling_is_live(tx).await?
-        || tx
-            .query_one(super::run::PROTECTED_WORK, &[&ended])
-            .await?
-            .get::<_, bool>(0)
-    {
+    if !context::feeling_is_live(tx).await? {
         return Ok(None);
     }
-    Ok(tx
-        .query_opt(LAST_REPLY, &[&conversation, &ended])
+    let Some(row) = tx.query_opt(LAST_REPLY, &[&conversation, &ended]).await? else {
+        return Ok(None);
+    };
+    let protected: bool = tx
+        .query_one(super::run::PROTECTED_WORK, &[&row.get::<_, Uuid>(2)])
         .await?
-        .map(|row| (words(row.get(0)).to_owned(), row.get(1))))
+        .get(0);
+    Ok((!protected).then(|| (words(row.get(0)).to_owned(), row.get(1))))
 }
 
 /// What `ended`, the last turn of `conversation`, left owed: it writes nothing, so the caller may run it with the

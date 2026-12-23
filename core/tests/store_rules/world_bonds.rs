@@ -1172,10 +1172,75 @@ async fn the_same_silences_move_only_the_agent_whose_persona_minds_them() {
     }
 }
 
+/// What a message says as the core stores it: under its own first line.
+fn as_stored(label: &str, said: &str) -> String {
+    format!("{label} 2026-12-20 21:00 America/Argentina/Buenos_Aires\n\n{said}")
+}
+
+#[tokio::test]
+async fn a_quote_is_what_was_said_and_nothing_the_core_wrote_above_it() {
+    let (_db, owner) = open_owner("world_bonds_quote_rule").await;
+    let left = async |source: &str, phrase: &str| {
+        one::<Option<String>>(
+            &owner,
+            "SELECT world.bond_without_quotes($1, $2)",
+            &[&phrase, &source],
+        )
+        .await
+    };
+    // (what was said, the held phrase, what is left of it), the same with the core's line above and without.
+    for (said, phrase, want) in [
+        ("Shut up!", "being told to shut up", Some("being told to")),
+        ("Fine.", "2026-12-20 and 2026", Some("2026-12-20 and 2026")),
+        // A bracket the person wrote is theirs, and so is a line like the core's below the core's own.
+        (
+            "[LINA app] is what I call it",
+            "that LINA app is what they wanted",
+            Some("that they wanted"),
+        ),
+        (
+            "[draft] 2027-01-02 is too late",
+            "sad about 2027-01-02 again",
+            Some("sad about again"),
+        ),
+        // Taking one quote out joins the words of another.
+        (
+            "The plan failed. You never listen.",
+            "the plan you never listen failed",
+            None,
+        ),
+        (
+            "회의 취소해. 내 말 좀 들어",
+            "회의 내 말 좀 들어 취소해",
+            None,
+        ),
+        // Two words are a quote when one of them is Korean, the last one by its beginning too.
+        ("LINA 회의가 싫어", "LINA 회의가 길었음", Some("길었음")),
+        ("LINA 회의가 싫어", "LINA 회의를 미룸", Some("미룸")),
+        ("the LINA app is slow", "a LINA app", Some("a LINA app")),
+    ] {
+        assert_eq!(left(said, phrase).await.as_deref(), want, "bare {said:?}");
+        for label in ["[LINA app]", "[LINA routine]", "[LINA goal]", "[LINA note]"] {
+            let source = as_stored(label, said);
+            assert_eq!(left(&source, phrase).await.as_deref(), want, "{source:?}");
+        }
+    }
+    let twice = as_stored("[LINA app]", &as_stored("[LINA app]", "See this."));
+    assert_eq!(
+        left(&twice, "sent 2026-12-20 back").await.as_deref(),
+        Some("sent back")
+    );
+}
+
 #[tokio::test]
 async fn a_message_that_goes_takes_its_own_words_and_leaves_what_the_agent_felt() {
     // (what the person said, the held phrase, what is left of it)
     let cases = [
+        (
+            "You missed it again, as in 2025.",
+            "waited since 2026-12-20 for the LINA app",
+            Some("waited since 2026-12-20 for the LINA app"),
+        ),
         (
             "Honestly, you NEVER  listen to a word I say!",
             "was told \"you never listen to a word\" during review",
@@ -1224,7 +1289,15 @@ async fn a_message_that_goes_takes_its_own_words_and_leaves_what_the_agent_felt(
             seed_agent(&owner, &name, "Plain speaker.").await;
             let agent = AgentId::new(name.as_str());
             let (conv, turn) = (Uuid::new_v4(), Uuid::new_v4());
-            let gone = insert_msg(&owner, &name, conv, turn, &format!("{name}:1"), said).await;
+            let gone = insert_msg(
+                &owner,
+                &name,
+                conv,
+                turn,
+                &format!("{name}:1"),
+                &as_stored("[LINA app]", said),
+            )
+            .await;
             let later = insert_msg(&owner, &name, conv, turn, &format!("{name}:2"), "Hm.").await;
             let (id, revision) = if rests_on_it { gone.clone() } else { later };
             let mut event = BondEventInput::deriver_reading(
