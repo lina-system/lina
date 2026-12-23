@@ -4,14 +4,21 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use axum::http::{Method, StatusCode};
-use lina_core::goals;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::IntoResponse as _;
+use lina_core::goals::{self, RunId};
 use lina_core::large_files::POINTER_LIMIT;
+use lina_core::store::Store;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 
 use super::large_files::{BIG_SIZE, desk_read, desk_write, queued_task, refused, sizes};
 use super::lina_node::{self, Runner, Scratch, git};
@@ -57,6 +64,64 @@ async fn put(core: &Core, url: &str, body: Vec<u8>) -> reqwest::Response {
 
 async fn get(core: &Core, url: &str) -> reqwest::Response {
     signed(core, Method::GET, url).send().await.unwrap()
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    Drop,
+    Answer(StatusCode),
+}
+
+/// Stands between a node and its core. Each `PUT` to the store takes the next fault, and reaches the core when none is
+/// left; every other call reaches the core.
+struct FaultyStore {
+    base: String,
+    faults: Arc<Mutex<Box<dyn Iterator<Item = Fault> + Send>>>,
+    puts: watch::Receiver<usize>,
+}
+
+impl FaultyStore {
+    async fn before(core: &Core) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (count, puts) = watch::channel(0);
+        let store = Self {
+            base,
+            faults: Arc::new(Mutex::new(Box::new(std::iter::empty()))),
+            puts,
+        };
+        let (faults, count) = (store.faults.clone(), Arc::new(count));
+        let (core, client) = (lina_node::base(core).to_owned(), reqwest::Client::new());
+        let router = Router::new().fallback(
+            move |method: Method, uri: Uri, headers: HeaderMap, body: Body| {
+                let (faults, count) = (faults.clone(), count.clone());
+                let sent = client.request(method.clone(), format!("{core}{uri}"));
+                async move {
+                    // Read whole first, so an early answer cannot race the send.
+                    let body = to_bytes(body, usize::MAX).await.unwrap();
+                    if method == Method::PUT && uri.path().starts_with("/api/lina/large-files/") {
+                        let fault = faults.lock().unwrap().next();
+                        count.send_modify(|n| *n += 1);
+                        match fault {
+                            // Unwinding ends the connection's task, which closes it with no answer.
+                            Some(Fault::Drop) => std::panic::resume_unwind(Box::new("dropped")),
+                            Some(Fault::Answer(status)) => return status.into_response(),
+                            None => {}
+                        }
+                    }
+                    let mut resp = sent.headers(headers).body(body).send().await.unwrap();
+                    let (status, headers) = (resp.status(), std::mem::take(resp.headers_mut()));
+                    (status, headers, resp.bytes().await.unwrap()).into_response()
+                }
+            },
+        );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        store
+    }
+
+    fn fail(&self, faults: impl Iterator<Item = Fault> + Send + 'static) {
+        *self.faults.lock().unwrap() = Box::new(faults);
+    }
 }
 
 async fn url_of(resp: reqwest::Response) -> String {
@@ -514,4 +579,89 @@ async fn lina_node_sends_a_runs_large_file_to_the_built_in_store_and_fetches_it_
         fs::metadata(&copy).unwrap().permissions().mode() & 0o777,
         0o444
     );
+}
+
+/// A task whose run names one file over the limit. The store keeps one copy of equal bytes, so each `word` is its own
+/// upload.
+async fn queue_film(store: &Store, word: &str) -> RunId {
+    let brief = format!(
+        "yes {word} | head -c {BIG_SIZE} > big.mp4\nprintf 'result: done\\nstands: It is filmed.\\nnext: Watch the film.\\nartifacts: big.mp4\\n' > RESULT.md\n"
+    );
+    let opts = TaskOpts {
+        done_when: r#"{"nonempty_files":["big.mp4"]}"#,
+        brief: &brief,
+        ..Default::default()
+    };
+    queue_one(store, word, opts).await.2
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_file_outlives_a_store_that_is_away_and_not_one_that_refuses_it() {
+    let (db, store, magpie) = env("built_in_store_away").await;
+    let scratch = Scratch::new("built-in-store-away");
+    let (_, token) = join_machine(&store, "filmer").await;
+    let core = core_on(&db, &magpie, &scratch.0.join("home"), &[]);
+    let proxy = FaultyStore::before(&core).await;
+    let bin = lina_node::stand_in(&scratch.0);
+    let folder = scratch.0.join("machine");
+    let _runner = Runner::start_at(&folder, &proxy.base, &token, 1, &bin, &[]);
+
+    let mut ends = Vec::new();
+    for (word, fault) in [
+        ("dropped", Fault::Drop),
+        ("failed", Fault::Answer(StatusCode::BAD_GATEWAY)),
+        ("refused", Fault::Answer(StatusCode::FORBIDDEN)),
+    ] {
+        proxy.fail(std::iter::once(fault));
+        let run = queue_film(&store, word).await;
+        let end = eventually("the run did not end", async || {
+            let state = run_state(&store, run).await;
+            ["proven", "rejected"]
+                .contains(&state.as_str())
+                .then_some(state)
+        })
+        .await;
+        ends.push((word, end));
+    }
+    let expected = [
+        ("dropped", "proven"),
+        ("failed", "proven"),
+        ("refused", "rejected"),
+    ];
+    assert_eq!(ends, expected.map(|(word, end)| (word, end.to_owned())));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_run_gives_its_place_back_while_the_store_stays_away() {
+    let (db, store, magpie) = env("built_in_store_stop").await;
+    let scratch = Scratch::new("built-in-store-stop");
+    let (_, token) = join_machine(&store, "filmer").await;
+    let core = core_on(&db, &magpie, &scratch.0.join("home"), &["--lease", "30"]);
+    let mut proxy = FaultyStore::before(&core).await;
+    proxy.fail(std::iter::repeat(Fault::Answer(
+        StatusCode::SERVICE_UNAVAILABLE,
+    )));
+    let bin = lina_node::stand_in(&scratch.0);
+    let folder = scratch.0.join("machine");
+    let _runner = Runner::start_at(&folder, &proxy.base, &token, 1, &bin, &[]);
+
+    let filming = queue_film(&store, "endless").await;
+    tokio::time::timeout(Duration::from_secs(60), proxy.puts.wait_for(|n| *n >= 2))
+        .await
+        .expect("the node did not send the file again")
+        .unwrap();
+    assert_eq!(run_state(&store, filming).await, "running");
+    assert!(shared(&store, async |tx| goals::run_cancel(tx, filming).await).await);
+
+    let opts = TaskOpts {
+        done_when: r#"{"nonempty_files":["notes.md"]}"#,
+        brief: "echo notes > notes.md\nprintf 'result: done\\nstands: It is noted.\\nnext: none\\nartifacts: notes.md\\n' > RESULT.md\n",
+        ..Default::default()
+    };
+    let (_, _, next) = queue_one(&store, "notes", opts).await;
+    eventually("the stopped run kept the node's only place", async || {
+        (run_state(&store, next).await == "proven").then_some(())
+    })
+    .await;
+    assert_eq!(run_state(&store, filming).await, "cancelled");
 }
