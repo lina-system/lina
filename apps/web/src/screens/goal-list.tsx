@@ -5,11 +5,12 @@ import { readJson, writeJson } from "../../../client/src/data/storage";
 import { sidebarAgents } from "../../../client/src/model";
 import { goalCounts } from "../../../client/src/model/card";
 import { readingOf, type GoalLine } from "../../../client/src/model/items";
-import { href, linkClick, selectTab, homeAgent, type Route } from "../router";
+import { back, currentPath, href, homeAgent, linkClick, navigate, relatedGoal, relatedHref, selectTab, type Route } from "../router";
 import { ChevronIcon, CloseIcon, DoneIcon, LinkIcon, PeopleIcon } from "../ui/icons";
 import { waitingCount } from "../ui/list-filters";
 import { AgentMark, useApp } from "../ui/parts";
 import { PageHeader } from "../ui/page-header";
+import { PhonePage } from "../ui/phone-page";
 import { useSideNav } from "../ui/side-nav";
 import { READING_WORD, SEP, STATE_WORD, THREAD_WORD as T, W } from "../../../client/src/words";
 import { GoalPlan } from "./goal-plan";
@@ -18,13 +19,22 @@ import "./goal-list.css";
 
 const key = "lina-app:goal-list";
 const defaults = { folded: [] as string[], open: true };
-export function useGoalNavigation() {
+export function useGoalNavigation(wide: boolean) {
   const [prefs, setPrefs] = useState(() => {
     const saved = readJson("local", key, defaults);
     return { folded: Array.isArray(saved?.folded) ? saved.folded : [], open: saved?.open !== false };
   });
   const owner = homeAgent();
-  const [solo, setSolo] = useState<string | null>(null), [fold, setFold] = useState(false);
+  const [kept, setKept] = useState<string | null>(null), [fold, setFold] = useState(false);
+  const address = currentPath().at(-1)!, related = relatedGoal(address), solo = related ?? kept;
+  // A phone's page is its address alone. A wide window keeps the goal, so its card stays while the address moves on.
+  useEffect(() => { if (related) setKept(wide ? related : null); }, [related, wide]);
+  const setSolo = (id: string | null) => {
+    if (id && (related || !wide)) return navigate(relatedHref(id), { replace: !!related });
+    setKept(id);
+    if (!related) return;
+    if (currentPath().length > 1) back(); else navigate({ name: "talks" }, { replace: true, direction: "pop" });
+  };
   const top = useRef(0);
   const save = (patch: Partial<typeof defaults>) => {
     const next = { ...prefs, ...patch };
@@ -32,7 +42,7 @@ export function useGoalNavigation() {
   };
   const filter = (id: string | null) => {
     const agent = id === owner ? null : id;
-    setFold(false); setSolo(null); top.current = 0;
+    setFold(false); setKept(null); top.current = 0;
     const params = new URLSearchParams();
     if (agent) params.set("agent", agent);
     selectTab("home", `#/talk${params.size ? `?${params}` : ""}`);
@@ -55,8 +65,8 @@ type Held = { readonly id: string; readonly low: boolean };
 const heldAt = (id: string, row: Element): Held => ({ id, low: row.getBoundingClientRect().top > window.innerHeight / 2 });
 
 function Row({ goal, decision, active, related, preview }: { goal: GoalLine; decision: boolean; active: boolean; related: boolean; preview: (held: Held | null) => void }) {
-  const { solo, setSolo } = useGoals(), { id, agent, title, item } = goal;
-  const linked = solo === id, focus = () => setSolo(linked ? null : id);
+  const { wide } = useApp(), { solo, setSolo } = useGoals(), { id, agent, title, item } = goal;
+  const linked = wide && solo === id, focus = () => setSolo(linked ? null : id);
   const relatedButton = useRef<HTMLButtonElement>(null);
   const timer = useRef(0), held = useRef(false), start = useRef({ x: 0, y: 0 });
   const cancel = () => window.clearTimeout(timer.current);
@@ -88,7 +98,7 @@ function Row({ goal, decision, active, related, preview }: { goal: GoalLine; dec
       onClick={e => { if (held.current && e.detail) { e.preventDefault(); held.current = false; } else linkClick(e, "home"); }}>
       <span class="wrap-line">{title}</span><small class={decision ? "is-decision" : ""}>{decision ? T.decision : goalProgress(item)}</small>
     </a>
-    <button ref={relatedButton} type="button" aria-pressed={linked} aria-label={`${title}${SEP}${linked ? T.unsolo : T.solo}`} onClick={focus}><LinkIcon /></button>
+    <button ref={relatedButton} type="button" aria-pressed={wide ? linked : undefined} aria-label={`${title}${SEP}${linked ? T.unsolo : T.solo}`} onClick={focus}><LinkIcon /></button>
   </div>;
 }
 
@@ -105,9 +115,10 @@ export function GoalList({ route }: { route: Route }) {
   const groups = sidebarAgents(model).filter(a => owner === null || owner === a.id)
     .map(agent => ({ agent, goals: goalsByAgent.get(agent.id) ?? [] }));
   const shown = groups.flatMap(g => g.goals);
-  const pinned = shown.find(g => g.id === solo), held = shown.find(g => g.id === preview?.id), selected = held ?? pinned;
+  const chosen = (wide ? shown : [...goalsByAgent.values()].flat()).find(g => g.id === solo), held = shown.find(g => g.id === preview?.id), selected = held ?? chosen;
   const related = (goal: GoalLine) => new Set([goal.id, goal.item.goal.follows, ...goal.item.goal.followed_by]);
-  const links = selected && related(selected);
+  // A phone shows the chosen goal on its own page, so its list marks only what a held row links.
+  const links = (wide || held) && selected && related(selected);
   useEffect(() => {
     if (!selected) return;
     const conversation = selected.item.conversation_id;
@@ -116,20 +127,25 @@ export function GoalList({ route }: { route: Route }) {
   useLayoutEffect(() => {
     if (!solo && !preview) return;
     const release = () => setPreview(null);
-    const close = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) { if (preview) release(); else nav.setSolo(null); } };
+    const close = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) { if (preview) release(); else if (wide) nav.setSolo(null); } };
     window.addEventListener("keydown", close);
     window.addEventListener("blur", release);
     return () => { window.removeEventListener("keydown", close); window.removeEventListener("blur", release); };
-  }, [solo, preview]);
+  }, [solo, preview, wide]);
+  const connections = (goal: GoalLine) => <>
+    <b>{goal.title}</b>
+    <a href={href({ name: "goal", id: goal.id })} onClick={linkClick}>{T.results}</a>
+    {[...related(goal)].map(link => link && link !== goal.id && model.items.has(link) && <a key={link} href={href({ name: "goal", id: link })} onClick={linkClick}>{model.items.get(link)?.title}</a>)}
+    <GoalPlan item={goal.item} />
+  </>;
   const panel = (goal: GoalLine, temporary: boolean) => {
     const covered = !temporary && !!held;
     return <section key={temporary ? "preview" : "solo"} class="goal-solo" data-testid={covered ? undefined : "goal-solo"} data-preview={temporary || undefined} data-top={(temporary && preview?.low) || undefined} aria-hidden={covered || undefined}>
-      {!temporary && <button type="button" aria-label={T.unsolo} title={T.unsolo} onClick={() => nav.setSolo(null)}><CloseIcon /></button>}<b>{goal.title}</b>
-      <a href={href({ name: "goal", id: goal.id })} onClick={linkClick}>{T.results}</a>
-      {[...related(goal)].map(link => link && link !== goal.id && model.items.has(link) && <a key={link} href={href({ name: "goal", id: link })} onClick={linkClick}>{model.items.get(link)?.title}</a>)}
-      <GoalPlan item={goal.item} />
+      {!temporary && <button type="button" aria-label={T.unsolo} title={T.unsolo} onClick={() => nav.setSolo(null)}><CloseIcon /></button>}
+      {connections(goal)}
     </section>;
   };
+  const nothing = <p class="empty">{store.status("items") === "pending" ? W.loading : store.status("items") !== "ok" ? W.historyFailed : T.noGoal}</p>;
   const count = waitingCount(model);
   const faces = <div class="goal-filters">
       <button type="button" class="goal-everyone" aria-pressed={owner === null} aria-label={T.agents} title={T.agents} onClick={() => nav.filter(null)}><PeopleIcon /></button>
@@ -143,7 +159,7 @@ export function GoalList({ route }: { route: Route }) {
       <DoneIcon /><span>{T.decision}</span>{count > 0 && <small>{count}</small>}
     </a>
     <div class="goals-body" ref={scroll} onScroll={e => { if (wide) nav.top.current = e.currentTarget.scrollTop; }}>
-      {pinned && panel(pinned, false)}
+      {wide && chosen && panel(chosen, false)}
       {held && panel(held, true)}
       {groups.map(({ agent: { id, name, index }, goals: rows }) => {
         const folded = owner === id ? nav.fold : prefs.folded.includes(id);
@@ -165,7 +181,8 @@ export function GoalList({ route }: { route: Route }) {
           {!folded && <div class="goal-branch">{rows.map(goal => <Row key={goal.id} goal={goal} preview={setPreview} related={!!links && links.has(goal.id)} decision={decision(goal)} active={route.name === "thread" && route.id === goal.id && route.agent === id} />)}</div>}
         </section>;
       })}
-      {!shown.length && <p class="empty">{store.status("items") === "pending" ? W.loading : store.status("items") !== "ok" ? W.historyFailed : T.noGoal}</p>}
+      {!shown.length && nothing}
     </div>
+    {!wide && page === "related" && <PhonePage title={T.related} testid="goal-related" onBack={() => nav.setSolo(null)}><div class="goal-related">{chosen ? connections(chosen) : nothing}</div></PhonePage>}
   </nav>;
 }
