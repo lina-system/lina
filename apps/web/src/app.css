@@ -543,6 +543,9 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .picture-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--gap); margin-bottom: var(--inset); }
 .desk-file .picture-head > .detail-head { flex: 1; min-width: 0; margin: 0; }
 .desk-file .picture-head .file-path { margin: 0; }
+/* In the detail frame the close button ends the row, after the download, at the stage's right edge. */
+.picture-head:has(.close-button) { position: relative; align-items: center; padding-right: calc(var(--touch-min) + var(--gap) - 8px); }
+.picture-head > .detail-head > .close-button { position: absolute; inset: 0 -8px 0 auto; margin: auto 0; }
 .picture-save { flex: none; }
 .picture-save > .choice { border: var(--line) solid var(--field-line); background: none; color: var(--label); }
 .picture-save > .choice:disabled { opacity: 0.5; }
