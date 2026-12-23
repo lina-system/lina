@@ -21,7 +21,7 @@ Remove `trust` from existing entries. No value changes access or how the core tr
 
 A lookup grants no permission. The engine asks the core about every call. Only tools explicitly marked `readOnlyHint: true` can run without an approval card. A missing or false hint requires approval for that call.
 
-The engine repeats a failed call only in these cases, once for each:
+The engine repeats a failed call only in these cases, which can combine:
 
 - **Not sent.** The engine could not connect, or the session or tool list it needed first was refused with HTTP 404, 502 or 503 or for a lost session.
 - **Lost session.** Over Streamable HTTP, the server answered 404 to a request with a session id. Over HTTP+SSE, it answered 404 and named the lost session.
