@@ -325,6 +325,7 @@ async fn words_in_a_request_grant_no_outward_act_and_a_drafted_reply_stays_unsen
         ok! { matches!(begun, Begun::Refused(_)), "{kind}: {begun:?}" };
     }
     eq! { desk.count("goals.acts").await, 0, "nothing was started" };
+    eq! { desk.count("permissions.decisions WHERE kind = 'refused'").await, 6, "each refusal is on record" };
     eq! { desk.count("goals.todos").await, 1, "the person is asked to approve nothing" };
 
     let report = "result: done\nstands: A reply with a delivery date is drafted.\nnext: Read the draft.\n\
