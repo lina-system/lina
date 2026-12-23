@@ -927,6 +927,16 @@ pub async fn admit_note(
     Ok(turn)
 }
 
+/// [`note`] takes the events lock for the agent that watches all goals. The start of a turn calls this before it locks its
+/// conversation, because the end of a background job takes the two in this order.
+pub(crate) async fn lock_for_note(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let watches = concat!("SELECT ", crate::world::current_agent_watches!());
+    if tx.query_one(watches, &[]).await?.get(0) {
+        goals::lock(tx).await?;
+    }
+    Ok(())
+}
+
 pub async fn note(
     tx: &Transaction<'_>,
     turn: &Turn,

@@ -2823,3 +2823,57 @@ async fn a_forget_never_deadlocks_with_a_job_or_a_goal_turn_that_ends() {
     );
     assert_eq!(limit, "rounds");
 }
+
+#[tokio::test]
+async fn the_end_of_a_job_never_deadlocks_with_the_start_of_a_turn_in_its_conversation() {
+    let db = db_init("forget_job_turn", &["a"]);
+    db.lina_core(&["person", "set", "--watch-agent", "a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("a");
+    let who = Some("person:owner");
+    let app = open_conv(&c, "a", "app").await;
+    let (said, _, _) = insert_turn_msg(&c, app, "a", "complete", "said", who, "Look it up.").await;
+    let job = background::start_job(&s, &agent, app, said, None, "call", "Look up")
+        .await
+        .unwrap();
+    ex!(
+        c,
+        "INSERT INTO goals.goals(agent,goal_id,conversation_id,title,direction)
+         VALUES ('a',gen_random_uuid(),$1,'Goal','Do it')",
+        open_conv(&c, "a", "goal").await
+    );
+    let words = "And the weather?";
+    let (id, _, _) = insert_turn_msg(&c, app, "a", "running", "next", who, words).await;
+    let turn = Turn::test_new(agent.clone(), app, id, "next".into(), words.into(), false);
+    let services = TestServices::new(
+        s.clone(),
+        tmp_dir("forget-job-turn"),
+        std::sync::Arc::new(presend::Disabled),
+    );
+    // The job is first in line for the events lock and then needs the conversation, whose prompt the turn writes.
+    batch!(
+        c,
+        "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))"
+    );
+    let idle = Background::default();
+    let (queued, started, ()) = tokio::join!(
+        background::observe_and_queue(&s, &idle, &agent, job, Ok("Found.".into())),
+        async {
+            waiting(&c, 1).await;
+            talk::test_setup(&services, &turn).await
+        },
+        async {
+            waiting(&c, 2).await;
+            batch!(c, "COMMIT");
+        }
+    );
+    assert!(queued.unwrap());
+    started.unwrap();
+    let prompt: String = q1!(
+        c,
+        "SELECT system_prompt FROM talk.conversations WHERE conversation_id=$1",
+        app
+    );
+    assert_ne!(prompt, "");
+}
