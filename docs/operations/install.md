@@ -307,5 +307,5 @@ an empty database. Choose one path:
   and run Upgrade steps 2 to 4 (`data report`, unpack into `~/lina-server`, `migrate`, `data lines`,
   `data report --before`, `data read-back`, and `storage check`).
 
-The core's other flags and variables (large files, secrets, push, channels) are in
+The core's other flags and variables (large files, secrets, push, outside channels) are in
 [docs/core/README.md](../core/README.md).

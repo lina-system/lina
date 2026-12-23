@@ -182,7 +182,8 @@ newer release of `main`.
 - Each release is tested upgrading from the release just before it (`0.0.1-alpha.1.1` before `0.1.0-alpha.1`, then
   `0.1.0-alpha.1` before `0.1.0-alpha.2`), with a database backup first and the way back restored from it.
 - A node works with a core of its own release or one release ahead: upgrade the core first, then the nodes.
-- The app tells its user to update when the core it talks to runs a version it does not support.
+- The app supports a core of its own release, whatever build of it runs: the two ship in one archive. It tells its
+  user to update when the core it talks to is of another release.
 - Store migrations only go forward. The way back from an upgrade is the backup taken right before the core upgrades:
   the [install command](../operations/install.md#upgrade) takes it by itself, stops when it fails, and prints the command
   that restores it. The Release workflow's `Install` jobs upgrade the previous release to every build and restore that
