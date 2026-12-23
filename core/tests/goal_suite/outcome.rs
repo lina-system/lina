@@ -658,14 +658,14 @@ async fn a_correction_and_the_retries_linked_to_it_are_feedback_once() {
     let kept = feedback(&s, goal).await;
     assert_eq!(kept.len(), 2, "{kept:?}");
 
-    // One retries the kept correction, the other the message that one retried.
-    for (id, earlier) in [(MORE[0], SECOND), (MORE[1], FIRST)] {
+    // The kept correction is retried, then the message it retried, then a retry that was not kept itself.
+    for (id, earlier) in [(MORE[0], SECOND), (MORE[1], FIRST), (MORE[2], MORE[0])] {
         retry(&core, goal, id, earlier, GREEN).await;
         settle(&s, goal).await;
         assert_eq!(feedback(&s, goal).await, kept, "a retry of {earlier}");
     }
     let sql = "SELECT count(*) FROM talk.messages WHERE native ? 'retry_of' AND native ? 'opened'";
-    assert_eq!(sq1::<i64>(&s, "alpha", sql, &[]).await, 3);
+    assert_eq!(sq1::<i64>(&s, "alpha", sql, &[]).await, 4);
 }
 
 #[tokio::test]
