@@ -29,6 +29,7 @@ const SUPPORTED_LINES: &str =
     "SELECT DISTINCT line_id FROM memory.line_sources WHERE message_id = $1";
 const LIVE_LINES: &str = "SELECT line_id FROM memory.lines
     WHERE line_id = ANY($1) AND state IN ('current', 'contested') ORDER BY line_id";
+const PAGE_EXISTS: &str = "SELECT EXISTS (SELECT FROM memory.pages WHERE slug = $1)";
 const FORGET_LINE: &str = "SELECT outcome, page_slug, page_path, in_file, page_id, line_text FROM memory.forget_line($1, $2, $3, $4)";
 const FORGET_SOURCE: &str = "SELECT outcome, affected_pages FROM memory.forget_source($1, $2, $3)";
 const FORGET_SPAN: &str = "SELECT outcome, affected_pages FROM memory.forget_span($1, $2, $3)";
@@ -729,6 +730,20 @@ async fn authorize_target(
                 false,
             ));
         }
+        // `page:나는` names the page `나는` when there is one, and otherwise `나` with a particle.
+        for whole in order.content.split_whitespace().filter_map(as_written) {
+            if let (TargetRef::Page(whole), TargetRef::Page(slug)) = (whole, target)
+                && whole != *slug
+                && whole.starts_with(slug.as_str())
+                && !explicit.contains(&TargetRef::Page(whole.clone()))
+                && tx.query_one(PAGE_EXISTS, &[&whole]).await?.get(0)
+            {
+                return Err(ForgetError::refuse(
+                    "Ask which item the person wants to forget.",
+                    true,
+                ));
+            }
+        }
         return Ok(None);
     }
 
@@ -747,7 +762,7 @@ async fn authorize_target(
         Some(command) => (
             korean::terms(command.object),
             korean::is_previous_message(command.object),
-            korean::asks_source_or_page(command.object),
+            korean::asks_source_or_page(command.object) || korean::may_state(&lower),
         ),
         None => (
             significant_terms(&lower),
@@ -805,13 +820,20 @@ async fn authorize_target(
     ))
 }
 
+fn unwrapped(raw: &str) -> &str {
+    raw.trim_start_matches(['(', '[', '{', '"', '\'', '`'])
+        .trim_end_matches([',', '.', ';', '!', '?', ')', ']', '}', '"', '\'', '`'])
+}
+
+fn as_written(raw: &str) -> Option<TargetRef> {
+    TargetRef::parse(unwrapped(raw)).ok()
+}
+
 fn explicit_refs(text: &str) -> BTreeSet<TargetRef> {
     let in_korean = korean::command(text.trim().trim_end_matches(['.', '!'])).is_some();
     let mut found = BTreeSet::new();
     for raw in text.split_whitespace() {
-        let token = raw
-            .trim_start_matches(['(', '[', '{', '"', '\'', '`'])
-            .trim_end_matches([',', '.', ';', '!', '?', ')', ']', '}', '"', '\'', '`']);
+        let token = unwrapped(raw);
         let token = if in_korean {
             korean::designated(token)
         } else {
