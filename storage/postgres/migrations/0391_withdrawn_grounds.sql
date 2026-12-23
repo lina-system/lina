@@ -1,20 +1,23 @@
 -- Forgetting a source holds the outgoing act that rests on it (lina#2560).
 -- What a goal read is known from its receipts in memory.reads, and those go together with the source. So the open goals
 -- and runs that hold a receipt are noted before that, at the two places where the owner takes a source back: the ledger
--- row that every request to forget writes ahead of its deletes, and the mark of a channel room that is left out.
+-- row that every request to forget writes ahead of its deletes, and the mark of a channel room that is left out. A
+-- request also takes the summaries that quote what is forgotten; those are noted as they go.
 -- A line or a finding that another source supports may stay, and is a ground still. Which ones stay is for the rules
 -- that delete them, so the note waits for the end of the transaction: it stands when something that was read is gone by
 -- then, and is dropped otherwise. It commits or rolls back with the request. A line that goes or changes in any other
--- way (an edit of the Brain file, a correction, an account split from a person, a deleted run) notes nothing.
+-- way (an edit of the Brain file or of a queued message, a correction, an account split from a person, a deleted run)
+-- notes nothing.
 -- A card carries the number of notes it was written with, and a higher number holds the act
 -- (core/src/goals/outward.rs). Only whether the number grew counts, so one request may leave several notes.
 -- Zero existing rows are read, removed or rewritten: what was forgotten before this migration left no trace to note.
 -- Rollback:
 --   DROP TRIGGER note_left_out_room ON memory.channel_rooms;
+--   DROP TRIGGER note_forgotten_summary ON memory.summaries;
 --   DROP TRIGGER note_forgotten_grounds ON memory.forgotten;
 --   DROP TABLE goals.withdrawn_grounds;
---   DROP FUNCTION memory.note_left_out_room(), memory.note_forgotten_grounds(),
---       memory.note_withdrawn(bigint[], bigint[], uuid), goals.settle_withdrawn_ground(),
+--   DROP FUNCTION memory.note_left_out_room(), memory.note_forgotten_summary(), memory.note_forgotten_grounds(),
+--       memory.note_withdrawn(bigint[], bigint[]), goals.settle_withdrawn_ground(),
 --       goals.note_withdrawn_ground(uuid, uuid, bigint[], uuid[]), memory.any_gone(bigint[], uuid[]);
 --   ALTER TABLE goals.act_attempts DROP COLUMN withdrawn_at;
 
@@ -76,8 +79,8 @@ CREATE CONSTRAINT TRIGGER settle_withdrawn_ground AFTER INSERT ON goals.withdraw
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.lines IS NOT NULL OR NEW.findings IS NOT NULL)
     EXECUTE FUNCTION goals.settle_withdrawn_ground();
 
--- Finds who received these lines and passages, the findings that rest on the passages, and the summaries of the turn.
-CREATE FUNCTION memory.note_withdrawn(gone_lines bigint[], gone_spans bigint[], source_turn uuid) RETURNS void
+-- Finds who received these lines and passages, and the findings that rest on the passages.
+CREATE FUNCTION memory.note_withdrawn(gone_lines bigint[], gone_spans bigint[]) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     -- The caller deletes these rows next. Locking them now waits for a receipt that is still being written, which the
@@ -93,9 +96,6 @@ BEGIN
         UNION ALL
         SELECT turn_id, run_id, true, NULL, NULL FROM memory.reads WHERE span_id = ANY(gone_spans)
         UNION ALL
-        SELECT turn_id, run_id, true, NULL, NULL FROM memory.reads
-        JOIN memory.summaries USING (summary_id) WHERE turn_ids @> ARRAY[source_turn]
-        UNION ALL
         SELECT f.turn_id, f.run_id, false, NULL, f.finding_id FROM memory.reads f
         JOIN memory.finding_version_spans p ON p.finding_id = f.finding_id AND p.version = f.finding_version
         WHERE p.span_id = ANY(gone_spans)
@@ -103,7 +103,7 @@ BEGIN
     GROUP BY r.turn_id, r.run_id
     ORDER BY r.turn_id, r.run_id;
 END $$;
-REVOKE ALL ON FUNCTION memory.note_withdrawn(bigint[], bigint[], uuid) FROM PUBLIC, lina_app;
+REVOKE ALL ON FUNCTION memory.note_withdrawn(bigint[], bigint[]) FROM PUBLIC, lina_app;
 
 -- Each forget function writes its ledger row before it deletes anything, so the receipts are still there.
 CREATE FUNCTION memory.note_forgotten_grounds() RETURNS trigger
@@ -112,14 +112,12 @@ DECLARE
     gone_lines bigint[] := '{}';
     gone_spans bigint[] := '{}';
     source_message bigint;
-    source_turn uuid;
 BEGIN
     CASE NEW.kind
         WHEN 'line' THEN
             gone_lines := ARRAY[split_part(NEW.target_key, ':', 2)::bigint];
         WHEN 'msg' THEN
-            SELECT m.message_id, m.turn_id INTO source_message, source_turn
-            FROM talk.messages m WHERE m.uid = NEW.target_key;
+            SELECT m.message_id INTO source_message FROM talk.messages m WHERE m.uid = NEW.target_key;
             gone_lines := ARRAY(SELECT line_id FROM memory.line_sources WHERE message_id = source_message);
             gone_spans := ARRAY(SELECT p.span_id FROM memory.spans p JOIN memory.sources s USING (source_id)
                            WHERE s.message_id = source_message);
@@ -138,7 +136,7 @@ BEGIN
                            WHERE message_id = split_part(NEW.target_key, ':', 2)::bigint);
     END CASE;
     gone_lines := gone_lines || ARRAY(SELECT line_id FROM memory.line_sources WHERE span_id = ANY(gone_spans));
-    PERFORM memory.note_withdrawn(gone_lines, gone_spans, source_turn);
+    PERFORM memory.note_withdrawn(gone_lines, gone_spans);
     RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION memory.note_forgotten_grounds() FROM PUBLIC;
@@ -147,6 +145,21 @@ CREATE TRIGGER note_forgotten_grounds AFTER INSERT ON memory.forgotten
     FOR EACH ROW WHEN (NEW.kind IN ('line', 'msg', 'source', 'span', 'page', 'page_history', 'chan'))
     EXECUTE FUNCTION memory.note_forgotten_grounds();
 
+-- A summary also goes when a message of its turns is edited or deleted. A ledger row of this same transaction shows that
+-- the owner asked to forget something: forgotten_at is the time the transaction began.
+CREATE FUNCTION memory.note_forgotten_summary() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF EXISTS (SELECT FROM memory.forgotten WHERE forgotten_at = now()) THEN
+        PERFORM goals.note_withdrawn_ground(r.turn_id, r.run_id, NULL, NULL)
+        FROM memory.reads r WHERE r.summary_id = OLD.summary_id ORDER BY r.turn_id, r.run_id;
+    END IF;
+    RETURN OLD;
+END $$;
+REVOKE ALL ON FUNCTION memory.note_forgotten_summary() FROM PUBLIC;
+CREATE TRIGGER note_forgotten_summary BEFORE DELETE ON memory.summaries
+    FOR EACH ROW EXECUTE FUNCTION memory.note_forgotten_summary();
+
 -- Leaving a room out writes no ledger row. It marks the room and then deletes its messages.
 CREATE FUNCTION memory.note_left_out_room() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -154,7 +167,7 @@ BEGIN
     PERFORM memory.note_withdrawn(
         ARRAY(SELECT s.line_id FROM memory.line_channel_sources s
               JOIN memory.channel_messages m USING (message_id) WHERE m.room_id = NEW.room_id),
-        '{}', NULL);
+        '{}');
     RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION memory.note_left_out_room() FROM PUBLIC;
