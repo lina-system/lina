@@ -4,14 +4,17 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::process::Stdio;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use futures_util::{Stream, StreamExt as _, stream};
+use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
+use tokio::process::Command;
 use tokio::sync::{Mutex, OwnedMutexGuard};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 use uuid::Uuid;
 
 use super::{
@@ -19,6 +22,7 @@ use super::{
 };
 use crate::goals::branch;
 use crate::large_files::LARGEST;
+use crate::process::kill_trees;
 
 const CHUNK: usize = 64 * 1024;
 /// The commands of a push come before its pack: one line for its one branch, and what the client can do.
@@ -27,7 +31,10 @@ const COMMANDS: usize = 16 * 1024;
 /// so a push made again after a lost connection still gets its turn.
 const PUSH_STALL: Duration = Duration::from_secs(60);
 /// The branch moves inside a transaction that holds the goals lock, so git has much less time for it than elsewhere.
+/// The whole step ends within this and twice [`STOP_GRACE`], 14 seconds: git's end, then the look at the branch.
 const LAND_LIMIT: Duration = Duration::from_secs(10);
+/// How long a git that was told to stop has to remove its lock files, before it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Service {
@@ -229,6 +236,34 @@ async fn tip(folder: &Path, branch: &str) -> Result<String, ForgeError> {
     line(folder, &["for-each-ref", "--format=%(objectname)", &name]).await
 }
 
+/// What the git command `name` prints, when it ends before `by`. A late one is told to stop, with all it started, and
+/// killed when it has not within [`STOP_GRACE`]. `None` then: what it did until it stopped is the caller's to look at.
+async fn git_until(
+    name: &str,
+    mut git: Command,
+    by: Instant,
+) -> Result<Option<Vec<u8>>, ForgeError> {
+    git.process_group(0)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = git.spawn()?;
+    let group = child.id().and_then(|id| Pid::from_raw(id.cast_signed()));
+    let group = group.expect("a child not waited for has its ID");
+    let mut output = pin!(child.wait_with_output());
+    let Ok(output) = timeout_at(by, &mut output).await else {
+        let _ = kill_process_group(group, Signal::TERM);
+        if timeout(STOP_GRACE, output).await.is_err() {
+            kill_trees(&[group]);
+        }
+        return Ok(None);
+    };
+    let output = output?;
+    if !output.status.success() {
+        return Err(ForgeError::Git(name.to_owned(), trim_lossy(&output.stderr)));
+    }
+    Ok(Some(output.stdout))
+}
+
 impl Git {
     /// The turn of `run` to push. A run has one, so that what its pushes hold on the core's disk does not add up.
     pub async fn turn(&self, run: Uuid) -> OwnedMutexGuard<()> {
@@ -365,10 +400,13 @@ impl Git {
         branch: &str,
         checked: &Checked,
     ) -> Result<(), ForgeError> {
+        const NAME: &str = "update-ref";
         if !checked.accepted {
             return Ok(());
         }
-        let run = async {
+        let by = Instant::now() + LAND_LIMIT;
+        let late = || ForgeError::Git(NAME.to_owned(), format!("took longer than {LAND_LIMIT:?}"));
+        let pack = async {
             let into = checked.home.join("objects/pack");
             tokio::fs::create_dir_all(&into).await?;
             let mut files = Vec::new();
@@ -381,15 +419,21 @@ impl Git {
             for file in files {
                 tokio::fs::rename(file.path(), into.join(file.file_name())).await?;
             }
-            let Move { from, to } = &checked.moves;
-            let name = format!("refs/heads/{branch}");
-            git(&checked.home, &["update-ref", &name, to, from]).await?;
-            Ok(())
+            Ok::<_, ForgeError>(())
         };
-        timeout(LAND_LIMIT, run).await.unwrap_or_else(|_| {
-            let late = format!("took longer than {LAND_LIMIT:?}");
-            Err(ForgeError::Git("update-ref".to_owned(), late))
-        })
+        timeout_at(by, pack).await.map_err(|_| late())??;
+        let Move { from, to } = &checked.moves;
+        let name = format!("refs/heads/{branch}");
+        let mut git = command(&checked.home, &[NAME, &name, to, from]);
+        git.stdin(Stdio::null());
+        if git_until(NAME, git, by).await?.is_some() {
+            return Ok(());
+        }
+        // A git that was stopped late can have moved the branch before.
+        match timeout(STOP_GRACE, tip(&checked.home, branch)).await {
+            Ok(Ok(at)) if at == *to => Ok(()),
+            _ => Err(late()),
+        }
     }
 }
 

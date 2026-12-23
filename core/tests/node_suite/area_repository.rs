@@ -624,6 +624,28 @@ impl Pushes {
         .await;
         push
     }
+
+    /// Pushes what the clone is at with git, and says whether it went through and what git said.
+    async fn push(&self) -> (bool, String) {
+        let (hold, clone) = (self.hold.clone(), self.clone.clone());
+        let own = format!("HEAD:refs/heads/{}", self.branch);
+        let push = tokio::task::spawn_blocking(move || hold.git(&clone, &["push", "origin", &own]));
+        push.await.unwrap()
+    }
+
+    /// Holds git in the hook it runs at `state` of moving a branch, for as long as the file this gives stands.
+    fn held_at(&self, state: &str) -> PathBuf {
+        let wait = self.area.forge.0.join("wait");
+        fs::write(&wait, "").unwrap();
+        let hooks = self.area.bare().join("hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        let at = wait.display();
+        let hook = format!(
+            "#!/bin/sh\n[ \"$1\" != {state} ] || while [ -e '{at}' ]; do sleep 0.05; done\n"
+        );
+        lina_node::install(&hooks, "reference-transaction", &hook);
+        wait
+    }
 }
 
 #[tokio::test]
@@ -711,20 +733,42 @@ async fn a_push_whose_branch_git_does_not_move_in_time_fails_and_goes_through_wh
     let p = Pushes::new("area_stuck").await;
     let stuck = p.area.forge.0.join("bin/stuck");
     fs::write(&stuck, "").unwrap();
-    let own = format!("HEAD:refs/heads/{}", p.branch);
-    let push = async || {
-        let (hold, clone, own) = (p.hold.clone(), p.clone.clone(), own.clone());
-        let push = tokio::task::spawn_blocking(move || hold.git(&clone, &["push", "origin", &own]));
-        push.await.unwrap()
-    };
-    let (pushed, said) = push().await;
+    let (pushed, said) = p.push().await;
     assert!(!pushed && said.contains("502"), "{said}");
     assert_eq!(tip(&p.area.bare(), &p.branch), None);
 
     fs::remove_file(&stuck).unwrap();
-    let (pushed, said) = push().await;
+    let (pushed, said) = p.push().await;
     assert!(pushed, "{said}");
     assert_eq!(tip(&p.area.bare(), &p.branch), Some(p.two.clone()));
+}
+
+#[tokio::test]
+async fn a_git_stopped_while_it_holds_the_branch_s_lock_leaves_none() {
+    let p = Pushes::new("area_locked").await;
+    let lock = p.area.bare().join(format!("refs/heads/{}.lock", p.branch));
+    let wait = p.held_at("prepared");
+    let locked = eventually("git never locked the branch", async || {
+        lock.exists().then_some(())
+    });
+    let ((pushed, said), ()) = tokio::join!(p.push(), locked);
+    assert!(!pushed && said.contains("502"), "{said}");
+    assert!(!lock.exists(), "the branch stayed locked");
+    assert_eq!(tip(&p.area.bare(), &p.branch), None);
+
+    fs::remove_file(&wait).unwrap();
+    let (pushed, said) = p.push().await;
+    assert!(pushed, "{said}");
+    assert_eq!(tip(&p.area.bare(), &p.branch), Some(p.two.clone()));
+}
+
+#[tokio::test]
+async fn a_git_stopped_after_it_moved_the_branch_has_taken_the_push() {
+    let p = Pushes::new("area_moved").await;
+    p.held_at("committed");
+    let (pushed, said) = p.push().await;
+    assert_eq!(tip(&p.area.bare(), &p.branch), Some(p.two.clone()));
+    assert!(pushed, "{said}");
 }
 
 /// A run that waits at a usage limit resumes on the build it started on, also after the core was upgraded.
