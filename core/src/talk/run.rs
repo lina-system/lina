@@ -1717,6 +1717,7 @@ async fn launch(
     }
     let mut open = Open {
         system_prompt: String::new(),
+        subagent_prompt: None,
         tools: tools.engine_tools(setup.kind),
         models,
         model: setup.model.clone(),
@@ -1835,6 +1836,13 @@ async fn launch(
     }
     setup.term_slot_sent = term_sent;
     open.system_prompt = prompt;
+    // A subagent of a conversation works and does not talk with the person: it gets this prompt without the World slot.
+    if setup.kind == Kind::App && setup.world_slot_sent.is_some() {
+        open.subagent_prompt = Some(crate::world::context::append_slot(
+            &crate::permissions::redact::stored(&setup.prompt),
+            setup.term_slot_sent.as_deref(),
+        ));
+    }
     let started = match setup.kind {
         Kind::App => {
             kept::start_held(&services.store, session, Some(rows), open, launch, held).await

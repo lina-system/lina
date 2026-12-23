@@ -1029,6 +1029,7 @@ async fn run_detached(
         .min(subagent::LIMITS.answers);
     let open = Open {
         system_prompt: prompt_parts.join("\n\n"),
+        subagent_prompt: None,
         tools: read_tools,
         models: vec![services.model.engine_model(model_id, window, true)],
         model: model_id.to_owned(),

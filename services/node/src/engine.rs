@@ -182,6 +182,7 @@ impl Session {
         }
         let open = Open {
             system_prompt,
+            subagent_prompt: None,
             tools: package.tools,
             agents: package.agents,
             edit: package.edit,

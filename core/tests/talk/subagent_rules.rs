@@ -1,7 +1,11 @@
 //! A subagent of a conversation turn runs on the turn's prompt and tools, and the core answers its calls by the turn's
 //! rules, never wider (lina#582).
 
+use lina_core::world::bonds::{self, BondEventInput, EventKind};
+use lina_core::world::context::system_clock;
+
 use super::*;
+use crate::awaiting::{FEELING_LIVE, judged};
 
 /// The lead hands one look to a subagent and answers when it is back. The subagent makes `steps` calls, one per
 /// request, then answers.
@@ -55,6 +59,67 @@ async fn a_subagent_sends_the_leads_prompt_and_tools_as_its_prefix() {
     assert!(sys(lead).contains("How LINA works"));
     assert!(tool_names(&lead.body) == tool_names(&sub.body));
     assert!(lead.body["tools"] == sub.body["tools"]);
+}
+
+/// A subagent works and does not talk with the person, so what the agent feels stays with the lead (lina#179).
+#[tokio::test]
+async fn a_subagent_of_a_social_turn_gets_nothing_of_what_the_agent_feels() {
+    let db = alpha_db("subagent_rules_feeling");
+    db_batch(&db, FEELING_LIVE).await;
+    let now = system_clock()();
+    let mut event =
+        BondEventInput::deriver_reading(EventKind::RoughWords, "helper-ep", now.date_naive(), now);
+    event.about_phrase = Some("a sentinelmood remark".to_owned());
+    event.expected_phrase = Some("calm feedback".to_owned());
+    store(&db)
+        .await
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            bonds::apply(tx, &event).await.unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let m = Magpie::answering(|request| {
+        if let Some((point, _)) = judged(request) {
+            let answer = if point == "more_owed" { "settled" } else { "ok" };
+            return says(&json!({"answer": answer, "reason": "scripted"}).to_string());
+        }
+        if subagent(request) {
+            return says("Looked.");
+        }
+        if !sys(request).contains("How LINA works") {
+            return says("{}");
+        }
+        if results(&request.body).is_empty() {
+            return call1(
+                "call_task",
+                "task",
+                json!({"context": "Check the trains.", "tasks": [{"task": "Look.", "solutionSpace": "one look", "name": "Looker"}]}),
+            );
+        }
+        says("Done.")
+    });
+    let core = Core::start(&db, &m);
+    done(&say(&core, "How was your day? Have a helper look up the trains too.").await);
+
+    let sent = m.requests();
+    let of_lead = |r: &&Request| {
+        judged(r).is_none() && !subagent(r) && sys(r).contains("How LINA works")
+    };
+    let leads: Vec<&Request> = sent.iter().filter(of_lead).collect();
+    assert_eq!(leads.len(), 2);
+    for lead in leads {
+        has! { sys(lead); "## Private state", "sentinelmood" };
+    }
+    let subs: Vec<&Request> = sent.iter().filter(|r| subagent(r)).collect();
+    assert_eq!(subs.len(), 1);
+    lacks! { &subs[0].body.to_string(); "sentinelmood", "calm feedback", "## Private state" };
+    let prompt: String = db_one(
+        &db,
+        "SELECT system_prompt FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'",
+    )
+    .await;
+    assert!(sys(subs[0]).starts_with(&format!("{prompt}\n\n{SUBAGENT}")));
 }
 
 #[tokio::test]

@@ -223,6 +223,7 @@ struct CountingAdapters {
 fn open(session: Uuid) -> Open {
     Open {
         system_prompt: "Synthetic test prompt.".into(),
+        subagent_prompt: None,
         tools: Vec::new(),
         models: Vec::new(),
         model: "synthetic-model".into(),
