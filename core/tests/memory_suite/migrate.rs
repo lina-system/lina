@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use lina_core::goals::{self, NewTodo, OpenedBy};
 use lina_core::store::{AgentId, Store};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -2266,4 +2266,52 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
         ("inner_deriver_jobs".to_owned(), true, true),
         ("inner_deriver_timers".to_owned(), true, true),
     ] };
+}
+
+/// Caps cards of one goal, oldest answer first: `(day_cap, month_cap, margin, approved)`.
+async fn migrated_with_caps_cards(cards: &str) -> Vec<(i32, i32, Value, Value)> {
+    let (store, c) = store_below(&number_of("_spending_limits.sql")).await;
+    batch! { c, &format!("INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+        ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'goal', 'You drive one goal.');
+    INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES
+        ('00000000-0000-0000-0000-0000000000a1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'Chairs', 'd');
+    INSERT INTO public.settings (rev, by, base, settings) VALUES
+        (1, '{{\"kind\": \"app\", \"principal\": \"owner\", \"device\": \"phone\"}}', 0, '{{\"todos\": {{\"ceiling\": 3}}}}');
+    WITH cards AS (
+        SELECT gen_random_uuid() AS todo_id, card.* FROM (VALUES {cards}) AS card(n, day_cap, month_cap, margin, approved)
+    ), todos AS (
+        INSERT INTO goals.todos (todo_id, keeper, goal_id, what, why, opened_by, state, answer, ended_by, state_at)
+        SELECT todo_id, 'alpha', '00000000-0000-0000-0000-0000000000a1', 'Limits ' || n, '', 'agent', 'done',
+            CASE WHEN approved THEN 'approve' ELSE 'reject' END, 'person', now() FROM cards
+        RETURNING todo_id
+    )
+    INSERT INTO goals.spend_cards (todo_id, goal_id, kind, day_cap, month_cap, margin, approved, answered_at)
+    SELECT todo_id, '00000000-0000-0000-0000-0000000000a1', 'caps', day_cap, month_cap, margin, approved,
+        now() + n * interval '1 minute' FROM cards JOIN todos USING (todo_id)") };
+    store.migrate("lina");
+    rows! { c, "SELECT rev, base, settings, changes FROM public.settings ORDER BY rev"
+    => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) }
+}
+
+#[tokio::test]
+async fn the_spending_limits_migration_keeps_the_newest_approved_caps_and_every_other_setting() {
+    let first = (1, 0, json!({"todos": {"ceiling": 3}}), json!([]));
+    eq! {
+        migrated_with_caps_cards("(1, 10, 20, 5, true), (2, 3000000, 40000000, 0, true), (3, 900, 900, 900, false)").await,
+        [
+            first.clone(),
+            (
+                2,
+                1,
+                json!({"todos": {"ceiling": 3}, "spending": {"day": 3_000_000, "month": 40_000_000, "margin_percent": 0}}),
+                json!([
+                    {"path": "spending.day", "from": null, "to": 3_000_000},
+                    {"path": "spending.month", "from": null, "to": 40_000_000},
+                    {"path": "spending.margin_percent", "from": null, "to": 0},
+                ]),
+            ),
+        ]
+    };
+    eq! { migrated_with_caps_cards("(1, 900, 900, 900, false)").await, [first] };
 }

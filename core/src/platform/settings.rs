@@ -14,6 +14,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 
 use crate::events;
+use crate::goals::spend::Caps;
 use crate::goals::{Person, person};
 use crate::store::{StoreError, Transaction};
 use check::check;
@@ -430,9 +431,6 @@ pub async fn write_day_start_hour_for(
     by: &Value,
 ) -> Result<SettingsWrite, StoreError> {
     let current = newest(tx).await?;
-    let current_person = person(tx).await?;
-    let areas = crate::world::responsibilities::list_areas(tx).await?;
-    let expect = current.etag_with_responsibilities(&current_person, false, &areas);
     let value = hour.map_or(Value::Null, |h| json!(h));
     let patch = if person_id == crate::day::OWNER_PERSON {
         // Clear any redundant per-person owner entry so top-level `day_start_hour` is the single value for owner.
@@ -444,7 +442,39 @@ pub async fn write_day_start_hour_for(
     } else {
         json!({ "day_start_hours": { person_id: value } })
     };
-    settings_write(tx, &expect, SettingsEdit::Patch(&patch), by, false).await
+    write_over(tx, &current, &patch, by).await
+}
+
+/// Writes the limits of a caps card an owner device approved. Every other change of them is an owner's `PATCH /settings`.
+pub(crate) async fn write_spending(
+    tx: &Transaction<'_>,
+    caps: &Caps,
+    by: &Value,
+) -> Result<(), StoreError> {
+    tx.execute(events::LOCK, &[]).await?;
+    let current = newest(tx).await?;
+    let fault = match write_over(tx, &current, &json!({ "spending": caps }), by).await? {
+        SettingsWrite::Written { .. } => return Ok(()),
+        SettingsWrite::Stale { .. } => "the settings changed under the lock".to_owned(),
+        SettingsWrite::Invalid(faults) => faults
+            .iter()
+            .map(|(path, fault)| format!("{path}: {fault}"))
+            .collect::<Vec<_>>()
+            .join("; "),
+    };
+    Err(StoreError::InvalidSpending(fault))
+}
+
+async fn write_over(
+    tx: &Transaction<'_>,
+    current: &SettingsRevision,
+    patch: &Value,
+    by: &Value,
+) -> Result<SettingsWrite, StoreError> {
+    let person = person(tx).await?;
+    let areas = crate::world::responsibilities::list_areas(tx).await?;
+    let expect = current.etag_with_responsibilities(&person, false, &areas);
+    settings_write(tx, &expect, SettingsEdit::Patch(patch), by, false).await
 }
 
 pub async fn channel_readers(

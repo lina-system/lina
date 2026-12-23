@@ -606,13 +606,17 @@ async fn answer(
             Ok((keeper, spend))
         })
         .await?;
-    if spend && device.is_none() {
-        return Err(Refusal::new(
-            StatusCode::FORBIDDEN,
-            "not_owner_device",
-            "Only an owner device can answer a spending request.",
-        ));
-    }
+    let payer = match &device {
+        _ if !spend => None,
+        Some(device) => Some(device.by()),
+        None => {
+            return Err(Refusal::new(
+                StatusCode::FORBIDDEN,
+                "not_owner_device",
+                "Only an owner device can answer a spending request.",
+            ));
+        }
+    };
     if let Some(keeper) = keeper.filter(|_| !spend) {
         return answer_todo(&app, todo, given, expected, &keeper, client, device).await;
     }
@@ -628,8 +632,10 @@ async fn answer(
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
-            if spend && todos.contains(&todo) {
-                goals::spend::answered(tx, todo).await?;
+            if let Some(by) = &payer
+                && todos.contains(&todo)
+            {
+                goals::spend::answered(tx, todo, by).await?;
             }
             Ok(Ok(load_items(tx, &todos, app.hold).await?))
         })

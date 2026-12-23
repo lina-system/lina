@@ -12,7 +12,7 @@ An owner device sends `POST /api/lina/goals/items/{id}/budget` with one of the b
 | --- | --- |
 | `{"kind":"goal","estimate":4000000,"budget":5000000}` | Approve a budget of 5 for an estimated cost of 4. Omitting `budget` proposes 50. |
 | `{"kind":"standing","service":"images","monthly":10000000}` | Allow up to 10 each month for metered calls to `images` across goals. Set the amount to zero to end this allowance. |
-| `{"kind":"caps","day":120000000,"month":600000000,"margin_percent":50}` | Set the daily cap to 120 and the monthly cap to 600 across all goals. Pause a goal when actual cost exceeds its estimates by more than 50%. These are the defaults. |
+| `{"kind":"caps","day":120000000,"month":600000000,"margin_percent":50}` | Set the daily cap to 120 and the monthly cap to 600 across all goals. Pause a goal when actual cost exceeds its estimates by more than 50%. These are the defaults. Approval saves them as the [spending limits](#spending-limits). |
 
 The existing card endpoint accepts `{"option":"approve"}` or `{"option":"reject"}` from a registered owner device. Typed replies, recommendations, and silence grant nothing. A second answer cannot reopen or spend the grant again.
 
@@ -21,6 +21,16 @@ A metered call within the approved budget and both caps runs without another que
 The next call over a limit shows the tool, service, quantity, price, remaining amounts, and proposed increase. Approval adds only the displayed increase to this goal. The day and month caps stay in place. Purchases and subscriptions need their own approval for each paid call. If a price is missing, the card shows that it is unknown. Approval becomes available on that same card only after the core has a price.
 
 The goal card shows the budget, actual cost, amount left after reservations, and links to results. It counts service allowances only as they fund this goal. The model usage receipt is separate.
+
+## Spending limits
+
+The day cap, the month cap and the overrun margin are the `spending` entry of the versioned settings. `GET /api/lina/settings` returns the limits in force as `spending`, including the defaults when nothing is saved. An owner device changes them with `PATCH /api/lina/settings` and the ETag it read last:
+
+```json
+{"spending": {"day": 120000000, "month": 600000000, "margin_percent": 50}}
+```
+
+The saved entry always holds all three values, and `null` returns to the defaults. An invalid value, a stale ETag or a device that is not the owner's changes nothing. An approved caps card writes the same entry, so both ways share one history and one rollback. Each paid call reads the entry under the lock that settings writes take, so a saved change applies to the next call.
 
 ## Metered core judgments
 

@@ -1,12 +1,14 @@
 use crate::helpers::{
-    api_get, api_json, close_todo, db_init, open_goal, shared, start_gated, store,
+    api_get, api_json, api_req, close_todo, db_init, open_goal, revise_settings, shared,
+    start_gated, store,
 };
 use crate::magpie::Magpie;
-use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS};
+use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN};
 use lina_core::goals::spend::{
     self, Call, Caps, Charge, Manifest, Outcome, Proposal, Receipt, ResultLink,
 };
 use lina_core::goals::{EndedBy, GoalId, Source, TodoId};
+use lina_core::settings;
 use lina_core::store::Store;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -365,6 +367,137 @@ async fn day_and_month_are_shared_and_a_one_call_exception_does_not_raise_them()
         let again = waiting(execute(&s, &call(a, "image", 1), &fake).await);
         answer(&core, again, "reject").await;
     }
+}
+
+async fn read_settings(core: &Core) -> (String, Value) {
+    let read = api_req(
+        Method::GET,
+        core,
+        "/settings",
+        Some(TOKEN),
+        Some(OWNER_ADDRESS),
+    )
+    .send()
+    .await
+    .unwrap();
+    let etag = read.headers()["etag"].to_str().unwrap().to_owned();
+    (etag, read.json().await.unwrap())
+}
+
+#[tokio::test]
+async fn limits_saved_in_settings_hold_the_next_paid_call_across_a_restart() {
+    let db = db_init("spend_settings", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _) = start_gated(&db, &m, "spend_settings");
+    let s = store(&db, 4).await;
+    let g = open_goal(&s, "alpha", "Album", None).await;
+    let standing = propose(
+        &s,
+        g,
+        Proposal::Standing {
+            service: "photos".into(),
+            monthly: 10 * UNIT,
+        },
+    )
+    .await;
+    answer(&core, standing, "approve").await;
+    let limits = |day: i64| json!({"spending": {"day": day * UNIT, "month": 20 * UNIT, "margin_percent": 100}});
+    revise_settings(&s, &limits(2)).await;
+    // Twice its estimate: past the default margin of 50%, within the saved one.
+    let double = Fake {
+        extra: UNIT,
+        ..Fake::default()
+    };
+    assert_eq!(
+        execute(&s, &call(g, "image", 1), &double).await,
+        Outcome::Settled(2 * UNIT)
+    );
+
+    drop(core);
+    drop(s);
+    let (core, _) = start_gated(&db, &m, "spend_settings_restart");
+    let s = store(&db, 4).await;
+    let fake = Fake::default();
+    let held = waiting(execute(&s, &call(g, "image", 1), &fake).await);
+    assert_eq!(fake.starts.load(Ordering::SeqCst), 0);
+    answer(&core, held, "reject").await;
+    revise_settings(&s, &limits(3)).await;
+    assert_eq!(
+        execute(&s, &call(g, "image", 1), &fake).await,
+        Outcome::Settled(UNIT)
+    );
+}
+
+#[tokio::test]
+async fn only_an_owner_device_s_approval_makes_a_caps_card_the_saved_limits() {
+    let db = db_init("spend_caps_card", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _) = start_gated(&db, &m, "spend_caps_card");
+    let s = store(&db, 3).await;
+    let g = open_goal(&s, "alpha", "Album", None).await;
+    let before = json!({"day": 2 * UNIT, "month": 20 * UNIT, "margin_percent": 10});
+    revise_settings(&s, &json!({"spending": before})).await;
+    let unreadable = Proposal::Caps(Caps {
+        day: i64::MAX,
+        ..Caps::default()
+    });
+    assert_eq!(
+        shared(&s, async |tx| spend::propose(tx, g, unreadable).await).await,
+        None
+    );
+    let card = propose(
+        &s,
+        g,
+        Proposal::Caps(Caps {
+            day: 7 * UNIT,
+            month: 70 * UNIT,
+            margin_percent: 25,
+        }),
+    )
+    .await;
+    assert!(!close_todo(&s, card, Some("approve"), EndedBy::Agent(Source::Evidence)).await);
+    for address in [None, Some(OTHER_ADDRESS)] {
+        let (status, _) = api_json(
+            &core,
+            Method::POST,
+            &format!("/goals/items/{}/answer", card.0),
+            address,
+            Some(&json!({"option": "approve"})),
+        )
+        .await;
+        assert_eq!(status, 403);
+    }
+    // The one settings write an agent's tool makes.
+    let by_agent = json!({"kind": "app", "principal": "owner", "device": "alpha"});
+    shared(&s, async |tx| {
+        settings::write_day_start_hour(tx, Some(6), &by_agent).await
+    })
+    .await;
+    assert_eq!(read_settings(&core).await.1["spending"], before);
+
+    answer(&core, card, "approve").await;
+    let (etag, approved) = read_settings(&core).await;
+    let limits = json!({"day": 7 * UNIT, "month": 70 * UNIT, "margin_percent": 25});
+    assert_eq!(approved["spending"], limits);
+    assert_eq!(approved["settings"]["spending"], limits);
+    assert_eq!(approved["settings"]["day_start_hour"], 6);
+    assert_eq!(
+        approved["revision"]["by"],
+        json!({"kind": "app", "principal": "owner@example.com", "device": "phone"})
+    );
+    let undone = api_req(
+        Method::POST,
+        &core,
+        "/settings/rollback",
+        Some(TOKEN),
+        Some(OWNER_ADDRESS),
+    )
+    .header("if-match", etag)
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(undone.status(), 200);
+    assert_eq!(read_settings(&core).await.1["spending"], before);
 }
 
 #[tokio::test]

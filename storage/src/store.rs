@@ -29,6 +29,8 @@ pub enum StoreError {
     NotAppDsn,
     #[error("goal {0} has no reading")]
     MissingGoalReading(uuid::Uuid),
+    #[error("the settings hold or were given invalid spending limits: {0}")]
+    InvalidSpending(String),
     #[error("another core holds this store")]
     Locked,
     #[error("the connection that holds the core lock ended")]

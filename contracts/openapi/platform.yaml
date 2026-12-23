@@ -754,6 +754,7 @@ components:
           properties:
             enabled: {type: boolean}
         intake: {$ref: '#/components/schemas/IntakeSettings'}
+        spending: {$ref: '#/components/schemas/SpendingLimits'}
         kits:
           type: object
           description: Owner preferences for built-in work kits, constrained to each kit's manifest ceiling. Unset kits use their sample config.
@@ -763,6 +764,15 @@ components:
             operations: {$ref: '#/components/schemas/OperationsKitConfig'}
         todos: {type: object, additionalProperties: false, properties: {ceiling: {type: integer, minimum: 1}, times: {type: array, minItems: 1, maxItems: 24, items: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}}}}
         worker: {type: object, additionalProperties: false, properties: {default_runner: {type: string}, access: {type: object, additionalProperties: {type: string, enum: [read-only, workspace-write, full]}}, runners: {type: object, additionalProperties: {$ref: '#/components/schemas/Runner'}}, models: {type: object, additionalProperties: false, properties: {aliases: {type: object, additionalProperties: {type: object, properties: {provider: {type: string}, id: {type: string}, thinking: {type: string}}}}, defaults: {type: object, additionalProperties: {type: string}}, fallback: {type: string}}}, routing: {type: array, items: {$ref: '#/components/schemas/Rule'}}}}
+    SpendingLimits:
+      type: object
+      description: Limits on paid work across all goals. day and month are in millionths of the spending currency. A goal pauses when its actual cost passes its estimates by more than margin_percent. Null in a patch returns to the defaults.
+      additionalProperties: false
+      required: [day, month, margin_percent]
+      properties:
+        day: {type: integer, minimum: 0, maximum: 9007199254740991}
+        month: {type: integer, minimum: 0, maximum: 9007199254740991}
+        margin_percent: {type: integer, minimum: 0, maximum: 2147483647}
     ResearchKitConfig:
       type: object
       additionalProperties: false
@@ -869,6 +879,9 @@ components:
         at: {type: number}
         revision: {$ref: '#/components/schemas/Revision'}
         settings: {$ref: '#/components/schemas/Settings'}
+        spending:
+          description: The limits in force, whether saved in settings or the defaults. The core always sends them.
+          allOf: [{$ref: '#/components/schemas/SpendingLimits'}]
         writable: {type: boolean}
         lina_agent: {type: string}
         watch_agent: {type: string}
