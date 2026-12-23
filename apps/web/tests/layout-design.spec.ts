@@ -88,9 +88,14 @@ test.describe("accent fill contrast", () => {
 
 test.describe("drawn design", () => {
   test.use({ serviceWorkers: "block" });
-  for (const hash of ["#/talk/ag-1", "#/todos", "#/goals/G2", "#/items/T3", "#/settings", "#/settings/alerts", "#/settings/advanced", "#/nodes"]) {
+  const monitor = "#/talk/ag-1/automations/00000000-0000-4000-8000-0000000a0003";
+  for (const hash of ["#/talk/ag-1", monitor, "#/todos", "#/goals/G2", "#/items/T3", "#/settings", "#/settings/alerts", "#/settings/advanced", "#/nodes"]) {
     test(`every corner on ${hash} is square or one of the radii`, async ({ page }) => {
-      await gotoSynthetic(page, hash);
+      await gotoSynthetic(page, hash, hash === monitor ? "&cards=demo" : "");
+      if (hash === monitor) {
+        await page.getByTestId("monitor-card").waitFor({ state: "attached" });
+        await page.getByTestId("automation-detail").waitFor();
+      }
       const report = await page.evaluate(() => {
         const probe = document.body.appendChild(document.createElement("div"));
         const allowed = new Set(["0px"]);
