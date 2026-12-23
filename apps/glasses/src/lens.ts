@@ -51,14 +51,14 @@ function touchOf(event: EvenHubEvent): { type: OsEventTypeList; index: number } 
 }
 
 interface Kept { agents: AgentList | null; items: Items | null; ended: Items | null; history: AgentTalkHistory | null; settings: SettingsView | null; }
-/** The last answer pressed: `out` while its reply is awaited, `read` once the core was read after it, `unmet` when it is recorded and what it approved failed. */
-interface Sent { readonly id: string; status: string | null; out: boolean; read: boolean; unmet: boolean; }
+/** The last answer pressed: `out` while its reply is awaited, `read` once the core was read after it, `unmet` when the connection it was to approve was refused. */
+interface Sent { readonly id: string; readonly agent: string | null; status: string | null; out: boolean; read: boolean; unmet: boolean; }
 export interface LensHost { setTimeout(handler: () => void, ms: number): unknown; readonly random: () => number; }
 
 export class Lens {
   private view: View = { conversation: null, status: null, end: null, options: true };
   private kept: Kept = { agents: null, items: null, ended: null, history: null, settings: null };
-  private me = W.me; private loads = 0;
+  private me = W.me; private agent: string | null = null; private loads = 0;
   /** Whatever became of its reply, the answer may be recorded: nothing is written before the core is read again (lina#1683). */
   private sent: Sent | null = null;
   private drawn: string | null = null; private draws = 0;
@@ -100,7 +100,9 @@ export class Lens {
     if (!newest()) return;
     const conversation = conversationOf(history, [...((ended ?? this.kept.ended)?.items ?? []), ...items.items]), sent = this.sent;
     if (sent && !sent.out) sent.read = true;
-    if (sent && !sent.unmet && sent.id !== conversation.question?.id) sent.status = null;
+    // What it says is about its own question: over another one, or another agent's words, it would be read as theirs.
+    if (sent && sent.id !== conversation.question?.id && (!sent.unmet || conversation.question || sent.agent !== id)) sent.status = null;
+    this.agent = id;
     const asked = conversation.question?.id !== this.view.conversation?.question?.id;
     // Without the ended to-dos the rest is still shown, under the reason the failed read left.
     this.set({ conversation, status: sent?.status ?? (ended ? null : this.view.status), ...(asked ? { first: this.view.options ? 0 : -1 } : {}) });
@@ -160,11 +162,11 @@ export class Lens {
       this.sent.out = false;
       return this.load();
     }
-    const sent: Sent = (this.sent = { id, status: null, out: true, read: false, unmet: false });
+    const sent: Sent = (this.sent = { id, agent: this.agent, status: null, out: true, read: false, unmet: false });
     const result = await this.source.answer(id, { option });
     sent.out = false;
     sent.status = result.ok ? null : (result.detail ?? W.writeFailed);
-    // The core connects only after it recorded the approval, so this refusal is still news when its question is gone.
+    // The core can refuse a connection after it recorded the approval, so this is still news when its question is gone.
     sent.unmet = !result.ok && (result.code?.startsWith("connection_") ?? false);
     const refused = !result.ok && result.status !== 0 && result.status !== 409 && result.status < 500;
     // A reply can come after a press gave it up and the core was read: what it says is newer than that read.
