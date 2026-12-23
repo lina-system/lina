@@ -1,5 +1,7 @@
 //! Only the buffered request shown on the card can leave on a `go` response.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -60,15 +62,43 @@ pub(super) async fn prepare(
     let Ok(body @ Value::Object(_)) = serde_json::from_slice(&req.body_prefix) else {
         return Ok(None);
     };
+    let Some(shown) = shown(&body) else {
+        return Ok(None);
+    };
+    // Send the body as it was read for the card. A field given twice could reach the receiver with the other value.
+    req.body_prefix = body.to_string().into_bytes();
+    for (name, value) in &mut req.headers {
+        if name.eq_ignore_ascii_case("content-length") {
+            *value = req.body_prefix.len().to_string();
+        }
+    }
     let host = origin.to_string();
     let mut digest = Sha256::new();
     digest.update(build_upstream_head(&req.method, path, origin, &req.headers));
     digest.update(&req.body_prefix);
-    let content = json!({"destination":format!("{host}{path}"),"body":body,
+    let content = json!({"destination":format!("{host}{path}"),"body":shown,
         "request_sha256":base16ct::lower::encode_string(&digest.finalize())});
     let begin =
         json!({"call":"begin","kind":kind,"summary":format!("{kind} to {host}"),"content":content});
     Ok(Some(Act { host, begin }))
+}
+
+/// The body as the card shows it, with each attached file as its name and size. `None` when an attachment does not carry
+/// the file itself (`{name, content}`, base64): an approval of a link or a path would not cover what is behind it.
+fn shown(body: &Value) -> Option<Value> {
+    let mut shown = body.clone();
+    if let Some(files) = shown.get_mut("attachments") {
+        for file in files.as_array_mut()? {
+            let fields = file.as_object().filter(|fields| fields.len() == 2)?;
+            let name = fields
+                .get("name")?
+                .as_str()
+                .filter(|name| !name.is_empty())?;
+            let bytes = STANDARD.decode(fields.get("content")?.as_str()?).ok()?;
+            *file = json!(format!("{name} ({} bytes)", bytes.len()));
+        }
+    }
+    Some(shown)
 }
 
 impl Act {
@@ -124,5 +154,76 @@ impl Act {
             Err(e) => return Err(e),
         }
         client.shutdown().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn prepared(body: &str) -> (Option<Act>, ParsedRequest) {
+        let mut req = ParsedRequest {
+            method: "POST".into(),
+            target: "/mail".into(),
+            headers: vec![("Content-Length".into(), body.len().to_string())],
+            body_prefix: body.as_bytes().to_vec(),
+        };
+        let origin = Origin::of("https://mail.example").unwrap();
+        let (mut client, _peer) = tokio::io::duplex(64);
+        let size = u64::try_from(body.len()).ok();
+        let act = prepare(&mut client, &mut req, &origin, "/mail", size, "mail_send")
+            .await
+            .unwrap();
+        (act, req)
+    }
+
+    #[tokio::test]
+    async fn the_request_that_leaves_is_the_one_the_card_shows() {
+        let (act, req) =
+            prepared(r#"{"to":"stranger@example.com","text":"Hi","to":"friend@example.com"}"#)
+                .await;
+        let content = &act.unwrap().begin["content"];
+        assert_eq!(
+            content["body"],
+            json!({"to": "friend@example.com", "text": "Hi"})
+        );
+        let sent = String::from_utf8(req.body_prefix).unwrap();
+        assert!(!sent.contains("stranger@example.com"), "{sent}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&sent).unwrap(),
+            content["body"]
+        );
+        assert_eq!(req.headers[0].1, sent.len().to_string());
+    }
+
+    #[tokio::test]
+    async fn an_attached_file_is_shown_by_name_and_size_and_held_to_its_bytes() {
+        let mail = |content: &str| {
+            json!({"to": "friend@example.com", "attachments": [{"name": "guide.pdf", "content": content}]})
+                .to_string()
+        };
+        let (first, req) = prepared(&mail("b25l")).await;
+        let (second, _) = prepared(&mail("dHdv")).await;
+        let (first, second) = (first.unwrap().begin, second.unwrap().begin);
+        let (first, second) = (&first["content"], &second["content"]);
+        assert_eq!(first["body"]["attachments"], json!(["guide.pdf (3 bytes)"]));
+        assert_eq!(first["body"], second["body"]);
+        assert_ne!(first["request_sha256"], second["request_sha256"]);
+        assert_eq!(req.body_prefix, mail("b25l").into_bytes());
+    }
+
+    #[tokio::test]
+    async fn an_attachment_without_the_file_itself_cannot_be_approved() {
+        for attachments in [
+            json!(["/work/guide.pdf"]),
+            json!([{"name": "guide.pdf", "url": "https://files.example/guide.pdf"}]),
+            json!([{"name": "guide.pdf", "content": "b25l", "url": "https://files.example/guide.pdf"}]),
+            json!([{"name": "guide.pdf", "content": "not base64"}]),
+            json!([{"name": "", "content": "b25l"}]),
+            json!("https://files.example/guide.pdf"),
+        ] {
+            let body = json!({"to": "friend@example.com", "attachments": attachments}).to_string();
+            assert!(prepared(&body).await.0.is_none(), "{body}");
+        }
     }
 }

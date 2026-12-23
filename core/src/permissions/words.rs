@@ -70,7 +70,8 @@ const RULES: [(&str, &str); 58] = [
     ("delete_for_good", "되돌릴 수 없게 삭제"),
 ];
 
-/// The fields of an outward act's draft that say where it goes, of which the first one the draft has is its `about`.
+/// The fields of an outward act's draft that say where it goes, of which the first one the draft has is its `about`. The
+/// node's gate gives the request it holds under `body`.
 const TO: [&str; 7] = [
     "to",
     "recipient",
@@ -192,9 +193,13 @@ pub fn words(code: Option<&str>, target: &str, data: &Value) -> Words {
     // the rest of its fields.
     let draft = data.get("draft").filter(|d| d.is_object()).map(shown);
     let to = draft.as_ref().and_then(|fields| {
-        fields
-            .iter()
-            .position(|(name, _)| TO.contains(&name.as_str()))
+        let at = |under: &str| {
+            fields.iter().position(|(name, _)| {
+                name.strip_prefix(under)
+                    .is_some_and(|name| TO.contains(&name))
+            })
+        };
+        at("").or_else(|| at("body."))
     });
     let about = match &draft {
         Some(fields) => to.map(|at| fields[at].1.clone()),
@@ -341,6 +346,19 @@ mod tests {
                         .material()
                         .contains("body.text: We take the blue chairs.")
             );
+        }
+    }
+
+    #[test]
+    fn a_message_held_by_the_gate_names_its_recipient_text_and_files() {
+        let content = json!({"destination": "https://mail.example:443/mail", "body": {"text": "Here is the guide.",
+            "to": "friend@example.com", "attachments": ["guide.pdf (3 bytes)"]}, "request_sha256": "ab"});
+        let kind = KINDS.iter().find(|k| k.as_str() == "mail_send").unwrap();
+        let card = Card::new(Uuid::new_v4(), Uuid::new_v4(), 1, *kind, "k", &content);
+        let w = of_approval(&card.approval(Uuid::new_v4(), 1)).unwrap();
+        assert_eq!(w.about.as_deref(), Some("friend@example.com"));
+        for shown in ["Here is the guide.", "guide.pdf (3 bytes)"] {
+            assert!(w.beside.iter().any(|b| b == shown), "{:?}", w.beside);
         }
     }
 

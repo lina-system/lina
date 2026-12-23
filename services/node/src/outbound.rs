@@ -1603,6 +1603,20 @@ mod tests {
                 kind
             );
         }
+        // An attachment given by reference opens no act card: the approval could not cover the file.
+        let asked = core_asked.lock().unwrap().len();
+        let response = client
+            .post("https://rental.example/messages")
+            .body(r#"{"to":"sales","attachments":[{"name":"guide.pdf","url":"https://files.example/guide.pdf"}]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(
+            core_asked.lock().unwrap()[asked..]
+                .iter()
+                .all(|request| request.get("args").is_none())
+        );
         let response = client
             .delete("https://rental.example/upload")
             .send()
