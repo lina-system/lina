@@ -2526,26 +2526,7 @@ async fn a_turn_whose_calls_hold_every_store_connection_stores_its_usage_and_end
         talk::test_run_turn(&s, &engine, t, tx, std::future::pending()).await;
     });
 
-    let deadline = Instant::now() + WAIT;
-    loop {
-        let held: i64 = own
-            .query_one(
-                "SELECT count(*) FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
-                 WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted",
-                &[],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        if held == 2 {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the calls do not hold both connections"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    until(&own, &held(2), "the calls do not hold both connections").await;
     eng.touch("held");
     // The core answers the mask once it has passed on the usage sent before it, which the turn's loop then stores.
     eng.wait_for("masked").await;
@@ -2570,5 +2551,104 @@ async fn a_turn_whose_calls_hold_every_store_connection_stores_its_usage_and_end
 
     assert!(eng.path("tool-s1.json").exists() && eng.path("tool-s2.json").exists());
     assert_eq!(recorded().await, 1);
+    assert_eq!(snapshot(&own, &svc, &turn).await.turn_state, "complete");
+}
+
+/// Whether so many calls wait for a lock of the test.
+fn held(calls: u32) -> String {
+    format!(
+        "SELECT count(*) = {calls} FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+         WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted"
+    )
+}
+
+async fn until(own: &Client, sql: &str, late: &str) {
+    let deadline = Instant::now() + WAIT;
+    while !own.query_one(sql, &[]).await.unwrap().get::<_, bool>(0) {
+        assert!(Instant::now() < deadline, "{late}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Each engine counts its requests from the start, so a call of the first engine can share its id with one of the second.
+#[tokio::test]
+async fn a_call_that_outlives_its_engine_does_not_answer_a_call_of_the_next() {
+    const WORDLESS: &str = "search requires a query with at least one word.";
+    let db = support::database("turn_replaced_engine");
+    let own = owner(&db).await;
+    let locker = owner(&db).await;
+    let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+    let turn = seed_turn(&own).await;
+    own.batch_execute(
+        "CREATE FUNCTION talk.hold_new_call() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             PERFORM pg_advisory_xact_lock_shared(CASE NEW.call_id WHEN 'old' THEN 177307 ELSE 177308 END);
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER hold_new_call BEFORE INSERT ON talk.tool_calls
+             FOR EACH ROW EXECUTE FUNCTION talk.hold_new_call();",
+    )
+    .await
+    .unwrap();
+    locker
+        .batch_execute("SELECT pg_advisory_lock(177307), pg_advisory_lock(177308);")
+        .await
+        .unwrap();
+
+    let eng = ScriptedEngine::new(
+        "turn_replaced_engine",
+        json!([
+            [
+                {"type": "tool_call", "id": "c1", "call": "old", "tool": "search", "arguments": {"query": ""}},
+                {"type": "wait_file", "file": "old-held"},
+                {"type": "line", "line": assistant_line("a1", 100, "A first try.")},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ],
+            [
+                {"type": "tool_call", "id": "c1", "call": "new", "tool": "search", "arguments": {"query": "cobalt"}},
+                {"type": "wait_tool_result"},
+                {"type": "line", "line": assistant_line("a2", 200, "Found nothing.")},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ]
+        ]),
+    );
+    let boundary = Arc::new(ScriptedBoundary::new(
+        vec![CheckOutcome::Retry, CheckOutcome::Pass],
+        SafePath::HoldBack,
+    ));
+    let svc = services(store, eng.dir.join("home"), boundary);
+    let engine = talk::test_engine(eng.script.clone(), eng.dir.join("home"));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let t = clone_turn(&turn);
+    let s = svc.clone();
+    let task = tokio::spawn(async move {
+        talk::test_run_turn(&s, &engine, t, tx, std::future::pending()).await;
+    });
+
+    until(&own, &held(1), "the first engine's call is not held").await;
+    eng.touch("old-held");
+    until(&own, &held(2), "the second engine's call is not held").await;
+    locker
+        .batch_execute("SELECT pg_advisory_unlock(177307);")
+        .await
+        .unwrap();
+    let ended =
+        "SELECT EXISTS (SELECT FROM talk.tool_calls WHERE call_id = 'old' AND state = 'done')";
+    until(&own, ended, "the first engine's call does not end").await;
+    // The second call still has its whole search to do, so the first one's answer reaches the loop before.
+    locker
+        .batch_execute("SELECT pg_advisory_unlock(177308);")
+        .await
+        .unwrap();
+    tokio::time::timeout(WAIT, task)
+        .await
+        .expect("the turn ends once its calls go on")
+        .unwrap();
+
+    let answer = fs::read_to_string(eng.path("tool-c1.json")).unwrap();
+    assert!(
+        !answer.contains(WORDLESS),
+        "the second engine got the answer of the first one's call: {answer}"
+    );
     assert_eq!(snapshot(&own, &svc, &turn).await.turn_state, "complete");
 }
