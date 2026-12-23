@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AgentCard, AgentChange, AgentSettings } from "../../../client/src/api/client";
 import type { ReadResult } from "../../../client/src/data/source";
 import { ChatIcon, PlusIcon } from "../ui/icons";
-import { EFFORTS, effortWord, pickModel } from "../../../client/src/model/settings";
+import { EFFORTS, effortWord } from "../../../client/src/model/settings";
 import { navigate } from "../router";
 import { AgentMark, useApp } from "../ui/parts";
 import { useSideNav } from "../ui/side-nav";
@@ -29,8 +29,10 @@ export function AgentSettingsScreen({ agent, page = false }: { agent: string; pa
   return <Editor card={card} settings={read.data} page={page} />;
 }
 
-const FIELDS = { display_name: W.agentName, color: W.faceColor, specialty: W.specialty, model: W.defaultRunner, reasoning_effort: W.effort, timezone: W.timezone } as const satisfies Record<keyof AgentChange, string>;
-const FIELD_KEYS = Object.keys(FIELDS) as (keyof AgentChange)[], FACES = 6;
+// The service side fixes the models, so an agent's saved one is neither shown nor sent.
+type Fields = Omit<AgentChange, "model">;
+const FIELDS = { display_name: W.agentName, color: W.faceColor, specialty: W.specialty, reasoning_effort: W.effort, timezone: W.timezone } as const satisfies Record<keyof Fields, string>;
+const FIELD_KEYS = Object.keys(FIELDS) as (keyof Fields)[], FACES = 6;
 const faceOf = (index: number) => getComputedStyle(document.documentElement).getPropertyValue(`--agent-${index % FACES}`).trim();
 
 function FaceColour({ shown, onPick }: { shown: string; onPick: (color: string) => void }) {
@@ -46,8 +48,8 @@ function FaceColour({ shown, onPick }: { shown: string; onPick: (color: string) 
   );
 }
 
-function values(card: AgentCard, { timezone, reasoning_effort }: Pick<AgentSettings, "timezone" | "reasoning_effort">): Required<AgentChange> {
-  return { display_name: card.name, color: card.color ?? "", specialty: card.specialty, model: card.model ?? "", reasoning_effort, timezone };
+function values(card: AgentCard, { timezone, reasoning_effort }: Pick<AgentSettings, "timezone" | "reasoning_effort">): Required<Fields> {
+  return { display_name: card.name, color: card.color ?? "", specialty: card.specialty, reasoning_effort, timezone };
 }
 
 type Save = { kind: "idle" | "saving" } | { kind: "refused"; detail: string };
@@ -60,7 +62,7 @@ function Editor({ card, settings, page }: { card: AgentCard; settings: AgentSett
   useLayoutEffect(() => {
     if (save.kind === "refused") saveButton.current?.scrollIntoView?.({ block: "nearest" });
   }, [save]);
-  const patch: AgentChange = {};
+  const patch: Fields = {};
   for (const key of FIELD_KEYS) if (draft[key] !== saved[key]) patch[key] = draft[key];
   const disabled = save.kind === "saving" || !Object.keys(patch).length;
   async function submit() {
@@ -86,7 +88,7 @@ function Editor({ card, settings, page }: { card: AgentCard; settings: AgentSett
     window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".agent-talk-form textarea")?.focus());
   }
   const edit = (change: Partial<typeof draft>) => { setDraft({ ...draft, ...change }); setSave({ kind: "idle" }); };
-  const field = (key: keyof AgentChange, choices?: readonly string[], placeholder?: string) => (
+  const field = (key: keyof Fields, choices?: readonly string[], placeholder?: string) => (
     <label>{FIELDS[key]}{choices ? <datalist id={`agent-${key}`}>{choices.map((choice) => <option key={choice} value={choice} />)}</datalist> : null}<input name={key} list={choices && `agent-${key}`} value={draft[key]} placeholder={placeholder} spellcheck={false} onInput={(event) => edit({ [key]: event.currentTarget.value })} /></label>
   );
   const zone = field("timezone", Intl.supportedValuesOf("timeZone")), role = field("specialty", undefined, S.example.specialty), goals = model.agentGoals.find((each) => each.agent.id === card.id)?.goals.filter(({ item }) => item.state === "running").length ?? 0;
@@ -104,7 +106,6 @@ function Editor({ card, settings, page }: { card: AgentCard; settings: AgentSett
       {across ? zone : role}
       <FaceColour shown={draft.color || faceOf(model.agents.find((each) => each.id === card.id)?.index ?? 0)} onPick={(color) => edit({ color })} />
       {across ? role : null}
-      {field("model", (store.get("settingsModels")?.models ?? []).map(pickModel))}
       {across ? null : zone}
       <label>{FIELDS.reasoning_effort}<select name="reasoning_effort" value={draft.reasoning_effort} onChange={(event) => edit({ reasoning_effort: event.currentTarget.value })}>
         {!EFFORTS.some((value) => value === draft.reasoning_effort) && <option value={draft.reasoning_effort}>{draft.reasoning_effort}</option>}

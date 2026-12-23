@@ -1,6 +1,6 @@
 import { useContext } from "preact/hooks";
 import { SETTINGS_HISTORY } from "../../../../client/src/api/client";
-import { defaultRunner, devicesOf, historyLine, modelLabel, rulesOf, runnerName, warningLines } from "../../../../client/src/model/settings";
+import { devicesOf, historyLine, rulesOf, warningLines } from "../../../../client/src/model/settings";
 import { clock } from "../../../../client/src/time";
 import { usageWords as U } from "../../../../client/src/usage-words";
 import { SEP, W } from "../../../../client/src/words";
@@ -13,7 +13,7 @@ import { ReadOnly, StaleNote } from "./parts";
 import { useSettings } from "./state";
 
 // The pages with controls of which a read-only device may use none. Notices are its own, and usage has no controls.
-const OWNER_ONLY: ReadonlySet<Page> = new Set<Page>(["agents", "models", "connections", "devices", "history", "advanced"]);
+const OWNER_ONLY: ReadonlySet<Page> = new Set<Page>(["agents", "connections", "devices", "history", "advanced"]);
 const WARNINGS_SHOWN = 3, NAMES_SHOWN = 3;
 const some = (names: readonly string[]) => [names.slice(0, NAMES_SHOWN).join(", "), names.length > NAMES_SHOWN && W.more(names.length - NAMES_SHOWN)].filter(Boolean).join(" ") || W.empty;
 
@@ -28,10 +28,8 @@ function useSummary(): Partial<Record<Page, string>> {
     connections: connections && some(connections.map((c) => c.name)),
   };
   if (!edits.view) return common;
-  const fallback = settings.worker?.models?.fallback;
   return {
     ...common,
-    models: [runnerName(defaultRunner(settings), settings), fallback && `${W.fallbackModel} ${modelLabel(fallback, settings, models)}`].filter(Boolean).join(SEP),
     devices: some(devicesOf(settings, store.get("devices")).map((d) => d.name)),
     history: last && historyLine(last, settings, models).title,
     advanced: W.ruleCount(rulesOf(settings).length),
@@ -55,7 +53,7 @@ export function SettingsIndex() {
             </li>)}
             {warnings.length > WARNINGS_SHOWN && <li class="settings-warning" data-testid="settings-warning-more">{W.more(warnings.length - WARNINGS_SHOWN)}</li>}
           </ul>
-          {wide && modelWarnings.length > 0 && <Link href={pageHref("models")} class="settings-plain">{`${W.models} ${W.settings}`}</Link>}
+          {wide && modelWarnings.length > 0 && <Link href={pageHref("advanced")} class="settings-plain">{`${W.advanced} ${W.settings}`}</Link>}
         </div>
       )}
       <div class="settings-groups">

@@ -63,3 +63,13 @@ export function Connections() {
     </Group>
   );
 }
+
+/** Whether LINA reaches the models at all. Which ones it uses is fixed on the service side and named nowhere here. */
+export function Gateway() {
+  const { store } = useApp(), status = store.status("settingsModels"), connected = status === "ok" && store.get("settingsModels")?.errors.length === 0;
+  return (
+    <Group label={S.gateway} testid="settings-gateway">
+      <SettingRow title={S.gateway} value={connected ? W.connected : status === "pending" ? W.connecting : W.readFailed()} valueTone={connected || status === "pending" ? undefined : "is-red"} testid="model-gateway" />
+    </Group>
+  );
+}

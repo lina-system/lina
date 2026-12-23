@@ -1,9 +1,7 @@
 import levels from "../../../../contracts/models/efforts.json" with { type: "json" };
 import type { Effort } from "../api/client";
-import type { AgentCard, MachineTool, ModelUsesView, NodeInvite, NodesView, RecordNode, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
+import type { MachineTool, NodeInvite, NodesView, RecordNode, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
 import { ago, dateClock } from "../time";
-import { MODEL_USES } from "../model-uses-words";
-import { SETTINGS_WORD } from "../settings-words";
 import { serviceName, SEP, W } from "../words";
 
 export const BUILTIN_RUNNER = "lina-engine", CAP_MIN = 1, CAP_MAX = 16, RULE_SIZES = ["S", "M", "L"] as const, ACCESS = ["read-only", "workspace-write", "full"] as const;
@@ -132,15 +130,6 @@ export function warningLines(view: SettingsModels, settings: Settings): string[]
 
 export const effortOf = (value: string | undefined | null, settings: Settings) => parseModel(value, settings)?.effort ?? null;
 export const effortWord = (effort: string) => isEffort(effort) ? W.effortWord[effort] : effort;
-export const agentLine = (agent: Pick<AgentCard, "model" | "reasoning_effort">, settings: Settings, models: readonly SettingsModel[]) =>
-  !agent.model ? SETTINGS_WORD.noModel : [modelLabel(agent.model, settings, models), agent.reasoning_effort ? effortWord(agent.reasoning_effort) : ""].filter(Boolean).join(SEP);
-export interface AppliedModel { readonly use: "talk" | "goal"; readonly value: string; readonly source: "agent" | "uses" | null; }
-// The core serves no agent without a model, so a goal choice gives it nothing to run on (docs/core/model-uses.md).
-export function appliedModels(agent: Pick<AgentCard, "model" | "reasoning_effort">, uses: ModelUsesView["uses"] | undefined, settings: Settings, models: readonly SettingsModel[]): AppliedModel[] {
-  const own = agentLine(agent, settings, models), goal = uses?.goal;
-  if (!agent.model) return (["talk", "goal"] as const).map((use) => ({ use, value: own, source: null }));
-  return [{ use: "talk", value: own, source: "agent" }, goal ? { use: "goal", value: agentLine(goal, settings, models), source: "uses" } : { use: "goal", value: own, source: "agent" }];
-}
 export const pickModel = (model: SettingsModel) => modelValue(model, null);
 
 export function quotaWord(model: SettingsModel, now: number, until: (seconds: number) => string, stale = false): { text: string; tone: "" | "is-red" | "is-grey" } {
@@ -226,6 +215,7 @@ export interface ChangedValue { readonly label: string; readonly from: string; r
 
 // Only old history lines still name these, so their words stay here.
 const QUIET = { title: "방해 금지", start: "시작", end: "종료" };
+const MODEL_USES = { subagent: "하위 에이전트", agentDefault: "담당 기본값", parent: "상위 작업 따름" };
 
 function changeValue(change: SettingsChange, settings: Settings, models: readonly SettingsModel[]): ChangedValue {
   const parts = change.path.split("."), field = parts.at(-1) ?? change.path;

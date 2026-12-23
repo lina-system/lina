@@ -49,6 +49,8 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   else if (parts.length >= 2 && parts[0] === "talk") route = talkRoute(parts[1], parts.slice(2), q);
   else if (parts.length === 1 && (LISTS as readonly string[]).includes(parts[0]) && parts[0] !== "talks") route = { name: parts[0] as ListName };
   else if (parts.length === 3 && parts[0] === "threads") route = { name: "thread", agent: parts[1], id: parts[2] };
+  // The models page is gone: the service side fixes the models.
+  else if (parts[0] === "settings" && parts[1] === "models") route = { name: "settings" };
   else if (parts[0] === "settings") route = { name: "setting", page: parts.slice(1).join("/") };
   else if (parts[0] === "desk" && parts.length >= 3) route = { name: "file", repo: parts[1], path: parts.slice(2).join("/") };
   else if (parts[0] === "runs" && parts.length >= 3) route = { name: "result", run: parts[1], path: parts.slice(2).join("/") };
@@ -187,10 +189,16 @@ function remember(tab: Destination, stack: readonly string[]) {
   paths = { ...paths, [tab]: stack };
   writeJson("session", sessionKey, { active, paths });
 }
+/** An address of Settings as it reads today, so that no entry Back returns to keeps one of a removed page. */
+function living(hash: string) {
+  if (parse(hash).name !== "settings") return hash;
+  const page = pageOf(hash);
+  return page ? `#/settings?page=${page}` : "#/settings";
+}
 function externalAddress(hash: string) {
   if (WORK_ONLY && isHiddenInWork(parse(hash, false).name)) return "#/";
   const route = parse(hash);
-  return (route.name === "feed" || (route.name === "todos" && hash.startsWith("#/talk?"))) && !pageOf(hash) ? href(route) : hash;
+  return (route.name === "feed" || (route.name === "todos" && hash.startsWith("#/talk?"))) && !pageOf(hash) ? href(route) : living(hash);
 }
 function startSession() {
   shownDepth = history.state?.i ?? 0;
@@ -198,7 +206,9 @@ function startSession() {
   const hash = currentHash(), route = parse(hash);
   const saved = readJson<{ active: Destination; paths: Paths } | null>("session", sessionKey, null);
   if (saved && Number.isInteger(history.state?.i) && saved.paths?.[saved.active]?.at(-1) === hash) {
-    active = saved.active; paths = saved.paths;
+    active = saved.active;
+    paths = Object.fromEntries(Object.entries(saved.paths).map(([tab, stack]) => [tab, stack.map(living)]));
+    if (living(hash) !== hash) history.replaceState(history.state, "", living(hash));
     return;
   }
   const target = externalAddress(hash);
@@ -280,12 +290,12 @@ function popped() {
     commit({ tab: root ? "home" : active, stack: root ? [roots.home] : path.slice(0, -delta), direction }, depth);
   } else if (hash !== path.at(-1)) {
     const tab = tabRoot(parse(hash)) ? tabFor(parse(hash)) : active;
-    commit({ tab, stack: tab !== active ? [hash] : nextPath(path, hash), direction: "none" }, depth);
+    commit({ tab, stack: tab !== active ? [living(hash)] : nextPath(path, living(hash)), direction: "none" }, depth);
   }
 }
 export function navigate(to: Route | string, options: { replace?: boolean; direction?: Direction; again?: boolean; pick?: Destination } = {}): void {
   const path = currentPath(), tab = options.pick ?? active;
-  let hash = typeof to === "string" ? to : href(to);
+  let hash = typeof to === "string" ? living(to) : href(to);
   if (hash === currentHash() && (!options.replace || options.again)) {
     if (options.again) opensAgain += 1;
     if (options.again || (typeof to !== "string" && to.name === "talk" && to.message)) for (const listener of listeners) listener("none");

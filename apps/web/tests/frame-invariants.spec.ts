@@ -20,8 +20,6 @@ test("Home groups stay flat and settings family sections are raised", async ({ p
       ["talk/ag-1/me", ".agent-work .rows"],
     ]) {
       await gotoSynthetic(page, `#/${route}`, "&chats=demo&todos=prepared");
-      // The applied models replace their loading row once they are read.
-      if (route === "settings/agents") await expect(page.getByTestId("applied-models").getByRole("table")).toBeVisible();
       const sections = page.locator(selector);
       await expect(sections.first(), route).toBeVisible();
       for (const section of await sections.all()) {

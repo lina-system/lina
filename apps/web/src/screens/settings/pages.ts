@@ -4,20 +4,20 @@ import { runnerName } from "../../../../client/src/model/settings";
 import { usageWords as U } from "../../../../client/src/usage-words";
 import { W } from "../../../../client/src/words";
 import type { Route } from "../../router";
-import { BellIcon, BotIcon, ChartIcon, CpuIcon, HistoryIcon, LaptopIcon, PlugIcon, ServerIcon, SlidersIcon } from "../../ui/icons";
+import { BellIcon, BotIcon, ChartIcon, HistoryIcon, LaptopIcon, PlugIcon, ServerIcon, SlidersIcon } from "../../ui/icons";
 
-export const PAGES = { alerts: W.bell, agents: W.agents, models: W.models, usage: U.page, connections: U.connections, devices: W.machine, history: W.history, advanced: W.advanced };
+export const PAGES = { alerts: W.bell, agents: W.agents, usage: U.page, connections: U.connections, devices: W.machine, history: W.history, advanced: W.advanced };
 export type Page = keyof typeof PAGES;
 export type MenuPage = Page | "nodes";
 export const INDEX: readonly { title: string; pages: readonly Page[] }[] = [
   { title: W.settingsUse, pages: ["alerts", "agents"] },
-  { title: W.settingsData, pages: ["models", "usage", "connections"] },
+  { title: W.settingsData, pages: ["usage", "connections"] },
   { title: W.settingsManage, pages: ["devices", "history", "advanced"] },
 ];
 export const PAGE_ICON: Readonly<Record<MenuPage, () => JSX.Element>> = {
-  alerts: BellIcon, agents: BotIcon, models: CpuIcon, usage: ChartIcon, connections: PlugIcon, devices: LaptopIcon, nodes: ServerIcon, history: HistoryIcon, advanced: SlidersIcon,
+  alerts: BellIcon, agents: BotIcon, usage: ChartIcon, connections: PlugIcon, devices: LaptopIcon, nodes: ServerIcon, history: HistoryIcon, advanced: SlidersIcon,
 };
-const PARENT: Readonly<Record<string, Page>> = { "default-runner": "models", fallback: "models", runner: "advanced", device: "devices", agent: "agents" };
+const PARENT: Readonly<Record<string, Page>> = { "default-runner": "advanced", fallback: "advanced", runner: "advanced", device: "devices", agent: "agents" };
 const PAGE_TITLE: Readonly<Record<string, string>> = { ...PAGES, "default-runner": W.defaultRunner, fallback: W.fallbackModel, agent: W.agentSettings };
 const RUNNER_FIELD_TITLE: Record<string, string> = { model: W.model, effort: W.effort, fallback: W.fallbackModel };
 

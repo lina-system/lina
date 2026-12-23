@@ -8,8 +8,6 @@ test("raised lists share a tinted pane and a centered column with room inside ea
     await gotoSynthetic(page, `#/${route}`, "&chats=demo&todos=prepared");
     const card = page.locator(route === "scenarios" ? ".scenario-catalog .empty" : ".group-card").last();
     await expect(card).toBeVisible();
-    // The applied models replace their loading row once they are read.
-    if (route === "settings/agents") await expect(page.getByTestId("applied-models").getByRole("table")).toBeVisible();
     const layout = await card.evaluate(el => {
       // Beside the settings menu a short list is a centered column and any other page starts at the left, 24px in.
       const page = el.closest(".settings-body > .settings"), painted = el.closest(".phone-main, .list-pane, .detail-pane")!, pane = page?.parentElement ?? painted;

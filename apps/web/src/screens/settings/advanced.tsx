@@ -7,6 +7,7 @@ import { KoreanInput } from "../../korean-input";
 import { useApp } from "../../ui/parts";
 import { APP_VERSION } from "../../version";
 import { Group, pageHref, SettingRow } from "../settings-parts";
+import { DefaultsGroup, Remaining } from "./models";
 import { Columns, CopyButton, Facts } from "./parts";
 import { AccessRow } from "./runner";
 import { useSettings } from "./state";
@@ -62,9 +63,11 @@ export function AdvancedPage() {
       main={<>
         <Group title={W.tabWork} testid="settings-work">{workKinds(settings).map(([kind, runner]) => <SettingRow key={kind} title={KIND_TITLE[kind]} value={runner === BUILTIN_RUNNER ? W.wordmark : runnerName(runner, settings)} />)}</Group>
         <RulesGroup />
+        <DefaultsGroup />
       </>}
       aside={<>
         <Group title={W.access} testid="settings-access">{runnerTable(settings).map(([name, runner]) => <AccessRow key={name} name={name} runner={runner} title={runnerName(name, settings)} to={pageHref(`runner/${name}`)} />)}</Group>
+        <Remaining />
         <VersionGroup />
       </>}
     />

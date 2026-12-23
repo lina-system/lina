@@ -5,7 +5,6 @@ import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { until } from "../../../../client/src/time";
 import { SEP, serviceName, W } from "../../../../client/src/words";
 import { ErrorLine } from "../../ui/parts";
-import { EmbeddingModel, ModelUses } from "../model-uses";
 import { ChoiceRow, Group, Lines, pageHref, SettingRow } from "../settings-parts";
 import { Columns, Facts } from "./parts";
 import { useSettings } from "./state";
@@ -50,7 +49,7 @@ export function ModelRadios({ value, choose }: { value?: string | null; choose: 
 }
 
 const LOW = 50;
-function Remaining() {
+export function Remaining() {
   const { models, now, staleAt } = useSettings();
   if (!models.length) return <p class="empty">{W.empty}</p>;
   return (
@@ -69,20 +68,13 @@ function Remaining() {
   );
 }
 
-export function ModelsPage() {
-  const { edits, settings, models, locked, wide } = useSettings(), fallback = settings.worker?.models?.fallback;
+export function DefaultsGroup() {
+  const { edits, locked } = useSettings(), { name, fallbackName } = useDefaults();
   return (
-    <>
-      <Columns
-        main={<><Group title={W.defaults} testid="settings-defaults">
-          <SettingRow to={pageHref("default-runner")} title={W.defaultRunner} value={runnerName(defaultRunner(settings), settings)} error={edits.error("default-runner")} locked={locked} />
-          <SettingRow to={pageHref("fallback")} title={W.fallbackModel} value={fallback ? modelLabel(fallback, settings, models) : W.empty} error={edits.error("fallback")} locked={locked} />
-        </Group>{wide && <EmbeddingModel />}</>}
-        aside={<Remaining />}
-      />
-      <ModelUses />
-      {!wide && <EmbeddingModel />}
-    </>
+    <Group title={W.defaults} testid="settings-defaults">
+      <SettingRow to={pageHref("default-runner")} title={W.defaultRunner} value={name} error={edits.error("default-runner")} locked={locked} />
+      <SettingRow to={pageHref("fallback")} title={W.fallbackModel} value={fallbackName} error={edits.error("fallback")} locked={locked} />
+    </Group>
   );
 }
 

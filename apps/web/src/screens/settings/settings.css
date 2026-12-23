@@ -18,7 +18,7 @@
 .split .settings-body > :is(.settings-index, [data-page="alerts"], [data-page="agents"], .settings-page:has(> .settings-columns.is-single)) { max-width: 568px; margin-inline: auto; }
 .split .settings-body > [data-page^="agent/"] { max-width: 768px; margin-inline: auto; }
 .settings-body .settings-group { margin-top: 16px; }
-.settings-body :is(.group-card:not(.is-cards), .settings-card, .settings-facts, .settings-form:not(.model-use-fields), .settings-missing, .settings-stats > div) { border: var(--line) solid var(--edge); }
+.settings-body :is(.group-card:not(.is-cards), .settings-card, .settings-facts, .settings-form, .settings-missing, .settings-stats > div) { border: var(--line) solid var(--edge); }
 /* A row: 32px mark, a 14px gap, a title and a small second line, 60px or more. */
 :is(.settings-page, .settings-index) .settings-head { padding-inline: var(--group-inset); }
 .settings:is(.settings-page, .settings-index) .rows .row > :is(a, .row-body, .row-button) { gap: 14px; min-height: 60px; padding-block: 12px; }
@@ -184,13 +184,6 @@
 .settings-change > del { color: var(--label-2); }
 .settings-change > ins { font-weight: var(--w-strong); text-decoration: none; }
 
-.settings-applied { overflow-x: auto; }
-.settings-applied table { width: 100%; border-collapse: collapse; font-size: var(--t-sub); line-height: var(--lh-sub); text-align: left; }
-.settings-applied :is(th, td) { padding: 10px 12px 10px 0; vertical-align: top; font-weight: var(--w-regular); word-break: keep-all; }
-.settings-applied tbody :is(th, td) { min-width: 5em; overflow-wrap: anywhere; }
-.settings-applied thead th { color: var(--label-2); white-space: nowrap; }
-.settings-applied tr + tr, .settings-applied tbody tr { border-top: var(--line) solid var(--separator); }
-.settings-applied th > .sub { display: block; }
 
 .settings .settings-provider { padding-top: 12px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); font-weight: var(--w-strong); }
 .settings.settings-page .group-card > .row:has(> .settings-quota) { box-shadow: none; }
@@ -238,7 +231,6 @@
 .settings-body .settings-row > :is(.settings-save, .settings-plain), .settings-tool > .settings-plain { --field: 32px; min-height: 32px; padding-inline: 12px; font-size: var(--t-sub); }
 .settings-save:has(> .icon) { display: inline-flex; align-items: center; gap: 6px; }
 .settings-tool { display: grid; flex: none; justify-items: end; max-width: 50%; }
-.settings-gateway { display: inline-flex; align-items: center; gap: 6px; font-weight: var(--w-regular); }
 /* A dialog dims the page it belongs to and opens near its top, with the menu in sight. */
 body:has(.settings-side) > .settings-scrim { background: none; }
 body:has(> .settings-scrim) .settings-side + .content::after { content: ""; position: absolute; inset: 0; z-index: 5; background: var(--scrim); }

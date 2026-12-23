@@ -1,15 +1,17 @@
-import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ReadResult } from "../../client/src/data/source";
 import type { Settings, SettingsChange, SettingsView } from "../../client/src/api/client";
-import type { Store } from "../../client/src/data/store";
-import { appliedModels, changedValues, diffFields, mergePatch, pickModel, ruleLabel, undoValues } from "../../client/src/model/settings";
+import { Store } from "../../client/src/data/store";
+import { changedValues, diffFields, mergePatch, ruleLabel, undoValues } from "../../client/src/model/settings";
 import { findPlaces, settingPlaces } from "../../client/src/model/settings-places";
 import { SETTINGS_WORD as S } from "../../client/src/settings-words";
 import { AUTOMATION, SCENARIO_WORD, W } from "../../client/src/words";
 import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
 import { currentSettings } from "./data/synthetic-settings";
-import { openApp, openGate } from "./test/helpers";
+import { App } from "./app";
+import { navigate } from "./router";
+import { openApp, openGate, setWide } from "./test/helpers";
 import { SettingsEdits } from "./ui/settings-edits";
 
 const makeSrc = (settings: SettingsScript | null = null) => new SyntheticSource({ now: Math.floor(Date.now() / 1000), settings });
@@ -32,6 +34,7 @@ const failReads = (source: SyntheticSource, name: string, result: Extract<ReadRe
 afterEach(async () => {
   await act(async () => cleanup());
   vi.restoreAllMocks();
+  sessionStorage.clear();
 });
 
 describe("finding a setting", () => {
@@ -73,12 +76,12 @@ describe("finding a setting", () => {
 
   test.each([true, false])("of two results with one address only the opened one is marked and focused again (wide %s)", async (wide) => {
     const view = await open("#/settings", makeSrc(), wide);
-    search(view, W.models);
-    const twins = () => links(view).filter((link) => link.getAttribute("href") === "#/settings/models");
+    search(view, "규칙");
+    const twins = () => links(view).filter((link) => link.getAttribute("href") === "#/settings/advanced");
     expect(twins()).toHaveLength(2);
     const chosen = twins()[1].textContent;
     fireEvent.click(twins()[1]);
-    await waitFor(() => expect(view.getByTestId("setting-page").dataset.page).toBe("models"));
+    await waitFor(() => expect(view.getByTestId("setting-page").dataset.page).toBe("advanced"));
     if (wide) expect(twins().map((link) => link.getAttribute("aria-current"))).toEqual([null, "page"]);
     if (wide) return;
     await act(async () => { window.history.back(); });
@@ -86,12 +89,12 @@ describe("finding a setting", () => {
   });
 
   test("Escape clears the search alone, and the open page's item is current again", async () => {
-    const view = await open("#/settings/models");
+    const view = await open("#/settings/usage");
     search(view, "알림");
     expect(links(view).length).toBeGreaterThan(0);
     fireEvent.keyDown(field(view), { key: "Escape" });
-    expect([field(view).value, document.activeElement, view.getByTestId("setting-page").dataset.page]).toEqual(["", field(view), "models"]);
-    expect(view.getByTestId("menu-models").querySelector("[aria-current=page]")).not.toBeNull();
+    expect([field(view).value, document.activeElement, view.getByTestId("setting-page").dataset.page]).toEqual(["", field(view), "usage"]);
+    expect(view.getByTestId("menu-usage").querySelector("[aria-current=page]")).not.toBeNull();
   });
 
   test("no result, a failed read and denied access read differently", async () => {
@@ -117,17 +120,102 @@ describe("finding a setting", () => {
   });
 });
 
-describe("what a setting is, where it was set and what it covers", () => {
-  test("a goal choice overrides the agent's own model for goals alone", () => {
-    const { settings, agents } = makeSrc().scene, agent = { ...agents.agents[0], model: "anthropic/model-a", reasoning_effort: null };
-    const uses = { goal: { model: "anthropic/model-b", reasoning_effort: null } } as unknown as Parameters<typeof appliedModels>[1];
-    const read = (each: typeof uses) => appliedModels(agent, each, currentSettings(settings), settings.models).map(({ use, value, source }) => [use, value.includes("model-b"), source]);
-    expect(read(uses)).toEqual([["talk", false, "agent"], ["goal", true, "uses"]]);
-    expect(read(undefined)).toEqual([["talk", false, "agent"], ["goal", false, "agent"]]);
+describe("the models are fixed on the service side", () => {
+  const scene = makeSrc().scene;
+
+  test.each(["모델", "용도별 모델", "용도별", "ai", "두뇌", "model", "하위 에이전트", "생각 깊이", "목표"])("%s finds no entry of the removed page", (query) => {
+    const places = settingPlaces({ settings: currentSettings(scene.settings), agents: scene.agents.agents, connections: [], devices: undefined, scenarios: [] });
+    const found = findPlaces(places, query);
+    expect(found.filter(({ title, path }) => [title, ...path].some((word) => ["모델", "용도별 모델"].includes(word)))).toEqual([]);
+    expect(found.filter(({ to }) => to.name === "setting" && to.page.startsWith("models"))).toEqual([]);
   });
 
+  test("a name only the removed page had finds nothing", async () => {
+    const view = await open("#/settings");
+    search(view, "용도별 모델");
+    await waitFor(() => expect(view.getByTestId("settings-none").textContent).toBe(W.searchNone));
+  });
+
+  test.each(["agents", "agent/ag-1"])("%s names no model of an agent", async (page) => {
+    const source = makeSrc(), view = await open(`#/settings/${page}`, source);
+    await waitFor(() => expect(view.getByTestId("setting-page").textContent).toContain(W.effort));
+    await waitFor(() => expect(view.store.status("settingsModels")).toBe("ok"));
+    const shown = view.getByTestId("setting-page"), text = [shown.textContent, ...Array.from(shown.querySelectorAll("input, option"), (each) => (each as HTMLInputElement).value)].join(" ");
+    expect(source.scene.settings.models.map(({ id }) => id).filter((id) => text.includes(id))).toEqual([]);
+    expect(text).not.toContain("모델");
+  });
+
+  test.each([[null, W.connected], ["models-down", W.readFailed()]] as const)("the connections page reads the gateway's status (%s)", async (script, word) => {
+    const view = await open("#/settings/connections", makeSrc(script));
+    await waitFor(() => expect(view.getByTestId("model-gateway").textContent).toContain(word));
+  });
+
+  test("a saved choice by use outlives a device change saved over another window's, and its undo", async () => {
+    const source = makeSrc("stale"), uses = { goal: { model: "anthropic/model-a", reasoning_effort: "high" }, subagent: { L: { model: "openai/model-retired", reasoning_effort: "low" } } } as const;
+    expect(source.settingsPatchedElsewhere({ model_uses: uses })).toMatchObject({ ok: true });
+    const saved = () => currentSettings(source.scene.settings), patch = vi.spyOn(source, "patchSettings");
+    const view = await open("#/settings/devices", source);
+    fireEvent.click(view.getByRole("switch", { name: "모래톱 켜기" }));
+    fireEvent.click(await view.findByTestId("conflict-save"));
+    await waitFor(() => expect(saved().devices?.nodes?.["모래톱"].off).toBe(true));
+    expect(patch.mock.calls.filter(([sent]) => "model_uses" in sent)).toEqual([]);
+    expect(saved().model_uses).toEqual(uses);
+    await act(async () => { window.location.hash = "#/settings/history"; });
+    await waitFor(() => expect((view.getByTestId("rollback") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(view.getByTestId("rollback"));
+    fireEvent.click(await view.findByTestId("rollback-confirm"));
+    await waitFor(() => expect(saved().devices?.nodes?.["모래톱"].off).toBeUndefined());
+    expect(saved().model_uses).toEqual(uses);
+  });
+});
+
+describe("an address of the removed models page", () => {
+  const settled = async (view: Pick<View, "findByTestId" | "queryByTestId">) => {
+    await view.findByTestId("screen-settings");
+    expect([window.location.hash, view.queryByTestId("setting-page")]).toEqual(["#/settings", null]);
+  };
+  const former = ["#/settings/models", "#/settings/models/goal", "#/settings/models?from=chat"];
+
+  test.each(former.flatMap((hash) => [[hash, true], [hash, false]] as const))("%s opens Settings (wide %s)", async (hash, wide) => {
+    await settled(await openApp(hash, { source: makeSrc(), wide }));
+  });
+
+  test.each([true, false])("Back never returns to one followed inside the app (wide %s)", async (wide) => {
+    const view = await openApp("#/me", { source: makeSrc(), wide });
+    await act(async () => { navigate("#/settings/models"); });
+    await settled(view);
+    await act(async () => { navigate("#/settings/usage"); });
+    await waitFor(() => expect(view.getByTestId("setting-page").dataset.page).toBe("usage"));
+    await act(async () => { window.history.back(); });
+    await settled(view);
+    await act(async () => { window.history.back(); });
+    await view.findByTestId("screen-me");
+    expect(window.location.hash).toBe("#/me");
+  });
+
+  test.each([true, false])("Back never returns to one a session kept from before the page was removed (wide %s)", async (wide) => {
+    sessionStorage.setItem("lina-app:paths", JSON.stringify({ active: "settings", paths: { settings: ["#/me", "#/settings/models", "#/settings/usage"] } }));
+    setWide(wide);
+    window.history.replaceState({ i: 0 }, "", "/app/#/me");
+    window.history.pushState({ i: 1 }, "", "#/settings/models");
+    window.history.pushState({ i: 2 }, "", "#/settings/usage");
+    const view = render(<App store={new Store(makeSrc())} />);
+    await waitFor(() => expect(view.getByTestId("setting-page").dataset.page).toBe("usage"));
+    await act(async () => { window.history.back(); });
+    await settled(view);
+  });
+
+  test("a session kept on one opens Settings", async () => {
+    sessionStorage.setItem("lina-app:paths", JSON.stringify({ active: "settings", paths: { settings: ["#/me", "#/settings/models"] } }));
+    setWide(true);
+    window.history.replaceState({ i: 1 }, "", "/app/#/settings/models");
+    await settled(render(<App store={new Store(makeSrc())} />));
+  });
+});
+
+describe("what a setting is and where it leads", () => {
   test("the menu lists the devices while one is open, each named with its state", async () => {
-    const view = await open("#/settings/models");
+    const view = await open("#/settings/usage");
     expect(view.queryByRole("list", { name: S.deviceList })).toBeNull();
     view.unmount();
     const device = await open("#/settings/device/" + encodeURIComponent("모래톱")), list = within(device.getByRole("list", { name: S.deviceList }));
@@ -135,7 +223,7 @@ describe("what a setting is, where it was set and what it covers", () => {
   });
 
   test("the menu's own Back leads to Me, and only a nested page has one of its own", async () => {
-    const view = await open("#/settings/models");
+    const view = await open("#/settings/usage");
     expect(view.queryByTestId("back")).toBeNull();
     fireEvent.click(view.getByTestId("settings-back"));
     await view.findByTestId("screen-me");
@@ -256,35 +344,6 @@ describe("a change another window beat to the save", () => {
     vi.spyOn(source, "read").mockImplementation(((route: Parameters<typeof read>[0], id?: string) => (route === "settings" ? Promise.resolve({ kind: "data", at: 1, data: readonly }) : read(route, id))) as typeof source.read);
     await act(async () => { await store.invalidate([["settings"]]); });
     expect((view.getByTestId("conflict-save") as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  test("a model choice put back by hand is not dropped while the saved one cannot be read", async () => {
-    const source = makeSrc(), [one, two] = source.scene.settings.models.map(pickModel), use = (model: string, effort: "high" | "low") => ({ model_uses: { subagent: { L: { model, reasoning_effort: effort } } } });
-    source.settingsPatchedElsewhere(use(one, "high"));
-    const view = await open("#/settings/models", source);
-    await view.findByTestId("model-use-embedding");
-    await waitFor(() => expect(view.store.status("settingsModels")).toBe("ok"));
-    const [model, effort] = within(view.getByTestId("model-use-L")).getAllByRole("combobox");
-    for (const value of [two, one]) fireEvent.change(model, { target: { value } });
-    fireEvent.change(effort, { target: { value: "high" } });
-    failReads(source, "modelUses", { kind: "failed", offline: false, at: 1 });
-    await act(async () => { source.settingsPatchedElsewhere(use(two, "low")); });
-    await waitFor(() => expect(view.store.status("modelUses")).toBe("failed"));
-    vi.restoreAllMocks();
-    await act(async () => { await view.store.invalidate([["modelUses"]]); });
-    expect(view.queryByTestId("model-uses-save-mine")).not.toBeNull();
-  });
-
-  test("a model choice the other window saved too is settled", async () => {
-    const source = makeSrc(), chosen = pickModel(source.scene.settings.models[0]), view = await open("#/settings/models", source);
-    await view.findByTestId("model-use-embedding");
-    await waitFor(() => expect(view.store.status("settingsModels")).toBe("ok"));
-    const [model, effort] = within(view.getByTestId("model-use-L")).getAllByRole("combobox");
-    fireEvent.change(model, { target: { value: chosen } });
-    fireEvent.change(effort, { target: { value: "high" } });
-    await act(async () => { source.settingsPatchedElsewhere({ model_uses: { subagent: { L: { model: chosen, reasoning_effort: "high" } } } }); });
-    await waitFor(() => expect(view.store.get("settings")!.revision.id).toBe(source.scene.settings.history.at(-1)!.rev));
-    await waitFor(() => expect([view.queryByTestId("model-uses-save-mine"), view.queryByTestId("model-uses-use-saved")]).toEqual([null, null]));
   });
 
   test("taking the saved value writes nothing", async () => {
@@ -544,8 +603,8 @@ test("on a phone an offline device says so before its settings", async () => {
 test("a read-only device sees a lock on each page it can change nothing on, and cannot start a sign-in or add a node", async () => {
   const view = await open("#/settings", makeSrc("readonly"));
   await view.findByTestId("read-only");
-  const locked = ["alerts", "agents", "models", "usage", "connections", "devices", "history", "advanced"].filter((page) => view.getByTestId(`index-${page}`).classList.contains("is-read-only"));
-  expect(locked).toEqual(["agents", "models", "connections", "devices", "history", "advanced"]);
+  const locked = ["alerts", "agents", "usage", "connections", "devices", "history", "advanced"].filter((page) => view.getByTestId(`index-${page}`).classList.contains("is-read-only"));
+  expect(locked).toEqual(["agents", "connections", "devices", "history", "advanced"]);
   view.unmount();
   const connections = await open("#/settings/connections", makeSrc("readonly"));
   expect(((await connections.findByLabelText(W.mcpRoute)) as HTMLInputElement).matches(":disabled")).toBe(true);

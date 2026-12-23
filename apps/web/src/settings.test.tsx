@@ -48,16 +48,15 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     expect([...scr.children].map((c) => c.className)).toEqual(["settings-warnings", "settings-groups"]);
     expect([...scr.querySelectorAll("section")].map((group) => [group.querySelector("h2")?.textContent, ...Array.from(group.querySelectorAll("a"), (link) => link.getAttribute("href"))])).toEqual([
       [W.settingsUse, "#/settings/alerts", "#/settings/agents"],
-      [W.settingsData, "#/settings/models", "#/settings/usage", "#/settings/connections"],
+      [W.settingsData, "#/settings/usage", "#/settings/connections"],
       [W.settingsManage, "#/settings/devices", "#/settings/history", "#/settings/advanced"],
     ]);
-    expect(["models", "devices", "history", "advanced"].map((page) => nowOn(view, page))).toEqual(["model-a · 대체 모델 model-b", "모래톱, 솔방울, 물레방아 외 2개", "모래톱 동시 작업 2 외 1개", "배정 규칙 2개"]);
+    expect(["devices", "history", "advanced"].map((page) => nowOn(view, page))).toEqual(["모래톱, 솔방울, 물레방아 외 2개", "모래톱 동시 작업 2 외 1개", "배정 규칙 2개"]);
     expect(view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다", "model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다"]);
     expect([scr.dataset.revision, view.queryByTestId("read-only"), view.container.querySelector(".settings-foot")]).toEqual(["r3", null, null]);
-    await go(view, "models");
-    expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row")[1].textContent).toBe("대체 모델model-b");
-    expect(titles(view.getAllByTestId("choice"))).toEqual(["model-a", "model-b", "model-c"]);
     await go(view, "advanced");
+    expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row").map((r) => r.textContent)).toEqual(["기본 모델model-a", "대체 모델model-b"]);
+    expect(titles(view.getAllByTestId("choice"))).toEqual(["model-a", "model-b", "model-c"]);
     expect(within(view.getByTestId("settings-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(WORK_KINDS.map((k) => `${KIND_TITLE[k]}${W.wordmark}`));
     expect(view.queryByRole("switch", { name: `model-a ${W.turnOn}` })).toBeNull();
     expect(rulesIn(view)).toEqual(["1. 문서 → model-c", "2. 급함 · S → model-d", "그 외 → model-a"]);
@@ -308,7 +307,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     expect([...vRo.view.getByTestId("screen-settings").querySelectorAll("button")].every((c) => c.disabled)).toBe(true);
     vRo.view.unmount();
     for (const wide of [false, true]) {
-      for (const page of ["default-runner", "fallback", "runner/codex/model", "runner/codex", "device/모래톱", "devices", "alerts", "advanced", "models", "history"]) {
+      for (const page of ["default-runner", "fallback", "runner/codex/model", "runner/codex", "device/모래톱", "devices", "alerts", "advanced", "history"]) {
         const { view } = await openSet(`#/settings/${page}`, { source: again(sRo), wide });
         const scopes = [...view.queryAllByTestId("setting-page"), ...view.queryAllByTestId("device-page")];
         await waitFor(() => expect(scopes.at(-1)?.querySelector(".rows, .empty, form, [data-testid=push-row]")).not.toBeNull());
@@ -322,9 +321,8 @@ describe("settings screen, controls, concurrency, readonly and history summary",
 
     const vEmpty = (await openSet("#/settings", { source: makeSrc("empty") })).view;
     expect(vEmpty.getByTestId("screen-settings").dataset.revision).toBe("r0");
-    await go(vEmpty, "models");
-    expect(vEmpty.getByTestId("settings-defaults").textContent).toContain("기본 모델자체 모델");
     await go(vEmpty, "advanced");
+    expect(vEmpty.getByTestId("settings-defaults").textContent).toContain("기본 모델자체 모델");
     expect(rulesIn(vEmpty)).toEqual(["그 외 → 자체 모델"]);
     expect(within(vEmpty.getByTestId("settings-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(WORK_KINDS.map((k) => `${KIND_TITLE[k]}${W.wordmark}`));
     await go(vEmpty, "history");
@@ -346,7 +344,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
       `model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`,
     ]);
     vDown.unmount();
-    for (const [p, providers] of [["#/settings/runner/codex/model", ["Claude · ", "Claude · ", "ChatGPT · "]], ["#/settings/fallback", ["", "", ""]], ["#/settings/models", ["", "", ""]]] as const) {
+    for (const [p, providers] of [["#/settings/runner/codex/model", ["Claude · ", "Claude · ", "ChatGPT · "]], ["#/settings/fallback", ["", "", ""]], ["#/settings/advanced", ["", "", ""]]] as const) {
       const vp = (await openSet(p, { source: again(sDown) })).view;
       await waitFor(() => expect(vp.getByTestId("models-stale").textContent).toBe(lineDown));
       expect(vp.getAllByTestId("choice").map((r) => r.querySelector(".settings-value")?.textContent)).toEqual(providers.map((provider) => `${provider}확인 못 함`));

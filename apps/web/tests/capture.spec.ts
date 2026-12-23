@@ -32,7 +32,6 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   { id: "task-detail", hash: "#/items/k-101" },
   { id: "settings", hash: "#/settings" },
   { id: "settings-alerts", hash: "#/settings/alerts" },
-  { id: "settings-models", hash: "#/settings/models" },
   { id: "settings-advanced", hash: "#/settings/advanced" },
   { id: "settings-model-picker", hash: "#/settings/runner/codex/model" },
   { id: "settings-device", hash: "#/settings/device/machine-a" },
