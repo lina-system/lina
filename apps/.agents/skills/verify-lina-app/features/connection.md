@@ -15,7 +15,7 @@ While the app has lost its live connection, the 할 일 view keeps its rows and 
 - Its second line is `마지막 갱신 <time>`: when the to-dos last arrived from the core. It is never a later time, however long the page was open, hidden or reconnecting since. A time before today carries its day.
 - The rows stay as they were and can still be opened.
 - An app opened on its kept copy with no connection, or on a core that does not answer, draws the banner too, with the time of that copy.
-- The banner leaves when the connection is back and the to-dos are current.
+- The banner leaves when the connection is back.
 - A screen reader hears `연결 끊김` once per outage, on any screen, and does not hear it again on coming back to the 할 일 view.
 
 ## Sub-features
