@@ -1503,3 +1503,70 @@ async fn removing_pasted_text_never_deadlocks_with_a_correction_and_captures_its
         .unwrap();
     assert_eq!(left, (0, 0, 1));
 }
+
+/// Without that wait, changing or removing the part can deadlock with a forget or with `remember`.
+#[tokio::test]
+async fn only_an_edit_of_a_message_with_pasted_text_waits_for_a_forget() {
+    let (db, store, _magpie, core) = setup("talk_queued_edit_waits").await;
+    let conv = seed_app_conversation(&store, "alpha").await;
+    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let text = json!({"type": "text", "text": "Never mind"});
+    let pasted = json!({"type": "pasted", "text": "New dates"});
+    for (name, had_part, parts) in [
+        ("plain", false, json!([text])),
+        ("removed", true, json!([text])),
+        ("replaced", true, json!([text, pasted])),
+    ] {
+        let (turn, _, uid) = seed_turn_message(
+            &store,
+            "alpha",
+            conv,
+            "queued",
+            "user",
+            "[LINA app 2026-12-21 10:00 UTC]\n\nSee below",
+            json!({"input": {"client": "web", "parts": [{"type": "text", "text": "See below"}]}}),
+        )
+        .await;
+        if had_part {
+            owner
+                .execute(
+                    "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role,
+                         speaker, scope, content, content_sha256, ts, native)
+                     VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'outside', 'agent', 'Dates', 'sha', now(),
+                         '{\"pasted\": [{\"text\": \"Dates\"}]}')",
+                    &[&name, &conv.to_string(), &turn],
+                )
+                .await
+                .unwrap();
+        }
+        let hold: Value = post_edit(&core, "alpha", &uid, "hold", json!({}))
+            .await
+            .json()
+            .await
+            .unwrap();
+        let body = json!({"edit_id": hold["edit_id"], "parts": parts});
+        // What a running forget holds.
+        owner
+            .batch_execute(
+                "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
+            )
+            .await
+            .unwrap();
+        let save = post_edit(&core, "alpha", &uid, "save", body);
+        let saved = if had_part {
+            let (saved, ()) = tokio::join!(save, async {
+                waiting(&owner, 1).await;
+                owner.batch_execute("COMMIT").await.unwrap();
+            });
+            saved
+        } else {
+            let saved = timeout(Duration::from_secs(10), save).await.expect(name);
+            owner.batch_execute("COMMIT").await.unwrap();
+            saved
+        };
+        assert_eq!(saved.status(), 200, "{name}");
+    }
+}

@@ -101,7 +101,9 @@ SELECT public.lina_apply_holder_rls('memory.impact_captures'::regclass);
 -- Links that already exist become each scope's first event. A deadline goes to its milestone's scope only when the
 -- agent and the person of its goal can read that milestone. When it is forgotten, or belongs to another agent or person,
 -- its opaque ids go to the shared scope of the goal's own person, who can then clear the hold on its old date.
-CREATE TEMPORARY TABLE bound_deadlines ON COMMIT DROP AS
+CREATE TEMPORARY TABLE bound_deadlines (task_id uuid, follow_up_id uuid, milestone_id uuid, claim_id uuid, readable boolean,
+    agent_id text, holder text) ON COMMIT DROP;
+INSERT INTO bound_deadlines
 SELECT d.task_id, d.follow_up_id, d.milestone_id, d.claim_id, m.milestone_id IS NOT NULL AS readable,
     coalesce(m.agent_id, '*') AS agent_id, coalesce(m.holder, v.holder) AS holder
 FROM goals.task_deadlines d JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
@@ -407,6 +409,7 @@ END $$;
 
 -- Which of these consumers have a committed change they have not taken in. The check and a capture lock the same rows
 -- in the same order, so the check waits for a correction in flight, and the second statement then sees its captures.
+-- That needs READ COMMITTED: under REPEATABLE READ the check would miss them.
 -- A caller that checks several consumers in one transaction names them all at once. An agent learns nothing about a
 -- consumer it cannot read.
 CREATE FUNCTION memory.fenced_consumers(kinds text[], ids uuid[]) RETURNS TABLE(consumer_kind text, consumer_id uuid)

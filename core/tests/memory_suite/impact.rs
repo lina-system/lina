@@ -468,46 +468,50 @@ async fn deleting_two_lines_never_deadlocks_with_a_correction_that_cites_a_line_
 }
 
 #[tokio::test]
-async fn dropping_the_voice_checks_lines_never_deadlocks_with_a_correction() {
+async fn dropping_the_voice_checks_lines_never_deadlocks_with_a_forget_of_a_page_they_support() {
     let db = db_init("impact_voice", &["a"]);
     let c = owner(&db).await;
     let s = store(&db, 1).await;
-    let (writer, voice) = (owner(&db).await, owner(&db).await);
-    let pid: i32 = q1!(voice, "SELECT pg_backend_pid()");
+    let voice = owner(&db).await;
     let page = project(&c, false).await;
+    let slug: String = q1!(c, "SELECT slug FROM memory.pages WHERE page_id=$1", page);
     batch!(
         c,
         "INSERT INTO memory.pages(slug,agent_id,type,title,compiled_truth)
              VALUES ('person:owner','*','person','Owner','') ON CONFLICT DO NOTHING"
     );
-    // The delete takes the first line's claim and so the scope, then changes the cited line that points at the second.
-    let (evidence, gone) = (line(&c, "*").await, line(&c, "*").await);
-    let cited = line(&c, "*").await;
+    let evidence = line(&c, "*").await;
     ex!(
         c,
-        "UPDATE memory.lines SET page_slug='person:owner' WHERE line_id=ANY($1)",
-        vec![evidence, gone]
+        "UPDATE memory.lines SET page_slug='person:owner' WHERE line_id=$1",
+        evidence
     );
-    ex!(
-        c,
-        "UPDATE memory.lines SET state='replaced', replaced_by=$1 WHERE line_id=$2",
-        gone,
-        cited
-    );
-    let supported: Uuid = q1!(c, MAKE, page, "Supported", "demo");
-    let moved: Uuid = q1!(c, MAKE, page, "Moved", "demo");
-    correct(&c, supported, "2026-03-06", evidence, "start").await;
+    let id: Uuid = q1!(c, MAKE, page, "Original", "demo");
+    correct(&c, id, "2026-03-06", evidence, "start").await;
     let work = task(Uuid::new_v4());
-    depend(&s, work, Input::Milestone(MilestoneId(supported))).await;
-    let forget = async {
-        briefing::drop_voice_person_lines(&voice, &[evidence, gone])
-            .await
-            .unwrap();
-    };
-    let corrected = correct_during(&c, &writer, forget, pid, moved, cited).await;
-    assert!(corrected.is_ok(), "{corrected:?}");
-    assert_eq!(cnt!(c, "memory.lines WHERE page_slug='person:owner'"), 0);
-    assert_eq!(cnt!(c, "memory.claims"), 1);
+    depend(&s, work, Input::Milestone(MilestoneId(id))).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let who = Some("person:owner");
+    let (order, _, _) =
+        insert_turn_msg(&c, conv, "a", "running", "order", who, "Forget the page.").await;
+    let (agent, targets) = (AgentId::new("a"), [TargetRef::Page(slug)]);
+    // The forget reaches the scope first. The delete must not take the claim's evidence before it waits.
+    batch!(c, "BEGIN; SELECT 1 FROM memory.graph_scopes FOR UPDATE");
+    let (forgotten, dropped, ()) = tokio::join!(
+        forget::run(&s, None, &agent, order, &targets, Scope::Item),
+        async {
+            waiting(&c, 1).await;
+            briefing::drop_voice_person_lines(&voice, &[evidence]).await
+        },
+        async {
+            waiting(&c, 2).await;
+            batch!(c, "COMMIT");
+        }
+    );
+    assert_eq!(forgotten.unwrap().forgotten.len(), 1);
+    dropped.unwrap();
+    assert_eq!(cnt!(c, "memory.lines WHERE line_id=$1", evidence), 0);
+    assert_eq!(cnt!(c, "memory.claims"), 0);
     assert_eq!(fenced(&s, "a", &[work]).await, [work].into());
     assert_numbered(&c).await;
 }
