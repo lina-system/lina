@@ -104,3 +104,42 @@ test("a result card in chat names its version and a newer one, and opens the ver
   await opened.findByText("delivered text");
   expect(opened.queryByText("newer text")).toBeNull();
 });
+
+test("a delivered version leads through its sources to the correction and the newer result, and a duplicate correction leaves it intact", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), file = { repo: "inbox", path: "G1/changes.md" }, [newer, delivered] = await commits(source, file);
+  const texts = new Map<string, Blob>();
+  for (const [run, commit] of [["run-first", delivered], ["run-second", newer]]) {
+    const saved = await source.deskVersions!.download(file, commit);
+    if (!saved.ok) throw new Error("the fixture version is missing");
+    texts.set(run, saved.blob);
+  }
+  const artifact = (run: string, commit: string) => ({ ...file, goal: "G1", task: "k-1", run, kind: "final" as const, commit });
+  const made = [artifact("run-first", delivered), artifact("run-second", newer)];
+  source.deskLookup = async (repo, path) => ({ kind: "data", at: 1, data: { repo, path, goals: ["G1"], tasks: ["k-1"], runs: made.map(({ run }) => run), artifacts: made } });
+  const words = ["변경 목록을 써 주세요", "결제 오류 문구를 고쳐 주세요"];
+  source.goalSources = async (goal, instruction) => ({ kind: "data", at: 1, data: { goal, sources: made.map(({ kind: _kind, goal: _goal, ...result }, index) => ({
+    instruction: `ask-${index}`, origin: { file, commit: `origin-${index}`, version: `origin-${index}` }, files: [{ ...result, version: `blob-${index}`, evidence: "sent" as const }],
+    ...(instruction === `ask-${index}` ? { text: words[index] } : {}),
+  })) } });
+  source.runFile = async (run) => { const blob = texts.get(run)!; return { ok: true, kind: "bytes", size: blob.size, blob }; };
+  const original = async () => {
+    const app = await openApp(href({ name: "file", ...file, commit: delivered }), { source }), opened = within(await app.findByTestId("screen-file"));
+    await opened.findByText("검색 속도 개선");
+    expect(opened.queryByText("결제 오류 문구")).toBeNull();
+    expect((await opened.findByTestId("version-line")).textContent).toMatch(/^v1 · /);
+    return { app, opened };
+  };
+
+  const { app, opened } = await original();
+  const asked = await opened.findAllByRole("button", { name: /출처 열기/ });
+  fireEvent.click(asked[1]);
+  const correction = within((await opened.findByText(words[1])).closest<HTMLElement>(".file-context")!);
+  fireEvent.click(correction.getByRole("link", { name: /changes\.md/ }));
+  await waitFor(() => expect(within(app.getByTestId("screen-file")).queryByText("결제 오류 문구")).toBeTruthy());
+  await waitFor(() => expect(app.getByTestId("version-line").textContent).toMatch(/^v2 · /));
+  cleanup();
+
+  expect(await source.deskVersions!.save(file, texts.get("run-second")!, { kind: "edit", etag: newer })).toMatchObject({ ok: true });
+  expect(await commits(source, file)).toEqual([expect.any(String), newer, delivered]);
+  await original();
+});
