@@ -99,9 +99,22 @@ This restates "The source contract" of the [design on #90](https://github.com/li
 | Forgetting | It starts in the domain that owns the original. Everything derived cites its originals, so it can be found and removed. |
 | Collection only | No step on the collection path sends, replies or marks anything read. |
 
+**Masking (required, not built).** It runs once, before the original is recorded, so every later step reads masked text. It covers passwords and credentials, and card, account and national ID numbers. Names and phone numbers stay, so memory can still know people ([#2035](https://github.com/lina-system/lina/issues/2035)).
+
 Masking covers text. Bytes of an imported photo or file are not text, so the writer does not mask them. A picture the owner attaches in a conversation follows [the rule of `talk`](talk.md#owner-input) and goes to the model as sent.
 
 No source writes audio or a picture of the screen to the database, the large-file store, a file or a log. Speech and sound are kept as text, and so is a screen read.
+
+### Where each step runs
+
+This split is required, not built ([#1971](https://github.com/lina-system/lina/issues/1971)).
+
+| Capture step | Runs | Default |
+| --- | --- | --- |
+| Transcription, speaker labels, screen text | Locally, on the core or the collecting device | Follows the source's own rules |
+| Summaries, record extraction, owner photos, embeddings | Through the model gateway | Off until the retention terms of that step's route are checked |
+
+The default applies to capture steps only. It does not change the model calls of conversations or of memory built from other originals.
 
 ### Before anything is collected
 
@@ -175,7 +188,7 @@ No other domain call to or from `capture` is allowed.
 | Reference | No shared shape exists. A spool message has a `uid` hashed from source, room and native id, and an edit adds a digest suffix. A reader message is unique by room and key. |
 | Holder | `talk.messages` and `memory` rows carry `holder`. |
 | Grades | The store allows `owner`, `agent` and `external`. A trigger on `talk.messages` sets the grade from the speaker, and a writer can only lower it. |
-| Masking | `permissions::redact` masks text in owner input and imported messages. Pictures and files that are not text are not masked. |
+| Masking | `permissions::redact` masks credentials in the text of owner input and imported messages. It has no rule for card, account or national ID numbers. Run activity has its own rules for card and account numbers (`core/src/goals/activity/privacy.rs`). Pictures and files that are not text are not masked. |
 | Coverage | `memory.channel_passes` keeps the last good and the last failed pass for each messenger and machine. It keeps no history. |
 | Quoted block | `core/src/platform/quoted.rs` treats only the kinds `msg`, `line` and `chan` as external. A capture kind has to be added. |
 | Bytes | The large-file store names objects by SHA-256. The app's upload route refuses a file of 8 MiB or less, and a picture in a conversation is stored in its message row. |
@@ -185,8 +198,4 @@ No other domain call to or from `capture` is allowed.
 
 ## Undecided
 
-The owner has not decided these points. Code that depends on one waits for the decision.
-
-- Which capture steps may use the model gateway, and the retention terms of each route ([#1971](https://github.com/lina-system/lina/issues/1971)).
-- Whether masking also covers names and phone numbers ([#2035](https://github.com/lina-system/lina/issues/2035)). Secrets are masked before an original is kept in either case.
-- When the glasses may listen ([#1970](https://github.com/lina-system/lina/issues/1970)).
+The owner has not decided when the glasses may listen ([#1970](https://github.com/lina-system/lina/issues/1970)). Code that depends on it waits for the decision.
