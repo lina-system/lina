@@ -938,6 +938,7 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
             mood: None,
             held_lines: Vec::new(),
             inner_text: None,
+            inner_uses: Vec::new(),
             sources: Vec::new(),
             bond: Some(BondSlot {
                 state: alpha_state,

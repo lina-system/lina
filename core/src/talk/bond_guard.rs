@@ -2,7 +2,7 @@
 //!
 //! Because `Point::BondReply` carries a fixed default of `"ok"`, this guard requires
 //! `ruling.by == By::Judge && ruling.answer == "ok"` before letting a reply through. Any `cruel`
-//! or `unheld` verdict retries the turn once with the mood omitted (`attempt == 0 -> Retry`,
+//! or `unheld` verdict retries the turn once with the mood and inner layer omitted (`attempt == 0 -> Retry`,
 //! `attempt >= 1 -> HoldBack`), and any fallback verdict returns `CheckOutcome::Unavailable` so
 //! nothing streams unchecked.
 
@@ -16,38 +16,24 @@ use super::presend::{Boundary, CheckOutcome, DraftReply, NeedsCheck, SafePath, T
 use crate::model::Magpie;
 use crate::platform::models::judge::{Asker, By, Case, Judge, Model, Point};
 use crate::platform::settings;
-use crate::store::{AgentId, Store};
+use crate::store::{AgentId, Store, StoreError};
 use crate::world::bonds::{self, OWNER_PERSON_ID};
 use crate::world::context::{self, Clock};
 
-/// Snapshot of held and already-admitted inner lines supplied by `#567` once wired.
+/// The inner lines the reply was written from, and the held lines the agent has already admitted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InnerLines {
     pub held: Vec<String>,
     pub admitted: Vec<String>,
 }
 
-/// Supplies inner-layer held and admitted lines for `bond_reply` without coupling `talk` to a
-/// specific `#567` storage layout.
+/// Supplies the inner lines `bond_reply` compares a reply with.
 pub trait InnerStateReader: Send + Sync {
     fn lines_for<'a>(
         &'a self,
         agent: &'a AgentId,
         person: &'a str,
-    ) -> Pin<Box<dyn Future<Output = InnerLines> + Send + 'a>>;
-}
-
-/// Default empty inner-state reader used until `#567` attaches the persistent inner layer.
-pub struct EmptyInner;
-
-impl InnerStateReader for EmptyInner {
-    fn lines_for<'a>(
-        &'a self,
-        _agent: &'a AgentId,
-        _person: &'a str,
-    ) -> Pin<Box<dyn Future<Output = InnerLines> + Send + 'a>> {
-        Box::pin(async { InnerLines::default() })
-    }
+    ) -> Pin<Box<dyn Future<Output = Result<InnerLines, StoreError>> + Send + 'a>>;
 }
 
 /// Pre-send guard checking eligible social replies at `Point::BondReply`.
@@ -110,23 +96,27 @@ impl Boundary for BondReplyBoundary {
             else {
                 return CheckOutcome::Unavailable;
             };
-            let inner = self.inner.lines_for(&turn.agent, OWNER_PERSON_ID).await;
-            let mood_json = if turn.attempt > 0 {
-                serde_json::Value::Null
+            let Ok(inner) = self.inner.lines_for(&turn.agent, OWNER_PERSON_ID).await else {
+                return CheckOutcome::Unavailable;
+            };
+            // The retry was written without the mood and the inner lines, so it may show neither.
+            let (mood_json, held) = if turn.attempt > 0 {
+                (serde_json::Value::Null, Vec::new())
             } else {
-                match &state.mood {
+                let mood = match &state.mood {
                     Some(mood) => json!({
                         "name": mood.name.as_str(),
                         "strength": mood.strength.as_str(),
                         "about": mood.about.as_deref().unwrap_or(""),
                     }),
                     None => serde_json::Value::Null,
-                }
+                };
+                (mood, inner.held)
             };
             let facts = json!({
                 "reply": draft.joined(),
                 "mood": mood_json,
-                "inner": inner.held,
+                "inner": held,
                 "admitted": inner.admitted,
             });
             let Ok(case) = Case::fixed(Point::BondReply, facts) else {

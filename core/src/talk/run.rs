@@ -52,7 +52,7 @@ use crate::wire::frame::{
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event};
-use crate::world::context::FeelingScope;
+use crate::world::context::{FeelingScope, InnerUse, RenderedSlot};
 
 pub struct Engine {
     pub(crate) engines: std::sync::Arc<Engines>,
@@ -212,6 +212,7 @@ struct HeldCommit {
     pending_calls: Vec<(String, String)>,
     held_tool_marks: Vec<HeldToolMark>,
     racy_held_tools: Vec<RacyHeldTool>,
+    inner: Vec<InnerUse>,
 }
 
 fn fail(cause: Cause, text: impl Into<String>) -> Failure {
@@ -381,6 +382,8 @@ struct Setup {
     notes: String,
     /// Redacted World slot currently loaded into the running engine, if any.
     world_slot_sent: Option<String>,
+    /// The inner notes that slot carries. They become receipts only when this attempt's reply is stored.
+    inner_sent: Vec<InnerUse>,
     /// Content hashes (keyed by message uid) of search/open tool messages delivered to the engine.
     tool_digests: Option<HashMap<String, String>>,
     /// Redacted scoped Korean term slot currently loaded into the running engine, if any.
@@ -1045,6 +1048,7 @@ pub async fn run(
                     pending_calls: Vec::new(),
                     held_tool_marks: mem::take(&mut c.held_tool_marks),
                     racy_held_tools: mem::take(&mut c.racy_held_tools),
+                    inner: mem::take(&mut c.setup.inner_sent),
                 });
                 deferred_reads = mem::take(&mut c.deferred_read_lines);
                 held_background = mem::take(&mut c.held_background);
@@ -1431,7 +1435,7 @@ pub(super) async fn assemble_open_prompt(
     reset_reply: bool,
     final_record: bool,
 ) -> Result<(String, Option<String>), Failure> {
-    let (prompt, redacted_slot, _) = assemble_open_prompt_with_slots(
+    let (prompt, slot, _) = assemble_open_prompt_with_slots(
         store,
         world_state,
         turn,
@@ -1444,7 +1448,7 @@ pub(super) async fn assemble_open_prompt(
         FeelingScope::Full,
     )
     .await?;
-    Ok((prompt, redacted_slot))
+    Ok((prompt, slot.map(|slot| slot.text)))
 }
 
 #[expect(
@@ -1462,7 +1466,7 @@ async fn assemble_open_prompt_with_slots(
     reset_reply: bool,
     final_record: bool,
     feeling: FeelingScope,
-) -> Result<(String, Option<String>, Option<String>), Failure> {
+) -> Result<(String, Option<RenderedSlot>, Option<String>), Failure> {
     let base = crate::permissions::redact::stored(stored_prompt);
     let slot = world_slot(
         store,
@@ -1476,14 +1480,14 @@ async fn assemble_open_prompt_with_slots(
         feeling,
     )
     .await?;
-    let redacted_slot = slot.as_deref().map(crate::permissions::redact::stored);
-    let prompt = crate::world::context::append_slot(&base, redacted_slot.as_deref());
+    let prompt =
+        crate::world::context::append_slot(&base, slot.as_ref().map(|slot| slot.text.as_str()));
     let redacted_terms = term_slot(store, turn, kind, final_record)
         .await?
         .as_deref()
         .map(crate::permissions::redact::stored);
     let prompt = crate::world::context::append_slot(&prompt, redacted_terms.as_deref());
-    Ok((prompt, redacted_slot, redacted_terms))
+    Ok((prompt, slot, redacted_terms))
 }
 
 fn changed_scoped_term(tool: &str, is_error: bool, text: &str) -> bool {
@@ -1601,12 +1605,11 @@ async fn world_slot_changed_for_attempt(
         final_record,
         feeling,
     )
-    .await?
-    .as_deref()
-    .map(crate::permissions::redact::stored);
-    Ok(current.as_deref() != Some(sent))
+    .await?;
+    Ok(current.is_none_or(|slot| slot.text != sent))
 }
 
+/// The World slot of this request, redacted as it is sent.
 #[expect(
     clippy::too_many_arguments,
     reason = "mirrors the independent eligibility gates evaluated per request"
@@ -1621,7 +1624,7 @@ async fn world_slot(
     reset_reply: bool,
     final_record: bool,
     feeling: FeelingScope,
-) -> Result<Option<String>, Failure> {
+) -> Result<Option<RenderedSlot>, Failure> {
     let snapshot = world_state
         .snapshot(&turn.agent)
         .await
@@ -1659,7 +1662,18 @@ async fn world_slot(
                 live.get(&src.message_id)
                     .is_some_and(|rev| rev == &src.revision)
             },
-        ))
+        )
+        .map(|slot| RenderedSlot {
+            text: crate::permissions::redact::stored(&slot.text),
+            inner: slot
+                .inner
+                .into_iter()
+                .map(|used| InnerUse {
+                    words: crate::permissions::redact::stored(&used.words),
+                    ..used
+                })
+                .collect(),
+        }))
     })
     .await
     .map_err(Failure::store)
@@ -1792,7 +1806,8 @@ async fn launch(
         setup.feeling(),
     )
     .await?;
-    setup.world_slot_sent = slot_sent;
+    (setup.world_slot_sent, setup.inner_sent) =
+        slot_sent.map_or((None, Vec::new()), |slot| (Some(slot.text), slot.inner));
     if setup.tool_digests.is_none() {
         setup.tool_digests = Some(load_tool_digests(&services.store, turn).await?);
     }
@@ -1986,6 +2001,7 @@ async fn setup(
         digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
         world_slot_sent: None,
+        inner_sent: Vec::new(),
         tool_digests: None,
         term_slot_sent: None,
         presend_attempt: 0,
@@ -4003,6 +4019,26 @@ async fn store_replacement(
     }
 }
 
+/// Records which inner notes shaped the reply being stored. A note whose message was forgotten since gets no receipt.
+async fn record_inner(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    used: &[InnerUse],
+) -> Result<(), StoreError> {
+    let cited: Vec<i64> = used.iter().filter_map(|note| note.source_message).collect();
+    let live = super::records::lock_live(tx, &cited).await?;
+    let notes: Vec<crate::memory::reads::InnerNote> = used
+        .iter()
+        .filter(|note| note.source_message.is_none_or(|id| live.contains(&id)))
+        .map(|note| crate::memory::reads::InnerNote {
+            id: note.note_id.clone(),
+            words: note.words.clone(),
+            source_message: note.source_message,
+        })
+        .collect();
+    crate::memory::reads::record_inner(tx, turn.id, &notes).await
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "finalizes turn completion, optional held commit, and deferred label emission together"
@@ -4051,6 +4087,7 @@ async fn completed(
                     if let Some(text) = &commit.replacement {
                         store_replacement(tx, &session, commit.rows, &commit.model, text).await?;
                     } else {
+                        record_inner(tx, turn, &commit.inner).await?;
                         if let Some(held) = &commit.held {
                             let (fit, settled_calls) = held
                                 .commit_in_tx(tx, &session, Some(commit.rows), commit.fresh)

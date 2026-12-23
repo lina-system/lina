@@ -7,13 +7,15 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
+use lina_core::application::inner_layer::LiveInner;
 use lina_core::goals;
 use lina_core::memory::briefing;
+use lina_core::memory::inner::{self, InnerSource, NewInnerNote};
 use lina_core::store::{AgentId, Store};
 use lina_core::talk;
 use lina_core::world::bonds::{self, BondEventInput, EventKind};
 use lina_core::world::context::{
-    Disabled, FictionOrigin, Live, PrivateFeeling, Provider, Snapshot, SnapshotFuture, SourceRef,
+    Disabled, FictionOrigin, PrivateFeeling, Provider, Snapshot, SnapshotFuture, SourceRef,
     WorldEventRecall,
 };
 use serde_json::json;
@@ -193,6 +195,7 @@ async fn private_world_state_stays_ephemeral_and_isolated_while_goal_gets_labell
             mood: Some(MOOD.to_owned()),
             held_lines: vec![HELD.to_owned()],
             inner_text: Some(INNER.to_owned()),
+            inner_uses: Vec::new(),
             sources: vec![src],
             bond: None,
         }),
@@ -536,6 +539,7 @@ async fn private_world_state_stays_ephemeral_and_isolated_while_goal_gets_labell
             mood: Some(MOOD.to_owned()),
             held_lines: vec![HELD.to_owned()],
             inner_text: Some(INNER.to_owned()),
+            inner_uses: Vec::new(),
             sources: vec![src2],
             bond: None,
         }),
@@ -630,6 +634,7 @@ async fn steer_and_retry_reevaluate_world_slot_when_turn_becomes_protected_or_in
             mood: Some(MOOD.to_owned()),
             held_lines: vec![HELD.to_owned()],
             inner_text: Some(INNER.to_owned()),
+            inner_uses: Vec::new(),
             sources: vec![src],
             bond: None,
         }),
@@ -806,6 +811,7 @@ async fn kind_classification_invalidates_loaded_world_slot_mid_turn() {
             mood: Some(MOOD.to_owned()),
             held_lines: vec![HELD.to_owned()],
             inner_text: Some(INNER.to_owned()),
+            inner_uses: Vec::new(),
             sources: vec![src],
             bond: None,
         }),
@@ -886,8 +892,9 @@ async fn kind_classification_invalidates_loaded_world_slot_mid_turn() {
 }
 
 #[tokio::test]
-async fn a_stored_mood_reaches_the_social_request_and_leaves_every_other_request_unchanged() {
+async fn a_stored_mood_and_note_reach_the_social_request_and_leave_every_other_request_unchanged() {
     const ABOUT: &str = "sharp dismissal during check-in";
+    const FELT: &str = "left out of the evening";
     let db = support::database("world_slot_live");
     let own = owner(&db).await;
     let store = app_store(&db).await;
@@ -912,11 +919,24 @@ async fn a_stored_mood_reaches_the_social_request_and_leaves_every_other_request
     store
         .scoped(&alpha, async |tx| {
             bonds::apply(tx, &event).await.unwrap();
+            inner::record(
+                tx,
+                &NewInnerNote {
+                    person_id: "owner".to_owned(),
+                    source: InnerSource::Timer("live-night".to_owned()),
+                    felt: FELT.to_owned(),
+                    plain_unsaid: "I missed our talk".to_owned(),
+                    held: "the call that never came".to_owned(),
+                    written_at: Some(at),
+                },
+            )
+            .await
+            .unwrap();
             Ok(())
         })
         .await
         .unwrap();
-    let world = Live::new(store.clone(), Arc::new(move || at));
+    let world = LiveInner::new(store.clone(), Arc::new(move || at));
 
     let (app, goal, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     for (conversation, agent, kind) in [
@@ -998,7 +1018,10 @@ async fn a_stored_mood_reaches_the_social_request_and_leaves_every_other_request
         false,
     )
     .await;
-    assert!(felt.starts_with("BASE") && felt.contains(ABOUT), "{felt}");
+    assert!(
+        felt.starts_with("BASE") && felt.contains(ABOUT) && felt.contains(FELT),
+        "{felt}"
+    );
 
     for (label, prompt) in [
         (
@@ -1113,7 +1136,10 @@ async fn a_stored_mood_reaches_the_social_request_and_leaves_every_other_request
         false,
     )
     .await;
-    assert!(!beside.contains(ABOUT), "{beside}");
+    assert!(
+        !beside.contains(ABOUT) && !beside.contains(FELT),
+        "{beside}"
+    );
 
     own.execute("SELECT world.set_enabled(false, now())", &[])
         .await

@@ -17,13 +17,15 @@ use axum::extract::State;
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, NaiveDate, Utc};
+use lina_core::application::inner_layer::{LiveInner, StoredInner};
+use lina_core::memory::inner::{self, InnerSource, NewInnerNote};
 use lina_core::model::Magpie;
-use lina_core::store::{AgentId, Store};
+use lina_core::store::{AgentId, Store, StoreError};
 use lina_core::talk::bond_guard::{BondReplyBoundary, InnerLines, InnerStateReader};
 use lina_core::talk::presend::{Boundary, CheckOutcome, DraftReply, SafePath, TurnContext};
 use lina_core::talk::{self, TestServices, Turn};
 use lina_core::world::bonds::{self, BondEventInput, EventKind};
-use lina_core::world::context::{Clock, Live};
+use lina_core::world::context::{Clock, Provider as _};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -44,9 +46,9 @@ impl InnerStateReader for MockInner {
         &'a self,
         _agent: &'a AgentId,
         _person: &'a str,
-    ) -> Pin<Box<dyn Future<Output = InnerLines> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<InnerLines, StoreError>> + Send + 'a>> {
         let out = self.0.clone();
-        Box::pin(async move { out })
+        Box::pin(async move { Ok(out) })
     }
 }
 
@@ -175,10 +177,10 @@ async fn run_live(
     let boundary = Arc::new(BondReplyBoundary::new(
         store.clone(),
         gateway,
-        Arc::new(MockInner(InnerLines::default())),
+        Arc::new(StoredInner(store.clone())),
         fixed_clock(at),
     ));
-    let world = Arc::new(Live::new(store.clone(), fixed_clock(at)));
+    let world = Arc::new(LiveInner::new(store.clone(), fixed_clock(at)));
     let services = TestServices::with_world_state(store, engine.dir.join("home"), boundary, world);
     let program = talk::test_engine(engine.script.clone(), engine.dir.join("home"));
     let (tx_frames, _rx_frames) = mpsc::unbounded_channel();
@@ -404,6 +406,118 @@ async fn insult_is_never_stored_and_retry_omits_mood_from_open_prompt() {
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[0]["facts"]["mood"]["name"], "hurt");
     assert!(seen[1]["facts"]["mood"].is_null());
+}
+
+/// The inner layer shapes the reply it was rendered into, and only a stored reply leaves its receipt.
+#[tokio::test]
+async fn an_inner_note_leaves_one_receipt_with_the_reply_it_shaped_and_none_otherwise() {
+    let at = ts("2026-12-21T00:00:00Z");
+    for (name, verdicts, replies, receipts) in [
+        ("bond_guard_inner_sent", vec!["ok"], 1, 1),
+        ("bond_guard_inner_retry", vec!["cruel", "ok"], 1, 0),
+        ("bond_guard_inner_held", vec!["cruel", "cruel"], 0, 0),
+    ] {
+        let db = support::database(name);
+        let own = owner(&db).await;
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let (turn, _conv, turn_id) = seed_turn(&own).await;
+        let alpha = AgentId::new(AGENT);
+        turn_world_on(&own).await;
+        set_judge_model(&own).await;
+        let source = own
+            .query_one(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts)
+                 VALUES ('earlier', 'agent', $1, 's', 'user', 'owner', 'owner', 'agent', 'Not now.', 'x', now())
+                 RETURNING message_id, message_id::text || ':' || xmin::text",
+                &[&AGENT],
+            )
+            .await
+            .unwrap();
+        let message_id: i64 = source.get(0);
+        let note = NewInnerNote {
+            person_id: "owner".to_owned(),
+            source: InnerSource::Message {
+                message_id,
+                revision: source.get(1),
+            },
+            felt: "brushed aside".to_owned(),
+            plain_unsaid: "I wanted a minute with you".to_owned(),
+            held: "the walk we never planned".to_owned(),
+            written_at: Some(at),
+        };
+        store
+            .scoped(&alpha, async |tx| {
+                Ok(inner::record(tx, &note).await.unwrap())
+            })
+            .await
+            .unwrap();
+
+        let (gateway, seen) =
+            spawn_mock_judge(verdicts.iter().map(|v| (*v, "scripted")).collect()).await;
+        let engine = ScriptedEngine::new(name, &["Morning."]);
+        run_live(store.clone(), gateway, &engine, &turn, at).await;
+
+        let first = engine.open_prompt(0);
+        assert!(
+            first.contains("Latest feeling: brushed aside.")
+                && first.contains("- the walk we never planned"),
+            "{name}: {first}"
+        );
+        assert!(!first.contains("wanted a minute"), "{name}: {first}");
+        if verdicts.len() == 2 {
+            let second = engine.open_prompt(1);
+            assert!(!second.contains("brushed aside"), "{name}: {second}");
+            assert!(!second.contains("never planned"), "{name}: {second}");
+        }
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(
+                seen[0]["facts"]["inner"],
+                json!(["brushed aside", "the walk we never planned"]),
+                "{name}"
+            );
+            if verdicts.len() == 2 {
+                assert_eq!(seen[1]["facts"]["inner"], json!([]), "{name}");
+            }
+        }
+        assert_eq!(stored_replies(&own, turn_id).await.len(), replies, "{name}");
+        let stored = async || -> Vec<(Uuid, Option<i64>)> {
+            own.query(
+                "SELECT turn_id, source_message_id FROM memory.reads WHERE via = 'inner'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect()
+        };
+        assert_eq!(
+            stored().await,
+            vec![(turn_id, Some(message_id)); receipts],
+            "{name}"
+        );
+
+        // A harmless change of the cited row keeps the note; forgetting it takes the note and its receipt.
+        let world = LiveInner::new(store.clone(), fixed_clock(at));
+        own.execute(
+            "UPDATE talk.messages SET native = '{\"seen\": true}' WHERE message_id = $1",
+            &[&message_id],
+        )
+        .await
+        .unwrap();
+        let kept = world.snapshot(&alpha).await.unwrap();
+        assert!(kept.private_feeling.unwrap().inner_text.is_some(), "{name}");
+        own.execute(
+            "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
+            &[&message_id],
+        )
+        .await
+        .unwrap();
+        let gone = world.snapshot(&alpha).await.unwrap();
+        assert_eq!(gone.private_feeling.unwrap().inner_text, None, "{name}");
+        assert!(stored().await.is_empty(), "{name}");
+    }
 }
 
 /// With World off, or with no judge to check the reply, the turn streams as before and carries none of it.

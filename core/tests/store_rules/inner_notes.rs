@@ -514,9 +514,8 @@ async fn inner_notes_lifecycle_atomic_claim_release_and_single_admission() {
     assert!(released.let_go);
     assert_eq!(released.held, "never said I felt rushed");
     assert!(
-        !inner::render_block(&after_let_go)
-            .unwrap_or_default()
-            .contains("never said I felt rushed")
+        inner::render_block(&after_let_go)
+            .is_none_or(|block| !block.text.contains("never said I felt rushed"))
     );
 
     // Two concurrent contenders (normal reply vs chance to speak first): exactly one wins the claim.
@@ -937,7 +936,7 @@ async fn rendered_inner_block_sits_beside_bond_state_only_on_eligible_social_req
             revision: 1,
         })
         .collect();
-    let block = inner::render_block(&notes).expect("inner block");
+    let block = inner::render_block(&notes).expect("inner block").text;
     assert_eq!(block.matches("- held ").count(), MAX_HELD_ITEMS);
     assert!(block.contains("Latest feeling: fourth feeling."));
     assert!(!block.contains("unsaid "));
@@ -950,6 +949,7 @@ async fn rendered_inner_block_sits_beside_bond_state_only_on_eligible_social_req
             mood: None,
             held_lines: Vec::new(),
             inner_text: Some(block.clone()),
+            inner_uses: Vec::new(),
             sources: Vec::new(),
             bond: Some(BondSlot {
                 state: BondState {

@@ -1,3 +1,4 @@
+use lina_core::memory::inner::{self, InnerSource, NewInnerNote};
 use lina_core::memory::reads::{self, InnerNote};
 use lina_core::skills;
 use uuid::Uuid;
@@ -220,13 +221,49 @@ async fn talk_turn_records_receipts_survives_restart_keeps_rule_words_and_hides_
             && r.get::<_, Option<&str>>(6) == Some(sentinel)
     }));
 
-    // No app API read returns inner rows or exposes memory.reads.
+    // No read of the API returns a stored inner note, its receipt or memory.reads.
+    let (felt, held) = ("quietly sentinelfelt", "a sentinelheld evening");
+    app_store
+        .scoped(&alpha_id, async |tx| {
+            let note = NewInnerNote {
+                person_id: "owner".to_owned(),
+                source: InnerSource::Timer("api-scan".to_owned()),
+                felt: felt.to_owned(),
+                plain_unsaid: "I sentinelunsaid it".to_owned(),
+                held: held.to_owned(),
+                written_at: None,
+            };
+            inner::record(tx, &note).await.unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
     let history_json = hist(&core2).await.to_string();
     lacks! { &history_json; sentinel, "inner-1", "memory.reads" };
-    for path in ["/agents", "/goals/items", "/reports", "/notices"] {
-        let body = get_json(&core2, path).await.to_string();
-        lacks! { &body; sentinel, "inner-1", "memory.reads" };
+    let mut read = 0;
+    for contract in [
+        include_str!("../../../contracts/openapi/goals.yaml"),
+        include_str!("../../../contracts/openapi/permissions.yaml"),
+        include_str!("../../../contracts/openapi/platform.yaml"),
+        include_str!("../../../contracts/openapi/talk.yaml"),
+        include_str!("../../../contracts/openapi/world.yaml"),
+    ] {
+        let contract: Value = serde_norway::from_str(contract).unwrap();
+        for (path, item) in contract["paths"].as_object().unwrap() {
+            let path = path.replace("{agent}", "alpha");
+            // Reads of one other named record need that record's id, and none of them is keyed by a note.
+            if item["get"]["responses"]["200"]["content"]["application/json"].is_null()
+                || path.contains('{')
+            {
+                continue;
+            }
+            let response = go(client().get(format!("{}{path}", api(&core2)))).await;
+            let body = response.text().await.unwrap();
+            lacks! { &body; sentinel, "inner-1", "memory.reads", "sentinelfelt", "sentinelheld", "sentinelunsaid" };
+            read += 1;
+        }
     }
+    assert!(read > 30, "the contracts list {read} reads");
 
     // Forgetting the source message removes line, span, rule, and inner rows resting on it, keeping skill rows.
     own.execute(

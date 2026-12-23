@@ -676,7 +676,9 @@ async fn inner_deriver_queue_cursor_dedup_eligibility_and_ledger_recording() {
             .iter()
             .any(|n| n.note_id == prior_note && n.state == InnerState::Released)
     );
-    let rendered = inner::render_block(&notes).expect("rendered inner block");
+    let rendered = inner::render_block(&notes)
+        .expect("rendered inner block")
+        .text;
     assert!(rendered.contains("briefly flustered by the teasing"));
     assert!(rendered.contains("amused by the archivist nickname"));
     assert!(!rendered.contains("caught me off guard"));
@@ -1396,7 +1398,9 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
     );
     assert_eq!(alpha_after.affection, base_after.affection);
     assert_eq!(alpha_after.mood_pace, MoodPace::Steady);
-    let rendered = inner::render_block(&alpha_notes).expect("m2 note remains");
+    let rendered = inner::render_block(&alpha_notes)
+        .expect("m2 note remains")
+        .text;
     assert!(!rendered.contains("sharp remark"));
     assert!(rendered.contains("quietly glad"));
 

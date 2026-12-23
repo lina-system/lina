@@ -46,12 +46,21 @@ pub struct BondSlot {
     pub reluctant_reply: bool,
 }
 
+/// An inner note whose words `PrivateFeeling::inner_text` carries, kept for the turn's receipt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InnerUse {
+    pub note_id: String,
+    pub words: String,
+    pub source_message: Option<i64>,
+}
+
 /// Private feeling state restricted to eligible social requests of the owning agent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrivateFeeling {
     pub mood: Option<String>,
     pub held_lines: Vec<String>,
     pub inner_text: Option<String>,
+    pub inner_uses: Vec<InnerUse>,
     pub sources: Vec<SourceRef>,
     pub bond: Option<BondSlot>,
 }
@@ -206,7 +215,7 @@ pub fn source_message_ids(snapshot: &Snapshot) -> Vec<i64> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeelingScope {
     Full,
-    /// The one retry after the guard refused a reply.
+    /// The one retry after the guard refused a reply: neither the mood nor the inner layer.
     WithoutMood,
     /// The reply is not held for a check, so nothing private may shape it.
     Unchecked,
@@ -224,6 +233,14 @@ pub fn render_slot(
     is_current: impl Fn(&SourceRef) -> bool,
 ) -> Option<String> {
     render_slot_scoped(snapshot, reader, request, FeelingScope::Full, is_current)
+        .map(|slot| slot.text)
+}
+
+/// A rendered World slot and the inner notes whose words it carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderedSlot {
+    pub text: String,
+    pub inner: Vec<InnerUse>,
 }
 
 /// Renders the ephemeral World slot with the private feeling `scope` allows.
@@ -233,7 +250,7 @@ pub fn render_slot_scoped(
     request: RequestKind,
     scope: FeelingScope,
     is_current: impl Fn(&SourceRef) -> bool,
-) -> Option<String> {
+) -> Option<RenderedSlot> {
     if !snapshot.enabled || snapshot.agent != reader {
         return None;
     }
@@ -244,12 +261,16 @@ pub fn render_slot_scoped(
     };
 
     let mut sections = Vec::new();
+    let mut inner = Vec::new();
     if include_feeling
         && let Some(feeling) = &snapshot.private_feeling
         && feeling.sources.iter().all(&is_current)
         && let Some(block) = render_feeling(feeling, scope == FeelingScope::WithoutMood)
     {
         sections.push(block);
+        if scope == FeelingScope::Full {
+            inner.clone_from(&feeling.inner_uses);
+        }
     }
 
     let recall: Vec<&WorldEventRecall> = snapshot
@@ -265,7 +286,10 @@ pub fn render_slot_scoped(
         sections.push(render_recall(&recall));
     }
 
-    (!sections.is_empty()).then(|| sections.join("\n\n"))
+    (!sections.is_empty()).then(|| RenderedSlot {
+        text: sections.join("\n\n"),
+        inner,
+    })
 }
 
 /// Appends a rendered ephemeral slot at the end of a prompt so the frozen prefix stays intact.
@@ -310,11 +334,12 @@ fn render_feeling(feeling: &PrivateFeeling, omit_mood: bool) -> Option<String> {
             lines.push(format!("- {line}"));
         }
     }
-    if let Some(inner) = feeling
-        .inner_text
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if !omit_mood
+        && let Some(inner) = feeling
+            .inner_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     {
         lines.push(format!("Inner: {inner}"));
     }
@@ -364,6 +389,7 @@ mod tests {
                 mood: Some("quietly annoyed".to_owned()),
                 held_lines: vec!["Did not mention the brushed-off warning.".to_owned()],
                 inner_text: Some("Felt sidelined when the note went unread.".to_owned()),
+                inner_uses: Vec::new(),
                 sources: vec![src(1, "1:10")],
                 bond: None,
             }),
