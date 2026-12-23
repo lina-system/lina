@@ -706,25 +706,32 @@ pub fn stored(text: &str) -> String {
     mask_fields(&text, &INLINE_PASSWORD, true).into_owned()
 }
 
+/// [`stored`] for every string of a JSON value. A field whose name says secret is masked whatever form its value has: a
+/// text, a number, or any text and number inside a list or an object under it.
 pub(crate) fn stored_json(content: &Value) -> Value {
-    match content {
-        Value::String(text) => Value::String(stored(text)),
-        Value::Array(items) => Value::Array(items.iter().map(stored_json).collect()),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(name, value)| {
-                    let protected = match value {
-                        Value::String(text) if conceal(name, text, false) => {
-                            Value::String(SECRET.into())
-                        }
-                        _ => stored_json(value),
-                    };
-                    (stored(name), protected)
-                })
-                .collect(),
-        ),
-        other => other.clone(),
+    fn walk<'a>(content: &'a Value, names: &mut Vec<&'a str>) -> Value {
+        let concealed = |text: &str| names.iter().any(|name| conceal(name, text, false));
+        match content {
+            Value::String(text) if concealed(text) => Value::String(SECRET.into()),
+            Value::Number(n) if concealed(&n.to_string()) => Value::String(SECRET.into()),
+            Value::String(text) => Value::String(stored(text)),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|item| walk(item, names)).collect())
+            }
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(name, value)| {
+                        names.push(name);
+                        let value = walk(value, names);
+                        names.pop();
+                        (stored(name), value)
+                    })
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
     }
+    walk(content, &mut Vec::new())
 }
 
 fn form_decoded(text: &str) -> String {
@@ -913,6 +920,18 @@ mod tests {
     fn memory_results_keep_fields_and_lines_after_a_header() {
         let result = serde_json::json!({"hits": [{"ref": "page:orchard", "text": "X-Api-Key: placeholder\nAmount=42000", "password": "sample"}], "next": 42});
         assert_eq!(stored_json(&result), serde_json::json!({"hits": [{"ref": "page:orchard", "text": format!("X-Api-Key: {SECRET}\nAmount=42000"), "password": SECRET}], "next": 42}));
+    }
+
+    #[test]
+    fn a_secret_named_field_hides_lists_objects_and_numbers_under_it() {
+        for (given, kept) in [
+            (serde_json::json!({"password": ["orchard", ["harbor"]]}), serde_json::json!({"password": [SECRET, [SECRET]]})),
+            (serde_json::json!({"password": {"value": "orchard", "set": true}}), serde_json::json!({"password": {"value": SECRET, "set": true}})),
+            (serde_json::json!({"body": {"pin": 4821}}), serde_json::json!({"body": {"pin": SECRET}})),
+            (serde_json::json!({"key": ["simplicity", 12], "items": [{"quantity": 2}]}), serde_json::json!({"key": ["simplicity", 12], "items": [{"quantity": 2}]})),
+        ] {
+            assert_eq!(stored_json(&given), kept);
+        }
     }
 
     #[test]
