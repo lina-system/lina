@@ -1802,6 +1802,18 @@ async fn main() -> ExitCode {
     {
         return outbound::run_bridge(rest);
     }
+    #[cfg(feature = "test-tools")]
+    if let Some([cmd, core, folder]) = args.as_deref()
+        && cmd == "outbound-gate"
+    {
+        return match outbound::OutboundGate::serve_for_test(core, Path::new(folder)).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("lina-node: outbound-gate: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Some([cmd, endpoint, token, run_root, real_bin, rest @ ..]) = args.as_deref()
         && cmd == "oci-wrap"
     {

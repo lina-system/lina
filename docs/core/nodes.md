@@ -333,6 +333,15 @@ Every worker run routes outbound HTTP and HTTPS traffic through a per-run gate o
 - **Unlisted destinations.** A send to any other host stops before connecting and asks the core via `POST /api/lina/node/runs/{run}/sends` with the destination origin and body size (`null` when chunked and unknown before transfer). The gate waits for the answer and treats any timeout, error, or missing answer as `refuse`. The core validates the node token and live claim and routes the request to `permissions::send::decide`, recording a `refused` decision row in `permissions.decisions`.
 - **Audit log.** The gate appends one JSON line per send to `<node_root>/outbound.jsonl` with `run`, `host`, `size`, `outcome` (`listed`, `allowed`, or `refused`) and a refusal reason. An unsupported write opens a question for the person. Answering it cannot grant a send. Preview forwarding stays on its own dedicated loopback path and does not use the outbound send gate.
 
+### Page traffic
+
+The [browser host](browser.md#isolation) of a run points Chromium at the same gate and port, but speaks SOCKS5 to it. Nothing else in a run does, so the protocol marks the traffic as a page's (`services/node/src/outbound/page.rs`). There is no second route.
+
+- **Public addresses only.** The gate resolves the name once, checks every address of the answer with the same classifier as for the run's other destinations, and connects only to those addresses. Loopback, link-local, metadata, private, carrier-grade NAT and unique-local addresses are refused, IPv4-mapped forms included. Each redirect and each WebSocket is a connection of its own and is checked the same way.
+- **No service of the run.** A page may not reach the core, the model gateway or the file store, whatever their address: the run's right to send there is not the page's.
+- **Sends.** The rules above decide what a page may send, and a public address alone allows no send. The gate judges single requests and could not judge what an open WebSocket sends, so it opens none for a page and reports the attempt as an unsupported write.
+- **Refusals.** A page never sees an answer of the gate, which would look like the site's own. A refused address gets a SOCKS5 refusal, and a refused request gets a closed connection. Both are network errors in the page.
+
 ## Decision points of a run
 
 The decision points of a worker run are rows of the judge's switch table ([goals.md](goals.md#the-judge-and-its-switch-table)). `routing` and `escalation` are off: the lead names the kind of worker in the part's brief and reads the result itself, and that pick is what stands whenever the judge is off, late or answers a kind the case does not list. `stall`, `retry`, `injection` and `refusal` are on. A `refusal` is reported: the work is not run again on another model to get round it, and only a model that cannot be reached is replaced. A ruling is a record of its own and adds no retry or subagent event to a run's activity.

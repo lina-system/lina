@@ -4,10 +4,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use super::{GateState, Origin, Outcome, ParsedRequest, build_upstream_head, io, write_error};
+use super::{GateState, Origin, Outcome, ParsedRequest, build_upstream_head, io, refuse};
 
 pub(super) async fn unsupported(
     client: &mut (impl AsyncWrite + Unpin),
+    page: bool,
     state: &GateState,
     host: &str,
     size: Option<u64>,
@@ -24,7 +25,7 @@ pub(super) async fn unsupported(
     {
         eprintln!("could not report blocked write: {error}");
     }
-    write_error(client, 403, "Forbidden", reason).await
+    refuse(client, page, 403, "Forbidden", reason).await
 }
 
 pub(super) struct Act {
@@ -75,6 +76,7 @@ impl Act {
     pub(super) async fn send(
         self,
         client: &mut (impl AsyncWrite + Unpin),
+        page: bool,
         upstream: &mut (impl AsyncRead + AsyncWrite + Unpin),
         state: &GateState,
         head: &[u8],
@@ -99,7 +101,7 @@ impl Act {
                 Outcome::Refused,
                 Some(reason),
             );
-            return write_error(client, 403, "Forbidden", reason).await;
+            return refuse(client, page, 403, "Forbidden", reason).await;
         };
         state
             .audit

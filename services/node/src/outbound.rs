@@ -31,7 +31,9 @@ use rustls::server::ResolvesServerCert;
 use rustls::sign::CertifiedKey;
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use serde::Serialize;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{
+    AsyncBufReadExt as _, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 use tokio::net::{TcpListener, TcpStream, UnixListener};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use uuid::Uuid;
@@ -43,6 +45,7 @@ use crate::slot::{
 use ca::OutboundCa;
 
 mod dispatch;
+mod page;
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HEADERS: usize = 128;
@@ -110,6 +113,9 @@ enum Resolver {
     System,
     #[cfg(test)]
     Static(Arc<HashMap<(String, u16), SocketAddr>>),
+    /// Answers each lookup with the next address and connects to a stand-in for whatever was dialed.
+    #[cfg(test)]
+    Changing(Arc<tests::page::Changing>),
 }
 
 /// Strips surrounding `[...]` from bracketed IPv6 authority literals (e.g. `[::1]` -> `::1`)
@@ -130,15 +136,10 @@ impl Resolver {
                     .await
                     .map_err(|e| format!("resolve failed: {e}"))?
                     .collect();
-                let ips: Vec<IpAddr> = addrs.iter().map(SocketAddr::ip).collect();
-                if !own && !outbound::public(host, &ips) {
-                    return Err("destination is not a public host".to_owned());
-                }
-                if addrs.is_empty() {
-                    return Err("destination resolved to no addresses".to_owned());
-                }
-                Ok(addrs)
+                judged(host, addrs, own)
             }
+            #[cfg(test)]
+            Self::Changing(dns) => judged(host, vec![dns.next(origin.port)], own),
             #[cfg(test)]
             Self::Static(map) => map
                 .get(&(origin.host.clone(), origin.port))
@@ -150,6 +151,25 @@ impl Resolver {
                 }),
         }
     }
+
+    async fn connect(&self, addrs: &[SocketAddr]) -> io::Result<TcpStream> {
+        match self {
+            #[cfg(test)]
+            Self::Changing(dns) => connect_any(&[dns.dial(addrs)]).await,
+            _ => connect_any(addrs).await,
+        }
+    }
+}
+
+fn judged(host: &str, addrs: Vec<SocketAddr>, own: bool) -> Result<Vec<SocketAddr>, String> {
+    let ips: Vec<IpAddr> = addrs.iter().map(SocketAddr::ip).collect();
+    if !own && !outbound::public(host, &ips) {
+        return Err("destination is not a public host".to_owned());
+    }
+    if addrs.is_empty() {
+        return Err("destination resolved to no addresses".to_owned());
+    }
+    Ok(addrs)
 }
 
 struct GateState {
@@ -317,6 +337,28 @@ impl OutboundGate {
                 task,
             })
         }
+    }
+
+    /// Serves the production gate for the browser host's own test (`services/browser`, `npm run test:gate`) until
+    /// stdin closes, and prints the environment a run would get. Only test builds have it.
+    #[cfg(feature = "test-tools")]
+    pub async fn serve_for_test(core: &str, folder: &Path) -> io::Result<()> {
+        let gate = Self::start(
+            Held {
+                run: Uuid::new_v4(),
+                claim: Uuid::new_v4(),
+            },
+            Sends::new(core, &outbound::Outbound::default()).map_err(io::Error::other)?,
+            Core::new(core, "test".to_owned()).map_err(io::Error::other)?,
+            folder.join("ca.pem"),
+            folder.join(AUDIT_LOG_FILE),
+            false,
+        )
+        .await?;
+        let env: std::collections::BTreeMap<_, _> = gate.host_env().into_iter().collect();
+        println!("{}", serde_json::to_string(&env)?);
+        tokio::io::copy(&mut tokio::io::stdin(), &mut tokio::io::sink()).await?;
+        Ok(())
     }
 
     pub fn ca_path(&self) -> &Path {
@@ -657,10 +699,31 @@ async fn write_error<S: AsyncWrite + Unpin>(
     stream.flush().await
 }
 
-async fn handle_client<S>(mut stream: S, state: Arc<GateState>) -> io::Result<()>
+/// Refuses a request. A page gets a closed connection, which it reads as a network error: an answer of the gate would
+/// look like the site's own.
+async fn refuse<S: AsyncWrite + Unpin>(
+    client: &mut S,
+    page: bool,
+    status: u16,
+    reason: &str,
+    body: &str,
+) -> io::Result<()> {
+    if page {
+        client.shutdown().await
+    } else {
+        write_error(client, status, reason, body).await
+    }
+}
+
+async fn handle_client<S>(stream: S, state: Arc<GateState>) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let mut stream = BufReader::new(stream);
+    let first = tokio::time::timeout(HEADER_TIMEOUT, stream.fill_buf()).await??;
+    if first.first() == Some(&page::SOCKS5) {
+        return page::handle(stream, state).await;
+    }
     let Some(req) = read_request(&mut stream).await? else {
         return Ok(());
     };
@@ -674,7 +737,7 @@ where
             return Ok(());
         }
     };
-    forward_http(&mut stream, req, origin, path, &state).await
+    forward_http(&mut stream, req, origin, path, None, &state).await
 }
 
 #[derive(Debug)]
@@ -698,7 +761,19 @@ where
         .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         .await?;
     stream.flush().await?;
+    serve_tls(stream, origin, None, &state).await
+}
 
+/// Ends the client's TLS with a certificate of the run's CA and serves the request inside.
+async fn serve_tls<S>(
+    stream: S,
+    origin: Origin,
+    page: Option<Vec<SocketAddr>>,
+    state: &GateState,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let leaf = state.ca.leaf_for(strip_ipv6_brackets(&origin.host));
     let server_cfg =
         ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -708,8 +783,17 @@ where
             .with_cert_resolver(Arc::new(LeafResolver(leaf)));
     let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
     let mut tls = acceptor.accept(stream).await?;
+    serve_request(&mut tls, origin, page, state).await
+}
 
-    let Some(req) = read_request(&mut tls).await? else {
+/// Serves the one request of a tunnel to `origin`. `page` holds the checked addresses when a page sent it.
+async fn serve_request<S: AsyncRead + AsyncWrite + Unpin>(
+    client: &mut S,
+    origin: Origin,
+    page: Option<Vec<SocketAddr>>,
+    state: &GateState,
+) -> io::Result<()> {
+    let Some(req) = read_request(client).await? else {
         return Ok(());
     };
     // Verify the inner Host header matches the CONNECT authority so a worker cannot tunnel to
@@ -719,11 +803,12 @@ where
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("host"))
     {
-        match Origin::asked(true, host_val.trim()) {
+        match Origin::asked(origin.https, host_val.trim()) {
             Ok(inner) if inner == origin => {}
             _ => {
-                let _ = write_error(
-                    &mut tls,
+                let _ = refuse(
+                    client,
+                    page.is_some(),
                     400,
                     "Bad Request",
                     "Host header does not match CONNECT authority",
@@ -743,10 +828,17 @@ where
         }
         p
     } else {
-        let _ = write_error(&mut tls, 400, "Bad Request", "invalid request target").await;
+        let _ = refuse(
+            client,
+            page.is_some(),
+            400,
+            "Bad Request",
+            "invalid request target",
+        )
+        .await;
         return Ok(());
     };
-    forward_http(&mut tls, req, origin, path, &state).await
+    forward_http(client, req, origin, path, page, state).await
 }
 
 fn parse_proxy_target(
@@ -826,12 +918,14 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
     mut req: ParsedRequest,
     origin: Origin,
     path: String,
+    page: Option<Vec<SocketAddr>>,
     state: &GateState,
 ) -> io::Result<()> {
+    let from_page = page.is_some();
     let (body_kind, has_body, size) = match inspect_body(&req.headers) {
         Ok(v) => v,
         Err(msg) => {
-            let _ = write_error(client, 400, "Bad Request", msg).await;
+            let _ = refuse(client, from_page, 400, "Bad Request", msg).await;
             return Ok(());
         }
     };
@@ -841,12 +935,20 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     let is_send = outbound::sends(&req.method, has_body);
-    let verdict = state
-        .sends
-        .verdict_request(&origin, &req.method, has_body, &path, &header_pairs);
+    let upgrade = header_pairs
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("upgrade"));
+    let verdict = if from_page && upgrade {
+        // The gate judges requests. Nothing would judge what an open WebSocket sends.
+        Verdict::Unsupported
+    } else {
+        state
+            .sends
+            .verdict_request(&origin, &req.method, has_body, &path, &header_pairs)
+    };
     // A maintenance build has no claim and cannot request permission to send.
     if state.held.claim.is_nil() && (verdict != Verdict::Read || state.sends.own(&origin)) {
-        return write_error(client, 403, "Forbidden", "read-only build gate").await;
+        return refuse(client, from_page, 403, "Forbidden", "read-only build gate").await;
     }
     let size = if !is_send && verdict == Verdict::Ask {
         Some(outbound::metadata_bytes(&path, &header_pairs))
@@ -862,12 +964,12 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
         Verdict::Act(kind) => {
             act = dispatch::prepare(client, &mut req, &origin, &path, size, kind).await?;
             if act.is_none() {
-                return dispatch::unsupported(client, state, &origin_text, size).await;
+                return dispatch::unsupported(client, from_page, state, &origin_text, size).await;
             }
             None
         }
         Verdict::Unsupported => {
-            return dispatch::unsupported(client, state, &origin_text, size).await;
+            return dispatch::unsupported(client, from_page, state, &origin_text, size).await;
         }
         Verdict::Ask => {
             let answer = state
@@ -886,8 +988,14 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
                         Outcome::Refused,
                         Some("destination not approved"),
                     );
-                    let _ = write_error(client, 403, "Forbidden", "outbound send refused by gate")
-                        .await;
+                    let _ = refuse(
+                        client,
+                        from_page,
+                        403,
+                        "Forbidden",
+                        "outbound send refused by gate",
+                    )
+                    .await;
                     return Ok(());
                 }
             }
@@ -895,7 +1003,12 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
     };
 
     let own = state.sends.own(&origin);
-    let addrs = match state.resolver.resolve(&origin, own).await {
+    // A page's name was resolved and checked when it connected; a second lookup could answer another address.
+    let resolved = match page {
+        Some(addrs) => Ok(addrs),
+        None => state.resolver.resolve(&origin, own).await,
+    };
+    let addrs = match resolved {
         Ok(addrs) => addrs,
         Err(msg) => {
             if audit_outcome.is_some() || act.is_some() {
@@ -918,10 +1031,17 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
             .record(state.held.run, &origin_text, size, outcome, None);
     }
 
-    let tcp = match connect_any(&addrs).await {
+    let tcp = match state.resolver.connect(&addrs).await {
         Ok(s) => s,
         Err(e) => {
-            let _ = write_error(client, 502, "Bad Gateway", &format!("connect failed: {e}")).await;
+            let _ = refuse(
+                client,
+                from_page,
+                502,
+                "Bad Gateway",
+                &format!("connect failed: {e}"),
+            )
+            .await;
             return Ok(());
         }
     };
@@ -932,14 +1052,22 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
     let head = build_upstream_head(&req.method, &path, &origin, &req.headers);
     if origin.https {
         let Ok(sni) = ServerName::try_from(strip_ipv6_brackets(&origin.host).to_owned()) else {
-            let _ = write_error(client, 400, "Bad Request", "invalid TLS server name").await;
+            let _ = refuse(
+                client,
+                from_page,
+                400,
+                "Bad Request",
+                "invalid TLS server name",
+            )
+            .await;
             return Ok(());
         };
         let mut upstream = match state.upstream_tls.connect(sni, tcp).await {
             Ok(tls) => tls,
             Err(e) => {
-                let _ = write_error(
+                let _ = refuse(
                     client,
+                    from_page,
                     502,
                     "Bad Gateway",
                     &format!("upstream TLS failed: {e}"),
@@ -950,7 +1078,14 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
         };
         if let Some(act) = act {
             return act
-                .send(client, &mut upstream, state, &head, &req.body_prefix)
+                .send(
+                    client,
+                    from_page,
+                    &mut upstream,
+                    state,
+                    &head,
+                    &req.body_prefix,
+                )
                 .await;
         }
         relay_exchange(
@@ -1211,6 +1346,8 @@ mod tests {
 
     use super::*;
     use crate::test_support::TempDir;
+
+    pub(super) mod page;
 
     #[derive(Clone)]
     enum CoreMode {
