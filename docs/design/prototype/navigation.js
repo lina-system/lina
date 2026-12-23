@@ -2,7 +2,7 @@ const host = $('#app'),
   stack = [],
   scrollAreas = ['main', '.daily .reader', '.rail', '.digest', '.pins', '.scrollX', '.hints', '.faces']
 let current,
-  shown = null, // the conversation on screen
+  shownKey = null, // the conversation on screen
   depth = 0,
   drag = null,
   under = null
@@ -47,7 +47,7 @@ function parse(route) {
   return { page: p, id, key, sub, pick, route: pick ? base + '/' + pick : base }
 }
 function capture() {
-  if (shown) readingPlace.save(shown, host.querySelector('main'))
+  if (shownKey) readingPlace.save(shownKey, host.querySelector('main'))
   const scroll = {}
   for (const s of scrollAreas) {
     const el = host.querySelector(s)
@@ -65,9 +65,9 @@ function placeScroll(root, key, scroll = {}) {
 }
 function draw(route, state = {}) {
   const key = conversationKey(route),
-    redrawn = route === current && key === shown
+    redrawn = route === current && key === shownKey
   current = route
-  shown = key
+  shownKey = key
   compare = state.compare ?? null
   calculator = !!state.calculator
   more = state.more || ''
