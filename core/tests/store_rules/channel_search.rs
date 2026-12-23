@@ -84,3 +84,52 @@ async fn channel_search_functions_keep_tables_private_and_enforce_scope_and_link
         count_of(&a, "SELECT count(*) FROM memory.search_channels(ARRAY[]::text[], 'sms', NULL, 50)", &[]).await => 0;
     }
 }
+
+#[tokio::test]
+async fn long_messages_are_found_through_their_own_index_without_reading_the_short_ones() {
+    let (db, o) = open_owner("store_rules_channel_long").await;
+    exec(
+        &o,
+        "INSERT INTO memory.channel_accounts (channel, key, name, read_since) VALUES
+            ('talk', 'own', 'Owner', now()), ('talk', 'mira', 'Mira Solen', NULL);
+         INSERT INTO memory.channel_rooms (account_id, key, left_out)
+         SELECT account_id, room, room = 'closed'
+         FROM memory.channel_accounts, unnest(ARRAY['open', 'closed']) AS room WHERE key = 'own';
+         INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+         SELECT r.room_id, m.key, s.account_id, '2026-11-14T08:00:00Z'::timestamptz + m.after * interval '1 second',
+             m.text, false
+         FROM (SELECT 'open', 'short' || n, n, 'note ' || n FROM generate_series(1, 5000) AS n
+               UNION ALL VALUES
+                   ('open', 'at-limit', 6000, repeat('x', 19993) || 'lantern'),
+                   ('open', 'over-limit', 6001, repeat('x', 19994) || 'lantern'),
+                   ('open', 'over-other', 6002, repeat('x', 20001)),
+                   ('closed', 'over-closed', 6003, repeat('x', 19994) || 'lantern')
+              ) AS m (room, key, after, text)
+         JOIN memory.channel_rooms AS r ON r.key = m.room
+         CROSS JOIN memory.channel_accounts AS s WHERE s.key = 'mira';
+         ANALYZE memory.channel_messages;",
+    )
+    .await;
+    let expected = q1::<String>(
+        &o,
+        "SELECT 'chan:' || message_id FROM memory.channel_messages
+         WHERE key IN ('at-limit', 'over-limit') ORDER BY ts",
+        &[],
+    )
+    .await;
+
+    let app = agent(&db, "alpha").await;
+    let found = "SELECT ref FROM memory.search_channels(ARRAY['lantern'], 'talk', NULL, 50)";
+    check! { q1::<String>(&app, found, &[]).await => expected; }
+
+    // The statistics of a backend are its own until they are flushed.
+    exec(&app, "SELECT pg_stat_force_next_flush()").await;
+    check! {
+        count_of(&o, "SELECT count(*) FROM pg_stat_user_indexes
+            WHERE schemaname = 'memory' AND indexrelname = 'channel_messages_long' AND idx_scan > 0", &[]).await => 1;
+    }
+
+    // Another person's session finds none of the owner's messages, long ones included.
+    exec(&app, "SET lina.holder = 'roster:999'").await;
+    check! { q1::<String>(&app, found, &[]).await => Vec::<String>::new(); }
+}
