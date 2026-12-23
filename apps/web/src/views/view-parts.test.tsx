@@ -1,6 +1,6 @@
 // lina#887: how each kind of part looks and behaves, on the synthetic core, for any definition: nothing here names a view.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { SyntheticViews, VIEW_EXAMPLE_DATA, VIEW_EXAMPLES } from "../data/synthetic-views";
 import { VIEW_WORD, W } from "../../../client/src/words";
 import { PLAYER_WORD } from "../../../client/src/views/view-words";
@@ -164,6 +164,24 @@ describe("audio takes", () => {
     await screen.findByTestId("view-player");
     expect(within(part("listen")).queryByRole("list")).toBeNull();
     expect(document.body.textContent).not.toContain("Alpha");
+  });
+
+  test("the end of a take is reached without a seek to its exact length, and Play there starts it over", async () => {
+    render(<AudioTake content="https://core.example/take.wav" name="Take" about={null} />);
+    const audio = document.querySelector("audio")!, play = vi.spyOn(audio, "play").mockResolvedValue();
+    Object.defineProperty(audio, "duration", { value: 2, configurable: true });
+    fireEvent(audio, new Event("loadedmetadata"));
+    fireEvent.input(screen.getByRole("slider"), { target: { value: "2" } });
+    fireEvent(audio, new Event("seeked"));
+    expect(audio.currentTime).toBeGreaterThan(1.9);
+    expect(audio.currentTime).toBeLessThan(2);
+    audio.currentTime -= 0.0001; // a browser may round the place down to a sample
+    fireEvent(audio, new Event("seeked"));
+    expect(screen.getByTestId("view-player-at").textContent).toBe("0:02");
+    expect(screen.getByTestId("view-player-left").textContent).toBe("-0:00");
+    fireEvent.click(screen.getByRole("button", { name: PLAYER_WORD.play }));
+    expect(audio.currentTime).toBe(0);
+    expect(play).toHaveBeenCalledOnce();
   });
 
   test("the player shows what the media element reports, and seeks and changes speed on it", async () => {
