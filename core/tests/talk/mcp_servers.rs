@@ -320,6 +320,12 @@ async fn a_server_taken_off_the_list_is_refused_at_the_next_call_of_a_running_tu
     };
     has! { &answer("before"); "look: before" };
     has! { &answer("after"); "no longer has the MCP server 'fixture'" };
+    let verdicts = db_col::<String>(
+        &db,
+        "SELECT evidence ->> 'rule' FROM permissions.decisions WHERE evidence ->> 'call' = 'after'",
+    )
+    .await;
+    assert_eq!(verdicts, ["policy.block.mcp_removed"]);
     has! { &answer("kept"); "look: kept" };
 }
 
