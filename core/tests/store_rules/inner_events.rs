@@ -766,7 +766,7 @@ async fn the_background_pass_of_the_server_appraises_nothing_yet() {
     let (db, owner) = open_owner("inner_events_not_started").await;
     seed_agent(&owner, "alpha", "Steady helper.").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
-    let now = Utc::now();
+    let now = DateTime::<Utc>::from(std::time::SystemTime::now());
     world_on(&owner, now - TimeDelta::hours(1)).await;
     set_models(&owner).await;
     let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
