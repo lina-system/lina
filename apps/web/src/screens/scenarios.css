@@ -36,7 +36,9 @@
 .scenario-detail .scenario-agent > .mark { width: 36px; height: 36px; font-size: var(--t-body); }
 .scenario-start { margin-top: 20px; border-radius: var(--r-ctl); color: var(--label-2); background: var(--fill); }
 @media (min-width: 900px) {
-  /* One 520 px column under a header that starts at the page edge. The list pane already gives the first part of the top gap. */
-  .split .list-pane > :is(.scenario-catalog, .scenario-detail) { width: 520px; padding: calc(var(--heading-before) - var(--control-gap)) 0 0; }
+  /* The list pane already gives the first part of the top gap. */
+  .split .list-pane > :is(.scenario-catalog, .scenario-detail) { padding-top: calc(var(--heading-before) - var(--control-gap)); }
+  /* Alone on the page: one 520 px column under a header that starts at the page edge. Beside an open item it fills the pane instead. */
+  .split .panes.is-folded > .list-pane > :is(.scenario-catalog, .scenario-detail) { width: 520px; padding-inline: 0; }
   .split .page-header:has(+ .panes.is-folded > .list-pane > :is(.scenario-catalog, .scenario-detail)) { --column-width: 100%; }
 }
