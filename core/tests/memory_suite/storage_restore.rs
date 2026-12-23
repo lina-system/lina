@@ -312,6 +312,15 @@ async fn a_set_that_is_not_what_its_manifest_says_opens_nothing() {
     );
     let (whole, kept) = (read_json(&manifest), read_json(&list));
     let write = |path: &Path, json: &Value| fs::write(path, json.to_string()).unwrap();
+    // The payload of the path through a link is in the set, so only the path speaks against it.
+    let outside = r.dir.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(r.set().join("files/out")).unwrap();
+    fs::copy(
+        r.set().join("files/env"),
+        r.set().join("files/out/escaped.txt"),
+    )
+    .unwrap();
     type Edit = fn(&mut Value);
     let edits: [(&str, Edit, &str); 8] = [
         (
@@ -352,20 +361,21 @@ async fn a_set_that_is_not_what_its_manifest_says_opens_nothing() {
             "db.dump of the set is damaged",
         ),
         (
-            "a path out of its place",
-            |m| m["files"][0]["path"] = "../../../escaped.txt".into(),
-            "would be written outside its place",
-        ),
-        (
             "a path through a link",
             |m| {
                 let files = m["files"].as_array_mut().unwrap();
-                let link = serde_json::json!({"path": "out", "mode": 511, "link": "/tmp"});
+                let link =
+                    serde_json::json!({"path": "out", "mode": 511, "link": "../../../outside"});
                 let mut file = files[0].clone();
                 file["path"] = "out/escaped.txt".into();
                 files.extend([link, file]);
             },
             "out/escaped.txt would be written outside its place",
+        ),
+        (
+            "a path out of its place",
+            |m| m["files"][0]["path"] = "../../../escaped.txt".into(),
+            "would be written outside its place",
         ),
         (
             "a repository out of its place",
@@ -380,6 +390,7 @@ async fn a_set_that_is_not_what_its_manifest_says_opens_nothing() {
         let said = cli_err(&r.restore());
         ok! { said.contains(refusal) && !r.opened().await, "{what}: {said}" };
     }
+    ok! { !outside.join("escaped.txt").exists() };
     write(&manifest, &whole);
     let mut other = kept.clone();
     other["installation"] = Uuid::new_v4().to_string().into();
