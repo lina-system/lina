@@ -6,6 +6,8 @@ mod agent_consult;
 mod agent_delivery;
 #[path = "support/exchange.rs"]
 mod exchange;
+#[path = "support/intake_measure.rs"]
+mod intake_measure;
 #[allow(dead_code)]
 mod support;
 
@@ -22,6 +24,8 @@ use lina_core::intake::{
 use lina_core::nodes::{MachineId, Os};
 use lina_core::store::{AgentId, Store};
 use lina_core::talk::{self, Notice};
+
+use intake_measure::{Against, measure};
 
 async fn setup_agents(db: &support::Database, agents: &[&str]) -> Store {
     for agent in agents {
@@ -3395,6 +3399,7 @@ async fn model_attach_goal_without_valid_open_target_falls_back_to_pass() {
         model: Some("test-model".into()),
         ..IntakeConfig::default()
     };
+    measure(&db, Source::Owner, "test-model", Against::Win).await;
 
     // Seed one goal and stop it so we can verify non-open goal IDs are rejected too.
     let open_mock = lina_mock_magpie::Magpie::start(vec![lina_mock_magpie::Reply::Stream(
@@ -3493,6 +3498,7 @@ async fn model_attach_goal_with_valid_open_target_attaches_and_delivers() {
         model: Some("test-model".into()),
         ..IntakeConfig::default()
     };
+    measure(&db, Source::Owner, "test-model", Against::Win).await;
 
     let open_mock = lina_mock_magpie::Magpie::start(vec![lina_mock_magpie::Reply::Stream(
         vec![r#"{"route":"new_goal","kind":"ops","size":"S","reason":"budget work"}"#.into()],
@@ -3970,4 +3976,67 @@ async fn routine_proposal_accept_at_routine_limit_refuses_and_keeps_card_open() 
         .unwrap();
     assert_eq!(idea_state_after, "accepted");
     assert_eq!(deploy_routines, 1);
+}
+
+#[tokio::test]
+async fn a_passing_result_opens_the_classifier_to_its_own_source_candidate_and_effort_alone() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha", "beta", "operations"]).await;
+    let mock = lina_mock_magpie::Magpie::answering(|_| {
+        lina_mock_magpie::Reply::Stream(
+            vec![r#"{"route":"idea","reason":"a thought"}"#.into()],
+            None,
+        )
+    });
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "test-key").unwrap();
+    let candidate = |model: &str, effort: &str| IntakeConfig {
+        model_enabled: true,
+        model: Some(model.into()),
+        reasoning_effort: effort.into(),
+        ..IntakeConfig::default()
+    };
+    // The classifier calls one unmatched message makes, and who decided it.
+    let send = async |source: Source, config: &IntakeConfig| {
+        let before = mock.requests().len();
+        let key = uuid::Uuid::new_v4().to_string();
+        let mut request = owner_req(&key, "alpha", "The quarterly figures look different");
+        if source == Source::Agent {
+            request.source = source;
+            request.sender = "beta".into();
+        }
+        let decision = intake::receive_with_model(&store, &request, config, Some(&gateway))
+            .await
+            .unwrap();
+        (mock.requests().len() - before, decision.decided_by)
+    };
+    let unplaced = (0, "rule:no_model_pass".to_owned());
+    let low = candidate("candidate-a", "low");
+
+    assert_eq!(send(Source::Owner, &low).await, unplaced, "unmeasured");
+    for against in [Against::Tie, Against::Loss] {
+        measure(&db, Source::Owner, "candidate-a", against).await;
+        assert_eq!(send(Source::Owner, &low).await, unplaced, "{against:?}");
+    }
+    let todo = owner_req("todo", "alpha", "Remind me to renew the parking pass");
+    let ruled = intake::receive_with_model(&store, &todo, &low, Some(&gateway))
+        .await
+        .unwrap();
+    assert_eq!(ruled.decided_by, "rule:owner_todo");
+
+    measure(&db, Source::Owner, "candidate-a", Against::Win).await;
+    let classified = (1, "model:candidate-a".to_owned());
+    assert_eq!(send(Source::Owner, &low).await, classified);
+    assert_eq!(send(Source::Agent, &low).await, unplaced, "other source");
+    for other in [
+        candidate("candidate-b", "low"),
+        candidate("candidate-a", "high"),
+    ] {
+        assert_eq!(send(Source::Owner, &other).await, unplaced, "{other:?}");
+    }
+    measure(&db, Source::Agent, "candidate-a", Against::Win).await;
+    assert_eq!(send(Source::Agent, &low).await, classified);
+
+    measure(&db, Source::Owner, "candidate-a", Against::Loss).await;
+    assert_eq!(send(Source::Owner, &low).await, unplaced, "measured again");
+    assert_eq!(send(Source::Agent, &low).await, classified);
 }

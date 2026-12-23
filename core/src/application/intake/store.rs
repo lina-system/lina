@@ -7,6 +7,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::eval::CountScore;
 use super::exchange::Exchange;
 use super::model::OpenGoalCandidate;
 use super::rules::{
@@ -802,6 +803,52 @@ pub(crate) async fn choose_placement(
         return Ok((format!("slot:{name}"), Some(node_id)));
     }
     Ok(("queue:all_devices".to_owned(), None))
+}
+
+/// Replaces the recorded result of one source and candidate with the owner's connection.
+pub(super) async fn record_model_result(
+    tx: &tokio_postgres::Transaction<'_>,
+    source: &str,
+    model: &str,
+    effort: &str,
+    model_score: &CountScore,
+    rules_score: &CountScore,
+) -> Result<(), tokio_postgres::Error> {
+    tx.execute(
+        "INSERT INTO public.intake_model_results
+             (source, model, reasoning_effort, model_correct, rules_correct, total)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (source, model, reasoning_effort) DO UPDATE
+         SET model_correct = EXCLUDED.model_correct, rules_correct = EXCLUDED.rules_correct,
+             total = EXCLUDED.total, recorded_at = now()",
+        &[
+            &source,
+            &model,
+            &effort,
+            &(model_score.correct as i64),
+            &(rules_score.correct as i64),
+            &(model_score.total as i64),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn model_beat_rules(
+    tx: &Transaction<'_>,
+    source: Source,
+    model: &str,
+    effort: &str,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT FROM public.intake_model_results
+             WHERE source = $1 AND model = $2 AND reasoning_effort = $3
+               AND model_correct > rules_correct)",
+            &[&source.as_str(), &model, &effort],
+        )
+        .await?
+        .get(0))
 }
 
 pub(crate) async fn list_decisions(

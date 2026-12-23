@@ -82,6 +82,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core goal receipt <goal-id>
        lina-core intake file <agent> [--source owner|agent|outside] [--from-conversation <uuid>] [--key <request-key>] [--sender <sender>] [--text <text>] [--file <path>] [--thread <thread-key>] [--reply-to <uuid>] [--channel <channel>] [--when <rfc3339>] [--source-id <id>]
        lina-core intake eval --sample <file> [--model <name>]... [--reasoning-effort <effort>] [--config <file>] [--output <dir>] [--agent <id>]
+       lina-core intake record <report.json>
        lina-core consult open <specialist> --sender <asker> --from-conversation <uuid> --thread <key> --question <text> --criterion <text> --stop <text> [--key <request-key>] [--reason self_verifiable|different_evidence|specialist_expertise|independent_check|shared_constraint] [--sources <json file>] [--deadline-secs <epoch>]
        lina-core consult revise <consultation-id> --expected-revision <n> --question <text> --criterion <text> --stop <text> [--key <request-key>] [--sources <json file>] [--deadline-secs <epoch>]
        lina-core consult follow-up <consultation-id> --sender <agent> --from-conversation <uuid> --text <text> [--key <request-key>]
@@ -1882,6 +1883,15 @@ async fn intake_eval(flags: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+async fn intake_record(report: &Path) -> Result<(), Error> {
+    use lina_core::intake::eval;
+
+    let report = eval::load_report(report).map_err(|e| Error::Storage(e.to_string()))?;
+    eval::record(&mut owner_client().await?, &report)
+        .await
+        .map_err(|e| Error::Storage(e.to_string()))
+}
+
 async fn turn_failure(client: &Client, id: &str) -> Result<(), Error> {
     let missing = || Error::NoFailedTurn(id.to_owned());
     let turn = Uuid::parse_str(id).map_err(|_| missing())?;
@@ -1998,6 +2008,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["intake", "file", agent, flags @ ..] => intake_file(agent, flags).await,
         ["intake", "status", flags @ ..] => intake_status(flags).await,
         ["intake", "eval", flags @ ..] => intake_eval(flags).await,
+        ["intake", "record", report] => intake_record(Path::new(report)).await,
         ["consult", "open", specialist, flags @ ..] => consult_open(specialist, flags).await,
         ["consult", "revise", id, flags @ ..] => consult_revise(id, flags).await,
         ["consult", "follow-up", id, flags @ ..] => consult_follow_up(id, flags).await,

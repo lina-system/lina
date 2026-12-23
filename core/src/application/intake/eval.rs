@@ -17,12 +17,14 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::model::{self, ClassifyInput, OpenGoalCandidate};
 use super::rules::{
     self, ExplicitTarget, IntakeConfig, OutsideNotice, Route, RuleOutcome, Source, WorkSize,
 };
+use super::store;
 use crate::model::Magpie;
 use crate::store::AgentId;
 
@@ -181,6 +183,16 @@ pub enum EvalError {
     Sample { line: usize, message: String },
     #[error("could not serialize report: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("invalid report {path}: {source}")]
+    Report {
+        path: String,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("the report compares no model with the rules")]
+    NoCandidate,
+    #[error(transparent)]
+    Postgres(#[from] tokio_postgres::Error),
 }
 
 /// Load and validate a JSONL sample file from disk.
@@ -1220,5 +1232,52 @@ pub fn write_outputs(output_dir: &Path, output: &EvalOutput) -> Result<(), EvalE
         path: cases_path.display().to_string(),
         source,
     })?;
+    Ok(())
+}
+
+/// Read a `report.json` that [`write_outputs`] wrote.
+pub fn load_report(path: &Path) -> Result<EvalReport, EvalError> {
+    let raw = fs::read_to_string(path).map_err(|source| EvalError::Read {
+        path: path.display().to_string(),
+        source,
+    })?;
+    serde_json::from_str(&raw).map_err(|source| EvalError::Report {
+        path: path.display().to_string(),
+        source,
+    })
+}
+
+/// Record how each candidate did against the rules on each source the sample measured, for live intake
+/// to read (lina#1247). Only the `pipeline:` score counts, since live intake also runs the rules first.
+pub async fn record(client: &mut Client, report: &EvalReport) -> Result<(), EvalError> {
+    let rules = report
+        .deciders
+        .iter()
+        .find(|d| d.name == "rules")
+        .ok_or(EvalError::NoCandidate)?;
+    let candidates: Vec<(&str, &DeciderReport)> = report
+        .deciders
+        .iter()
+        .filter_map(|d| Some((d.name.strip_prefix("pipeline:")?, d)))
+        .collect();
+    if candidates.is_empty() {
+        return Err(EvalError::NoCandidate);
+    }
+    let tx = client.transaction().await?;
+    for (model, candidate) in candidates {
+        for (source, score) in candidate.by_source.iter().filter(|(_, s)| s.total > 0) {
+            let rules_score = rules.by_source.get(source).ok_or(EvalError::NoCandidate)?;
+            store::record_model_result(
+                &tx,
+                source,
+                model,
+                &report.reasoning_effort,
+                score,
+                rules_score,
+            )
+            .await?;
+        }
+    }
+    tx.commit().await?;
     Ok(())
 }
