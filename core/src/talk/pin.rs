@@ -21,6 +21,8 @@ const PIN: &str =
      WHERE conversation_id = $1";
 const WARM: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $1
      AND (state = 'running' OR ended_at > now() - make_interval(secs => $2)))";
+const LATEST: &str =
+    "SELECT turn_id FROM talk.turns WHERE conversation_id = $1 ORDER BY seq DESC LIMIT 1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Pin {
@@ -136,7 +138,12 @@ pub(crate) async fn switch(
             old.model, old.effort, new.model, new.effort
         );
         let side = |pin: &Pin| json!({"model": pin.model, "reasoning_effort": pin.effort});
-        let native = json!({"model_switch": {"from": side(&old), "to": side(&new), "by": by}});
+        let mut native = json!({"model_switch": {"from": side(&old), "to": side(&new), "by": by}});
+        // The history places a turnless row after the last reply, so a turn that failed without one would sort after
+        // the switch that followed it.
+        if let Some(latest) = tx.query_opt(LATEST, &[&conversation]).await? {
+            native["asked_in"] = json!(latest.get::<_, Uuid>(0));
+        }
         let uid = format!("core:model-switch:{}", Uuid::new_v4().simple());
         point::core_note(tx, id, conversation, &uid, &line, native).await?;
     }

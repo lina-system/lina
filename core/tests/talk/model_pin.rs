@@ -232,5 +232,16 @@ async fn a_reset_wake_answers_on_the_chats_model() {
         assert_eq!(asked(&m), [pair("test-model", "medium"), want]);
         let shown = hist(&core).await;
         assert_eq!(shown["messages"][0]["state"], "complete");
+        let said: Vec<&str> = arr(&shown["messages"])[1..]
+            .iter()
+            .map(|m| vs(m, "content"))
+            .collect();
+        let notice = "This conversation switched from test-model (medium) to model-b (high).";
+        let order = if switch {
+            vec![notice, "The express."]
+        } else {
+            vec!["The express."]
+        };
+        assert_eq!(said, order);
     }
 }
