@@ -77,7 +77,8 @@ test("search groups and long titles clear the header and use the full row", asyn
 test("secondary headers start with Back before the title across widths", async ({ page }) => {
   for (const width of page.viewportSize()!.width === 390 ? [390] : [768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 844 });
-    for (const route of ["nodes", "settings/device", "scenarios", "settings", "settings/agents", "todos", "desk/inbox/quote.pdf"]) {
+    // On a phone to-dos are a tab, which has no Back.
+    for (const route of ["nodes", "settings/device", "scenarios", "settings", "settings/agents", ...(width === 390 ? [] : ["todos"]), "desk/inbox/quote.pdf"]) {
       await gotoSynthetic(page, `#/${route}`, `&width=${width}`);
       const head = page.locator(".navbar, .toolbar").first();
       await expect(head.getByTestId("screen-title")).toBeVisible();
@@ -317,7 +318,7 @@ test("pushed screens put one title beside Back and keep frame targets tappable",
   const pin = page.locator(".desk-pin").first();
   await expect(pin).toBeVisible();
   expect.soft(await pin.evaluate(el => Math.min(el.clientHeight, el.clientWidth))).toBeGreaterThanOrEqual(44);
-  for (const route of ["desk/inbox/quote.pdf", "settings", "settings/alerts", "nodes", "scenarios", "todos", "talk/ag-1/me"]) {
+  for (const route of ["desk/inbox/quote.pdf", "settings", "settings/alerts", "nodes", "scenarios", "talk/ag-1/me"]) {
     await gotoSynthetic(page, `#/${route}`);
     const head = page.locator(".navbar:visible").first();
     await expect(head.getByRole("heading"), route).toHaveCount(1);

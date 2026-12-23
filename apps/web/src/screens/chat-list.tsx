@@ -211,7 +211,7 @@ export function AppSidebar({ rail: wide = true, action = <SearchButton /> }: { r
           <button type="button" title={W.settings} aria-label={W.settings} data-testid="nav-preferences" aria-current={inSettings && page !== "search" ? "page" : undefined} onClick={() => selectTab("settings", href({ name: "settings" }))}><GearIcon /></button>
         </>}<button type="button" title={wide ? label : undefined} aria-label={waits ? label + " " + count : label} data-testid={"nav-" + id} aria-current={shown === id && page !== "search" && !(wide && id === "settings" && inSettings) ? "page" : undefined}
           onPointerDown={() => { cancel(); if (id !== "todos") hold.current = window.setTimeout(() => { if (recentFor(id).length) setRecent(id); }, 500); }}
-          onPointerLeave={cancel} onPointerCancel={cancel} onPointerUp={cancel} onClick={open}><Icon />{!wide && <span>{label}</span>}{waits && <i class="tab-dot" data-testid="todos-dot" aria-hidden="true" />}</button></Fragment>;
+          onPointerLeave={cancel} onPointerCancel={cancel} onPointerUp={cancel} onClick={open}><Icon />{!wide && <span>{label}</span>}{waits && shown !== id && <i class="tab-dot" data-testid="todos-dot" aria-hidden="true" />}</button></Fragment>;
       })}
     </div>
     {recent && <section class="recent-tabs" aria-label={W.recentScreens}>

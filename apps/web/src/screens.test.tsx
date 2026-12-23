@@ -105,7 +105,7 @@ test("Home keeps the chat link for an agent with no goals and a separate persona
     await v.findByTestId("todo-quick-add");
     if (!wide) {
       expect(v.queryByTestId("goal-list")).toBeNull();
-      fireEvent.click(v.getByTestId("back"));
+      fireEvent.click(v.getByTestId("nav-home"));
       await v.findByTestId("goal-list");
     }
     list = within(v.getByTestId("goal-list"));
@@ -192,9 +192,9 @@ describe("freshness, navigation, split view & retired addresses", () => {
     expect(v.getByTestId("freshness-line").textContent).toBe("");
   });
 
-  test("phone back button, folded wide split view, and retired addresses across widths", async () => {
+  test("phone to-dos tab, folded wide split view, and retired addresses across widths", async () => {
     const vPhone = await open("#/todos", { wide: false });
-    expect([vPhone.getByTestId("screen-title").textContent, vPhone.getByTestId("back").textContent]).toEqual(["내 할 일", "홈"]);
+    expect([vPhone.getByTestId("screen-title").textContent, vPhone.queryByTestId("back"), vPhone.getByTestId("nav-todos").getAttribute("aria-current")]).toEqual(["내 할 일", null, "page"]);
     expect(vPhone.getByTestId("screen-todos")).toBeTruthy();
     vPhone.unmount();
 

@@ -226,8 +226,8 @@
 .stack .thread-keeper .mark { width: 28px; height: 28px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
 
 
-/* To-dos wait: a dot at the icon's top corner. The number is in the button's name. */
-.tab-dot { position: absolute; top: calc(50% - var(--bar-icon) / 2 - 10px); left: calc(50% + var(--bar-icon) / 2 + 2px); width: 6px; height: 6px; border-radius: var(--r-round); background: var(--accent); }
+/* To-dos wait: a dot at the icon's top corner, drawn as a border so forced colours keep it. The number is in the button's name. */
+.tab-dot { position: absolute; top: calc(50% - var(--bar-icon) / 2 - 10px); left: calc(50% + var(--bar-icon) / 2 + 2px); border: 3px solid var(--accent); border-radius: var(--r-round); }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .app-sidebar[data-mode=bar] :is(.destinations, .open-search) { background: var(--bg); }
 }

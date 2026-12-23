@@ -76,6 +76,7 @@ test("compact phone tabs keep breathing room around the icon and the to-dos dot"
   await gotoSynthetic(page, "#/feed", fixture);
   await page.locator(".feed-scroll").evaluate(el => { el.scrollTop = el.scrollHeight; });
   await expect(page.getByTestId("sidebar")).toHaveAttribute("data-shrunk", "");
+  await settledAnimations(page);
   const feed = page.getByTestId("nav-feed");
   const pill = (await feed.boundingBox())!, dot = (await page.getByTestId("todos-dot").boundingBox())!, todos = (await page.getByTestId("nav-todos").boundingBox())!;
   expect.soft(todos.x + todos.width - dot.x - dot.width).toBeGreaterThanOrEqual(8);
