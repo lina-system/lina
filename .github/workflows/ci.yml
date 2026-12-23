@@ -256,13 +256,7 @@ jobs:
         if: strategy.job-index == 1
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Install the test partitioner
-        run: &nextest |
-          name=cargo-nextest-0.9.154
-          url="https://github.com/nextest-rs/nextest/releases/download/$name/$name-x86_64-unknown-linux-gnu.tar.gz"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/nextest.tar.gz" "$url"
-          echo "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31  $RUNNER_TEMP/nextest.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$RUNNER_TEMP" cargo-nextest
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+        uses: ./.github/actions/test-partitioner
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
       - name: Get the core tests' Postgres image
@@ -423,7 +417,7 @@ jobs:
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
       - name: Install the test partitioner
-        run: *nextest
+        uses: ./.github/actions/test-partitioner
       - name: Run the goal, voice, to-do and API contract tests
         env:
           TEST_PARTITION: ${{ matrix.partition }}
@@ -680,10 +674,15 @@ jobs:
       - name: Self-tests
         run: npm test
 
-  rust-macos:
-    # Required check: the core's Rust tests on macOS. Runs every night on the trunk and on a manual run,
+  rust_macos_shard:
+    # The core's Rust tests on macOS. Runs every night on the trunk and on a manual run,
     # on repair pull requests and on queue entries when the macos lane is on or detect failed.
-    name: Rust tests (macOS)
+    name: macOS workspace (${{ matrix.partition }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each part takes one of the few macOS runners.
+        partition: ["hash:1/2", "hash:2/2"]
     needs: detect
     if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
@@ -702,6 +701,9 @@ jobs:
           shared-key: rust-macos
           # A push to the trunk runs no macOS job (lina#2003): its nightly run saves this cache instead.
           save-if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
+
+      - name: Install the test partitioner
+        uses: ./.github/actions/test-partitioner
 
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
@@ -726,10 +728,26 @@ jobs:
       - name: Run the core's Rust tests
         # No locale, as a background service has none. The helper sets its own (#1508).
         timeout-minutes: 35
+        env:
+          TEST_PARTITION: ${{ matrix.partition }}
         run: |
-          cargo build --locked --bin lina-node --features lina-node/test-tools --bin lina-telegram
+          # One call, so the node and bridge the tests start share lina-core with the tests: their own build compiles it again.
+          cargo build --locked --workspace --bins --tests --features lina-node/test-tools
           env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE -u LC_NUMERIC -u LC_TIME -u LC_MONETARY -u LC_MESSAGES \
             python3 scripts/ci/cargo_test_parallel.py --jobs 2 --workspace --features lina-node/test-tools
+
+  rust-macos:
+    name: Rust tests (macOS)
+    needs: [detect, rust_macos_shard]
+    if: ${{ always() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require all macOS partitions
+        if: always()
+        env:
+          RESULT: ${{ needs.rust_macos_shard.result }}
+        run: test "$RESULT" = success
 
   helper-macos:
     # Required check. LINA Helper (services/helper/macos): Swift tests, the unlock package's native checks
