@@ -71,9 +71,9 @@ Open the sign-in link on the device that started the flow. The page refuses any 
 
 ### Sign-in link in chat
 
-With `--public-url` set, the message that follows an approved [connection request](#connect-in-chat) carries a link, `<origin>/oauth/sign-in/<registration>`. Open it on any owner device, such as a phone. The core starts a sign-in for that device and sends its browser to the provider, which returns to the [callback page](#callback-page). The link holds no credential. It refuses other devices, a removed connection and a server that is no longer on the agent's list. If you refuse the sign-in or it expires, open the link again.
+With `--public-url` set, the core hands the agent a link after you approve a [connection request](#connect-in-chat), and the agent gives it to you in its reply. If the reply has no link, ask the agent for it. A connection approved without the flag gets no link, so sign in from Settings. The address is `<origin>/oauth/sign-in/<registration>`. Open it on any owner device, such as a phone. The core starts a sign-in for that device and sends its browser to the provider, which returns to the [callback page](#callback-page). The link holds no credential. It refuses other devices, a removed connection and a server that is no longer on the agent's list. If you refuse the sign-in or it expires, open the link again.
 
-Each agent signs in separately, even to an account another agent already uses.
+A connection made in chat belongs to one agent. To use one account from several agents, [configure the server](#configure-a-connection) in `mcp.json`. Each agent then signs in separately.
 
 ### Flow API
 

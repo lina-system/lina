@@ -534,12 +534,25 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
         says("Waiting."),
         says("New registration."),
     ]);
-    let m = Magpie::start_with_background(replies, |req| {
+    let background = |req: &Request| {
         source_facts(req).or_else(|| {
             sys(req)
                 .contains("explicit atomic facts")
                 .then(|| says(r#"{"conclusions":[]}"#))
         })
+    };
+    let mut replies = std::collections::VecDeque::from(replies);
+    let m = Magpie::answering_with_background(background, move |req| {
+        let scripted = replies
+            .pop_front()
+            .unwrap_or_else(|| Reply::Status(500, "no scripted reply left".into()));
+        // An agent that is handed a sign-in link repeats what it was told.
+        let told = arr(&req.body["messages"])
+            .iter()
+            .rfind(|msg| msg["role"] == "user")
+            .map(text_of)
+            .filter(|text| text.contains("/oauth/sign-in/"));
+        told.map_or(scripted, |text| says(&text))
     });
     let (owner_dsn, mut lost) = if matches!(
         reply,
@@ -870,13 +883,20 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             assert!(answer().await.unwrap().status().is_success());
             ended_turns(&db, turns).await;
             check_result(&approved, true).await;
-            let input: String = db_one(
-                &db,
-                &format!("SELECT native #>> '{{input,parts,0,text}}' FROM talk.messages WHERE native->>'answers'='{approved}' AND speaker='owner'"),
-            )
-            .await;
-            let link = format!("/oauth/sign-in/{approved}");
-            assert!(input.ends_with(&format!(" {PUBLIC}{link}")), "{input}");
+            // The owner reads the agent's reply, where the app makes a link only from `[label](address)`.
+            let talk = hist(&core).await;
+            let reply = arr(&talk["messages"])
+                .iter()
+                .rfind(|msg| msg["role"] == "assistant")
+                .map(|msg| vs(msg, "content"))
+                .unwrap();
+            let link = reply
+                .split_once(&format!("]({PUBLIC}"))
+                .and_then(|(_, rest)| rest.split_once(')'))
+                .unwrap_or_else(|| panic!("no finished link in the reply: {reply}"))
+                .0
+                .to_owned();
+            assert_eq!(link, format!("/oauth/sign-in/{approved}"));
             // The approval came from `phone`; the owner's other device opens the link.
             let sign_in = async || {
                 let sent = open_page(&core, &link, OTHER_ADDRESS).await;
@@ -936,8 +956,15 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 refused(&link, OTHER_ADDRESS).await,
                 (400, "unknown_route".into())
             );
+            // A removed connection stays refused when its name is back on the list, as after a new connection.
+            db_batch(&db, &format!("UPDATE world.agents SET mcp_servers='{{fixture}}' WHERE agent_id='alpha';
+                UPDATE permissions.mcp_registrations SET revoked_at=clock_timestamp() WHERE registration_id='{approved}'")).await;
+            assert_eq!(
+                refused(&link, OTHER_ADDRESS).await,
+                (404, "unknown_connection".into())
+            );
             let sent = m.requests().iter().map(|r| r.body.to_string()).collect::<String>();
-            let shown = sent + &core.stderr().join("\n");
+            let shown = sent + &core.stderr().join("\n") + &hist(&core).await.to_string();
             for secret in ["fixture-grant-16", "sample-code-16", &state] {
                 assert!(!shown.contains(secret), "{secret}");
             }
