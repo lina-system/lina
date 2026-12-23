@@ -44,7 +44,7 @@ function pictureScreen({ id, at }) {
     save = (cls, mark = '') => file.src ? `<a class="${cls}" href="${demoAsset(file.src)}" download="${esc(file.name)}">${mark}파일 받기</a>` : ''
   const head = mobile.matches
     ? `<header class="pictureHead">${btn('back', icon('back'), 'square', '뒤로')}<div class="grow">${about}${title}</div>${save('pictureSave')}</header>`
-    : `<header class="deskFileHead">${about}${title}<small class="deskMeta">${file.src ? `${file.size} KB · PNG` : '찾을 수 없음'}</small><div class="actions">${save('', icon('download'))}</div>${btn('back', icon('close'), 'square', '닫기')}</header>`
+    : `<header class="deskFileHead">${about}${title}<small class="deskMeta">${file.src ? `${file.size} KB · PNG` : '찾을 수 없음'}</small><div class="actions">${save('', icon('download')) || `<button type="button" disabled>${icon('download')}파일 받기</button>`}</div>${btn('back', icon('close'), 'square', '닫기')}</header>`
   return `<section class="workspace">${head}<main class="pictureMain"><div class="pictureStage" tabindex="-1" role="group" aria-label="${esc(file.name)}"><div class="pictureBar"><b>${at + 1} / ${pictures.length}</b><span class="cut">${esc(file.name)}</span></div><div class="pictureView">${step(at - 1, 'back', '이전 그림')}<div class="picturePaper">${file.src ? pictureOf(file, file.name) : lost}</div>${step(at + 1, 'next', '다음 그림')}</div><div class="pictureStrip">${pictures.map((f, i) => `<button type="button" data-do="picture:${i}" aria-label="${esc(f.name)}" ${i === at ? 'aria-current="true"' : ''}>${pictureOf(f)}</button>`).join('')}</div></div></main></section>`
 }
 // The cards in an agent's conversation that open its reports and its runs' pictures.

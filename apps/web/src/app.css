@@ -537,7 +537,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 /* Pictures on a dark stage, in both schemes, so the picture and not the app sets the contrast: a run's pictures in
    their own screen, and a report's over the whole window. */
 .run-pictures { container-type: inline-size; max-width: 800px; }
-.run-pictures:focus-visible { outline: none; }
+.run-pictures:focus-visible { outline: none; box-shadow: none; }
 .picture-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--gap); margin-bottom: var(--inset); }
 .desk-file .picture-head > .detail-head { flex: 1; min-width: 0; margin: 0; }
 .desk-file .picture-head .file-path { margin: 0; }
