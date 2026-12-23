@@ -5,7 +5,7 @@ import { KoreanInput } from "../korean-input";
 import { WORK_ONLY } from "../mode";
 import { firstChat, sidebarAgents } from "../../../client/src/model";
 import { useWorkSearch, WorkResults } from "./work-search";
-import { activeTab, back, currentPath, homeList, href, linkClick, navigate, openPage, parse, recentFor, selectTab, type Destination, type Route } from "../router";
+import { activeTab, back, currentPath, homeList, href, linkClick, navigate, openPage, parse, recentFor, selectTab, tabStart, type Destination, type Route } from "../router";
 import { containsText } from "../../../client/src/text-match";
 import { dateClock } from "../../../client/src/time";
 import { BackIcon, ChatIcon, DockIcon, DoneIcon, GearIcon, SearchIcon } from "../ui/icons";
@@ -201,7 +201,7 @@ export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
         <button type="button" title={W.settings} aria-label={W.settings} data-testid="nav-preferences" aria-current={inSettings && page !== "search" ? "page" : undefined} onClick={() => selectTab("settings", href({ name: "settings" }))}><GearIcon /></button>
       </>}<button type="button" title={wide ? label : undefined} aria-label={label} data-testid={`nav-${id}`} aria-current={active === id && page !== "search" && !(wide && id === "settings" && inSettings) ? "page" : undefined} onPointerDown={() => { cancel(); hold.current = window.setTimeout(() => { if (recentFor(id).length) setRecent(id); }, 500); }}
         onPointerLeave={cancel} onPointerCancel={cancel} onPointerUp={cancel}
-        onClick={() => { if (!recent) selectTab(id); }}><Icon />{!wide && <span>{label}</span>}{id === "home" && count > 0 && <small class="tab-badge" data-testid="home-count">{count}</small>}</button></Fragment>)}
+        onClick={() => { if (!recent) selectTab(id, wide && id === "settings" && tabStart(id) === href({ name: "settings" }) ? href({ name: "setting", page: "me" }) : undefined); }}><Icon />{!wide && <span>{label}</span>}{id === "home" && count > 0 && <small class="tab-badge" data-testid="home-count">{count}</small>}</button></Fragment>)}
     </div>
     {recent && <section class="recent-tabs" aria-label={W.recentScreens}>
       {recentFor(recent).map(hash => <a key={hash} href={hash} onClick={e => { linkClick(e, recent); setRecent(null); }}>{name(hash)}</a>)}

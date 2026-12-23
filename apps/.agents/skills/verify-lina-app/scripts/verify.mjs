@@ -1189,7 +1189,7 @@ const drivers = {
       check((await clear()) >= 0, "open, the last message is under the status line");
       return seen.join(", ") + "; start " + JSON.stringify(start);
     });
-    await step(wide ? "beside the chat at 1280, a page at 900 wide" : "full-screen page and return to chat", async () => {
+    await step(wide ? "beside the chat at 1280 and 900, a page once the list is unfolded" : "full-screen page and return to chat", async () => {
       await openChat();
       await panel().click();
       await side().waitFor();
@@ -1197,10 +1197,13 @@ const drivers = {
         check((await side().getAttribute("data-form")) === "aside", "the form is " + (await side().getAttribute("data-form")));
         const size = page.viewportSize();
         await page.setViewportSize({ width: 900, height: size.height });
+        await page.getByTestId("goal-strip").waitFor();
+        check((await side().getAttribute("data-form")) === "aside", "no room beside the folded list at 900");
+        await page.getByTestId("toggle-goals").click();
         await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form") === "page");
         await page.setViewportSize(size);
         await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form") === "aside");
-        return "aside, page at 900, aside again";
+        return "aside at 1280 and 900, page beside the unfolded list, aside again";
       }
       await finishAnimations(side());
       const box = await side().boundingBox(), { width, height } = page.viewportSize();
@@ -1655,11 +1658,11 @@ const drivers = {
 
   async "phone-nav"(page, step) {
     const wide = page.viewportSize().width >= 900;
-    await step("Home and the same four destinations", async () => {
+    await step("Home and the same destinations", async () => {
       await openApp(page, "#/talk");
       const tabs = page.getByTestId(wide ? "rail" : "tab-bar");
       await tabs.waitFor();
-      check(await tabs.locator("button").count() === 4, "missing destinations");
+      check(await tabs.locator("button").count() === (wide ? 6 : 4), "missing destinations");
       check(!await page.locator(".menu-button, .navbar .back").count(), "extra root control");
       check(await page.getByTestId("agent-talk").count() === Number(wide), "wrong chat visibility");
       const tasks = page.getByTestId("home-todos");
@@ -2575,9 +2578,11 @@ const drivers = {
         const narrowed = await page.getByTestId("side-resize").evaluate((element) => ({ now: Number(element.getAttribute("aria-valuenow")), max: Number(element.getAttribute("aria-valuemax")) }));
         const narrowChat = await page.getByTestId("agent-talk").boundingBox();
         check(narrowed.now === narrowed.max && narrowChat.width >= 360, "at 1100 " + JSON.stringify(narrowed) + ", chat " + narrowChat.width + " px");
-        // At 1000 the desktop stays wide but the chat and inspector no longer fit side by side.
+        // At 1000 the goal list folds for the inspector. Unfolded by hand, it leaves the two no room side by side.
         const frame = page.getByTestId("side-panel");
         const asPage = async () => {
+          await page.getByTestId("goal-strip").waitFor();
+          await page.getByTestId("toggle-goals").click();
           await frame.and(page.locator('[data-form="page"]')).waitFor();
           await finishAnimations(frame);
           const look = await frame.evaluate((panel) => {
@@ -2600,10 +2605,11 @@ const drivers = {
         await page.getByTestId("report-card").first().click();
         await asPage();
         await page.setViewportSize({ width: 1010, height: size.height });
+        await page.getByTestId("toggle-goals").click();
         await page.getByTestId("side-resize").waitFor();
         const narrowest = await page.getByTestId("side-resize").evaluate((element) => Number(element.getAttribute("aria-valuenow")));
         const chat1010 = await page.getByTestId("agent-talk").boundingBox();
-        check(narrowest >= 320 && narrowest <= 340 && chat1010.width >= 360 && (await frame.getAttribute("data-form")) === "aside", "at 1010 the inspector is " + narrowest + " px, chat " + chat1010.width + " px");
+        check(narrowest >= 320 && chat1010.width >= 360 && (await frame.getAttribute("data-form")) === "aside", "at 1010 the inspector is " + narrowest + " px, chat " + chat1010.width + " px");
         await page.setViewportSize(size);
         await page.waitForFunction((width) => Number(document.querySelector("[data-testid=side-resize]").getAttribute("aria-valuenow")) === width, restored);
         return before + " -> " + after + " px; widest " + separator.max + " px, chat " + chat.width + " px; back to " + restored + "; at 1100 " + narrowed.now + " px, chat " + narrowChat.width + " px; at 1000 the page, closed and reopened; at 1010 the inspector at " + narrowest + " px, chat " + chat1010.width + " px";
