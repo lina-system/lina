@@ -26,6 +26,8 @@ export function moveFramesOffStdout(): number {
 	for (const candidate of candidates) {
 		let frames: number;
 		try {
+			// First, while nothing has moved: a library that fails here is passed over, and the next one starts afresh.
+			const closed = process.platform !== "linux" || closeProcEntry(candidate);
 			const libc = dlopen(candidate, {
 				dup: { args: [i32], returns: i32 },
 				dup2: { args: [i32, i32], returns: i32 },
@@ -37,7 +39,7 @@ export function moveFramesOffStdout(): number {
 			} finally {
 				libc.close();
 			}
-			if (process.platform === "linux" && !closeProcEntry(candidate)) frames = -1;
+			if (!closed) frames = -1;
 		} catch {
 			continue;
 		}
