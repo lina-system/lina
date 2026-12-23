@@ -9,7 +9,7 @@
 #   - upgrades with a pg_dump that fails, and asserts that the run stops and the programs, the store's migrations and
 #     the running server are the previous release's, untouched, also when a run killed before it had stopped the server;
 #   - upgrades with a backup that reports success but is empty, cut short or lacks a repository, and asserts the same and
-#     that the output says what is wrong;
+#     that the output says what is wrong, while a repository that belongs to no area is named and stops nothing;
 #   - upgrades, and asserts that the backup is where the output says and that what was said is still there, and that a
 #     second run of the command during the backup is refused, and that the new release answers a message;
 #   - writes to the upgraded store, runs the restore command as printed, and asserts that the previous release answers
@@ -199,6 +199,7 @@ cat >"$tmp/damaged/git" <<EOF
 #!/usr/bin/env bash
 if [[ " \$* " == *" bundle create "* ]]; then
     [[ \$DAMAGE != no-bundle ]] || exit 0
+    [[ \$DAMAGE != no-area || " \$* " != *"/work.bundle "* ]] || exit 0
     $(command -v git) "\$@" || exit 1
     [[ \$DAMAGE != cut-bundle ]] || for file in "\$@"; do [[ \$file != *.bundle ]] || truncate -s -40 "\$file"; done
     exit 0
@@ -219,10 +220,15 @@ inbox=$root/repos/inbox.git
 tree=$(echo "$said" | git --git-dir "$inbox" hash-object -w --stdin | sed 's/.*/100644 blob &\tcheck-upgrade.txt/' | git --git-dir "$inbox" mktree)
 commit=$(git --git-dir "$inbox" -c user.name=check -c user.email=check@example.invalid commit-tree -m "check_upgrade" "$tree")
 git --git-dir "$inbox" update-ref refs/heads/main "$commit"
+# The backup takes the repository of an area. One that belongs to none is left out, which must not stop an upgrade.
+git clone --quiet --bare "$inbox" "$root/repos/work.git"
+git clone --quiet --bare "$inbox" "$root/repos/yard.git"
+db "INSERT INTO goals.area_repos (area) VALUES ('work')" >/dev/null
 damaged empty "the copy of the database is missing or empty"
-damaged cut "the copy of the database is damaged or cut short"
+damaged cut "the copy of the database could not be read to its end"
 damaged no-bundle "the copy of the repository inbox is missing or empty"
-damaged cut-bundle "the copy of the repository inbox is damaged or lacks commits"
+damaged no-area "the copy of the repository work is missing or empty"
+damaged cut-bundle "the commits of the repository inbox could not be read back from its copy"
 diff "$tmp/programs" <(programs) || fail "a backup whose files are not whole changed the programs"
 expect "a backup that reports success but is empty, cut short or lacks a repository stops the upgrade and says so"
 
@@ -236,6 +242,13 @@ fi
 exec $(command -v mkdir) "\$@"
 EOF
 chmod 755 "$tmp/early/mkdir"
+# A run killed on a server that its owner had stopped must not make the next one start it.
+systemctl --user stop lina-server
+if PATH=$tmp/early:$PATH install_from "$candidate" >"$tmp/early-stopped.out" 2>&1; then
+    fail "the upgrade of the stopped server was not killed before its backup"
+fi
+[[ ! -e $root/backups/.was-running ]] || fail "a killed upgrade would start a server that its owner had stopped"
+systemctl --user start lina-server
 if PATH=$tmp/early:$PATH install_from "$candidate" >"$tmp/early.out" 2>&1; then
     fail "the upgrade was not killed before its backup"
 fi
@@ -287,6 +300,8 @@ EOF
 chmod 755 "$tmp/twice/docker"
 PATH=$tmp/twice:$PATH install_from "$candidate" >"$tmp/upgrade.out" 2>&1 || fail "the upgrade failed"
 [[ $(cat "$tmp/second.out") == *"another install, upgrade or restore"*"exit 1" ]] || fail "a second run during the upgrade was not refused"
+grep -qF "backup: $root/repos/yard.git is not in the backup" "$tmp/upgrade.out" || fail "the upgrade does not name the repository that its backup leaves out"
+[[ -s $(printed Backup "$tmp/upgrade.out")/work.bundle ]] || fail "the backup lacks the repository of an area"
 new_version=$("$root/lina-core" --version)
 [[ $new_version != "$old_version" ]] || fail "the upgrade left $old_version"
 backup=$(printed Backup "$tmp/upgrade.out")

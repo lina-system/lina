@@ -234,25 +234,31 @@ copy_release() {
 }
 
 # The files themselves, whatever `storage backup` reported: a dump that reads to its end and holds a store, and for each
-# repository with commits a bundle that gives the same ones. The server is stopped, so nothing moves meanwhile.
+# repository it takes that has commits a bundle that gives the same ones. Those are inbox, brain and the areas the store
+# names. The server is stopped, so nothing moves meanwhile.
 check_backup() {
-    local container=$1 day repo name refs
+    local container=$1 day repo name areas refs held
     day=$(echo "$folder"/????-??-??)
     if [[ ! -s $day/db.dump ]]; then
         echo "backup: the copy of the database is missing or empty" >&2
         return 1
     fi
     if ! docker exec -i "$container" pg_restore -f /dev/null <"$day/db.dump"; then
-        echo "backup: the copy of the database is damaged or cut short" >&2
+        echo "backup: the copy of the database could not be read to its end" >&2
         return 1
     fi
     if ! docker exec -i "$container" pg_restore --list <"$day/db.dump" | grep "TABLE DATA public schema_migrations " >/dev/null; then
-        echo "backup: the copy of the database holds no LINA store" >&2
+        echo "backup: no LINA store was found in the copy of the database" >&2
         return 1
     fi
-    for repo in "$root"/repos/*.git; do
+    if ! areas=$(docker exec "$container" psql -U lina -d lina -Atc "SELECT area FROM goals.area_repos UNION SELECT area FROM goals.goals WHERE area IS NOT NULL"); then
+        echo "backup: the store does not say which repositories the backup must hold" >&2
+        return 1
+    fi
+    mapfile -t held < <(printf '%s\n' inbox brain "$areas" | sed '/^$/d' | sort -u)
+    for name in "${held[@]}"; do
+        repo=$root/repos/$name.git
         [[ -d $repo ]] || continue
-        name=$(basename "$repo" .git)
         refs=$(git --git-dir "$repo" for-each-ref) || return 1
         [[ -n $refs ]] || continue
         if [[ ! -s $day/$name.bundle ]]; then
@@ -260,10 +266,15 @@ check_backup() {
             return 1
         fi
         if ! git clone --quiet --mirror "$day/$name.bundle" "$folder/check" || [[ $(git --git-dir "$folder/check" for-each-ref) != "$refs" ]]; then
-            echo "backup: the copy of the repository $name is damaged or lacks commits" >&2
+            echo "backup: the commits of the repository $name could not be read back from its copy" >&2
             return 1
         fi
         rm -rf "$folder/check" || return 1
+    done
+    for repo in "$root"/repos/*.git; do
+        name=$(basename "$repo" .git)
+        [[ ! -d $repo ]] || grep -Fxq -e "$name" <<<"$(printf '%s\n' "${held[@]}")" ||
+            echo "backup: $repo is not in the backup, because no area of the store has that name. The upgrade leaves it as it is"
     done
 }
 
