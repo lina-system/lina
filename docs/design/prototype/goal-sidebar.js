@@ -1,21 +1,22 @@
 const goalSidebar = (() => {
-  paths.dock = 'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM9 3v18m4-12 3 3-3 3'
+  labels.home = '홈'
+  paths.home = 'M3 10.5 12 3l9 7.5V20q0 1-1 1h-5v-7H9v7H4q-1 0-1-1z'
+  paths.dock = 'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM9 3v18'
+  paths.funnel = 'M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z'
   paths.people =
     'M2 20v-2a6 6 0 0 1 12 0v2M11.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M15 4a3 3 0 0 1 0 6M16 13a6 6 0 0 1 6 6v1'
-  paths.undock = 'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM9 3v18m7-12-3 3 3 3'
   let prefs = {}
   try {
     prefs = JSON.parse(localStorage.getItem(storeKey)) || {}
   } catch {}
   const folded = new Set(Array.isArray(prefs.folded) ? prefs.folded : [])
-  // The menu's own fold is the only way to hide the list. Navigation never hides it.
+  // The list's own button is the only way to fold it. Folded, it stays as a strip of faces. Navigation never folds it.
   let open = prefs.open ?? true
   const changeWidth = () => {
     linked = null
     if (!mobile.matches && current.page === 'home') open = true
   }
-  let mine = false,
-    owner = null,
+  let owner = null,
     soloFold = false,
     linked = null,
     press = null,
@@ -41,23 +42,43 @@ const goalSidebar = (() => {
         control('owner:' + a, portrait(a), owner === a ? n + ' 필터 해제' : n + ' 목표만 보기', 'g-profile', `aria-pressed="${owner === a}"`),
       )
       .join('')}</div>`
+  // Home holds the conversations, the goals and the to-dos: the list stands beside these pages only.
+  const atHome = () => ['talk', 'goal', 'todo'].includes(page)
+  const foldButton = () =>
+    control('width', icon('dock'), open ? '목표 목록 접기' : '목표 목록 펼치기', 'g-icon g-resize', `aria-expanded="${open}"`)
   const mini = () => {
-    const navButton = (k) => btn('go:' + k, icon(k), page === k ? 'active' : '', labels[k])
-    return `<div class="g-mini"><div class="g-tools">${mobile.matches ? '' : control('width', icon(open ? 'undock' : 'dock'), open ? '메뉴 접기' : '메뉴 펼치기', 'g-resize', `aria-expanded="${open}"`)}<nav>${['search', 'todo', 'scenario', 'feed', 'world', 'desk'].map(navButton).join('')}</nav></div><div class="g-end">${['settings', 'nodes'].map(navButton).join('')}${profileButton('')}</div></div>`
+    const navButton = (k) =>
+      btn('go:' + k, icon(k), page === k || (k === 'home' && atHome()) ? 'active' : '', labels[k])
+    return `<div class="g-mini"><nav>${['home', 'feed', 'world', 'scenario', 'desk', 'search', 'settings', 'nodes'].map(navButton).join('')}</nav><div class="g-end">${profileButton('')}</div></div>`
   }
-  const filtered = () => goals.filter((g) => (owner === null || owner === g.a) && (!mine || pending(g)))
+  const kept = (a) => goals.filter((g) => g.a === a)
+  const tones = { '작업 중': 'online', 온라인: 'online', 오프라인: 'offline' }
+  const taskRow = (cls, count) =>
+    btn('go:todo', `${icon('todo')}<span>내 할 일</span>${count}`, cls + (page === 'todo' ? ' active' : ''), `내 할 일 ${openTasks()}`)
+  const strip = () =>
+    `<div class="g-strip" aria-label="목표">${foldButton()}${taskRow('g-cell', `<small>${openTasks()}</small>`)}${names
+      .map((n, a) =>
+        btn('talk:' + a, `${portrait(a)}<small>${kept(a).length}</small>`, 'g-cell' + (page === 'talk' && agent === a ? ' active' : ''), `${n} 대화 · 목표 ${kept(a).length}`),
+      )
+      .join('')}</div>`
   const group = (a, list) => {
     const shown = owner === a ? !soloFold : !folded.has(a)
-    return `<section class="g-group" data-owner="${a}"><div class="g-grouphead">${control('fold:' + a, icon(shown ? 'down' : 'next'), names[a] + (shown ? ' 접기' : ' 펼치기'), 'g-fold', `aria-expanded="${shown}"`)}${btn('talk:' + a, `${portrait(a)}<span class="g-who"><b>${names[a]}</b><i>${agents[a][3]}</i><small>${list.length}</small><span class="g-last">${esc(messages[a].at(-1)?.text || agents[a][2])}</span></span>`, 'g-chat' + (page === 'talk' && agent === a ? ' active' : ''), names[a] + ' 대화')}</div>${shown ? `<div class="g-branch">${list.map((g) => `<div class="g-item${current.route === 'goal/' + g.id ? ' chosen' : ''}" data-goal="${g.id}">${control('show:' + g.id, `<span>${g.title}</span><small class="${pending(g) ? 'g-wait' : ''}">${goalStatus(g)}</small>`, '', 'g-row', `aria-label="${g.title} · ${goalStatus(g)}" aria-current="${current.route === 'goal/' + g.id ? 'page' : 'false'}" title="${g.title}"`)}${tool('link:' + g.id, 'link', g.title + (linked === g.id ? ' · 관련 작업 닫기' : ' · 관련 작업 보기'), linked === g.id)}</div>`).join('')}</div>` : ''}</section>`
+    return `<section class="g-group" data-owner="${a}"><div class="g-grouphead">${control('fold:' + a, icon(shown ? 'down' : 'next'), names[a] + (shown ? ' 접기' : ' 펼치기'), 'g-fold', `aria-expanded="${shown}"`)}${btn('talk:' + a, `${portrait(a)}<span class="g-who"><b>${names[a]}</b><i class="g-state" data-tone="${tones[agents[a][3]]}">${agents[a][3]}</i><small>${list.length}</small><span class="g-last">${esc(messages[a].at(-1)?.text || agents[a][2])}</span></span>`, 'g-chat' + (page === 'talk' && agent === a ? ' active' : ''), names[a] + ' 대화')}</div>${shown ? `<div class="g-branch">${list.map((g) => `<div class="g-item${current.route === 'goal/' + g.id ? ' chosen' : ''}" data-goal="${g.id}">${control('show:' + g.id, `<span>${g.title}</span><small class="${pending(g) ? 'g-wait' : ''}">${goalStatus(g)}</small>`, '', 'g-row', `aria-label="${g.title} · ${goalStatus(g)}" aria-current="${current.route === 'goal/' + g.id ? 'page' : 'false'}" title="${g.title}"`)}${tool('link:' + g.id, 'link', g.title + (linked === g.id ? ' · 관련 작업 닫기' : ' · 관련 작업 보기'), linked === g.id)}</div>`).join('')}</div>` : ''}</section>`
+  }
+  // The filter says whose goals it hides and takes itself off.
+  const hiddenNote = () => {
+    if (owner === null || mobile.matches) return ''
+    const others = names.filter((_, a) => a !== owner && kept(a).length)
+    const count = goals.length - kept(owner).length
+    return count ? `<div class="g-note">${icon('funnel')}<span>${others.join(', ')} 목표 ${count}개 숨김</span>${control('reset', '필터 해제')}</div>` : ''
   }
   const tree = () => {
-    const list = filtered()
-    return `<div class="g-tree" aria-label="목표">${mobile.matches ? '' : '<div class="g-head"><h2>목표</h2></div>'}<div class="g-switch">${['전체', '내 결정'].map((s, i) => control('filter:' + i, `${s} <span>${goals.filter((g) => (owner === null || owner === g.a) && (!i || pending(g))).length}</span>`, '', '', `aria-pressed="${mine === !!i}"`)).join('')}</div>${people()}<div class="g-list">${
+    return `<div class="g-tree" aria-label="목표">${mobile.matches ? '' : `<div class="g-head"><h2>홈</h2>${foldButton()}</div>`}${people()}${taskRow('g-mine', `<small>${openTasks()}</small>`)}<div class="g-list">${
       names
         // Every agent keeps its group, so its conversation stays one tap away even with nothing open.
-        .map((n, a) => (owner === null || owner === a ? group(a, list.filter((g) => g.a === a)) : ''))
+        .map((n, a) => (owner === null || owner === a ? group(a, kept(a)) : ''))
         .join('')
-    }</div></div>`
+    }${hiddenNote()}</div></div>`
   }
   function isAncestor(ancestor, id) {
     for (let p = goals[id]; p.parent != null; p = goals[p.parent]) if (p.parent === ancestor) return true
@@ -118,9 +139,10 @@ const goalSidebar = (() => {
     if (!treeBox) return
     treeY = treeBox.querySelector('.g-list')?.scrollTop ?? treeY
     railY = treeBox.querySelector('.g-mini')?.scrollTop ?? railY
-    treeBox.innerHTML = mini() + (open ? tree() : '')
+    const listed = atHome() && open
+    treeBox.innerHTML = mini() + (listed ? tree() : atHome() ? strip() : '')
     treeBox.querySelector('.g-mini').scrollTop = railY
-    if (open) treeBox.querySelector('.g-list').scrollTop = treeY
+    if (listed) treeBox.querySelector('.g-list').scrollTop = treeY
     if (focus) treeBox.querySelector(`[data-g="${focus}"]`)?.focus({ preventScroll: true })
     paintDetail()
   }
@@ -139,10 +161,11 @@ const goalSidebar = (() => {
           : ''
       return
     }
-    const width = 72 + (open ? (innerWidth > 1120 ? 270 : 244) : 0)
-    host.style.paddingLeft = width + 'px'
-    layer.style.setProperty('--g-width', width + 'px')
-    layer.innerHTML = `<div id="goal-board" role="complementary" aria-label="에이전트별 목표"></div><section class="g-detail" aria-label="관련 작업" hidden></section>`
+    const list = !atHome() ? '0px' : !open ? 'var(--list-folded)' : innerWidth > 1120 ? 'var(--list)' : 'var(--list-narrow)'
+    const width = `calc(var(--rail-width) + 8px + ${list})`
+    host.style.paddingLeft = width
+    layer.style.setProperty('--g-width', width)
+    layer.innerHTML = `<div id="goal-board"${atHome() ? ' class="has-list"' : ''} role="complementary" aria-label="에이전트별 목표"></div><section class="g-detail" aria-label="관련 작업" hidden></section>`
     updateTree()
   }
   function dismiss() {
@@ -177,12 +200,9 @@ const goalSidebar = (() => {
         save()
       }
     }
-    if (k === 'filter' || k === 'owner' || k === 'reset') {
-      if (k === 'filter') mine = !!i
-      else {
-        owner = k === 'reset' || owner === i ? null : i
-        soloFold = false
-      }
+    if (k === 'owner' || k === 'reset') {
+      owner = k === 'reset' || owner === i ? null : i
+      soloFold = false
       linked = null
       treeY = 0
       const scroller = mobile.matches ? host.querySelector('main') : layer.querySelector('.g-list')

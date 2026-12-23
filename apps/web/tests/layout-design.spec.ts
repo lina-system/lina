@@ -94,7 +94,7 @@ test.describe("drawn design", () => {
       const report = await page.evaluate(() => {
         const probe = document.body.appendChild(document.createElement("div"));
         const allowed = new Set(["0px"]);
-        for (const name of ["row", "ctl", "block", "box", "bubble", "item", "frame", "menu", "card", "round", "pill"]) { probe.style.borderTopLeftRadius = `var(--r-${name})`; allowed.add(getComputedStyle(probe).borderTopLeftRadius); }
+        for (const name of ["row", "ctl", "block", "box", "bubble", "item", "frame", "menu", "card", "face", "round", "pill"]) { probe.style.borderTopLeftRadius = `var(--r-${name})`; allowed.add(getComputedStyle(probe).borderTopLeftRadius); }
         probe.remove();
         const corners = ["borderTopLeftRadius", "borderTopRightRadius", "borderBottomRightRadius", "borderBottomLeftRadius"] as const;
         const bad = new Set<string>();
@@ -102,7 +102,7 @@ test.describe("drawn design", () => {
         for (const el of document.querySelectorAll<HTMLElement>("#app *:not(svg *)")) { const s = getComputedStyle(el); seen += 1; for (const c of corners) if (!allowed.has(s[c])) bad.add(`${el.tagName.toLowerCase()}.${el.className}: ${s[c]}`); }
         return { allowed: allowed.size, seen, bad: [...bad] };
       });
-      expect(report.allowed).toBe(12);
+      expect(report.allowed).toBe(13);
       expect(report.seen).toBeGreaterThan(20);
       expect(report.bad).toEqual([]);
     });
@@ -345,13 +345,13 @@ for (const [width, hash, details] of [[320, "#/todos", 0], [1152, "#/todos?detai
   });
 }
 
-test("on a 900 px window a goal's tabs run the whole width of its page", async ({ page }) => {
+test("on a 900 px window a goal's tabs run the whole width of its panel", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 844 });
   await gotoSynthetic(page, "#/talk/ag-1/items/G9", "&cards=demo");
   const sheet = page.getByTestId("side-panel");
-  await expect(sheet).toHaveAttribute("data-form", "page");
-  const [outer, tabs] = [(await sheet.boundingBox())!, (await sheet.getByRole("tablist").boundingBox())!];
-  expect([tabs.x, tabs.width]).toEqual([outer.x, outer.width]);
+  await expect(sheet).toHaveAttribute("data-form", "aside");
+  const tabs = (await sheet.getByRole("tablist").boundingBox())!;
+  expect([tabs.x, tabs.width]).toEqual(await sheet.evaluate(el => [el.getBoundingClientRect().x + el.clientLeft, el.clientWidth]));
 });
 
 for (const colorScheme of ["light", "dark"] as const) {

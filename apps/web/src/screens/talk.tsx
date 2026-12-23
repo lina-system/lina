@@ -504,14 +504,6 @@ function queuePreviewRead(source: Source, read: () => Promise<unknown>): () => v
   return () => { const at = reads!.waiting.indexOf(run); if (at >= 0) reads!.waiting.splice(at, 1); };
 }
 
-export const TalkNameLine = ({ name, nameClass, waiting, running = false }: { name: string; nameClass: string; waiting: boolean; running?: boolean }) => (
-  <span class="talk-name-line" data-testid="talk-name-line">
-    <span class={`${nameClass} one-line`}>{name}</span>
-    {running ? <span class="talk-running" data-testid="talk-running" role="img" aria-label={STATE_WORD.in_progress} /> : null}
-    {waiting ? <span class="talk-wait" data-testid="talk-wait" aria-hidden="true" /> : null}
-  </span>
-);
-
 const boxGoing = (box: Outbox, ignoreOpenWindow = false) =>
   !(ignoreOpenWindow && box.window) && (box.turns.some((t) => t.state === "sending" || t.state === "streaming" || t.state === "queued") || (!outboxOwns(box.turns) && box.historyGoing));
 

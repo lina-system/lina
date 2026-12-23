@@ -119,7 +119,7 @@ for (const phone of [false, true]) {
       check('goals', tree)
       assert.deepEqual(
         [...rail.matchAll(/data-do="go:([^"]+)"/g)].map((m) => m[1]),
-        [...top, 'settings', 'nodes'],
+        ['home', 'feed', 'world', 'scenario', 'desk', 'search', 'settings', 'nodes'],
       )
       onlyInProfile(rail, 'rail')
       assert.equal((tree.match(/data-g="link:\d+"[^>]+aria-label="[^"]+ · 관련 작업 보기"/g) || []).length, 8)
@@ -132,7 +132,10 @@ for (const phone of [false, true]) {
       assert.doesNotMatch(rail, /data-(?:do="talk|g="(?:owner|reset))/)
       assert.equal((rail.match(/class="face"/g) || []).length, 1, 'rail faces')
       assert.doesNotMatch(tree, /data-g="(?:pin|close|open)"/)
-      assert.match(rail, /data-g="width"[^>]+aria-expanded="true"/)
+      // The list folds from its own head. To-dos open from the row above the agents.
+      assert.doesNotMatch(rail, /data-g="width"/)
+      assert.match(tree, /<h2>홈<\/h2><button type="button" data-g="width"[^>]+aria-expanded="true"/)
+      assert.equal((tree.match(/data-do="go:todo"/g) || []).length, 1)
     }
     if (phone && !m4) {
       const goalsPage = run(`current=parse('home');screen(current)`)
