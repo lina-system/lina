@@ -60,19 +60,19 @@ Precedence, highest first: **main core**, **user computer**, **GPU server**, **L
 5. Extra reserve: subtract the memory the person set aside for their own local work (`extra_reserve_mib`, default 0).
 6. Build roles: live capacity from what is left.
 
-Where two roles' items conflict, the higher role wins. A user computer permits local work the person starts and helper assistance within its permissions (#2123). It offers no worker capacity even when idle, so it never combines with a build role or the GPU server role. The sole-computer exception in step 3 applies only to the colocated node's share of the core's capacity.
+Where two roles' items conflict, the higher role wins. A user computer permits local work the person starts and helper assistance within its permissions (#2123). It offers no worker capacity even when idle, so it never combines with a build role or the GPU server role. The GPU server's baseline is Linux only, so the roster refuses it together with the Mac build machine. The sole-computer exception in step 3 applies only to the colocated node's share of the core's capacity.
 
 A laptop that holds the main core and the user computer roles runs the core and serves its person. Its build runs come from the node colocated with the server, only from what the core leaves, and only while the person is away.
 
 ### Add-ons
 
-An add-on adds items to one machine without being a role.
+An add-on adds items to one machine without being a role. The roster refuses one without a `reason` and the `date` it was added, as it does an exception.
 
 | Add-on | What it adds |
 | --- | --- |
 | Owner window | The person sometimes uses a build machine directly, for example for games. Starting the person's session drains the GPUs or the whole node, as the add-on says. |
 | Attachable accelerator | A GPU or other device that moves between machines. It must pass a ready check on attach before its host offers it, and then the GPU proof in [nodes.md](nodes.md#gpu-tools-and-services). |
-| Extra service | A long-running service the person runs on the machine for their own reasons, such as a bot for other people. It has a `why`, a resource reservation taken before build capacity, and a scoped key. |
+| Extra service | A long-running service the person runs on the machine for their own reasons, such as a bot for other people. It has a resource reservation taken before build capacity, and a scoped key. |
 | Unsteady, slow link | The existing node marks (`facts.steady`, `facts.fast_link` in [nodes.md](nodes.md#what-a-node-offers)). |
 
 A storage appliance or a cloud bucket that LINA does not run on is a backup target, not a machine. A credential lent to someone else's device is a lent access record, not a machine.
@@ -319,7 +319,7 @@ Each command reads the state that exists and does only what is missing, so runni
 
 ## The roster
 
-The roster is one document in the person's storage. Each machine has a name, its roles, its add-ons, its identity (network name, address, tags, host key, gateway key name), its exceptions with reason and date, its data areas (`original` or `rebuildable`), and its capability proofs. Its live capacity and pressure level are shown beside it and are not edited.
+The roster is one document in the person's storage. Each machine has a name, its roles, its add-ons with reason and date, its identity (network name, address, tags, host key, gateway key name), its exceptions with reason and date, its data areas (`original` or `rebuildable`), and its capability proofs. Its live capacity and pressure level are shown beside it and are not edited.
 
 ### Rendered places
 

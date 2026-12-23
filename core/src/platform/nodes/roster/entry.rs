@@ -55,25 +55,42 @@ pub struct Reserved {
     pub cpus: u32,
 }
 
+/// Why the machine has it and since when (`YYYY-MM-DD`) are read as empty when missing, so that `check` names the field.
 /// Its numbers read only from a `Value`: serde_json's `arbitrary_precision` breaks them in a tagged enum read from text.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AddOn {
     OwnerWindow {
+        #[serde(default)]
+        reason: String,
+        #[serde(default)]
+        date: String,
         drains: Drains,
     },
     AttachableAccelerator {
+        #[serde(default)]
+        reason: String,
+        #[serde(default)]
+        date: String,
         name: String,
     },
     ExtraService {
+        #[serde(default)]
+        reason: String,
+        #[serde(default)]
+        date: String,
         name: String,
-        why: String,
         reservation: Reserved,
         /// The name of the service's scoped key, never the key.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key_name: Option<String>,
     },
-    UnsteadyLink {},
+    UnsteadyLink {
+        #[serde(default)]
+        reason: String,
+        #[serde(default)]
+        date: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -331,6 +348,9 @@ fn roles<'a>(
             {
                 faults.add(path, "user_computer combines only with main_core");
             }
+            Role::MacBuildMachine if entry.has(Role::GpuServer) => {
+                faults.add(path, "gpu_server runs on Linux only");
+            }
             Role::MacBuildMachine if entry.has(Role::LinuxBuildServer) => {
                 faults.add(
                     path,
@@ -345,8 +365,14 @@ fn roles<'a>(
 fn add_ons(entry: &Entry, at: &impl Fn(&str) -> String, faults: &mut Faults) {
     for (j, add_on) in entry.add_ons.iter().enumerate() {
         let field = |name: &str| at(&format!("add_ons[{j}].{name}"));
+        let (AddOn::OwnerWindow { reason, date, .. }
+        | AddOn::AttachableAccelerator { reason, date, .. }
+        | AddOn::ExtraService { reason, date, .. }
+        | AddOn::UnsteadyLink { reason, date }) = add_on;
+        faults.filled(field("reason"), reason);
+        faults.date(field("date"), date);
         match add_on {
-            AddOn::OwnerWindow { .. } | AddOn::UnsteadyLink {} => {
+            AddOn::OwnerWindow { .. } | AddOn::UnsteadyLink { .. } => {
                 let same = std::mem::discriminant(add_on);
                 if entry.add_ons[..j]
                     .iter()
@@ -355,15 +381,9 @@ fn add_ons(entry: &Entry, at: &impl Fn(&str) -> String, faults: &mut Faults) {
                     faults.add(field("kind"), "is listed twice");
                 }
             }
-            AddOn::AttachableAccelerator { name } => faults.filled(field("name"), name),
-            AddOn::ExtraService {
-                name,
-                why,
-                key_name,
-                ..
-            } => {
+            AddOn::AttachableAccelerator { name, .. } => faults.filled(field("name"), name),
+            AddOn::ExtraService { name, key_name, .. } => {
                 faults.filled(field("name"), name);
-                faults.filled(field("why"), why);
                 if let Some(key) = key_name {
                     faults.filled(field("key_name"), key);
                 }
@@ -420,11 +440,11 @@ mod tests {
             {
                 "name": "attic", "roles": ["main_core", "gpu_server", "linux_build_server"], "lifecycle": "joined",
                 "add_ons": [
-                    {"kind": "owner_window", "drains": "gpus"},
-                    {"kind": "attachable_accelerator", "name": "dock"},
-                    {"kind": "extra_service", "name": "bot", "why": "Answers a club's questions",
-                     "reservation": {"memory_mib": 2048, "cpus": 1}, "key_name": "club-bot"},
-                    {"kind": "unsteady_link"}
+                    {"kind": "owner_window", "reason": "Games", "date": "2026-12-01", "drains": "gpus"},
+                    {"kind": "attachable_accelerator", "reason": "Shared", "date": "2026-12-02", "name": "dock"},
+                    {"kind": "extra_service", "reason": "Answers a club's questions", "date": "2026-12-03",
+                     "name": "bot", "reservation": {"memory_mib": 2048, "cpus": 1}, "key_name": "club-bot"},
+                    {"kind": "unsteady_link", "reason": "Wireless only", "date": "2026-12-04"}
                 ],
                 "identity": {"network_name": "attic.example", "address": "192.0.2.7", "tags": ["build"],
                              "host_key": "ssh-ed25519 AAAA", "gateway_key_name": "attic"},
@@ -473,12 +493,8 @@ mod tests {
                 "machines[0].roles[1]",
             ),
             (
-                with(
-                    "add_ons",
-                    json!([{"kind": "extra_service", "name": "bot", "why": " ",
-                    "reservation": {"memory_mib": 1, "cpus": 1}}]),
-                ),
-                "machines[0].add_ons[0].why",
+                with("roles", json!(["gpu_server", "mac_build_machine"])),
+                "machines[0].roles[1]",
             ),
             (
                 with(
@@ -492,6 +508,10 @@ mod tests {
                     "exceptions",
                     json!([{"item": "timer", "reason": "kept", "date": "yesterday"}]),
                 ),
+                "machines[0].exceptions[0].date",
+            ),
+            (
+                with("exceptions", json!([{"item": "timer", "reason": "kept"}])),
                 "machines[0].exceptions[0].date",
             ),
             (
@@ -520,10 +540,33 @@ mod tests {
     }
 
     #[test]
+    fn every_add_on_says_why_and_since_when() {
+        for add_on in [
+            json!({"kind": "owner_window", "drains": "node"}),
+            json!({"kind": "attachable_accelerator", "name": "dock"}),
+            json!({"kind": "extra_service", "name": "bot", "reservation": {"memory_mib": 1, "cpus": 1}}),
+            json!({"kind": "unsteady_link"}),
+        ] {
+            let mut full = add_on;
+            full["reason"] = json!("A club");
+            full["date"] = json!("2026-12-01");
+            assert!(parse(&with("add_ons", json!([full]))).is_ok(), "{full}");
+            for (field, wrong) in [("reason", " "), ("date", "yesterday")] {
+                let path = format!("machines[0].add_ons[0].{field}");
+                let mut refused = full.clone();
+                refused[field] = json!(wrong);
+                assert_eq!(paths(with("add_ons", json!([refused]))), [path.as_str()]);
+                refused.as_object_mut().unwrap().remove(field);
+                assert_eq!(paths(with("add_ons", json!([refused]))), [path.as_str()]);
+            }
+        }
+    }
+
+    #[test]
     fn an_extra_service_needs_its_reservation() {
         let faults = parse(&with(
             "add_ons",
-            json!([{"kind": "extra_service", "name": "bot", "why": "A club"}]),
+            json!([{"kind": "extra_service", "name": "bot", "reason": "A club", "date": "2026-12-01"}]),
         ))
         .unwrap_err();
         assert_eq!(faults[0].0, "machines[0].add_ons[0]");
