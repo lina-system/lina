@@ -31,6 +31,40 @@ pub enum Key {
     },
 }
 
+/// Whose answer a card takes. The serve gate says which devices that admits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnswerGate {
+    Anyone,
+    Approval,
+    Connection,
+    Spending,
+}
+
+impl AnswerGate {
+    pub fn of(spending: bool, approval: Option<&Value>, once_key: Option<&str>) -> Self {
+        if spending {
+            Self::Spending
+        } else if approval.is_some_and(|a| a["code"] == "mcp_connect") {
+            Self::Connection
+        } else if approval.is_some()
+            || once_key.is_some_and(|k| {
+                k.starts_with("outward:")
+                    || matches!(
+                        Key::parse(k),
+                        Some(Key::Question {
+                            kind: Kind::Approval,
+                            ..
+                        })
+                    )
+            })
+        {
+            Self::Approval
+        } else {
+            Self::Anyone
+        }
+    }
+}
+
 pub struct Todo {
     what: String,
     why: String,

@@ -736,6 +736,7 @@ async fn issue_ticket(
 async fn changes(
     State(app): AppState,
     Extension(caller): Extension<Caller>,
+    asker: gate::Asker,
     uri: Uri,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -748,6 +749,10 @@ async fn changes(
             &app.events_boot,
             since,
             revoked,
+            || {
+                let app = Arc::clone(&app);
+                async move { asker.device(&app.owner).await.is_some() }
+            },
         )
         .await
     })

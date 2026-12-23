@@ -10,11 +10,15 @@ use crate::magpie::Magpie;
 use crate::server::{Core, TOKEN};
 use crate::{db_init, store};
 
-type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+pub(crate) type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 const WAIT: Duration = Duration::from_secs(10);
 
 async fn ws(core: &Core, since: Option<&str>) -> Socket {
+    ws_from(core, since, None).await
+}
+
+pub(crate) async fn ws_from(core: &Core, since: Option<&str>, from: Option<&str>) -> Socket {
     let base = core
         .agents
         .strip_prefix("http://")
@@ -27,10 +31,14 @@ async fn ws(core: &Core, since: Option<&str>) -> Socket {
         .unwrap();
     req.headers_mut()
         .insert("x-lina-token", TOKEN.parse().unwrap());
+    if let Some(from) = from {
+        req.headers_mut()
+            .insert("x-forwarded-for", from.parse().unwrap());
+    }
     connect_async(req).await.unwrap().0
 }
 
-async fn next_json(socket: &mut Socket) -> Value {
+pub(crate) async fn next_json(socket: &mut Socket) -> Value {
     let deadline = Instant::now() + WAIT;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());

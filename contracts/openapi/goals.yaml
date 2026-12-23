@@ -97,7 +97,7 @@ paths:
   /goals/items/{id}/answer:
     post:
       operationId: answerItem
-      description: "An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`."
+      description: "An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. A spending, connection or approval card takes an answer only from an owner device, else 403 `not_owner_device`; `todo.accepts` says so before one is sent. With no owner devices set, an approval takes an answer from any device."
       parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Answer'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
@@ -888,9 +888,10 @@ components:
         todo:
           type: object
           additionalProperties: false
-          required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement, shown, went_ahead, endable, assignedAgent, prepared]
+          required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement, shown, went_ahead, endable, assignedAgent, prepared, accepts]
           properties:
             options: {type: array, items: {type: string}}
+            accepts: {$ref: '#/components/schemas/AcceptedAnswers'}
             recommend: {type: string}
             reason: {type: string}
             material: {type: string}
@@ -909,6 +910,16 @@ components:
             prepared: {nullable: true, oneOf: [{$ref: '#/components/schemas/Prepared'}, {enum: [null]}]}
             decision: {type: integer, format: int64}
             approval: {type: object, additionalProperties: false, required: [target, words], properties: {action: {type: string}, target: {type: string}, revision: {type: string}, decision: {type: object, additionalProperties: false, required: [id, kind, choice], properties: {id: {type: integer, format: int64}, kind: {type: string}, choice: {type: string}}}, code: {type: string}, data: {type: object, additionalProperties: true}, words: {$ref: '#/components/schemas/ApprovalWords'}}}
+    # Which answers the core takes from the device that asked for this item (lina#1770), by the rule that
+    # `POST /goals/items/{id}/answer` enforces.
+    AcceptedAnswers:
+      type: object
+      additionalProperties: false
+      required: [options, reason]
+      description: 'Specific to the device that asks. A device whose rights change gets a `resync` on `/events` and reads its items again.'
+      properties:
+        options: {type: array, items: {type: string}, description: 'The entries of `todo.options` this device may answer with: all of them when `reason` is null, else none.'}
+        reason: {type: string, nullable: true, enum: [not_owner_device, not_open, null], description: 'Why the core takes no answer to this to-do, typed text included. `not_owner_device`: only an owner device answers it, and the answer route refuses with 403 and the same code. `not_open`: it has ended. Null when the device may answer, also when the to-do has no options. It does not follow `approval.data.valid_until`: after that time an approve is refused with 409.'}
     # What the agent assigned to a to-do prepared for the person (lina#60). `results` is where the file is: on the Desk once
     # its commit is there, else the run's own file. It is null when the record names no file.
     Prepared: {type: object, additionalProperties: false, required: [line, results, needs, by, at], properties: {line: {type: string}, results: {nullable: true, oneOf: [{$ref: '#/components/schemas/PreparedArtifact'}, {$ref: '#/components/schemas/PreparedDesk'}, {enum: [null]}]}, needs: {type: string, nullable: true}, by: {type: string}, at: {type: integer}}}

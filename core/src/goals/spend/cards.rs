@@ -263,16 +263,6 @@ pub(super) async fn review(
     Ok(todo)
 }
 
-pub(crate) async fn is_card(tx: &Transaction<'_>, todo: TodoId) -> Result<bool, StoreError> {
-    Ok(tx
-        .query_opt(
-            "SELECT FROM goals.spend_cards WHERE todo_id = $1",
-            &[&todo.0],
-        )
-        .await?
-        .is_some())
-}
-
 pub(crate) async fn answered(tx: &Transaction<'_>, todo: TodoId) -> Result<(), StoreError> {
     let row = tx.query_one("UPDATE goals.spend_cards c SET approved = t.answer = 'approve', answered_at = clock_timestamp()
         FROM goals.todos t WHERE c.todo_id = $1 AND t.todo_id = c.todo_id AND c.approved IS NULL

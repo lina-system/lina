@@ -21,6 +21,9 @@ const GAP: Duration = Duration::from_millis(300);
 /// A client further behind than this many events reloads a snapshot (`resync`) instead of replaying them all
 /// (ARCHITECTURE.md, concurrency and failure recovery).
 const BACKLOG: i64 = 500;
+/// How often an open socket looks again at whether its device is the owner's: no event says that a device was renamed
+/// or signed in to another account.
+const RIGHTS: Duration = Duration::from_secs(15);
 
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -74,12 +77,13 @@ pub async fn append(tx: &Transaction<'_>, agent: &AgentId) -> Result<(), StoreEr
     Ok(())
 }
 
-pub async fn stream(
+pub async fn stream<O: Future<Output = bool> + Send>(
     mut socket: WebSocket,
     store: &Store,
     boot: &str,
     since: Option<String>,
     mut revoked: Option<Revocation>,
+    owner: impl Fn() -> O,
 ) {
     if revoked.as_ref().is_some_and(Revocation::is_revoked) {
         close_revoked(&mut socket).await;
@@ -87,10 +91,13 @@ pub async fn stream(
     }
     // Subscribe before the first read so changes between that read and the wait still wake this socket.
     let mut wake = store.subscribe();
-    let Some(mut cursor) = first(&mut socket, store, boot, since, revoked.as_ref()).await else {
+    let mut owns = owner().await;
+    let mut reader = reader_of(boot, owns);
+    let Some(mut cursor) = first(&mut socket, store, &reader, since, revoked.as_ref()).await else {
         return;
     };
     let mut sent = Instant::now();
+    let mut looked = sent;
     loop {
         tokio::select! {
             biased;
@@ -114,12 +121,45 @@ pub async fn stream(
             }
             () = time::sleep_until(sent + GAP) => {}
         }
-        let Some(after) = send_after(&mut socket, store, boot, cursor, revoked.as_ref()).await
+        if looked.elapsed() >= RIGHTS {
+            let now = tokio::select! {
+                biased;
+                () = wait_revoked(&mut revoked) => {
+                    close_revoked(&mut socket).await;
+                    return;
+                }
+                now = owner() => now,
+            };
+            looked = Instant::now();
+            if now != owns {
+                let since = Some(format_cursor(&reader, cursor));
+                owns = now;
+                reader = reader_of(boot, owns);
+                let Some(last) = first(&mut socket, store, &reader, since, revoked.as_ref()).await
+                else {
+                    return;
+                };
+                cursor = last;
+                sent = Instant::now();
+                continue;
+            }
+        }
+        let Some(after) = send_after(&mut socket, store, &reader, cursor, revoked.as_ref()).await
         else {
             return;
         };
         cursor = after;
         sent = Instant::now();
+    }
+}
+
+/// The first part of a cursor. What a device reads depends on whether it is the owner's (the answers a card accepts), so
+/// a cursor taken under other rights is unknown here and its client reloads.
+fn reader_of(boot: &str, owns: bool) -> String {
+    if owns {
+        format!("{boot}-owner")
+    } else {
+        boot.to_owned()
     }
 }
 

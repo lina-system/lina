@@ -49,23 +49,23 @@ fn openapi_nullable(node: &serde_json::Value) -> serde_json::Value {
     }
 }
 
-fn assert_task_item_schema(value: &serde_json::Value) {
-    static V: std::sync::OnceLock<jsonschema::Validator> = std::sync::OnceLock::new();
-    let validator = V.get_or_init(|| {
+pub(crate) fn assert_item_schema(name: &str, value: &serde_json::Value) {
+    static SPEC: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    let spec = SPEC.get_or_init(|| {
         let doc: serde_json::Value = serde_norway::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../contracts/openapi/goals.yaml"
         )))
         .unwrap();
-        let spec = openapi_nullable(&doc);
-        jsonschema::draft7::new(&serde_json::json!({
-            "$ref": "#/components/schemas/TaskItem",
-            "components": spec["components"]
-        }))
-        .unwrap()
+        openapi_nullable(&doc)
     });
+    let validator = jsonschema::draft7::new(&serde_json::json!({
+        "$ref": format!("#/components/schemas/{name}"),
+        "components": spec["components"]
+    }))
+    .unwrap();
     if let Err(err) = validator.validate(value) {
-        panic!("TaskItem violates contracts/openapi/goals.yaml: {err}\n{value}");
+        panic!("{name} violates contracts/openapi/goals.yaml: {err}\n{value}");
     }
 }
 
@@ -254,7 +254,7 @@ async fn two_milestones_bind_tasks_and_persist_across_restart_with_items_and_bri
             .await)
         .unwrap();
         let val = serde_json::to_value(&item).unwrap();
-        assert_task_item_schema(&val);
+        assert_item_schema("TaskItem", &val);
         eq!(val["due"], "2030-01-16");
         eq!(val["task"]["deadline"]["reminder"]["state"], "waiting");
 
@@ -355,7 +355,7 @@ async fn unknown_milestone_claim_reads_unknown_schedules_no_reminder_and_is_not_
     .await)
     .unwrap();
     let val = serde_json::to_value(&item).unwrap();
-    assert_task_item_schema(&val);
+    assert_item_schema("TaskItem", &val);
     eq!(val["due"], serde_json::Value::Null);
     let routines_count: i64 = q1!(
         &s,
@@ -400,7 +400,7 @@ async fn unknown_milestone_claim_reads_unknown_schedules_no_reminder_and_is_not_
     let timed_item = sc!(&s, "alpha", |tx| goals::item(tx, t_timed.0, Duration::ZERO)
         .await)
     .unwrap();
-    assert_task_item_schema(&serde_json::to_value(&timed_item).unwrap());
+    assert_item_schema("TaskItem", &serde_json::to_value(&timed_item).unwrap());
 }
 
 #[tokio::test]

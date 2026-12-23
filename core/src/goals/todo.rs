@@ -148,18 +148,36 @@ const ASKED: &str = "SELECT todo_id FROM goals.todos
         AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
     ORDER BY state = 'open' DESC, state_at DESC, todo_id LIMIT 1";
 const DUE: &str = "UPDATE goals.todos SET due = coalesce($2::text::date, due) WHERE todo_id = $1";
+/// The core ended the to-do on its recommendation, so the person's answer still replaces that.
+macro_rules! defaulted {
+    ($row:literal) => {
+        concat!(
+            "coalesce(",
+            $row,
+            "state = 'done' AND ",
+            $row,
+            "ended_by = 'core' AND ",
+            $row,
+            "answer = ",
+            $row,
+            "recommend AND ",
+            $row,
+            "recommend <> '', false)"
+        )
+    };
+}
+pub(super) use defaulted;
 /// Read the clock after acquiring the card. A wait for the row can outlast the request.
-const STATE: &str = "WITH card AS MATERIALIZED (
+const STATE: &str = concat!("WITH card AS MATERIALIZED (
         SELECT state, options, recommend, goal_id, judgement, ended_by, answer, once_key,
             approval IS NOT NULL AS is_approval, approval #> '{data,valid_until}' AS deadline
         FROM goals.todos WHERE todo_id = $1 FOR UPDATE
-    ) SELECT state, options, recommend, goal_id, judgement,
-        coalesce(state = 'done' AND ended_by = 'core' AND answer = recommend AND recommend <> '', false),
+    ) SELECT state, options, recommend, goal_id, judgement, ", defaulted!(""), ",
         is_approval OR coalesce(once_key LIKE 'question:%:approval:%', false),
         CASE WHEN deadline IS NULL THEN false
              WHEN jsonb_typeof(deadline) = 'number' THEN deadline::numeric <= extract(epoch FROM clock_timestamp())
              ELSE true END
-    FROM card";
+    FROM card");
 /// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again.
 const UNDEFAULT: &str =
     "UPDATE goals.todos SET state = 'open', answer = NULL, ended_by = NULL, state_at = now()

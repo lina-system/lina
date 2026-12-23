@@ -21,8 +21,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    App, AppState, JsonRes, Refusal, Res, gate::Device, json_trimmed, parse_uuid, query, tagged,
-    talk,
+    App, AppState, JsonRes, Refusal, Res,
+    gate::{Asker, Device},
+    json_trimmed, parse_uuid, query, tagged, talk,
 };
 use crate::{
     goals::{
@@ -34,7 +35,7 @@ use crate::{
     },
     permissions::ask::{
         grant,
-        todo::{APPROVE, KEEP, Key, Kind, REJECT, Setting},
+        todo::{APPROVE, AnswerGate, KEEP, Key, Kind, REJECT, Setting},
     },
     store::{AgentId, StoreError, Transaction},
     talk::{
@@ -44,6 +45,7 @@ use crate::{
 };
 
 const FINISHED: i64 = 50;
+const NOT_OPEN: &str = "not_open";
 
 macro_rules! report_summary {
     () => {
@@ -105,7 +107,7 @@ fn unknown(what: &str) -> Refusal {
 fn refused(answered: Answered) -> Refusal {
     match answered {
         Answered::Unknown => unknown_item(),
-        Answered::NotOpen => Refusal::conflict("not_open", "the item is not an open to-do"),
+        Answered::NotOpen => Refusal::conflict(NOT_OPEN, "the item is not an open to-do"),
         Answered::NotAnOption => {
             Refusal::bad_request("not_an_option", "the to-do offers no such option")
         }
@@ -185,12 +187,38 @@ async fn for_the_person(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Says on each to-do which answers `device`, the owner's device that asks if it is one, may give (lina#1770).
+fn accepts(app: &App, device: Option<&Device>, items: &mut [Item]) {
+    for item in items {
+        let Some(card) = item.card() else { continue };
+        item.set_accepts(if card.open {
+            app.owner.refusal(card.gate, device).map(|r| r.code)
+        } else {
+            Some(NOT_OPEN)
+        });
+    }
+}
+
+/// [`accepts`] for a request that has not named its device yet: whois runs once, and only when an open card needs it.
+async fn accepts_from(app: &App, asker: &Asker, items: &mut [Item]) {
+    let gated = items
+        .iter()
+        .filter_map(Item::card)
+        .any(|card| card.open && card.gate != AnswerGate::Anyone);
+    let device = if gated {
+        asker.device(&app.owner).await
+    } else {
+        None
+    };
+    accepts(app, device.as_ref(), items);
+}
+
 async fn agents(State(app): AppState, headers: HeaderMap) -> Res {
     let agents = app.shared(async |tx| goals::agents(tx).await).await?;
     Ok(tagged(&headers, &json!({"agents": agents})))
 }
 
-async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
+async fn list(State(app): AppState, asker: Asker, uri: Uri, headers: HeaderMap) -> Res {
     let agent = query(&uri, "agent").map(AgentId::new);
     let conversation = query(&uri, "conversation")
         .map(|v| v.parse::<Uuid>())
@@ -223,13 +251,19 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         .shared(async |tx| goals::items_with_contacts(tx, &filter, Some(&contacts)).await)
         .await?;
     for_the_person(&app, &mut items).await?;
+    accepts_from(&app, &asker, &mut items).await;
     super::receipt::attach(&app.services.store, &mut items)
         .await
         .map_err(Refusal::store)?;
     Ok(tagged(&headers, &json!({"items": items})))
 }
 
-async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
+async fn one(
+    State(app): AppState,
+    asker: Asker,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Res {
     let id = parse_uuid(&id, unknown_item)?;
     let id_str = id.to_string();
     let contacts = app.reports.lock().await.timestamps();
@@ -252,6 +286,7 @@ async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -
         .await?
         .ok_or_else(unknown_item)?;
     for_the_person(&app, std::slice::from_mut(&mut item)).await?;
+    accepts_from(&app, &asker, std::slice::from_mut(&mut item)).await;
     super::receipt::attach(&app.services.store, std::slice::from_mut(&mut item))
         .await
         .map_err(Refusal::store)?;
@@ -340,7 +375,7 @@ struct Given<'a> {
     typed: &'a str,
 }
 
-async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
+async fn add(State(app): AppState, asker: Asker, client: Client, body: Bytes) -> Res {
     let Json(new) = Json::<NewItem>::from_bytes(&body).unwrap_or_default();
     let text = new.text.unwrap_or_default();
     let text = text.trim();
@@ -354,7 +389,7 @@ async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
         .transpose()
         .map_err(|_| Refusal::bad_request("invalid_due", "due must be a date as YYYY-MM-DD"))?;
     let named = new.agent;
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             let agent = match named {
                 Some(id) => AgentId::new(id),
@@ -393,6 +428,7 @@ async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
                 .ok_or_else(|| Refusal::unknown_agent(&agent)))
         })
         .await??;
+    accepts_from(&app, &asker, std::slice::from_mut(&mut item)).await;
     Ok((StatusCode::CREATED, Json(item)).into_response())
 }
 
@@ -518,7 +554,7 @@ async fn shell_run(State(app): AppState, Path(id): Path<String>) -> JsonRes<Stan
 
 async fn budget(
     State(app): AppState,
-    _device: Device,
+    device: Device,
     Path(id): Path<String>,
     body: Bytes,
 ) -> JsonRes<Item> {
@@ -529,7 +565,7 @@ async fn budget(
             "Supply a goal budget, a standing budget or spending limits.",
         )
     })?;
-    let card = app
+    let mut card = app
         .shared(async |tx| {
             let Some(todo) = goals::spend::propose(tx, goal, proposal).await? else {
                 return Ok(Err(Refusal::conflict(
@@ -540,6 +576,7 @@ async fn budget(
             Ok(Ok(load_item(tx, todo.0, app.hold).await?))
         })
         .await??;
+    accepts(&app, Some(&device), std::slice::from_mut(&mut card));
     Ok(Json(card))
 }
 
@@ -599,21 +636,16 @@ async fn answer(
         ),
     };
     let todo = TodoId(id);
-    let (keeper, spend) = app
-        .shared(async |tx| {
-            let keeper = goals::todo_keeper(tx, todo).await?;
-            let spend = goals::spend::is_card(tx, todo).await?;
-            Ok((keeper, spend))
-        })
+    let found = app
+        .shared(async |tx| goals::item(tx, id, app.hold).await)
         .await?;
-    if spend && device.is_none() {
-        return Err(Refusal::new(
-            StatusCode::FORBIDDEN,
-            "not_owner_device",
-            "Only an owner device can answer a spending request.",
-        ));
+    let card = found.as_ref().and_then(Item::card);
+    if let Some(refusal) = card.and_then(|c| app.owner.refusal(c.gate, device.as_ref())) {
+        return Err(refusal);
     }
-    if let Some(keeper) = keeper.filter(|_| !spend) {
+    let spend = card.is_some_and(|c| c.gate == AnswerGate::Spending);
+    let keeper = found.filter(|_| card.is_some() && !spend);
+    if let Some(keeper) = keeper.and_then(|item| item.agent()) {
         return answer_todo(&app, todo, given, expected, &keeper, client, device).await;
     }
     if expected.any() {
@@ -622,7 +654,7 @@ async fn answer(
             "The item does not match the expected approval binding.",
         ));
     }
-    let items = app
+    let mut items = app
         .shared(async |tx| {
             let todos = match goals::todo_answer(tx, todo, given.kept).await? {
                 Answered::Ended(todos) => todos,
@@ -634,6 +666,7 @@ async fn answer(
             Ok(Ok(load_items(tx, &todos, app.hold).await?))
         })
         .await??;
+    accepts(&app, device.as_ref(), &mut items);
     Ok(Json(json!({"items": items})))
 }
 
@@ -643,7 +676,7 @@ struct CheckBody {
     items: Vec<Uuid>,
 }
 
-async fn check(State(app): AppState, body: Bytes) -> JsonRes {
+async fn check(State(app): AppState, asker: Asker, body: Bytes) -> JsonRes {
     let todos: Vec<TodoId> = serde_json::from_slice::<CheckBody>(&body)
         .ok()
         .filter(|b| !b.items.is_empty())
@@ -657,7 +690,7 @@ async fn check(State(app): AppState, body: Bytes) -> JsonRes {
         .into_iter()
         .map(TodoId)
         .collect();
-    let items = app
+    let mut items = app
         .shared(async |tx| {
             Ok(match goals::todos_check(tx, &todos).await? {
                 TodosChecked::Ended(ended) => Ok(load_items(tx, &ended, app.hold).await?),
@@ -671,10 +704,11 @@ async fn check(State(app): AppState, body: Bytes) -> JsonRes {
             })
         })
         .await??;
+    accepts_from(&app, &asker, &mut items).await;
     Ok(Json(json!({"items": items})))
 }
 
-async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
+async fn reopen(State(app): AppState, asker: Asker, Path(id): Path<String>) -> JsonRes<Item> {
     let id = parse_uuid(&id, || unknown("to-do"))?;
     let mut item = app
         .shared(async |tx| {
@@ -695,6 +729,7 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
         })
         .await??;
     for_the_person(&app, std::slice::from_mut(&mut item)).await?;
+    accepts_from(&app, &asker, std::slice::from_mut(&mut item)).await;
     Ok(Json(item))
 }
 
@@ -1057,7 +1092,7 @@ async fn answer_todo(
         typed,
     } = given;
     let mut waiting = app.waiting.lock().await;
-    let (items, mut turns, settings, registration) = app
+    let (mut items, mut turns, settings, registration) = app
         .scoped(keeper, async |tx| {
             let row = crate::talk::agent(tx, keeper).await?;
             let proposal = tx.query_opt(
@@ -1065,30 +1100,7 @@ async fn answer_todo(
                  WHERE todo_id=$1 AND keeper=$2 AND approval->>'code'='mcp_connect'",
                 &[&todo.0, &keeper.as_str()],
             ).await?;
-            if proposal.is_some() && device.is_none() {
-                return Ok(Err(Refusal::new(StatusCode::FORBIDDEN,"not_owner_device","Only an owner device can answer a connection request.")));
-            }
             let pre_told = goals::todo_told(tx, todo).await?;
-            let is_approval = pre_told.as_ref().is_some_and(|told| {
-                told.approval.is_some()
-                    || told.once_key.as_deref().is_some_and(|k| {
-                        k.starts_with("outward:")
-                            || matches!(
-                                Key::parse(k),
-                                Some(Key::Question {
-                                    kind: Kind::Approval,
-                                    ..
-                                })
-                            )
-                    })
-            });
-            if app.owner.anybody() && is_approval && device.is_none() {
-                return Ok(Err(Refusal::new(
-                    StatusCode::FORBIDDEN,
-                    "not_owner_device",
-                    "Only an owner device can answer an approval request.",
-                )));
-            }
             if expected.any() || matches!(answer, Answer::Option(APPROVE)) {
                 let binding = pre_told.as_ref().and_then(|told| {
                     crate::permissions::ask::todo::approval_binding(
@@ -1313,6 +1325,7 @@ async fn answer_todo(
         talk::push_quiet(app, &mut waiting, turn);
     }
     installed?;
+    accepts(app, device.as_ref(), &mut items);
     Ok(Json(json!({"items": items})))
 }
 

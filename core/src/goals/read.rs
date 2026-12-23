@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{GoalId, TaskId, TodoId, branch, query_col, query_map, query_opt_col};
 use crate::goals::run_result::{Outcome, RunResult};
-use crate::permissions::words;
+use crate::permissions::{ask::todo::AnswerGate, words};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const STAND: &str = "SELECT reading, detail, since FROM goals.goal_stand WHERE goal_id = $1";
@@ -239,6 +239,9 @@ macro_rules! item_select {
                                   ELSE '{}'::jsonb END
                           || CASE WHEN w.approval IS NOT NULL THEN jsonb_build_object('approval', w.approval)
                                   ELSE '{}'::jsonb END
+                          || jsonb_build_object('gate', jsonb_build_object('once_key', w.once_key,
+                              'spending', EXISTS (SELECT FROM goals.spend_cards c WHERE c.todo_id = w.todo_id),
+                              'open', w.state = 'open' OR ", super::todo::defaulted!("w."), "))
                           || coalesce((SELECT jsonb_build_object('evidence',
                                            jsonb_build_object('kind', e.kind, 'line', e.line))
                                        FROM goals.todo_evidence_shown(w.todo_id) e), '{}'::jsonb))::json
@@ -362,6 +365,16 @@ pub struct Item {
     /// The earliest due day of an open goal and of its open to-dos; it is not shown.
     #[serde(skip)]
     due_by: Option<NaiveDate>,
+    #[serde(skip)]
+    card: Option<Card>,
+}
+
+/// What decides whether a to-do takes an answer now; it is not shown. An agent's scope hides that a card is a spending
+/// one, so a gate is decided on an item read in `Store::shared`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Card {
+    pub gate: AnswerGate,
+    pub open: bool,
 }
 
 impl Item {
@@ -396,6 +409,21 @@ impl Item {
             .get("agent")
             .and_then(Value::as_str)
             .map(AgentId::new)
+    }
+
+    /// None for a goal or a task.
+    pub(crate) fn card(&self) -> Option<Card> {
+        self.card
+    }
+
+    /// Says which of the to-do's options the device that asks may answer with: all, or none for `refused`.
+    pub(crate) fn set_accepts(&mut self, refused: Option<&'static str>) {
+        let todo = &mut self.row["todo"];
+        let options = match refused {
+            Some(_) => serde_json::json!([]),
+            None => todo["options"].clone(),
+        };
+        todo["accepts"] = serde_json::json!({"options": options, "reason": refused});
     }
 
     /// The runs of the goal's workers, none for a task or a to-do.
@@ -488,6 +516,20 @@ impl Item {
             }
             .into();
         }
+        let card = row
+            .get_mut("todo")
+            .and_then(Value::as_object_mut)
+            .and_then(|todo| {
+                let gate = todo.remove("gate")?;
+                Some(Card {
+                    gate: AnswerGate::of(
+                        gate["spending"] == true,
+                        todo.get("approval"),
+                        gate["once_key"].as_str(),
+                    ),
+                    open: gate["open"] == true,
+                })
+            });
         // An approval to-do carries its words, so every client shows the same line (lina#323).
         if let Some(approval) = row.pointer_mut("/todo/approval")
             && let Some(words) = words::of_approval(approval)
@@ -498,6 +540,7 @@ impl Item {
             row,
             worker_runs,
             due_by,
+            card,
         }
     }
 

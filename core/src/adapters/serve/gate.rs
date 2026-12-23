@@ -17,8 +17,10 @@ use tokio::process::Command;
 
 use super::{App, Refusal};
 use crate::forge::Author;
+use crate::permissions::ask::todo::AnswerGate;
 use crate::talk::input::Client;
 
+const NOT_OWNER_DEVICE: &str = "not_owner_device";
 const WHOIS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Who may write, from the flags of `lina-core serve`. Device names are lower-cased, as whois's are made.
@@ -62,6 +64,26 @@ impl Owner {
 
     pub(super) fn admits(&self, login: &str, device: &str) -> bool {
         self.anybody() && login == self.login && self.devices.iter().any(|name| name == device)
+    }
+
+    /// Why a card behind `gate` takes no answer from `device`, the owner's device that asks if it is one. Item reads
+    /// and the answer route both ask here. With no owner devices set an approval stays anyone's, and spending and
+    /// connections are nobody's.
+    pub(super) fn refusal(&self, gate: AnswerGate, device: Option<&Device>) -> Option<Refusal> {
+        let request = match gate {
+            AnswerGate::Anyone => return None,
+            AnswerGate::Approval if !self.anybody() => return None,
+            AnswerGate::Approval => "an approval",
+            AnswerGate::Connection => "a connection",
+            AnswerGate::Spending => "a spending",
+        };
+        device.is_none().then(|| {
+            Refusal::new(
+                StatusCode::FORBIDDEN,
+                NOT_OWNER_DEVICE,
+                format!("Only an owner device can answer {request} request."),
+            )
+        })
     }
 }
 
@@ -134,6 +156,29 @@ async fn whois(tailscale: &str, address: IpAddr) -> Option<(String, String)> {
     Some((login.to_owned(), device.to_lowercase()))
 }
 
+/// Where a request came from, for a handler that asks whois only when its answer depends on the device.
+#[derive(Clone, Copy)]
+pub(super) struct Asker(Option<IpAddr>);
+
+impl Asker {
+    /// The owner's device at this address. Each call runs whois, and none runs with no owner devices set.
+    pub(super) async fn device(&self, owner: &Owner) -> Option<Device> {
+        let address = self.0.filter(|_| owner.anybody())?;
+        whois(&owner.tailscale, address)
+            .await
+            .filter(|(login, device)| owner.admits(login, device))
+            .map(|(login, name)| Device { login, name })
+    }
+}
+
+impl FromRequestParts<Arc<App>> for Asker {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &Arc<App>) -> Result<Self, Infallible> {
+        Ok(Self(address(parts)))
+    }
+}
+
 impl OptionalFromRequestParts<Arc<App>> for Device {
     type Rejection = Infallible;
 
@@ -141,14 +186,7 @@ impl OptionalFromRequestParts<Arc<App>> for Device {
         parts: &mut Parts,
         app: &Arc<App>,
     ) -> Result<Option<Self>, Infallible> {
-        let owner = &app.owner;
-        let Some(addr) = owner.anybody().then(|| address(parts)).flatten() else {
-            return Ok(None);
-        };
-        Ok(whois(&owner.tailscale, addr)
-            .await
-            .filter(|(login, device)| owner.admits(login, device))
-            .map(|(login, name)| Device { login, name }))
+        Ok(Asker(address(parts)).device(&app.owner).await)
     }
 }
 
@@ -160,7 +198,7 @@ impl FromRequestParts<Arc<App>> for Device {
             Ok(Some(device)) => Ok(device),
             Ok(None) | Err(_) => Err(Refusal::new(
                 StatusCode::FORBIDDEN,
-                "not_owner_device",
+                NOT_OWNER_DEVICE,
                 "this is written only from the owner's devices",
             )),
         }

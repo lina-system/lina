@@ -6,10 +6,11 @@ See also [Shared core platform](README.md#shared-core-platform). Committed state
 
 ## Sync cursor and resync
 
-- Each frame carries a cursor formatted as `<boot>.<seq>`, where `<boot>` is generated in memory on every `lina-core serve` start.
+- Each frame carries a cursor formatted as `<boot>.<seq>`, where `<boot>` is generated in memory on every `lina-core serve` start and ends in `-owner` for an owner device ([owner-client gate](README.md#owner-client-gate)). Clients keep the cursor as it is and do not read it.
 - A client connecting without a cursor receives an empty batch with the current cursor.
 - A client whose cursor matches the current `<boot>` and trails by at most 500 events receives the missed `ChangeEvent` rows in `seq` order.
 - A client with an unknown boot, malformed cursor, or gap above 500 events receives `{"cursor": "...", "resync": true}` and reloads its snapshots.
+- A device that became an owner device, or stopped being one, gets the same `resync`, so the answers its open cards accept (`todo.accepts`) follow without a reload (lina#1770). A new connection compares its cursor. A connection that stays open is checked again every 15 seconds with one `tailscale whois`; with no owner devices set nothing is run.
 
 ## Talk message changes and out-of-window references
 
