@@ -206,9 +206,8 @@ pub fn sends(method: &str, body: bool) -> bool {
     body || !matches!(method, "GET" | "HEAD" | "OPTIONS")
 }
 
-/// Whether a host is public by its name and at every address it resolves to. The gate connects
-/// only to the addresses it judged here.
-pub fn public(host: &str, at: &[IpAddr]) -> bool {
+/// Whether a host is public as it is written, before anyone looks it up.
+pub fn public_name(host: &str) -> bool {
     Host::parse(host).is_ok_and(|h| {
         let h = match &h {
             Host::Domain(name) => Host::Domain(name.as_str()),
@@ -216,8 +215,13 @@ pub fn public(host: &str, at: &[IpAddr]) -> bool {
             Host::Ipv6(ip) => Host::Ipv6(*ip),
         };
         !policy::private_host(&h)
-    }) && !at.is_empty()
-        && !at.iter().any(|ip| policy::private_ip(*ip))
+    })
+}
+
+/// Whether a host is public by its name and at every address it resolves to. The gate connects
+/// only to the addresses it judged here.
+pub fn public(host: &str, at: &[IpAddr]) -> bool {
+    public_name(host) && !at.is_empty() && !at.iter().any(|ip| policy::private_ip(*ip))
 }
 
 /// The places one run may send to.
@@ -448,6 +452,14 @@ mod tests {
         let ip = |text: &str| text.parse::<IpAddr>().unwrap();
         assert!(public("example.com", &[ip("93.184.215.14"), ip("2606:2800:21f:cb07:6820:80da:af6b:8b2c")]));
         assert!(public("93.184.215.14", &[ip("93.184.215.14")]));
+        // An IPv6 address that carries an IPv4 one (NAT64, 6to4) is as public as that one.
+        for carried in ["64:ff9b::5db8:d70e", "2002:5db8:d70e::1", "64:ff9b:2::1"] {
+            assert!(public("example.com", &[ip(carried)]), "{carried}");
+        }
+        for carried in ["64:ff9b::a00:1", "64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1", "64:ff9b:1::5db8:d70e", "64:ff9b:1:ffff::1", "2002:a00:1::", "2002:c0a8:101::1"] {
+            assert!(!public("example.com", &[ip(carried)]), "{carried}");
+            assert!(!public_name(&format!("[{carried}]")), "{carried}");
+        }
         for (host, at) in [
             ("example.com", vec![ip("93.184.215.14"), ip("127.0.0.1")]), ("example.com", vec![ip("10.1.2.3")]), ("example.com", vec![ip("100.64.0.9")]),
             ("example.com", vec![ip("169.254.169.254")]), ("example.com", vec![ip("::1")]), ("example.com", vec![ip("fd00::1")]),

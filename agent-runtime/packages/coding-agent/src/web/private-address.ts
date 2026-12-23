@@ -27,7 +27,18 @@ export function bareHost(hostname: string): string {
 		.replace(/\.+$/, "");
 }
 
-/** Whether an IP address is loopback, private, shared, link-local, unspecified or reserved. */
+/** The eight groups of an IPv6 address as the URL parser writes it. */
+function ipv6Groups(canonical: string): number[] {
+	const [head = "", tail] = canonical.split("::");
+	const groups = (part: string) => (part === "" ? [] : part.split(":").map(group => Number.parseInt(group, 16)));
+	const [before, after] = [groups(head), groups(tail ?? "")];
+	return [...before, ...Array<number>(8 - before.length - after.length).fill(0), ...after];
+}
+
+/**
+ * Whether an IP address is loopback, private, shared, link-local, unspecified or reserved. A NAT64 or 6to4 address
+ * leads to the IPv4 address it carries and is judged by it, like in the core's `private_ip`.
+ */
 export function isPrivateIp(ip: string): boolean {
 	const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(ip);
 	if (v4) {
@@ -38,7 +49,15 @@ export function isPrivateIp(ip: string): boolean {
 	// The URL parser writes an IPv6 address in its one compressed form, so the first group is read off its text.
 	const canonical = bareHost(new URL(`http://[${ip}]`).hostname);
 	if (canonical === "::" || canonical === "::1" || canonical.startsWith("::ffff:")) return true;
-	const first = canonical.startsWith("::") ? 0 : Number.parseInt(canonical.split(":", 1)[0] ?? "0", 16);
+	const groups = ipv6Groups(canonical);
+	const [first = 0, second = 0, third = 0] = groups;
+	const carried = (high = 0, low = 0) => isPrivateIp(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`);
+	if (first === 0x2002) return carried(second, third);
+	if (first === 0x64 && second === 0xff9b) {
+		// The local-use NAT64 prefix (RFC 8215) leads into the operator's own network.
+		if (third === 1) return true;
+		if (groups.slice(2, 6).every(group => group === 0)) return carried(groups[6], groups[7]);
+	}
 	return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
 }
 

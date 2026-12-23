@@ -686,7 +686,8 @@ pub(crate) fn private_host(host: &Host<&str>) -> bool {
     }
 }
 
-/// Whether an address is loopback, private, shared, link-local, unspecified or reserved.
+/// Whether an address is loopback, private, shared, link-local, unspecified or reserved. An IPv6 address that carries an
+/// IPv4 one (mapped, NAT64, 6to4) leads to that one and is judged by it (matches engine `isPrivateIp`).
 #[rustfmt::skip]
 pub(crate) fn private_ip(ip: IpAddr) -> bool {
     fn v4(ip: Ipv4Addr) -> bool {
@@ -697,8 +698,15 @@ pub(crate) fn private_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => v4(ip),
         IpAddr::V6(ip) => {
+            let pair = |high: u16, low: u16| Ipv4Addr::from(u32::from(high) << 16 | u32::from(low));
+            let carried = match ip.segments() {
+                // The local-use NAT64 prefix (RFC 8215) leads into the operator's own network.
+                [0x64, 0xff9b, 1, ..] => return true,
+                [0x64, 0xff9b, 0, 0, 0, 0, high, low] | [0x2002, high, low, ..] => Some(pair(high, low)),
+                _ => ip.to_ipv4_mapped(),
+            };
             let f = ip.segments()[0];
-            ip.is_loopback() || ip.is_unspecified() || f & 0xfe00 == 0xfc00 || f & 0xffc0 == 0xfe80 || ip.to_ipv4_mapped().is_some_and(v4)
+            ip.is_loopback() || ip.is_unspecified() || f & 0xfe00 == 0xfc00 || f & 0xffc0 == 0xfe80 || carried.is_some_and(v4)
         }
     }
 }
