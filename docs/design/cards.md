@@ -6,11 +6,13 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
 
 ## Card layout
 
-- A goal's or a to-do's card is a flat row across the chat column: a leading mark, a title and one small status line, with no box. Rows that follow one another share one rule. Tapping the title opens the card detail view.
+- A goal's or a to-do's card is a raised card across the chat column: a leading mark, a title and one small status line. Tapping the title opens the card detail view.
+- **An owner to-do in a chat has two forms.** Directly under its agent's words it belongs to them: an outline on the page with no background or shadow. Elsewhere, or when it carries what an agent prepared, it stands on its own raised card with those details. On a wide window its goal follows its title on a small tint, and its due day, counted in days within a week, and the face of the agent assigned to it stand at the end of the row.
 - **Marks:**
-  - Owner to-do: solid empty circle (checkbox).
+  - Owner to-do: solid empty square with rounded corners (checkbox).
   - Question or approval: no mark in the chat. It is a bordered card of its own that spans the column. A question starts with a small line above its title (its kind, the agent and the goal); an approval's title is the action. Answered, a question folds in place to its title with the answer on a second line, behind a small check. In the to-do list a question's mark is a dashed circle with a question mark, and an approval's is a lock.
-  - Active goal: progress ring in the agent's color showing verified tasks over planned tasks from `goals.items` (empty before a plan exists, never an estimate; stuck goals hold their current ring without adding a badge).
+  - Active goal: progress ring in the agent's color showing verified tasks over planned tasks from `goals.items` (empty before a plan exists, never an estimate; stuck goals hold their current ring without adding a badge). On a wide window a goal with no count shows the goal icon on a tile.
+  - Question with no options, in a wide thread: a question icon, with a button at the end of the row that opens it to answer.
   - Completed card: green check with a struck-through title.
   - Report: document mark; the whole card opens the report view.
 - Tasks render as rows inside their goal's detail (not separate chat cards), each behind a mark of its state, with no numeric estimate: not started, running, passed.

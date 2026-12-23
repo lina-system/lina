@@ -859,6 +859,23 @@ main,
   padding: 6px 4px;
   border-bottom: var(--border);
 }
+.task.own {
+  min-height: 52px;
+  margin-top: 8px;
+  padding: 6px 16px;
+  border: var(--border);
+  border-radius: var(--r-box);
+}
+.task.own > .portrait {
+  width: 24px;
+  height: 24px;
+}
+.task.own.primary {
+  border-color: transparent;
+  border-radius: var(--r-item);
+  background: var(--chat-card);
+  box-shadow: var(--talk-card-shadow);
+}
 .task > .icon,
 .task .square {
   flex: none;
@@ -876,6 +893,29 @@ main,
 }
 :is(.task, .ask) small {
   font-size: 12px;
+}
+.task.own:not(.goal) strong {
+  font-weight: 400;
+}
+.task.goal {
+  min-height: 68px;
+}
+.goalmark {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-block);
+  background: var(--soft);
+  color: var(--flat-ink);
+}
+.goalmark > .icon {
+  width: 17px;
+  height: 17px;
+}
+.task.own > .orange {
+  font-weight: 600;
 }
 .ask {
   display: grid;
@@ -1240,14 +1280,15 @@ main,
 }
 .circle {
   border: 1.6px solid var(--field-line);
-  border-radius: 50%;
-  width: 19px;
-  height: 19px;
+  border-radius: var(--r-row);
+  width: 20px;
+  height: 20px;
   display: grid;
   place-items: center;
   font-size: 12px;
 }
 .dashed {
+  border-radius: 50%;
   border-style: dashed;
   color: var(--accent);
   border-color: currentColor;

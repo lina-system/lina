@@ -43,6 +43,13 @@ export function clockAt(epochSeconds: number, now: number): string {
   return dateClock(epochSeconds);
 }
 
+/** A due day as the days left within a week, the days past, and else its date. */
+export function dueLabel(day: string, today: string): string {
+  const left = Math.round((Date.parse(day) - Date.parse(today)) / (DAY * 1000));
+  if (left < 0) return W.duePast(-left);
+  return left === 0 ? W.dueToday : left === 1 ? W.dueTomorrow : left < 7 ? W.dueIn(left) : dayLabel(day);
+}
+
 export function dayLabel(day: string): string {
   const [, month, date] = day.split("-").map(Number);
   return `${month}월 ${date}일`;

@@ -3,10 +3,12 @@ import { useEffect, useState } from "preact/hooks";
 import type { Item } from "../../../client/src/api/client";
 import { Glass } from "../kit/glass";
 import { cardOf, type Card } from "../../../client/src/model/card";
+import { assignedOther, ownTodo } from "../../../client/src/model/items";
 import { heldQuestion } from "../../../client/src/model/todos";
+import { dayLabel, dueLabel } from "../../../client/src/time";
 import { DETAIL_WORD, SEP, W } from "../../../client/src/words";
 import { useActions } from "./actions";
-import { AgentMark, ErrorLine, OutputFace, useApp } from "./parts";
+import { AgentMark, agentName, ErrorLine, OutputFace, useApp } from "./parts";
 import { PreparedLines } from "./prepared";
 import { useOpen } from "./side-nav";
 
@@ -15,7 +17,8 @@ export function useCards(): (item: Item) => Card {
   return (item) => cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(item.id) });
 }
 
-export function CardMark({ card }: { card: Card }) {
+/** `target`: a goal with no count shows the goal's own icon in place of the dash. */
+export function CardMark({ card, target = false }: { card: Card; target?: boolean }) {
   const { model } = useApp();
   const actions = useActions();
   const { mark } = card;
@@ -26,6 +29,7 @@ export function CardMark({ card }: { card: Card }) {
     const agent = model.agents.find((each) => each.id === card.agent);
     // No count draws no circle at all, so it reads neither as 0% nor as a question's dashed circle.
     if (mark.part === null) {
+      if (target) return <svg class="item-card-ring is-unknown is-target" viewBox="0 0 24 24" role="img" aria-label={W.progressUnknown}><circle cx="12" cy="12" r="10" /><circle cx="12" cy="12" r="6" /><circle cx="12" cy="12" r="2" /></svg>;
       return <svg class="item-card-ring is-unknown" viewBox="0 0 20 20" role="img" aria-label={W.progressUnknown}><line x1="6" y1="10" x2="14" y2="10" class="item-card-ring-dash" /></svg>;
     }
     return (
@@ -45,7 +49,8 @@ export function CardMark({ card }: { card: Card }) {
  */
 export interface CardQuote { readonly quoted: boolean; readonly toggle: () => void }
 
-export function ItemCard({ id, docked = false, dockLabel, selected = false, quote }: { id: string; docked?: boolean; dockLabel?: ComponentChildren; selected?: boolean; quote?: CardQuote }) {
+/** `attached` is given only by a thread: whether the card stands under its agent's words. */
+export function ItemCard({ id, docked = false, dockLabel, selected = false, attached, quote }: { id: string; docked?: boolean; dockLabel?: ComponentChildren; selected?: boolean; attached?: boolean; quote?: CardQuote }) {
   const [opened, setOpened] = useState<string | null>(null);
   const { model, store, now, wide } = useApp(), actions = useActions(), openItem = useOpen();
   // The docked card is glass only on a phone, where the thread scrolls under it; on a wide window it is a flat panel.
@@ -66,23 +71,37 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, quot
   const left = deadline === undefined ? null : typeof deadline === "number" ? Math.ceil(deadline - now) : 0;
   // An open question or approval is a card of words and buttons with no mark; every other card is a row behind its mark.
   const asks = card.mark.kind === "question";
-  const look = [card.folded && "is-folded", card.struck && "is-struck", asks && "is-question", card.approval && "is-approval", !asks && !card.folded && "is-row", docked && "is-docked", glass && "glass"].filter(Boolean).join(" ");
+  // The person's own to-do. Under its agent's words it is a light part of them, unless it carries what was prepared.
+  const own = item.kind === "todo" && ownTodo(item), light = own && attached && !assignedOther(item) && !item.todo.prepared;
+  const line = own && wide;
+  // Only an open to-do is late; a finished one keeps its day.
+  const late = Boolean(item.due && item.due < model.today && !card.struck), day = item.due && (item.due < model.today && !late ? dayLabel(item.due) : dueLabel(item.due, model.today));
+  const tone = card.struck ? "" : late ? " is-overdue" : day === W.dueToday || day === W.dueTomorrow ? " is-today" : "";
+  const goal = line && item.kind === "todo" && item.goal_id ? rows.find((row) => row.id === item.goal_id)?.title : undefined;
+  const face = (item.kind === "todo" && assignedOther(item)) || item.agent;
+  // In a wide thread a question with nothing to choose from is one row that leads to where it is answered.
+  const plain = asks && wide && attached !== undefined && !card.options.length && !card.approval;
+  const look = [card.folded && "is-folded", card.struck && "is-struck", asks && "is-question", card.approval && "is-approval", !asks && !card.folded && "is-row", own && "is-todo", item.kind === "goal" && "is-goal", plain && "is-plain", light && "is-attached", docked && "is-docked", glass && "glass"].filter(Boolean).join(" ");
   return (
     <div class={look ? `item-card ${look}` : "item-card"} data-testid="item-card" data-item={id} role={card.folded ? "group" : undefined} aria-label={card.folded ? (card.status ? `${card.title}${SEP}${card.status}` : card.title) : undefined}>
       {glass ? <Glass radius={14} /> : null}
       <div class="item-card-row">
-        {asks ? null : <CardMark card={card} />}
+        {plain ? <svg class="item-card-help" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" /><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01" /></svg> : asks ? null : <CardMark card={card} target={wide && attached !== undefined} />}
         <span class="item-card-text">
           {dockLabel}
-          {card.above ? <span class="item-card-above one-line">{card.above}</span> : null}
+          {card.above && !plain ? <span class="item-card-above one-line">{card.above}</span> : null}
           {selected ? <span class="item-card-title">{card.title}</span> : <button type="button" class="item-card-title" onClick={() => openItem({ kind: "item", id: item.id })}>{card.title}</button>}
+          {card.above && plain ? <span class="item-card-above one-line">{card.above}</span> : null}
           {card.approval?.line ? <span class={`item-card-command${card.approval.code ? " is-code" : ""}`}>{card.approval.line}</span> : null}
           {card.folded ? (
             card.status ? <span class="item-card-answer">{card.status}</span> : null
-          ) : card.status || left !== null ? (
+          ) : line ? null : card.status || left !== null ? (
             <span class="item-card-status"><span class={card.approval?.wraps || left !== null ? undefined : "one-line"}>{[card.status, left !== null && W.approvalTime(left)].filter(Boolean).join(SEP)}</span></span>
           ) : null}
         </span>
+        {goal ? <span class="item-card-goal one-line" title={goal}>{goal}</span> : null}
+        {line ? <span class="item-card-due">{day ? <span class={`due-date${tone}`}>{day}</span> : null}<span role="img" aria-label={agentName(model, face)}><AgentMark id={face} /></span></span> : null}
+        {plain ? <button type="button" class="item-card-reply" aria-label={`${card.title} ${W.answerIt}`} onClick={() => openItem({ kind: "item", id: item.id })}>{W.answerIt}</button> : null}
         {quote && !docked && item.kind === "goal" && item.state !== "done" && item.state !== "dropped" ? (
           <button type="button" class="item-card-quote" aria-pressed={quote.quoted} aria-label={W.quoteGoal(card.title)} data-testid="goal-quote" onClick={quote.toggle}>{W.quote}</button>
         ) : null}

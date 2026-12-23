@@ -26,7 +26,7 @@ drawn page.
 
 ## Widths
 
-- Text, tables, code, every card and the composer span the column. A goal or a to-do is a flat row, not a box.
+- Text, tables, code, every card and the composer span the column. A goal or a to-do is a card of its own ([cards.md](cards.md#card-layout)).
 - The tool-steps summary is as wide as its content, at the same left edge.
 - The owner's messages are bubbles on the right, at most 75% of the column.
 - The pictures of an owner's message are 120 px squares (96 px on a phone), cropped to fill, in a row under its words at

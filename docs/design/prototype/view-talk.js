@@ -32,8 +32,11 @@ function references(k) {
         .join('')
 }
 const messages = agents.map(() => [])
+// A to-do under its agent's words is outlined on the page. One with something prepared stands on its own raised card.
 const taskRow = (t, i) =>
-  `<div id="task${i}" class="task ${t.done ? 'done' : ''}">${t.kind === 'todo' ? check(t, i) : icon('goal')}<div class="grow"><strong>${esc(t.title)}</strong><small>${esc(t.note)}</small></div></div>`
+  t.kind === 'todo'
+    ? `<div id="task${i}" class="task own ${t.link ? 'primary' : ''} ${t.done ? 'done' : ''}">${check(t, i)}<div class="grow"><strong>${esc(t.title)}</strong>${t.link ? `<small>${esc(t.note)}</small>` : ''}</div>${t.due ? `<small class="${t.due === '오늘' ? 'orange' : ''}">${t.due}</small>` : ''}${portrait(t.a)}</div>`
+    : `<div id="task${i}" class="task own primary goal ${t.done ? 'done' : ''}"><span class="goalmark">${icon('goal')}</span><div class="grow"><strong>${esc(t.title)}</strong><small>${esc(t.note)}</small></div></div>`
 function askCard(t, i) {
   return t.done
     ? `<div id="task${i}" class="ask settled">${icon('check')}<div><strong>${esc(t.title)}</strong><small>${esc(t.done)}</small></div></div>`

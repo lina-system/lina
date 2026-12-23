@@ -569,7 +569,7 @@ test.describe("conversation surfaces", () => {
       for (const colorScheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme });
         await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared");
-        const reference = await page.locator(".talk-card .item-card.is-row:has(.item-card-ring)").first().evaluate(surface);
+        const reference = await page.locator(".talk-card .item-card.is-todo.is-row:has(.prepared)").first().evaluate(surface);
         await gotoSynthetic(page, "#/threads/ag-1/G1", "&chats=demo&todos=prepared");
         const rows = page.locator(".thread-context > ul:first-child > li");
         await expect(rows.nth(1)).toContainText("할 일");

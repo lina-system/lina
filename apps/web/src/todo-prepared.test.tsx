@@ -53,6 +53,33 @@ describe("a to-do's assigned agent and what it prepared (lina#1187)", () => {
     expect(within(prepared).getByRole("link", { name: "견적 비교.md" }).getAttribute("href")).toBe(href({ name: "file", repo: "inbox", path: "trip/견적 비교.md" }));
   });
 
+  test("a to-do under its agent's words is light until something is prepared for it", async () => {
+    const { source, row, keeper } = sceneWith(assignedTodo(ARTIFACT));
+    const now = Math.floor(Date.now() / 1000), plain = makeTodo({ id: "plain-1", title: "열쇠 맡기기", agent: keeper.id, state: "not_started", since: now - 60, todo: { opened_by: "person", endable: true } });
+    source.scene.rows.push(plain);
+    const card = (id: string, at: number) => ({ id: `card-${id}`, role: "assistant" as const, content: "", text: "", timestamp: now - at, ref: { kind: "item" as const, id } });
+    const words = (id: string, role: "user" | "assistant", at: number) => ({ id, role, content: "챙길 일이에요.", text: "챙길 일이에요.", timestamp: now - at });
+    vi.spyOn(source, "agentTalkHistory").mockResolvedValue({ kind: "data", at: now, data: { agent: keeper.id, session_id: `app-${keeper.id}`, messages: [words("m-1", "assistant", 50), card(row.id, 49), card(plain.id, 48)] } });
+    const view = await openApp(`#/talk/${keeper.id}`, { source });
+    const shown = (id: string) => view.getAllByTestId("item-card").find((each) => each.dataset.item === id)!;
+    await waitFor(() => expect(shown(plain.id)).toBeTruthy());
+    expect(shown(plain.id).classList.contains("is-attached")).toBe(true);
+    expect(shown(row.id).classList.contains("is-attached")).toBe(false);
+  });
+
+  test("a to-do's card says in words that its day has passed, and no longer once it is done", async () => {
+    const { source, row, keeper } = sceneWith((agent, _other, now) => makeTodo({ id: "late-1", title: "열쇠 맡기기", agent, state: "not_started", since: now - 60, due: "2020-12-05", todo: { opened_by: "person", endable: true } }));
+    const done = makeTodo({ ...row, id: "done-1", state: "done", todo: { ...row.todo, answered_by: "person", answer: "" } }), now = row.since + 60;
+    source.scene.rows.push(done);
+    const messages = [row, done].map(({ id }, at) => ({ id: `card-${id}`, role: "assistant" as const, content: "", text: "", timestamp: now - 40 + at, ref: { kind: "item" as const, id } }));
+    vi.spyOn(source, "agentTalkHistory").mockResolvedValue({ kind: "data", at: now, data: { agent: keeper.id, session_id: `app-${keeper.id}`, messages } });
+    const view = await openApp(`#/talk/${keeper.id}`, { source });
+    const shown = (id: string) => view.getAllByTestId("item-card").find((each) => each.dataset.item === id)!;
+    await waitFor(() => expect(shown(done.id)).toBeTruthy());
+    expect(shown(row.id).textContent).toContain(W.dueOverdue);
+    expect(shown(done.id).textContent).not.toContain(W.dueOverdue);
+  });
+
   test("the item detail and the card show the record with the run's file", async () => {
     const { source, other } = sceneWith(assignedTodo(ARTIFACT));
     const view = await openApp("#/items/prep-1", { source });
