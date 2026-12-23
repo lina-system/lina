@@ -128,30 +128,36 @@ async fn keep(
     given: Result<Json<Batch>, JsonRejection>,
 ) -> JsonRes {
     let (id, batch, now) = (id(path)?, body(given)?, now());
-    let (items, coverage) = app
+    let (items, coverage, enabled) = app
         .capture(async |tx| {
             let source = sources::get(tx, id).await?;
-            match (source.kind, batch.items.as_slice(), &batch.coverage) {
+            let (items, coverage) = match (source.kind, batch.items.as_slice(), &batch.coverage) {
                 (Kind::Submission, [item], None) => {
                     let kept = writer::submission(tx, &source, item, now).await?;
-                    Ok((vec![kept], None))
+                    (vec![kept], None)
                 }
                 (Kind::Periodic, items, Some(pass)) => {
                     let (kept, recorded) = writer::periodic(tx, &source, items, pass, now).await?;
-                    Ok((kept, Some(recorded)))
+                    (kept, Some(recorded))
                 }
                 (Kind::Stream, items, None) => {
-                    Ok((writer::stream(tx, &source, items, now).await?, None))
+                    (writer::stream(tx, &source, items, now).await?, None)
                 }
-                _ => Err(CaptureError::Invalid(
-                    "a submission is one item, a periodic pass names its coverage, and a stream reports its \
-                     coverage by itself"
-                        .to_owned(),
-                )),
-            }
+                _ => {
+                    return Err(CaptureError::Invalid(
+                        "a submission is one item, a periodic pass names its coverage, and a stream reports its \
+                         coverage by itself"
+                            .to_owned(),
+                    ));
+                }
+            };
+            // Read after the write, which waits for a switch under way.
+            Ok((items, coverage, sources::get(tx, id).await?.enabled))
         })
         .await?;
-    Ok(Json(json!({"items": items, "coverage": coverage})))
+    Ok(Json(
+        json!({"items": items, "coverage": coverage, "enabled": enabled}),
+    ))
 }
 
 async fn report(
@@ -161,14 +167,15 @@ async fn report(
     given: Result<Json<Report>, JsonRejection>,
 ) -> JsonRes {
     let (id, report, now) = (id(path)?, body(given)?, now());
-    let recorded = app
+    let (recorded, enabled) = app
         .capture(async |tx| {
             let source = sources::get(tx, id).await?;
             let report = coverage::check(&source, &report, now)?;
-            coverage::record(tx, &source, &report).await
+            let recorded = coverage::record(tx, &source, &report).await?;
+            Ok((recorded, sources::get(tx, id).await?.enabled))
         })
         .await?;
-    Ok(Json(json!({"coverage": recorded})))
+    Ok(Json(json!({"coverage": recorded, "enabled": enabled})))
 }
 
 async fn covered(

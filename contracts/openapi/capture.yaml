@@ -21,14 +21,14 @@ paths:
   /capture/sources/{id}/originals:
     post:
       operationId: keepCaptureOriginals
-      description: Masks and keeps what the source observed. A submission sends one item. A periodic reader sends one pass with its coverage, also when it found nothing or failed. A stream sends what it observed since its last call. One invalid item refuses the whole batch.
+      description: Masks and keeps what the source observed. A submission sends one item. A periodic reader sends one pass with its coverage, also when it found nothing or failed. A stream sends what it observed since its last call. One invalid item refuses the whole batch, and an observation in the future is invalid. The answer says whether the source is switched on, which a device has to follow.
       parameters: [{$ref: '#/components/parameters/SourceId'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Batch'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/BatchResult'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /capture/sources/{id}/coverage:
     get:
       operationId: getCaptureCoverage
-      description: The state of every moment of a range of at most 31 days.
+      description: The state of every moment of a range of at most 31 days. Time the source was switched off reads `off`, whatever the source reported about it.
       parameters:
         - {$ref: '#/components/parameters/SourceId'}
         - {name: from, in: query, required: true, schema: {type: string, format: date-time}}
@@ -36,10 +36,10 @@ paths:
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Coverage'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
     post:
       operationId: reportCaptureCoverage
-      description: Appends the interval since the source's last report. A submission source has no coverage.
+      description: Appends the interval since the source's last report, without the time the source did not run, as when the machine slept. A stream names at most `stall_after_seconds` at once, unless it was switched off or blocked; a longer interval returns 400 invalid_capture. The answer says whether the source is switched on, which a device has to follow. A submission source has no coverage.
       parameters: [{$ref: '#/components/parameters/SourceId'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CoverageReport'}}}}
-      responses: {'200': {content: {application/json: {schema: {type: object, additionalProperties: false, required: [coverage], properties: {coverage: {$ref: '#/components/schemas/Recorded'}}}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+      responses: {'200': {content: {application/json: {schema: {type: object, additionalProperties: false, required: [coverage, enabled], properties: {coverage: {$ref: '#/components/schemas/Recorded'}, enabled: {$ref: '#/components/schemas/Enabled'}}}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
 components:
   parameters:
     SourceId: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
@@ -51,6 +51,7 @@ components:
     Grade: {type: string, enum: [owner, agent, external]}
     State: {type: string, enum: [not_recorded, 'off', blocked, stalled, covered], description: "`not_recorded`: no report covers the time. `stalled`: the process was alive but its reads or the extraction behind them stood still. `blocked`: a grant or a provider refused, named in `reason`. `covered`: reads came through, whether or not there was something to keep."}
     Recorded: {type: string, enum: [recorded, repeated, conflict], description: "`conflict`: the interval is recorded with other facts, which stay."}
+    Enabled: {type: boolean, description: "The source's switch now. A source that is off keeps nothing."}
     NewSource:
       type: object
       additionalProperties: false
@@ -110,8 +111,8 @@ components:
         last_read_at: {type: string, format: date-time, nullable: true}
         last_keep_at: {type: string, format: date-time, nullable: true}
         pending_seconds: {type: integer, nullable: true, description: The age of the oldest observation still waiting for extraction.}
-        dropped: {type: integer, nullable: true, description: Observations dropped in the latest interval.}
-        originals: {type: integer, description: "Counted originals. An outside summary of a screen LINA read itself is left out."}
+        dropped: {type: integer, nullable: true, description: "Observations dropped in the latest interval, with those refused because the source was off."}
+        originals: {type: integer, description: "Counted originals, one for each event. An outside summary of a screen LINA read itself is left out."}
     Observation:
       type: object
       additionalProperties: false
@@ -145,10 +146,11 @@ components:
     BatchResult:
       type: object
       additionalProperties: false
-      required: [items, coverage]
+      required: [items, coverage, enabled]
       properties:
         items: {type: array, items: {$ref: '#/components/schemas/Kept'}}
         coverage: {type: string, nullable: true, enum: [recorded, repeated, conflict, null]}
+        enabled: {$ref: '#/components/schemas/Enabled'}
     Kept:
       type: object
       additionalProperties: false
@@ -179,4 +181,4 @@ components:
         segments:
           type: array
           items: {type: object, additionalProperties: false, required: [from, until, state, reason], properties: {from: {type: string, format: date-time}, until: {type: string, format: date-time}, state: {$ref: '#/components/schemas/State'}, reason: {type: string, nullable: true}}}
-        dropped: {type: integer, description: Observations dropped in the intervals that touch the range.}
+        dropped: {type: integer, description: "Observations dropped in the intervals that touch the range, with those refused because the source was off."}

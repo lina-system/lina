@@ -1,5 +1,6 @@
 //! When a source really collected. Each report appends one interval; the state of a time is computed from the facts of
-//! the interval that covers it and is never stored.
+//! the interval that covers it and is never stored. A report can claim the switch was on when it was not, so the times
+//! the store knows the source was off count over every report.
 
 use std::collections::BTreeSet;
 use std::time::SystemTime;
@@ -16,7 +17,7 @@ use crate::store::Transaction;
 /// The longest range one read answers.
 pub const MOST: TimeDelta = TimeDelta::days(31);
 /// How far a device's clock may run ahead of the core's.
-const CLOCK_SKEW: TimeDelta = TimeDelta::minutes(1);
+pub(super) const CLOCK_SKEW: TimeDelta = TimeDelta::minutes(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -205,6 +206,9 @@ pub struct Checked {
     last_read_at: Option<DateTime<Utc>>,
     oldest_pending_at: Option<DateTime<Utc>>,
     dropped: u32,
+    /// Items of the same pass the store refused because the source was off by then.
+    pub(super) refused: usize,
+    received_at: DateTime<Utc>,
 }
 
 pub fn check(
@@ -225,10 +229,21 @@ pub fn check(
         last_read_at: optional("last_read_at", &report.last_read_at)?,
         oldest_pending_at: optional("oldest_pending_at", &report.oldest_pending_at)?,
         dropped: report.dropped,
+        refused: 0,
+        received_at: now,
     };
     if checked.from >= checked.until || checked.until > now + CLOCK_SKEW {
         return Err(invalid(
             "from must be before until, and until not in the future",
+        ));
+    }
+    // One read at the end says nothing about hours before it, as after a sleep. A periodic pass reads its whole interval.
+    if source.kind == Kind::Stream
+        && (checked.switch, &checked.blocked) == (Switch::On, &None)
+        && checked.until - checked.from > source.stall_after
+    {
+        return Err(invalid(
+            "a stream reports at most stall_after_seconds at once and leaves out time it did not run",
         ));
     }
     if checked.last_read_at.max(checked.oldest_pending_at) > Some(checked.until) {
@@ -268,7 +283,7 @@ pub async fn record(
     let system = |at: Option<DateTime<Utc>>| at.map(SystemTime::from);
     let row = tx
         .query_one(
-            "SELECT capture.record_coverage($1, $2, $3, $4, $5, $6, $7, $8)",
+            "SELECT capture.record_coverage($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
             &[
                 &source.id,
                 &SystemTime::from(report.from),
@@ -281,6 +296,8 @@ pub async fn record(
                 &system(report.last_read_at),
                 &system(report.oldest_pending_at),
                 &i64::from(report.dropped),
+                &(report.refused as i64),
+                &SystemTime::from(report.received_at),
             ],
         )
         .await?;
@@ -302,7 +319,8 @@ pub(super) async fn last_read(
     Ok(row.get::<_, Option<SystemTime>>(0).map(Into::into))
 }
 
-/// The intervals that touch `[from, until)`, in the order they were recorded.
+/// The intervals that touch `[from, until)`, in the order they were recorded, and after them the parts of each for which
+/// the source was switched off.
 pub async fn read(
     tx: &Transaction<'_>,
     source: &Source,
@@ -317,8 +335,15 @@ pub async fn read(
     }
     let rows = tx
         .query(
-            "SELECT from_at, until_at, switch, blocked, last_read_at, last_keep_at, oldest_pending_at, dropped
-             FROM capture.coverage WHERE source_id = $1 AND until_at > $2 AND from_at < $3 ORDER BY coverage_id",
+            "WITH told AS (SELECT * FROM capture.coverage WHERE source_id = $1 AND until_at > $2 AND from_at < $3)
+             SELECT from_at, until_at, switch, blocked, last_read_at, last_keep_at, oldest_pending_at,
+                 dropped + refused AS dropped, coverage_id
+             FROM told
+             UNION ALL
+             SELECT greatest(c.from_at, w.from_at), least(c.until_at, w.until_at), 'off', NULL, NULL, NULL, NULL, 0, NULL
+             FROM told AS c JOIN capture.off_times AS w
+                 ON w.source_id = c.source_id AND w.from_at < c.until_at AND w.until_at > c.from_at
+             ORDER BY coverage_id NULLS LAST",
             &[&source.id, &SystemTime::from(from), &SystemTime::from(until)],
         )
         .await?;

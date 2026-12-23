@@ -330,7 +330,12 @@ async fn a_mobile_number_stays_in_screen_text_and_speech_beside_numbers_that_are
 #[tokio::test]
 async fn coverage_tells_suspended_revoked_stale_blocked_and_recovered_apart() {
     let (_db, store, _owner) = open("capture_coverage").await;
-    let source = register(&store, &new("desk-screen", Kind::Stream, "screen")).await;
+    // A stream reports at most this long at once, and the reports below are ten minutes long.
+    let live = NewSource {
+        stall_after_seconds: 10 * 60,
+        ..new("desk-screen", Kind::Stream, "screen")
+    };
+    let source = register(&store, &live).await;
     let now = async |minute: i64| {
         listed(&store, "desk-screen")
             .await
@@ -383,6 +388,10 @@ async fn coverage_tells_suspended_revoked_stale_blocked_and_recovered_apart() {
     cover(&store, &source, &report(70, 80, Some(80))).await;
     assert_eq!(now(81).await, (State::Covered, None));
 
+    // It sleeps from 80 on and reports the whole time at once after its first read.
+    let slept = coverage::check(&source, &report(80, 250, Some(250)), at(250));
+    assert!(matches!(slept, Err(CaptureError::Invalid(_))));
+
     let read = within(&store, async |tx| {
         coverage::read(tx, &source, at(0), at(90)).await
     })
@@ -404,6 +413,135 @@ async fn coverage_tells_suspended_revoked_stale_blocked_and_recovered_apart() {
             (80, State::NotRecorded, None),
         ]
     );
+}
+
+/// The states of `[from, until)`, and how many observations were dropped in it.
+async fn told(store: &Store, source: &Source, from: i64, until: i64) -> (Vec<(i64, State)>, i64) {
+    let read = within(store, async |tx| {
+        coverage::read(tx, source, at(from), at(until)).await
+    })
+    .await
+    .unwrap();
+    let states = coverage::timeline(&read, source.stall_after, at(from), at(until))
+        .into_iter()
+        .map(|s| ((s.from - at(0)).num_minutes(), s.state))
+        .collect();
+    (states, read.iter().map(|interval| interval.dropped).sum())
+}
+
+async fn switch(store: &Store, source: &Source, enabled: bool, minute: i64) {
+    within(store, async |tx| {
+        sources::set_enabled(tx, source.id, enabled, at(minute)).await
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn time_a_source_was_off_never_reads_as_covered_whatever_it_reports() {
+    let (_db, store, owner) = open("capture_switch").await;
+    let source = register(&store, &new("notes-reader", Kind::Periodic, "notes")).await;
+    // The reader never learns of a switch: each pass claims it was on and read well to its end.
+    let pass = async |from: i64, until: i64, items: &[Observation], now: i64| {
+        let claimed = report(from, until, Some(until));
+        let (kept, recorded) = within(&store, async |tx| {
+            writer::periodic(tx, &source, items, &claimed, at(now)).await
+        })
+        .await
+        .unwrap();
+        (outcomes(&kept), recorded)
+    };
+    switch(&store, &source, false, 5).await;
+    let items = [seen("e1", "A note.", 2)];
+    let first = pass(0, 10, &items, 10).await;
+    assert_eq!(first, (vec![Outcome::Off], Recorded::Recorded));
+    assert_eq!(pass(10, 20, &[], 20).await.1, Recorded::Recorded);
+    let before = (vec![(0, State::Covered), (5, State::Off)], 1);
+    assert_eq!(told(&store, &source, 0, 20).await, before);
+    let entry = listed(&store, "notes-reader").await;
+    assert_eq!(entry.state(at(20)), Some((State::Off, None)));
+    // A read it claims for time it was off is no read.
+    assert_eq!(entry.latest.unwrap().last_read_at, Some(at(5)));
+
+    switch(&store, &source, true, 25).await;
+    // The last report is about time it was off, so it says nothing good about now.
+    let entry = listed(&store, "notes-reader").await;
+    assert_eq!(entry.state(at(25)), Some((State::Off, None)));
+    let retry = pass(0, 10, &items, 26).await;
+    assert_eq!(retry, (vec![Outcome::Kept], Recorded::Repeated));
+    assert_eq!(pass(10, 20, &[], 26).await.1, Recorded::Repeated);
+    assert_eq!(told(&store, &source, 0, 20).await, before);
+    assert_eq!(count(&owner, "capture.coverage").await, 2);
+
+    // Two times off and on again inside one pass.
+    for (enabled, minute) in [(false, 32), (true, 34), (false, 36), (true, 38)] {
+        switch(&store, &source, enabled, minute).await;
+    }
+    assert_eq!(pass(20, 40, &[], 40).await.1, Recorded::Recorded);
+    let spans = [
+        (20, State::Off),
+        (25, State::Covered),
+        (32, State::Off),
+        (34, State::Covered),
+        (36, State::Off),
+        (38, State::Covered),
+    ];
+    assert_eq!(told(&store, &source, 20, 40).await.0, spans);
+    switch(&store, &source, false, 41).await;
+    assert_eq!(pass(20, 40, &[], 42).await.1, Recorded::Repeated);
+    assert_eq!(told(&store, &source, 20, 40).await.0, spans);
+}
+
+#[tokio::test]
+async fn a_quiet_stream_that_was_switched_off_reads_as_off() {
+    let (_db, store, _owner) = open("capture_quiet").await;
+    let source = register(&store, &new("desk-sound", Kind::Stream, "sound")).await;
+    cover(&store, &source, &report(0, 5, Some(5))).await;
+    switch(&store, &source, false, 7).await;
+    for from in [5, 10] {
+        let claimed = report(from, from + 5, Some(from + 5));
+        assert_eq!(cover(&store, &source, &claimed).await, Recorded::Recorded);
+    }
+    assert_eq!(
+        told(&store, &source, 0, 15).await.0,
+        [(0, State::Covered), (7, State::Off)]
+    );
+}
+
+#[tokio::test]
+async fn two_keeps_of_one_event_at_once_are_one_original() {
+    let (_db, store, owner) = open("capture_at_once").await;
+    let source = register(&store, &new("desk-text", Kind::Stream, "typed_text")).await;
+    let item = [seen("e1", "Same words.", 0)];
+    let (written, first_wrote) = tokio::sync::oneshot::channel();
+    let first = store.shared(async |tx| {
+        let kept = writer::stream(tx, &source, &item, at(1)).await;
+        written.send(()).unwrap();
+        // Commits only once the other keep waits for this one.
+        let waiting = "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+            AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+        while !tx.query_one(waiting, &[]).await?.get::<_, bool>(0) {
+            tokio::task::yield_now().await;
+        }
+        Ok(kept)
+    });
+    let second = async {
+        first_wrote.await.unwrap();
+        store
+            .shared(async |tx| Ok(writer::stream(tx, &source, &item, at(2)).await))
+            .await
+    };
+    let (first, second) = tokio::time::timeout(LIMIT, async { tokio::join!(first, second) })
+        .await
+        .unwrap();
+    let first = first.unwrap().unwrap();
+    let second = second.unwrap();
+    assert!(second.is_ok(), "the second keep failed: {second:?}");
+    let second = second.unwrap();
+    assert_eq!(outcomes(&first), [Outcome::Kept]);
+    assert_eq!(outcomes(&second), [Outcome::Repeated]);
+    assert_eq!(first[0].original, second[0].original);
+    assert_eq!(count(&owner, "capture.originals").await, 1);
 }
 
 /// A stand-in for the outside tool's command. It notes each call and prints `lines`.
@@ -495,6 +633,163 @@ async fn the_outside_program_runs_only_while_the_owner_has_its_source_switched_o
             asked(175, 180)
         ]
     );
+}
+
+/// One pass from minute 0 to 10 whose program waits, once it runs, until `during` is done.
+async fn pass_while(name: &str, store: &Store, during: impl Future<Output = ()>) -> Import {
+    let (program, calls) = stand_in(name, "");
+    let gate = calls.with_file_name("gate");
+    let _ = fs::remove_file(&gate);
+    let made = std::process::Command::new("mkfifo").arg(&gate).status();
+    assert!(made.unwrap().success());
+    let script = format!(
+        "#!/bin/sh\ncat '{}'\necho '{}'\n",
+        gate.display(),
+        summary("s1", 2, 8)
+    );
+    fs::write(&program, script).unwrap();
+    let (opened, runs) = tokio::sync::oneshot::channel();
+    // Opening the gate waits for the program to open it too. A thread of its own never holds up a failed test.
+    std::thread::spawn(move || {
+        let _ = opened.send(fs::OpenOptions::new().write(true).open(gate));
+    });
+    let import = outside::import(store, &program, LIMIT, "core", at(0), at(10));
+    let during = async {
+        let gate = runs.await.unwrap().unwrap();
+        during.await;
+        drop(gate);
+    };
+    let (import, ()) = tokio::time::timeout(LIMIT, async { tokio::join!(import, during) })
+        .await
+        .unwrap();
+    import.unwrap()
+}
+
+#[tokio::test]
+async fn an_outside_import_switched_off_while_its_program_runs_reads_as_off() {
+    for (name, back_on) in [("capture_mid_off", false), ("capture_mid_off_on", true)] {
+        let (_db, store, owner) = open(name).await;
+        let missing = Path::new("/nonexistent/summaries");
+        let off = outside::import(&store, missing, LIMIT, "core", at(-10), at(0)).await;
+        assert_eq!(off.unwrap(), Import::Off);
+        switch_outside(&store, true, 0).await;
+        let during = async {
+            switch_outside(&store, false, 11).await;
+            if back_on {
+                switch_outside(&store, true, 12).await;
+            }
+        };
+        assert_eq!(pass_while(name, &store, during).await, Import::Off);
+        assert_eq!(count(&owner, "capture.originals").await, 0);
+        let source = listed(&store, outside::INSTANCE).await.source;
+        assert_eq!(source.enabled, back_on);
+        assert_eq!(
+            told(&store, &source, 0, 10).await.0,
+            [(0, State::Off)],
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_summary_is_left_out_and_an_edited_one_counts_once() {
+    let (_db, store, owner) = open("capture_outside_refused").await;
+    let missing = Path::new("/nonexistent/summaries");
+    let off = outside::import(&store, missing, LIMIT, "core", at(-10), at(0)).await;
+    assert_eq!(off.unwrap(), Import::Off);
+    switch_outside(&store, true, 0).await;
+    let blank = summary("blank", 1, 2).replace("Wrote a letter.", " ");
+    let unnamed = summary(SECRET, 1, 2);
+    let ahead = summary("ahead", 1, 500);
+    let first = summary("s1", 1, 9);
+    let edited = first.replace("a letter", "two letters");
+    let pass = async |n: i64, lines: &[&str]| {
+        let script = format!("cat <<'END'\n{}\nEND", lines.join("\n"));
+        let (program, _) = stand_in("capture_outside_refused", &script);
+        let (since, now) = (at(10 * n), at(10 * n + 10));
+        outside::import(&store, &program, LIMIT, "core", since, now)
+            .await
+            .unwrap()
+    };
+    let read = |import: Import| match import {
+        Import::Read(kept) => outcomes(&kept),
+        other => panic!("the pass did not read: {other:?}"),
+    };
+    let refused = [&blank, &unnamed, &ahead].map(String::as_str);
+    let given = [refused.as_slice(), &[first.as_str()]].concat();
+    assert_eq!(read(pass(0, &given).await), [Outcome::Kept]);
+    let latest = listed(&store, outside::INSTANCE).await.latest.unwrap();
+    assert_eq!((latest.dropped, latest.blocked), (3, None));
+    // Output that cannot be parsed fails its own pass and not the next one.
+    assert_eq!(
+        pass(1, &[first.as_str(), "half"]).await,
+        Import::Failed("output_invalid")
+    );
+
+    let given = [refused.as_slice(), &[edited.as_str()]].concat();
+    assert_eq!(read(pass(2, &given).await), [Outcome::Kept]);
+    assert_eq!(count(&owner, "capture.originals").await, 2);
+    assert_eq!(listed(&store, outside::INSTANCE).await.originals, 1);
+    let counted: String = owner
+        .query_one(
+            "SELECT p.text FROM capture.counted_originals AS o
+             JOIN capture.payloads AS p ON p.sha256 = o.payload_sha256",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(counted, "Wrote two letters.");
+}
+
+#[tokio::test]
+async fn an_outside_source_registered_as_on_or_in_other_words_still_imports() {
+    let (_db, store, _owner) = open("capture_outside_registered").await;
+    let theirs = NewSource {
+        description: "The words of an earlier release.".to_owned(),
+        device: "core".to_owned(),
+        stall_after_seconds: 30 * 60,
+        ..new(outside::INSTANCE, Kind::Periodic, "screen_summary")
+    };
+    // The store's clock tells when a source was registered, so this test runs on the real one.
+    let source = register(&store, &theirs).await;
+    let now = (source.switched_at + TimeDelta::minutes(1)).trunc_subsecs(6);
+    let since = now - TimeDelta::minutes(10);
+    let (program, calls) = stand_in("capture_outside_registered", "");
+    let read = outside::import(&store, &program, LIMIT, "core", since, now).await;
+    assert!(
+        matches!(&read, Ok(Import::Read(kept)) if kept.is_empty()),
+        "the import failed: {read:?}"
+    );
+    let asked = format!("{} {} none\n", rfc3339(source.switched_at), rfc3339(now));
+    assert_eq!(fs::read_to_string(&calls).unwrap(), asked);
+}
+
+#[tokio::test]
+async fn a_wrong_device_clock_neither_ends_the_count_of_summaries_nor_keeps_the_future() {
+    let (_db, store, _owner) = open("capture_clock").await;
+    let summaries = new("other-summaries", Kind::Periodic, "screen_summary");
+    let summaries = register(&store, &summaries).await;
+    let items = [seen("s1", "Wrote a letter.", 0)];
+    within(&store, async |tx| {
+        writer::periodic(tx, &summaries, &items, &report(0, 1, Some(1)), at(1)).await
+    })
+    .await
+    .unwrap();
+    let screen = register(&store, &new("desk-screen", Kind::Stream, "screen")).await;
+    let year_1970 = -at(0).timestamp() / 60;
+    // The coverage and the observation each name a time of 1970.
+    let claimed = report(year_1970, year_1970 + 1, Some(year_1970 + 1));
+    cover(&store, &screen, &claimed).await;
+    stream(&store, &screen, &[seen("r1", "A window.", year_1970)], 5).await;
+    assert_eq!(listed(&store, "other-summaries").await.originals, 1);
+
+    let ahead = [seen("r2", "A window.", 10)];
+    let refused = within(&store, async |tx| {
+        writer::stream(tx, &screen, &ahead, at(5)).await
+    })
+    .await;
+    assert!(matches!(refused, Err(CaptureError::Invalid(_))));
 }
 
 #[tokio::test]
@@ -779,6 +1074,7 @@ async fn every_route_of_the_domain_leaves_the_rest_of_the_store_as_it_was() {
     .await;
     // The refused call from the other device kept nothing, so this is the first one.
     assert_eq!(kept["items"][0]["outcome"], "kept");
+    assert_eq!(kept["enabled"], true);
     let interval =
         json!({"from": time(5), "until": time(0), "switch": "on", "last_read_at": time(0)});
     let recorded = drive(
@@ -851,10 +1147,19 @@ async fn every_route_of_the_domain_leaves_the_rest_of_the_store_as_it_was() {
     let late =
         json!({"items": [{"native_event_id": "e2", "text": "More.", "observed_at": time(1)}]});
     let path = format!("/capture/sources/{id}/originals");
-    assert_eq!(
-        api.ok(Method::POST, &path, Some(&late)).await["items"][0]["outcome"],
-        "off"
-    );
+    let answer = api.ok(Method::POST, &path, Some(&late)).await;
+    assert_eq!(answer["items"][0]["outcome"], "off");
+    assert_eq!(answer["enabled"], false);
+    // The device still claims it is on. The answer says it is not, and the timeline does not believe the device.
+    let later = rfc3339(DateTime::<Utc>::from(std::time::SystemTime::now()));
+    let claimed = json!({"from": time(0), "until": later, "switch": "on", "last_read_at": later});
+    let path_of = |query: &str| format!("/capture/sources/{id}/coverage{query}");
+    let answer = api.ok(Method::POST, &path_of(""), Some(&claimed)).await;
+    assert_eq!(answer, json!({"coverage": "recorded", "enabled": false}));
+    let range = format!("?from={}&until={later}", time(0));
+    let covered = api.ok(Method::GET, &path_of(&range), None).await;
+    let last = covered["segments"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["state"], "off");
     let leaked = json!({"items": [{"native_event_id": "e3", "text": SECRET, "observed_at": time(1), "extra": SECRET}]});
     let (status, answer) = api
         .call(Method::POST, &path, server::OWNER_ADDRESS, Some(&leaked))

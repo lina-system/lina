@@ -39,7 +39,7 @@ struct Masked {
     observed_until: Option<DateTime<Utc>>,
 }
 
-fn mask(item: &Observation) -> Result<Masked, CaptureError> {
+fn mask(item: &Observation, now: DateTime<Utc>) -> Result<Masked, CaptureError> {
     for (name, value) in [
         ("native_event_id", Some(&item.native_event_id)),
         ("revision", item.revision.as_ref()),
@@ -67,6 +67,9 @@ fn mask(item: &Observation) -> Result<Masked, CaptureError> {
     if observed_until.is_some_and(|until| until < observed_at) {
         return Err(invalid("observed_until must not be before observed_at"));
     }
+    if observed_until.unwrap_or(observed_at) > now + coverage::CLOCK_SKEW {
+        return Err(invalid("an observation must not be in the future"));
+    }
     Ok(Masked {
         native_event_id: item.native_event_id.clone(),
         revision: item.revision.clone(),
@@ -75,6 +78,11 @@ fn mask(item: &Observation) -> Result<Masked, CaptureError> {
         observed_at,
         observed_until,
     })
+}
+
+/// Whether a writer takes `item`, for a reader that leaves a refused one out instead of losing its whole pass.
+pub(super) fn takes(item: &Observation, now: DateTime<Utc>) -> bool {
+    mask(item, now).is_ok()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -138,7 +146,7 @@ pub async fn submission(
     now: DateTime<Utc>,
 ) -> Result<Kept, CaptureError> {
     of_kind(source, Kind::Submission)?;
-    keep(tx, source, mask(item)?, now).await
+    keep(tx, source, mask(item, now)?, now).await
 }
 
 /// Keeps what one pass of a periodic reader found, with the interval the pass covers. A pass that found nothing or
@@ -151,8 +159,9 @@ pub async fn periodic(
     now: DateTime<Utc>,
 ) -> Result<(Vec<Kept>, Recorded), CaptureError> {
     of_kind(source, Kind::Periodic)?;
-    let pass = coverage::check(source, pass, now)?;
+    let mut pass = coverage::check(source, pass, now)?;
     let kept = keep_all(tx, source, items, now).await?;
+    pass.refused = kept.iter().filter(|k| k.outcome == Outcome::Off).count();
     Ok((kept, coverage::record(tx, source, &pass).await?))
 }
 
@@ -175,7 +184,10 @@ async fn keep_all(
     items: &[Observation],
     now: DateTime<Utc>,
 ) -> Result<Vec<Kept>, CaptureError> {
-    let masked: Vec<Masked> = items.iter().map(mask).collect::<Result<_, _>>()?;
+    let masked: Vec<Masked> = items
+        .iter()
+        .map(|item| mask(item, now))
+        .collect::<Result<_, _>>()?;
     let mut kept = Vec::with_capacity(masked.len());
     for item in masked {
         kept.push(keep(tx, source, item, now).await?);

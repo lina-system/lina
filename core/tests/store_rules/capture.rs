@@ -1,5 +1,5 @@
 //! Capture rules (migration 0380, lina#1966): rows stay with their holder, `lina_app` writes originals and coverage only
-//! through the store's functions, and coverage is append-only for the owner role too.
+//! through the store's functions, and coverage and switches are append-only for the owner role too.
 
 use tokio_postgres::error::SqlState;
 
@@ -55,7 +55,7 @@ async fn capture_rows_stay_with_their_holder_even_when_two_share_a_payload() {
     ] {
         let texts = query_strs(c, "SELECT text FROM capture.payloads ORDER BY text").await;
         assert_eq!(texts, [only, "Shared words."]);
-        for table in ["sources", "coverage"] {
+        for table in ["sources", "coverage", "switches"] {
             assert_eq!(
                 count_of(c, &format!("SELECT count(*) FROM capture.{table}"), &[]).await,
                 1
@@ -115,6 +115,9 @@ async fn only_the_store_grades_originals_and_nothing_rewrites_coverage() {
         "INSERT INTO capture.coverage (source_id) SELECT source_id FROM capture.sources";
         "UPDATE capture.coverage SET last_read_at = now()";
         "DELETE FROM capture.coverage";
+        "INSERT INTO capture.switches (source_id, holder, enabled, at) SELECT source_id, holder, true, now() FROM capture.sources";
+        "UPDATE capture.switches SET at = now()";
+        "DELETE FROM capture.switches";
     }
     refused! { &owner, SqlState::CHECK_VIOLATION =>
         "UPDATE capture.sources SET grade = 'owner'";
@@ -122,5 +125,8 @@ async fn only_the_store_grades_originals_and_nothing_rewrites_coverage() {
         "UPDATE capture.coverage SET dropped = 5";
         "DELETE FROM capture.coverage";
         "TRUNCATE capture.coverage";
+        "UPDATE capture.switches SET enabled = true";
+        "DELETE FROM capture.switches";
+        "TRUNCATE capture.switches";
     }
 }

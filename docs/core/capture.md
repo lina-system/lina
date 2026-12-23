@@ -49,18 +49,22 @@ A source is one row of `capture.sources`. A new source of an existing kind needs
 | `never_capture` | The name of the never-capture rule set that applies. [#1969](https://github.com/lina-system/lina/issues/1969) adds the rules under that name. Until then it has no effect. |
 | `stall_after_seconds` | How long a live source may go without a good read |
 | `enabled` | The switch. A source that is off keeps nothing. |
-| `first_read_at` | The earliest time it read. It outlives the originals. |
+| `switched_at` | When `enabled` got its value: at the last switch, or at registration |
+| `first_read_at` | The earliest time it read. It outlives the originals. A read more than 30 days before it arrived comes from a wrong clock and counts from its arrival. |
+
+A trigger appends every value of `enabled` with its time to `capture.switches`, which nothing can change later. It decides when a source was off.
 
 `GET /capture/sources` lists capture sources beside the messenger readers and conversations. The application layer (`core/src/application/capture.rs`) composes it: `memory` and `talk` each project their own state, and `capture` calls neither. Their entries have no `id`, so no capture route can name one.
 
 ### One writer for each kind
 
-`capture::writer` has `submission`, `periodic` and `stream`. Each masks the text and every field once through `permissions::redact::captured`, checks the whole batch, and only then calls `capture.keep_original`. `lina_app` has no other way to write an original. An event id or revision that carries a secret is refused, because two masked ids could become one. An id of digits alone is taken as a counter and is not checked.
+`capture::writer` has `submission`, `periodic` and `stream`. Each masks the text and every field once through `permissions::redact::captured`, checks the whole batch, and only then calls `capture.keep_original`. `lina_app` has no other way to write an original. An event id or revision that carries a secret is refused, because two masked ids could become one. An id of digits alone is taken as a counter and is not checked. An observation in the future is refused too.
 
-The mask looks for the common forms of passwords and credentials, card numbers, bank account numbers, Korean resident and foreigner registration numbers, and US social security numbers. An account number is recognized by its label, a bank's name or the IBAN check digits. Names stay, and so does a number in a phone's shape, also after a bank's name or an account label. Some cases get through:
+The mask looks for the common forms of passwords and credentials, card numbers, bank account numbers, Korean resident and foreigner registration numbers, and US social security numbers. An account number is recognized by its label, a bank's name or the IBAN check digits. A field's name is a label too, also for each number in an array. Names stay, and so does a number in a phone's shape, also after a bank's name or an account label. Some cases get through:
 
 - an account number with no label, bank name or IBAN check digits, one written with spaces, one shaped like a phone number (`123-456-7890`), or one with fewer than 8 digits after a label or 10 after a bank's name
 - a card number in other groups than fours or 4-6-5, of a length other than 15 or 16 digits, or with a wrong check digit
+- an account number in an object below the field that names it, such as `{"account_number": {"value": "..."}}`
 - a resident registration number with neither a hyphen nor a label, and the national ID numbers of countries other than Korea and the US
 - a password nothing marks as one, and any number spoken as words
 
@@ -72,21 +76,26 @@ The mask looks for the common forms of passwords and credentials, card numbers, 
 | `cut` | LINA's own screen reading covers what an outside summary describes |
 | `off` | The source is switched off |
 
-A source that names no revision gets one from the content, so an edit is a new original. Text is stored once in `capture.payloads` by the SHA-256 of its masked form, also across holders. Row-level security shows a payload only to a holder with an original that points at it.
+A source that names no revision gets one from the content, so an edit is a new original. `capture.counted_originals`, which readers of originals must use, has only the newest revision of each event. An edit that is taken back is `repeated`, so the changed text stays the counted one. Text is stored once in `capture.payloads` by the SHA-256 of its masked form, also across holders. Row-level security shows a payload only to a holder with an original that points at it.
 
 ### Coverage
 
 A periodic pass and a stream each report the interval since their last report: the switch, a reason when a grant or provider blocked them, the last good read, the oldest observation still waiting for extraction, and how many were dropped. `capture.record_coverage` appends it to `capture.coverage` and adds the last keep from the originals. A trigger refuses every later change, for the owner role too. A submission source has no coverage.
+
+- **A source leaves out time it did not run**, as when the machine slept. One read at the end says nothing about the hours before it, so a stream that was on and not blocked may report at most `stall_after_seconds` at once, and a longer interval is refused. A periodic pass covers its whole interval, because it reads back over it.
+- **The switch history decides when a source was off, not the report.** A device can go on reporting `on` after the owner switched its source off. Its report is kept as it was sent, and every read puts the times from `capture.switches` over it. A read it claims for such a time does not count. So one interval can span several switches, and a retry after a switch is still `repeated`.
+- **Each answer to a report or a batch has `enabled`**, the switch as it is now. A device that reads `false` stops collecting.
+- Items of a periodic pass that are refused as `off` are added to its dropped count, because the part of the pass before the switch still reads `covered`. A later retry can keep them, and the count stays.
 
 The state of a time is computed from the interval that covers it and is never stored. Where two intervals overlap, the later record counts.
 
 | State | Meaning |
 | --- | --- |
 | `not_recorded` | No interval covers the time, as when the machine slept or the reader did not run |
-| `off` | The switch was off |
+| `off` | An interval covers the time, and the switch was off, by the switch history or by the report |
 | `blocked` | A grant or a provider refused, named in `reason` |
 | `stalled` | The process reported, but its last good read or its oldest waiting observation is older than `stall_after_seconds` |
-| `covered` | Reads came through. With nothing kept, the time was quiet. |
+| `covered` | Reads came through. With nothing kept and nothing dropped, the time was quiet. |
 
 The current state is `not_recorded` once the last report is older than `stall_after_seconds`.
 
@@ -100,10 +109,11 @@ While it is on, every ten minutes the core runs `<program> <from> <until>` with 
 {"id": "summary-1", "from": "2026-12-01T09:00:00Z", "until": "2026-12-01T09:10:00Z", "text": "Wrote a letter.", "title": "Editor"}
 ```
 
-- `title` is optional. No output means there was nothing to read. An exit code other than 0, a line that breaks this shape, a summary the writer refuses, more than 4 MiB, or a run of more than 30 seconds keeps nothing, and the pass is recorded as `blocked`.
+- `title` is optional. No output means there was nothing to read. An exit code other than 0, a line that breaks this shape or ends before it begins, more than 4 MiB, or a run of more than 30 seconds keeps nothing, and the pass is recorded as `blocked`.
+- A summary the writer refuses, such as one with blank text, is left out and counted as dropped, and the rest of the pass is kept. Each pass that reads it again counts it again.
 - The program gets `HOME` and `PATH` and no other variable of the core.
-- Each pass asks again for the hour before the last good read, because a summary is written after the time it covers. It never asks for time before the owner last switched the source on, and it leaves out a summary that began before that.
-- **No screen counts twice.** Once a source that observes `screen` has read, a summary that ends after that first read is `cut`. One that was kept before LINA's read arrived leaves `capture.counted_originals`, which is what readers of originals must use.
+- Each pass asks again for the hour before the last good read, because a summary is written after the time it covers. It never asks for time before the owner last switched the source on, and it leaves out a summary that began before that. If the owner switches it while the program runs, the pass keeps nothing and is recorded as `off`.
+- **No screen counts twice.** Once a source that observes `screen` has read, a summary that ends after that first read is `cut`. One that was kept before LINA's read arrived leaves `capture.counted_originals`. So does an earlier version of a summary the tool changed.
 - **The import ends when LINA reads the screen.** The next pass switches the source off and no longer runs the program. While the source is off, each pass is recorded as `off`. Expiry of the screen originals does not bring it back.
 - Forgetting these records in LINA does not delete that tool's own copy. The source's description says so.
 

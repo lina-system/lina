@@ -45,10 +45,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The state of every moment of a range of at most 31 days. */
+        /** @description The state of every moment of a range of at most 31 days. Time the source was switched off reads `off`, whatever the source reported about it. */
         get: operations["getCaptureCoverage"];
         put?: never;
-        /** @description Appends the interval since the source's last report. A submission source has no coverage. */
+        /** @description Appends the interval since the source's last report, without the time the source did not run, as when the machine slept. A stream names at most `stall_after_seconds` at once, unless it was switched off or blocked; a longer interval returns 400 invalid_capture. The answer says whether the source is switched on, which a device has to follow. A submission source has no coverage. */
         post: operations["reportCaptureCoverage"];
         delete?: never;
         options?: never;
@@ -65,7 +65,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Masks and keeps what the source observed. A submission sends one item. A periodic reader sends one pass with its coverage, also when it found nothing or failed. A stream sends what it observed since its last call. One invalid item refuses the whole batch. */
+        /** @description Masks and keeps what the source observed. A submission sends one item. A periodic reader sends one pass with its coverage, also when it found nothing or failed. A stream sends what it observed since its last call. One invalid item refuses the whole batch, and an observation in the future is invalid. The answer says whether the source is switched on, which a device has to follow. */
         post: operations["keepCaptureOriginals"];
         delete?: never;
         options?: never;
@@ -84,11 +84,12 @@ export interface components {
         BatchResult: {
             /** @enum {string|null} */
             coverage: "recorded" | "repeated" | "conflict" | null;
+            enabled: components["schemas"]["Enabled"];
             items: components["schemas"]["Kept"][];
         };
         Coverage: {
             device: string;
-            /** @description Observations dropped in the intervals that touch the range. */
+            /** @description Observations dropped in the intervals that touch the range, with those refused because the source was off. */
             dropped: number;
             instance: string;
             segments: {
@@ -116,6 +117,8 @@ export interface components {
             /** Format: date-time */
             until: string;
         };
+        /** @description The source's switch now. A source that is off keeps nothing. */
+        Enabled: boolean;
         Error: {
             error: {
                 code: string;
@@ -147,7 +150,7 @@ export interface components {
         ListedSource: {
             description?: string;
             device?: string | null;
-            /** @description Observations dropped in the latest interval. */
+            /** @description Observations dropped in the latest interval, with those refused because the source was off. */
             dropped?: number | null;
             enabled?: boolean | null;
             grade: components["schemas"]["Grade"];
@@ -164,7 +167,7 @@ export interface components {
             last_read_at?: string | null;
             never_capture?: string;
             observes: string;
-            /** @description Counted originals. An outside summary of a screen LINA read itself is left out. */
+            /** @description Counted originals, one for each event. An outside summary of a screen LINA read itself is left out. */
             originals?: number;
             /**
              * @description The domain that keeps the originals.
@@ -408,6 +411,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         coverage: components["schemas"]["Recorded"];
+                        enabled: components["schemas"]["Enabled"];
                     };
                 };
             };

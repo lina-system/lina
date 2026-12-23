@@ -69,8 +69,8 @@ pub struct Source {
     pub never_capture: String,
     pub stall_after: TimeDelta,
     pub enabled: bool,
-    /// When the owner last switched it on.
-    pub enabled_at: Option<DateTime<Utc>>,
+    /// Since when `enabled` has its value: the last switch, or the registration.
+    pub switched_at: DateTime<Utc>,
 }
 
 /// A source with what its coverage and originals say about it now.
@@ -79,7 +79,7 @@ pub struct Listed {
     pub source: Source,
     pub latest: Option<Interval>,
     pub last_keep_at: Option<DateTime<Utc>>,
-    /// Counted originals: an outside summary of a screen LINA read itself is left out.
+    /// Counted originals: one for each event, without an outside summary of a screen LINA read itself.
     pub originals: i64,
 }
 
@@ -93,7 +93,7 @@ impl Listed {
 
 const COLUMNS: &str =
     "s.source_id, s.instance, s.kind, s.observes, s.device, s.description, s.grade,
-    s.raw_retention_days, s.never_capture, s.stall_after_seconds, s.enabled, s.enabled_at";
+    s.raw_retention_days, s.never_capture, s.stall_after_seconds, s.enabled, s.switched_at";
 
 fn source(row: &Row) -> Source {
     Source {
@@ -112,9 +112,7 @@ fn source(row: &Row) -> Source {
         never_capture: row.get("never_capture"),
         stall_after: TimeDelta::seconds(row.get::<_, i32>("stall_after_seconds").into()),
         enabled: row.get("enabled"),
-        enabled_at: row
-            .get::<_, Option<SystemTime>>("enabled_at")
-            .map(Into::into),
+        switched_at: row.get::<_, SystemTime>("switched_at").into(),
     }
 }
 
@@ -168,11 +166,9 @@ pub async fn register(tx: &Transaction<'_>, new: &NewSource) -> Result<Source, C
         ],
     )
     .await?;
-    let sql = format!(
-        "SELECT {COLUMNS} FROM capture.sources AS s
-         WHERE s.instance = $1 AND s.holder = public.lina_current_person()"
-    );
-    let kept = source(&tx.query_one(&sql, &[&new.instance]).await?);
+    let kept = named(tx, &new.instance)
+        .await?
+        .ok_or(CaptureError::Missing)?;
     let same = kept.kind == new.kind
         && kept.observes == new.observes
         && kept.device == device
@@ -186,8 +182,28 @@ pub async fn register(tx: &Transaction<'_>, new: &NewSource) -> Result<Source, C
     Ok(kept)
 }
 
+pub(super) async fn named(
+    tx: &Transaction<'_>,
+    instance: &str,
+) -> Result<Option<Source>, CaptureError> {
+    let sql = format!(
+        "SELECT {COLUMNS} FROM capture.sources AS s
+         WHERE s.instance = $1 AND s.holder = public.lina_current_person()"
+    );
+    let row = tx.query_opt(&sql, &[&instance]).await?;
+    Ok(row.as_ref().map(source))
+}
+
 pub async fn get(tx: &Transaction<'_>, id: Uuid) -> Result<Source, CaptureError> {
     let sql = format!("SELECT {COLUMNS} FROM capture.sources AS s WHERE s.source_id = $1");
+    let row = tx.query_opt(&sql, &[&id]).await?;
+    row.as_ref().map(source).ok_or(CaptureError::Missing)
+}
+
+/// The source as it is now, with its switch held still until the transaction ends.
+pub(super) async fn lock(tx: &Transaction<'_>, id: Uuid) -> Result<Source, CaptureError> {
+    let sql =
+        format!("SELECT {COLUMNS} FROM capture.sources AS s WHERE s.source_id = $1 FOR UPDATE");
     let row = tx.query_opt(&sql, &[&id]).await?;
     row.as_ref().map(source).ok_or(CaptureError::Missing)
 }
@@ -200,7 +216,7 @@ pub async fn set_enabled(
 ) -> Result<Source, CaptureError> {
     let sql = format!(
         "UPDATE capture.sources AS s SET enabled = $2,
-             enabled_at = CASE WHEN $2 AND NOT s.enabled THEN $3 ELSE s.enabled_at END
+             switched_at = CASE WHEN s.enabled <> $2 THEN $3 ELSE s.switched_at END
          WHERE s.source_id = $1 RETURNING {COLUMNS}"
     );
     let row = tx
@@ -211,8 +227,10 @@ pub async fn set_enabled(
 
 pub async fn list(tx: &Transaction<'_>) -> Result<Vec<Listed>, CaptureError> {
     let sql = format!(
-        "SELECT {COLUMNS}, c.from_at, c.until_at, c.switch, c.blocked, c.last_read_at, c.last_keep_at,
-             c.oldest_pending_at, c.dropped, o.kept_at, o.originals
+        "SELECT {COLUMNS}, c.from_at, c.until_at, c.blocked, c.last_read_at, c.last_keep_at, c.oldest_pending_at,
+             CASE WHEN EXISTS (SELECT 1 FROM capture.off_times AS w WHERE w.source_id = s.source_id
+                 AND w.from_at < c.until_at AND w.until_at >= c.until_at) THEN 'off' ELSE c.switch END AS switch,
+             c.dropped + c.refused AS dropped, o.kept_at, o.originals
          FROM capture.sources AS s
          LEFT JOIN LATERAL (SELECT * FROM capture.coverage AS c WHERE c.source_id = s.source_id
              ORDER BY c.until_at DESC, c.coverage_id DESC LIMIT 1) AS c ON true

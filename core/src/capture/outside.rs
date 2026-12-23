@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use tokio::io::AsyncReadExt as _;
 use tokio::process::Command;
+use uuid::Uuid;
 
 use super::coverage::{self, Report, Switch, rfc3339};
 use super::sources::{self, Kind, NewSource, Source};
@@ -59,7 +60,8 @@ fn registration(device: &str) -> NewSource {
 }
 
 enum Next {
-    Run(Box<Source>, DateTime<Utc>),
+    /// The source, and the time to ask from.
+    Run(Uuid, DateTime<Utc>),
     Stop(Import),
 }
 
@@ -91,37 +93,59 @@ pub async fn import(
         Next::Run(source, from) => (source, from),
         Next::Stop(import) => return Ok(import),
     };
-    // The time before the switch was not read, so the pass does not cover it.
-    let since = source.enabled_at.map_or(since, |on| since.max(on));
     let read = run(program, limit, from, now).await;
     store
-        .shared(async |tx| Ok(keep(tx, &source, read, since, now).await))
+        .shared(async |tx| Ok(keep(tx, source, read, since, now).await))
         .await?
+}
+
+/// Whether the pass up to `now` may not collect. A switch after `now` belongs to the next pass.
+fn is_off(source: &Source, now: DateTime<Utc>) -> bool {
+    !source.enabled || source.switched_at >= now
+}
+
+async fn record_off(
+    tx: &Transaction<'_>,
+    source: &Source,
+    since: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<(), CaptureError> {
+    let off = coverage::check(source, &report(since, now, Switch::Off), now)?;
+    coverage::record(tx, source, &off).await?;
+    Ok(())
 }
 
 async fn keep(
     tx: &Transaction<'_>,
-    source: &Source,
+    source: Uuid,
     read: Result<Vec<Observation>, &'static str>,
     since: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Result<Import, CaptureError> {
+    // The owner may have switched it while the program ran.
+    let source = &sources::lock(tx, source).await?;
+    if is_off(source, now) {
+        record_off(tx, source, since, now).await?;
+        return Ok(Import::Off);
+    }
+    // The time before the switch was not read, so the pass does not cover it.
+    let since = since.max(source.switched_at);
     let code = match read {
         Ok(mut items) => {
             // A summary that began before the switch tells of time the source was off.
             items.retain(|item| {
-                let began = time("from", &item.observed_at).ok();
-                began.is_none() || began >= source.enabled_at
+                time("from", &item.observed_at).is_ok_and(|began| began >= source.switched_at)
             });
+            // The next passes read a refused summary again, so it must not fail them all.
+            let read = items.len();
+            items.retain(|item| writer::takes(item, now));
             let pass = Report {
                 last_read_at: Some(rfc3339(now)),
+                dropped: (read - items.len()) as u32,
                 ..report(since, now, Switch::On)
             };
-            match writer::periodic(tx, source, &items, &pass, now).await {
-                // The writer refused a summary before it kept any, so the pass failed like a garbled one.
-                Err(CaptureError::Invalid(_)) => "output_invalid",
-                kept => return Ok(Import::Read(kept?.0)),
-            }
+            let (kept, _) = writer::periodic(tx, source, &items, &pass, now).await?;
+            return Ok(Import::Read(kept));
         }
         Err(code) => code,
     };
@@ -139,21 +163,23 @@ async fn prepare(
     since: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Result<Next, CaptureError> {
-    let source = sources::register(tx, &registration(device)).await?;
+    let mut own = registration(device);
+    // A later release may describe the source in other words than the one that registered it.
+    if let Some(kept) = sources::named(tx, INSTANCE).await? {
+        own.description = kept.description;
+    }
+    let source = sources::register(tx, &own).await?;
     let cut = sources::own_screen_reading(tx).await?;
     if cut {
         sources::set_enabled(tx, source.id, false, now).await?;
     }
-    // A switch after `now` belongs to the next pass.
-    if cut || !source.enabled || source.enabled_at >= Some(now) {
-        let off = coverage::check(&source, &report(since, now, Switch::Off), now)?;
-        coverage::record(tx, &source, &off).await?;
+    if cut || is_off(&source, now) {
+        record_off(tx, &source, since, now).await?;
         return Ok(Next::Stop(if cut { Import::Cut } else { Import::Off }));
     }
     let read = coverage::last_read(tx, &source).await?;
-    let from = read.unwrap_or(since) - LOOK_BACK;
-    let from = source.enabled_at.map_or(from, |on| from.max(on));
-    Ok(Next::Run(Box::new(source), from))
+    let from = (read.unwrap_or(since) - LOOK_BACK).max(source.switched_at);
+    Ok(Next::Run(source.id, from))
 }
 
 #[derive(Deserialize)]
@@ -231,6 +257,9 @@ fn parse(printed: &[u8]) -> Option<Vec<Observation>> {
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
             let summary: Summary = serde_json::from_str(line).ok()?;
+            if time("from", &summary.from).ok()? > time("until", &summary.until).ok()? {
+                return None;
+            }
             let mut fields = Map::new();
             if let Some(title) = summary.title {
                 fields.insert("title".to_owned(), Value::String(title));
