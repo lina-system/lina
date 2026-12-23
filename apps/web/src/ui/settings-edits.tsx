@@ -144,7 +144,9 @@ export class SettingsEdits {
     const lost = this.edits.length ? { edits: [...(this.lost?.edits ?? []), ...this.edits], before: this.lost?.before ?? this.basisSettings } : this.lost;
     await this.dropQueued();
     // Shown only once the saved copy is read again: saving it earlier would lose to the same revision a second time.
-    this.lost = lost;
+    // A newer choice for the same field, made during that read, takes the place of the lost one.
+    const edits = lost?.edits.filter(({ key }) => !this.edits.some((each) => each.key === key)) ?? [];
+    this.lost = lost && edits.length ? { ...lost, edits } : null;
     this.actions.note(W.settingsStale);
   }
   private notify(): void { this.version += 1; this.onChange(); }
