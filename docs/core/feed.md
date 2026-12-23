@@ -2,9 +2,9 @@
 
 > Architecture: [Cognition engine (Moirai)](../ARCHITECTURE.md#cognition-engine-moirai)
 
-An agent can propose an announcement it read on a public web page for the person's information feed. `memory.feed_contributions` (migration `0380`) keeps one row for each contributing agent and announcement. A contribution is not a learned fact or a rule. It never enters [Brain pages](pages.md), a notice, a to-do, a goal or the [World Timeline](world.md#world-timeline-and-information-feed).
+An agent can propose an announcement it read on a public web page or in an RSS or Atom feed for the person's information feed. `memory.feed_contributions` (migration `0380`) keeps one row for each contributing agent and announcement. A contribution is not a learned fact or a rule. It never enters [Brain pages](pages.md), a notice, a to-do, a goal or the [World Timeline](world.md#world-timeline-and-information-feed).
 
-Reading a page, a file or a chat publishes nothing. The agent calls `feed_propose` once for each announcement, in the turn that read the page.
+Reading a page, a file or a chat publishes nothing. The agent calls `feed_propose` once for each announcement, in the turn that read the page. This is the one path for a source the person follows, a refresh they ask for in a chat and something the agent comes across in an ordinary turn.
 
 ## What a row holds
 
@@ -12,11 +12,12 @@ Reading a page, a file or a chat publishes nothing. The agent calls `feed_propos
 | --- | --- |
 | `contribution_id`, `agent_id`, `holder`, `turn_id` | The stable ID, who proposed it, whose item it is and the turn that read the page |
 | `source_id`, `span_id` | The kept page and the exact passage ([source records](pages.md#source-dates)) |
-| `link` | The page's address, or a public link the page writes out in full |
+| `entry` | The place of the feed entry it rests on in `memory.source_entries`, from 0. `NULL`: a page |
+| `link` | A public link the page writes out in full, else the entry's own link, else the page's address |
 | `title`, `event`, `change` | The headline, the event's name as the page writes it, and `announced`, `changed`, `postponed` or `cancelled` |
 | `summary`, `reason` | The agent's words. The store checks the summary against the passage. It does not check the reason |
 | `event_on` | The day the event takes place. `NULL` when the passage names none |
-| `published_on` | Copied from `memory.sources`. `NULL` means unknown, and a screen shows it as unknown |
+| `published_on` | Copied from the entry in `memory.source_entries`, or for a page from `memory.sources`. `NULL` means unknown, and a screen shows it as unknown |
 | `read_at` | When the agent read the page. It never stands in for `published_on` |
 
 ## What the store checks
@@ -24,17 +25,42 @@ Reading a page, a file or a chat publishes nothing. The agent calls `feed_propos
 `memory.feed_contribute` is the only writer. `lina_app` has `SELECT` on the table and nothing else. Each refusal has its own outcome, which `core/src/memory/feed.rs` turns into a typed error. A refusal writes nothing.
 
 1. The source belongs to the calling agent, the current person and this turn (`unknown_source`).
-2. It is a `web_page` that the runtime's own `read` tool brought in this turn, at one public host name (`not_outside`). An MCP answer is also kept as a `web_page`, at an address its caller wrote, so the kind alone proves nothing. A file, message, chat, World post or other tool result is refused. So are IP addresses, private host names, `ts.net` names and addresses that hold credentials. The core makes the address check before it calls the store: it parses the address, so another spelling of a private address is private too, and uses the host rule that approvals use (`policy::private_host`). After a redirect, the address the page was at must be public as well. **Exception:** a `read` of several addresses in one call keeps only the addresses asked for, so there a redirect to a private address is not noticed.
+2. It is a `web_page` that the runtime's own `read` tool brought in this turn, at one public host name (`not_outside`). An MCP answer is also kept as a `web_page`, at an address its caller wrote, so the kind alone proves nothing. A file, message, chat, World post or other tool result is refused. So are IP addresses, private host names, `ts.net` names and addresses that hold credentials. The core makes the address check before it calls the store: it parses the address, so another spelling of a private address is private too, and uses the host rule that approvals use (`policy::private_host`). After a redirect, the address the page was at must be public as well, for each address of a call that reads several. An address that held a token or a password is refused too: it is a signed-in source. That no private or signed-in source is allowed is provisional and set only in `PRIVATE_SOURCES` in `core/src/memory/feed.rs`.
 3. Its message is not forgotten (`source_gone`), its body is held (`not_held`) and the body matches its digest (`source_changed`).
-4. The passage of 10 to 2,000 characters occurs in the body exactly (`passage_missing`) and is not forgotten (`passage_forgotten`).
-5. The link is the page's address or is written out on the page, and is public by the same check as the page (`unsupported_link`).
-6. The passage names the event, or a heading it stands under does (`unsupported_event`). Headings are the lines that start with `#` in the page's text. If the passage occurs more than once, the first place under a heading that names the event counts, among the first 20 places.
-7. The passage names the day in `event_on`, and the page names its year (`unsupported_event_date`).
-8. Every number, date and time in the title and summary occurs in the passage. Every quoted name occurs there or in the event's name (`unsupported_text`, with what is missing).
+4. The person excluded neither the topics and the event the agent names, nor the publisher, the page or the link (`excluded`, see [below](#signals-and-how-they-combine)).
+5. The passage of 10 to 2,000 characters occurs in the body exactly (`passage_missing`) and is not forgotten (`passage_forgotten`). It is not just a menu, that is two links or more and no word beside them (`Navigation` in the core).
+6. The link is the page's address or is written out on the page, and is public by the same check as the page (`unsupported_link`).
+7. The passage names the event, or a heading it stands under does (`unsupported_event`). Headings are the lines that start with `#` in the page's text. If the passage occurs more than once, the first place under a heading that names the event counts, among the first 20 places.
+8. The passage names the day in `event_on`, and the page names its year (`unsupported_event_date`).
+9. Every number, date and time in the title and summary occurs in the passage. Every quoted name occurs there or in the event's name (`unsupported_text`, with what is missing).
 
 The title, event, summary and reason must hold more than blanks, line breaks and no-break spaces among them, and stay within their length (`invalid`).
 
-The agent can name a page by the address it passed to `read` or by the one the result shows after a redirect, of which the core keeps the first 500 characters. Both are compared in the form that [replays](#replays-and-removal) use. A page from a read of several addresses in one call can be named only by the address asked for.
+The agent can name a page by the address it passed to `read` or by the one a redirect led to, which `memory.source_reads` keeps for each address of a call. Both are compared in the form that [replays](#replays-and-removal) use.
+
+### Entries of a feed
+
+A source that is a feed holds many announcements ([Feeds and failed reads](engine.md#feeds-and-failed-reads)). `memory.feed_entries_quoted` (migration `0386`) finds the entry that says the passage, and from then on that entry is the page: its title is the heading, and the event, the figures and the year must be in it. Another entry supports nothing.
+
+- Only the title and the quoted words are evidence. The lines the reader writes around them, such as `Published:`, `Undated` and `[Read more]`, are not (`not_in_entry`). A passage lies in one of the two, not across them.
+- If several entries say the passage, the agent names one in `entry` (`entry_unclear`).
+- `published_on` is the entry's. A feed never lends its entries a date.
+- A feed whose entries the core could not keep, because masking reached across them, cannot be cited.
+- An entry's stored identifier and link may hold text that the entry's own text hides. Neither is shown to an agent or the person, except a link the entry's text shows too.
+
+A feed new to an agent brings only what is fresh. The first `read` of the feed by that agent for that person, in `memory.source_reads`, is the measure in every later turn:
+
+| Entry | Accepted |
+| --- | --- |
+| Published at most 7 days before the first read, or since | Yes |
+| Published earlier | Only if the first read held it and the feed changed it since (`old_entry`) |
+| Without a date | Only if the first read did not hold it as it is now (`undated_entry`) |
+
+The 7 days are provisional and set only in `NEW_FEED_DAYS` in `core/src/memory/feed.rs`. The rule covers the entries of a feed. A page without a date is accepted and shown as unknown. Three limits follow from it: the first read saw at most 10 entries, so an older undated entry that surfaces later counts as new; a feed whose first read was forgotten is new again; and raw feed source (`:raw`) is a page to the store.
+
+### Outside text is only quoted
+
+Text on a page never acts. The passage is stored and returned as a string, no code reads it for commands, and `feed_propose` writes nothing but the contribution. A page can still persuade a model to propose that page. The checks above limit such an item; they do not judge its worth.
 
 These forms count as equal, so a summary can be in another language than its page:
 
@@ -78,9 +104,11 @@ It also refuses some true summaries: "March 5" for `3/5`, "55 thousand" for `55,
 
 ## Replays and removal
 
-The agent, the holder, the page's address, the event and the passage identify a contribution. The address is the one passed to `read`, compared in one form, which `normal_address` in `core/src/memory/feed.rs` makes. It parses the address as a reader does, so a Korean path counts the same raw and percent-encoded. It drops user info, the dot after the host, the default port, an empty query, slashes at the end of the path, and a fragment, unless the fragment starts with `/` or `!` and so names a route. Other differences, such as upper case in the path or the order of the query, make another address. Case and spacing in the event and the passage do not matter, and another `change` label is still the same item. Proposing it again returns the first row, in the same turn or in a later turn that read the page again. The first wording and label stay.
+For an entry of a feed, the agent, the holder, the feed's site and the entry's identifier and revision identify a contribution ([engine.md](engine.md#feeds-and-failed-reads)). Another passage, another event name, another address of the feed on that site or a new update time is a repeat. A changed title, link, publication time or text is a new item under the same identifier, also when the earlier one was taken back.
 
-The agent chooses the passage, so quoting a longer or shorter part of the same announcement, naming the event differently, or reading the page through another address that redirects to it, still adds a row. The store does not guess that two passages mean the same item. [#816](https://github.com/lina-system/lina/issues/816) adds a stable entry key and revision, and [#818](https://github.com/lina-system/lina/issues/818) groups items.
+For a page, the agent, the holder, the page's address, the event and the passage identify it. The address is the one passed to `read`, compared in one form, which `normal_address` in `core/src/memory/feed.rs` makes. It parses the address as a reader does, so a Korean path counts the same raw and percent-encoded. It drops user info, the dot after the host, the default port, an empty query, slashes at the end of the path, and a fragment, unless the fragment starts with `/` or `!` and so names a route. Other differences, such as upper case in the path or the order of the query, make another address. Case and spacing in the event and the passage do not matter, and another `change` label is still the same item. Proposing it again returns the first row, in the same turn or in a later turn that read the page again. The first wording and label stay.
+
+On a page the agent chooses the passage, so quoting a longer or shorter part of the same announcement, naming the event differently, or reading the page through another address that redirects to it, still adds a row. So does a page that changed at the same address, if the quoted words changed. The store does not guess that two passages mean the same item. [#818](https://github.com/lina-system/lina/issues/818) groups items.
 
 Two agents that cite the same announcement keep a row each. `memory.feed_withdraw` takes one back. An agent can take back its own. The person, outside an agent scope, can take back any row they hold. The row is then hidden from every read, and a replay does not bring it back.
 
@@ -97,6 +125,24 @@ Forgetting the source, its message or the passage deletes the contributions that
 `memory.feed_owner_contributions` raises `insufficient_privilege` in an agent scope, so listing every agent's items for the person gives no agent access to another's page or passage. It leaves out a row whose passage no longer matches its digest.
 
 `GET /api/lina/feed/contributions` ([memory.yaml](../../contracts/openapi/memory.yaml)) serves that list, newest first, to an [owner device](README.md#owner-client-gate) only. `limit` is 1 to 200. Send `next` as `before` to read on.
+
+## How a turn's reading ended
+
+`GET /api/lina/feed/turns/{turn}/coverage` answers an owner device, and `feed::coverage` in `core/src/memory/feed.rs` also an agent about its own turn. It takes the best answer of each web address the `read` tool was given in the turn from `memory.source_reads`, with the code, status and wait of a failure.
+
+| `outcome` | Meaning |
+| --- | --- |
+| `nothing_read` | No web address was read, or the turn is not the person's |
+| `failed` | No address answered |
+| `partial` | Some addresses did not answer. There may be news the agent did not see, also when `added` is not 0 |
+| `no_changes` | Every address answered, and the turn added nothing |
+| `updated` | Every address answered, and the turn added something |
+
+A feed that holds more entries than the agent saw answers with `entries_total` above `entries_shown`. That does not make the outcome `partial`. The model calls of the same turn are in `public.model_calls` under its `turn_id`.
+
+## Adding another source
+
+A public page, or an RSS 2.0, Atom or RSS 1.0 feed, needs no code and no setting: the agent reads its address and proposes from it, and the person can follow it by that address. Before you suggest one, check that its `robots.txt` and terms allow it and that it needs no sign-in. A source of another kind needs a reader that brings its text as a `web_page` through the `read` tool with an address, and entries with an identifier, dates and ranges if it lists several items. The store then checks it like any other. An MCP answer does not qualify, because its address is only what the caller wrote.
 
 ## What the person chooses
 
@@ -125,8 +171,8 @@ A follow with no chosen interval is checked every 6 hours, at any hour. That def
 | `save` | item | Keeps it as saved |
 | `hide` | item | Marks this one item as hidden, after a refresh too |
 | `fewer` | item, topic, source | Asks for fewer like it. Blocks nothing |
-| `exclude` | topic | No agent checks it. Items already proposed or found another way can still appear |
-| `exclude` | source | Keeps everything from its address out, whichever agent finds it |
+| `exclude` | topic | No agent checks it, and an item an agent proposes under that name is refused. Items already proposed, or proposed under another name, can still appear |
+| `exclude` | source | Keeps everything from its address out, whichever agent finds it, and refuses new items from it |
 
 One rule resolves contradictory signals. **A signal stands until it is undone, and among standing signals the most restrictive wins, whatever their order.** Excluding wins over following and over `fewer`. Hiding wins over saving. A signal that already stands is not recorded again, so one undo restores exactly what held before. An explicit signal is never replaced by an inference.
 
@@ -134,11 +180,11 @@ Names compare without regard to case or repeated spaces. `preferences::compared`
 
 An address is compared in the form that [replays](#replays-and-removal) use (`normal_address`), without the scheme, a leading `www.` and the ports 80 and 443, and without regard to case. The host and the path are compared separately. An excluded address covers every address below it at any port, but not its subdomains. An excluded address that names another port covers that port only, and one that names a route such as `#/club` covers that route only.
 
-A source named in words, such as a newspaper's title, keeps every word, also after a `#`. It covers only what an agent reports under that name, not the addresses of its site. A name that says nothing, such as `/#top`, is refused.
+A source named in words, such as a newspaper's title, keeps every word, also after a `#`. It covers only what an agent reports under that name in `publisher`, not the addresses of its site. A name that says nothing, such as `/#top`, is refused.
 
 `memory.feed_owner_contributions` leaves out a contribution when an excluded address covers the page read, the page a redirect led to or the link, whichever agent proposed it. The core parses these addresses when it adds the contribution and keeps them in `feed_contributions.places`. A row from before migration `0381` gets them when the person next excludes a source. The row stays, so an undo shows it again.
 
-A contribution names no topic and no item id yet. Until [#818](https://github.com/lina-system/lina/issues/818) defines cards, an excluded topic, or a source excluded in words, acts only on what `feed_checks`, `feed_excluded` and `feed_publish_check` answer, and hiding acts only on what `feed_item_states` answers. The explanation of each signal says so.
+A contribution names no topic and no item id yet. Until [#818](https://github.com/lina-system/lina/issues/818) defines cards, an excluded topic, or a source excluded in words, acts only on new proposals and on what `feed_checks`, `feed_excluded` and `feed_publish_check` answer, and hiding acts only on what `feed_item_states` answers. The explanation of each signal says so.
 
 ## What an agent can learn
 
@@ -151,6 +197,8 @@ A contribution names no topic and no item id yet. Until [#818](https://github.co
 An agent cannot read feedback. To respect an exclusion, it asks `memory.feed_excluded(topics, sources)` about a candidate it already holds and gets yes or no. The answer never names the topic or source that matched, or the agent that holds it. An agent that guesses a name can still learn whether that name is excluded. `memory.feed_publish_check` answers `unassigned` for a follow that does not name the agent, whether or not it exists.
 
 ## Publishing under changed settings
+
+`memory.feed_contribute` takes the shared lock described here before it asks `feed_excluded`, so an exclusion that commits while an agent proposes is seen.
 
 A check can outlive the settings it started with. The transaction that publishes calls `preferences::publish_check` (`core/src/memory/feed/preferences.rs`) before its write and publishes only on `Allowed`. The call takes a shared lock on the person's settings row, and every change takes that row exclusively:
 
