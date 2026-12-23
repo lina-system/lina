@@ -2,7 +2,7 @@
 :root:has(.feed-compose) { --feed-width: 552px; }
 .feed-compose { display: grid; gap: var(--control-gap); width: min(100%, var(--feed-width)); margin-inline: auto; padding-inline: var(--inset); }
 .feed-author { display: flex; align-items: center; gap: 10px; }
-.feed-author .mark { width: 36px; height: 36px; font-size: var(--t-body); }
+.feed-compose .feed-author > .mark { width: 36px; height: 36px; font-size: var(--t-body); }
 .feed-compose textarea { width: 100%; resize: none; padding: var(--control-gap); border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-block); background: var(--raised); color: var(--label); font-size: var(--t-body); line-height: var(--lh-body); }
 .feed-compose textarea:focus { border-color: var(--accent); outline: none; box-shadow: none; }
 .feed-add-photo { display: flex; align-items: center; justify-self: start; min-height: var(--touch-min); gap: var(--compact-gap); }
@@ -102,7 +102,7 @@ img.feed-document { object-fit: contain; padding: var(--group-inset); border: va
 .feed-reader > .sub { font-size: var(--t-sub); }
 .feed-reader h2 { margin-block: 14px; font-size: var(--t-large-title); line-height: 1.35; letter-spacing: -0.025em; font-weight: 700; word-break: keep-all; }
 .feed-byline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-bottom: var(--heading-before); border-bottom: var(--line) solid var(--separator); color: var(--label-2); font-size: var(--t-sub); }
-.feed-byline > .mark { width: 24px; height: 24px; background: var(--agent-3); }
+.feed-reader .feed-byline > .mark { width: 24px; height: 24px; background: var(--agent-3); }
 .feed-byline strong { color: var(--label); }
 .feed-byline span + span::before, .feed-byline strong + span::before { content: "·"; margin-right: 8px; }
 .feed-reason { display: flex; align-items: flex-start; gap: 6px; margin-block: 14px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); word-break: keep-all; }
@@ -123,7 +123,7 @@ img.feed-document { object-fit: contain; padding: var(--group-inset); border: va
 .feed-memo[data-editing] summary { background: var(--soft); }
 .feed-reader section:not([data-selected]) summary { display: none; }
 .feed-comment { display: grid; clear: both; grid-template-columns: 28px auto minmax(0, 1fr); align-items: center; gap: 4px 10px; padding-block: 10px 4px; font-size: var(--t-sub); }
-.feed-comment > .mark { width: 28px; height: 28px; }
+.feed-reader .feed-comment > .mark { width: 28px; height: 28px; }
 .feed-comment time { margin-left: -4px; color: var(--label-2); font-size: var(--t-meta); }
 .feed-comment > div { grid-column: 2 / -1; font-size: var(--t-label); line-height: 22px; white-space: pre-wrap; word-break: keep-all; }
 .feed-memo-field { clear: both; padding-top: 8px; }
@@ -164,6 +164,7 @@ img.feed-document { object-fit: contain; padding: var(--group-inset); border: va
   .feed-story > img, .feed-story > .feed-document { float: none; grid-area: 1 / 2 / span 3; width: 112px; aspect-ratio: 1; margin: 0; }
   .feed-since { min-height: 0; margin-top: 10px; padding-block: 4px; }
 
+  .feed-reading > .empty { padding-block: var(--control-gap); }
   .feed-reader { width: 100%; }
   .feed-reading > .feed-reader { padding: 28px max(24px, (100% - 680px) / 2) 40px; }
   .feed-reader > img:not(.feed-document) { height: 220px; aspect-ratio: auto; }
