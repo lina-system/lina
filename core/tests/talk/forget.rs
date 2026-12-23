@@ -5155,3 +5155,143 @@ async fn forget_in_alpha_rebuilds_running_beta_engine_holding_an_ask_result() {
     );
     has! { vs(paired_tool_result(last, "call_open_live"), "content"); OTHER };
 }
+
+/// A page that no briefing shows, so a copy of its text in a request comes from a tool result.
+async fn instruments_page(db: &Database, compiled: &str) {
+    db_exec(
+        db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('instruments', '*', 'concept', 'Instruments', $1)",
+        &[&compiled],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn forget_line_reaches_an_ask_result_without_citations() {
+    const GONE: &str = "Rowan keeps vermilion sextants in the cellar.";
+    let db = alpha_db("talk_forget_ask_uncited");
+    instruments_page(&db, "").await;
+    let gone_ref = format!("line:{}", line(&db, "instruments", "agent", GONE).await);
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_ask_uncited", ask {"question": "sextants"}),
+            says(&json!({"answer": GONE, "citations": [], "unknown": null}).to_string()),
+            says("Found."),
+            rcall!("call_forget_uncited", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Look that up.").await;
+    let asked = res(m.requests().last().unwrap(), "call_ask_uncited");
+    assert_eq!(asked["answer"], GONE);
+    assert_eq!(asked["citations"], json!([]));
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
+}
+
+#[tokio::test]
+async fn forget_line_reaches_an_ask_result_that_cites_only_another_item() {
+    const GONE: &str = "Rowan keeps indigo astrolabes in the attic.";
+    const OTHER: &str = "Rowan keeps silver astrolabes in the study.";
+    let db = alpha_db("talk_forget_ask_other_cited");
+    instruments_page(&db, "").await;
+    let gone_ref = format!("line:{}", line(&db, "instruments", "agent", GONE).await);
+    let other_ref = format!("line:{}", line(&db, "instruments", "agent", OTHER).await);
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_ask_both", ask {"question": "astrolabes"}),
+            answered(GONE, &other_ref),
+            says("Found."),
+            rcall!("call_forget_one", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Look that up.").await;
+    let asked = res(m.requests().last().unwrap(), "call_ask_both");
+    assert_eq!(asked["answer"], GONE);
+    let cited: Vec<&str> = arr(&asked["citations"])
+        .iter()
+        .map(|c| vs(c, "ref"))
+        .collect();
+    assert_eq!(cited, [other_ref.as_str()]);
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
+}
+
+#[tokio::test]
+async fn forget_line_reaches_an_ask_result_that_cites_its_page_beside_a_repeat_note() {
+    const GONE: &str = "Rowan keeps vermilion sextants in the cellar.";
+    let db = alpha_db("talk_forget_ask_page_note");
+    // The question finds the page by a word the line does not hold, so the results name only the page.
+    instruments_page(&db, &format!("Catalogue: {GONE}")).await;
+    let gone_ref = format!("line:{}", line(&db, "instruments", "agent", GONE).await);
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_ask_first", ask {"question": "catalogue"}),
+            answered(GONE, "page:instruments"),
+            rcall!("call_ask_second", ask {"question": "catalogue"}),
+            answered(GONE, "page:instruments"),
+            rcall!("call_ask_third", ask {"question": "catalogue"}),
+            answered(GONE, "page:instruments"),
+            says("Found."),
+            rcall!("call_forget_paged", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Look that up.").await;
+    let before = m.requests().last().unwrap().clone();
+    let third = vs(paired_tool_result(&before, "call_ask_third"), "content");
+    has! { third; GONE, "\"ref\":\"page:instruments\"", "third identical `ask` call" };
+    lacks! { third; &gone_ref };
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
+}
+
+#[tokio::test]
+async fn forget_line_leaves_ask_results_built_from_another_line_of_its_page() {
+    const GONE: &str = "Rowan keeps vermilion sextants in the cellar.";
+    const KEPT: &str = "Rowan keeps walnut barometers in the greenhouse.";
+    let db = alpha_db("talk_forget_ask_unrelated");
+    instruments_page(&db, "").await;
+    let gone_ref = format!("line:{}", line(&db, "instruments", "agent", GONE).await);
+    let kept_ref = format!("line:{}", line(&db, "instruments", "agent", KEPT).await);
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_kept_first", ask {"question": "barometers"}),
+            answered(KEPT, &kept_ref),
+            rcall!("call_kept_second", ask {"question": "barometers"}),
+            answered(KEPT, &kept_ref),
+            rcall!("call_kept_third", ask {"question": "barometers"}),
+            answered(KEPT, &kept_ref),
+            says("Found."),
+            rcall!("call_forget_beside", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Look that up.").await;
+    let before = m.requests().last().unwrap().clone();
+    let third = vs(paired_tool_result(&before, "call_kept_third"), "content");
+    // The page of the forgotten line stands beside the citation, here with a note after the JSON.
+    has! { third; "\"page\":\"page:instruments\"", "third identical `ask` call" };
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    for call in ["call_kept_first", "call_kept_second", "call_kept_third"] {
+        assert_eq!(
+            vs(paired_tool_result(&next, call), "content"),
+            vs(paired_tool_result(&before, call), "content")
+        );
+    }
+    assert_eq!(copies_left(&db, KEPT, &next).await, (3, 3, true));
+}
