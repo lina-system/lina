@@ -825,3 +825,61 @@ async fn a_rule_forgotten_beside_a_slower_call_of_its_batch_leaves_the_next_requ
     done(&frames);
     emptied(&m.requests()[1], "call_keep");
 }
+
+#[tokio::test]
+async fn a_running_call_with_the_text_of_a_forgotten_line_is_emptied_when_it_ends() {
+    forget_a_line_beside_its_text("end", false).await;
+}
+
+#[tokio::test]
+async fn a_running_call_with_the_text_of_a_forgotten_line_is_emptied_after_a_restart() {
+    forget_a_line_beside_its_text("restart", true).await;
+}
+
+/// A later turn's call repeats the text of the call that kept the line and is refused, so its result names no line and
+/// its message stays. Only the text leads to it, and the text goes with the line while the call still runs.
+async fn forget_a_line_beside_its_text(name: &str, restart: bool) {
+    let mut replies = rs! {
+        rcall!("call_first", remember {"text": ZITHER}), says("Kept."),
+        rcall!("call_keep", remember {"text": ZITHER, "replaces": "12"}),
+    };
+    if !restart {
+        replies.extend(rs! { says("I know."), says("Still here.") });
+    }
+    let (db, m, core) = start_alpha(&format!("talk_forget_args_text_{name}"), replies);
+    say_ok(&core, "I keep zither strings in the attic.").await;
+    let own = owner(&db).await;
+    own.batch_execute(HOLD_RESULT).await.unwrap();
+    let forgotten = async {
+        until("the result to wait", || async {
+            (db_cnt(&db, WAITS_ADVISORY).await > 0).then_some(())
+        })
+        .await;
+        forget_as(&owner(&db).await, "alpha", LINE, ZITHER).await;
+        assert_eq!(stored_args(&db, "call_keep").await["text"], ZITHER);
+    };
+    let release = "SELECT pg_advisory_unlock(380)";
+    let again = "Once more, I keep zither strings in the attic.";
+    let (m, core) = if restart {
+        tokio::select! {
+            _ = say(&core, again) => panic!("the turn ended"),
+            () = forgotten => {}
+        }
+        drop(core);
+        own.batch_execute(release).await.unwrap();
+        run(&db, rs! { says("Still here.") })
+    } else {
+        let (frames, ()) = tokio::join!(say(&core, again), async {
+            forgotten.await;
+            own.batch_execute(release).await.unwrap();
+        });
+        done(&frames);
+        emptied(&m.requests()[3], "call_keep");
+        (m, core)
+    };
+    say_ok(&core, "Go on.").await;
+    let next = m.requests().pop().unwrap();
+    emptied(&next, "call_first");
+    emptied(&next, "call_keep");
+    gone_from_calls(&db, &next, ZITHER).await;
+}
