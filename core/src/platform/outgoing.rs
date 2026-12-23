@@ -465,16 +465,10 @@ const MARK_APPROVAL: &str = "UPDATE public.outgoing
     SET kind = 'approval', updated_at = now()
     WHERE item_kind = 'todo' AND item_id = $1 AND state IN ('pending', 'held')";
 
-/// A to-do its agent still holds back is not in the person's list, so it is not counted before it is shown.
-const OPEN_NOW_BADGE: &str = "SELECT count(*)::bigint
-    FROM public.outgoing AS o
-    WHERE o.class = 'now'
-      AND o.kind <> 'reach_out'
-      AND o.resolved_at IS NULL
-      AND NOT EXISTS (
-          SELECT FROM goals.todos AS w
-          WHERE o.item_kind = 'todo' AND w.todo_id::text = o.item_id
-            AND w.state = 'open' AND w.shown_at IS NULL)";
+/// The open `now` rows, each with its to-do if it is about one.
+const OPEN_NOW: &str = "SELECT CASE WHEN item_kind = 'todo' THEN item_id END
+    FROM public.outgoing
+    WHERE class = 'now' AND kind <> 'reach_out' AND resolved_at IS NULL";
 
 /// Records a non-risk outgoing notification inside the caller's transaction.
 ///
@@ -946,9 +940,17 @@ pub async fn write_notifications_enabled(
     }
 }
 
-/// Count of open `now` items for the iPhone web app badge ([`counts_for_badge`]).
+/// Count of open `now` items for the iPhone web app badge ([`counts_for_badge`]). A to-do its agent still holds back is
+/// not in the person's list, so it is not counted before it is shown.
 pub async fn open_now_badge_count(tx: &Transaction<'_>) -> Result<i64, StoreError> {
-    Ok(tx.query_one(OPEN_NOW_BADGE, &[]).await?.get(0))
+    let rows = tx.query(OPEN_NOW, &[]).await?;
+    let todos: Vec<Option<&str>> = rows.iter().map(|row| row.get(0)).collect();
+    let named: Vec<&str> = todos.iter().flatten().copied().collect();
+    let hidden = crate::goals::todos_hidden(tx, &named).await?;
+    let shown = todos
+        .iter()
+        .filter(|todo| todo.is_none_or(|id| !hidden.contains(id)));
+    Ok(i64::try_from(shown.count()).expect("a count of rows fits"))
 }
 
 pub(crate) fn row_from_pg(row: &Row) -> OutgoingRow {

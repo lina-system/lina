@@ -97,10 +97,8 @@ core/src/memory/channel_notice.rs use crate::talk::Notice::ChannelFailing
 core/src/memory/channel_notice.rs use crate::talk::Notice::ChannelSilent
 core/src/memory/channel_notice.rs use crate::talk::notice_add
 core/src/platform/models/model.rs read goals.goals
-core/src/adapters/push.rs read goals.goals
-core/src/adapters/push.rs read goals.items
-core/src/adapters/push.rs read goals.todos 2
-core/src/adapters/push.rs read world.agent_list 2
+core/src/adapters/push.rs read goals.todos
+core/src/adapters/push.rs read world.agent_list
 core/src/cli/read_back.rs read world.agents
 core/src/adapters/serve/device_sign_in.rs read public.node_asks
 core/src/adapters/serve/device_sign_in.rs read public.nodes
