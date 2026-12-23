@@ -21,7 +21,7 @@ export const BellIcon = () => <Icon><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5
 export const MenuIcon = () => <Icon size={22}><path d="M4.5 7h15M4.5 12h15M4.5 17h15" /></Icon>;
 export const DockIcon = () => <Icon><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M9 3v18" /></Icon>;
 export const TargetIcon = () => <Icon><path d="M21 12a9 9 0 1 1-9-9M16 12a4 4 0 1 1-4-4M12 12l9-9m-4 0v4h4" /></Icon>;
-export const PeopleIcon = () => <Icon><path d="M2 20v-2a6 6 0 0 1 12 0v2M11.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M15 4a3 3 0 0 1 0 6M16 13a6 6 0 0 1 6 6v1" /></Icon>;
+export const MoreIcon = () => <Icon><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /><circle cx="5" cy="12" r="1" /></Icon>;
 export const CloseIcon = () => <Icon><path d="M6 6l12 12M6 18 18 6" /></Icon>;
 export const LinkIcon = () => <Icon size={16}><path transform="rotate(-45 12 12)" d="M9.5 16.5H7a4.5 4.5 0 0 1 0-9h2.5M14.5 7.5H17a4.5 4.5 0 0 1 0 9h-2.5M8.5 12h7" /></Icon>;
 export const QuietIcon = () => <Icon><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5z" /><path d="M10 20a2 2 0 0 0 4 0M4 3.5l16 17" /></Icon>;

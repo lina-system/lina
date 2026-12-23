@@ -224,16 +224,17 @@ test("a filtered goal list says whose goals it hides and clears in place", async
   await expect(page.locator(".goal-everyone")).toBeFocused();
 });
 
-test("the rail keeps Home’s count inside the pill and clear of the pane", async ({ page }) => {
+test("the rail marks Home with its pill and leaves the count to the list", async ({ page }) => {
   for (const look of ["", "&look=rail-b", "&look=unknown"]) {
     await gotoSynthetic(page, "#/talk/ag-1", `&todos=prepared${look}`);
     for (const width of [1440, 1024]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(page.locator(".split .app-sidebar")).toBeVisible();
-      const home = page.getByTestId("nav-home"), count = page.getByTestId("home-count");
+      const home = page.getByTestId("nav-home");
       await expect(home).toHaveAttribute("aria-current", "page");
-      await expect(count).toBeVisible();
-      const pill = (await home.boundingBox())!, badge = (await count.boundingBox())!;
+      await expect(page.getByTestId("home-count")).toHaveCount(0);
+      await expect(page.locator(".home-todos small")).toBeVisible();
+      const pill = (await home.boundingBox())!;
       const mark = await home.evaluate(el => {
         const bar = getComputedStyle(el, "::before");
         return bar.content !== "none" && parseFloat(bar.width) > 0 && parseFloat(bar.height) > 0;
@@ -241,11 +242,6 @@ test("the rail keeps Home’s count inside the pill and clear of the pane", asyn
       expect.soft(mark).toBe(look === "&look=rail-b");
       await expect(home).toHaveCSS("border-radius", "12px");
       expect(pill.width).toBe(42);
-      expect(badge.x).toBeGreaterThanOrEqual(pill.x);
-      expect(badge.y).toBeGreaterThanOrEqual(pill.y);
-      expect(badge.y + badge.height).toBeLessThanOrEqual(pill.y + pill.height);
-      expect(badge.x + badge.width).toBeLessThanOrEqual(pill.x + pill.width);
-      expect(badge.x + badge.width).toBeLessThan(72);
     }
   }
 });

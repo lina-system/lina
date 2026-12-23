@@ -139,6 +139,7 @@ body:has(#goal-board) .workspace > header {
 }
 .g-head h2 {
   flex: 1;
+  font-weight: var(--w-title);
 }
 #goal-layer .g-icon {
   min-height: 34px;
@@ -209,7 +210,7 @@ body:has(#goal-board) .workspace > header {
 .goal-people {
   display: flex;
   gap: 4px;
-  margin: 12px 16px 4px;
+  margin: 12px 20px 4px;
   overflow-x: auto;
   scrollbar-width: none;
   flex: none;
@@ -221,6 +222,11 @@ body:has(#goal-board) .workspace > header {
   flex: none;
   border-radius: 50%;
   color: var(--label-2);
+}
+#goal-board .g-all {
+  align-self: center;
+  width: 28px;
+  min-height: 28px;
 }
 .goal-people .face {
   width: 26px;
@@ -450,7 +456,7 @@ body:has(#goal-board) .workspace > header {
 }
 .g-row .g-wait {
   background: var(--warn-soft);
-  color: var(--orange-text);
+  color: var(--warn-text);
 }
 #goal-board .g-item .g-icon {
   position: absolute;
@@ -558,6 +564,18 @@ body:has(#goal-board) .workspace > header {
 #goal-board .g-item .g-icon[aria-pressed='true'] {
   background: var(--accent-fill);
   color: var(--on-accent);
+}
+/* The person's own state: a dot on their face, or the quiet mark in its place. */
+#goal-board .g-end button:not(:has(.quiet-mark))::after {
+  content: '';
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--online);
+  box-shadow: 0 0 0 2px var(--sidebar);
 }
 #goal-board .g-mini .quiet-mark {
   position: absolute;

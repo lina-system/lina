@@ -6,7 +6,7 @@ import { sidebarAgents, type Model } from "../../../client/src/model";
 import { goalCounts } from "../../../client/src/model/card";
 import { readingOf, type GoalLine } from "../../../client/src/model/items";
 import { href, linkClick, selectTab, homeAgent, type Route } from "../router";
-import { ChevronIcon, CloseIcon, DockIcon, DoneIcon, FunnelIcon, LinkIcon, PeopleIcon } from "../ui/icons";
+import { ChevronIcon, CloseIcon, DockIcon, DoneIcon, FunnelIcon, LinkIcon, MoreIcon } from "../ui/icons";
 import { waitingCount } from "../ui/list-filters";
 import { AgentMark, useApp } from "../ui/parts";
 import { PageHeader } from "../ui/page-header";
@@ -129,7 +129,7 @@ export function GoalStrip({ route }: { route: Route }) {
   </nav>;
 }
 
-// What waits on the person shows even while the agent works on.
+// An agent shows one state: working, else waiting on the person. The goals that wait carry their own label.
 const WaitMark = () => <span class="state-dot" data-tone="away" data-testid="talk-wait" aria-hidden="true" />;
 const PILL: Partial<Record<string, string>> = { in_progress: "active", waiting: "wait", stopped: "stopped" };
 
@@ -174,7 +174,7 @@ export function GoalList({ route }: { route: Route }) {
   };
   const count = waitingCount(model);
   const faces = <div class="goal-filters">
-      <button type="button" class="goal-everyone" aria-pressed={owner === null} aria-label={T.agents} title={T.agents} onClick={() => nav.filter(null)}><PeopleIcon /></button>
+      <button type="button" class="goal-everyone" aria-pressed={owner === null} aria-label={T.agents} title={T.agents} onClick={() => nav.filter(null)}><MoreIcon /></button>
       {model.agents.map(a => <button key={a.id} type="button" aria-label={`${a.name} ${owner === a.id ? T.clear : T.filter}`} title={a.name} aria-pressed={owner === a.id} onClick={() => nav.filter(a.id)}><AgentMark id={a.id} /></button>)}
     </div>;
   return <nav class="goal-list" aria-label={W.goals} data-testid="goal-list" inert={page === "search"}>
@@ -199,7 +199,6 @@ export function GoalList({ route }: { route: Route }) {
                   : !waiting && <span class="state-dot" aria-hidden="true" />}
                 {!running && waiting && <WaitMark />}
                 <span class="goal-agent-state">{running ? STATE_WORD.in_progress : waiting ? READING_WORD.ceiling : STATE_WORD.waiting}</span>
-                {running && waiting && <WaitMark />}
                 <small>{rows.length}</small>
               </span>
               <TalkPreview agent={id} unseen={model.unseen.has(id)} />

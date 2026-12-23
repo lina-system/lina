@@ -104,7 +104,7 @@ button:disabled { cursor: default; }
 .mark-picture { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .talk-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 /* A screen's title in the header band: one size and weight for a conversation, a goal thread and every other screen. */
-.toolbar-name, .talk-head > h1, .thread-head h1 { min-width: 0; font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-strong); }
+.toolbar-name, .talk-head > h1, .thread-head h1 { min-width: 0; font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-title); }
 .talk-head > .mark { width: 36px; height: 36px; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .list-section + .list-section, .rows + .list-section, .list-section + .rows { margin-top: 18px; }
 .section-head { display: flex; justify-content: space-between; padding: 0 var(--inset) 6px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); color: var(--label-2); }
@@ -746,7 +746,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .side-head > .tool { width: var(--touch-min); height: var(--touch-min); }
 .side-head > .tool:not(.side-back) { color: var(--label); }
 .side-sheet > .side-head { min-height: 48px; padding-block: 2px; }
-.side-title { flex: 1; min-width: 0; margin: 0; font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-strong); }
+.side-title { flex: 1; min-width: 0; margin: 0; font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-title); }
 .side-body { flex: 1; min-height: 0; padding-bottom: 24px; }
 .side-sheet .side-body { overflow-y: auto; overscroll-behavior: contain; }
 .side-agent { display: flex; flex: 1; align-items: center; gap: var(--control-gap); min-width: 0; }
