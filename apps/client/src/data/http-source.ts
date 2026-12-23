@@ -92,10 +92,10 @@ export class HttpSource implements Source {
    * one person started never goes on as another (lina#832). False for any other token, which needs a source of its own.
    */
   signInAs(token: string): boolean { this.signedIn ??= token; return this.signedIn === token; }
-  /** Whether what this source read may be kept: not after a sign-out, nor once the stored token is another one. */
-  mayKeep(): boolean { return this.token() !== null && !this.replaced(); }
+  /** Whether the token stored now is one this source may use. */
+  get current(): boolean { const token = this.token(); return !!token && (this.signedIn === null || token === this.signedIn); }
   /** Whether the stored token is another sign-in's: what the device keeps is no longer this one's, and a refusal here says nothing about it. */
-  replaced(): boolean { const token = this.token(); return token !== null && this.signedIn !== null && token !== this.signedIn; }
+  get replaced(): boolean { return this.token() !== null && !this.current; }
   private withToken(headers: Record<string, string>): Record<string, string> | null {
     const token = this.token();
     if (this.signedIn !== null && token !== this.signedIn) return null;

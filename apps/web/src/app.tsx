@@ -6,7 +6,7 @@ import { LIVE_SETTLE_MS, startLive } from "../../client/src/data/live";
 import { nextSeen, readSeen, writeSeen } from "./data/seen";
 import { nowSeconds } from "../../client/src/data/source";
 import { useClock, useStore, type Store, type Want } from "../../client/src/data/store";
-import { forgetToken, readToken, SIGN_IN_KEY } from "../../client/src/data/token";
+import { forgetToken, readToken } from "../../client/src/data/token";
 import { WORK_ONLY } from "./mode";
 import { PairEntry } from "./pair-entry";
 import { usePairCode } from "./pair-link";
@@ -438,7 +438,6 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     // Someone else starts on a new page: nothing this one still runs, holds or typed goes on under their token.
     if (store.source instanceof HttpSource && !store.source.signInAs(token)) {
       setKept(null);
-      store.credentialRefused();
       restart();
       return false;
     }
@@ -448,11 +447,9 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   };
   // Another window signed in or out: for anyone else this one asks for the token again, and its drafts are cleared.
   useEffect(() => {
-    const changed = (event: StorageEvent) => {
-      // The name is written before the token and put back when the token finds no room, so it alone says nothing yet.
-      if (event.key === SIGN_IN_KEY) return;
+    const changed = () => {
       const token = readToken();
-      if (token !== null && samePerson(token, kept)) return void signIn(token);
+      if (token !== null && samePerson(token, kept)) return;
       setKept(null);
       // What this window was refused before says nothing about the sign-in stored now, not even under the same token.
       if (token !== null) store.credentialTaken();
@@ -490,7 +487,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   const context: AppContext = { model, store, now, wide, selected, label, forgetDevice,
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
   // Another window may sign in at any time, and nothing redraws this one then. A refusal of its former token says nothing about that.
-  const connected = () => (store.source instanceof HttpSource && (!store.denied || store.source.replaced()) ? readToken() : null);
+  const connected = () => (store.source instanceof HttpSource && (!store.denied || store.source.replaced) ? readToken() : null);
   if (pairCode !== null) return <PairEntry key={pairCode} store={store} code={pairCode} connected={connected} onKept={(token) => { if (signIn(token)) dropPairCode(); }} onLeave={dropPairCode} />;
   if (entry) return <TokenEntry store={store} onKept={signIn} />;
   return (

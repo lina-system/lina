@@ -500,6 +500,11 @@ describe("a QR that takes the place of a sign-in", () => {
   });
 
   const heard = (key: string) => window.dispatchEvent(new StorageEvent("storage", { key }));
+  /** A browser too full for this token. The former one still fits where it stood. */
+  const noRoomFor = (token: string) => {
+    const set = Storage.prototype.setItem;
+    return vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) { if (key === TOKEN_KEY && value === token) throw new DOMException("full", "QuotaExceededError"); set.call(this, key, value); });
+  };
 
   test("a window that read on after the sign-out asks before it replaces the same person's new sign-in", async () => {
     const { store, sent } = await page("#/todos");
@@ -537,10 +542,13 @@ describe("a QR that takes the place of a sign-in", () => {
     localStorage.removeItem(TOKEN_KEY);
     writeToken("token-a");
     await page("#/todos");
-    const steers = "lina-app:steers:ag-2", former = localStorage.getItem(SIGN_IN_KEY)!;
+    const steers = "lina-app:steers:ag-2", former = localStorage.getItem(SIGN_IN_KEY), full = noRoomFor("token-b");
     sessionStorage.setItem(steers, JSON.stringify([{ id: "m1", message: "steer of the first account", at: 1 }]));
-    // The other window names its sign-in, finds no room for the token and puts the former name back.
-    for (const name of ["never-signed-in", former]) await act(async () => { localStorage.setItem(SIGN_IN_KEY, name); heard(SIGN_IN_KEY); });
+    expect(writeToken("token-b")).toBe(false);
+    full.mockRestore();
+    for (const key of [TOKEN_KEY, SIGN_IN_KEY, SIGN_IN_KEY, TOKEN_KEY]) await act(async () => { heard(key); });
+    expect([localStorage.getItem(TOKEN_KEY), localStorage.getItem(SIGN_IN_KEY)]).toEqual(["token-a", former]);
+    expect(screen.queryByTestId("token-entry")).toBeNull();
     expect(sessionStorage.getItem(steers)).not.toBeNull();
   });
 
@@ -563,9 +571,9 @@ describe("a QR that takes the place of a sign-in", () => {
     writeToken("token-a");
     await page("#/todos");
     // Of an agent whose chat stays closed: an open one settles its own against the history.
-    const steers = "lina-app:steers:ag-2", set = Storage.prototype.setItem;
+    const steers = "lina-app:steers:ag-2";
     sessionStorage.setItem(steers, JSON.stringify([{ id: "m1", message: "steer of the first account", at: 1 }]));
-    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) { if (key === TOKEN_KEY) throw new DOMException("full", "QuotaExceededError"); set.call(this, key, value); });
+    const full = noRoomFor(TOKEN);
     await scanQr();
     fireEvent.click(screen.getByTestId("pair-replace"));
     await act(settle);
