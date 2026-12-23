@@ -2,9 +2,10 @@
 // page is read the way the browser holds it, not the way page script sees it: through the DevTools protocol, which
 // pierces every shadow root (closed ones included) and every frame, so no part of the page is left out of the scan.
 // Anything that cannot be read counts as showing.
-import type { BrowserContext, CDPSession, Page } from "playwright-core";
+import type { BrowserContext, CDPSession, Frame, Page } from "playwright-core";
+import { Deadline } from "./deadline.ts";
 import { type Field, isSensitive, readField } from "./fields.ts";
-import { joinedParts, type Secrets } from "./secrets.ts";
+import { decoded, joinedParts, type Secrets } from "./secrets.ts";
 import type { Box } from "./visual.ts";
 
 interface DomNode {
@@ -17,6 +18,7 @@ interface DomNode {
   shadowRoots?: DomNode[];
   /** What the styles draw next to the content, such as `::after`. */
   pseudoElements?: DomNode[];
+  pseudoType?: string;
   contentDocument?: DomNode;
   templateContent?: DomNode;
   shadowRootType?: "user-agent" | "open" | "closed";
@@ -29,10 +31,16 @@ export type Scan = "clean" | "shows";
 
 const TEXT_NODE = 3;
 const FIELDS = new Set(["INPUT", "TEXTAREA"]);
-/** Attributes only styles can show, in a box they generate. */
+/** Attributes that are not shown as they are. What styles draw with them is read from the styles. */
 const STYLE_ONLY = new Set(["class", "style", "id"]);
-/** How long a page or a frame may take to answer one call: as long as the capture itself may take. */
-const ANSWER_MS = 10_000;
+/** How long the scan of a page after a sign-in may take. */
+const SCAN_MS = 10_000;
+/** How long one reading for a screenshot may take, and how much of it the frames may take: first to be read, then to find
+ * the areas in them, so a slow frame leaves the others their time. The rest is for the page itself, so slow frames are
+ * painted whole instead of costing the image. */
+const READING_MS = 10_000;
+const FRAMES_MS = 5_000;
+const AREAS_MS = 2_000;
 
 /** Every node of a document tree, without the documents of its frames when `frames` is false. A field's own
  * user-agent shadow root only renders its value, which is read from the field itself; that of an SVG `use` holds the
@@ -45,27 +53,12 @@ function* walk(node: DomNode, frames = true): Generator<DomNode> {
   }
 }
 
-/** The session, with a limit on every call: a page whose script never yields answers none, and the run would wait for it
- * forever. After one call without an answer the others fail at once. */
-function limited(session: CDPSession): CDPSession {
+/** Sends calls to a session until a deadline. */
+type Ask = Pick<CDPSession, "send">;
+
+function ask(session: CDPSession, deadline: Deadline): Ask {
   const send = session.send.bind(session) as (method: string, params?: object) => Promise<unknown>;
-  let silent = false;
-  session.send = (async (method: string, params?: object) => {
-    if (silent) throw new Error("the page does not answer");
-    let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        silent = true;
-        reject(new Error("the page does not answer"));
-      }, ANSWER_MS);
-    });
-    try {
-      return await Promise.race([send(method, params), late]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }) as CDPSession["send"];
-  return session;
+  return { send: ((method: string, params?: object) => deadline.race(() => send(method, params))) as CDPSession["send"] };
 }
 
 /** Lets the sessions go without waiting: a page that does not answer does not answer this either. */
@@ -73,31 +66,43 @@ function detach(sessions: CDPSession[]): void {
   for (const session of sessions) session.detach().catch(() => {});
 }
 
-/** Sessions that together cover every frame: the page's own, and one per frame that runs in another process. A frame
- * that gives none is passed to `unread`. */
-async function sessionsOf(page: Page, unread: (error: unknown) => void): Promise<CDPSession[]> {
+/** Sessions that together cover every frame: the page's own, and one per frame that runs in another process. `unread`
+ * when a frame gave none. */
+async function sessionsOf(page: Page, deadline: Deadline): Promise<{ sessions: CDPSession[]; unread: boolean }> {
   const context: BrowserContext = page.context();
-  const sessions = [limited(await context.newCDPSession(page))];
-  for (const frame of page.frames().slice(1)) {
+  const open = async (target: Page | Frame) => {
+    let made: Promise<CDPSession> | undefined;
     try {
-      sessions.push(limited(await context.newCDPSession(frame)));
+      return await deadline.race(() => (made = context.newCDPSession(target)));
     } catch (error) {
-      // A frame in the page's process has no session of its own: the page's document holds it. Any other failure
-      // leaves a frame unread.
-      if (!/does not have a separate CDP session/.test(String(error))) unread(error);
+      // One that comes too late has nobody left to use it.
+      made?.then((session) => detach([session])).catch(() => {});
+      throw error;
     }
-  }
-  return sessions;
+  };
+  const main = await open(page);
+  let unread = false;
+  const frames = await Promise.all(
+    page.frames().slice(1).map((frame) =>
+      open(frame).catch((error) => {
+        // A frame in the page's process has no session of its own: the page's document holds it. Any other failure
+        // leaves a frame unread.
+        if (!/does not have a separate CDP session/.test(String(error))) unread = true;
+        return null;
+      }),
+    ),
+  );
+  return { sessions: [main, ...frames.filter((session) => session !== null)], unread };
 }
 
-async function callOn(session: CDPSession, backendNodeId: number, functionDeclaration: string): Promise<unknown> {
+async function callOn(session: Ask, backendNodeId: number, functionDeclaration: string): Promise<unknown> {
   const { object } = await session.send("DOM.resolveNode", { backendNodeId });
   const { result, exceptionDetails } = await session.send("Runtime.callFunctionOn", { objectId: object.objectId!, functionDeclaration, returnByValue: true });
   if (exceptionDetails) throw new Error("the page failed while it was read");
   return result.value;
 }
 
-async function fieldValue(session: CDPSession, backendNodeId: number, clear: boolean): Promise<string> {
+async function fieldValue(session: Ask, backendNodeId: number, clear: boolean): Promise<string> {
   const value = await callOn(
     session,
     backendNodeId,
@@ -106,12 +111,12 @@ async function fieldValue(session: CDPSession, backendNodeId: number, clear: boo
   return String(value ?? "");
 }
 
-async function documentOf(session: CDPSession): Promise<DomNode> {
+async function documentOf(session: Ask): Promise<DomNode> {
   return ((await session.send("DOM.getDocument", { depth: -1, pierce: true })) as unknown as { root: DomNode }).root;
 }
 
 /** One pass over one session's documents. Returns the fields that hold a secret and whether anything else does. */
-async function scanSession(session: CDPSession, secrets: Secrets): Promise<{ fields: number[]; other: boolean }> {
+async function scanSession(session: Ask, secrets: Secrets): Promise<{ fields: number[]; other: boolean }> {
   const root = await documentOf(session);
   const fields: number[] = [];
   const texts: string[] = [];
@@ -128,16 +133,16 @@ async function scanSession(session: CDPSession, secrets: Secrets): Promise<{ fie
 
 /** Scans every frame of the page. With `clear`, a form field that still holds a secret after a sign-in is emptied
  * first, the way the page would after a full navigation; a secret anywhere else keeps the page `shows`. A page
- * that cannot be read, or that changes while it is read, counts as `shows`. */
+ * that cannot be read in time, or that changes while it is read, counts as `shows`. */
 export async function scan(page: Page, secrets: Secrets, clear: boolean): Promise<Scan> {
   if (page.frames().some((frame) => secrets.inUrl(frame.url()))) return "shows";
+  const deadline = new Deadline(SCAN_MS);
   let sessions: CDPSession[] = [];
   try {
-    sessions = await sessionsOf(page, (error) => {
-      throw error;
-    });
-    let shows = false;
-    for (const session of sessions) {
+    const opened = await sessionsOf(page, deadline);
+    sessions = opened.sessions;
+    let shows = opened.unread;
+    for (const session of sessions.map((s) => ask(s, deadline))) {
       let found = await scanSession(session, secrets);
       if (clear && found.fields.length > 0) {
         for (const id of found.fields) await fieldValue(session, id, true);
@@ -149,20 +154,28 @@ export async function scan(page: Page, secrets: Secrets, clear: boolean): Promis
   } catch {
     return "shows";
   } finally {
+    deadline.stop();
     detach(sessions);
   }
 }
 
 /** What a screenshot of a page must not show, at one moment. */
 export interface Sensitive {
-  /** The areas to paint, in CSS pixels from the top left of the page. */
-  boxes: Box[];
   /** How far the page is scrolled: a point of the viewport is this much further into the page. */
   scroll: { x: number; y: number };
   /** The run's secrets and what the sensitive fields hold, for the text that goes with the image. */
   secrets: Secrets;
-  /** A frame could not be read, so what its elements are named is unknown. */
-  unreadFrame: boolean;
+  /** The ids of the frames that could not be read in time. What their elements are named is unknown. */
+  unread: Set<string>;
+  /** What the sensitive fields in each frame hold, by its id. */
+  typed: Map<string, string[]>;
+  /** The areas to paint when these frames count as unread. */
+  view(unread: Set<string>): View;
+}
+
+interface View {
+  /** In CSS pixels from the top left of the page. */
+  boxes: Box[];
   /** Equal for two moments only when the set, its areas and the scroll position are the same. */
   signature: string;
 }
@@ -178,9 +191,22 @@ interface Place {
  * not shown. */
 interface Doc {
   session: CDPSession;
+  ask: Ask;
   nodes: DomNode[];
   fields: Map<DomNode, Field>;
+  /** What its sensitive fields hold, also joined over neighbours. */
+  typed: string[];
   place: Place | null;
+  /** The frame that shows it: none for the page itself. */
+  frame: { id: string; owner: Doc; node: DomNode; areas: Box[] } | null;
+  /** The frames in it that are painted whole. */
+  whole: [DomNode, Box[]][];
+}
+
+/** The document and those that show it, from the inside out. */
+function* around(doc: Doc): Generator<Doc> {
+  yield doc;
+  if (doc.frame) yield* around(doc.frame.owner);
 }
 
 /** Whether the node shows a document of its own. An object or embed can also show an image, and has no frame then. The
@@ -215,7 +241,7 @@ function clipped(box: Box, clip: Box | undefined): Box {
 }
 
 /** The areas of the page a node covers: none when it is not rendered. */
-async function areasOf(session: CDPSession, node: DomNode, place: Place): Promise<Box[]> {
+async function areasOf(session: Ask, node: DomNode, place: Place): Promise<Box[]> {
   const { quads } = await session.send("DOM.getContentQuads", { backendNodeId: node.backendNodeId }).catch((error: Error) => {
     if (/Could not compute content quads/.test(error.message)) return { quads: [] };
     throw error;
@@ -229,97 +255,157 @@ async function areasOf(session: CDPSession, node: DomNode, place: Place): Promis
     .filter((b) => b.width > 0 && b.height > 0);
 }
 
+/** What the styles draw for the element in each box they generate: its text and its background, with attributes and
+ * variables filled in. Runs in the page. */
+function generated(this: Element): Record<string, string> {
+  const drawn = (box: string) => {
+    const style = getComputedStyle(this, box);
+    return `${style.content}\0${style.backgroundImage}`;
+  };
+  return { before: drawn("::before"), after: drawn("::after"), marker: `${drawn("::marker")}\0${getComputedStyle(this).listStyleType}` };
+}
+
+/** What a `style` can draw: its quoted strings and its addresses, which can hold an image. An open end is allowed, as in
+ * CSS, so no start is searched twice. */
+const DRAWN = /url\((?:\\.|[^)"'\\])*|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?/gis;
+
+/** The texts of a node that can show in its own box. */
+function textsOf(node: DomNode, field: Field | undefined): string[] {
+  if (node.nodeType === TEXT_NODE) return [node.nodeValue];
+  const attributes = (node.attributes ?? []).flatMap((value, i, all) => {
+    if (i % 2 === 0) return [];
+    const name = all[i - 1]!;
+    // A short value is often part of a class or a width, which are not drawn.
+    return name === "style" ? (value.match(DRAWN) ?? []) : STYLE_ONLY.has(name) ? [] : [value];
+  });
+  return [...(field ? [field.value, field.shown] : []), ...attributes];
+}
+
+/** Which nodes one of the texts of repeats a secret, as written or percent-encoded. */
+function repeating(texts: [DomNode, string][], secrets: Secrets): DomNode[] {
+  const all = texts.flatMap(([node, text]): [DomNode, string][] => (text.includes("%") ? [[node, text], [node, text.replace(/(?:%[0-9a-f]{2})+/gi, (codes) => decoded(codes))]] : [[node, text]]));
+  // One search for all of them. The character between them is no separator, letter or digit, so each stands alone.
+  return [...secrets.within(all.map(([, text]) => text), "\0")].map((i) => all[i]![0]);
+}
+
+/** The areas of a document that show a sensitive field or repeat a secret. */
+async function shownIn({ nodes, fields }: Doc, ask: Ask, place: Place, secrets: Secrets): Promise<[DomNode, Box[]][]> {
+  const texts = nodes.filter((node) => node.nodeType === TEXT_NODE);
+  // Joined in document order, so a value a page split over adjacent text nodes is found too.
+  const split = secrets.within(texts.map((node) => node.nodeValue), "");
+  const shows = new Set([
+    ...[...fields].filter(([, field]) => isSensitive(field)).map(([node]) => node),
+    ...texts.filter((_, i) => split.has(i)),
+    ...repeating(nodes.flatMap((node) => textsOf(node, fields.get(node)).map((text): [DomNode, string] => [node, text])), secrets),
+  ]);
+  // A page asks one call for each element with a generated box, so none when there is nothing to find.
+  const styled = secrets.size > 0 ? nodes.filter((node) => node.pseudoElements) : [];
+  const drawn = await Promise.all(
+    styled.map(async (node) => {
+      const by = (await callOn(ask, node.backendNodeId, generated.toString())) as Record<string, string>;
+      return node.pseudoElements!.map((box): [DomNode, string] => [box, by[box.pseudoType ?? ""] ?? ""]);
+    }),
+  );
+  for (const box of repeating(drawn.flat(), secrets)) shows.add(box);
+  return Promise.all([...shows].map(async (node): Promise<[DomNode, Box[]]> => [node, await areasOf(ask, node, place)]));
+}
+
 /** Finds everything on the page a screenshot must not show: sensitive fields, whatever repeats one of their values or a
- * secret of the run, and the whole of each frame that is transformed or cannot be read. Fails when the page itself
- * cannot be read. */
-export async function collect(page: Page, secrets: Secrets): Promise<Sensitive> {
-  // A frame without a session is met again in the walk, as a frame with no document.
-  const sessions = await sessionsOf(page, () => {});
+ * secret of the run, and the whole of each frame that is transformed or cannot be read in time. Fails when the page
+ * itself cannot be read in time. A frame unread in the `earlier` reading is not tried again, and one unread only now
+ * counts as holding what it held then, so a slow frame does not make two readings differ. */
+export async function collect(page: Page, secrets: Secrets, outer: Deadline, earlier?: Sensitive): Promise<Sensitive> {
+  const deadline = new Deadline(READING_MS, outer);
+  const forFrames = new Deadline(FRAMES_MS, deadline);
+  let sessions: CDPSession[] = [];
   try {
-    const main = sessions[0]!;
+    // A frame without a session is met again in the walk, as a frame with no document.
+    ({ sessions } = await sessionsOf(page, deadline));
+    const main = ask(sessions[0]!, deadline);
     const { cssLayoutViewport } = await main.send("Page.getLayoutMetrics");
     const scroll = { x: cssLayoutViewport.pageX, y: cssLayoutViewport.pageY };
-    const byFrame = new Map<string, CDPSession>();
-    // A frame that does not answer is met again in the walk too. All are asked at once, so many of them cost one wait.
-    await Promise.all(
-      sessions.slice(1).map(async (session) => {
-        const tree = await session.send("Page.getFrameTree").catch(() => null);
-        if (tree) byFrame.set(tree.frameTree.frame.id, session);
-      }),
-    );
+    // The target of a frame has the frame's id. The browser answers this, not the frame, so a busy one delays no other.
+    const byFrame = new Map(await Promise.all(sessions.slice(1).map(async (session) => [(await ask(session, deadline).send("Target.getTargetInfo")).targetInfo.targetId, session] as const)));
+    const unread = new Set(earlier?.unread);
+    /** The frames whose documents this reading has not. */
+    const missed: string[] = [];
 
-    const docs: Doc[] = [];
-    const boxes: Box[] = [];
-    const ids: number[] = [];
-    let unreadFrame = false;
-    const add = (node: DomNode, areas: Box[]) => {
-      if (areas.length > 0) ids.push(node.backendNodeId);
-      boxes.push(...areas);
-    };
-
-    const read = async (session: CDPSession, root: DomNode, place: Place | null): Promise<void> => {
+    const read = async (session: CDPSession, ask: Ask, root: DomNode, place: Place | null, frame: Doc["frame"]): Promise<Doc[]> => {
       const nodes = [...walk(root, false)];
       const fields = new Map(
-        await Promise.all(nodes.filter(isField).map(async (node) => [node, (await callOn(session, node.backendNodeId, readField.toString())) as Field] as const)),
+        await Promise.all(nodes.filter(isField).map(async (node) => [node, (await callOn(ask, node.backendNodeId, readField.toString())) as Field] as const)),
       );
-      docs.push({ session, nodes, fields, place });
-      for (const node of nodes.filter(ownsFrame)) {
-        const areas = place ? await areasOf(session, node, place) : [];
-        const whole = areas.length === 0 || ((await callOn(session, node.backendNodeId, isTransformed.toString())) as boolean);
-        if (whole) add(node, areas);
+      const sensitive = [...fields.values()].filter(isSensitive);
+      const typed = [...sensitive.flatMap((field) => [field.value, field.shown]), ...joinedParts(sensitive.map((field) => field.value))];
+      const doc: Doc = { session, ask, nodes, fields, typed, place, frame, whole: [] };
+      return [doc, ...(await Promise.all(nodes.filter(ownsFrame).map((node) => readFrame(doc, node)))).flat()];
+    };
+    const readFrame = async (owner: Doc, node: DomNode): Promise<Doc[]> => {
+      const { place } = owner;
+      const id = node.frameId ?? `node ${node.backendNodeId}`;
+      const areas = place ? await areasOf(owner.ask, node, place) : [];
+      const whole = areas.length === 0 || unread.has(id) || ((await callOn(owner.ask, node.backendNodeId, isTransformed.toString())) as boolean);
+      if (whole) owner.whole.push([node, areas]);
+      if (unread.has(id)) {
+        missed.push(id);
+        return [];
+      }
+      try {
         const inside = place && !whole ? { ...place, clip: areas[0]! } : null;
-        try {
-          if (node.contentDocument) {
-            await read(session, node.contentDocument, inside);
-            continue;
-          }
-          const own = byFrame.get(node.frameId ?? "");
-          if (!own) throw new Error("the frame gave no session");
-          if (inside) {
-            // A frame in another process counts its coordinates from its own top left.
-            const { model } = await session.send("DOM.getBoxModel", { backendNodeId: node.backendNodeId });
-            inside.x += model.content[0]!;
-            inside.y += model.content[1]!;
-          }
-          await read(own, await documentOf(own), inside);
-        } catch {
-          unreadFrame = true;
-          if (!whole) add(node, areas);
+        const session = node.contentDocument ? owner.session : byFrame.get(id);
+        if (!session) throw new Error("the frame gave no session");
+        if (inside && !node.contentDocument) {
+          // A frame in another process counts its coordinates from its own top left.
+          const { model } = await owner.ask.send("DOM.getBoxModel", { backendNodeId: node.backendNodeId });
+          inside.x += model.content[0]!;
+          inside.y += model.content[1]!;
         }
+        const own = ask(session, forFrames);
+        return await read(session, own, node.contentDocument ?? (await documentOf(own)), inside, { id, owner, node, areas });
+      } catch {
+        unread.add(id);
+        missed.push(id);
+        if (!whole) owner.whole.push([node, areas]);
+        return [];
       }
     };
-    await read(main, await documentOf(main), scroll);
+    const docs = await read(sessions[0]!, main, await documentOf(main), scroll, null);
 
-    const sensitive = docs.map((doc) => [...doc.fields.values()].filter(isSensitive));
-    const typed = sensitive.flat().flatMap((field) => [field.value, field.shown]);
-    const all = secrets.withTyped([...typed, ...sensitive.flatMap((fields) => joinedParts(fields.map((field) => field.value)))]);
-    for (const { session, nodes, fields, place } of docs) {
-      if (place === null) continue;
-      const texts = nodes.filter((node) => node.nodeType === TEXT_NODE);
-      // Joined in document order, so a value a page split over adjacent text nodes is found too.
-      const split = all.within(texts.map((node) => node.nodeValue), "");
-      const shows = new Set([...[...fields].filter(([, field]) => isSensitive(field)).map(([node]) => node), ...texts.filter((_, i) => split.has(i))]);
-      const parts = nodes.flatMap((node) => {
-        const field = fields.get(node);
-        const values = node.nodeType === TEXT_NODE ? [node.nodeValue] : field ? [field.value, field.shown] : [];
-        const attributes = (node.attributes ?? []).flatMap((text, i, list) => (i % 2 === 1 ? [{ node, text, styleOnly: STYLE_ONLY.has(list[i - 1]!) }] : []));
-        return [...values.map((text) => ({ node, text, styleOnly: false })), ...attributes];
-      });
-      // Styles can draw an attribute in a box of its own, away from the element, and a variable of `style` in one of any
-      // element inside. A short value is often part of a class or a width, so those attributes paint such boxes only.
-      const inStyles = new Set<DomNode>();
-      // One search for all of them. The character between them is no separator, letter or digit, so each stands alone.
-      for (const i of all.within(parts.map((part) => part.text), "\0")) {
-        const { node, styleOnly } = parts[i]!;
-        if (!styleOnly) shows.add(node);
-        else if (!inStyles.has(node)) for (const inside of walk(node, false)) inStyles.add(inside);
-      }
-      const drawn = [...new Set([...shows, ...[...shows, ...inStyles].flatMap((node) => node.pseudoElements ?? [])])];
-      const areas = await Promise.all(drawn.map((node) => areasOf(session, node, place)));
-      drawn.forEach((node, i) => add(node, areas[i]!));
-    }
-    return { boxes, scroll, secrets: all, unreadFrame, signature: JSON.stringify([scroll, ids, boxes, typed, unreadFrame]) };
+    const typedIn = new Map(missed.map((id) => [id, earlier?.typed.get(id) ?? []]));
+    const typed = [...docs.flatMap((doc) => doc.typed), ...[...typedIn.values()].flat()].sort();
+    for (const doc of docs) if (doc.frame) typedIn.set(doc.frame.id, docs.filter((d) => [...around(d)].includes(doc)).flatMap((d) => d.typed));
+    const all = secrets.withTyped(typed);
+    const forAreas = new Deadline(AREAS_MS, deadline);
+    const shown = await Promise.all(
+      docs.map(async (doc) => {
+        if (!doc.place) return [];
+        try {
+          return await shownIn(doc, doc.frame ? ask(doc.session, forAreas) : main, doc.place, all);
+        } catch (error) {
+          if (!doc.frame) throw error;
+          unread.add(doc.frame.id);
+          return [];
+        }
+      }),
+    );
+    const view = (without: Set<string>): View => {
+      const isUnread = ({ frame }: Doc) => frame !== null && without.has(frame.id);
+      const painted = new Map(
+        docs.flatMap((doc, i): [DomNode, Box[]][] => {
+          const [own, ...outside] = [...around(doc)];
+          if (outside.some(isUnread)) return [];
+          return isUnread(own!) ? [[doc.frame!.node, doc.frame!.areas]] : [...doc.whole, ...shown[i]!];
+        }),
+      );
+      const found = [...painted].filter(([, areas]) => areas.length > 0);
+      // Frames are read side by side, so what was found first tells nothing.
+      const set = found.map(([node, areas]) => JSON.stringify([node.backendNodeId, areas])).sort();
+      return { boxes: found.flatMap(([, areas]) => areas), signature: JSON.stringify([scroll, set, typed]) };
+    };
+    return { scroll, secrets: all, unread: new Set(unread), typed: typedIn, view };
   } finally {
+    // Nothing goes on reading once this returns or fails.
+    deadline.stop();
     detach(sessions);
   }
 }

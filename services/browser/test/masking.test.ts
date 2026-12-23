@@ -7,7 +7,8 @@ import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { type Browser, type Page, chromium } from "playwright-core";
+import { type Browser, type CDPSession, type Page, chromium } from "playwright-core";
+import { scan } from "../src/contain.ts";
 import { isSensitive } from "../src/fields.ts";
 import type { Call, Result } from "../src/protocol.ts";
 import { Run } from "../src/run.ts";
@@ -37,7 +38,21 @@ const ORDINARY: Rect = [300, 40, 200, 100];
 const FRAME: Rect = [40, 300, 300, 120];
 
 const STYLE = `<style>body{margin:0;background:#fff}</style>`;
+/** Keeps a page's thread busy for two seconds at a time once it has loaded, so every call is answered, but late. */
+const SLOW = `<script>onload = () => setInterval(() => { const end = performance.now() + 2000; while (performance.now() < end); }, 10);</script>`;
+/** An address of a red image that holds the text. */
+const image = (text: string) => `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%' height='30' fill='rgb(${RED})'/%3E%3Ctext%3E${text}%3C/text%3E%3C/svg%3E`;
+
 const PAGES: Record<string, string> = {
+  "/slow": `${STYLE}${Array.from({ length: 10 }, () => '<input type="password"><iframe src="/in"></iframe>').join("")}${SLOW}`,
+  "/in-slow": `${STYLE}<input type="password" ${field([20, 20, 100, 30])}>${SLOW}`,
+  "/frames-slow": `${STYLE}<iframe src="CROSS/in" ${at(FRAME)}></iframe>${["a", "b", "c", "d"].map((host, i) => `<iframe src="http://${host}.localhost:PORT/in-slow" ${at([400 + 200 * i, 300, 150, 100])}></iframe>`).join("")}${plain(ORDINARY)}`,
+  "/styled": `${STYLE}<style>.s::after{content:"${CARD}"}[data-n]{--n:attr(data-n)}.v::after{content:var(--n)}.b::after{content:"";width:200px;height:30px;background:url("${image(CARD)}")}
+    .s::after,.v::after,.b::after{position:absolute;left:0;top:0;font:20px monospace;color:rgb(${RED})}li::marker{color:rgb(${RED})}</style>
+    <input autocomplete="cc-number" value="${CARD}" ${field([40, 40, 200, 30])}>
+    <div ${at([40, 200, 200, 30], `background-image:url(&quot;${image("4242%204242%204242%204242")}&quot;)`)}></div>
+    <p class="s" ${at([40, 240, 10, 10])}></p><div data-n="${CARD}"><p class="v" ${at([40, 280, 10, 10])}></p></div><p class="b" ${at([40, 320, 10, 10])}></p>
+    <ul ${at([400, 360, 200, 30], `font:20px monospace;list-style-type:'${CARD}'`)}><li>item</li></ul>${plain(ORDINARY)}`,
   "/form": `${STYLE}<input type="password" value="hunter22" aria-label="Password" ${field(PW)}>
     <input id="cc" autocomplete="billing cc-number" ${field(CC)}>
     <label for="acc" style="position:absolute;top:160px;left:300px">Account number</label><input id="acc" value="001234567890" ${field(ACCOUNT)}>
@@ -92,7 +107,7 @@ describe("a screenshot of a page with sensitive fields", () => {
       if (req.url === "/vault/shop") return json({ username: "ada", password: PASSWORD });
       if (req.url === "/handoff") return json({ returned: false });
       const { port } = server.address() as AddressInfo;
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end((PAGES[req.url!] ?? "").replace("CROSS", `http://localhost:${port}`));
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end((PAGES[req.url!] ?? "").replace("CROSS", `http://localhost:${port}`).replaceAll("PORT", String(port)));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -259,6 +274,15 @@ describe("a screenshot of a page with sensitive fields", () => {
     });
   });
 
+  it("finds a value that a style, a stylesheet, an attribute through a variable or a list marker draws", async () => {
+    await withRun("/styled", async (run) => {
+      const shot = await shoot(run);
+      assert.equal(shot.count(RED), 0, "a drawn copy of the card number shows");
+      shot.filled([40, 200, 200, 30], BLACK, "the element whose style holds the number");
+      shot.filled(ORDINARY, PLAIN, "the ordinary region");
+    });
+  });
+
   it("paints no element whose class, id or style happens to hold a short value", async () => {
     await withRun("/short", async (run) => assert.equal((await shoot(run)).count(BLACK), PW[2] * PW[3]));
   });
@@ -322,6 +346,62 @@ describe("a screenshot of a page with sensitive fields", () => {
       }
     });
   }
+
+  // A screenshot has 20 seconds and the scan 10, whatever the page does. The margin is for a loaded machine: without
+  // the limit these pages take more than a minute.
+  const inTime = async (limit: number, work: () => Promise<void>) => {
+    const start = performance.now();
+    await work();
+    const took = performance.now() - start;
+    assert.ok(took < limit + 20_000, `took ${Math.round(took)} ms`);
+  };
+
+  it("ends the screenshot of a page that is only slow in time, reads nothing after it, and serves the next call", { timeout: 200_000 }, async () => {
+    await withRun("/slow", async (run, page) => {
+      const context = page.context();
+      const newSession = context.newCDPSession.bind(context);
+      let sent = 0;
+      context.newCDPSession = async (target) => {
+        const session = await newSession(target);
+        const send = session.send.bind(session) as (...args: unknown[]) => Promise<unknown>;
+        session.send = ((...args: unknown[]) => (sent++, send(...args))) as CDPSession["send"];
+        return session;
+      };
+      await inTime(20_000, () => assert.rejects(run.call({ action: "screenshot", save: "slow.png" })));
+      assert.equal(await exists("slow.png"), false);
+      const before = sent;
+      assert.ok(before > 0);
+      context.newCDPSession = newSession;
+      await run.call({ action: "open", url: `${base}/short` });
+      assert.equal((await shoot(run)).count(FIELD), 0);
+      assert.equal(sent, before, "the failed call went on reading");
+    });
+  });
+
+  it("paints frames that are too slow whole, and still reads the others", { timeout: 200_000 }, async () => {
+    const own = await chromium.launch({ chromiumSandbox: true, args: ["--site-per-process"] });
+    try {
+      await withRun("/frames-slow", async (run) => {
+        await inTime(20_000, async () => {
+          const shot = await shoot(run);
+          for (const i of [0, 1, 2, 3]) shot.filled([400 + 200 * i, 300, 150, 100], BLACK, "the slow frame");
+          shot.filled([60, 320, 100, 30], BLACK, "the field in the quick frame");
+          shot.filled([190, 320, 50, 30], PLAIN, "the quick frame's ordinary region");
+          shot.filled(ORDINARY, PLAIN, "the ordinary region");
+        });
+      }, own);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it("counts a slow page as showing a vault value when the scan cannot finish in time", { timeout: 200_000 }, async () => {
+    await withRun("/slow", async (_run, page) => {
+      const secrets = new Secrets();
+      secrets.add(PASSWORD);
+      await inTime(10_000, async () => assert.equal(await scan(page, secrets, true), "shows"));
+    });
+  });
 
   it("repeats no typed value from a dialog that shows around the capture, returned or withheld", async () => {
     await withRun("/form", async (run, page) => {
@@ -408,6 +488,16 @@ describe("a screenshot of a page with sensitive fields", () => {
         noCard(run, annotated.result);
         const { legend } = annotated.result.value as { legend: { role: string; name: string }[] };
         assert.deepEqual(legend.filter((l) => l.role === "button").map((l) => l.name), [""]);
+        // One that only one of the two readings has is painted whole too, and does not count as a change.
+        for (const failing of [1, 2]) {
+          let opened = 0;
+          context.newCDPSession = (target) => (target !== page && ++opened === failing ? Promise.reject(new Error("the frame does not answer")) : newSession(target));
+          const late = await shoot(run, { annotate: true });
+          assert.equal(opened, 2);
+          assert.equal(late.count(FIELD), 0);
+          late.filled([FRAME[0] + 80, FRAME[1] + 60, 200, 50], BLACK, `the frame that failed in reading ${failing}`);
+          assert.deepEqual((late.result.value as { legend: { role: string; name: string }[] }).legend.filter((l) => l.role === "button").map((l) => l.name), [""]);
+        }
       }, own);
     } finally {
       await own.close();

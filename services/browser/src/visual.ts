@@ -4,6 +4,7 @@
 import * as fs from "node:fs/promises";
 import type { Browser, Locator, Page } from "playwright-core";
 import { collect, type Sensitive } from "./contain.ts";
+import { Deadline } from "./deadline.ts";
 import { resolveSave } from "./files.ts";
 import { ToolError } from "./protocol.ts";
 import type { Secrets } from "./secrets.ts";
@@ -70,6 +71,11 @@ const WITHHELD = {
   mask_failed: "its sensitive fields could not be painted over",
 };
 
+/** How long reading, capturing, naming and reading again may take together, whatever the page does. */
+const SHOT_MS = 20_000;
+/** How long the capture may take of it. */
+const CAPTURE_MS = 10_000;
+
 type Capture = Pick<Shot, "png" | "legend" | "painted" | "secrets"> | { withheld: keyof typeof WITHHELD };
 
 /** The top left of the image, in CSS pixels of the page. Playwright widens an element's box to whole pixels. */
@@ -80,28 +86,34 @@ function originOf(options: ShotOptions, scroll: Sensitive["scroll"], element: Bo
 
 /** Captures the page and paints over everything on it that is sensitive. Page scripts keep running meanwhile, so the
  * sensitive set is read before and after the capture, and an image taken between two different readings is dropped. */
-async function capture(page: Page, options: ShotOptions): Promise<Capture> {
+async function capture(page: Page, options: ShotOptions, deadline: Deadline): Promise<Capture> {
   const { element } = options;
   // The capture would scroll the element into view after the first reading.
-  await element?.scrollIntoViewIfNeeded();
-  const read = async () => {
-    const sensitive = await collect(page, options.secrets);
-    const box = element ? await element.boundingBox() : null;
-    return { sensitive, box, signature: JSON.stringify([sensitive.signature, box]) };
+  await element?.scrollIntoViewIfNeeded({ timeout: Math.min(CAPTURE_MS, deadline.left) });
+  const read = async (earlier?: Sensitive) => {
+    const sensitive = await collect(page, options.secrets, deadline, earlier);
+    const box = element ? await element.boundingBox({ timeout: deadline.left }) : null;
+    return { sensitive, box };
   };
   const before = await read().catch(() => null);
   if (!before) return { withheld: "unreadable" };
-  const raw = element ? await element.screenshot({ scale: "css" }) : await page.screenshot({ fullPage: options.fullPage, scale: "css" });
+  const timeout = Math.min(CAPTURE_MS, deadline.left);
+  const raw = element ? await element.screenshot({ scale: "css", timeout }) : await page.screenshot({ fullPage: options.fullPage, scale: "css", timeout });
   const { sensitive, box } = before;
-  const legend = options.annotate ? await legendOf(page, options.onSnapshot, sensitive) : [];
-  const after = await read().catch(() => null);
+  const lines = options.annotate ? await page.ariaSnapshot({ mode: "ai", boxes: true, timeout: deadline.left }).catch(() => null) : "";
+  if (lines === null) return { withheld: "unreadable" };
+  const after = await read(sensitive).catch(() => null);
   if (!after) return { withheld: "unreadable" };
-  if (after.signature !== before.signature) return { withheld: "page_changed" };
+  // A frame that one of the readings has not is painted whole, whatever the other found in it.
+  const { unread } = after.sensitive;
+  const { boxes, signature } = sensitive.view(unread);
+  if (after.sensitive.view(unread).signature !== signature || JSON.stringify(after.box) !== JSON.stringify(box)) return { withheld: "page_changed" };
 
-  const secrets = sensitive.unreadFrame ? null : sensitive.secrets;
+  const secrets = unread.size > 0 ? null : sensitive.secrets;
+  const legend = options.annotate ? legendOf(page, options.onSnapshot(lines.split("\n")), sensitive.secrets, unread.size > 0) : [];
   const size = pngSize(raw);
   const origin = originOf(options, sensitive.scroll, box);
-  const areas = sensitive.boxes
+  const areas = boxes
     .map((b) => {
       const [x, y] = [Math.floor(b.x - origin.x), Math.floor(b.y - origin.y)];
       return { x, y, width: Math.ceil(b.x - origin.x + b.width) - x, height: Math.ceil(b.y - origin.y + b.height) - y };
@@ -115,7 +127,8 @@ async function capture(page: Page, options: ShotOptions): Promise<Capture> {
 export async function screenshot(page: Page, options: ShotOptions): Promise<Shot> {
   if (options.annotate && (options.element || options.fullPage)) throw new ToolError("annotate covers the viewport only");
   const target = options.save === undefined ? undefined : await resolveSave(options.runDir, options.save);
-  const taken = await capture(page, options);
+  const deadline = new Deadline(SHOT_MS);
+  const taken = await capture(page, options, deadline).finally(() => deadline.stop());
   if ("withheld" in taken) throw new ToolError(`screenshot withheld, ${taken.withheld}: ${WITHHELD[taken.withheld]}; no image was returned or saved`);
   const shot: Shot = { ...taken, ...pngSize(taken.png) };
   if (target !== undefined) {
@@ -125,9 +138,8 @@ export async function screenshot(page: Page, options: ShotOptions): Promise<Shot
   return shot;
 }
 
-async function legendOf(page: Page, onSnapshot: (lines: string[]) => string[], sensitive: Sensitive): Promise<LegendEntry[]> {
+function legendOf(page: Page, lines: string[], secrets: Secrets, unreadFrame: boolean): LegendEntry[] {
   const viewport = page.viewportSize();
-  const lines = onSnapshot((await page.ariaSnapshot({ mode: "ai", boxes: true })).split("\n"));
   const legend: LegendEntry[] = [];
   /** The indent of the outermost frame the line is inside. */
   let frame: number | null = null;
@@ -141,7 +153,7 @@ async function legendOf(page: Page, onSnapshot: (lines: string[]) => string[], s
     const box = { x: Number(m[4]), y: Number(m[5]), width: Number(m[6]), height: Number(m[7]) };
     const visible = box.width > 0 && box.height > 0 && (!viewport || (box.x < viewport.width && box.y < viewport.height && box.x + box.width > 0 && box.y + box.height > 0));
     // What a frame that could not be read holds is unknown, so no name from inside a frame is safe then.
-    const name = inFrame && sensitive.unreadFrame ? "" : sensitive.secrets.mask((m[2] ?? "").replace(/\\(.)/g, "$1"));
+    const name = inFrame && unreadFrame ? "" : secrets.mask((m[2] ?? "").replace(/\\(.)/g, "$1"));
     if (visible) legend.push({ ref: m[3]!, role: m[1]!, name, box });
   }
   return legend;

@@ -4,7 +4,7 @@
 
 const MASK = "[secret]";
 
-function decoded(text: string): string {
+export function decoded(text: string): string {
   try {
     return decodeURIComponent(text.replace(/\+/g, " "));
   } catch {
@@ -137,7 +137,7 @@ export class Secrets {
   #steps = Infinity;
 
   get size(): number {
-    return this.#patterns.length;
+    return this.#patterns.length + this.#typed.length;
   }
 
   /** Registers a value. A one-time `code` counts only as a whole run of digits, so a longer number that happens to
