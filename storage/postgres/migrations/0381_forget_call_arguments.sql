@@ -5,7 +5,7 @@
 --     memory.line_sources; DROP FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[],
 --     text[], bigint[]) and restore it from 0380_forget_expand_ask_results.sql; DROP FUNCTION talk.forget_late_call(),
 --     talk.calls_without_line(text[]), talk.call_text(bigint), talk.calling_message(bigint), talk.kept_refs(text),
---     talk.keep_gone_source(), talk.keeping_tools(); DROP TABLE talk.gone_line_sources, talk.gone_lines. Arguments
+--     memory.messages_under_lines(bigint[]), talk.keep_gone_source(), talk.keeping_tools(); DROP TABLE talk.gone_line_sources, talk.gone_lines. Arguments
 --     already emptied stay empty.
 
 -- The tools whose calls carry what they keep. KEEPING_TOOLS in core/src/talk/tool_calls.rs is the same list.
@@ -63,6 +63,13 @@ CREATE FUNCTION talk.calling_message(result_message bigint) RETURNS bigint
 $$;
 REVOKE ALL ON FUNCTION talk.calling_message(bigint) FROM PUBLIC;
 
+-- The messages the given lines rest on, while they are there.
+CREATE FUNCTION memory.messages_under_lines(lines bigint[]) RETURNS SETOF bigint
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT s.message_id FROM memory.line_sources AS s WHERE s.line_id = ANY(lines);
+$$;
+REVOKE ALL ON FUNCTION memory.messages_under_lines(bigint[]) FROM PUBLIC;
+
 -- The words a call asked to keep.
 CREATE FUNCTION talk.call_text(result_message bigint) RETURNS text
     LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
@@ -86,7 +93,7 @@ CREATE FUNCTION talk.calls_without_line(gone text[]) RETURNS bigint[]
     ), sources AS (
         SELECT m.message_id FROM talk.messages AS m
         WHERE m.uid IN (SELECT substr(ref, 5) FROM unnest(gone) AS ref WHERE starts_with(ref, 'msg:'))
-        UNION SELECT s.message_id FROM memory.line_sources AS s JOIN gone_ids USING (line_id)
+        UNION SELECT memory.messages_under_lines(ARRAY(SELECT line_id FROM gone_ids))
         UNION SELECT s.message_id FROM talk.gone_line_sources AS s JOIN gone_ids USING (line_id)
     ), calls AS MATERIALIZED (
         SELECT m.message_id, m.conversation_id, m.turn_id, talk.try_jsonb(m.content) ->> 'kept' AS kept
