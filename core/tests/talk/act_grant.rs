@@ -233,6 +233,36 @@ async fn reopening_the_question_takes_an_unused_yes_back_and_needs_an_owner_devi
 }
 
 #[tokio::test]
+async fn a_later_no_from_the_owner_takes_an_unused_yes_to_the_same_act_back() {
+    let act = "chmod 777 no-such-file";
+    let again = json!({
+        "question": "Shall I still run it?", "choices": ["Yes, run it", "No"], "recommend": "No",
+        "reason": "The task may not need this command.",
+        "act": {"command": act}, "yes": "Yes, run it",
+    });
+    let script = rs! {
+        question(act), says("I asked."), says("Noted."),
+        call1("call_again", "clarify", again), says("I asked again."), says("Noted."),
+        bash("attempt", act), says("Waiting.")
+    };
+    let (db, m, core) = start_alpha("act_later_no", script);
+    say_ok(&core, "Do it.").await;
+    let first = on_person(&core).await.remove(0);
+    say_from(&core, OWNER_ADDRESS, Some(vs(&first, "id")), "Yes, run it").await;
+    let open =
+        "SELECT count(*) FROM permissions.call_grants WHERE revoked_at IS NULL AND used_at IS NULL";
+    assert_eq!(q1::<i64>(&db, open, &[]).await, 1);
+
+    say_ok(&core, "Wait, ask me once more.").await;
+    let second = on_person(&core).await.remove(0);
+    assert_eq!(second["title"], "Shall I still run it?");
+    say_from(&core, OWNER_ADDRESS, Some(vs(&second, "id")), "No").await;
+    assert_eq!(q1::<i64>(&db, open, &[]).await, 0);
+    say_ok(&core, "Try it now.").await;
+    assert_eq!(result(&m, "attempt"), CARD_FULL);
+}
+
+#[tokio::test]
 async fn a_chat_yes_grants_only_the_named_act_in_that_conversation_once() {
     let act = r#"mkdir -p "$TMPDIR/open" && chmod 777 "$TMPDIR/open" && echo opened"#;
     let other = act.replace("$TMPDIR/open", "$TMPDIR/shut");

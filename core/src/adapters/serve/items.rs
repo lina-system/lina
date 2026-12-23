@@ -720,7 +720,7 @@ async fn reopen(
                 Reopened::Open => {
                     if let (Some(told), Some((conversation, act))) = (&told, &act) {
                         crate::store::within(tx, &told.keeper, async || {
-                            grant::act_reopened(tx, *conversation, act).await
+                            grant::revoke_act(tx, *conversation, act).await
                         })
                         .await?;
                     }
