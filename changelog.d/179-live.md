@@ -1,6 +1,6 @@
 ### Added
 
-- When World is on and a judge model is set, each reply an agent sends you in conversation is checked first, and a reply that is cruel or shows a feeling the agent does not hold is not sent. The conversation can also carry an agent's mood and affection for you, but nothing records them yet, so every agent still stands neutral toward you (lina#179)
+- When World is on and a judge model is set, each reply an agent sends you in conversation is checked first, and a reply that is cruel or shows a feeling the agent does not hold is not sent. Neither is one the judge model does not check in time. What such a reply was to answer comes up again with your next message. The conversation can also carry an agent's mood and affection for you, but nothing records them yet, so every agent still stands neutral toward you (lina#179)
 - While World is on, the relationship line in the chat's right panel is a sentence the agent writes from what it remembers of you and it together. It goes when that memory changes or you have it forgotten, until the agent writes a new one (lina#179)
 - When World is on and a judge model is set, an agent that says it will say more goes on at once instead of leaving you waiting (lina#179)
 - `PATCH /api/lina/settings/models/uses` accepts `judge`, the model that checks such replies (lina#179)
