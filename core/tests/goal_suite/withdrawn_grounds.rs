@@ -1,5 +1,6 @@
-//! A withdrawn source holds the outward act that rests on it (lina#2560): an approval given before is not used, a card
-//! opened before is not approved unread, and an act that had already started is recorded and not done again.
+//! Forgetting a source holds the outward act that rests on it (lina#2560): an approval given before is not used, a card
+//! opened before is not approved unread, and an act that had already started is recorded and not done again. Leaving a
+//! room out does the same. An edit of the Brain file and a correction hold nothing.
 
 use std::time::Duration;
 
@@ -28,42 +29,75 @@ async fn owner(db: &Database) -> Client {
 }
 
 /// What the person said, as a stored message.
-async fn told(o: &Client, uid: &str) -> i64 {
-    let sql = "INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts)
-        VALUES ($1, 'agent', 'alpha', 's', 'user', 'owner', 'owner', 'agent', $2, 'x', now()) RETURNING message_id";
-    o.query_one(sql, &[&uid, &TOLD]).await.unwrap().get(0)
+async fn told(o: &Client, uid: &str, turn: Option<Uuid>) -> i64 {
+    let sql = "INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts, turn_id)
+        VALUES ($1, 'agent', 'alpha', 's', 'user', 'owner', 'owner', 'agent', $2, 'x', now(), $3) RETURNING message_id";
+    let row = o.query_one(sql, &[&uid, &TOLD, &turn]).await.unwrap();
+    row.get(0)
 }
 
-/// A line drawn from a message of the person, and the receipt of `by` that read it. Gives the message.
-async fn read(o: &Client, s: &Store, by: Reader) -> i64 {
-    let message = told(o, "told-line").await;
+async fn turn(o: &Client, conversation: Uuid, state: &str) -> Uuid {
+    let sql = "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+        VALUES (gen_random_uuid(), 'alpha', $1, $2, 'test-model', 'medium') RETURNING turn_id";
+    let row = o.query_one(sql, &[&conversation, &state]).await.unwrap();
+    row.get(0)
+}
+
+/// The receipt of `by`, which opened the line.
+async fn receive(o: &Client, s: &Store, by: Reader, line: i64) {
     let (turn, run): (Option<Uuid>, Option<Uuid>) = match by {
-        Reader::Session(conversation) => {
-            let sql = "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
-                VALUES (gen_random_uuid(), 'alpha', $1, 'complete', 'test-model', 'medium') RETURNING turn_id";
-            let row = o.query_one(sql, &[&conversation]).await.unwrap();
-            (Some(row.get(0)), None)
-        }
+        Reader::Session(conversation) => (Some(turn(o, conversation, "complete").await), None),
         Reader::Run(run) => (None, Some(run.0)),
     };
     scoped(s, "alpha", async |tx| {
-        let add = "SELECT memory.add_line(memory.page_of('person:vendor', false), NULL, current_date, $1, ARRAY[$2::bigint])";
-        let line: i64 = tx.query_one(add, &[&TOLD, &message]).await?.get(0);
-        let receipt = "INSERT INTO memory.reads (turn_id, run_id, via, line_id) VALUES ($1, $2, 'open', $3)";
+        let receipt =
+            "INSERT INTO memory.reads (turn_id, run_id, via, line_id) VALUES ($1, $2, 'open', $3)";
         tx.execute(receipt, &[&turn, &run, &line]).await?;
         Ok(())
     })
     .await;
-    message
 }
 
-/// Forgets the message. It waits for no transaction of an act, so a test may call it inside one.
-async fn withdraw(o: &Client, message: i64) {
-    let sql = "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1";
-    let forgot = tokio::time::timeout(Duration::from_secs(60), o.execute(sql, &[&message]))
-        .await
-        .expect("the withdrawal waits for no lock of the act");
-    assert_eq!(forgot.unwrap(), 1);
+/// A line that was read, and the message of the person that orders LINA to forget it.
+struct Source {
+    line: i64,
+    order: i64,
+    turn: Uuid,
+}
+
+async fn read(o: &Client, s: &Store, by: Reader) -> Source {
+    let message = told(o, "told-line", None).await;
+    let add = "SELECT memory.add_line(memory.page_of('person:vendor', false), NULL, current_date, $1, ARRAY[$2::bigint])";
+    let line = sq1::<i64>(s, "alpha", add, &[&TOLD, &message]).await;
+    receive(o, s, by, line).await;
+    let turn = turn(o, goal_conv(s, "alpha").await, "running").await;
+    let order = told(o, "order", Some(turn)).await;
+    Source { line, order, turn }
+}
+
+/// The person has LINA forget what was read. It waits for no transaction of an act, so a test may call it inside one.
+async fn forget(o: &Client, source: &Source) {
+    let done = tokio::time::timeout(Duration::from_secs(60), async {
+        let scope = "SELECT set_config('lina.agent_id', 'alpha', false)";
+        o.query_one(scope, &[]).await.unwrap();
+        let sql = "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)";
+        let row = o.query_one(sql, &[&source.line, &source.order]).await;
+        assert_eq!(row.unwrap().get::<_, String>(0), "forgotten");
+    });
+    done.await
+        .expect("the request to forget waits for no lock of the act");
+}
+
+/// Ends the turn of the order, which a core that starts would otherwise take for an interrupted one.
+async fn end_turn(o: &Client, source: &Source) {
+    let sql = "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1";
+    assert_eq!(o.execute(sql, &[&source.turn]).await.unwrap(), 1);
+}
+
+/// How many receipts the work still has.
+async fn receipts(o: &Client) -> i64 {
+    let sql = "SELECT count(*) FROM memory.reads WHERE via = 'open'";
+    o.query_one(sql, &[]).await.unwrap().get(0)
 }
 
 async fn why(s: &Store, todo: Uuid) -> String {
@@ -85,12 +119,12 @@ async fn a_withdrawn_source_holds_an_approved_act() {
     let o = owner(&db).await;
     let (_, conversation, task) = one_task(&s).await;
     let (_, run, claim) = running_on(&s, "m1", task, "Tell the vendor.").await;
-    let message = read(&o, &s, Reader::Session(conversation)).await;
+    let source = read(&o, &s, Reader::Session(conversation)).await;
     let todo = card(ask(&s, run, claim, &draft()).await);
     assert!(!why(&s, todo).await.contains(WITHDRAWN));
     approve(&s, todo, "approve").await;
 
-    withdraw(&o, message).await;
+    forget(&o, &source).await;
     assert_eq!(
         ask(&s, run, claim, &draft()).await,
         waits(todo),
@@ -122,12 +156,13 @@ async fn a_card_opened_before_the_withdrawal_is_not_approved_unread() {
     let o = owner(&db).await;
     let (_, conversation, task) = one_task(&s).await;
     let (_, run, claim) = running_on(&s, "m1", task, "Tell the vendor.").await;
-    let message = read(&o, &s, Reader::Session(conversation)).await;
+    let source = read(&o, &s, Reader::Session(conversation)).await;
     let todo = card(ask(&s, run, claim, &draft()).await);
     let revision = "SELECT approval ->> 'revision' FROM goals.todos WHERE todo_id = $1";
     let shown: String = q1(&s, revision, &[&todo]).await;
 
-    withdraw(&o, message).await;
+    forget(&o, &source).await;
+    end_turn(&o, &source).await;
     // The run asking again does not change the card while the person may be looking at it.
     assert_eq!(ask(&s, run, claim, &draft()).await, waits(todo));
 
@@ -172,9 +207,9 @@ async fn only_the_work_that_read_it_waits() {
     let [reader, sibling, other_goal] = held[..] else {
         unreachable!("three runs were started")
     };
-    let message = read(&o, &s, Reader::Run(reader.0)).await;
+    let source = read(&o, &s, Reader::Run(reader.0)).await;
 
-    withdraw(&o, message).await;
+    forget(&o, &source).await;
     assert_eq!(
         ask(&s, reader.0, reader.1, &draft()).await,
         waits(reader.2),
@@ -191,14 +226,14 @@ async fn a_withdrawal_just_before_the_start_holds_the_act() {
     let o = owner(&db).await;
     let (goal, conversation, task) = one_task(&s).await;
     let (_, run, claim) = running_on(&s, "m1", task, "Tell the vendor.").await;
-    let message = read(&o, &s, Reader::Session(conversation)).await;
+    let source = read(&o, &s, Reader::Session(conversation)).await;
     let todo = card(ask(&s, run, claim, &draft()).await);
     approve(&s, todo, "approve").await;
 
     // The run's transaction is already open when the withdrawal commits.
     let begun = shared(&s, async |tx| {
         tx.query_one("SELECT 1", &[]).await?;
-        withdraw(&o, message).await;
+        forget(&o, &source).await;
         declare(tx, run, claim, &draft()).await
     })
     .await;
@@ -225,14 +260,14 @@ async fn a_withdrawal_just_after_the_start_is_recorded_and_the_act_is_not_repeat
     let o = owner(&db).await;
     let (goal, conversation, task) = one_task(&s).await;
     let (_, run, claim) = running_on(&s, "m1", task, "Tell the vendor.").await;
-    let message = read(&o, &s, Reader::Session(conversation)).await;
+    let source = read(&o, &s, Reader::Session(conversation)).await;
     let todo = card(ask(&s, run, claim, &draft()).await);
     approve(&s, todo, "approve").await;
 
     // The start is written and not yet committed, so the withdrawal that commits now cannot see it.
     let begun = shared(&s, async |tx| {
         let begun = declare(tx, run, claim, &draft()).await?;
-        withdraw(&o, message).await;
+        forget(&o, &source).await;
         Ok(begun)
     })
     .await;
@@ -260,32 +295,83 @@ async fn a_withdrawal_just_after_the_start_is_recorded_and_the_act_is_not_repeat
 }
 
 #[tokio::test]
-async fn a_withdrawn_decision_spends_no_approval() {
-    let (db, s) = store("grounds_decision").await;
+async fn leaving_a_room_out_holds_an_approved_act() {
+    let (db, s) = store("grounds_room").await;
     let o = owner(&db).await;
-    let (_, _, task) = one_task(&s).await;
+    let (_, conversation, task) = one_task(&s).await;
     let (_, run, claim) = running_on(&s, "m1", task, "Tell the vendor.").await;
-    let message = told(&o, "told-decision").await;
-    let sql = "INSERT INTO permissions.decisions (agent_id, kind, what, choice, evidence)
-        VALUES ('alpha', 'kept', 'message_send', 'sent it', $1) RETURNING decision_id";
-    let cites = json!({"sources": [{"kind": "message", "id": message}]});
-    let decision: i64 = o.query_one(sql, &[&cites]).await.unwrap().get(0);
+    o.batch_execute(include_str!("../fixtures/channels/confirmation.sql"))
+        .await
+        .unwrap();
+    let message = "SELECT message_id FROM memory.channel_messages WHERE key = '1'";
+    let message: i64 = o.query_one(message, &[]).await.unwrap().get(0);
+    let add = "SELECT memory.add_channel_line(memory.page_for('person', 'ferry', '{}', false, true), NULL, current_date, 'Ferry at nine', $1)";
+    let line = sq1::<i64>(&s, "alpha", add, &[&message]).await;
+    receive(&o, &s, Reader::Session(conversation), line).await;
     let todo = card(ask(&s, run, claim, &draft()).await);
-    let named = "SELECT (approval #>> '{decision,id}')::bigint FROM goals.todos WHERE todo_id = $1";
-    assert_eq!(q1::<Option<i64>>(&s, named, &[&todo]).await, Some(decision));
     approve(&s, todo, "approve").await;
 
-    let gone = "DELETE FROM talk.messages WHERE message_id = $1";
-    assert_eq!(o.execute(gone, &[&message]).await.unwrap(), 1);
+    db.lina_core(&["keep", "channels", "leave-out", "sample", "self", "a"]);
     assert_eq!(
         ask(&s, run, claim, &draft()).await,
         waits(todo),
-        "an approval was spent on a card whose decision was withdrawn"
+        "an act that rests on a room that was left out started"
     );
-    assert_eq!((open_cards(&s).await, spent(&s).await), (1, 0));
     assert!(why(&s, todo).await.contains(WITHDRAWN));
-    // A card that still named it could never be approved.
-    assert_eq!(q1::<Option<i64>>(&s, named, &[&todo]).await, None);
+    assert_eq!((open_cards(&s).await, spent(&s).await), (1, 0));
+}
+
+#[tokio::test]
+async fn an_edit_of_the_brain_file_or_a_correction_holds_nothing() {
+    let (db, s) = store("grounds_edit").await;
+    let o = owner(&db).await;
+    let (_, conversation, task) = one_task(&s).await;
+    let (_, run, claim) = running_on(&s, "m1", task, "Tell the vendor.").await;
+    let by = Reader::Session(conversation);
+    let file = |sha: &str, text: &str| {
+        json!([{
+            "slug": "chairs", "path": "chairs.md", "type": "concept", "title": "Chairs", "compiled": "",
+            "sha256": sha.repeat(64), "lines": [{"at": "2026-01-01", "grade": "owner", "text": text}],
+        }])
+    };
+    let index = async |pages: Value| {
+        shared(&s, async |tx| {
+            tx.execute("SELECT memory.index('head', $1)", &[&pages])
+                .await?;
+            Ok(())
+        })
+        .await;
+    };
+    index(file("a", "The chairs are for the hall.")).await;
+    let in_file = "SELECT line_id FROM memory.lines WHERE in_file";
+    let in_file: i64 = o.query_one(in_file, &[]).await.unwrap().get(0);
+    receive(&o, &s, by, in_file).await;
+    let old = read(&o, &s, by).await.line;
+    let todo = card(ask(&s, run, claim, &draft()).await);
     approve(&s, todo, "approve").await;
-    assert_eq!(ask(&s, run, claim, &draft()).await, Some(Begun::Go));
+    assert_eq!(receipts(&o).await, 2);
+
+    index(file("b", "The chairs are for the kitchen.")).await;
+    assert_eq!(
+        receipts(&o).await,
+        1,
+        "the edited line took its receipt along"
+    );
+    let later = told(&o, "told-later", None).await;
+    let correct = "SELECT outcome FROM memory.remember_line(memory.page_of('person:vendor', false), current_date, $1, $2, $3, NULL)";
+    let words = "The vendor sold the last ones and has only red stools left.";
+    assert_eq!(
+        sq1::<String>(&s, "alpha", correct, &[&words, &later, &old]).await,
+        "added"
+    );
+    let state = "SELECT state FROM memory.lines WHERE line_id = $1";
+    let state: String = o.query_one(state, &[&old]).await.unwrap().get(0);
+    assert_eq!(state, "replaced");
+
+    assert_eq!(
+        ask(&s, run, claim, &draft()).await,
+        Some(Begun::Go),
+        "an edit or a correction held the act"
+    );
+    assert_eq!((open_cards(&s).await, spent(&s).await), (0, 1));
 }
