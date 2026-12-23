@@ -8,7 +8,7 @@ pub mod cron;
 mod outcome;
 pub(crate) mod period;
 mod routine;
-mod script;
+pub(crate) mod script;
 pub mod tick;
 
 use tokio_postgres::Row;
@@ -32,7 +32,7 @@ pub use routine::{
     routine_id_by_name, routine_move, routine_run, routine_run_or_report, routine_set,
     routine_undo, routines_due,
 };
-pub use script::{Decision, supervised_check};
+pub use script::{Decision, supervised_check, supervised_duty_check};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoutineId(pub Uuid);
