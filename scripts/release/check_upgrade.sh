@@ -3,6 +3,8 @@
 #
 # Proves the upgrade and its way back. Runs as the user on a machine with no LINA on it, which check_install.sh sets up;
 # each folder holds one lina-server archive for this machine and its SHA256SUMS. It
+#   - cuts the previous release's first install short before its service, and asserts that the candidate's command finishes
+#     it, upgrades it with a backup and can go back;
 #   - installs the previous release with that release's own install.sh and says something to LINA;
 #   - upgrades with a pg_dump that fails, and asserts that the run stops and the programs, the store's migrations and
 #     the running server are the previous release's, untouched, also when a run killed before it had stopped the server;
@@ -108,6 +110,27 @@ old() {
     [[ $(systemctl --user is-active lina-server) == active ]] || fail "$1: lina-server is not active"
 }
 
+# --- a first install cut short, then a newer release -----------------------------------------------------------
+
+mkdir "$tmp/cut"
+cat >"$tmp/cut/install" <<EOF
+#!/usr/bin/env bash
+kill -KILL \$PPID
+exit 1
+EOF
+chmod 755 "$tmp/cut/install"
+if PATH=$tmp/cut:$PATH install_from "$previous" >"$tmp/cut.out" 2>&1; then
+    fail "the first install was not cut short"
+fi
+[[ -e $root/env && ! -e $root/repos/inbox.git ]] || fail "the first install was not cut between its tables and its service"
+# Nothing has upgraded these programs yet, so every way back below must give exactly them.
+programs >"$tmp/programs"
+install_from "$candidate" >"$tmp/cut-upgrade.out" 2>&1 || fail "a first install that was cut short does not upgrade"
+bash -c "$(printed "Restore it" "$tmp/cut-upgrade.out")" >"$tmp/restore.out" 2>&1 || fail "the way back of a first install that was cut short failed"
+diff "$tmp/programs" <(programs) || fail "after a first install that was cut short, the programs are not exactly the previous release's"
+rm -r "$root/backups"
+expect "a first install that was cut short is finished, upgraded and brought back"
+
 # --- the previous release, with data ---------------------------------------------------------------------------
 
 install_from "$previous" >"$tmp/previous.out" 2>&1 || fail "the previous release does not install"
@@ -116,7 +139,6 @@ talk -N -H 'content-type: application/json' -H 'X-Lina-Client: terminal' \
 old_version=$("$root/lina-core" --version)
 old_migrations=$(migrations)
 old "the previous release"
-programs >"$tmp/programs"
 expect "$old_version is installed and holds what was said"
 
 # --- a backup that fails ---------------------------------------------------------------------------------------

@@ -287,7 +287,7 @@ replace() {
 }
 
 upgrade() {
-    local installed=$1 version=$2 container='' state name names
+    local installed=$1 version=$2 container='' state part names
     # What a release puts into $root: the names of this one and of those upgraded before. Releases up to 0.1.0-alpha.2
     # name the engine lina-engine.
     mapfile -t names < <({
@@ -297,6 +297,13 @@ upgrade() {
     } | sort -u)
     # A first run cut short before the store has nothing to back up.
     if [[ -e $root/env ]] && docker volume inspect "$store_volume" >/dev/null 2>&1; then
+        # The core makes inbox as it first starts, and `storage backup` needs it. Without it the first install was cut short,
+        # so that release's own copy of this script goes on from the step it stopped at.
+        if [[ ! -d $root/repos/inbox.git ]]; then
+            echo "install: the first install of lina-server $installed was cut short, so it is finished before the upgrade"
+            "$root/install.sh" --gateway "$gateway" --model "$model" --name "$name" ||
+                die "the first install of lina-server $installed could not be finished, so nothing was upgraded"
+        fi
         store_healthy || die "the store of lina-server $installed is not running, so it cannot be backed up: nothing was changed"
         container=$(docker inspect -f '{{.Name}}' "$(compose ps -q db)")
     fi
@@ -315,8 +322,8 @@ upgrade() {
     # From here the new release starts the server.
     stopped=0
     rm -f "$root/lina-engine"
-    for name in "$stage"/*; do
-        [[ ${name##*/} == lina-core ]] || replace "${name##*/}"
+    for part in "$stage"/*; do
+        [[ ${part##*/} == lina-core ]] || replace "${part##*/}"
     done
     # Last, because its version names the installed release: a run cut short before this upgrades again.
     replace lina-core
