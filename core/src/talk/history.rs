@@ -16,6 +16,7 @@ use super::run::tool_call;
 use super::{AGENT, CONVERSATION};
 use crate::goals;
 use crate::model::Call;
+use crate::permissions::decision;
 use crate::permissions::words::{self, Words};
 use crate::services::Services;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -386,6 +387,9 @@ struct Used {
     /// What a web search or a page read found, untrusted (lina#686).
     #[serde(skip_serializing_if = "Option::is_none")]
     found: Option<Found>,
+    /// The decision that says why the call ran or did not, whose label is read when the owner opens the call (lina#586).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decision: Option<i64>,
 }
 
 /// A part of the owner's message as its row keeps it (`input::Input::native`) and as the history shows it: a picture
@@ -1054,11 +1058,16 @@ async fn with_tools(
                     state: "failed",
                     ms: None,
                     found: None,
+                    decision: None,
                 },
             ));
         }
     }
-    for (message_id, turn_id, _, used) in made {
+    let mut turns: Vec<Uuid> = made.iter().map(|(_, turn, ..)| *turn).collect();
+    turns.dedup();
+    let mut verdicts = decision::of_turns(transaction, agent, &turns).await?;
+    for (message_id, turn_id, _, mut used) in made {
+        used.decision = verdicts.remove(&(turn_id, used.call_id.clone()));
         let said = |m: &Entry| m.role == "assistant" && m.turn_id == Some(turn_id);
         let at = messages
             .iter()

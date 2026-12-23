@@ -68,11 +68,13 @@ async fn kept(s: &Store, core: &Core, work: &Path, command: &str, rule: &str) ->
                 command,
                 &[rule],
                 &handle,
+                None,
             )
             .await
         })
         .await
-        .unwrap();
+        .unwrap()
+        .id();
     (id, handle)
 }
 

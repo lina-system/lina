@@ -27,6 +27,8 @@ use crate::goals::session;
 use crate::host::Host;
 use crate::memory::sources::{self, Held, Original};
 use crate::model::{self, Call, Part, Purpose, cache};
+use crate::permissions::decision::Allowed;
+use crate::permissions::policy::BlockRule;
 use crate::permissions::redact;
 use crate::permissions::{keep, policy};
 use crate::playbook::Pair;
@@ -326,7 +328,8 @@ enum Answer {
         hard_hold: bool,
         id: String,
         call: String,
-        verdict: frame::Verdict,
+        /// Only a stored verdict lets a call run (lina#586).
+        verdict: Result<Allowed, String>,
         note: Option<String>,
     },
 }
@@ -334,18 +337,20 @@ enum Answer {
 /// What the count of repeats lets a call do.
 enum Gate {
     Open(Option<String>),
-    Shut { reason: String, ends: bool },
+    Shut {
+        rule: BlockRule,
+        reason: String,
+        ends: bool,
+    },
 }
 
 /// A block says why in its reason, so the note joins it there.
-fn noted(verdict: frame::Verdict, note: Option<String>) -> (frame::Verdict, Option<String>) {
+fn noted(
+    verdict: Result<Allowed, String>,
+    note: Option<String>,
+) -> (Result<Allowed, String>, Option<String>) {
     match (verdict, note) {
-        (frame::Verdict::Block { reason }, Some(note)) => (
-            frame::Verdict::Block {
-                reason: format!("{reason}\n{note}"),
-            },
-            None,
-        ),
+        (Err(reason), Some(note)) => (Err(format!("{reason}\n{note}")), None),
         pair => pair,
     }
 }
@@ -953,6 +958,7 @@ pub async fn run(
                 role: setup.role.clone(),
                 settling: std::sync::Mutex::default(),
                 staged_asks: std::sync::Mutex::default(),
+                hosted: std::sync::Mutex::default(),
                 mutations_blocked: std::sync::atomic::AtomicBool::new(false),
             };
             let mut c = Conversing {
@@ -2573,7 +2579,8 @@ impl<'a> Conversing<'a, '_> {
                                     }
                                 });
                             }
-                            Gate::Shut { reason, ends } => {
+                            Gate::Shut { rule, reason, ends } => {
+                                host.refuse_call(&call, rule, &reason).await;
                                 let answer = Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text: reason, is_error: true, note: None };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
                                     self.push_answer(&mut answers, &mut length, async move { answer });
@@ -2595,15 +2602,16 @@ impl<'a> Conversing<'a, '_> {
                         match gate {
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let verdict = match refused {
-                                    Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
-                                    None if hosted => frame::Verdict::Allow,
+                                    Some(reason) => Err(host.refuse(&ask, BlockRule::TurnLimits, reason).await),
+                                    None if hosted => host.allow_hosted(&ask).await,
                                     None => host.ask(&ask).await,
                                 };
                                 let (verdict, note) = noted(verdict, note);
                                 Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict, note }
                             }),
-                            Gate::Shut { reason, ends } => {
-                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None };
+                            Gate::Shut { rule, reason, ends } => {
+                                let verdict = Err(host.refuse(&ask, rule, &reason).await);
+                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict, note: None };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
                                     self.push_answer(&mut answers, &mut length, async move { answer });
                                 }
@@ -2911,12 +2919,14 @@ impl<'a> Conversing<'a, '_> {
     fn gate(&mut self, tool: &str, args: &Map<String, Value>, course: Course) -> Gate {
         if self.setup.reset_reply {
             return Gate::Shut {
+                rule: BlockRule::TurnLimits,
                 reason: "Answer from the conversation only. No actions are authorized.".into(),
                 ends: false,
             };
         }
         if self.setup.final_record {
             return Gate::Shut {
+                rule: BlockRule::TurnLimits,
                 reason: "Only the final record is allowed. Write it in your answer.".into(),
                 ends: false,
             };
@@ -2930,6 +2940,7 @@ impl<'a> Conversing<'a, '_> {
                     self.repeated = Some(repeats::failure(tool));
                 }
                 Gate::Shut {
+                    rule: BlockRule::Repeated,
                     reason: repeats::refusal(tool),
                     ends,
                 }
@@ -3210,9 +3221,8 @@ impl<'a> Conversing<'a, '_> {
                 } else if hold {
                     self.handle.hold();
                 }
-                self.stream
-                    .verdict(&call, matches!(verdict, frame::Verdict::Allow));
-                self.handle.verdict(id, verdict, note);
+                self.stream.verdict(&call, verdict.is_ok());
+                self.handle.verdict(id, verdict.into(), note);
             }
         }
     }

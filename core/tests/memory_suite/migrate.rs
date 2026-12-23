@@ -550,6 +550,30 @@ async fn allowed_decisions_migration_preserves_rows_and_excludes_allowed_from_st
 }
 
 #[tokio::test]
+async fn the_call_verdicts_migration_keeps_every_row_and_no_blocked_or_guarded_row_is_a_standing_ground()
+ {
+    let (store, c) = store_below(&number_of("_call_verdicts.sql")).await;
+    batch! { c, "INSERT INTO permissions.decisions (agent_id, kind, what, choice, evidence) VALUES
+        ('alpha', 'refused', 'rm engine.db', 'it would change the engine''s state', '{}'),
+        ('alpha', 'allowed', 'echo ok', 'allowed', '{\"rule\": \"policy.bash.read_only\", \"call\": \"c1\"}')" };
+    let held = "SELECT string_agg(to_jsonb(d)::text, E'\n' ORDER BY decision_id) FROM permissions.decisions AS d";
+    let before: String = q1! { c, held };
+    for _ in 0..2 {
+        store.migrate("lina");
+        let after: String = q1! { c, held };
+        assert_eq!(after, before);
+    }
+    let add = "INSERT INTO permissions.decisions (agent_id, kind, what, choice) VALUES ('alpha', $1, 'echo ok', 'fixture')";
+    for kind in ["blocked", "guarded"] {
+        eq! { c.execute(add, &[&kind]).await.unwrap(), 1 };
+    }
+    ok! { c.execute(add, &[&"guess"]).await.is_err(), "a kind the constraint does not name was written" };
+    let standing: String =
+        q1! { c, "SELECT string_agg(kind, ',') FROM permissions.standing_decisions" };
+    eq! { standing, "refused" };
+}
+
+#[tokio::test]
 async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_dropped_objects() {
     let store = support::unmigrated();
     let c = connect_pg(&store.owner_dsn("lina")).await;

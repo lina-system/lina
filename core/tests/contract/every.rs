@@ -369,8 +369,17 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                     "rm notes.txt",
                     &[],
                     &handle,
+                    Some(&permissions::decision::CallRef {
+                        turn: Uuid::new_v4(),
+                        call: "kept-call",
+                        tool: "bash",
+                        server: None,
+                        subagent: false,
+                        search: false,
+                    }),
                 )
-                .await?;
+                .await?
+                .id();
                 permissions::decision::settle(tx, id, &after).await?;
                 Ok(id)
             })

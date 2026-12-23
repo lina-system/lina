@@ -213,6 +213,16 @@ async fn joined_node_holds_the_copy_and_refuses_to_replace_a_later_edit() {
             "SELECT decision_id FROM permissions.decisions WHERE what=$1 AND kind='kept' AND undo ? 'after' AND undo->>'ssh_node'=$2",
             &[&cmd, &machine.0.to_string()]
         ).await;
+        let verdict: (String, String) = c
+            .owner
+            .query_one(
+                "SELECT evidence->>'rule', evidence->>'call' FROM permissions.decisions WHERE decision_id=$1 AND evidence ? 'turn'",
+                &[&decision],
+            )
+            .await
+            .map(|row| (row.get(0), row.get(1)))
+            .unwrap();
+        assert_eq!(verdict, ("policy.kept.node".to_owned(), name.to_owned()));
         if !remove {
             fs::write(&file, "later").unwrap();
         }

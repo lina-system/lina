@@ -5,6 +5,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::permissions::outward::shown;
+use crate::permissions::policy::{AllowRule, BlockRule};
 
 const SEP: &str = " · ";
 
@@ -99,6 +100,55 @@ pub struct Words {
 
 pub fn rule(code: &str) -> Option<&'static str> {
     RULES.iter().find(|(c, _)| *c == code).map(|(_, w)| *w)
+}
+
+/// The short label of the rule a call's verdict names, by its stored id (lina#586).
+pub fn verdict(id: &str) -> Option<&'static str> {
+    AllowRule::parse(id)
+        .map(allowed)
+        .or_else(|| BlockRule::parse(id).map(blocked))
+}
+
+fn allowed(rule: AllowRule) -> &'static str {
+    match rule {
+        AllowRule::FreeTool => "승인이 필요 없는 도구",
+        AllowRule::BashAllowed => "위험 규칙에 걸리지 않은 명령",
+        AllowRule::BashReadOnly => "읽기만 하는 명령",
+        AllowRule::BashScratchHeld => "임시 폴더 안에서만 실행",
+        AllowRule::CopyOwnHost => "내 기계로 복사",
+        AllowRule::ReadAllowed => "허용된 읽기",
+        AllowRule::WriteAllowed => "허용된 쓰기",
+        AllowRule::McpRead => "MCP 읽기 도구",
+        AllowRule::KeptCopy => "사본을 남기고 실행",
+        AllowRule::KeptOnNode => "노드에 사본을 남기고 실행",
+        AllowRule::NothingToKeep => "사본이 필요 없는 명령",
+        AllowRule::HostTool => "LINA 기본 도구",
+        AllowRule::ApprovalGrant => "카드에서 승인함",
+        AllowRule::ApprovalActGrant => "질문에 동의함",
+    }
+}
+
+fn blocked(rule: BlockRule) -> &'static str {
+    match rule {
+        BlockRule::KeptStore => "되돌리기용 사본 보호",
+        BlockRule::EngineState => "엔진 상태 보호",
+        BlockRule::NoCommand => "명령이 없는 호출",
+        BlockRule::NoTargets => "대상 파일을 알 수 없는 도구",
+        BlockRule::RunsProgram => "파일로 프로그램을 실행하는 호출",
+        BlockRule::McpNotGiven => "이 턴에 없는 MCP 서버",
+        BlockRule::NodeStore => "노드의 사본 보호",
+        BlockRule::HardLine => "항상 막는 명령",
+        BlockRule::ReadRefused => "읽을 수 없는 대상",
+        BlockRule::WriteRefused => "쓸 수 없는 대상",
+        BlockRule::UnknownTarget => "판단할 수 없는 대상",
+        BlockRule::OutsideScratch => "임시 폴더 밖 쓰기",
+        BlockRule::TurnLimits => "이 턴에서 쓸 수 없는 도구",
+        BlockRule::Repeated => "같은 호출을 너무 많이 반복함",
+        BlockRule::ReusedCall => "이미 쓴 호출 번호",
+        BlockRule::UnsavedResult => "앞선 호출의 결과를 저장하지 못함",
+        BlockRule::Unrecorded => "기록을 남기지 못해 실행하지 않음",
+        BlockRule::AwaitsApproval => "승인이 필요한 호출",
+    }
 }
 
 /// The words of an approval to-do's `approval` (`{target, code?, data?}`), or of a history entry's same fields.
