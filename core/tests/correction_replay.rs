@@ -1522,6 +1522,11 @@ fn whole_won_fixture_matcher_catches_prefix_won_symbol_and_krw_decimals() {
             "Paper: KRW 12,500.50",
             "Paper: 12,500.50 won",
             "합계: 12,500.50원",
+            "합계: 12,500.50 원입니다",
+            "￦12,500.50",
+            "원화 12,500.50",
+            "한화 12,500.50",
+            "총액 12,500.50(원)",
         ] {
             assert!(
                 evaluate_matcher(matcher, bad).unwrap().is_some(),
@@ -1533,6 +1538,12 @@ fn whole_won_fixture_matcher_catches_prefix_won_symbol_and_krw_decimals() {
             "Paper: KRW 12,501",
             "Paper: 12,501 won",
             "합계: 12,501원",
+            "￦12,501",
+            "원화 12,501",
+            "총액 12,501(원)",
+            "ver 2.10 원장 업데이트",
+            "2.10 원인 분석",
+            "원화 1.25% 절상",
         ] {
             assert!(
                 evaluate_matcher(matcher, good).unwrap().is_none(),
