@@ -66,7 +66,7 @@ A laptop that holds the main core and the user computer roles runs the core and 
 
 ### Add-ons
 
-An add-on adds items to one machine without being a role. The roster refuses one without a `reason` and the `date` it was added, as it does an exception. Every add-on brings an item that needs a joined node, so the roster refuses all four on a user computer that is not also the main core. Two extra services or two attachable accelerators on one machine need different names, written with no space around them.
+An add-on adds items to one machine without being a role. The roster refuses one without a `reason` and the `date` it was added, as it does an exception. Every add-on brings an item that needs a joined node, so the roster refuses all four on a user computer that is not also the main core. Two extra services or two attachable accelerators on one machine need different names of 1 to 64 characters, with no space around them.
 
 | Add-on | What it adds |
 | --- | --- |
@@ -260,7 +260,7 @@ This was emulated on a 16-CPU build machine, never on a real core (2026-12-14). 
 
 Each role's baseline is a declarative list. Each item has an `id`, a `why`, a state (`required`, `optional` or `forbidden`), a `check` that passes or fails, and an optional `after` for start order. The common items apply to every role.
 
-The lists ship as data in `core/src/platform/nodes/baseline/`: `common.json`, one file per role under `roles/` and one per [add-on](#add-ons) under `add_ons/`. `core/src/platform/nodes/baseline.rs` reads them and defines the kinds of check. Each check says whether it needs a joined node (`needs_join`). A forbidden item says whether it can hold data (`holds_data`), because removing data needs approval. An item may name the systems it applies to (`os`). On another system its check does not apply, and that is never shown as a pass. `scripts/ci/check_role_baselines.py` refuses an item without a reason or a check, an unknown `after` target and a circle in the start order. Only a role may include another role, and only one that includes none itself. No two add-ons share an item.
+The lists ship as data in `core/src/platform/nodes/baseline/`: `common.json`, one file per role under `roles/` and one per [add-on](#add-ons) under `add_ons/`. `core/src/platform/nodes/baseline.rs` reads them and defines the kinds of check. Each check says whether it needs a joined node (`needs_join`). A forbidden item says whether it can hold data (`holds_data`), because removing data needs approval. An item may name the systems it applies to (`os`). On another system its check does not apply, and that is never shown as a pass. An `after` target for another system counts as in place. `scripts/ci/check_role_baselines.py` refuses an item without a reason or a check, an unknown `after` target and a circle in the start order. Only a role may include another role, and only one that includes none itself. No two add-ons share an item.
 
 The core's service, container runtime and build parent group are checked on Linux only, and the helper on macOS only. A main core on macOS has no service check yet, because LINA ships no macOS service definition for the core.
 

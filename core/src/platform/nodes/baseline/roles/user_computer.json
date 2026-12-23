@@ -1,6 +1,33 @@
 {
   "items": [
     {
+      "id": "remote-access",
+      "why": "The person may turn on SSH here, and another machine's node may check over it that this one answers.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "service",
+          "units": [
+            "ssh.service",
+            "ssh.socket",
+            "com.openssh.sshd"
+          ]
+        }
+      }
+    },
+    {
+      "id": "network-access",
+      "why": "The core recognises the person's own devices on their private network.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "private_network"
+        }
+      }
+    },
+    {
       "id": "owner-client",
       "why": "The person works with LINA from here.",
       "state": "required",

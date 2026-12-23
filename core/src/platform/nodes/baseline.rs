@@ -35,7 +35,7 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holds_data: Option<bool>,
     pub check: Check,
-    /// The items that must be in place before this one is started.
+    /// The items that must be in place before this one is started. One for another system counts as in place.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<String>,
 }
@@ -60,11 +60,13 @@ pub enum Probe {
     Reach {
         target: Endpoint,
     },
-    /// What listens at this address, when the address is this machine's own: its process, service or container.
+    /// What listens at this address, when the address is this machine's own: its process, service or container. The address
+    /// comes from where `Reach` takes it.
     ListensHere {
         target: Endpoint,
     },
-    /// The private network's client, which answers the `tailscale` command, and the service it runs as.
+    /// The private network's client and the service it runs as. It is present when it is installed, even where the
+    /// `tailscale` command is not on the path, and as described when the client answers.
     PrivateNetwork {},
     NodePolling {},
     /// Every port open to other machines belongs to something the machine's list names.
@@ -78,7 +80,8 @@ pub enum Probe {
         grants: Vec<Grant>,
     },
     ServesOtherMachines {},
-    /// Units of the machine's service manager. The first one present must run.
+    /// Units of the machine's service manager. At least one of those present must run: a socket unit can listen while its
+    /// service waits for a connection.
     Service {
         units: Vec<String>,
     },
@@ -638,9 +641,8 @@ mod tests {
     #[test]
     fn every_machine_the_roster_accepts_has_a_list_it_can_pass() {
         let entries = accepted();
-        for role in PRECEDENCE {
-            assert!(entries.iter().any(|entry| entry.has(role)), "{role:?}");
-        }
+        // Ten sets of roles with six sets of add-ons each, and the user computer alone, which takes none.
+        assert_eq!(entries.len(), 61);
         for entry in &entries {
             let machine = format!("{:?} {:?}", entry.roles, entry.add_ons);
             let list = merged(&entry.roles, &entry.add_ons, &[]);
@@ -692,12 +694,11 @@ mod tests {
                     );
                 }
             }
-            if entry.roles != [Role::UserComputer] {
-                for id in ["remote-access", "network-access"] {
-                    assert!(states.contains_key(id), "no {id}: {machine}");
-                }
+            for id in ["remote-access", "network-access"] {
+                assert!(states.contains_key(id), "no {id}: {machine}");
             }
             if entry.has(Role::MainCore) {
+                assert!(states.contains_key("local-gateway"), "{machine}");
                 let reach = list.iter().find(|listed| listed.id == "core-reach");
                 assert!(
                     reach.unwrap().after.contains(&"core-service".to_owned()),
