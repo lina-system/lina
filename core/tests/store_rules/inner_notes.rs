@@ -607,7 +607,7 @@ async fn inner_notes_outlive_an_edit_a_forget_and_a_delete_without_quotes_and_ne
         "owner",
         "w-f1",
         "owner",
-        "Forget this remark.",
+        "A careless remark.",
     )
     .await;
     let (msg_delete, rev_delete, _) = seed_app_msg(
@@ -616,7 +616,7 @@ async fn inner_notes_outlive_an_edit_a_forget_and_a_delete_without_quotes_and_ne
         "owner",
         "w-d1",
         "owner",
-        "Delete this remark.",
+        "Another careless remark.",
     )
     .await;
     let (msg_correct, rev_correct, _) = seed_app_msg(
@@ -639,7 +639,7 @@ async fn inner_notes_outlive_an_edit_a_forget_and_a_delete_without_quotes_and_ne
                         message_id: msg_forget,
                         revision: rev_forget.clone(),
                     },
-                    felt: "Forget this remark".to_owned(),
+                    felt: "a careless remark".to_owned(),
                     plain_unsaid: "Unsaid forget".to_owned(),
                     held: "held forget".to_owned(),
                     written_at: None,
@@ -657,7 +657,7 @@ async fn inner_notes_outlive_an_edit_a_forget_and_a_delete_without_quotes_and_ne
                     },
                     felt: "awkward".to_owned(),
                     plain_unsaid: "Unsaid delete".to_owned(),
-                    held: "still hearing \"delete this remark\" at night".to_owned(),
+                    held: "still hearing \"another careless remark\" at night".to_owned(),
                     written_at: None,
                 },
             )
