@@ -81,12 +81,13 @@ def test_a_failure_on_a_later_page_of_check_runs_still_counts():
 
 
 def _started(tested: str, detect: str = "success", *, event: str = "merge_group",
-             lanes: dict[str, str] | None = None, native_result: str = "success") -> set[str]:
+             lanes: dict[str, str] | None = None, native_result: str = "success", build_result: str = "success") -> set[str]:
     outputs = {**(_ALL_LANES if lanes is None else lanes), "tested": tested}
     ctx = {"github": {"event_name": event},
            "needs": {
                "detect": {"result": detect, "outputs": outputs},
                "engine-native-linux-x64": {"result": native_result},
+               "rust_macos_build": {"result": build_result},
            },
            "__status__": {"cancelled": False, "always": True}}
     return {key for key, job in _JOBS.items() if gha.condition(job.get("if", "true"), ctx)}
@@ -130,12 +131,19 @@ def test_required_check_requires_every_partition(name: str, worker: str) -> None
         assert check.returncode == (0 if result == "success" else 1)
 
 
+@pytest.mark.parametrize("result", ["failure", "cancelled", "skipped"])
+def test_without_a_macos_build_no_part_starts_and_the_required_check_still_judges_them(result: str) -> None:
+    started = _started("[]", build_result=result)
+    assert "rust_macos_shard" not in started
+    assert "rust-macos" in started  # It fails on the skipped parts (test_required_check_requires_every_partition).
+
+
 def test_the_queue_skips_exactly_the_jobs_named_as_passed():
     everything = _started("[]")
     assert {"rust", "rust-macos", "app", "helper-macos", "ci-scripts", "engine_contract", "engine_contract_goal"} | _ENGINE_JOBS <= everything
     assert everything - _started(
         '["Rust tests (macOS)", "App (build, test and capture)", "Engine contract", "Engine contract (goal)", "Engine checks", "Engine tests (lina)"]'
-    ) == {"rust-macos", "rust_macos_shard", "app", "engine_contract_goal", "goal_shard", "engine-check", "engine-test-lina"} | _PARTS
+    ) == {"rust-macos", "rust_macos_build", "rust_macos_shard", "app", "engine_contract_goal", "goal_shard", "engine-check", "engine-test-lina"} | _PARTS
 
 
 @pytest.mark.parametrize(("event", "detect", "lane", "tested", "skip"), [
@@ -172,7 +180,7 @@ def test_engine_contract_verdict(event, detect, lane, tested, skip):
 # macOS runners are few (lina#2003): a pull request skips its macOS jobs and its queue entry, the gate before the trunk,
 # runs them. A red-fix pull request still runs them, so it can show that it fixes the trunk's red.
 def test_macos_jobs_run_in_the_queue_and_not_on_the_pull_request():
-    assert {"rust_macos_shard", "helper-macos", "engine-native-darwin-arm64"} <= _MACOS_JOBS
+    assert {"rust_macos_build", "rust_macos_shard", "helper-macos", "engine-native-darwin-arm64"} <= _MACOS_JOBS
     assert not _started("[]", event="pull_request") & _MACOS_JOBS
     assert _started("[]", event="merge_group") >= _MACOS_JOBS
     assert _started("[]", event="pull_request", lanes={**_ALL_LANES, "dev_red_fix": "true"}) >= _MACOS_JOBS

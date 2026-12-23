@@ -5,12 +5,15 @@ from __future__ import annotations
 
 import json
 import shlex
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
+import pytest
 from ruamel.yaml import YAML
 
+from scripts.ci import cargo_test_parallel
 from scripts.ci.cargo_test_parallel import _run, binaries, engine_targets, finished, ignored, schedule
 from tests.ci import _gha_expr as gha
 
@@ -168,3 +171,43 @@ def test_run_keeps_stderr_out_of_exact_libtest_stdout(tmp_path: Path) -> None:
     _, code, _, output = _run(("lina-core fake", str(binary), str(tmp_path), ["--exact", "alpha"]))
     assert code == 0
     assert b"lina-node: took run" in output
+
+
+def _calls(monkeypatch, *args: str, partition: str | None) -> list[list[str]]:
+    """The commands a run starts, with one test binary whose case `alpha` is in the partition."""
+    calls: list[list[str]] = []
+    suite = {"package-name": "lina-node", "binary-name": "lina-node", "binary-path": "/repo/target/node", "cwd": "/repo",
+             "status": "listed", "testcases": {"alpha": {"ignored": False, "filter-match": {"status": "matches"}}}}
+
+    def run(command, **_kwargs):
+        calls.append(command)
+        out = json.dumps({"rust-suites": {"node": suite}}).encode() if "list" in command else b"test alpha ... ok\n"
+        return subprocess.CompletedProcess(command, 0, stdout=out, stderr=b"")
+
+    monkeypatch.setattr(cargo_test_parallel.subprocess, "run", run)
+    monkeypatch.setattr(sys, "argv", ["cargo_test_parallel.py", "--jobs", "2", *args])
+    monkeypatch.delenv("TEST_PARTITION", raising=False)
+    if partition:
+        monkeypatch.setenv("TEST_PARTITION", partition)
+    assert cargo_test_parallel.main() == 0
+    return calls
+
+
+def test_the_run_that_writes_an_archive_runs_the_doc_tests_and_no_part_repeats_them(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    docs, pack = _calls(monkeypatch, "--write-archive", "a.tar.zst", "--workspace", partition=None)
+    assert docs == ["cargo", "test", "--locked", "--workspace", "--doc"]
+    assert pack == ["cargo", "nextest", "archive", "--locked", "--workspace", "--archive-file", "a.tar.zst"]
+    for part in ("hash:1/2", "hash:2/2"):
+        listing, tests = _calls(monkeypatch, "--from-archive", "a.tar.zst", partition=part)
+        assert listing[:3] == ["cargo", "nextest", "list"]
+        assert listing[3:-4] == ["--archive-file", "a.tar.zst", "--extract-to", "."]
+        assert listing[-4:-2] == ["--partition", part]
+        assert tests == ["/repo/target/node", "--exact", "alpha"]
+        assert (tmp_path / "target/tmp").is_dir()
+
+
+@pytest.mark.parametrize(("partition", "extra"), [(None, []), ("hash:1/2", ["--workspace"])])
+def test_an_archive_is_tested_only_by_partition_and_with_its_own_selection(monkeypatch, partition, extra) -> None:
+    with pytest.raises(SystemExit):
+        _calls(monkeypatch, "--from-archive", "a.tar.zst", *extra, partition=partition)

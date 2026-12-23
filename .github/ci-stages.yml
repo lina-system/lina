@@ -34,7 +34,8 @@ jobs:
   ci-scripts: {stages: [pull_request, merge_group, schedule], minutes: 1}
   library: {stages: [pull_request, merge_group, schedule], minutes: 11}
   browser: {stages: [pull_request, merge_group], minutes: 4}
-  rust_macos_shard: {stages: [merge_group, schedule], minutes: 22}
+  rust_macos_build: {stages: [merge_group, schedule], minutes: 9}
+  rust_macos_shard: {stages: [merge_group, schedule], minutes: 14}
   rust-macos: {stages: [merge_group, schedule], minutes: 1}
   helper-macos: {stages: [merge_group, schedule], minutes: 3}
   app: {stages: [pull_request, merge_group, schedule], minutes: 15}
