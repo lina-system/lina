@@ -8,6 +8,7 @@
     {"id":"full-turn-earns","kind":"outcome","says":"A full turn while flying earns a point.","from":"flying","to":"turned","effect":[{"path":"credit","becomes":"higher"}]},
     {"id":"only-full-turn-earns","kind":"preserve","says":"A turn at rest or less than a full turn earns nothing.","measure":{"path":"credit","as":"trace","from":"start","to":"three-quarters"}},
     {"id":"tipped-end-resets","kind":"outcome","says":"Letting go while tipped over starts again.","from":"tipped","to":"tipped-end","effect":[{"path":"resets","becomes":"higher"},{"path":"credit","becomes":{"value":0}},{"path":"heading","becomes":{"value":0}}]},
+    {"id":"upside-down-end-resets","kind":"preserve","says":"Letting go almost upside down starts again too.","measure":{"path":"resets","as":"last","from":"tipped-end","to":"upside-down-end"}},
     {"id":"level-end-keeps-credit","kind":"preserve","says":"Letting go level keeps the point, until an ending that is tipped over.","measure":{"path":"credit","as":"trace","from":"turned","to":"tipped"}},
     {"id":"only-tipped-end-resets","kind":"preserve","says":"Nothing else starts Mara again.","measure":{"path":"resets","as":"trace","from":"start","to":"tipped"}},
     {"id":"look","kind":"open","says":"Colours and other styling are up to the maker."}
@@ -44,7 +45,12 @@
       {"t":716,"type":"move","dx":40,"dy":0},
       {"t":740,"type":"turn","degrees":30},
       {"t":760,"type":"turn","degrees":30,"mark":"tipped"},
-      {"t":800,"type":"up","mark":"tipped-end"}
+      {"t":800,"type":"up","mark":"tipped-end"},
+      {"t":900,"type":"down"},
+      {"t":916,"type":"move","dx":40,"dy":0},
+      {"t":940,"type":"turn","degrees":90},
+      {"t":960,"type":"turn","degrees":45},
+      {"t":1000,"type":"up","mark":"upside-down-end"}
     ]
   }
 }

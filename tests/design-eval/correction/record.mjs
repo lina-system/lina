@@ -1,5 +1,5 @@
 // The correction record: one JSON file that a fresh process can continue from.
-import { closeSync, existsSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { capture, revisionOf } from '../shared/runner.mjs';
 import { judge, MEASURES } from './judge.mjs';
 
@@ -110,7 +110,8 @@ function replace(file, make) {
 
 /** Starts a record. The check needs the lock: another command may have started one while the baseline was replayed. */
 export const writeRecord = (file, record) => replace(file, () => {
-  if (existsSync(file)) throw new Error(`${file} already holds a record`);
+  // Not existsSync: a link to a record that is not there yet would be replaced.
+  if (lstatSync(file, { throwIfNoEntry: false })) throw new Error(`${file} already holds a record or a link`);
   return record;
 });
 

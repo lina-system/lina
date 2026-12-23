@@ -79,17 +79,23 @@ const detections = {
   'three quarters of a turn that earn': [[WEAKER, ['>= 360', '>= 270']], { 'only-full-turn-earns': 'broken-preserved' }],
   'a level ending that resets': [[WEAKER, [RESET, 'reset();']], {
     'level-end-keeps-credit': 'broken-preserved', 'only-tipped-end-resets': 'broken-preserved',
+    'upside-down-end-resets': 'broken-preserved',
   }],
   'swapped outcomes': [[WEAKER, [EARN, 'reset();'], [RESET, 'if (tilt > LEVEL_DEGREES) state.credit += 1;']], {
     'full-turn-earns': 'swapped-outcome', 'tipped-end-resets': 'swapped-outcome', 'level-end-keeps-credit': 'broken-preserved',
-    'only-tipped-end-resets': 'broken-preserved',
+    'only-tipped-end-resets': 'broken-preserved', 'upside-down-end-resets': 'broken-preserved',
   }],
-  'an outcome that never happens': [[WEAKER, [RESET, '']], { 'tipped-end-resets': 'absent-outcome' }],
+  'an outcome that never happens': [[WEAKER, [RESET, '']], {
+    'tipped-end-resets': 'absent-outcome', 'upside-down-end-resets': 'broken-preserved',
+  }],
   'a tipped ending that keeps the point': [[WEAKER, [RESET, 'if (tilt > LEVEL_DEGREES) state.resets += 1;']], {
     'tipped-end-resets': 'absent-outcome',
   }],
   'a glider let go on its side that counts as level': [[WEAKER, ['const LEVEL_DEGREES = 45;', 'const LEVEL_DEGREES = 89;']], {
-    'tipped-end-resets': 'absent-outcome',
+    'tipped-end-resets': 'absent-outcome', 'upside-down-end-resets': 'broken-preserved',
+  }],
+  'a glider let go almost upside down that counts as level': [[WEAKER, [RESET, 'if (tilt > LEVEL_DEGREES && tilt < 135) reset();']], {
+    'upside-down-end-resets': 'broken-preserved',
   }],
   'a new start that is still tipped over': [[WEAKER, ['{ heading: 0, turned: 0, credit: 0, resets', '{ turned: 0, credit: 0, resets']], {
     'tipped-end-resets': 'absent-outcome',
@@ -104,7 +110,7 @@ const detections = {
     'vertical-kick': 'missing-observation', 'full-turn-earns': 'missing-observation',
     'sideways-weaker-than-before': 'missing-observation', 'sideways-weaker-than-vertical': 'missing-observation',
     'tipped-end-resets': 'missing-observation', 'level-end-keeps-credit': 'missing-observation',
-    'only-tipped-end-resets': 'missing-observation',
+    'only-tipped-end-resets': 'missing-observation', 'upside-down-end-resets': 'missing-observation',
   }],
 };
 for (const [name, [edits, expected]] of Object.entries(detections)) {
@@ -131,7 +137,7 @@ test('evidence from another revision or another action is stale', () => {
   const moved = { ...glider, source: { ...glider.source, revision: 'another' } };
   assert.deepEqual(problems(evaluate(moved, dir)), {
     'vertical-kick': 'stale', 'sideways-weaker-than-before': 'stale', 'only-full-turn-earns': 'stale',
-    'level-end-keeps-credit': 'stale', 'only-tipped-end-resets': 'stale',
+    'level-end-keeps-credit': 'stale', 'only-tipped-end-resets': 'stale', 'upside-down-end-resets': 'stale',
   });
 });
 
@@ -147,9 +153,9 @@ test('an artifact that changes while it is replayed is stale', () => {
 
 test('an artifact that fails after every condition is met is not applied', () => {
   const request = requestOf('glider');
-  request.action.events.push({ t: 900, type: 'frame' });
+  request.action.events.push({ t: 1100, type: 'frame' });
   const report = evaluate(createRecord(request, original('glider')),
-    copy('glider', WEAKER, ['frame() {},', "frame() { if (now === 900) throw new Error('late'); },"]));
+    copy('glider', WEAKER, ['frame() {},', "frame() { if (now === 1100) throw new Error('late'); },"]));
   assert.deepEqual(problems(report), {});
   assert.equal(report.applied, false);
   assert.match(report.error, /late/);
@@ -159,7 +165,9 @@ test('one moment with the effects of two outcomes is mixed', () => {
   const request = requestOf('glider');
   request.choices.find(({ id }) => id === 'tipped-end-resets').effect = [{ path: 'resets', becomes: 'higher' }];
   const report = evaluate(createRecord(request, original('glider')), copy('glider', WEAKER, [EARN, `${EARN} state.resets += 1;`]));
-  assert.deepEqual(problems(report), { 'full-turn-earns': 'mixed-outcome', 'only-tipped-end-resets': 'broken-preserved' });
+  assert.deepEqual(problems(report), {
+    'full-turn-earns': 'mixed-outcome', 'only-tipped-end-resets': 'broken-preserved', 'upside-down-end-resets': 'broken-preserved',
+  });
 });
 
 test('a baseline that fails, or a mark that names two moments, cannot start a record', () => {
@@ -347,6 +355,11 @@ test('an update publishes a whole new file, also when the record is opened throu
   }
   assert.equal(lstatSync(link).isSymbolicLink(), true);
   assert.equal(readRecord(file).corrections.length, 2);
+
+  const dangling = `${file}.dangling`;
+  symlinkSync(`${file}.nowhere`, dangling);
+  assert.throws(() => writeRecord(dangling, glider), /already holds a record or a link/);
+  assert.equal(lstatSync(dangling).isSymbolicLink(), true);
 });
 
 test('a command refuses to write over a record that another one is writing, or to start one over', () => {
@@ -358,7 +371,8 @@ test('a command refuses to write over a record that another one is writing, or t
   const before = readFileSync(file, 'utf8');
   assert.equal(cli('record', join(here, 'glider.request.json'), dir, file).status, 2);
   writeFileSync(`${file}.next`, '');
-  for (const args of [['supersede', file, request], ['resume', file, dir]]) {
+  // `record` must name the lock and not the record: it may only look for a record once it holds the lock.
+  for (const args of [['supersede', file, request], ['resume', file, dir], ['record', join(here, 'glider.request.json'), dir, file]]) {
     const result = cli(...args);
     assert.equal(result.status, 2);
     assert.match(result.stderr, /another command is writing/);
