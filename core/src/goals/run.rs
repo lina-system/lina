@@ -635,7 +635,29 @@ const HELD_BACK: &str = "SELECT FROM goals.runs r JOIN goals.tasks t USING (task
 const NOT_HANDED: &str =
     "the core did not record the person's branch on origin at the commit they handed it back at";
 
-fn is_unverified_execution_failure(cause: Option<&str>) -> bool {
+const LOST: &str = "lost";
+const ROUNDS: &str = "round_limit";
+const STOPPED_BY_PERSON: &str = "stopped by the person";
+const BRANCH_TAKEN: &str = "the person took the branch over";
+
+/// The code of a cause the core itself writes on a run, or None when `cause` is a text of the run or of its check.
+pub(super) fn recorded_cause(cause: &str) -> Option<&'static str> {
+    match cause {
+        LOST => Some("lost"),
+        ROUNDS => Some("round_limit"),
+        STOPPED_BY_PERSON => Some("stopped_by_person"),
+        BRANCH_TAKEN => Some("branch_taken_by_person"),
+        NOT_HANDED => Some("not_handed"),
+        _ => None,
+    }
+}
+
+/// Whether the person ended a run with this cause.
+pub(super) fn by_person(cause: &str) -> bool {
+    matches!(cause, STOPPED_BY_PERSON | BRANCH_TAKEN)
+}
+
+pub(super) fn is_unverified_execution_failure(cause: Option<&str>) -> bool {
     let Some(c) = cause else { return false };
     // Never count normal session-review waits ("... needs review ...") as execution failures.
     if c.contains("needs review") {
@@ -884,7 +906,7 @@ pub(super) async fn cancel_taken(tx: &Transaction<'_>, run: RunId) -> Result<(),
     move_run(
         tx,
         run,
-        Move::to(&live, State::Cancelled).cause(Some("the person took the branch over")),
+        Move::to(&live, State::Cancelled).cause(Some(BRANCH_TAKEN)),
     )
     .await?;
     Ok(())
@@ -1428,7 +1450,7 @@ pub(crate) async fn run_round_limit(
 ) -> Result<bool, StoreError> {
     lock(tx).await?;
     let stopped = Move::to(&[State::Running], State::Cancelled)
-        .cause(Some("round_limit"))
+        .cause(Some(ROUNDS))
         .claim(claim);
     let Some(Entered { task, .. }) = move_run(tx, run, stopped).await? else {
         return Ok(false);
@@ -1591,7 +1613,7 @@ pub async fn run_unjoined(
 
 pub async fn run_lost(tx: &Transaction<'_>, run: RunId) -> Result<bool, StoreError> {
     let mut m = Move::to(&[State::Running], State::Rejected)
-        .cause(Some("lost"))
+        .cause(Some(LOST))
         .verified_by(Some(CORE));
     m.lapsed = true;
     move_locked(tx, run, m).await
@@ -1626,7 +1648,7 @@ pub async fn run_cancel_at(
         None => (run, &[State::Running]),
     };
     let stopped = Move::to(leaves, State::Cancelled)
-        .cause(Some("stopped by the person"))
+        .cause(Some(STOPPED_BY_PERSON))
         .at(at);
     Ok(move_run(tx, target, stopped).await?.is_some())
 }
@@ -1762,7 +1784,7 @@ async fn cancel_and_queue(
 ) -> Result<Option<RunId>, StoreError> {
     let cancel = Move::to(&[State::Running], State::Cancelled)
         .claim(lost.claim)
-        .cause(Some("lost"));
+        .cause(Some(LOST));
     if move_run(tx, lost.run, cancel).await?.is_none() {
         return Ok(None);
     }

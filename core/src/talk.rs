@@ -35,6 +35,7 @@ pub mod queries;
 pub(crate) mod queued_edit;
 pub use queued_edit::recover_interrupted_holds;
 mod questions;
+pub(crate) mod recorded;
 pub(crate) mod records;
 pub(crate) mod references;
 pub(crate) mod repeats;
