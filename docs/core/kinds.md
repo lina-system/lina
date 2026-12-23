@@ -41,7 +41,7 @@ The core stores the composed string as `native.kind_label` on the reply or card 
 
 | Commitment | What carries the label | Rule in the core |
 | --- | --- | --- |
-| The agent starts work | One reply of the turn | The turn named a pair with `kind` and started a call that does more than look something up (such as a command, file edit, to-do, routine, or record). Reading a file, page, or skill, searching (`search`, `open`, web search), listing (`skills_list`, `work_list`), calculating (`calculate`), asking the person (`clarify`), `kind`, and `goal_open` start no work. |
+| The agent starts work | One reply of the turn | The turn named a pair with `kind` and started a call that does more than look something up (such as a command, file edit, to-do, routine, or record). Reading a file, page, skill, or the report guide (`report_guide`), searching (`search`, `open`, web search), listing (`skills_list`, `work_list`), calculating (`calculate`), asking the person (`clarify`), `kind`, and `goal_open` start no work. |
 | The agent reads an ambiguous request one way | One reply of the turn | `kind` was called with a non-empty `reading`. |
 | The agent opens a goal | The goal's card | `goal_open` requires `how` (and takes optional `what`) and labels the opened card. Once a goal opens, no later reply of the turn carries a label. If `goal_open` is refused, the reply keeps its label if owed. |
 | The agent shows an approval-floor card | That approval-floor card | The card carries the label only when the turn already named a pair with `kind`. |

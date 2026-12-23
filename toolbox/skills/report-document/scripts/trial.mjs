@@ -73,7 +73,7 @@ export async function trial({ gateway, key, writer, checker, sources, runs = 1, 
         const missing = TOOLS.report.parameters.required.filter((field) => !report[field]?.trim());
         const long = check(report.body ?? "").problems.find((problem) => problem.startsWith("shows"));
         if (!missing.length && !long) return { report, guided };
-        answer({ error: missing.length ? `a report needs ${missing.join(", ")}` : `the report ${long}: cut it or move detail into a \`lina:fold\` block, then call report again` });
+        answer({ error: missing.length ? `a report needs ${missing.join(", ")}` : `the report ${long}: cut it or move detail into a block that opens with \`lina:fold <title>\`, then call report again` });
       }
     }
     throw new Error(`the writer sent no report the tool takes in ${STEPS} steps`);

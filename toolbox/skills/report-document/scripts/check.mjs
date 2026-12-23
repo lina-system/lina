@@ -15,27 +15,61 @@ export const OUTSIDE_WORDS = [
   "분째", "시간째", "일째", "작업 마침", "소식이 끊김", "오래됨", "OCX",
 ];
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+// The blocks of apps/web/src/markdown.tsx, which decide what a fold really hides.
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/, QUOTE = /^ {0,3}>\s?(.*)$/, RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
+const HEADING = /^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/, BULLET = /^\s*[-*+]\s+(.*)$/, NUMBER = /^\s*(\d{1,9})[.)]\s+(.*)$/;
+const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+// Quotes and callouts nested deeper than this are taken as plain text.
+const DEEPEST = 32;
 
-/** The body's markdown outside every `lina:fold` block, one entry for each line and each block's name on it. */
+const closes = (mark, line) => new RegExp(`^ {0,3}${mark[0]}{${mark.length},}\\s*(.*)$`).exec(line);
+
+/** What the app does with a fence: hides its body, reads it as markdown of its own, or shows it as it is. */
+function kindOf(name, args, body) {
+  if (name === "lina:fold" && args.length) return "fold";
+  if (name !== "lina:callout") return "text";
+  const known = ["note", "decision", "warning"].includes(args[0]?.toLowerCase());
+  if (args.length && !known && /^[a-z]+$/.test(args[0])) return "text";
+  return body.join("").trim() || args.length > (known ? 1 : 0) ? "callout" : "text";
+}
+
+/** The body's markdown outside every fold the app draws, one entry for each line and each block's name on it. */
 function shown(body) {
-  const open = [];
   const lines = [];
-  for (const line of body.split(/\r?\n/)) {
-    const found = FENCE.exec(line);
-    const fence = found && !(found[1][0] === "`" && found[2].includes("`")) ? { mark: found[1], info: found[2].trim() } : null;
-    const top = open.at(-1);
-    if (top && fence && fence.info === "" && fence.mark[0] === top.mark[0] && fence.mark.length >= top.mark.length) {
-      open.pop();
-      continue;
-    }
-    if (fence && (!top || top.name === "lina:callout")) {
-      open.push({ mark: fence.mark, name: fence.info.split(/\s+/)[0] });
-      continue;
-    }
-    if (top?.name !== "lina:fold") lines.push({ text: line, block: top?.name ?? null });
-  }
+  walk(body.split(/\r\n?|\n/), null, 0, lines);
   return lines;
+}
+
+function walk(input, block, depth, lines) {
+  const src = input.slice();
+  const show = (text, name = block) => lines.push({ text, block: name });
+  for (let at = 0; at < src.length; ) {
+    const fence = FENCE.exec(src[at]);
+    if (fence) {
+      let end = at + 1, close = null;
+      while (end < src.length && !(close = closes(fence[1], src[end]))) end += 1;
+      const inner = src.slice(at + 1, end), [name = "", ...args] = fence[2].split(/\s+/).filter(Boolean);
+      const kind = kindOf(name, args, inner);
+      if (kind === "callout" && depth < DEEPEST) walk(inner, name, depth + 1, lines);
+      else if (kind !== "fold") for (const text of inner) show(text, name);
+      const after = close?.[1].trim();
+      if (after) src[end] = after;
+      at = after ? end : end + 1;
+    } else if (HEADING.test(src[at]) || RULE.test(src[at])) show(src[at++]);
+    else if (QUOTE.test(src[at]) && depth < DEEPEST) {
+      const inner = [];
+      for (let quoted; (quoted = QUOTE.exec(src[at] ?? "")); at += 1) inner.push(quoted[1]);
+      walk(inner, block, depth + 1, lines);
+    } else if (BULLET.test(src[at]) || NUMBER.test(src[at])) {
+      // An indented line belongs to its item, so a fence there is text.
+      const item = NUMBER.test(src[at]) ? NUMBER : BULLET;
+      while (at < src.length && (item.test(src[at]) || (src[at].trim() && /^\s/.test(src[at])))) show(src[at++]);
+    } else if (src[at].includes("|") && src[at + 1]?.includes("|") && TABLE_RULE.test(src[at + 1]) && src[at + 1].includes("-")) {
+      show(src[at++]);
+      show(src[at++]);
+      while (at < src.length && src[at].includes("|") && src[at].trim()) show(src[at++]);
+    } else show(src[at++]);
+  }
 }
 
 /** The characters a person sees without opening a fold, counted as the `report` tool counts them. */

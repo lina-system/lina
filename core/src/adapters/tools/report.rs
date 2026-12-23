@@ -52,7 +52,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             ensure!(summary.chars().count() <= SUMMARY_MAX, "the summary is longer than 280 characters: it is one line in a chat");
             ensure!(!body.is_empty(), "a report needs a body (markdown)");
             let visible = length::visible(body);
-            ensure!(visible <= length::VISIBLE_MAX, format!("the report shows {visible} characters, over the {} limit: cut it or move detail into a `lina:fold` block, then call report again", length::VISIBLE_MAX));
+            ensure!(visible <= length::VISIBLE_MAX, format!("the report shows {visible} characters, over the {} limit: cut it or move detail into a block that opens with `lina:fold <title>`, then call report again", length::VISIBLE_MAX));
             ensure!(!line.is_empty(), "a report needs a line: what the person must do with it");
             let (body, images) = if body.contains("![") {
                 let folder = talk::workspace(&ctx.store, &ctx.agent).await.map_err(store_err)?
