@@ -36,6 +36,8 @@ pub(crate) enum Error {
     Store(String),
     #[error("the core refused the message: {0}")]
     Core(String),
+    #[error("That question is already settled, so your reply changed nothing.")]
+    Settled,
     #[error("the core's answer broke off")]
     CutOff,
     #[error("the core has your message, but its turn ended without an answer")]

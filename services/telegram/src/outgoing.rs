@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -18,6 +19,17 @@ struct CursorPos {
     after_id: Option<String>,
 }
 
+/// How many messages the bridge remembers the card of. A reply to an older one is an ordinary message.
+const CARDS: usize = 500;
+
+/// The to-do a message in the chat shows.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Card {
+    pub(crate) item: String,
+    /// The core takes its answer only from the card itself.
+    pub(crate) app_only: bool,
+}
+
 /// Persisted `(after, after_id)` cursor for `/outgoing/released` stored alongside `--receipts`.
 /// Restored on restart so notifications released while the bridge was down are not lost and
 /// already-delivered notifications are not replayed; initialized to `now` only on first start.
@@ -33,6 +45,12 @@ struct Kept {
     /// The notification at `pos` while its message is on its way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sending: Option<Delivery>,
+    /// The card the message on its way shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    card: Option<Card>,
+    /// The cards the messages in the chat show, by the number of the message.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    cards: BTreeMap<i64, Card>,
     /// The notifications that may or may not have reached the chat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unknown: Vec<CursorPos>,
@@ -67,6 +85,8 @@ impl ReleasedCursor {
                     after_id: None,
                 },
                 sending: None,
+                card: None,
+                cards: BTreeMap::new(),
                 unknown: Vec::new(),
             },
         };
@@ -97,13 +117,35 @@ impl ReleasedCursor {
         if delivery.is_uncertain() {
             self.kept.unknown.push(self.kept.pos.clone());
         }
+        if let Some(card) = self.kept.card.take() {
+            let shown = delivery.sent.iter().map(|&id| (id, card.clone()));
+            self.kept.cards.extend(shown);
+        }
+        while self.kept.cards.len() > CARDS {
+            self.kept.cards.pop_first();
+        }
         self.save()
+    }
+
+    /// The card that `message`, words the owner typed in the chat with the bot, is a reply to.
+    pub(crate) fn replied(&self, owner: i64, message: &Value) -> Option<Card> {
+        let typed = message["text"].is_string() || message["caption"].is_string();
+        if !typed
+            || !message["forward_origin"].is_null()
+            || message["chat"]["id"].as_i64() != Some(owner)
+        {
+            return None;
+        }
+        let shown = message["reply_to_message"]["message_id"].as_i64()?;
+        self.kept.cards.get(&shown).cloned()
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OutgoingDelivery {
     text: String,
+    /// The to-do it is about.
+    todo: Option<String>,
     silent: bool,
     cursor: Option<CursorPos>,
 }
@@ -177,6 +219,7 @@ fn build_outgoing_deliveries(rows: &[Value]) -> Vec<OutgoingDelivery> {
             };
             out.push(OutgoingDelivery {
                 text,
+                todo: None,
                 silent: true,
                 cursor: last_cursor,
             });
@@ -194,6 +237,9 @@ fn build_outgoing_deliveries(rows: &[Value]) -> Vec<OutgoingDelivery> {
             });
             out.push(OutgoingDelivery {
                 text,
+                todo: (row["item_kind"] == "todo")
+                    .then(|| row["item_id"].as_str().map(str::to_owned))
+                    .flatten(),
                 silent: false,
                 cursor,
             });
@@ -232,13 +278,83 @@ impl Client {
                 }
                 continue;
             }
+            let (mut text, mut card) = (item.text, None);
+            if let Some(todo) = item.todo {
+                let (app_only, how) = self.how_to_answer(&todo).await?;
+                text.push_str(&how);
+                card = Some(Card {
+                    item: todo,
+                    app_only,
+                });
+            }
             if let Some(pos) = item.cursor {
                 cursor.kept.pos = pos;
             }
-            cursor.kept.sending = Some(Delivery::new(self.owner, &[item.text], item.silent));
+            cursor.kept.card = card;
+            cursor.kept.sending = Some(Delivery::new(self.owner, &[text], item.silent));
             self.deliver_notification(cursor).await?;
         }
         Ok(())
+    }
+
+    /// Whether only the app can answer the to-do `id`, and what its message says about answering. Read from the list,
+    /// because reading the item itself tells the core that the owner has seen it.
+    async fn how_to_answer(&self, id: &str) -> Result<(bool, String), Error> {
+        let resp = self
+            .core_get("goals/items")
+            .query(&[("on_person", "true"), ("kind", "todo")])
+            .send()
+            .await
+            .map_err(Error::http)?;
+        if !resp.status().is_success() {
+            return Err(refusal(resp).await);
+        }
+        let list: Value = resp.json().await.map_err(Error::http)?;
+        let mut items = list["items"].as_array().into_iter().flatten();
+        let Some(item) = items.find(|item| item["id"] == id) else {
+            return Ok((false, String::new()));
+        };
+        let todo = &item["todo"];
+        let mut options: Vec<&str> = todo["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if todo["clarification"] != true {
+            let app_only = !options.is_empty() || todo["judgement"] == true;
+            let place = app_only.then(|| format!("\n\n{}", self.in_app(id)));
+            return Ok((app_only, place.unwrap_or_default()));
+        }
+        // The core counts the options in this order.
+        let recommend = todo["recommend"].as_str().unwrap_or_default();
+        options.sort_by_key(|option| *option != recommend);
+        let mut how = "\n\n".to_owned();
+        for (at, option) in options.iter().enumerate() {
+            let mark = if *option == recommend {
+                " (recommended)"
+            } else {
+                ""
+            };
+            how.push_str(&format!("{}. {option}{mark}\n", at + 1));
+        }
+        how.push_str(if options.is_empty() {
+            "Reply to this message with your answer."
+        } else {
+            "Reply to this message with a number or in your own words."
+        });
+        Ok((false, how))
+    }
+
+    /// Tells the owner where the card `item` can be answered.
+    pub(crate) fn in_app(&self, item: &str) -> String {
+        match self.app.clone() {
+            Some(mut card) => {
+                card.set_fragment(Some(&format!("/talk/{}?card={item}", self.agent)));
+                format!("Only its card in the app can answer this: {card}")
+            }
+            None => "Only its card in the app can answer this.".to_owned(),
+        }
     }
 
     async fn deliver_notification(&self, cursor: &mut ReleasedCursor) -> Result<(), Error> {

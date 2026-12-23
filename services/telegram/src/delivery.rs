@@ -26,6 +26,9 @@ pub(crate) struct Delivery {
     sending: bool,
     /// The parts, counted from 0, that may or may not have reached the chat.
     unknown: Vec<usize>,
+    /// The numbers the chat gave the messages of the parts sent so far.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) sent: Vec<i64>,
     /// More parts may follow: the core has not finished its answer.
     #[serde(default)]
     open: bool,
@@ -56,6 +59,7 @@ impl Delivery {
             next: 0,
             sending: false,
             unknown: Vec::new(),
+            sent: Vec::new(),
             open: false,
             shown: None,
             begun: false,
@@ -125,6 +129,7 @@ impl Delivery {
         Self {
             parts: Vec::new(),
             next: 0,
+            sent: Vec::new(),
             ..self.clone()
         }
     }
@@ -170,7 +175,8 @@ impl Client {
                 message["disable_notification"] = json!(true);
             }
             match self.bot_api("sendMessage", message, CALL).await {
-                Ok(_) => {
+                Ok(sent) => {
+                    delivery.sent.extend(sent["message_id"].as_i64());
                     delivery.passed();
                     save(delivery)?;
                 }
