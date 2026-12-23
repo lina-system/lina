@@ -257,10 +257,12 @@ function changeValue(change: SettingsChange, settings: Settings, models: readonl
     const goal = parts[1] === "goal", name = goal ? W.goal : [MODEL_USES.subagent, parts[2]].filter(Boolean).join(" "), none = goal ? MODEL_USES.agentDefault : MODEL_USES.parent;
     return field === "reasoning_effort" ? both(`${name} ${W.effort}`, effort(none)) : both(`${name} ${W.model}`, model(none));
   }
+  if (change.path === "notifications.enabled") return both(W.bell, flag(true));
   if (parts[0] === "dnd") {
-    if (field === "daily_start" || field === "daily_end") return both(`${W.dnd} ${field === "daily_start" ? W.dndStart : W.dndEnd}`, plainWord(W.empty));
-    if (field === "zone") return both(`${W.dnd} ${W.timezone}`, plainWord(W.empty));
-    return field === "enabled" ? both(W.dnd, flag(false)) : both(`${W.dnd} ${W.dndEnd}`, moment);
+    const { title, start, end } = SETTINGS_WORD.quiet;
+    if (field === "daily_start" || field === "daily_end") return both(`${title} ${field === "daily_start" ? start : end}`, plainWord(W.empty));
+    if (field === "zone") return both(`${title} ${W.timezone}`, plainWord(W.empty));
+    return field === "enabled" ? both(title, flag(false)) : both(`${title} ${end}`, moment);
   }
   return both(change.path, (v) => (v === null ? W.empty : JSON.stringify(v)));
 }

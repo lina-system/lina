@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ReadResult } from "../../client/src/data/source";
-import { appliedModels } from "../../client/src/model/settings";
+import { appliedModels, changedValues } from "../../client/src/model/settings";
 import { findPlaces, settingPlaces } from "../../client/src/model/settings-places";
 import { SETTINGS_WORD as S } from "../../client/src/settings-words";
 import { AUTOMATION, SCENARIO_WORD, W } from "../../client/src/words";
@@ -178,6 +178,11 @@ test("a change cannot be undone while the history is unread", async () => {
   const view = await open("#/settings/history", source);
   await within(view.getByTestId("setting-page")).findByText(/읽기 실패/);
   expect((view.getByTestId("rollback") as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("the notification switch reads as words in the history", () => {
+  const { settings } = makeSrc().scene;
+  expect(changedValues([{ path: "notifications.enabled", from: null, to: false }], currentSettings(settings), settings.models)).toEqual([{ label: W.bell, from: W.switchOn, to: W.switchOff }]);
 });
 
 test("a failed device read is named instead of counting no device as offline", async () => {

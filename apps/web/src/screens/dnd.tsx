@@ -1,11 +1,10 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect } from "preact/hooks";
 import type { DndState, DndStatus } from "../../../client/src/api/client";
 import { clock } from "../../../client/src/time";
 import { QuietIcon } from "../ui/icons";
-import { ErrorLine, useApp } from "../ui/parts";
+import { useApp } from "../ui/parts";
 import { useSettingsEdits } from "../ui/settings-edits";
 import { W } from "../../../client/src/words";
-import "./dnd.css";
 
 function useDnd() {
   const { store } = useApp();
@@ -52,36 +51,4 @@ export function DndSwitch({ dnd: { store, edits, value, failed, end } }: { dnd: 
     {failed ? <small class="is-red">{W.readFailed()}</small> : end ? <small>{W.dndTime(end)}</small> : null}
     <span class="switch" aria-hidden="true" />
   </button>;
-}
-
-export function DndHours() {
-  const { edits, store, value, failed } = useDnd();
-  const [draft, setDraft] = useState<{ start: string; end: string; base: DndStatus } | null>(null);
-  const hours = draft ?? { start: value?.daily_start ?? "", end: value?.daily_end ?? "" };
-  const busy = edits.dndBusy || !edits.writable || store.status("settings") !== "ok";
-  const save = async (start: string, end: string) => {
-    const base = draft?.base ?? value;
-    const ok = await edits.changeDnd((latest) => {
-      if (!base || base.daily_start !== latest.daily_start || base.daily_end !== latest.daily_end || base.zone !== latest.zone) return null;
-      return { enabled: latest.enabled, until: latest.until, zone: latest.zone,
-        daily_start: start || undefined, daily_end: end || undefined,
-        override_until_next_window: start ? latest.override_until_next_window : undefined };
-    });
-    if (ok) setDraft(null);
-  };
-  return <section class="settings-group" data-testid="settings-dnd">
-    <h2 class="settings-head"><span>{W.dnd}</span><span class="sub">{value?.zone ?? store.get("agentUsage")?.zone}</span></h2>
-    {failed ? <p class="settings-note" role="alert">{W.readFailed()} <button class="text-button" onClick={() => void store.invalidate([["dnd"]])}>{W.retry}</button></p> : null}
-    <form class="settings-form dnd-hours" onSubmit={(event) => { event.preventDefault(); void save(hours.start, hours.end); }}>
-      {(["start", "end"] as const).map((key) => <label key={key}>{key === "start" ? W.dndStart : W.dndEnd}
-        <input type="time" required value={hours[key]} disabled={!value || busy} onInput={(event) => value && setDraft({ ...hours, base: draft?.base ?? value, [key]: event.currentTarget.value })} />
-      </label>)}
-      <span class="settings-controls">
-        <button type="submit" class="settings-save" disabled={!value || busy || !draft || !hours.start || !hours.end || hours.start === hours.end}>{W.save}</button>
-        {draft && <button type="button" class="text-button" disabled={busy} onClick={() => setDraft(null)}>{W.cancel}</button>}
-        {!draft && value?.daily_start && <button type="button" class="text-button" disabled={busy} onClick={() => void save("", "")}>{W.dndClear}</button>}
-      </span>
-    </form>
-    <ErrorLine line={edits.error("dnd")} />
-  </section>;
 }
