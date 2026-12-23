@@ -142,65 +142,81 @@ async fn a_backup_that_cannot_reach_the_forge_says_so_and_leaves_no_days_folder(
     eq! { names(&backups), [format!("{}.partial", today())] };
 }
 
-/// Every file and folder of a backup, as seen each time it starts `pg_dump` or `git` and once it is complete.
+/// What a backup looks like to others each time it starts `pg_dump` or `git` and once it is complete.
 #[tokio::test]
 async fn a_backup_is_never_open_to_others_even_in_a_folder_that_is() {
     let db = support::database("storage_backup_private");
-    let (forge, backups, bin) = (
-        tmp_dir("storage_backup_private_forge"),
-        tmp_dir("storage_backup_private_folder"),
-        tmp_dir("storage_backup_private_bin"),
-    );
+    let forge = tmp_dir("storage_backup_private_forge");
     repo(&forge, "inbox");
-    fs::set_permissions(&backups, fs::Permissions::from_mode(0o777)).unwrap();
     let path = std::env::var("PATH").unwrap();
-    let seen = bin.join("seen");
-    let list = format!(
-        "find '{}' -mindepth 1 ! -type l -printf '%m %P\\n' >> '{}'",
-        backups.display(),
-        seen.display()
-    );
-    for tool in ["pg_dump", "git"] {
-        let script = format!("#!/bin/sh\n{list}\nPATH='{path}' exec {tool} \"$@\"\n");
-        fs::write(bin.join(tool), script).unwrap();
-        fs::set_permissions(bin.join(tool), fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let out = Command::new("sh")
-        .args(["-c", "umask 000; exec \"$@\"", "sh"])
-        .args([env!("CARGO_BIN_EXE_lina-core"), "storage", "backup"])
-        .arg(&backups)
-        .arg("--forge")
-        .arg(format!("file://{}/{{repo}}.git", forge.display()))
-        .env("LINA_STORE_OWNER_DSN", db.owner_dsn())
-        .env("PATH", format!("{}:{path}", bin.display()))
-        .output()
-        .unwrap();
-    cli_ok(&out);
-    assert!(
-        Command::new("sh")
-            .args(["-c", &list])
-            .status()
-            .unwrap()
-            .success()
-    );
-    let seen = fs::read_to_string(seen).unwrap();
     let day = today().to_string();
-    for part in [
-        format!("{day}.partial/db.dump"),
-        format!("{day}.partial/clone/HEAD"),
-        format!("{day}/db.dump"),
-        format!("{day}/inbox.bundle"),
-    ] {
-        assert!(seen.lines().any(|l| l.ends_with(&part)), "{part}: {seen}");
+    for acl in [false, true] {
+        let backups = tmp_dir(&format!("storage_backup_private_folder_{acl}"));
+        let bin = tmp_dir(&format!("storage_backup_private_bin_{acl}"));
+        fs::set_permissions(&backups, fs::Permissions::from_mode(0o777)).unwrap();
+        if acl {
+            // Version 2, then tag, rights and no id: the owner may do all, the group and others may read and enter.
+            let mut default = 2_u32.to_le_bytes().to_vec();
+            for (tag, rights) in [(1_u16, 7_u16), (4, 5), (0x20, 5)] {
+                default.extend(tag.to_le_bytes());
+                default.extend(rights.to_le_bytes());
+                default.extend(u32::MAX.to_le_bytes());
+            }
+            let name = "system.posix_acl_default";
+            rustix::fs::setxattr(&backups, name, &default, rustix::fs::XattrFlags::empty())
+                .unwrap();
+        }
+        let seen = bin.join("seen");
+        let list = format!(
+            "find '{}' -mindepth 1 ! -type l -printf '%m %P\\n' >> '{}'",
+            backups.display(),
+            seen.display()
+        );
+        for tool in ["pg_dump", "git"] {
+            let script = format!("#!/bin/sh\n{list}\nPATH='{path}' exec {tool} \"$@\"\n");
+            fs::write(bin.join(tool), script).unwrap();
+            fs::set_permissions(bin.join(tool), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = Command::new("sh")
+            .args(["-c", "umask 000; exec \"$@\"", "sh"])
+            .args([env!("CARGO_BIN_EXE_lina-core"), "storage", "backup"])
+            .arg(&backups)
+            .arg("--forge")
+            .arg(format!("file://{}/{{repo}}.git", forge.display()))
+            .env("LINA_STORE_OWNER_DSN", db.owner_dsn())
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .output()
+            .unwrap();
+        cli_ok(&out);
+        let last = Command::new("sh").args(["-c", &list]).status().unwrap();
+        assert!(last.success());
+        let seen = fs::read_to_string(seen).unwrap();
+        let entries: Vec<(u32, &str)> = seen
+            .lines()
+            .map(|l| l.split_once(' ').unwrap())
+            .map(|(mode, name)| (u32::from_str_radix(mode, 8).unwrap(), name))
+            .collect();
+        for part in [
+            format!("{day}.partial"),
+            format!("{day}.partial/db.dump"),
+            format!("{day}.partial/clone/HEAD"),
+            format!("{day}/db.dump"),
+            format!("{day}/inbox.bundle"),
+        ] {
+            assert!(
+                entries.iter().any(|(_, name)| *name == part),
+                "{part}: {seen}"
+            );
+        }
+        // With the ACL, what git writes is closed by the day's folder and not by its own mode.
+        let open: Vec<_> = entries
+            .iter()
+            .filter(|(mode, name)| {
+                mode & 0o077 != 0 && (!acl || !name.contains('/') || name.ends_with("/db.dump"))
+            })
+            .collect();
+        assert!(open.is_empty(), "acl {acl}: {open:?}");
     }
-    let open: Vec<&str> = seen
-        .lines()
-        .filter(|l| {
-            let mode = l.split(' ').next().unwrap();
-            u32::from_str_radix(mode, 8).unwrap() & 0o077 != 0
-        })
-        .collect();
-    eq! { open, Vec::<&str>::new() };
 }
 
 /// A `docker` that stands in for `docker exec --env PGPASSWORD <container> pg_dump ...`: it records its arguments and
