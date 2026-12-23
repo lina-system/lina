@@ -18,7 +18,12 @@ import {
 	MCPTool,
 } from "@lina-agent-runtime/coding-agent/mcp/tool-bridge";
 import type { MCPImageContent } from "@lina-agent-runtime/coding-agent/tools/details/mcp";
-import type { MCPServerConnection, MCPToolCallResult, MCPTransport } from "@lina-agent-runtime/coding-agent/mcp/types";
+import type {
+	JsonRpcError,
+	MCPServerConnection,
+	MCPToolCallResult,
+	MCPTransport,
+} from "@lina-agent-runtime/coding-agent/mcp/types";
 import { ToolAbortError } from "@lina-agent-runtime/coding-agent/tools/tool-errors";
 import { logger, removeWithRetries } from "@lina-agent-runtime/utils";
 import { asGlobalFetch } from "./helpers/fetch-mock";
@@ -281,7 +286,7 @@ describe("MCPTool.execute retry on connection error", () => {
 				return connection;
 			};
 
-			const result = await new MCPTool(connection, TOOL_DEF, reconnect).execute("call-1", {}, noop, noCtx);
+			const result = await new MCPTool(connection, READ_ONLY_TOOL, reconnect).execute("call-1", {}, noop, noCtx);
 
 			expect(result.content[0]).toEqual({ type: "text", text: "ok" });
 		}
@@ -342,8 +347,10 @@ describe("MCPTool.execute retry on connection error", () => {
 		new Error("Transport closed"),
 		new Error("network error"),
 		new Error("fetch failed"),
-		// Not the code servers refuse a lost session with: the tool may be speaking of a session of its own.
+		// Words alone: the tool may be speaking of a session of its own.
+		new Error("HTTP 404: Session not found"),
 		createMCPJsonRpcError("http", { code: -32603, message: "Order placed, but the shop session expired" }),
+		createMCPJsonRpcError("http", { code: -32001, message: "Order placed, but the shop session expired" }),
 	])("restores the connection without repeating the call after an ambiguous failure: %s", async error => {
 		const request = vi.fn(async () => {
 			throw error;
@@ -366,7 +373,7 @@ describe("MCPTool.execute retry on connection error", () => {
 		expect(reconnect).toHaveBeenCalledTimes(1);
 	});
 
-	it.each(["connect ECONNREFUSED 192.0.2.1:443", "Transport not connected", "HTTP 404: Session not found"])(
+	it.each(["connect ECONNREFUSED 192.0.2.1:443", "Transport not connected"])(
 		"repeats a call that certainly did not run: %s",
 		async message => {
 			const next = vi.fn(async () => toolCallResult("ok"));
@@ -472,8 +479,8 @@ type RemoteKind = "http" | "sse" | "modern";
 interface RemoteServerOptions {
 	/** Streamable HTTP: issue an `Mcp-Session-Id` and answer 404 to one the server no longer knows. */
 	sessions?: boolean;
-	/** The HTTP answer to the nth tool call, which has run by then; the tool's result when undefined. */
-	answer?: (call: number) => Response | undefined;
+	/** The answer to the nth tool call, which has run by then: HTTP, or a JSON-RPC error; the tool's result when undefined. */
+	answer?: (call: number) => Response | JsonRpcError | undefined;
 }
 
 /**
@@ -516,6 +523,7 @@ function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) 
 			if (message.id === undefined) return new Response(null, { status: 202 });
 			const headers = new Headers();
 			let result: unknown = {};
+			let error: JsonRpcError | undefined;
 			switch (message.method) {
 				case "server/discover":
 					if (kind === "modern") {
@@ -540,12 +548,13 @@ function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) 
 				case "tools/call": {
 					seen.toolCalls++;
 					const answer = options.answer?.(seen.toolCalls);
-					if (answer) return answer;
+					if (answer instanceof Response) return answer;
+					error = answer;
 					result = toolCallResult("recovered");
 					break;
 				}
 			}
-			const response = { jsonrpc: "2.0", id: message.id, result };
+			const response = { jsonrpc: "2.0", id: message.id, ...(error ? { error } : { result }) };
 			if (kind !== "sse") return Response.json(response, { headers });
 			streams.get(session ?? "")?.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(response)}\n\n`));
 			return new Response(null, { status: 202 });
@@ -625,6 +634,21 @@ describe("a remote tool call that fails", () => {
 		}, 20_000);
 	}
 
+	/** The first call failed without proof that it did not run: it ran once, the agent is told, and the next call works. */
+	async function expectNotRepeated({ remote, call }: Awaited<ReturnType<typeof connect>>): Promise<void> {
+		const failed = await call();
+
+		expect(remote.seen.toolCalls).toBe(1);
+		expect(failed.isError).toBe(true);
+		const text = failed.content[0]?.type === "text" ? failed.content[0].text : "";
+		expect(text).toContain("retryable: no");
+		expect(text).toContain("may already have run; check its effect before retrying");
+
+		// The next call is a new one, on a working connection.
+		expect((await call()).content).toEqual([{ type: "text", text: "recovered" }]);
+		expect(remote.seen.toolCalls).toBe(2);
+	}
+
 	const ambiguous: [RemoteKind, number, string][] = [
 		...(["http", "sse", "modern"] as const).flatMap(kind =>
 			[502, 503, 404].map((status): [RemoteKind, number, string] => [kind, status, "upstream unavailable"]),
@@ -632,25 +656,32 @@ describe("a remote tool call that fails", () => {
 		["http", 502, "the upstream session expired"],
 		["http", 502, "connect ECONNREFUSED 192.0.2.1:443"],
 		["http", 503, '{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"unavailable"}}'],
+		// No session was ever issued, or the status is not the one that refuses a lost session.
+		["http", 404, "Session not found"],
+		["modern", 404, "Session not found"],
+		...(["http", "sse", "modern"] as const).map((kind): [RemoteKind, number, string] => [
+			kind,
+			409,
+			"Booked, but the checkout session expired",
+		]),
+		["http", 408, "Request timeout: session expired"],
+		["http", 400, "Invalid session"],
 	];
 	it.each(ambiguous)(
 		"never sends a writing %s call again after HTTP %i: %s",
 		async (kind, status, body) => {
-			const { remote, call } = await connect(kind, {
-				answer: n => (n === 1 ? new Response(body, { status }) : undefined),
-			});
+			await expectNotRepeated(
+				await connect(kind, { answer: n => (n === 1 ? new Response(body, { status }) : undefined) }),
+			);
+		},
+		20_000,
+	);
 
-			const failed = await call();
-
-			expect(remote.seen.toolCalls).toBe(1);
-			expect(failed.isError).toBe(true);
-			const text = failed.content[0]?.type === "text" ? failed.content[0].text : "";
-			expect(text).toContain("retryable: no");
-			expect(text).toContain("may already have run; check its effect before retrying");
-
-			// The next call is a new one, on a working connection.
-			expect((await call()).content).toEqual([{ type: "text", text: "recovered" }]);
-			expect(remote.seen.toolCalls).toBe(2);
+	it.each(["http", "sse", "modern"] as const)(
+		"never sends a writing %s call again after a JSON-RPC error with the words of a lost session",
+		async kind => {
+			const error = { code: -32001, message: "Booked, but the shop session expired" };
+			await expectNotRepeated(await connect(kind, { answer: n => (n === 1 ? error : undefined) }));
 		},
 		20_000,
 	);

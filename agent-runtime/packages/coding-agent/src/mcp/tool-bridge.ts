@@ -26,7 +26,6 @@ import {
 	formatMCPToolFailure,
 	MCPTransportError,
 	normalizeMCPTransportError,
-	refusedForLostSession,
 	reportsLostSession,
 	UNAVAILABLE_STATUS,
 } from "./errors";
@@ -113,8 +112,7 @@ export function isRetriableConnectionError(error: unknown): boolean {
  */
 function mayRepeatCall(error: unknown, tool: MCPToolDefinition): boolean {
 	if (tool.annotations?.readOnlyHint === true || tool.annotations?.idempotentHint === true) return true;
-	const failure = normalizeMCPTransportError(error, { transport: "unknown", stage: "receive" });
-	return failure.retryable || refusedForLostSession(failure);
+	return normalizeMCPTransportError(error, { transport: "unknown", stage: "receive" }).retryable;
 }
 
 type MCPToolArgs = NonNullable<MCPToolCallParams["arguments"]>;

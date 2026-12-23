@@ -95,25 +95,17 @@ export class MCPTransportError extends Error {
 export const UNAVAILABLE_STATUS: Record<number, true> = { 404: true, 502: true, 503: true };
 
 /** `Could not find session` is the Python SDK's HTTP+SSE answer. */
-const LOST_SESSION =
+export const LOST_SESSION =
 	/(?:unknown|expired|invalid) session|session (?:not found|expired|is invalid)|could not find session/i;
-/** JSON-RPC code servers refuse a request on a lost session with. */
-const LOST_SESSION_CODE = -32001;
-
-/** Whether a server's error speaks of a lost session: a reason to open a new one, not yet proof that the request did not run. */
-export function reportsLostSession(error: MCPTransportError): boolean {
-	return (error.failure === "http_status" || error.failure === "json_rpc") && LOST_SESSION.test(error.message);
-}
 
 /**
- * Whether a server refused a request because the protocol session it held is
- * gone, so the request never ran. The same words under a 5xx status or another
- * JSON-RPC code may be about a session of the service behind the tool.
+ * Whether a server's error speaks of a lost session: a reason to open a new
+ * one, but no proof that the request did not run, as the words may be about a
+ * session of the service behind the tool. Only the upstream that held the
+ * session can tell, and says so with {@link MCPTransportError.retryable}.
  */
-export function refusedForLostSession(error: MCPTransportError): boolean {
-	if (!reportsLostSession(error)) return false;
-	if (error.failure === "json_rpc") return error.code === LOST_SESSION_CODE;
-	return typeof error.code === "number" && error.code >= 400 && error.code < 500;
+export function reportsLostSession(error: MCPTransportError): boolean {
+	return (error.failure === "http_status" || error.failure === "json_rpc") && LOST_SESSION.test(error.message);
 }
 
 /** Prevent replay once a request may have reached the server. */
@@ -335,8 +327,8 @@ export function normalizeMCPTransportError(
 
 /** Whether a server answered with an error that leaves open whether it ran the request. */
 function outcomeUnknown(error: MCPTransportError): boolean {
-	if (error.retryable || refusedForLostSession(error)) return false;
-	if (error.failure === "json_rpc") return reportsLostSession(error);
+	if (error.retryable) return false;
+	if (reportsLostSession(error)) return true;
 	// Other 4xx refuse the request; 404 and 408 also come from proxies in front of a server that got it.
 	return (
 		error.failure === "http_status" &&
@@ -379,7 +371,7 @@ function nextStep(error: MCPTransportError): string {
 			}
 			return "Address the server-reported MCP error before retrying.";
 		case "http_status":
-			return error.retryable || refusedForLostSession(error)
+			return error.retryable
 				? "Check the MCP server status, then retry."
 				: "Check the MCP endpoint and authentication configuration.";
 		case "closed":

@@ -5,7 +5,7 @@
  * speaks it.
  */
 import { isRecord, logger, postmortem, readSseEvents } from "@lina-agent-runtime/utils";
-import { MCPTransportError, nonRetryableMCPTransportError, normalizeMCPTransportError } from "../errors";
+import { LOST_SESSION, MCPTransportError, nonRetryableMCPTransportError, normalizeMCPTransportError } from "../errors";
 import { routeProgressNotification, withProgressToken } from "../progress";
 import { RequestIdAllocator } from "../request-id";
 import type { MCPRequestOptions, MCPTransport } from "../types";
@@ -245,6 +245,7 @@ export class SseUpstream implements MCPTransport {
 		signal.addEventListener("abort", onAbort, { once: true });
 
 		let posted = false;
+		let sessionLost = false;
 		try {
 			const response = await this.#post(
 				{
@@ -257,12 +258,16 @@ export class SseUpstream implements MCPTransport {
 			);
 			if (!response.ok) {
 				const status = response.status;
+				const text = await response.text();
+				// The session is part of the endpoint's URL, so a 404 refuses the request for
+				// want of that session only when it says so; any other can come from a proxy.
+				sessionLost = status === 404 && LOST_SESSION.test(text);
 				throw new MCPTransportError({
 					transport: "http",
 					stage: "receive",
 					failure: "http_status",
-					message: `HTTP ${status}: ${await response.text()}`,
-					retryable: false,
+					message: `HTTP ${status}: ${text}`,
+					retryable: sessionLost,
 					code: status,
 				});
 			}
@@ -279,6 +284,8 @@ export class SseUpstream implements MCPTransport {
 			throw posted ? nonRetryableMCPTransportError(normalized) : normalized;
 		} finally {
 			signal.removeEventListener("abort", onAbort);
+			// Nothing sent on that session can succeed any more; `onClose` has the owner open a new one.
+			if (sessionLost) void this.close();
 		}
 	}
 
