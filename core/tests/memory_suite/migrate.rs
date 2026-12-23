@@ -78,7 +78,7 @@ fn moved(table: &str) -> String {
     .to_owned()
 }
 
-/// What must be gone after migrations 0204 to 0206 and the move of the channel records and is still there. A function that
+/// What must be gone after migrations 0204 to 0206 and the move of tables to `channels` and is still there. A function that
 /// a later migration restates from an old version would still name a moved object in its body.
 async fn left(c: &Client) -> Vec<String> {
     let dropped: Vec<String> = DROPPED.iter().map(|t| (*t).to_owned()).collect();
@@ -2274,7 +2274,7 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
     ] };
 }
 
-/// The channel tables with the rows that point at them, by the name each table has before the channel records migration.
+/// The tables of `channels` with the rows that point at them, by the name each table has before the move from `memory`.
 const CHANNEL_TABLES: [(&str, &str); 5] = [
     ("memory.channel_accounts", "channels.accounts"),
     ("memory.channel_rooms", "channels.rooms"),
