@@ -267,3 +267,135 @@ async fn a_forget_beside_a_slower_call_of_the_batch_empties_the_call_in_the_next
     emptied(next, "call_keep");
     has! { &pair(next, "call_dock").1; "Birch oars" };
 }
+
+/// The newest message of the turn is forgotten before the calls. The one that kept a line from the older message stays;
+/// the refused one names no message and is emptied, also in the next request.
+#[tokio::test]
+async fn a_call_that_kept_a_line_from_an_older_message_stays_when_a_newer_one_is_forgotten() {
+    const KEPT: &str = "Rowan keeps bees.";
+    let db = alpha_db("talk_forget_args_older");
+    let (open, gate) = std::sync::mpsc::channel();
+    let calls = vec![
+        call("call_keep", "remember", json!({"text": KEPT})),
+        call(
+            "call_refused",
+            "remember",
+            json!({"text": "The gate code is plum.", "replaces": "12"}),
+        ),
+    ];
+    let (m, core) = run(&db, rs! { Reply::GatedCalls(calls, gate), says("Kept.") });
+    tokio::join!(say(&core, "I keep bees."), async {
+        until("the first request", || async {
+            (!m.requests().is_empty()).then_some(())
+        })
+        .await;
+        let own = owner(&db).await;
+        own.batch_execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+             SELECT 'owner:steer', 'agent', agent_id, session_id, conversation_id, turn_id, 'user', 'owner', 'owner', 'agent', 'The gate code is plum.', 'x', now()
+             FROM talk.messages WHERE role = 'user' AND speaker = 'owner'",
+        )
+        .await
+        .unwrap();
+        forget_as(&own, "alpha", MESSAGE, "The gate code is plum").await;
+        open.send(()).unwrap();
+    });
+    let source: String = db_one(&db, "SELECT m.content FROM memory.line_sources JOIN talk.messages AS m USING (message_id)").await;
+    assert_eq!(source, "I keep bees.");
+    let next = &m.requests()[1];
+    let (args, result) = pair(next, "call_keep");
+    assert_eq!(args, json!({"text": KEPT}));
+    has! { &result; "\"kept\"" };
+    emptied(next, "call_refused");
+}
+
+#[tokio::test]
+async fn forgetting_a_line_empties_its_call_whose_result_was_never_recorded() {
+    forget_after_a_crash("line", LINE, "Rowan keeps jade lanterns in the loft.").await;
+}
+
+#[tokio::test]
+async fn forgetting_a_message_empties_its_call_whose_result_was_never_recorded() {
+    forget_after_a_crash("said", MESSAGE, "I keep jade lanterns").await;
+}
+
+/// The call kept its line and the core ended before the result came.
+async fn forget_after_a_crash(name: &str, forget: &str, words: &str) {
+    let (db, _, core) = start_alpha(
+        &format!("talk_forget_args_unknown_{name}"),
+        rs! { says("Hello.") },
+    );
+    say_ok(&core, "Hello there.").await;
+    drop(core);
+    let own = owner(&db).await;
+    own.batch_execute(
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('loft', '*', 'concept', 'Loft', '');
+         INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         SELECT '00000000-0000-4000-8000-000000000003', agent_id, conversation_id, 'running', model, reasoning_effort FROM talk.turns LIMIT 1;
+         INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+         SELECT 'owner:said', 'agent', agent_id, conversation_id::text, conversation_id::text, turn_id, 'user', 'owner', 'owner', 'agent', 'I keep jade lanterns in the loft.', 'x', now()
+         FROM talk.turns WHERE state = 'running';
+         INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, scope, content, content_sha256, ts, tool_calls)
+         SELECT 'agent:made', 'agent', agent_id, conversation_id::text, conversation_id::text, turn_id, 'assistant', 'agent', '', 'x', now(),
+             '[{\"id\":\"call_keep\",\"type\":\"function\",\"function\":{\"name\":\"remember\",\"arguments\":\"{\\\"text\\\":\\\"Rowan keeps jade lanterns in the loft.\\\"}\"}}]'
+         FROM talk.turns WHERE state = 'running';
+         INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes, dispatch, request_ref)
+         SELECT conversation_id, 'call_keep', agent_id, turn_id, 'staged', 'remember', true, 'unknown', 'call_keep' FROM talk.turns WHERE state = 'running';
+         INSERT INTO memory.lines (agent_id, page_slug, at, grade, text) VALUES ('*', 'loft', '2026-11-20', 'agent', 'Rowan keeps jade lanterns in the loft.');
+         INSERT INTO memory.line_sources (line_id, message_id, agent_id)
+         SELECT l.line_id, m.message_id, '*' FROM memory.lines AS l, talk.messages AS m WHERE m.uid = 'owner:said';",
+    )
+    .await
+    .unwrap();
+    // The core that starts recovers the turn.
+    let (m, core) = run(&db, rs! { says("Still here.") });
+    let result: String = db_one(&db, "SELECT content FROM talk.messages WHERE role = 'tool'").await;
+    has! { &result; "outcome_unknown" };
+    forget_as(&own, "alpha", forget, words).await;
+    own.batch_execute("UPDATE talk.conversations SET stale = true")
+        .await
+        .unwrap();
+    say_ok(&core, "Go on.").await;
+    let next = m.requests().pop().unwrap();
+    emptied(&next, "call_keep");
+    lacks! { &next.body.to_string(); "jade lanterns in the loft" };
+}
+
+#[tokio::test]
+async fn forgetting_a_line_empties_the_first_try_that_found_a_similar_one() {
+    forget_after_a_second_try("turn", false).await;
+}
+
+/// The second try rests on the later message, so only its text leads to the first.
+#[tokio::test]
+async fn forgetting_a_line_empties_the_first_try_of_an_earlier_turn() {
+    forget_after_a_second_try("turns", true).await;
+}
+
+/// A line close to one already kept is written only by a second call, with `keeps`.
+async fn forget_after_a_second_try(name: &str, ask_between: bool) {
+    const NEAR: &str = "Rowan keeps bees on the roof terrace.";
+    let db = alpha_db(&format!("talk_forget_args_second_{name}"));
+    db_batch(&db, "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person) VALUES ('person:owner', '*', 'person', 'owner', '', 'owner')").await;
+    let first: String = db_one(&db, "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text) VALUES ('*', 'person:owner', '2026-11-20', 'agent', 'Rowan keeps bees on the roof.') RETURNING 'line:' || line_id").await;
+    let mut replies = rs! {
+        rcall!("call_first", remember {"text": NEAR}),
+        rcall!("call_second", remember {"text": NEAR, "keeps": &first}),
+        says("Both."),
+        says("Still here."),
+    };
+    if ask_between {
+        replies.insert(1, says("Do both hold?"));
+    }
+    let (m, core) = run(&db, replies);
+    say_ok(&core, "I keep bees on the roof terrace.").await;
+    if ask_between {
+        say_ok(&core, "Yes, I keep bees on the roof terrace too.").await;
+    }
+    has! { &pair(&m.requests()[1], "call_first").1; "\"similar\"", &first };
+    forget_as(&owner(&db).await, "alpha", LINE, NEAR).await;
+    say_ok(&core, "Go on.").await;
+    let next = m.requests().pop().unwrap();
+    emptied(&next, "call_second");
+    emptied(&next, "call_first");
+}

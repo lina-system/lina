@@ -1,10 +1,12 @@
--- A remember call carries the words it keeps in its arguments. Forgetting the message or the line it rests on empties
--- those arguments and rewrites the call's result in the same transaction, in every conversation that holds the call.
--- Rollback: DROP TRIGGER messages_forget_late_call ON talk.messages; restore memory.forget_message_results from
---     0380_forget_expand_ask_results.sql; DROP FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[],
---     text[], text[], text[], bigint[]) and restore it from the same file; DROP FUNCTION talk.forget_late_call(),
---     talk.calls_from(bigint), talk.call_source(bigint), talk.calling_message(bigint), talk.kept_refs(text),
---     talk.keeping_tools(); DROP TABLE talk.gone_lines. Arguments already emptied stay empty.
+-- A remember call carries the words it keeps in its arguments. Forgetting the line it kept, or for a call that kept
+-- nothing a message of the person's in its turn, empties those arguments and rewrites the call's result in the same
+-- transaction, in every conversation that holds the call.
+-- Rollback: DROP TRIGGER messages_forget_late_call ON talk.messages; DROP TRIGGER line_sources_keep_gone ON
+--     memory.line_sources; DROP FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[],
+--     text[], bigint[]) and restore it from 0380_forget_expand_ask_results.sql; DROP FUNCTION talk.forget_late_call(),
+--     talk.calls_without_line(text[]), talk.call_text(bigint), talk.calling_message(bigint), talk.kept_refs(text),
+--     talk.keep_gone_source(), talk.keeping_tools(); DROP TABLE talk.gone_line_sources, talk.gone_lines. Arguments
+--     already emptied stay empty.
 
 -- The tools whose calls carry what they keep. KEEPING_TOOLS in core/src/talk/tool_calls.rs is the same list.
 CREATE FUNCTION talk.keeping_tools() RETURNS text[]
@@ -20,8 +22,26 @@ ALTER TABLE talk.gone_lines ENABLE ROW LEVEL SECURITY;
 ALTER TABLE talk.gone_lines FORCE ROW LEVEL SECURITY;
 REVOKE ALL ON talk.gone_lines FROM lina_app, PUBLIC;
 
--- What the result of such a call says it kept, or found already kept. A line the call replaced held other words, and
--- the prose of an error can name a line that never was.
+-- The messages a deleted line rested on. The line and its sources are gone when a forget rewrites the calls, and a
+-- call that kept nothing is found by those messages. Read only for the lines in talk.gone_lines.
+CREATE TABLE talk.gone_line_sources (line_id bigint, message_id bigint, PRIMARY KEY (line_id, message_id));
+CREATE INDEX gone_line_sources_message ON talk.gone_line_sources (message_id);
+ALTER TABLE talk.gone_line_sources ENABLE ROW LEVEL SECURITY;
+ALTER TABLE talk.gone_line_sources FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON talk.gone_line_sources FROM lina_app, PUBLIC;
+
+CREATE FUNCTION talk.keep_gone_source() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    INSERT INTO talk.gone_line_sources (line_id, message_id) VALUES (OLD.line_id, OLD.message_id) ON CONFLICT DO NOTHING;
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION talk.keep_gone_source() FROM PUBLIC;
+CREATE TRIGGER line_sources_keep_gone AFTER DELETE ON memory.line_sources
+    FOR EACH ROW EXECUTE FUNCTION talk.keep_gone_source();
+
+-- The lines the result of such a call names: the one it kept or found already kept, or a similar one it quotes. A line
+-- the call replaced held other words, and the prose of an error can name a line that never was.
 CREATE FUNCTION talk.kept_refs(content text) RETURNS text[]
     LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT coalesce(array_agg(ref[1]), '{}')
@@ -43,33 +63,54 @@ CREATE FUNCTION talk.calling_message(result_message bigint) RETURNS bigint
 $$;
 REVOKE ALL ON FUNCTION talk.calling_message(bigint) FROM PUBLIC;
 
--- The person's message a call took its words from: the newest of the turn when the call was made, chosen as
--- REMEMBER_SOURCE in core/src/talk/queries.rs does.
-CREATE FUNCTION talk.call_source(result_message bigint) RETURNS bigint
+-- The words a call asked to keep.
+CREATE FUNCTION talk.call_text(result_message bigint) RETURNS text
     LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT max(said.message_id)
-    FROM talk.messages AS made
-    JOIN talk.messages AS said ON said.turn_id = made.turn_id AND said.message_id < made.message_id
-    WHERE made.message_id = talk.calling_message(result_message)
-        AND said.role = 'user' AND said.speaker = 'owner' AND said.grade = 'owner'
-        AND (said.native -> 'input' IS NULL
-             OR jsonb_path_exists(said.native, '$.input.parts[*] ? (@.type != "forwarded" && @.type != "pasted")'));
+    SELECT btrim(talk.try_jsonb(c.call #>> '{function,arguments}') ->> 'text')
+    FROM talk.messages AS result
+    JOIN talk.messages AS made ON made.message_id = talk.calling_message(result.message_id),
+        LATERAL jsonb_array_elements(made.tool_calls) AS c (call)
+    WHERE result.message_id = result_message AND c.call ->> 'id' = result.tool_call_id
+    LIMIT 1;
 $$;
-REVOKE ALL ON FUNCTION talk.call_source(bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.call_text(bigint) FROM PUBLIC;
 
--- The results of the calls made from a message.
-CREATE FUNCTION talk.calls_from(source_message bigint) RETURNS bigint[]
+-- The results of calls that kept nothing (similar, refused, failed, stopped, outcome unknown) and can hold the words of
+-- the forgotten refs: calls of a turn with a forgotten message of the person's, or with one a forgotten line rested on,
+-- and calls of the same conversation with exactly the text of the call that kept a forgotten line. No result says which
+-- message such a call was made from, so a call about something else in that turn is found too.
+CREATE FUNCTION talk.calls_without_line(gone text[]) RETURNS bigint[]
     LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT coalesce(array_agg(result.message_id), '{}')
-    FROM talk.messages AS said
-    JOIN talk.messages AS result ON result.turn_id = said.turn_id
-    WHERE said.message_id = source_message AND result.role = 'tool'
-        AND result.tool_name = ANY(talk.keeping_tools())
-        AND talk.call_source(result.message_id) = source_message;
+    WITH gone_ids AS (
+        SELECT substr(ref, 6)::bigint AS line_id FROM unnest(gone) AS ref WHERE starts_with(ref, 'line:')
+    ), sources AS (
+        SELECT m.message_id FROM talk.messages AS m
+        WHERE m.uid IN (SELECT substr(ref, 5) FROM unnest(gone) AS ref WHERE starts_with(ref, 'msg:'))
+        UNION SELECT s.message_id FROM memory.line_sources AS s JOIN gone_ids USING (line_id)
+        UNION SELECT s.message_id FROM talk.gone_line_sources AS s JOIN gone_ids USING (line_id)
+    ), calls AS MATERIALIZED (
+        SELECT m.message_id, m.conversation_id, m.turn_id, talk.try_jsonb(m.content) ->> 'kept' AS kept
+        FROM talk.messages AS m
+        WHERE m.role = 'tool' AND m.tool_name = ANY(talk.keeping_tools()) AND m.forgotten_at IS NULL
+    )
+    SELECT coalesce(array_agg(found.message_id), '{}')
+    FROM (
+        SELECT c.message_id
+        FROM sources
+        JOIN talk.messages AS said USING (message_id)
+        JOIN calls AS c ON c.turn_id = said.turn_id
+        WHERE said.role = 'user' AND said.speaker = 'owner' AND c.kept IS NULL
+        UNION
+        SELECT c.message_id
+        FROM calls AS keeping
+        JOIN calls AS c ON c.conversation_id = keeping.conversation_id
+        WHERE keeping.kept = ANY(gone) AND c.kept IS NULL
+            AND talk.call_text(c.message_id) = talk.call_text(keeping.message_id)
+    ) AS found;
 $$;
-REVOKE ALL ON FUNCTION talk.calls_from(bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.calls_without_line(text[]) FROM PUBLIC;
 
--- From 0380, with the calls of talk.keeping_tools(). p_call_results are results whose call was made from a forgotten message.
+-- From 0380, with the calls of talk.keeping_tools(). p_call_results are results of such calls to rewrite whatever they name.
 DROP FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[], text[]);
 CREATE FUNCTION talk.forget_quoted_results(
     p_line_ids bigint[],
@@ -91,6 +132,7 @@ DECLARE
     touched_pages text[];
     gone_entries text[];
     gone_refs text[];
+    call_results bigint[];
     gone_sums text[] := '{}';
     gone_msgs text[] := '{}';
     orig_map jsonb := '{}'::jsonb;
@@ -152,7 +194,8 @@ BEGIN
     INSERT INTO talk.gone_lines (line_id)
     SELECT DISTINCT substr(ref, 6)::bigint FROM unnest(gone_lines || gone_refs) AS ref WHERE starts_with(ref, 'line:')
     ON CONFLICT DO NOTHING;
-    IF cardinality(needles) = 0 AND cardinality(p_call_results) = 0 THEN
+    call_results := p_call_results || talk.calls_without_line(gone_lines || gone_refs);
+    IF cardinality(needles) = 0 AND cardinality(call_results) = 0 THEN
         RETURN;
     END IF;
 
@@ -166,7 +209,7 @@ BEGIN
         WHERE m.role = 'tool'
             AND (m.tool_name IN ('search', 'open', 'expand', 'ask') OR m.tool_name = ANY(keeping_tools))
             AND m.forgotten_at IS NULL
-            AND (m.message_id = ANY(p_call_results) OR EXISTS (
+            AND (m.message_id = ANY(call_results) OR EXISTS (
                 SELECT 1 FROM unnest(needles) AS needle
                 WHERE strpos(m.content, needle) > 0
             ));
@@ -263,7 +306,7 @@ BEGIN
                 END;
             ELSIF msg_row.tool_name = ANY(keeping_tools) THEN
                 msg_spans := CASE
-                    WHEN msg_row.message_id = ANY(p_call_results)
+                    WHEN msg_row.message_id = ANY(call_results)
                         OR talk.kept_refs(base_content) && (gone_lines || gone_refs)
                     THEN jsonb_build_array(jsonb_build_array(1, length(base_content) + 1, 'This item was forgotten.'))
                     ELSE '[]'::jsonb
@@ -602,61 +645,32 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[], text[], bigint[]) FROM PUBLIC;
 
--- From 0380, with the calls made from the message.
-CREATE OR REPLACE FUNCTION memory.forget_message_results(msg_id bigint, msg_uid text, msg_turn uuid, msg_shared boolean) RETURNS void
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-    gone_refs text[];
-    page_slugs text[];
-    shared_lines boolean;
-BEGIN
-    SELECT coalesce(array_agg(DISTINCT l.page_slug) FILTER (WHERE l.page_slug IS NOT NULL), '{}'),
-           coalesce(bool_or(l.agent_id = '*'), false)
-    INTO page_slugs, shared_lines
-    FROM memory.line_sources AS s JOIN memory.lines AS l USING (line_id)
-    WHERE s.message_id = msg_id;
-
-    SELECT array_agg(r.ref) INTO gone_refs
-    FROM (
-        SELECT 'msg:' || msg_uid AS ref
-        UNION
-        SELECT 'line:' || s.line_id FROM memory.line_sources AS s WHERE s.message_id = msg_id
-        UNION
-        SELECT 'span:' || sp.span_id
-        FROM memory.sources AS src JOIN memory.spans AS sp USING (source_id)
-        WHERE src.message_id = msg_id
-        UNION
-        SELECT 'sum:' || s.summary_id FROM memory.summaries AS s WHERE s.turn_ids @> ARRAY[msg_turn]
-        UNION
-        SELECT 'sum:' || s.summary_id FROM memory.summaries_for_message(msg_id) AS s
-    ) AS r;
-
-    -- As in memory.forget_source: a turn of another agent may hold an unsaved answer about shared rows.
-    IF msg_shared OR shared_lines THEN
-        INSERT INTO memory.shared_forget_marks DEFAULT VALUES;
-    END IF;
-    PERFORM talk.forget_quoted_results(
-        '{}'::bigint[], '{}'::bigint[], '{}'::text[], '{}'::text[], page_slugs, '{}'::text[], gone_refs,
-        talk.calls_from(msg_id)
-    );
-END $$;
-
 -- A forget can commit after a call kept its line and before the call's result is stored, so it finds no result to
 -- rewrite. The lock makes the insert wait for a forget that is still running. A transaction that already holds what a
 -- forget needs (the events lock, session lines) takes this lock before those: talk::tool_calls::lock_forgets.
 CREATE FUNCTION talk.forget_late_call() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    gone bigint[];
 BEGIN
     IF NEW.tool_name IS NULL OR NEW.tool_name <> ALL (talk.keeping_tools()) THEN
         RETURN NULL;
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0));
-    IF EXISTS (
-        SELECT 1 FROM unnest(talk.kept_refs(NEW.content)) AS ref
-        JOIN talk.gone_lines AS gone ON gone.line_id = substr(ref, 6)::bigint
-    ) OR EXISTS (
+    gone := ARRAY(
+        SELECT g.line_id FROM unnest(talk.kept_refs(NEW.content)) AS ref
+        JOIN talk.gone_lines AS g ON g.line_id = substr(ref, 6)::bigint
+    );
+    IF cardinality(gone) > 0 THEN
+        -- By its line, so an earlier try with the same text is found with it.
+        PERFORM talk.forget_quoted_results(gone, '{}'::bigint[], '{}'::text[], '{}'::text[]);
+    ELSIF talk.try_jsonb(NEW.content) ->> 'kept' IS NULL AND EXISTS (
         SELECT 1 FROM talk.messages AS said
-        WHERE said.message_id = talk.call_source(NEW.message_id) AND said.forgotten_at IS NOT NULL
+        WHERE said.turn_id = NEW.turn_id AND said.role = 'user' AND said.speaker = 'owner'
+            AND (said.forgotten_at IS NOT NULL OR EXISTS (
+                SELECT 1 FROM talk.gone_line_sources AS s JOIN talk.gone_lines USING (line_id)
+                WHERE s.message_id = said.message_id
+            ))
     ) THEN
         PERFORM talk.forget_quoted_results('{}'::bigint[], '{}'::bigint[], '{}'::text[], '{}'::text[],
             p_call_results => ARRAY[NEW.message_id]);
