@@ -179,7 +179,7 @@ cannot enforce the sandbox, it does not start the command.
    lina-node join <url> <code> [--cap <n>] [--gpu <indexes>|none] [--unsteady] [--slow-link] [--unconfined] [--os-only] [--folder <path>] [--agent <name>]...
    lina-node run [<folder>] [--os-only]
    ```
-   `join` writes `state.json` (`0600`) under `~/.lina-node` (an older `~/.lina-runner` folder is moved to `~/.lina-node` on first start). Edit `state.json` and restart to adjust flags without re-joining. `lina-node run` polls every third of the lease (5m timeout on poll, 30s on other requests).
+   `join` writes `state.json` (`0600`) under `~/.lina-node` (an older `~/.lina-runner` folder is moved to `~/.lina-node` on first start). Edit `state.json` and restart to adjust flags without re-joining. `lina-node run` polls every third of the lease (5m timeout on poll, 30s on other requests). `join` creates a private temporary file before it redeems the code, then replaces `state.json` atomically, so a failed save leaves the earlier file intact. The code is already spent by then, so ask the owner to renew the node.
 
 A node polls when it starts, again as soon as a proof changes the tools it offers, and otherwise every third of the lease while idle. With work on a live node the interval is capped at one second.
 
@@ -204,6 +204,8 @@ Every `POST /api/lina/node/poll` reports:
 - `facts`: `os`, `arch`, `cpus`, `memory` (MiB), `slots`, `steady`, `fast_link`, `permissions` (`screen_recording`, `accessibility` probed on macOS), `gpus` (Linux NVIDIA via `nvidia-smi` and AMD ROCm via `amd-smi`, `rocm-smi`, or `/sys/class/drm`, or Apple silicon index 0; each entry reports `index`, `memory`, and `vendor`), `gpu_slots`, `unconfined`, `user_setup`, `hostname` (the name the machine gives itself), and optional `os_only` (default `false`; set to `true` by `lina-node join --os-only`, `state.json`, or `lina-node run --os-only`). Changes update `public.nodes.facts` and emit a `machine` event.
 - `free_gpus`: node-wide GPU indexes with no active batch run or lingering process group. On mixed-vendor Linux hosts, each probed GPU gets a unique node-wide `index` while retaining its vendor-local device index so claimed runs inject `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES` for NVIDIA GPUs and `ROCR_VISIBLE_DEVICES=<device_index>` with `HIP_VISIBLE_DEVICES=0` (relative to the single ROCR-filtered device) for AMD GPUs.
 - `failing`: installed tools failing self-proof (`kind`, `exit_code`, `tail`, `since`). Missing binaries or exit `126`/`127` are omitted from both `tools` and `failing`.
+
+The poll reply carries `protected`: every runtime that an unfinished run still needs, or `unknown` when the core cannot name them all. `unknown` permits no version to be removed.
 
 ## Runner sign-in
 
@@ -243,7 +245,7 @@ After removal, invite the same name again with `lina-core node invite <name> --k
 
 To replace an exposed token, run `lina-core node renew <name>` or send `{"renew":true}` to the same route. The response has `action` set to `renewed`, `recovered_runs`, and an `invite` with `name`, `code`, and `expires_in` in seconds. The code works once for ten minutes. Run `lina-node join <url> <code>` on the work machine. Until then, `GET /nodes` shows `joined: false`. Rejoining sets `joined: true` on the same node and keeps its keeper, last poll time and run history.
 
-After renewal, `seenAt` can still show an earlier poll. The join sheet waits for `reported: true` before showing the machine's measurements. Only a report with the new token establishes contact for the new registration.
+After renewal, `seenAt` can still show an earlier poll. The join sheet waits for `reported: true` before showing the machine's measurements. Only a report with the new token establishes contact for the new registration. After a core restart, a poll stored before the restart counts only if it is no older than the `--hold` period before the start; otherwise `seenAt` is empty until the node polls again.
 
 Both actions reject the old token on its next request with `401`. The core cancels each running claim with cause `lost` and queues one replacement under the same rules as for a silent node, without waiting for the lease to expire. It records a `node_revoked` decision for each replacement and publishes the `goals` change event of kind `machine`. The route returns `403 not_owner_device` for other devices and `404 node_not_found` for an unknown or removed node.
 
@@ -289,7 +291,7 @@ A tool that fails its proof (after a vendor update or any other change) moves fr
 
 A tool row with a `pin` (`core/src/goals/node_tools.rs`, lina#1823) is the exception: the line its `--version` prints must equal the pin. The node never runs its vendor's updater, and at any other version the tool goes to `failing` with kind `version` and the tail `installed <version>, pinned <pin>`, until the installed version matches the pin again.
 
-Every run on a tool other than the engine records the version it started on (lina#1827): when the node starts the run it runs the tool's `--version` once more and sends that line with the run's other versions, and the core keeps it as `tool_version` in the run's `started_runtime`, which the goals API shows on the run. A run whose node sent none, such as one started before this or on an image's own copy of the tool in a container slot, has no `tool_version`: its tool version is unknown, never the one the node offers now.
+Every run on a tool other than the engine records the version it started on (lina#1827): when the node starts the run it runs the tool's `--version` once more and sends that line with the run's other versions, and the core keeps it as `tool_version` in the run's `started_runtime`, which the goals API shows on the run. A run whose node sent none, such as one started before this or on an image's own copy of the tool in a container slot, has no `tool_version`: its tool version is unknown, never the one the node offers now. The core sets `started_runtime` once, on the first accepted start, and keeps `start_accepted` separately for the current claim. If a later claim reports a different runtime, the core releases that claim and the run does not start on it.
 
 A pinned row is an external agent, and a node checks, runs and offers it only when its owner enabled it there (lina#1824): `lina-node join --agent <name>`, once per agent, or the `agents` list in `state.json`. A join that names something other than a pinned row is refused. On any other node the agent is never started, not even for its version, whatever is on `PATH`. An enabled agent that is not on `PATH` shows in `failing` with kind `no_start` and the tail `not installed`, instead of being left out as a missing tool is.
 
