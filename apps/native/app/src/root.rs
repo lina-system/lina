@@ -37,10 +37,12 @@ impl Root {
             }
             cx.notify();
         });
+        // Opening another one would drop what was kept of it.
+        let last_shown = feed.read(cx).opened();
         Self {
             feed,
             open,
-            last_shown: None,
+            last_shown,
             threads: HashMap::new(),
             font_family,
             _feed_changes,
@@ -381,6 +383,20 @@ pub(crate) mod tests {
             .pop()
             .unwrap();
         assert_eq!(first.text, "half a sentence");
+    }
+
+    #[gpui::test]
+    fn a_wide_window_starts_with_the_conversation_kept_from_the_last_time(cx: &mut TestAppContext) {
+        let mut source = SyntheticSource::default();
+        let library = ConversationId("library".into());
+        assert_ne!(source.conversations()[0].id, library);
+        source.open(&library);
+        let (root, cx) = open_window(cx, &source, None, 900.);
+        assert_eq!(
+            root.read_with(&cx, |root, _| root.last_shown.clone()),
+            Some(library.clone())
+        );
+        assert_eq!(source.opened(), Some(library));
     }
 
     #[gpui::test]

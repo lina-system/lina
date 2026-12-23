@@ -87,6 +87,13 @@ impl ConversationSource for LiveSource {
         self.session.open_conversation(key(conversation));
     }
 
+    fn opened(&self) -> Option<ConversationId> {
+        self.session.read(|state| match state.conversation()?.key() {
+            ConversationKey::Agent(agent) => Some(ConversationId(agent.as_str().to_owned().into())),
+            ConversationKey::Item(_) => None,
+        })
+    }
+
     fn messages(&self, conversation: &ConversationId) -> Option<Vec<Message>> {
         let now = Zoned::now();
         self.session.read(|state| {

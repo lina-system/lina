@@ -38,6 +38,7 @@ pub struct SyntheticSource(Rc<RefCell<State>>);
 
 struct State {
     threads: Vec<Thread>,
+    open: Option<ConversationId>,
     /// Conversations whose agent left the list.
     #[cfg(test)]
     away: Vec<Thread>,
@@ -67,6 +68,7 @@ impl Default for SyntheticSource {
         let (changed, changes) = unbounded();
         let source = Self(Rc::new(RefCell::new(State {
             threads: Vec::new(),
+            open: None,
             #[cfg(test)]
             away: Vec::new(),
             #[cfg(test)]
@@ -274,7 +276,13 @@ impl ConversationSource for SyntheticSource {
             .collect()
     }
 
-    fn open(&mut self, _: &ConversationId) {}
+    fn open(&mut self, conversation: &ConversationId) {
+        self.0.borrow_mut().open = Some(conversation.clone());
+    }
+
+    fn opened(&self) -> Option<ConversationId> {
+        self.0.borrow().open.clone()
+    }
 
     fn messages(&self, conversation: &ConversationId) -> Option<Vec<Message>> {
         let state = self.0.borrow();

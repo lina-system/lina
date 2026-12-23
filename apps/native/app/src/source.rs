@@ -89,6 +89,11 @@ pub trait ConversationSource {
     /// Names the conversation on screen. A source may keep only this one up to date.
     fn open(&mut self, conversation: &ConversationId);
 
+    /// The conversation that is open. At the start this is the one kept from the last time, if there is one.
+    fn opened(&self) -> Option<ConversationId> {
+        None
+    }
+
     /// The messages of a conversation, oldest first. `None` while the source does not hold them: what
     /// is on screen stays.
     fn messages(&self, conversation: &ConversationId) -> Option<Vec<Message>>;
@@ -171,6 +176,10 @@ impl Feed {
 
     pub fn open(&mut self, conversation: &ConversationId) {
         self.source.open(conversation);
+    }
+
+    pub fn opened(&self) -> Option<ConversationId> {
+        self.source.opened()
     }
 
     pub fn messages(&self, conversation: &ConversationId) -> Option<Vec<Message>> {

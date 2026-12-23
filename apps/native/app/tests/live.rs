@@ -231,6 +231,29 @@ fn a_saved_conversation_is_shown_with_a_notice_before_the_token_is_checked() {
 }
 
 #[test]
+fn the_conversation_kept_from_the_last_time_is_the_open_one() {
+    let runtime = Runtime::new().unwrap();
+    let core = runtime.block_on(FakeCore::start());
+    core.add_agent("beta");
+    core.write("beta", "b1", "from beta");
+    let folder = tempfile::tempdir().unwrap();
+    let cache = || Some(Cache::new(folder.path().join("display.json"), &core.server));
+    runtime.block_on(async {
+        let session = Session::start(&Handle::current(), core.api(), cache(), QUICK);
+        session.open_conversation(ConversationKey::Agent(AgentId::new("beta")));
+        settled(&session).await;
+        session.close().await;
+    });
+
+    core.hold_tickets(true);
+    let mut source = LiveSource::start(core.api(), cache(), QUICK).unwrap();
+    let beta = ConversationId("beta".into());
+    assert_eq!(source.opened(), Some(beta.clone()));
+    source.open(&beta);
+    assert_eq!(source.messages(&beta).unwrap().len(), 1);
+}
+
+#[test]
 fn a_message_says_where_it_went_and_who_refused_it() {
     let runtime = Runtime::new().unwrap();
     let core = runtime.block_on(FakeCore::start());
