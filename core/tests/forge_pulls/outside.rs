@@ -539,6 +539,30 @@ async fn many_deletions_the_host_hangs_up_on_get_further_with_each_restart() {
     assert_eq!(h.at("a"), None);
 }
 
+#[tokio::test]
+async fn slow_refusals_that_do_answer_cost_a_bounded_pass_too() {
+    let h = Hosts::setup("sync_slow").await;
+    let mut sync = h.sync().with_push_limit(Duration::from_secs(2));
+    sync.drive(&h.store, &h.forge).await;
+    let slow = format!(
+        "echo push >> '{}'\nsleep 1\nexit 1",
+        h.root.join("pushes").display()
+    );
+    hook(&h.outside, "pre-receive", &slow);
+    // Alone and in every half, these are 31 pushes.
+    let specs: Vec<_> = (0..16)
+        .map(|n| format!("HEAD:refs/heads/slow{n:02}"))
+        .collect();
+    let mut args = vec!["push", "--quiet", "origin"];
+    args.extend(specs.iter().map(String::as_str));
+    git(&h.album, &args);
+    sync.drive(&h.store, &h.forge).await;
+    // Each takes a second or more, and the pass ends once they took more than 22.
+    assert!(h.pushes() <= 23, "{}", h.pushes());
+    let refused = h.refused().await.len();
+    assert!((1..16).contains(&refused), "{refused}");
+}
+
 /// One core meets more changes the host hangs up on than one pass settles.
 async fn a_pass_that_gives_up_rests_only_what_was_refused(h: &Hosts, object: &str) {
     let mut sync = h.sync();
