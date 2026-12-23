@@ -273,7 +273,7 @@ body:has(#goal-board) .workspace > header {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 14px 6px 0;
+  margin: 18px 6px 0;
   padding: 9px 12px;
   border-radius: var(--r-box);
   background: var(--fill);
