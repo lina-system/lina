@@ -39,6 +39,8 @@ All of these are needed. Record the evidence as [service review](../../toolbox/R
 
 ## What LINA already has and what is missing
 
+This table comes from reading the code at `c6a85b0fb`. None of it was run or reproduced for this note.
+
 | Requirement | Existing mechanism | Missing |
 |---|---|---|
 | Connection for one agent | An agent receives only the servers on its list (`core/src/adapters/wire/servers.rs:75`). OAuth grants are held per agent, server and account, and the engine gets a session bearer instead of the token (`servers.rs:174-210`). A call to a server the turn was not given is blocked (`core/src/permissions/policy.rs:153`). | An authorized KORAIL server. Only OAuth credentials stay out of the engine: a static API key set as a header or environment value is passed to it unchanged and only masked on cards (`servers.rs:166-170`, `servers.rs:212-219`). Worker runs receive no MCP servers (`services/node/src/engine.rs:200`). |
