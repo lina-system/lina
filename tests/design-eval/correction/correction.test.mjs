@@ -1,0 +1,211 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { capture, revisionOf } from '../shared/runner.mjs';
+import { judge } from './judge.mjs';
+import { createRecord, readRecord, supersede, writeRecord } from './record.mjs';
+
+const here = fileURLToPath(new URL('.', import.meta.url));
+const temp = mkdtempSync(join(tmpdir(), 'design-eval-'));
+after(() => rmSync(temp, { recursive: true, force: true }));
+
+const requestOf = (name) => JSON.parse(readFileSync(join(here, `${name}.request.json`), 'utf8'));
+const original = (name) => join(here, 'artifacts', name);
+
+function edit(dir, ...edits) {
+  const file = join(dir, 'artifact.mjs');
+  let source = readFileSync(file, 'utf8');
+  for (const [from, to] of edits) {
+    assert.equal(source.split(from).length, 2, `the artifact has "${from}" once`);
+    source = source.replace(from, () => to);
+  }
+  writeFileSync(file, source);
+  return dir;
+}
+
+function copy(name, ...edits) {
+  const dir = join(mkdtempSync(join(temp, `${name}-`)), 'artifact');
+  cpSync(original(name), dir, { recursive: true });
+  return edit(dir, ...edits);
+}
+
+const evaluate = (record, dir) => judge(record, { candidate: capture(dir, record.action), revision: revisionOf(dir) });
+const problems = (report) => Object.fromEntries(
+  report.conditions.filter(({ verdict }) => verdict !== 'met').map(({ id, reason }) => [id, reason]));
+
+const glider = createRecord(requestOf('glider'), original('glider'));
+const packing = createRecord(requestOf('packing-list'), original('packing-list'));
+
+const KICK = 'const KICK = { x: 0.9, y: 0.6 };';
+const WEAKER = [KICK, 'const KICK = { x: 0.3, y: 0.6 };'];
+const EARN = 'state.credit += 1;';
+const RESET = 'if (tilt > LEVEL_DEGREES) reset();';
+
+test('two different solutions meet the same correction, with free styling', () => {
+  const scaled = copy('glider', WEAKER);
+  const capped = copy('glider',
+    ['state.feedback.x += dx * KICK.x;', 'state.feedback.x = 12 * Math.tanh((state.feedback.x + dx * KICK.x) / 12);'],
+    ["glider: '#2f6f8f'", "glider: '#b4552d'"]);
+  for (const dir of [scaled, capped]) {
+    const report = evaluate(glider, dir);
+    assert.deepEqual(problems(report), {});
+    assert.equal(report.applied, true);
+  }
+});
+
+const detections = {
+  'an unchanged adjustment': [[], {
+    'sideways-weaker-than-before': 'unchanged', 'sideways-weaker-than-vertical': 'relation-not-met',
+  }],
+  'a reversed adjustment': [[[KICK, 'const KICK = { x: 1.2, y: 0.6 };']], {
+    'sideways-weaker-than-before': 'reversed', 'sideways-weaker-than-vertical': 'relation-not-met',
+  }],
+  'a reduction that is still above the vertical kick': [[[KICK, 'const KICK = { x: 0.7, y: 0.6 };']], {
+    'sideways-weaker-than-vertical': 'relation-not-met',
+  }],
+  'a broken vertical kick': [[[KICK, 'const KICK = { x: 0.3, y: 0.5 };']], { 'vertical-kick': 'broken-preserved' }],
+  'a level ending that resets': [[WEAKER, [RESET, 'reset();']], { 'level-end-keeps-credit': 'broken-preserved' }],
+  'swapped outcomes': [[WEAKER, [EARN, 'reset();'], [RESET, 'if (tilt > LEVEL_DEGREES) state.credit += 1;']], {
+    'full-turn-earns': 'swapped-outcome', 'tipped-end-resets': 'swapped-outcome', 'level-end-keeps-credit': 'broken-preserved',
+  }],
+  'an outcome that never happens': [[WEAKER, [RESET, '']], { 'tipped-end-resets': 'absent-outcome' }],
+  'a missing observation': [[WEAKER, ['observe: () => state,', 'observe: () => ({ ...state, feedback: { x: state.feedback.x } }),']], {
+    'vertical-kick': 'missing-observation', 'sideways-weaker-than-vertical': 'missing-observation',
+  }],
+  'an artifact that fails halfway': [[WEAKER, [EARN, "throw new Error('lost the thread');"]], {
+    'vertical-kick': 'missing-observation', 'full-turn-earns': 'missing-observation',
+    'tipped-end-resets': 'missing-observation', 'level-end-keeps-credit': 'missing-observation',
+  }],
+};
+for (const [name, [edits, expected]] of Object.entries(detections)) {
+  test(`detects ${name} and judges the other conditions on their own`, () => {
+    const report = evaluate(glider, copy('glider', ...edits));
+    assert.deepEqual(problems(report), expected);
+    assert.equal(report.applied, false);
+  });
+}
+
+test('evidence from another revision or another action is stale', () => {
+  const dir = copy('glider', WEAKER);
+  const candidate = capture(dir, glider.action);
+  const all = (reason) => Object.fromEntries(
+    glider.choices.filter(({ kind }) => kind !== 'open').map(({ id }) => [id, reason]));
+  assert.equal(judge(glider, { candidate, revision: revisionOf(dir) }).applied, true);
+
+  edit(dir, ["sky: '#eef5f7'", "sky: '#ffffff'"]);
+  assert.deepEqual(problems(judge(glider, { candidate, revision: revisionOf(dir) })), all('stale'));
+
+  const shorter = { ...glider.action, events: glider.action.events.slice(0, -1) };
+  assert.deepEqual(problems(judge(glider, { candidate: capture(dir, shorter), revision: revisionOf(dir) })), all('stale'));
+
+  const moved = { ...glider, source: { ...glider.source, revision: 'another' } };
+  assert.deepEqual(problems(evaluate(moved, dir)), {
+    'vertical-kick': 'stale', 'sideways-weaker-than-before': 'stale', 'level-end-keeps-credit': 'stale',
+  });
+});
+
+test('a receipt, a still image or a demo cannot mark a correction applied', () => {
+  const dir = copy('glider', WEAKER);
+  const revision = revisionOf(dir);
+  for (const candidate of [undefined, ...['receipt', 'image', 'demo'].map((kind) => ({ kind, revision, says: 'applied' }))]) {
+    const report = judge(glider, { candidate, revision });
+    assert.equal(report.applied, false);
+    assert.deepEqual([...new Set(report.conditions.map(({ reason }) => reason))], ['missing-observation']);
+  }
+});
+
+test('a later correction supersedes only the choice it touches', () => {
+  const later = supersede(glider, {
+    by: 'Mara Quill',
+    instruction: 'Actually, sideways can be as strong as you like next to up and down, as long as it is weaker than it was. Give it at least a little.',
+    choices: [{
+      id: 'sideways-weaker-than-vertical', kind: 'change', says: 'The sideways kick is still there.',
+      measure: { path: 'feedback.x', as: 'peak', from: 'sideways', to: 'sideways-end' }, relation: 'above', to: { value: 0 },
+    }],
+  });
+  const untouched = ({ id }) => id !== 'sideways-weaker-than-vertical';
+  assert.deepEqual(later.choices.filter(untouched), glider.choices.filter(untouched));
+  assert.deepEqual(later.superseded.map(({ id, says, supersededBy }) => [id, says, supersededBy]),
+    [['sideways-weaker-than-vertical', 'The sideways kick is weaker than the up and down kick.', 1]]);
+  assert.equal(later.corrections[0].instruction, requestOf('glider').instruction);
+
+  const slightlyWeaker = copy('glider', [KICK, 'const KICK = { x: 0.7, y: 0.6 };']);
+  assert.equal(evaluate(glider, slightlyWeaker).applied, false);
+  assert.equal(evaluate(later, slightlyWeaker).applied, true);
+  assert.throws(() => supersede(glider, { by: 'Mara Quill', instruction: 'Louder.', choices: [{ id: 'sound' }] }), /no choice "sound"/);
+});
+
+const cli = (...args) => spawnSync(process.execPath, [join(here, 'cli.mjs'), ...args], { cwd: temp, encoding: 'utf8' });
+
+test('a fresh process continues after an attempt that was killed, and replays after an unrelated edit', () => {
+  const dir = copy('glider');
+  const file = join(dir, '..', 'record.json');
+  assert.equal(cli('record', join(here, 'glider.request.json'), dir, file).status, 0);
+
+  // The artifact kills the process that replays it, in the middle of the action.
+  edit(dir, WEAKER, [EARN, "process.kill(process.ppid, 'SIGKILL'); process.exit();"]);
+  assert.equal(cli('resume', file, dir).signal, 'SIGKILL');
+  assert.deepEqual(readRecord(file).attempts.map(({ state }) => state), ['started']);
+
+  edit(dir, ["process.kill(process.ppid, 'SIGKILL'); process.exit();", EARN]);
+  const next = cli('resume', file, dir);
+  assert.equal(next.status, 0, next.stderr);
+  const report = JSON.parse(next.stdout);
+  assert.deepEqual(report.attempts.map(({ state }) => state), ['stopped', 'finished']);
+
+  edit(dir, ["glider: '#2f6f8f'", "glider: '#b4552d'"]);
+  const again = cli('resume', file, dir);
+  assert.equal(again.status, 0, again.stderr);
+  const saved = readRecord(file);
+  assert.equal(new Set(saved.attempts.map(({ revision }) => revision)).size, 3);
+
+  const { instruction, choices } = requestOf('glider');
+  const asked = choices.filter(({ kind }) => kind !== 'open').map(({ id, says }) => [id, says]);
+  for (const result of [report, JSON.parse(again.stdout), saved.attempts.at(-1).report]) {
+    assert.deepEqual(result.instructions, [{ by: 'Mara Quill', instruction }]);
+    assert.deepEqual(result.conditions.map(({ id, says }) => [id, says]), asked);
+    assert.deepEqual(result.open.map(({ id }) => id), ['look']);
+  }
+});
+
+test('a saved report that says applied is not believed', () => {
+  const dir = copy('glider');
+  const file = join(dir, '..', 'record.json');
+  writeRecord(file, { ...glider, attempts: [{ state: 'finished', revision: revisionOf(dir), report: { applied: true } }] });
+  const result = cli('resume', file, dir);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(JSON.parse(result.stdout).applied, false);
+});
+
+const SLIDE = 'const SLIDE_MS = 600;';
+const QUICKER = [SLIDE, 'const SLIDE_MS = 200;'];
+
+test('the same check judges a shorter transition: it fails before the correction and passes after', () => {
+  assert.deepEqual(problems(evaluate(packing, copy('packing-list'))), { 'slide-shorter': 'unchanged' });
+  const report = evaluate(packing, copy('packing-list', QUICKER));
+  assert.equal(report.applied, true);
+  assert.deepEqual(report.conditions[0].measured, { candidate: 200, baseline: 600 });
+});
+
+test('a shorter transition cannot hide a lost item, ignored reduced motion or a removed slide', () => {
+  const cases = [
+    [[['state.bag += 1;', 'state.bag += 1; state.completed = [];']], { 'completed-items': 'broken-preserved' }],
+    [[['if (!state.reducedMotion) slideStart = t;', 'slideStart = t;']], { 'reduced-motion': 'broken-preserved' }],
+  ];
+  for (const [edits, expected] of cases) {
+    assert.deepEqual(problems(evaluate(packing, copy('packing-list', QUICKER, ...edits))), expected);
+  }
+  assert.deepEqual(problems(evaluate(packing, copy('packing-list', [SLIDE, 'const SLIDE_MS = 0;']))), { 'still-slides': 'relation-not-met' });
+});
+
+test('a preference is reported beside the measurements and never changes a verdict', () => {
+  const dir = copy('packing-list', QUICKER);
+  const report = evaluate(packing, dir);
+  assert.deepEqual(report.preferences, requestOf('packing-list').preferences);
+  const disliked = { ...packing, preferences: [{ by: 'Teo Marsh', says: 'I do not like it.' }] };
+  assert.deepEqual(evaluate(disliked, dir).conditions, report.conditions);
+});
