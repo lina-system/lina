@@ -331,8 +331,12 @@ impl Ledger {
             .open(&self.path)
             .map_err(OwnerError::Ledger)?;
         file.lock().map_err(OwnerError::Ledger)?;
-        file.write_all(&line).map_err(OwnerError::Ledger)?;
-        file.sync_all().map_err(OwnerError::Ledger)?;
+        let len = file.metadata().map_err(OwnerError::Ledger)?.len();
+        if let Err(err) = file.write_all(&line).and_then(|()| file.sync_all()) {
+            // Half a line, as a full disk leaves it, would make the whole ledger unreadable.
+            file.set_len(len).map_err(OwnerError::Ledger)?;
+            return Err(OwnerError::Ledger(err));
+        }
         sync_dir(parent).map_err(OwnerError::Ledger)?;
         let _ = file.unlock();
         Ok(())
@@ -362,10 +366,7 @@ impl Ledger {
                 out.push(b'\n');
             }
         }
-        file.seek(SeekFrom::Start(0))?;
-        file.set_len(0)?;
-        file.write_all(&out)?;
-        file.sync_all()?;
+        rewrite_or_restore(&mut file, &text, &out)?;
         let _ = file.unlock();
         Ok(())
     }
@@ -453,13 +454,26 @@ impl Ledger {
                 out.push(b'\n');
             }
         }
-        file.seek(SeekFrom::Start(0))?;
-        file.set_len(0)?;
-        file.write_all(&out)?;
-        file.sync_all()?;
+        rewrite_or_restore(&mut file, &text, &out)?;
         let _ = file.unlock();
         Ok(())
     }
+}
+
+/// Replaces the ledger's text, putting `old` back when the disk does not take `new` in full.
+fn rewrite_or_restore(file: &mut File, old: &str, new: &[u8]) -> io::Result<()> {
+    let mut put = |bytes: &[u8]| {
+        file.seek(SeekFrom::Start(0))?;
+        file.set_len(0)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    };
+    let Err(err) = put(new) else {
+        return Ok(());
+    };
+    put(old.as_bytes())
+        .map_err(|undo| io::Error::other(format!("{err}; ledger not restored: {undo}")))?;
+    Err(err)
 }
 
 /// The run folders this process is creating or removing. A second node process on the same node folder would take these
@@ -2361,6 +2375,47 @@ pub(crate) mod tests {
         assert!(!root.exists());
         // An entry that stays would keep the ended run's place on the node.
         assert!(Ledger::in_folder(node).read_all().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_write_the_disk_refuses_leaves_the_ledger_as_it_was() {
+        const FOLDER: &str = "LINA_TEST_FULL_LEDGER";
+        let Some(folder) = env::var_os(FOLDER) else {
+            // The file size limit stands in for a full disk. It holds for a whole process, so a child takes it.
+            let folder = env::temp_dir().join(format!("lina-owner-full-{}", Uuid::new_v4()));
+            let child = Command::new("/bin/sh")
+                .args(["-c", r#"trap "" XFSZ; ulimit -f 8; exec "$0" "$@""#])
+                .arg(env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("owner::tests::a_write_the_disk_refuses_leaves_the_ledger_as_it_was")
+                .env(FOLDER, &folder)
+                .output()
+                .unwrap();
+            let _ = fs::remove_dir_all(&folder);
+            assert!(
+                child.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&child.stdout),
+                String::from_utf8_lossy(&child.stderr)
+            );
+            return;
+        };
+        let ledger = Ledger::in_folder(Path::new(&folder));
+        let owner = test_owner();
+        let mut recorded = 0;
+        while ledger.record(ObjectKind::Volume, "scratch", &owner).is_ok() {
+            recorded += 1;
+        }
+        assert!(recorded > 0);
+        let before = ledger.read_all().expect("ledger after a refused append");
+        assert_eq!(before.len(), recorded);
+        let grow = |entry: &mut LedgerEntry| {
+            entry.cleanup_error = Some("no space left on device".repeat(4));
+            true
+        };
+        ledger.mutate_entries(grow).unwrap_err();
+        let after = ledger.read_all().expect("ledger after a refused rewrite");
+        assert_eq!(after, before);
     }
 
     fn strs(items: &[&str]) -> Vec<String> {
