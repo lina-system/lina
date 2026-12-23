@@ -43,6 +43,12 @@ async fn gone_from_calls(db: &Database, req: &Request, words: &str) {
     lacks! { &sent.join("\n"); words };
 }
 
+/// The arguments of a call as the store holds them.
+async fn stored_args(db: &Database, id: &str) -> Value {
+    let args: String = db_one(db, &format!("SELECT c #>> '{{function,arguments}}' FROM talk.messages, jsonb_array_elements(tool_calls) AS c WHERE c ->> 'id' = '{id}'")).await;
+    serde_json::from_str(&args).unwrap()
+}
+
 /// The two forgets, by the words of the line or of the person's message.
 const LINE: &str = "SELECT f.outcome FROM memory.lines AS l, memory.forget_line(l.line_id, $1, 'owner', NULL) AS f WHERE l.text = $2";
 const MESSAGE: &str = "SELECT f.outcome FROM talk.messages AS m, talk.forget_message(m.uid, $1, 'owner') AS f WHERE m.speaker = 'owner' AND strpos(m.content, $2) > 0";
@@ -423,6 +429,7 @@ async fn a_call_that_kept_a_line_from_an_older_message_stays_when_a_newer_one_is
     let (args, result) = pair(next, "call_keep");
     assert_eq!(args, json!({"text": KEPT}));
     has! { &result; "\"kept\"" };
+    assert_eq!(stored_args(&db, "call_keep").await, json!({"text": KEPT}));
     emptied(next, "call_refused");
 }
 
