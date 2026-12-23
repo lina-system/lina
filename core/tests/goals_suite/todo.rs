@@ -7,9 +7,10 @@ use uuid::Uuid;
 
 use crate::magpie::Magpie;
 use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS};
+use crate::support::Database;
 use crate::{
     api_get, api_json, close_todo, db_init, events_after, new_task, new_todo, open_goal, open_todo,
-    plan, start_gated, store,
+    owner, plan, start_gated, store,
 };
 
 async fn detail(s: &Store, id: Uuid) -> Vec<String> {
@@ -457,4 +458,262 @@ async fn expired_approval_from_an_open_view_cannot_authorize_work() {
     .await;
     assert_eq!(status, 409);
     assert_eq!(todo_row(&s, todo).await.1, None);
+}
+
+const OAK_OR_PINE: [&str; 2] = ["Oak", "Pine"];
+
+async fn wood(s: &Store, goal: Option<cg::GoalId>, what: &str, key: Option<&str>) -> TodoId {
+    let options = OAK_OR_PINE.map(str::to_owned);
+    let asked = NewTodo {
+        why: "The cut waits on it.",
+        recommend: "Oak",
+        options: &options,
+        once_key: key,
+        opened_by: OpenedBy::Agent,
+        ..new_todo(goal, None, what)
+    };
+    open_todo(s, "alpha", asked).await.unwrap()
+}
+async fn set_hold(s: &Store, todo: TodoId, hold: bool) -> cg::HoldSet {
+    s.scoped(&AgentId::new("alpha"), async |tx| {
+        cg::todo_hold(tx, todo, hold).await
+    })
+    .await
+    .unwrap()
+}
+async fn post_hold(core: &Core, id: Uuid, from: Option<&str>, body: Value) -> (u16, Value) {
+    let path = format!("/goals/items/{id}/hold");
+    api_json(core, Method::POST, &path, from, Some(&body)).await
+}
+
+#[tokio::test]
+async fn no_clock_message_or_restart_ends_a_hold_and_lifting_it_starts_the_wait_again() {
+    let db = db_init("hold_clock", &["alpha"]);
+    let s = store(&db, 1).await;
+    let todo = wood(&s, None, "Which wood?", None).await;
+    let other = wood(&s, None, "Which finish?", None).await;
+    let due = std::time::SystemTime::now() + std::time::Duration::from_secs(300);
+    let later = |hours: u64| {
+        chrono::DateTime::<chrono::Utc>::from(due + std::time::Duration::from_secs(hours * 3600))
+    };
+    for t in [todo, other] {
+        sh! { &s, |tx| cg::todo_wait(tx, t, due).await };
+    }
+    eq! { set_hold(&s, todo, true).await, cg::HoldSet::Changed(None) };
+    eq! { set_hold(&s, todo, true).await, cg::HoldSet::Unchanged };
+    let open = ("open".to_owned(), None, None);
+
+    cg::go_ahead(&s, later(0)).await;
+    eq! { todo_row(&s, other).await, ("done".into(), Some("Oak".into()), Some("core".into())), "the one without a hold" };
+    eq! { todo_row(&s, todo).await, open, "five minutes ended the hold" };
+    // The next message, had it read the card before the hold was there.
+    eq! { sh! { &s, |tx| cg::todo_default(tx, todo, cg::Ending::Heard).await }, None };
+    let again = store(&db, 1).await;
+    cg::go_ahead(&again, later(24)).await;
+    eq! { todo_row(&again, todo).await, open, "a restart and a day ended the hold" };
+    // No writer gives a question on hold a time.
+    sh! { &s, |tx| cg::todo_wait(tx, todo, due).await };
+    let refused = s
+        .shared(async |tx| {
+            let sql = "UPDATE goals.todos SET auto_at = now() WHERE todo_id = $1";
+            Ok(tx.execute(sql, &[&todo.0]).await?)
+        })
+        .await;
+    ok! { refused.is_err(), "the store took a time on a question on hold" };
+
+    eq! { set_hold(&s, todo, false).await, cg::HoldSet::Changed(None) };
+    cg::go_ahead(&s, later(24)).await;
+    eq! { todo_row(&s, todo).await, ("done".into(), Some("Oak".into()), Some("core".into())) };
+}
+
+#[tokio::test]
+async fn a_hold_makes_a_goal_wait_again_and_the_rest_as_recommended_leaves_it() {
+    let db = db_init("hold_goal", &["alpha"]);
+    let s = store(&db, 1).await;
+    let goal = open_goal(&s, "alpha", "Build the table", None).await;
+    let held = wood(&s, Some(goal), "Which wood?", None).await;
+    let other = wood(&s, Some(goal), "Which legs?", None).await;
+    for (todo, what) in [(held, "Which wood?"), (other, "Which legs?")] {
+        sh! { &s, |tx| cg::went_ahead(tx, goal, todo, what, "Oak").await };
+    }
+    let reading = async || sh! { &s, |tx| cg::stand(tx, goal).await }.unwrap().reading;
+    ok! { reading().await == cg::Reading::Running };
+    eq! { set_hold(&s, held, true).await, cg::HoldSet::Changed(Some(goal)) };
+    ok! { reading().await == cg::Reading::Waiting, "the goal goes on with a question on hold" };
+    eq! { set_hold(&s, held, false).await, cg::HoldSet::Changed(Some(goal)) };
+    ok! { reading().await == cg::Reading::Running, "the goal still waits once the hold is lifted" };
+
+    set_hold(&s, held, true).await;
+    let ended = sh! { &s, |tx| cg::todo_answer(tx, other, cg::Answer::Rest).await };
+    eq! { ended, cg::Answered::Ended(vec![other]) };
+    eq! { todo_row(&s, held).await.0, "open" };
+    let own = sh! { &s, |tx| cg::todo_answer(tx, held, cg::Answer::Option("Pine")).await };
+    eq! { own, cg::Answered::Ended(vec![held]) };
+    // Opened again after its answer, it is no longer on hold.
+    sh! { &s, |tx| cg::todo_reopen(tx, held).await };
+    let on_hold: bool =
+        q1! { &s, "SELECT on_hold_since IS NOT NULL FROM goals.todos WHERE todo_id = $1", held.0 };
+    ok! { !on_hold };
+}
+
+#[tokio::test]
+async fn only_an_owner_device_holds_and_only_a_question_that_goes_ahead_by_itself() {
+    let db = db_init("hold_refused", &["alpha"]);
+    let (s, magpie) = (store(&db, 1).await, Magpie::start(Vec::new()));
+    let conversation = Uuid::new_v4();
+    let ask = wood(
+        &s,
+        None,
+        "Which wood?",
+        Some(&format!("question:{conversation}:clarify:0a")),
+    )
+    .await;
+    let card = wood(
+        &s,
+        None,
+        "Push by force?",
+        Some(&format!("question:{conversation}:approval:0b")),
+    )
+    .await;
+    let free_key = format!("question:{}:clarify:0c", Uuid::new_v4());
+    let free = wood(&s, None, "Which finish?", Some(&free_key)).await;
+    let plain = open_key(&s, "Buy stamps", None, None).await;
+    let judged = wood(&s, None, "Pay the deposit?", None).await;
+    let judge = "UPDATE goals.todos SET judgement = true, recommend = '' WHERE todo_id = $1";
+    ex! { &s, judge, judged.0 };
+    let ended = wood(&s, None, "Which legs?", None).await;
+    ok! { close_todo(&s, ended, Some("Pine"), EndedBy::Person).await };
+
+    let (core, _) = start_gated(&db, &magpie, "hold-refused");
+    let before = cursor(&s).await;
+    for from in [Some(OTHER_ADDRESS), None] {
+        let (st, body) = post_hold(&core, ask.0, from, json!({"hold": true})).await;
+        eq! { (st, &body["error"]["code"]), (403, &json!("not_owner_device")), "{body}" };
+    }
+    for todo in [card, plain, judged, ended] {
+        let (st, body) = post_hold(&core, todo.0, Some(OWNER_ADDRESS), json!({"hold": true})).await;
+        eq! { (st, &body["error"]["code"]), (409, &json!("not_holdable")), "{body}" };
+    }
+    let (st, body) = post_hold(&core, ask.0, Some(OWNER_ADDRESS), json!({"hold": "yes"})).await;
+    eq! { (st, &body["error"]["code"]), (400, &json!("invalid_hold")), "{body}" };
+    let owner = Some(OWNER_ADDRESS);
+    let (st, _) = post_hold(&core, Uuid::nil(), owner, json!({"hold": true})).await;
+    eq! { st, 404 };
+    ok! { events_after(&s, before).await.is_empty(), "a refused hold changed something" };
+
+    let (st, item) = post_hold(&core, ask.0, owner, json!({"hold": true})).await;
+    eq! { (st, &item["todo"]["on_hold"]), (200, &json!(true)), "{item}" };
+    eq! { events_after(&s, before).await, vec![("goals".to_owned(), "todo".to_owned(), ask.0.to_string())] };
+
+    for from in [Some(OTHER_ADDRESS), None] {
+        let (st, body) = post_hold(&core, ask.0, from, json!({"hold": false})).await;
+        eq! { (st, &body["error"]["code"]), (403, &json!("not_owner_device")), "{body}" };
+    }
+    // A core with no owner set has no owner device, so nobody sets or lifts a hold there.
+    drop(core);
+    let core = Core::start(&db, &magpie);
+    for (todo, hold) in [(ask, false), (free, true)] {
+        let (st, body) = post_hold(&core, todo.0, owner, json!({"hold": hold})).await;
+        eq! { (st, &body["error"]["code"]), (403, &json!("not_owner_device")), "{body}" };
+    }
+    let sql = "SELECT array_agg(on_hold_since IS NOT NULL ORDER BY what) FROM goals.todos WHERE todo_id = ANY($1)";
+    let on_hold: Vec<bool> = q1! { &s, sql, vec![ask.0, free.0] };
+    eq! { on_hold, [false, true] };
+}
+
+/// Writes on the goal what an accepted hand-over to beta does, and gives beta's conversation for it. Its questions stay
+/// with the agent that asked them.
+async fn hand_to_beta(db: &Database, s: &Store, goal: cg::GoalId) -> Uuid {
+    let opened = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES (gen_random_uuid(), 'beta', 'goal', 'You are a LINA agent.') RETURNING conversation_id";
+    let conversation: Uuid = sc! { s, "beta", |tx| Ok(tx.query_one(opened, &[]).await?.get(0)) };
+    let handed = "UPDATE goals.goals SET agent = 'beta', conversation_id = $2 WHERE goal_id = $1";
+    let writer = owner(db).await;
+    let moved = writer.execute(handed, &[&goal.0, &conversation]).await;
+    eq! { moved.unwrap(), 1 };
+    conversation
+}
+/// How many messages of beta's `conversation` say `words`.
+async fn told_beta(s: &Store, conversation: Uuid, words: &str) -> i64 {
+    let told =
+        "SELECT count(*) FROM talk.messages WHERE conversation_id = $1 AND strpos(content, $2) > 0";
+    let place = conversation.to_string();
+    sc! { s, "beta", |tx| Ok(tx.query_one(told, &[&place, &words]).await?.get(0)) }
+}
+/// The wait of `todo` is over: the clock ends it once and tells beta once, and its next pass does nothing.
+async fn goes_ahead_once_with_beta(s: &Store, todo: TodoId, conversation: Uuid) {
+    let at = std::time::SystemTime::now();
+    ex! { s, "UPDATE goals.todos SET auto_at = $2 WHERE todo_id = $1", todo.0, at };
+    for (pass, turns) in [("first", 1), ("second", 0)] {
+        let went = cg::go_ahead(s, at.into()).await;
+        eq! { went.len(), turns, "turns of the {pass} pass after a hand-over" };
+        eq! { todo_row(s, todo).await, ("done".into(), Some("Oak".into()), Some("core".into())) };
+        eq! { told_beta(s, conversation, "Why you are woken: Nobody answered").await, 1 };
+    }
+}
+
+#[tokio::test]
+async fn a_question_whose_goal_changed_hands_goes_ahead_once_and_tells_the_new_agent() {
+    let db = db_init("wait_handed_over", &["alpha", "beta"]);
+    let s = store(&db, 1).await;
+    let goal = open_goal(&s, "alpha", "Build the table", None).await;
+    let todo = wood(&s, Some(goal), "Which wood?", None).await;
+    let conversation = hand_to_beta(&db, &s, goal).await;
+    goes_ahead_once_with_beta(&s, todo, conversation).await;
+}
+
+#[tokio::test]
+async fn a_card_opened_on_hold_and_lifted_after_a_hand_over_goes_ahead_once() {
+    let db = db_init("hold_lifted_over", &["alpha", "beta"]);
+    let s = store(&db, 1).await;
+    let goal = open_goal(&s, "alpha", "Build the table", None).await;
+    let other = open_goal(&s, "alpha", "Build the shelf", None).await;
+    let first = wood(&s, Some(other), "Which wood?", None).await;
+    sh! { &s, |tx| cg::went_ahead(tx, other, first, "Which wood?", "Oak").await };
+    eq! { set_hold(&s, first, true).await, cg::HoldSet::Changed(Some(other)) };
+    let options = OAK_OR_PINE.map(str::to_owned);
+    let asked = NewTodo {
+        why: "The cut waits on it.",
+        recommend: "Oak",
+        options: &options,
+        opened_by: OpenedBy::Agent,
+        ..new_todo(Some(goal), None, "Which wood for the table?")
+    };
+    let opened = sh! { &s, |tx| cg::todo_same(tx, &AgentId::new("alpha"), first, asked).await };
+    let cg::Same::Opened(todo) = opened else {
+        panic!("{opened:?}")
+    };
+    let conversation = hand_to_beta(&db, &s, goal).await;
+    // It never went ahead, so lifting its hold starts the wait and tells nobody yet.
+    eq! { set_hold(&s, todo, false).await, cg::HoldSet::Changed(None) };
+    goes_ahead_once_with_beta(&s, todo, conversation).await;
+}
+
+#[tokio::test]
+async fn a_hold_set_or_lifted_after_a_hand_over_tells_the_goals_new_agent() {
+    let db = db_init("hold_handed_over", &["alpha", "beta"]);
+    let (s, magpie) = (store(&db, 1).await, Magpie::start(Vec::new()));
+    let goal = open_goal(&s, "alpha", "Build the table", None).await;
+    let todo = wood(&s, Some(goal), "Which wood?", None).await;
+    sh! { &s, |tx| cg::went_ahead(tx, goal, todo, "Which wood?", "Oak").await };
+    let conversation = hand_to_beta(&db, &s, goal).await;
+
+    let (core, _) = start_gated(&db, &magpie, "hold-handed-over");
+    for (hold, words) in [
+        (
+            true,
+            "Why you are woken: The person put \"Which wood?\" on hold.",
+        ),
+        (
+            false,
+            "Why you are woken: The person lifted the hold on \"Which wood?\"",
+        ),
+    ] {
+        let body = json!({"hold": hold});
+        let (st, item) = post_hold(&core, todo.0, Some(OWNER_ADDRESS), body).await;
+        eq! { st, 200, "{item}" };
+        eq! { item["todo"]["on_hold"] == true, hold, "{item}" };
+        let turns = told_beta(&s, conversation, words).await;
+        eq! { turns, 1, "the new agent's session was not told: {words}" };
+    }
 }

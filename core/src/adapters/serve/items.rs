@@ -26,9 +26,9 @@ use super::{
 };
 use crate::{
     goals::{
-        self, Answer, Answered, AreaSet, Filter, GoalId, GoalTitle, Item, Marked, Moved, Needs,
-        NewTask, NewTodo, OpenedBy, Renamed, Reopened, RunId, StandaloneShellRun, TaskId, TaskKind,
-        TaskNeeds, TodoId, TodosChecked, Undone, drive,
+        self, Answer, Answered, AreaSet, Filter, GoalId, GoalTitle, HoldSet, Item, Marked, Moved,
+        Needs, NewTask, NewTodo, OpenedBy, Renamed, Reopened, RunId, StandaloneShellRun, TaskId,
+        TaskKind, TaskNeeds, TodoId, TodosChecked, Undone, drive,
         handoff::{self, Handed},
         node_tools,
     },
@@ -75,6 +75,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/goals/items/{id}", get(one))
         .route("/goals/items/{id}/budget", post(budget))
         .route("/goals/items/{id}/answer", post(answer))
+        .route("/goals/items/{id}/hold", post(hold))
         .route("/goals/items/{id}/done", post(done))
         .route("/goals/items/{id}/title", post(title))
         .route("/goals/items/{id}/area", post(area))
@@ -672,6 +673,55 @@ async fn check(State(app): AppState, body: Bytes) -> JsonRes {
         })
         .await??;
     Ok(Json(json!({"items": items})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HoldBody {
+    hold: bool,
+}
+
+/// The person puts an open question on hold, or lifts the hold (lina#607).
+async fn hold(
+    State(app): AppState,
+    _device: Device,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> JsonRes<Item> {
+    let todo = TodoId(parse_uuid(&id, || unknown("to-do"))?);
+    let HoldBody { hold } = serde_json::from_slice(&body)
+        .map_err(|_| Refusal::bad_request("invalid_hold", "the body holds hold: true or false"))?;
+    let keeper = app
+        .shared(async |tx| goals::todo_keeper(tx, todo).await)
+        .await?
+        .ok_or_else(|| unknown("to-do"))?;
+    let mut waiting = app.waiting.lock().await;
+    let (mut item, turn) = app
+        .scoped(&keeper, async |tx| {
+            let ahead = match goals::todo_hold(tx, todo, hold).await? {
+                HoldSet::Changed(goal) => goal,
+                HoldSet::Unchanged => None,
+                HoldSet::Unknown => return Ok(Err(unknown("to-do"))),
+                HoldSet::Refused => {
+                    return Ok(Err(Refusal::conflict(
+                        "not_holdable",
+                        "only an open question that goes ahead by itself is put on hold",
+                    )));
+                }
+            };
+            let turn = match ahead {
+                Some(goal) => drive::hold_told(tx, todo, goal, hold).await?,
+                None => None,
+            };
+            Ok(Ok((load_item(tx, todo.0, app.hold).await?, turn)))
+        })
+        .await??;
+    if let Some(turn) = turn {
+        talk::push_quiet(&app, &mut waiting, turn);
+    }
+    drop(waiting);
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
+    Ok(Json(item))
 }
 
 async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {

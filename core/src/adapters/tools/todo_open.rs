@@ -25,8 +25,12 @@ const BUDGET: usize = 1_000;
 /// The result of a decision the person already answered (lina#766).
 const ANSWERED_BEFORE: &str =
     "The person already answered this decision, and no to-do was opened: go on with their answer.";
-const KEPT_ASK: &str =
-    "SELECT coalesce(recommend, ''), judgement, what FROM goals.todos WHERE todo_id = $1";
+/// The result for a question on hold (lina#607): one asked again, which does not notify the person, or a new card for the
+/// same decision, which notifies them once like any new card.
+const ON_HOLD: &str = "The person put this question on hold: do not go on with your recommendation. Wait until they answer or \
+lift the hold.";
+const KEPT_ASK: &str = "SELECT coalesce(recommend, ''), judgement, what, on_hold_since IS NOT NULL
+    FROM goals.todos WHERE todo_id = $1";
 const KEPT: &str = "SELECT state FROM goals.goals WHERE goal_id = $1 AND agent = $2";
 
 #[derive(Deserialize)]
@@ -313,15 +317,12 @@ async fn open(
     // Outside the gate a question goes ahead on its recommendation (lina#112): at once in a goal's session, which
     // stays open for the person, and from a conversation when nobody answers before the wait is over.
     // A judgement waits for the person's own answer (lina#114).
-    // A card asked again keeps its recommendation, judgement and title (crate::goals::todo_same), and goes on with those.
-    let (kept, judgement, what): (String, bool, String) = match again {
-        true => {
-            let row = tx.query_one(KEPT_ASK, &[&todo.0]).await?;
-            (row.get(0), row.get(1), row.get(2))
-        }
-        false => (new.recommend.to_owned(), args.judgement, args.what.clone()),
-    };
-    let go_on_with = (!kept.is_empty() && !judgement).then_some(kept.as_str());
+    // The stored card decides: one asked again keeps its recommendation, judgement and title (crate::goals::todo_same),
+    // and a new one for a decision on hold is on hold too (lina#607).
+    let row = tx.query_one(KEPT_ASK, &[&todo.0]).await?;
+    let (kept, judgement, what, on_hold): (String, bool, String, bool) =
+        (row.get(0), row.get(1), row.get(2), row.get(3));
+    let go_on_with = (!kept.is_empty() && !judgement && !on_hold).then_some(kept.as_str());
     if let Some(recommend) = go_on_with {
         match &conv_goal {
             Some(g) => goals::went_ahead(tx, g.id, todo, &what, recommend).await?,
@@ -337,6 +338,9 @@ async fn open(
     };
     if let (Some(_), Some(recommend)) = (&conv_goal, go_on_with) {
         out["go_on_with"] = json!(recommend);
+    }
+    if on_hold {
+        out["on_hold"] = json!(ON_HOLD);
     }
     Ok(out)
 }

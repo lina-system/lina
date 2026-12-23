@@ -662,17 +662,22 @@ async fn went_on(
     let Some(told) = goals::todo_went(tx, todo).await? else {
         return Ok(None);
     };
-    let Some(row) = talk::agent(tx, &told.keeper).await? else {
-        return Ok(None);
-    };
     let words = format!(
         "Nobody answered \"{}\" in time, so it goes ahead with your recommendation: {}. Act on it. An answer the \
          person gives later corrects it.",
         told.what, told.answer
     );
-    let native = Some(json!({"answers": todo.0}));
-    if let Some(Some(Key::Question { conversation, .. })) = told.once_key.as_deref().map(Key::parse)
+    let key = told.once_key.as_deref().and_then(Key::parse);
+    if let Some(goal) = goal
+        && !matches!(key, Some(Key::Question { .. }))
     {
+        return tell_goal(tx, goal, &words).await;
+    }
+    let Some(row) = talk::agent(tx, &told.keeper).await? else {
+        return Ok(None);
+    };
+    let native = Some(json!({"answers": todo.0}));
+    if let Some(Key::Question { conversation, .. }) = key {
         let turn = talk::queue(
             tx,
             &told.keeper,
@@ -683,14 +688,6 @@ async fn went_on(
             native,
         );
         return Ok(Some(turn.await?));
-    }
-    if let Some(goal) = goal {
-        return match session::of_goal(tx, goal).await? {
-            Some(g) if g.state == "open" => {
-                Ok(Some(session::admit_wake(tx, &g, &row, &words).await?))
-            }
-            _ => Ok(None),
-        };
     }
     let chat = talk::app_conversation(tx, &told.keeper, &row).await?;
     Ok(Some(
@@ -705,6 +702,55 @@ async fn went_on(
         )
         .await?,
     ))
+}
+
+/// The turn that tells the session of `goal`, which works on the recommendation of `todo`, that the person put the
+/// question on hold or lifted the hold (lina#607).
+pub(crate) async fn hold_told(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    goal: GoalId,
+    hold: bool,
+) -> Result<Option<Turn>, StoreError> {
+    let Some(told) = goals::todo_went(tx, todo).await? else {
+        return Ok(None);
+    };
+    let words = if hold {
+        format!(
+            "The person put \"{}\" on hold. Stop going on with your recommendation: start nothing that depends on it \
+             until they answer or lift the hold. Go on with the rest.",
+            told.what
+        )
+    } else {
+        format!(
+            "The person lifted the hold on \"{}\" without an answer, so it goes ahead with your recommendation again. \
+             An answer they give later corrects it.",
+            told.what
+        )
+    };
+    tell_goal(tx, goal, &words).await
+}
+
+/// The turn that tells the session of `goal` why it is woken, while the goal is open. It is a turn of the goal's present
+/// agent, so it is written in that agent's scope: the goal may have changed hands since a question's keeper asked.
+async fn tell_goal(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    words: &str,
+) -> Result<Option<Turn>, StoreError> {
+    let Some(goal) = session::of_goal(tx, goal)
+        .await?
+        .filter(|g| g.state == "open")
+    else {
+        return Ok(None);
+    };
+    store::within(tx, &goal.agent, async || {
+        let Some(row) = talk::agent(tx, &goal.agent).await? else {
+            return Ok(None);
+        };
+        Ok(Some(session::admit_wake(tx, &goal, &row, words).await?))
+    })
+    .await
 }
 
 async fn enter_due_checks(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
