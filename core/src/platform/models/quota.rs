@@ -136,8 +136,9 @@ fn rises(samples: &[Sample]) -> Vec<f64> {
 }
 
 /// Whether the window was reset between the reading at `at`, which named the reset `old`, and this sample, which names
-/// `new`. A reset always gives the window a later reset time, so one that stays is a correction, or a kept reading from
-/// before the reset that came without its time. A later time shows a reset in two cases:
+/// `new`. A time that stays is taken for a correction, or a kept reading from before the reset that came without its time,
+/// so a refill that keeps the time is missed. A later time counts as a reset in two cases, also when it is only the next
+/// step of a window that refills bit by bit, which the gateway does not mark:
 /// - The old time had passed at this reading: the window was reset as planned.
 /// - It had not, but the time moved ahead by more than the time between the readings, and less is used: the provider
 ///   reset the window early. A sliding window, whose reset is always the same time away, moves only as fast as the clock.
