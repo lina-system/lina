@@ -13,10 +13,10 @@ assert.doesNotMatch(styles, /url\s*\(/i, 'Use approved item images instead of CS
 for (const [, name] of styles.matchAll(/--([\w-]+)\s*:/g))
   assert(!shared.has(name), 'Prototype overrides shared token --' + name)
 
-function load(phone) {
+function load(phone, search = '') {
   const context = createContext({
     URLSearchParams,
-    location: { search: '' },
+    location: { search },
     matchMedia: () => ({ matches: phone }),
     document: {
       addEventListener() {},
@@ -208,6 +208,16 @@ for (const phone of [false, true]) {
     }
   }
   assert(total <= 5, 'Too many conversation buttons: ' + total)
+  for (const [search, banner] of [
+    ['', null],
+    ['?disconnected', '실시간 연결을 다시 잇는 중'],
+    ['?disconnected=offline', '연결 끊김'],
+  ]) {
+    const html = load(phone, search)(`screen(parse('todo'))`)
+    check('todo', html)
+    const shown = html.match(/class="connection-banner[^"]*">[^]*?<b>(.*?)<\/b><small>마지막 갱신 \d\d:\d\d<\/small>[^]*?<form/)
+    assert.equal(shown?.[1] ?? null, banner, 'todo' + search + ' banner')
+  }
   for (const i of [0, 1, 2])
     check(
       'scenario/studio',
