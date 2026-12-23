@@ -632,16 +632,16 @@ impl Runner {
 
     /// Runs a probe beside the runs: it takes no slot and touches no `held`, so it never delays a run.
     fn run_probe(&self, given: Probe) {
-        let pinned: Vec<(String, Option<PathBuf>)> = given
+        let pinned: Vec<probe::Pinned> = given
             .tools
             .into_iter()
             .map(|name| {
-                let binary = self
+                let found = self
                     .tools
                     .iter()
                     .find(|k| k.tool.name == name)
-                    .map(|k| k.binary.clone());
-                (name, binary)
+                    .map(|k| (k.tool, k.binary.clone()));
+                (name, found)
             })
             .collect();
         let (folder, core, probe) = (self.folder.clone(), Arc::clone(&self.core), given.probe);

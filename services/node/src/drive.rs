@@ -144,6 +144,22 @@ pub fn held_command(
     confinement_command(binary, &writable, outbound_ports)
 }
 
+/// What an external agent keeps of the node's own environment: where programs are, the language and the time zone. The
+/// node adds what it hands the run after this. Any other variable of the machine user may be a credential or lead to
+/// one (`SSH_AUTH_SOCK`, `GH_TOKEN`), so it stays out unless it is named here (lina#2037).
+const AGENT_ENV: [&str; 5] = ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"];
+
+/// Starts the environment of an external agent, run or check, from [`AGENT_ENV`] and its private `home`. It drops every
+/// variable set on `command` before it.
+pub fn agent_env(command: &mut Command, home: &Path) {
+    command.env_clear().env("HOME", home);
+    command.envs(
+        AGENT_ENV
+            .iter()
+            .filter_map(|name| Some((name, env::var_os(name)?))),
+    );
+}
+
 /// The path the person allowed (lina#403), held as it stands: the node makes nothing for it, and a path that is not
 /// there or that a link leads elsewhere is not the one the card named.
 fn allowed_target(path: &Path) -> io::Result<PathBuf> {
@@ -999,7 +1015,10 @@ async fn observed(
     let tool_version = match given.pinned.as_ref() {
         Some(pin) => pin.tool_version.clone(),
         None if tool.name != ENGINE && mounted => {
-            crate::upkeep::version(tool.name, program, None).await.ok()
+            let home = (tool.kind == Kind::Agent).then(|| agent_home(temp));
+            crate::upkeep::version(tool, program, home.as_deref())
+                .await
+                .ok()
         }
         None => None,
     };
@@ -1088,6 +1107,11 @@ impl Routed {
             None => args,
         }
     }
+}
+
+/// The private home of an external agent on the machine itself, in the run's own temp folder.
+fn agent_home(run_tmp: &Path) -> PathBuf {
+    run_tmp.join("home")
 }
 
 /// Writes the tool's home files into its private `home` (lina#1826), with the run's relay and model put in, so it reads
@@ -1456,6 +1480,11 @@ async fn start(
             outbound_port: Some(outbound_port),
         };
         let mut command = mac_slot.start_command(&spec);
+        if tool.kind == Kind::Agent {
+            // The launcher may hand its own environment on: `sudo` keeps SSH_AUTH_SOCK.
+            // The run's secrets are handed as it is spawned.
+            agent_env(&mut command, &run_home);
+        }
         command.process_group(0).stdin(stdin);
         (command, None, Some(mac_slot))
     } else {
@@ -1478,6 +1507,12 @@ async fn start(
             allowed,
             &[outbound_port, dirs.ledger.port()],
         )?;
+        if tool.kind == Kind::Agent {
+            let home = agent_home(&run_temp.tmp);
+            fs::create_dir_all(&home)?;
+            seed_home(&home, tool, routed.as_ref())?;
+            agent_env(&mut command, &home);
+        }
         let oci_shims = run_temp.install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())?;
         let base_path = if oci_shims {
             let mut paths = vec![run_temp.bin.clone()];
@@ -1513,11 +1548,6 @@ async fn start(
         command.envs(preview::variables(port, given.run));
         command.envs(dirs.outbound.host_env());
         command.envs(Routed::env(routed.as_ref()));
-        if !tool.home_files.is_empty() {
-            let home = run_temp.tmp.join("home");
-            seed_home(&home, tool, routed.as_ref())?;
-            command.env("HOME", home);
-        }
         (command, None, None)
     };
     let writer_log = folder.log.try_clone()?;

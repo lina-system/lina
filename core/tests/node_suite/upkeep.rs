@@ -257,9 +257,49 @@ async fn setup_agents(
         lina_node::install(&bin, name, script);
     }
     let flags = ["--update-every", "2", "--retry-every", "1"];
-    let runner =
-        Runner::start_with_agents(&h.dir("machine"), &h.core, &token, &bin, &flags, agents);
+    let base = lina_node::base(&h.core);
+    let runner = Runner::start_with_agents(
+        &h.dir("machine"),
+        base,
+        &token,
+        &bin,
+        &flags,
+        agents,
+        &[HOST_CREDENTIAL],
+    );
     (h, id, bin, runner)
+}
+
+/// A variable of the machine user that no external agent may see (lina#2037).
+pub(super) const HOST_CREDENTIAL: (&str, &str) = ("HOST_API_TOKEN", "host-credential-5d2x");
+
+/// An external agent that works only where the machine user's variable is out of its sight.
+pub(super) const CLEAN_ONLY: &str = "#!/bin/sh
+[ -z \"$HOST_API_TOKEN\" ] || { echo 'saw the host credential' >&2; exit 9; }
+[ \"$1\" = --version ] && { echo 'pinned-stand-in 1.0.0'; exit 0; }
+exec /bin/sh -e
+";
+
+/// lina#2037: the proof of an agent and the owner's probe of its node see no more of the machine user's environment than its runs do.
+#[tokio::test]
+async fn an_agents_proof_and_a_probe_see_no_variable_of_the_machine_user() {
+    let (h, machine, _, _runner) = setup_agents(
+        "agent_clean_proof",
+        "clean",
+        &[("lina-pinned-stand-in", CLEAN_ONLY)],
+        &["pinned-stand-in"],
+    )
+    .await;
+    eventually("the agent was not proven", async || {
+        tools_map(&h.store, machine)
+            .await
+            .get("pinned-stand-in")
+            .map(|_| ())
+    })
+    .await;
+    let line = h.db.lina_core(&["node", "probe", "clean"]);
+    let probed: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(probed["result"], "passed", "{probed}");
 }
 
 /// lina#1824: a node whose owner did not enable an agent never runs or offers it, even with its binary on PATH,
