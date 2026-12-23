@@ -1365,6 +1365,72 @@ async fn a_task_rebound_by_another_agent_leaves_the_private_milestone() {
 }
 
 #[tokio::test]
+async fn a_bind_during_a_correction_waits_and_uses_the_new_claim() {
+    let db = db_init("deadline_bind_order", &["alpha"]);
+    let s = store(&db, 4).await;
+    let goal = open_goal(&s, "alpha", "Album release", None).await;
+    let first = Some(MilestoneDue::Date("2030-01-18".into()));
+    let (milestone, _) = seed_milestone(&db, &s, "Original", "final_delivery", first).await;
+    let ids = sc!(&s, "alpha", |tx| {
+        goals::plan_change(tx, goal, &[new_task("Prep final", &[])], &[]).await
+    });
+    let c = owner(&db).await;
+    c.batch_execute("SET lina.agent_id = 'alpha'; BEGIN")
+        .await
+        .unwrap();
+    let corrected: Uuid = c
+        .query_one(
+            "SELECT claim FROM memory.correct_milestone($1, NULL, '2030-01-23', NULL,
+                 (SELECT max(line_id) FROM memory.lines), 'owner', 'open')",
+            &[&milestone.0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let (started, ready) = tokio::sync::oneshot::channel::<i32>();
+    let agent = alpha();
+    let bind = s.scoped(&agent, async |tx| {
+        let pid = tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
+        started.send(pid).unwrap();
+        let day = TimeDelta::days(1);
+        deadline::bind(tx, ids[0], milestone, day, day, None)
+            .await
+            .map_err(|e| panic!("{e}"))
+            .unwrap();
+        Ok(())
+    });
+    let (done, ()) = tokio::join!(bind, async {
+        let pid = ready.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !c
+                .query_one(
+                    "SELECT pg_backend_pid() = ANY (pg_blocking_pids($1))",
+                    &[&pid],
+                )
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the bind waits for this correction");
+        c.batch_execute("COMMIT").await.unwrap();
+    });
+    done.unwrap();
+    let used: Uuid = c
+        .query_one(
+            "SELECT claim_id FROM goals.task_deadlines WHERE task_id = $1",
+            &[&ids[0].0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    eq!(used, corrected);
+}
+
+#[tokio::test]
 async fn a_correction_during_a_bind_waits_and_captures_the_new_task() {
     let db = db_init("deadline_bind_race", &["alpha"]);
     let s = store(&db, 4).await;

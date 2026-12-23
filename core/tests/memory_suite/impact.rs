@@ -123,8 +123,11 @@ async fn a_correction_captures_only_the_consumers_of_its_own_milestone() {
     let (demo, last, remix) = (ids[0], ids[1], ids[2]);
     bound(&s, demo).await;
     let (t, r) = bound(&s, last).await;
-    // The remix task has the same id as the final milestone.
-    sh!(&s, |tx| impact::depend(tx, task(last), &on(remix)).await);
+    // The remix task has the same id as the final milestone, and a reminder of its own.
+    sh!(&s, |tx| {
+        impact::depend(tx, task(last), &on(remix)).await?;
+        impact::depend(tx, reminder(Uuid::new_v4()), &Input::Task(last)).await
+    });
 
     let (seq, _) = correct(&s, last, line, "second").await;
     assert_eq!(ops(&c, seq).await, ["unlink", "link"]);
@@ -626,6 +629,33 @@ async fn a_walk_returns_exact_bindings_or_reports_that_it_cannot() {
     println!("correction with 10001 consumers: {:?}", start.elapsed());
     assert_eq!(captures(&c, seq).await.len(), 10_001);
     affected(&s, shared(), roots[5].0, seq).await.unwrap_err();
+}
+
+#[tokio::test]
+async fn a_task_used_in_two_scopes_is_captured_only_where_the_milestone_changed() {
+    let db = db_init("impact_two_scopes", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    batch!(c, "SET lina.agent_id = 'a'");
+    let private = milestone(&c, milestones::project(&c, true).await, ORIGINAL).await;
+    let page = milestones::project_named(&c, "Single").await;
+    let open = milestone(&c, page, ORIGINAL).await;
+    let (t, r) = (Uuid::new_v4(), Uuid::new_v4());
+    sc!(&s, "a", |tx| {
+        impact::depend(tx, task(t), &on(private)).await?;
+        impact::depend(tx, task(t), &on(open)).await?;
+        let reminders = impact::depend(tx, reminder(r), &Input::Task(t)).await?;
+        assert_eq!(reminders.len(), 2);
+        Ok(())
+    });
+    let line = milestones::line(&c, "*").await;
+    let (seq, _) = correct(&s, open, line, "first").await;
+    let captured: i32 = q1!(
+        c,
+        &format!("SELECT captured FROM memory.impact_runs WHERE {SHARED} AND seq = $1"),
+        seq
+    );
+    assert_eq!(captured, 2);
 }
 
 #[tokio::test]

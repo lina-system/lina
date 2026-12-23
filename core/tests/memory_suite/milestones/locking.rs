@@ -166,6 +166,35 @@ async fn evidence_added_while_its_line_is_forgotten_leaves_the_page_free() {
 }
 
 #[tokio::test]
+async fn evidence_added_during_a_forget_of_the_other_line_keeps_the_claim() {
+    let db = db_init("milestone_support_kept", &["a"]);
+    let c = owner(&db).await;
+    let other = owner(&db).await;
+    let id: Uuid = q1!(c, MAKE, project(&c, false).await, "Original", "demo");
+    let (first, second) = (line(&c, "*").await, line(&c, "*").await);
+    let claim: Uuid = q1!(c, WRITE, id, "2026-03-06", first, "first");
+    let pid: i32 = q1!(other, "SELECT pg_backend_pid()");
+    batch!(c, "BEGIN");
+    let supported: bool = q1!(
+        c,
+        "SELECT memory.support_claim($1,$2,'independent')",
+        claim,
+        second
+    );
+    assert!(supported);
+    tokio::join!(
+        async {
+            wait_for_lock(&c, pid).await;
+            batch!(c, "COMMIT");
+        },
+        async {
+            ex!(other, "DELETE FROM memory.lines WHERE line_id=$1", first);
+        }
+    );
+    assert_eq!(cnt!(c, "memory.claims WHERE claim_id=$1", claim), 1);
+}
+
+#[tokio::test]
 async fn current_holds_the_zoned_claim_until_the_readers_transaction_ends() {
     let db = db_init("milestone_current", &["a"]);
     let c = owner(&db).await;
