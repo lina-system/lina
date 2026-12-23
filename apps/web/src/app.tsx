@@ -407,7 +407,6 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     // Someone else starts on a new page: nothing this one still runs, holds or typed goes on under their token.
     if (store.source instanceof HttpSource && !store.source.signInAs(token)) {
       setKept(null);
-      store.credentialRefused();
       return restart();
     }
     claimKeptWords();
@@ -417,7 +416,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   useEffect(() => {
     const changed = () => {
       const token = readToken();
-      if (token !== null && samePerson(token, kept)) signIn(token); else setKept(null);
+      if (token === null || !samePerson(token, kept)) setKept(null);
     };
     window.addEventListener("storage", changed);
     return () => window.removeEventListener("storage", changed);

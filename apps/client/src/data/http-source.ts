@@ -91,6 +91,8 @@ export class HttpSource implements Source {
    * one person started never goes on as another (lina#832). False for any other token, which needs a source of its own.
    */
   signInAs(token: string): boolean { this.signedIn ??= token; return this.signedIn === token; }
+  /** Whether the token stored now is one this source may use. */
+  get current(): boolean { const token = this.token(); return !!token && (this.signedIn === null || token === this.signedIn); }
   private withToken(headers: Record<string, string>): Record<string, string> | null {
     const token = this.token();
     if (this.signedIn !== null && token !== this.signedIn) return null;

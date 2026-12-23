@@ -1,11 +1,13 @@
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
 import { HttpSource } from "../../client/src/data/http-source";
-import { TOKEN_KEY, writeToken } from "../../client/src/data/token";
+import { storedCopy, storedKey } from "../../client/src/data/stored";
+import { forgetToken, SIGN_IN_KEY, TOKEN_KEY, writeToken } from "../../client/src/data/token";
 import { W } from "../../client/src/words";
+import { Boot } from "./boot";
 import { SyntheticSource } from "./data/synthetic-source";
 import { navigate } from "./router";
-import { openApp, openGate, settle, signedIn, typeText } from "./test/helpers";
+import { makeTodo, openApp, openGate, setWide, settle, signedIn, typeText } from "./test/helpers";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -126,4 +128,58 @@ test("a draft is gone after signing out, also for the same token", async () => {
   await screen.findByTestId("agent-talk");
   expect(field().value).toBe("");
   expect(restart).not.toHaveBeenCalled();
+});
+
+class SilentSocket { close() {} addEventListener() {} removeEventListener() {} }
+const TITLE = "to-do of the first account";
+const silent = () => new HttpSource("web", { fetch: () => new Promise(() => {}), webSocket: SilentSocket as unknown as new (url: string) => WebSocket });
+const snapshot = () => {
+  const receivedAt = Math.floor(Date.now() / 1000);
+  return { cursor: "s.1", owner: null, routes: { items: { data: { items: [makeTodo({ title: TITLE })] }, receivedAt }, agents: { data: { agents: [] }, receivedAt } } };
+};
+/** The app as a page opens it, with a core that never answers: whatever it draws comes from the stored copy. */
+function openPage() {
+  setWide(true);
+  window.history.replaceState(null, "", "/app/#/todos");
+  render(<Boot source={silent} label={null} />);
+}
+
+test("the copy one person's page stored is drawn for them again, and never for the next person after a sign-out", async () => {
+  writeToken("token-a");
+  storedCopy(silent())!.save(snapshot());
+  openPage();
+  expect((await screen.findAllByText(TITLE)).length).toBeGreaterThan(0);
+  await act(async () => cleanup());
+
+  storedCopy(silent())!.save(snapshot());
+  forgetToken();
+  openPage();
+  await enter("token-b");
+  expect(screen.queryByTestId("token-entry")).toBeNull();
+  expect(screen.queryByText(TITLE)).toBeNull();
+});
+
+test("a copy is dropped once another token was stored, and a page of the first person cannot write it back", () => {
+  writeToken("token-a");
+  const source = silent(), copy = storedCopy(source)!, key = storedKey(window.location.origin);
+  source.signInAs("token-a");
+  copy.save(snapshot());
+  expect(storedCopy(silent())!.load()).not.toBeNull();
+  writeToken("token-b");
+  expect(storedCopy(silent())!.load()).toBeNull();
+  copy.save(snapshot());
+  expect(localStorage.getItem(key)).toBeNull();
+});
+
+test("words kept while another window is still signing in stay the first person's", async () => {
+  await open();
+  localStorage.setItem(SIGN_IN_KEY, "of-the-second-person");
+  await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: SIGN_IN_KEY })); });
+  sessionStorage.setItem(STEERS, JSON.stringify([{ id: "m1", message: "steer of the first account", at: 1 }]));
+  await act(async () => cleanup());
+  localStorage.setItem(TOKEN_KEY, "token-b");
+  const source = silent();
+  setWide(true);
+  render(<Boot source={() => source} label={null} />);
+  expect(sessionStorage.getItem(STEERS)).toBeNull();
 });
