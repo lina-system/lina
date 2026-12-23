@@ -18,6 +18,7 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
 - The progress tab shows a goal's expected line under why. The detail of a done goal is also its [finish report](../core/goals.md#held-judgements-and-linked-goals): the result beside the expected line; under evidence the tasks the core proved apart from those the goal's agent accepted, each with its done condition and its files; and under questions and approvals the decisions with who made each. A decision on a question the person has not been shown stays closed there. In the chat the goal keeps its card's one status line.
 - The status line shows the `next`, `now`, or `result` line; owner to-dos may also show the due day and keeper agent.
 - A completed card shows its artifact under it as a file card: a folder mark, the name and a chevron. Tapping it opens the artifact.
+- A monitor's card shows the monitor's name over the core's line, whole, because the observed value stands inside that line. The whole card is one raised button behind a tinted square with the activity mark, with a chevron at its end. It opens the monitor in the sidebar, above the agent's recurring work.
 
 ## Questions and approvals
 
