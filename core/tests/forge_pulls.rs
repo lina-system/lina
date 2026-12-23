@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 use lina_core::forge::sync::OutsideSync;
 use lina_core::forge::{Git, pulls};
 use lina_core::goals::{
-    self, Check, Checked, End, GoalId, Merged, NewRun, NewTask, Opened, PullRequest, Reviewer,
-    RunId, StartedBy, TaskId, TaskKind, TaskNeeds, Verdict, verify,
+    self, Check, Checked, End, External, ExternalState, GoalId, IssueEdit, Merged, NewRun, NewTask,
+    NewTodo, Opened, OpenedBy, PullRequest, Reviewer, RunId, StartedBy, TaskId, TaskKind,
+    TaskNeeds, Verdict, verify,
 };
 use lina_core::nodes::{self, MachineId};
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
@@ -1207,6 +1208,217 @@ async fn a_second_branch_of_one_task_opens_a_second_pull_request_and_leaves_the_
         ("lina/later", other_head.as_str())
     );
     assert_eq!(later.reviews.len(), 1);
+}
+
+impl Ctx {
+    /// Another goal of the agent, in an area of its own.
+    async fn goal_in(&self, area: &str) -> GoalId {
+        let owner = AgentId::new("alpha");
+        let q = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id";
+        let conv: Uuid = self
+            .store
+            .scoped(&owner, async |tx| Ok(tx.query_one(q, &[]).await?.get(0)))
+            .await
+            .unwrap();
+        self.shared(async |tx| {
+            goals::goal_open(tx, &owner, conv, "write", "do it", Some(area), None).await
+        })
+        .await
+    }
+
+    async fn numbered(&self, task: TaskId, repo: &str, edit: IssueEdit<'_>) -> Value {
+        self.shared(async |tx| {
+            goals::forge_issue(tx, task, repo, edit).await?;
+            let item = goals::item(tx, task.0, Duration::ZERO).await?.unwrap();
+            Ok(serde_json::to_value(item).unwrap()["task"]["forge_issue"].clone())
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_task_keeps_one_issue_number_through_a_race_a_second_branch_a_restart_and_a_handoff() {
+    let mut c = Ctx::setup("issue_kept").await;
+    c.database
+        .lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    let task = c.code_task(&c.repo_url("album"), None).await;
+    let (a, b) = tokio::join!(
+        c.numbered(task, "album", IssueEdit::default()),
+        c.numbered(task, "album", IssueEdit::default())
+    );
+    assert_eq!((&a, &a["number"]), (&b, &Value::from(1)));
+
+    let branch = format!("lina/{}", task.0);
+    c.push_branch("origin/main", &branch, "b.txt", "two\n");
+    let unpushed = "0123456789abcdef0123456789abcdef01234567";
+    let first = c.run_ended(task, unpushed, Some(RESULT)).await;
+    c.drive().await;
+    let head = c.push_branch("origin/main", "lina/later", "c.txt", "three\n");
+    let second = c
+        .run_ended_with_brief(
+            task,
+            &head,
+            Some(RESULT),
+            "Push the change on a new branch.",
+        )
+        .await;
+    let opened = Opened {
+        repo: "album",
+        branch: "lina/later",
+        base: "main",
+        base_tip: None,
+    };
+    assert!(
+        c.shared(async |tx| {
+            goals::pull_request_record(tx, second, &head, opened, &[], Check::Unverified("review"))
+                .await
+        })
+        .await
+    );
+    let links = [
+        c.seen(first).await.pull_request.unwrap(),
+        c.seen(second).await.pull_request.unwrap(),
+    ];
+    assert_ne!(links[0], links[1]);
+
+    let goal = c.goal;
+    let (owner, connection) =
+        tokio_postgres::connect(&c.database.owner_dsn(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+    tokio::spawn(connection);
+    owner
+        .execute(
+            "UPDATE goals.goals SET agent = 'beta' WHERE goal_id = $1",
+            &[&goal.0],
+        )
+        .await
+        .unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let mut args = server::owner_args(&folder("issue_kept_owner"));
+    args.extend(["--forge".to_owned(), forge_url(&c.forge_dir)]);
+    let core = Core::launch(
+        &c.database,
+        &magpie,
+        &[("LINA_HOME", c.home.to_str().unwrap())],
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let base = core.agents.strip_suffix("/agents").unwrap().to_owned();
+    let post = async |from: &str, body: Value| {
+        let sent = reqwest::Client::new()
+            .post(format!("{base}/goals/items/{}/forge-issue", task.0))
+            .header("x-lina-token", TOKEN)
+            .header("x-forwarded-for", from)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (sent.status(), sent.json::<Value>().await.unwrap())
+    };
+    let edit = serde_json::json!({"milestone": "Gate", "labels": ["yard"]});
+    let (status, refused) = post(server::OTHER_ADDRESS, edit.clone()).await;
+    assert_eq!(
+        (status, &refused["error"]["code"]),
+        (StatusCode::FORBIDDEN, &Value::from("not_owner_device"))
+    );
+    let (status, item) = post(server::OWNER_ADDRESS, edit).await;
+    assert_eq!(status, StatusCode::OK, "{item}");
+    let issue = &item["task"]["forge_issue"];
+    assert_eq!(
+        (
+            &item["agent"],
+            &issue["number"],
+            &issue["milestone"],
+            &issue["labels"]
+        ),
+        (
+            &Value::from("beta"),
+            &Value::from(1),
+            &Value::from("Gate"),
+            &serde_json::json!(["yard"])
+        )
+    );
+    for link in &links {
+        let (_, pull) = get(&base, link, true).await;
+        assert_eq!(
+            pull["issue"],
+            serde_json::json!({"task": task.0, "number": 1})
+        );
+    }
+    assert_eq!(c.count("forge_issues").await, 1);
+}
+
+#[tokio::test]
+async fn issue_numbers_belong_to_the_repository_and_an_outside_issue_only_links() {
+    let mut c = Ctx::setup("issue_numbers").await;
+    let (album, site) = (c.goal, c.goal_in("site").await);
+    let first = c.code_task(&c.repo_url("album"), None).await;
+    c.goal = c.goal_in("album").await;
+    let second = c.code_task(&c.repo_url("album"), None).await;
+    c.goal = site;
+    let elsewhere = c.code_task(&c.repo_url("site"), None).await;
+    let linked = IssueEdit {
+        external_ref: Some("https://tracker.example/yard/issues/1"),
+        milestone: Some("Gate"),
+        ..Default::default()
+    };
+    let one = c.numbered(first, "album", linked).await;
+    let two = c.numbered(second, "album", IssueEdit::default()).await;
+    let other = c.numbered(elsewhere, "site", IssueEdit::default()).await;
+    assert_eq!(
+        (&one["number"], &two["number"], &other["number"]),
+        (&1.into(), &2.into(), &1.into())
+    );
+
+    // The linked issue closes in its tracker, and so does the other repository's issue of the same number.
+    let closed = External {
+        once_key: Some("tracker:conn-1:1"),
+        reference: linked.external_ref,
+        state: Some(ExternalState::Closed),
+        milestone: Some("Other"),
+        ..Default::default()
+    };
+    let archive = NewTodo {
+        goal: None,
+        task: None,
+        what: "Fix the gate",
+        why: "",
+        recommend: "",
+        material: "",
+        once_key: None,
+        options: &[],
+        due: None,
+        judgement: false,
+        held: false,
+        opened_by: OpenedBy::Person,
+    };
+    let entry = c
+        .shared(async |tx| {
+            let (todo, _) = goals::todo_import(tx, &AgentId::new("alpha"), archive, closed).await?;
+            goals::plan_change(tx, site, &[], &[(elsewhere, "not wanted")]).await?;
+            Ok(serde_json::to_value(goals::item(tx, todo.0, Duration::ZERO).await?).unwrap())
+        })
+        .await;
+    assert_eq!(entry["state"], "done");
+    assert_eq!(c.numbered(first, "album", IssueEdit::default()).await, one);
+    assert_eq!(
+        (&one["state"], &one["milestone"]),
+        (&"open".into(), &"Gate".into())
+    );
+    let finished = c
+        .shared(async |tx| goals::goal_done(tx, album, Some("It is written."), &[], &[]).await)
+        .await;
+    assert!(!finished, "the live goal keeps its outstanding task");
+
+    // A retired number is not given out again.
+    let dropped = c.numbered(elsewhere, "site", IssueEdit::default()).await;
+    assert_eq!(
+        (&dropped["state"], &dropped["number"]),
+        (&"closed".into(), &1.into())
+    );
+    let next = c.code_task(&c.repo_url("site"), None).await;
+    let next = c.numbered(next, "site", IssueEdit::default()).await;
+    assert_eq!(next["number"], 2);
 }
 
 #[tokio::test]
