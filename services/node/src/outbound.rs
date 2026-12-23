@@ -21,6 +21,7 @@ use std::os::unix::net::UnixStream as StdUnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, ExitCode, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -45,6 +46,7 @@ use crate::slot::{
 use ca::OutboundCa;
 
 mod dispatch;
+mod near;
 mod page;
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
@@ -53,6 +55,8 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 pub const AUDIT_LOG_FILE: &str = "outbound.jsonl";
+/// How many refused requests of a run's pages are reported, for each of the two counts in [`GateState`].
+const PAGE_REPORTS: u64 = 100;
 
 #[derive(Serialize)]
 struct AuditLine<'a> {
@@ -107,6 +111,34 @@ impl AuditLog {
     }
 }
 
+/// How often the pages of a run made the gate report something. A page is untrusted and can ask without end, so past
+/// [`PAGE_REPORTS`] the gate refuses by itself and tells nobody.
+#[derive(Default)]
+struct PageReports(AtomicU64);
+
+impl PageReports {
+    /// Whether this one may still be reported. The first one that may not leaves a last line in the audit log.
+    fn take(&self, state: &GateState, host: &str) -> bool {
+        let before = self.0.fetch_add(1, Ordering::Relaxed);
+        if before == PAGE_REPORTS {
+            let reason = "the run's pages reached the report limit; more of their requests are refused without a line";
+            state
+                .audit
+                .record(state.held.run, host, None, Outcome::Refused, Some(reason));
+        }
+        before < PAGE_REPORTS
+    }
+}
+
+/// Why a destination gets no connection.
+#[derive(Debug, thiserror::Error)]
+enum Unreachable {
+    #[error("resolve failed: {0}")]
+    Unresolved(String),
+    #[error("destination is not a public host")]
+    NotPublic,
+}
+
 /// Resolves a destination origin to socket addresses and checks whether connecting is permitted.
 #[derive(Clone)]
 enum Resolver {
@@ -128,13 +160,16 @@ fn strip_ipv6_brackets(host: &str) -> &str {
 }
 
 impl Resolver {
-    async fn resolve(&self, origin: &Origin, own: bool) -> Result<Vec<SocketAddr>, String> {
+    async fn resolve(&self, origin: &Origin, own: bool) -> Result<Vec<SocketAddr>, Unreachable> {
         let host = strip_ipv6_brackets(&origin.host);
         match self {
             Self::System => {
+                if !own && !outbound::public_name(&origin.host) {
+                    return Err(Unreachable::NotPublic);
+                }
                 let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, origin.port))
                     .await
-                    .map_err(|e| format!("resolve failed: {e}"))?
+                    .map_err(|e| Unreachable::Unresolved(e.to_string()))?
                     .collect();
                 judged(host, addrs, own)
             }
@@ -147,8 +182,21 @@ impl Resolver {
                 .copied()
                 .map(|addr| vec![addr])
                 .ok_or_else(|| {
-                    format!("unmapped test destination {}:{}", origin.host, origin.port)
+                    let to = format!("unmapped test destination {}:{}", origin.host, origin.port);
+                    Unreachable::Unresolved(to)
                 }),
+        }
+    }
+
+    /// The networks the node is on itself, which a page may not reach.
+    fn networks(&self) -> io::Result<Vec<near::Network>> {
+        match self {
+            Self::System => near::networks(),
+            // Its targets are on this machine.
+            #[cfg(test)]
+            Self::Static(_) => Ok(Vec::new()),
+            #[cfg(test)]
+            Self::Changing(dns) => Ok(dns.networks.clone()),
         }
     }
 
@@ -161,13 +209,13 @@ impl Resolver {
     }
 }
 
-fn judged(host: &str, addrs: Vec<SocketAddr>, own: bool) -> Result<Vec<SocketAddr>, String> {
+fn judged(host: &str, addrs: Vec<SocketAddr>, own: bool) -> Result<Vec<SocketAddr>, Unreachable> {
+    if addrs.is_empty() {
+        return Err(Unreachable::Unresolved("no addresses".to_owned()));
+    }
     let ips: Vec<IpAddr> = addrs.iter().map(SocketAddr::ip).collect();
     if !own && !outbound::public(host, &ips) {
-        return Err("destination is not a public host".to_owned());
-    }
-    if addrs.is_empty() {
-        return Err("destination resolved to no addresses".to_owned());
+        return Err(Unreachable::NotPublic);
     }
     Ok(addrs)
 }
@@ -181,6 +229,10 @@ struct GateState {
     ca: Arc<OutboundCa>,
     upstream_tls: TlsConnector,
     resolver: Resolver,
+    /// Sends of the run's pages, each asked of the core.
+    page_sends: PageReports,
+    /// Connections refused to the run's pages. A count of its own, so that they cannot use up the reports of sends.
+    page_refusals: PageReports,
 }
 
 enum ListenerKind {
@@ -271,6 +323,8 @@ impl OutboundGate {
             ca,
             upstream_tls,
             resolver,
+            page_sends: PageReports::default(),
+            page_refusals: PageReports::default(),
         });
 
         if container {
@@ -971,10 +1025,13 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
         Verdict::Unsupported => {
             return dispatch::unsupported(client, from_page, state, &origin_text, size).await;
         }
+        Verdict::Ask if from_page && !state.page_sends.take(state, &origin_text) => {
+            return refuse(client, true, 403, "Forbidden", "report limit").await;
+        }
         Verdict::Ask => {
             let answer = state
                 .core
-                .ask_send(state.held, &origin_text, size, state.ask_timeout)
+                .ask_send(state.held, &origin_text, size, from_page, state.ask_timeout)
                 .await
                 .ok()
                 .map(|r| r.answer);
@@ -1010,7 +1067,7 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
     };
     let addrs = match resolved {
         Ok(addrs) => addrs,
-        Err(msg) => {
+        Err(why) => {
             if audit_outcome.is_some() || act.is_some() {
                 state.audit.record(
                     state.held.run,
@@ -1020,7 +1077,7 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
                     Some("destination unavailable"),
                 );
             }
-            let _ = write_error(client, 403, "Forbidden", &msg).await;
+            let _ = write_error(client, 403, "Forbidden", &why.to_string()).await;
             return Ok(());
         }
     };

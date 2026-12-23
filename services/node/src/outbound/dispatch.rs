@@ -14,16 +14,18 @@ pub(super) async fn unsupported(
     size: Option<u64>,
 ) -> io::Result<()> {
     let reason = "no trusted operation matches this write";
-    state
-        .audit
-        .record(state.held.run, host, size, Outcome::Refused, Some(reason));
-    // A destination answer cannot approve an unknown operation.
-    if let Err(error) = state
-        .core
-        .ask_send(state.held, host, size, state.ask_timeout)
-        .await
-    {
-        eprintln!("could not report blocked write: {error}");
+    if !page || state.page_sends.take(state, host) {
+        state
+            .audit
+            .record(state.held.run, host, size, Outcome::Refused, Some(reason));
+        // A destination answer cannot approve an unknown operation.
+        if let Err(error) = state
+            .core
+            .ask_send(state.held, host, size, page, state.ask_timeout)
+            .await
+        {
+            eprintln!("could not report blocked write: {error}");
+        }
     }
     refuse(client, page, 403, "Forbidden", reason).await
 }

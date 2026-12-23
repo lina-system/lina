@@ -389,14 +389,19 @@ impl Core {
         held: Held,
         host: &str,
         size: Option<u64>,
+        page: bool,
         timeout: Duration,
     ) -> Result<SendAnswer, CallError> {
+        let mut asked = json!({"host": host, "size": size});
+        if page {
+            asked["page"] = json!(true);
+        }
         let url = Url::parse(&format!("{}/runs/{}/sends", self.base, held.run))?;
         let resp = self
             .req(Method::POST, url)
             .timeout(timeout)
             .header("x-lina-claim", held.claim.to_string())
-            .json(&json!({"host": host, "size": size}))
+            .json(&asked)
             .send()
             .await?;
         let status = resp.status();
