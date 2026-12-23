@@ -284,6 +284,10 @@ test('the check passes each answer and finds a changed or missing one', async ()
   const file = join(cwd, 'timetable.json');
   writeFileSync(file, JSON.stringify({ ...out, trains: [{ ...out.trains[0], depart: '08:40' }] }));
   assert.equal(check([], { cwd, source }).out.result, 'failed');
+  for (const looked_up_at of [undefined, 5, '2027-03-01', '2027-13-01T09:00:00.000Z']) {
+    writeFileSync(file, JSON.stringify({ ...out, looked_up_at }));
+    assert.equal(check([], { cwd, source }).out.result, 'invalid', String(looked_up_at));
+  }
   writeFileSync(file, JSON.stringify(out));
   rmSync(join(cwd, 'timetable.xlsx'));
   assert.equal(check([], { cwd, source }).out.result, 'invalid');
