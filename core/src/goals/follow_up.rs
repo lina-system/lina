@@ -16,10 +16,13 @@ const DONE: &str = "SELECT goal_id, title, direction, purpose, area, line FROM g
 /// together, as steers of one turn are, keep the order they were stored in.
 const STORED_AT: &str = "UPDATE goals.goals SET created_at = clock_timestamp() WHERE goal_id = $1";
 /// `$3` is the goal's finish as its item shows it, and `state_at` tells that end from one whose done mark was undone.
+/// `$4` are the messages this one is one instruction with: once one of them is kept for this finish, it adds nothing.
 const FEEDBACK: &str =
     "INSERT INTO goals.decision_feedback (message_uid, decision_id, goal_id, finished_at)
     SELECT $1, (d ->> 'decision')::bigint, g.goal_id, g.state_at
-    FROM goals.goals g, jsonb_array_elements($3::jsonb -> 'decisions') d WHERE g.goal_id = $2";
+    FROM goals.goals g, jsonb_array_elements($3::jsonb -> 'decisions') d WHERE g.goal_id = $2
+        AND NOT EXISTS (SELECT FROM goals.decision_feedback f
+            WHERE f.goal_id = g.goal_id AND f.finished_at = g.state_at AND f.message_uid = ANY($4))";
 
 /// The person's message as a correction reads it.
 pub(crate) struct Said<'a> {
@@ -27,6 +30,8 @@ pub(crate) struct Said<'a> {
     pub(crate) uid: &'a str,
     /// The item the message was written on.
     pub(crate) item: Option<&'a str>,
+    /// The uids of the earlier messages this one is one instruction with, as `retry_of` links them.
+    pub(crate) earlier: &'a [String],
     /// What the person typed, without what the core added for references and files.
     pub(crate) typed: &'a str,
     /// The words the model reads.
@@ -76,8 +81,11 @@ pub(crate) async fn on_correction(
     tx.execute(STORED_AT, &[&goal.0]).await?;
     goal_follow(tx, goal, closed).await?;
     if let Some(reviewed) = read::item(tx, old, Duration::ZERO).await? {
-        tx.execute(FEEDBACK, &[&said.uid, &old, reviewed.finish()])
-            .await?;
+        tx.execute(
+            FEEDBACK,
+            &[&said.uid, &old, reviewed.finish(), &said.earlier],
+        )
+        .await?;
     }
     Ok(Some(goal))
 }
