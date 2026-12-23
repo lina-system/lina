@@ -569,6 +569,13 @@ function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) 
 	};
 }
 
+/** A redirect to an address that refuses connections. */
+function redirectNowhere(status: number): Response {
+	const unused = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+	unused.stop(true);
+	return new Response(null, { status, headers: { Location: `http://127.0.0.1:${unused.port}/moved` } });
+}
+
 describe("a remote tool call that fails", () => {
 	const noop = () => {};
 	const noCtx = {} as Parameters<MCPTool["execute"]>[3];
@@ -581,7 +588,7 @@ describe("a remote tool call that fails", () => {
 		await disposeLocalMcpHost();
 	});
 
-	async function connect(kind: RemoteKind, options?: RemoteServerOptions) {
+	async function connect(kind: RemoteKind, options?: RemoteServerOptions, headerPolicy?: "origin-locked") {
 		const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-mcp-remote-call-"));
 		const remote = startRemoteServer(kind, options);
 		const manager = new MCPManager(workDir);
@@ -591,7 +598,7 @@ describe("a remote tool call that fails", () => {
 			await removeWithRetries(workDir);
 		};
 		const type = kind === "sse" ? "sse" : "http";
-		await manager.connectServers({ remote: { type, url: remote.url, timeout: 5_000 } }, {});
+		await manager.connectServers({ remote: { type, url: remote.url, timeout: 5_000, headerPolicy } }, {});
 		expect((await manager.waitForStartup(0)).connected).toEqual(["remote"]);
 		const call = (name = TOOL_DEF.name) => {
 			const tool = manager.getTools().find(candidate => candidate.mcpToolName === name);
@@ -682,6 +689,23 @@ describe("a remote tool call that fails", () => {
 		async kind => {
 			const error = { code: -32001, message: "Booked, but the shop session expired" };
 			await expectNotRepeated(await connect(kind, { answer: n => (n === 1 ? error : undefined) }));
+		},
+		20_000,
+	);
+
+	it.each<[RemoteKind, number, "origin-locked" | undefined]>([
+		["http", 303, undefined],
+		["http", 307, undefined],
+		["modern", 303, undefined],
+		["sse", 303, undefined],
+		["http", 307, "origin-locked"],
+		["http", 308, "origin-locked"],
+	])(
+		"never sends a writing %s call again when its HTTP %i redirect leads nowhere (header policy: %s)",
+		async (kind, status, headerPolicy) => {
+			await expectNotRepeated(
+				await connect(kind, { answer: n => (n === 1 ? redirectNowhere(status) : undefined) }, headerPolicy),
+			);
 		},
 		20_000,
 	);

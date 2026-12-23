@@ -8,11 +8,12 @@
  *    headers with the same case-insensitive name. Configured headers can never
  *    corrupt the MCP wire protocol via casing tricks.
  * 2. Origin-locked servers (Agent Plugins §7.2.1) never forward configured
- *    headers to a different origin: redirects are followed manually and
- *    configured headers are attached only when the hop targets the configured
- *    origin. Method-changing redirects of non-GET requests are refused.
+ *    headers to a different origin: they are attached only when the hop targets
+ *    the configured origin. Method-changing redirects of non-GET requests are
+ *    refused.
  */
 import { resolveExtraCa, withExtraCaInit } from "@lina-agent-runtime/utils";
+import { nonRetryableMCPTransportError, normalizeMCPTransportError } from "../errors";
 
 /** Header buckets for one MCP HTTP request. */
 interface MCPHeaderSources {
@@ -77,8 +78,15 @@ export function withoutHeader(
 	return result;
 }
 
-const REDIRECT_STATUSES: Record<number, true> = { 301: true, 302: true, 303: true, 307: true, 308: true };
-const MAX_REDIRECT_HOPS = 5;
+/** Redirect statuses; true for those that keep the method and body. */
+const REDIRECT_KEEPS_METHOD: Record<number, boolean> = { 301: false, 302: false, 303: false, 307: true, 308: true };
+/** Hops followed for an origin-locked server, and for any other (the runtime's own limit). */
+const MAX_LOCKED_REDIRECTS = 5;
+const MAX_REDIRECTS = 126;
+/** Headers dropped from a request redirected to another origin, as the runtime does. */
+const ORIGIN_BOUND_HEADERS = ["Authorization", "Proxy-Authorization", "Cookie", "Host"];
+/** Headers dropped with the body. */
+const BODY_HEADERS = ["Content-Type", "Content-Length", "Content-Encoding", "Content-Language", "Content-Location"];
 
 /** The request shapes an MCP upstream issues; everything else about a fetch is fixed by {@link mcpFetch}. */
 export interface MCPFetchInit {
@@ -89,11 +97,16 @@ export interface MCPFetchInit {
 
 /**
  * Fetch an MCP endpoint with header precedence and, for origin-locked servers,
- * manual redirect handling that strips configured headers on cross-origin hops.
+ * redirect handling that strips configured headers on cross-origin hops.
  *
  * Non-locked servers keep the platform default redirect behavior. Locked
  * non-GET requests only follow 307/308 (method-preserving); a 301/302/303
  * redirect of a JSON-RPC POST is a connection error, never a silent GET.
+ *
+ * The redirects of a POST are followed here for every server, because the
+ * runtime reports a failed hop exactly like a failure to reach `url`. The
+ * server that redirected a POST got it and may have run it, so no failed hop
+ * after that is retryable.
  *
  * `timeout: false` keeps the runtime's socket idle timer out of the MCP timeout
  * surface. MCP calls are long-poll shaped — a server may stay silent for as
@@ -109,27 +122,64 @@ export async function mcpFetch(
 	originLocked: boolean,
 ): Promise<Response> {
 	const extraCa = resolveExtraCa();
-	if (!originLocked) {
+	if (!originLocked && init.method !== "POST") {
 		const options = { ...init, headers: mergeMCPHeaders(sources), timeout: false };
 		return fetch(url, extraCa ? withExtraCaInit(options, extraCa) : options);
 	}
 
+	const maxRedirects = originLocked ? MAX_LOCKED_REDIRECTS : MAX_REDIRECTS;
 	const configuredOrigin = new URL(url).origin;
-	let currentUrl = url;
-	for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-		const attachConfigured = new URL(currentUrl).origin === configuredOrigin;
-		const headers = mergeMCPHeaders(attachConfigured ? sources : { generated: sources.generated });
-		const options: RequestInit & { timeout: false } = { ...init, headers, redirect: "manual", timeout: false };
-		const response = await fetch(currentUrl, extraCa ? withExtraCaInit(options, extraCa) : options);
-		if (!REDIRECT_STATUSES[response.status]) return response;
-
+	let { method, body } = init;
+	let headers = new Headers(mergeMCPHeaders(sources));
+	let current = new URL(url);
+	for (let hop = 0; hop <= maxRedirects; hop++) {
+		const options: RequestInit & { timeout: false } = {
+			method,
+			body,
+			signal: init.signal,
+			headers,
+			redirect: "manual",
+			timeout: false,
+		};
+		let response: Response;
+		try {
+			response = await fetch(current.href, extraCa ? withExtraCaInit(options, extraCa) : options);
+		} catch (error) {
+			if (hop === 0 || init.method !== "POST" || init.signal?.aborted) throw error;
+			throw nonRetryableMCPTransportError(
+				normalizeMCPTransportError(error, { transport: "http", stage: "receive" }),
+			);
+		}
+		const keepsMethod = REDIRECT_KEEPS_METHOD[response.status];
 		const location = response.headers.get("Location");
-		if (!location) return response;
+		if (keepsMethod === undefined || !location) return response;
+
 		await response.body?.cancel();
-		if (init.method !== "GET" && response.status !== 307 && response.status !== 308) {
+		if (originLocked && init.method !== "GET" && !keepsMethod) {
 			throw new Error(`HTTP ${response.status}: server redirected a ${init.method} request; refusing to follow`);
 		}
-		currentUrl = new URL(location, currentUrl).href;
+		const next = new URL(location, current);
+		// `fetch` would read a `file:` URL from this machine.
+		if (next.protocol !== "http:" && next.protocol !== "https:") {
+			throw new Error(`HTTP ${response.status}: server redirected to an unsupported ${next.protocol} URL`);
+		}
+		if (originLocked) {
+			headers = new Headers(
+				mergeMCPHeaders(next.origin === configuredOrigin ? sources : { generated: sources.generated }),
+			);
+		} else {
+			const sameOrigin = next.origin === current.origin;
+			if (!sameOrigin) for (const name of ORIGIN_BOUND_HEADERS) headers.delete(name);
+			// Credentials in the configured URL stay with its origin; a server cannot name others.
+			next.username = sameOrigin ? current.username : "";
+			next.password = sameOrigin ? current.password : "";
+		}
+		if (!keepsMethod) {
+			method = "GET";
+			body = undefined;
+			for (const name of BODY_HEADERS) headers.delete(name);
+		}
+		current = next;
 	}
-	throw new Error(`Too many redirects (> ${MAX_REDIRECT_HOPS}) fetching ${url}`);
+	throw new Error(`Too many redirects (> ${maxRedirects}) fetching ${url}`);
 }

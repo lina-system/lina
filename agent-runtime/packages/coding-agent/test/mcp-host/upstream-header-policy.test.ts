@@ -165,4 +165,77 @@ describe("header policy of a remote MCP upstream", () => {
 			message: "HTTP 302: server redirected a POST request; refusing to follow",
 		});
 	});
+
+	it.each([
+		{ status: 307, crossOrigin: false, method: "POST", authorization: "Bearer configured" },
+		{ status: 307, crossOrigin: true, method: "POST", authorization: null },
+		{ status: 303, crossOrigin: false, method: "GET", authorization: "Bearer configured" },
+		{ status: 302, crossOrigin: true, method: "GET", authorization: null },
+	])(
+		"follows a redirect as the platform does when not origin-locked: $status, cross-origin $crossOrigin",
+		async ({ status, crossOrigin, method, authorization }) => {
+			const received = Promise.withResolvers<{ sent: string; headers: Headers; body: string }>();
+			const answer = async (request: Request): Promise<Response> => {
+				const headers = new Headers(request.headers);
+				received.resolve({ sent: request.method, headers, body: await request.text() });
+				return Response.json({ jsonrpc: "2.0", id: null, result: { ok: true } });
+			};
+			const target = serve(answer);
+			const origin = serve(async (request, self) => {
+				if (new URL(request.url).pathname !== "/mcp") return answer(request);
+				const Location = `http://127.0.0.1:${crossOrigin ? target.port : self.port}/moved`;
+				return new Response(null, { status, headers: { Location } });
+			});
+			const upstream = await connected(`http://127.0.0.1:${origin.port}/mcp`, {
+				headers: { Authorization: "Bearer configured", Cookie: "c=1", "X-Tenant": "t" },
+			});
+
+			expect(await upstream.request<unknown>("tools/list")).toEqual({ ok: true });
+
+			const { sent, headers, body } = await received.promise;
+			expect(sent).toBe(method);
+			expect(headers.get("authorization")).toBe(authorization);
+			expect(headers.get("cookie")).toBe(crossOrigin ? null : "c=1");
+			expect(headers.get("x-tenant")).toBe("t");
+			expect(headers.get("content-type")).toBe(method === "POST" ? "application/json" : null);
+			expect(body.includes('"tools/list"')).toBe(method === "POST");
+		},
+	);
+
+	it.each([
+		{ crossOrigin: false, authorization: `Basic ${btoa("configured:pw")}` },
+		{ crossOrigin: true, authorization: null },
+	])(
+		"keeps credentials in the configured URL on its origin and takes none from a redirect: cross-origin $crossOrigin",
+		async ({ crossOrigin, authorization }) => {
+			const received = Promise.withResolvers<string | null>();
+			const answer = (request: Request): Promise<Response> => {
+				received.resolve(request.headers.get("authorization"));
+				return rpcResult(request);
+			};
+			const target = serve(answer);
+			const origin = serve(async (request, self) => {
+				if (new URL(request.url).pathname !== "/mcp") return answer(request);
+				const Location = `http://other:pw@127.0.0.1:${crossOrigin ? target.port : self.port}/moved`;
+				return new Response(null, { status: 307, headers: { Location } });
+			});
+			const upstream = await connected(`http://configured:pw@127.0.0.1:${origin.port}/mcp`);
+
+			expect(await upstream.request<unknown>("tools/list")).toEqual({ ok: true });
+			expect(await received.promise).toBe(authorization);
+		},
+	);
+
+	it.each([undefined, "origin-locked"] as const)(
+		"refuses a redirect to a local file (header policy: %s)",
+		async headerPolicy => {
+			const Location = `file://${import.meta.path}`;
+			const server = serve(async () => new Response(null, { status: 307, headers: { Location } }));
+			const upstream = await connected(`http://127.0.0.1:${server.port}/mcp`, { headerPolicy });
+
+			expect(await rejectionOf(upstream.request("tools/list"))).toMatchObject({
+				message: "HTTP 307: server redirected to an unsupported file: URL",
+			});
+		},
+	);
 });
