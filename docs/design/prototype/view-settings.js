@@ -17,7 +17,7 @@ const depths = ['낮음', '보통', '높음']
 const accessWords = ['읽기만', '작업 폴더 쓰기', '전체']
 const settingChanges = [
   ['조판실 동시 작업 1', '12월 17일 09:12 · 앱'],
-  ['대체 모델 모델 다', '12월 16일 21:40 · 앱'],
+  ['녹음실 끔', '12월 16일 21:40 · 앱'],
   ['편집실 동시 작업 2', '12월 15일 18:05 · CLI'],
 ]
 let undoing = false
@@ -97,7 +97,6 @@ const settingPages = {
         `<section class="set-group"><h3>기본 모델</h3></section><div class="set-choices" role="radiogroup" aria-label="기본 모델">${setChoice('자체 모델', '', false)}${setChoice(modelNames[0], '남은 양 72%', true)}${setChoice(modelNames[1], '남은 양 40%', false)}${setChoice(modelNames[2], '꺼짐', false, true)}</div>`,
         setFacts('지금 설정', [
           ['기본 모델', modelNames[0]],
-          ['대체 모델', modelNames[1]],
           ['범위', '새 작업 전체'],
         ]),
       ),
@@ -159,10 +158,7 @@ const settingPages = {
           setRow('2. 급함 · S → 모델 다', '', btn('rule:', '위로') + btn('rule:', '삭제')),
           setRow('그 외 → 모델 가'),
         ]) +
-          setGroup('기본값', [
-            setLink('settings/default-runner', '기본 모델', modelNames[0]),
-            setRow('대체 모델', '', setValue(modelNames[1])),
-          ]),
+          setGroup('기본값', [setLink('settings/default-runner', '기본 모델', modelNames[0])]),
         `<section class="set-group"><h3>접근 권한</h3><div class="set-form">${modelNames.map((m, i) => setPick(m, accessWords, accessWords[i])).join('')}</div></section>` +
           setGroup('남은 양', [setQuota(modelNames[0], 72), setQuota(modelNames[1], 40), setQuota(modelNames[2], 0)]),
       ),
