@@ -2797,7 +2797,7 @@ aside h4 {
 }
 .fileDetail:has(> .deskSide) {
   display: grid;
-  grid-template-columns: 340px minmax(0, 1fr);
+  grid-template-columns: var(--list) minmax(0, 1fr);
   max-width: none;
   height: 100%;
 }

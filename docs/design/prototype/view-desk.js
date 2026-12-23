@@ -148,7 +148,7 @@ function deskColumn(f) {
     (closedGroups.has(key) ? '' : body)
   const goals = [...new Set(found.map((x) => x.goal))].filter(Boolean)
   const place = (goal) => branch(goal, goal, 1, found.filter((x) => x.goal === goal).map((x) => leaf(x, 2)).join(''))
-  return `<div class="deskSide"><div class="deskSideTools">${deskBtn('find', icon('search'), 'square', `aria-label="파일 검색" aria-expanded="${finding}"`)}${deskBtn('filter', icon('settings'), 'square', `aria-label="필터" aria-expanded="${filtering}"`)}</div>${finding ? deskField() : ''}${filtering ? deskFilters() : ''}
+  return `<div class="deskSide"><div class="deskSideTools">${deskBtn('find', icon('search'), 'square', `aria-label="파일 검색" aria-expanded="${finding}"`)}${deskBtn('filter', icon('funnel'), 'square', `aria-label="필터" aria-expanded="${filtering}"`)}</div>${finding ? deskField() : ''}${filtering ? deskFilters() : ''}
   <div class="deskTree"><h2>파일</h2>${branch('inbox', '인박스', 0, goals.filter((g) => inboxGoals.includes(g)).map(place).join('') + found.filter((x) => !x.goal).map((x) => leaf(x, 1)).join(''))}${branch('areas', '영역', 0, goals.filter((g) => !inboxGoals.includes(g)).map(place).join(''))}</div>
   ${deskHead('도구')}${files.filter(isTool).map((x) => btn('file:' + x.id, icon('nodes') + `<span class="grow">${x.name}</span>`, 'deskLeaf' + (x === f ? ' isOpen' : ''))).join('')}</div>`
 }

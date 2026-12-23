@@ -7,7 +7,7 @@ import { readJson, writeJson } from "../../../client/src/data/storage";
 import { href, isFrame, linkClick, navigate, parse } from "../router";
 import { dateClock } from "../../../client/src/time";
 import { ReferenceCard } from "../ui/canon/item-actions";
-import { ChevronIcon, FileIcon, FolderIcon, SearchIcon, SlidersIcon } from "../ui/icons";
+import { ChevronIcon, FileIcon, FolderIcon, FunnelIcon, SearchIcon } from "../ui/icons";
 import { AgentMark, PersonMark, useApp } from "../ui/parts";
 import { useViews, ViewRows } from "../views/view-route";
 import { FILE_VERSION_WORD, FILE_WORDS, SEP, THREAD_WORD, VIEW_WORD, W } from "../../../client/src/words";
@@ -200,7 +200,7 @@ export function DeskScreen() {
       {beside ? <>
         {tools && createPortal(<>
           <button type="button" class="tool" aria-label={FILE_WORDS.search} aria-expanded={finding} onClick={() => setFinding(!finding)}><SearchIcon /></button>
-          {filterButton(<SlidersIcon />, "tool")}
+          {filterButton(<FunnelIcon />, "tool")}
         </>, tools)}
         <section class="desk-files" aria-label={FILE_WORDS.columns.name}>
           <h2>{FILE_WORDS.columns.name}</h2>
