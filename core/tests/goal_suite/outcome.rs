@@ -4,7 +4,7 @@
 //! as feedback on the decisions the finish lists (#1684).
 
 use crate::common::*;
-use lina_core::goals::{Content, Decision, Origin};
+use lina_core::goals::{Content, Decision, Marked, Origin, Undone};
 
 const LINE: &str = "The work stands.";
 const FINISH: &str = "Finish report: The work stands.";
@@ -88,14 +88,19 @@ async fn closed_deciding(
     })
     .await;
     assert!(ended);
-    let replies = (0..24).flat_map(|_| [("app", text("Noted.")), ("goal", text("Noted."))]);
-    let m = keyed(replies.collect());
+    let m = noting();
     let core = driver(&db, &m);
     until("the end was not told", async || {
         ended_notices(&s, goal).await == 1
     })
     .await;
     (db, s, m, core, goal)
+}
+
+/// A model that answers each session with a word and does nothing.
+fn noting() -> Magpie {
+    let replies = (0..24).flat_map(|_| [("app", text("Noted.")), ("goal", text("Noted."))]);
+    keyed(replies.collect())
 }
 
 async fn decide(s: &Store, goal: GoalId, sentence: &str, origin: Origin) {
@@ -560,6 +565,33 @@ async fn a_correction_is_feedback_on_each_decision_of_the_finish_the_owner_revie
         .map(|d| json!([message, d["decision"], ended]))
         .collect();
     assert_eq!(kept, expected);
+}
+
+#[tokio::test]
+async fn a_correction_after_an_undone_done_mark_names_the_finish_that_stands() {
+    let (db, s) = store("outcome_feedback_undone").await;
+    let (goal, _, _) = open_goal(&s, "alpha", "Paint the shed", "do it well", &[]).await;
+    let finished = async || -> Value {
+        let marked = shared(&s, async |tx| goals::goal_done_by_person(tx, goal).await).await;
+        assert_eq!(marked, Marked::Done);
+        let sql = "SELECT to_jsonb(state_at) FROM goals.goals WHERE goal_id = $1";
+        q1(&s, sql, &[&goal.0]).await
+    };
+    decide(&s, goal, "Blue covers best.", Origin::Agent).await;
+    let undone = finished().await;
+    let reopened = shared(&s, async |tx| goals::goal_undo_done(tx, goal).await).await;
+    assert_eq!(reopened, Undone::Open);
+    decide(&s, goal, "The ladder stays outside.", Origin::Default).await;
+    let stands = finished().await;
+    assert_ne!(stands, undone);
+
+    let m = noting();
+    let core = driver(&db, &m);
+    correct(&core, goal, FIRST, GREEN).await;
+    settle(&s, goal).await;
+    let kept = feedback(&s, goal).await;
+    let named: Vec<&Value> = kept.iter().map(|f| &f["finished_at"]).collect();
+    assert_eq!(named, [&stands, &stands], "{kept:?}");
 }
 
 #[tokio::test]
