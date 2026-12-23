@@ -332,7 +332,8 @@ async fn an_exclusion_applied_to_an_older_restore_keeps_what_was_there_and_still
     let c = crate::connect_pg(&cluster.owner_dsn("lina")).await;
     batch!(
         c,
-        "INSERT INTO memory.lines (agent_id, at, grade, text, who)
+        "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model');
+        INSERT INTO memory.lines (agent_id, at, grade, text, who)
         VALUES ('*', current_date, 'owner', 'The studio room number was QZ1100.', 'person:owner')"
     );
     let dump = cluster.dump("lina");

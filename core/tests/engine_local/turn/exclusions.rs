@@ -179,3 +179,19 @@ async fn an_excluded_value_serves_its_turn_and_reaches_no_store_file_or_later_co
     c.post("My studio room number is QZ4471.").await;
     assert!(result(&c, "keep3")["kept"].is_string());
 }
+
+#[tokio::test]
+async fn a_stopped_turn_leaves_no_copy_of_an_excluded_value() {
+    let c = TurnCtx::new("exclusion_stopped").await;
+    c.owner
+        .execute(
+            "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number')",
+            &[],
+        )
+        .await
+        .unwrap();
+    c.stand_in.next(&[json!({"type": "wait", "for": "stop"})]);
+    c.assert_stopped_after("My studio room number is QZ4471.", Duration::ZERO)
+        .await;
+    assert_eq!(copies(&c, VALUE).await, Vec::<String>::new());
+}

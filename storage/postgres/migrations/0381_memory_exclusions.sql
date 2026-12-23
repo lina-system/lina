@@ -265,6 +265,7 @@ BEGIN
         AND (m.content, m.tool_calls, m.native) IS DISTINCT FROM
             (e.content, talk.erase_in_json(m.tool_calls, gone), talk.erase_in_json(m.native, gone));
     DELETE FROM talk.session_lines AS l WHERE l.conversation_id = ended.conversation_id;
+    UPDATE talk.conversations AS c SET stale = true WHERE c.conversation_id = ended.conversation_id;
 
     UPDATE talk.turns AS t SET error = talk.erase_in_text(t.error, gone)
     WHERE t.turn_id = ended.turn_id AND t.error IS NOT NULL;
