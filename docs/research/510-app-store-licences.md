@@ -17,26 +17,27 @@ One of these three, for TestFlight and for the App Store separately:
 
 ## Licences in the iPhone binary (provisional)
 
-The app in `apps/native/` is still a skeleton with no outside crates. The open work on #35, not yet on `main`, plans
-its first real build on `gpui` 0.3.0 and `gpui_platform` 0.3.0. This list comes from an empty project with only those
-two crates, default features, a fresh lockfile and the target `aarch64-apple-ios`. The #35 work turns the default
-features off and adds other crates, so the list must be made again from the real app's lockfile before the review
-closes.
+On `main`, the app in `apps/native/` is still a skeleton with no outside crates. This list comes from the lockfile of
+its first real build, the open work on #35, as it stood on 2026-12-24, for the target `aarch64-apple-ios`. That build
+uses `gpui` 0.3.0 and `gpui_platform` 0.3.0 without their default features. The list stays provisional until #35 is
+merged: make it again from the lockfile on `main` before the review closes.
 
 | Set | Crates | Not under MIT, Apache-2.0, BSD, ISC, Zlib, Unicode or CC0 |
 | --- | --- | --- |
-| Normal dependencies without procedural macros (what can be linked into the binary) | 231 | `option-ext` 0.2.0, MPL-2.0 |
-| The same, with procedural macros and build scripts (tools that run during the build) | 285 | `option-ext` 0.2.0 and `cbindgen` 0.28.0, both MPL-2.0 |
+| Normal dependencies without procedural macros (what can be linked into the binary) | 273 | `option-ext` 0.2.0, MPL-2.0 |
+| The same, with procedural macros and build scripts (tools that run during the build) | 325 | `option-ext` 0.2.0 and `cbindgen` 0.28.0, both MPL-2.0 |
 
 - `option-ext` arrives through `gpui_platform`, `gpui_platform_ios`, `gpui_platform_apple`, `zed-font-kit`, `dirs` and
   `dirs-sys`. `cbindgen` is a build dependency of `gpui_platform_apple`, which uses it to write a shader header.
 - Some crates offer a choice that includes another licence (Unlicense, 0BSD or BSL-1.0). Each also offers MIT or
   Apache-2.0. No crate for this target names a GPL, LGPL or AGPL licence.
+- `aws-lc-rs` and `aws-lc-sys`, the cryptography behind the app's connections, declare several permissive licences that
+  apply together (ISC, Apache-2.0, MIT and BSD-3-Clause). Question 8 asks how to show such notices.
 - The licences are what each crate declares. The list does not cover the Rust standard library, Apple's frameworks,
   fonts and images, or the planned push notification bridge (#44).
 
-To make the list from the real app, run this in `apps/native/`. LINA's own crates show an empty licence because they
-use `license-file`; read the licence file of any other crate that shows an empty one.
+To make the list again, run this in `apps/native/`. LINA's own three crates show an empty licence because they use
+`license-file`, and the counts above leave them out; read the licence file of any other crate that shows an empty one.
 
 ```sh
 cargo tree --locked -p lina-native-app --target aarch64-apple-ios -e normal,no-proc-macro --prefix none -f '{p} | {l}' \
