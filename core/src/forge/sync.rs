@@ -564,8 +564,12 @@ impl OutsideSync {
                     continue;
                 };
                 if outside.get(&name) == Some(object) {
-                    if let Some(row) = rows.get(&name).filter(|row| row.refused.is_some()) {
+                    // A push may arrive after it was given up. Somebody else may have put the commit there as well, so
+                    // the ref is no longer said to be this copy's.
+                    if let Some(row) = rows.get(&name) {
                         let row = SyncRef {
+                            commit: Some(object.clone()),
+                            ours: row.ours && row.commit.as_ref() == Some(object),
                             refused: None,
                             ..row.clone()
                         };

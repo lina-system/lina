@@ -370,6 +370,32 @@ async fn a_branch_the_host_hangs_up_on_holds_back_no_other() {
 }
 
 #[tokio::test]
+async fn a_commit_that_arrives_after_its_refusal_is_kept_and_not_claimed() {
+    let h = Hosts::setup("sync_late").await;
+    push(&h.album, "work", "b.txt", "one");
+    h.sync().drive(&h.store, &h.forge).await;
+    hook(&h.outside, "pre-receive", "kill -9 $PPID");
+    let late = push(&h.album, "work", "b.txt", "two");
+    h.sync().drive(&h.store, &h.forge).await;
+    assert_eq!(h.refused().await[0].0, "refs/heads/work");
+    // For the copy, its own late push and somebody else's of the same commit look alike.
+    fs::remove_file(h.outside.join("album.git/hooks/pre-receive")).unwrap();
+    let to = h.outside.join("album.git").display().to_string();
+    let arrives = format!("{late}:refs/heads/work");
+    git(&h.album, &["push", "--quiet", &to, &arrives]);
+    h.sync().drive(&h.store, &h.forge).await;
+    let q = "SELECT commit, ours FROM goals.forge_sync_refs WHERE name = 'refs/heads/work'";
+    let kept = h.store.shared(async |tx| Ok(tx.query_one(q, &[]).await?));
+    let kept = kept.await.unwrap();
+    assert_eq!((kept.get(0), kept.get(1)), (Some(late.clone()), false));
+
+    h.delete("work");
+    h.sync().drive(&h.store, &h.forge).await;
+    assert_eq!(h.at("work"), Some(late));
+    assert_eq!(h.refused().await, []);
+}
+
+#[tokio::test]
 async fn a_branch_the_host_takes_too_long_over_holds_back_no_other() {
     let h = Hosts::setup("sync_hang").await;
     h.sync().drive(&h.store, &h.forge).await;
