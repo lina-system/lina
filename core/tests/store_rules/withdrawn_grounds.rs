@@ -73,6 +73,12 @@ async fn passages(o: &Client, a: &Client, uid: &str) -> (i64, i64, i64, i64) {
     (source, first, second, line)
 }
 
+/// A summary of the turn `d1`.
+const LEAF: &str =
+    "INSERT INTO memory.summaries(agent_id, conversation_id, depth, from_turn, to_turn, text)
+    SELECT 'a', conversation_id, 0, seq, seq, 'Leaf.' FROM talk.turns
+    WHERE turn_id = '00000000-0000-0000-0000-0000000000d1' RETURNING summary_id";
+
 async fn message(o: &Client, uid: &str) -> i64 {
     let sql = "SELECT message_id FROM talk.messages WHERE uid = $1";
     one(o, sql, &[&uid]).await
@@ -156,11 +162,7 @@ async fn each_kind_of_request_to_forget_is_noted() {
     assert_eq!(noted(&o, &mut seen).await, ["run 1", "session"]);
 
     // A summary goes with a message of its turn.
-    let leaf =
-        "INSERT INTO memory.summaries(agent_id, conversation_id, depth, from_turn, to_turn, text)
-        SELECT 'a', conversation_id, 0, seq, seq, 'Leaf.' FROM talk.turns
-        WHERE turn_id = '00000000-0000-0000-0000-0000000000d1' RETURNING summary_id";
-    let summary: i64 = one(&o, leaf, &[]).await;
+    let summary: i64 = one(&o, LEAF, &[]).await;
     read(&a, RUN, "summary", "summary_id", summary).await;
     forgotten(
         "talk.forget_message((SELECT uid FROM talk.messages WHERE message_id = $1), $2, 'owner')",
@@ -168,6 +170,29 @@ async fn each_kind_of_request_to_forget_is_noted() {
     )
     .await;
     assert_eq!(noted(&o, &mut seen).await, ["run 1"]);
+
+    // A summary of another turn, in which a tool had shown the forgotten line. Nobody else had read the line.
+    let shelves = line(
+        &a,
+        "person:joiner",
+        "Pine shelves",
+        &[message(&o, "told").await],
+        &[],
+    )
+    .await;
+    let shown = "INSERT INTO talk.messages(uid, source, agent_id, session_id, role, tool_name, tool_call_id, content, content_sha256, ts, turn_id, conversation_id)
+        SELECT 'shown', 'agent', 'a', 's', 'tool', 'open', 'c1', $1, 'x7', now(), turn_id, conversation_id
+        FROM talk.turns WHERE turn_id = '00000000-0000-0000-0000-0000000000d1'";
+    let result = json!({"ref": format!("line:{shelves}"), "kind": "line", "text": "Pine shelves"});
+    run(&o, shown, &[&result.to_string()]).await;
+    let summary: i64 = one(&o, LEAF, &[]).await;
+    read(&a, RUN, "summary", "summary_id", summary).await;
+    forgotten(forget_line, shelves).await;
+    assert_eq!(
+        noted(&o, &mut seen).await,
+        ["run 1"],
+        "a summary that quotes a forgotten line was not noted"
+    );
 
     // A page.
     let told = message(&o, "told").await;
@@ -327,5 +352,88 @@ async fn what_is_no_request_to_forget_leaves_no_note() {
     assert!(
         noted(&o, &mut seen).await.is_empty(),
         "a correction was noted"
+    );
+}
+
+#[tokio::test]
+async fn an_owner_page_that_leaves_the_files_leaves_no_note() {
+    let (db, o) = open_owner("grounds_page").await;
+    exec(&o, WORK).await;
+    let a = agent(&db, "a").await;
+    let page = |slug: &str, text: &str| {
+        json!({
+            "slug": slug, "path": format!("{slug}.md"), "type": "concept", "title": slug, "compiled": "",
+            "sha256": "a".repeat(64), "lines": [{"at": "2026-01-01", "grade": "owner", "text": text}],
+        })
+    };
+    let (tea, cup) = (
+        page("tea", "Tea is green."),
+        page("cup", "The cup is tall."),
+    );
+    let index = "SELECT memory.index('head', $1)";
+    o.execute(index, &[&json!([tea, cup])]).await.unwrap();
+    let line = "SELECT line_id FROM memory.lines WHERE page_slug = 'cup'";
+    read(&a, SESSION, "open", "line_id", one(&o, line, &[]).await).await;
+    o.execute(index, &[&json!([tea])]).await.unwrap();
+    assert_eq!(receipts(&o).await, 0);
+    assert!(
+        noted(&o, &mut 0).await.is_empty(),
+        "a removed page was noted"
+    );
+}
+
+#[tokio::test]
+async fn a_message_deleted_without_a_request_leaves_no_note() {
+    let (db, o) = open_owner("grounds_deleted").await;
+    exec(&o, WORK).await;
+    let a = agent(&db, "a").await;
+    let turn = message(&o, "turn").await;
+    let tables = line(&a, "person:joiner", "Oak tables", &[turn], &[]).await;
+    read(&a, SESSION, "open", "line_id", tables).await;
+    let summary: i64 = one(&o, LEAF, &[]).await;
+    read(&a, RUN, "summary", "summary_id", summary).await;
+    run(
+        &o,
+        "DELETE FROM talk.messages WHERE message_id = $1",
+        &[&turn],
+    )
+    .await;
+    assert_eq!(receipts(&o).await, 0);
+    assert!(
+        noted(&o, &mut 0).await.is_empty(),
+        "a plain delete was noted"
+    );
+}
+
+#[tokio::test]
+async fn linking_two_people_and_splitting_them_leaves_no_note() {
+    let (db, o) = open_owner("grounds_people").await;
+    exec(&o, WORK).await;
+    exec(&o, include_str!("../fixtures/channels/confirmation.sql")).await;
+    exec(
+        &o,
+        "INSERT INTO memory.channel_accounts(channel, key, name) VALUES ('sample', 'f1', 'Ferry'), ('sample', 'f2', 'Ferry');
+        UPDATE memory.channel_messages m SET sender = a.account_id FROM memory.channel_accounts a
+            WHERE (m.key, a.key) IN (('1', 'f1'), ('2', 'f2'));
+        INSERT INTO memory.link_proposals(n, account_a, account_b, evidence)
+            SELECT 1, min(account_id), max(account_id), jsonb_build_object('name', 'Ferry')
+            FROM memory.channel_accounts WHERE key IN ('f1', 'f2')",
+    )
+    .await;
+    let a = agent(&db, "a").await;
+    let ferry = channel_line(&o, &a, "1", "Ferry at nine").await;
+    let link = "INSERT INTO memory.line_channel_sources(line_id, message_id)
+        SELECT $1, message_id FROM memory.channel_messages WHERE key = '2'";
+    run(&o, link, &[&ferry]).await;
+    read(&a, SESSION, "open", "line_id", ferry).await;
+
+    db.lina_core(&["roster", "answer", "1", "same"]);
+    assert_eq!(receipts(&o).await, 1, "linking keeps what was read");
+    // Splitting them again deletes the line that rests on both, with its receipt.
+    db.lina_core(&["roster", "split", "sample", "f1"]);
+    assert_eq!(receipts(&o).await, 0);
+    assert!(
+        noted(&o, &mut 0).await.is_empty(),
+        "linking or splitting people was noted"
     );
 }
