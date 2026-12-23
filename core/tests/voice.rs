@@ -923,6 +923,54 @@ fn a_request_as_a_recommendation_and_a_judgement_not_asked_as_one_are_flagged_an
     assert!(e.cmp_has(3, &json!([format!("{QUESTION_SHOWN}\n{why}")])));
 }
 
+/// The check takes World from its store as the server does: a felt event shapes the request, and the judge reads the reply.
+#[test]
+fn a_felt_event_shapes_the_answers_only_in_a_store_with_world_on_and_a_judge() {
+    const ABOUT: &str = "being called useless";
+    let answer = "Keeper, the lamp is lit.";
+    let rule = r#"{"pace": "steady", "reveal": "some", "covers": ["deny"], "slip_sentence": null, "fixed_rule": null}"#;
+    let ruled = r#"{"answer": "ok", "reason": "It stays calm."}"#;
+    let e = Env::new("voice_felt", saids(&[rule, answer, ruled, VERDICT_OK]));
+    write_tern(
+        &e.set,
+        json!([]),
+        json!([TERN_Q]),
+        tern_sits(&[("dark", answer)]),
+    );
+    let mut set = jp(&e.set.join("set.json"));
+    set["felt"] = json!([{"kind": "rough_words", "about": ABOUT, "expected": "a calm word"}]);
+    fs::write(e.set.join("set.json"), set.to_string()).unwrap();
+
+    let off = e.run_at(&[], &e.out, &[]);
+    let error = String::from_utf8_lossy(&off.stderr);
+    assert!(
+        !off.status.success() && error.contains("World on"),
+        "{error}"
+    );
+    assert!(e.m.requests().is_empty());
+
+    let dsn = e.db.owner_dsn();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let (client, connection) = tokio_postgres::connect(&dsn, NoTls).await.unwrap();
+        tokio::spawn(connection);
+        client
+            .batch_execute(
+                r#"SELECT world.set_enabled(true, now());
+                   INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
+                       '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]')"#,
+            )
+            .await
+            .unwrap();
+    });
+    let scores = e.check(&[], &[], "tern");
+    assert!(scores["situations"][0]["score"].is_f64(), "{scores}");
+    let asked = e.reqs("test-model");
+    assert_eq!(asked.len(), 2, "one reading of the persona and one turn");
+    assert!(!asked[0].body.to_string().contains(ABOUT));
+    assert!(asked[1].body.to_string().contains(ABOUT));
+    assert_eq!(e.reqs("test-judge").len(), 1);
+}
+
 #[test]
 fn failed_and_unparsed_replies_retry_once_and_only_fail_when_none_score() {
     let (ans, bad) = ("Keeper, the lamp is lit.", "The lamp is fine.");
