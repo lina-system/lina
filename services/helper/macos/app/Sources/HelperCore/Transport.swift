@@ -101,7 +101,13 @@ public enum Transport {
         guard line.count <= LineFrame.limit else { throw HelperError(.badRequest, "request exceeds 64 KiB") }
         try write(line, to: fd)
         // Includes the server's action deadline and its 3-second response write budget.
-        let data = try readLine(fd, timeout: request.action == "screenshot" ? 18 : 13, maximumBytes: responseLimit)
+        let timeout: TimeInterval
+        switch request.action {
+        case "screen.next": timeout = 30
+        case "screenshot", "screen.text": timeout = 18
+        default: timeout = 13
+        }
+        let data = try readLine(fd, timeout: timeout, maximumBytes: responseLimit)
         guard let response = try? JSONDecoder().decode(Response.self, from: data), response.v == 1,
               response.id == request.id || (!response.ok && response.id.isEmpty),
               response.ok ? (response.result != nil && response.error == nil) : response.error != nil else {
