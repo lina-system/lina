@@ -261,3 +261,15 @@ test("a file's linked work that cannot be read names a lost connection and is re
   await file.findByTestId("file-context");
   expect(file.queryByText(/연결 끊김/)).toBeNull();
 });
+
+test.each([["read", undefined], ["refused", { kind: "failed", denied: true, offline: false, at: 1 }]] as const)("a retry whose line goes keeps the focus in a file without versions (%s)", async (_, then) => {
+  const source = new SyntheticSource({ deskVersions: false }), read = source.deskLookup.bind(source);
+  source.deskLookup = async () => ({ kind: "failed", denied: false, offline: false, at: 1 });
+  const app = await openApp("#/desk/inbox/G3/contract.pdf", { source }), panel = await app.findByTestId("screen-file");
+  const press = within(await within(panel).findByText(/읽기 실패: 작업/)).getByRole("button", { name: "다시 시도" });
+  source.deskLookup = then ? async () => then : read;
+  press.focus();
+  fireEvent.click(press);
+  await waitFor(() => expect(within(panel).queryByText(/읽기 실패: 작업|불러오는 중 다시 시도/)).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(panel));
+});

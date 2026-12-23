@@ -276,7 +276,9 @@ test("an external Desk download saves the fetched bytes under the original name"
   const source = new SyntheticSource();
   const url = "https://storage.example.com/objects/abc123?signature=test";
   source.deskFile = async () => ({ ok: true, kind: "large", size: 4, url });
-  const fetchFile = vi.fn(async () => new Response("data"));
+  // A file of several gigabytes fits in a blob, which the browser keeps out of memory, but not in one buffer.
+  const answer = Object.assign(new Response("data"), { arrayBuffer: () => Promise.reject(new TypeError("Failed to fetch")) });
+  const fetchFile = vi.fn(async () => answer);
   vi.stubGlobal("fetch", fetchFile);
   const created = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:desk-download");
   const saved: string[][] = [];

@@ -36,12 +36,12 @@ export function PreviewStatus({ state }: { state: PreviewState }) {
   return <DeskFailure message={message} retry={state === "refused" || state === "forbidden" ? undefined : reload} />;
 }
 
-export function fetchContent(content: Content): Promise<Blob | Response> {
-  return typeof content === "string" ? download(content) : Promise.resolve(content);
+export function fetchContent<T>(content: Content, read: (from: Blob | Response) => Promise<T>): Promise<T> {
+  return typeof content === "string" ? download(content, read) : read(content);
 }
 
-/** Reads the whole answer, so a connection lost halfway is named like one lost at the start. */
-export async function download(url: string, options?: Pick<RequestInit, "headers" | "signal">): Promise<Response> {
+/** `read` takes the answer in the form its caller needs, and a connection lost halfway is named like one lost at the start. */
+export async function download<T>(url: string, read: (response: Response) => Promise<T>, options?: Pick<RequestInit, "headers" | "signal">): Promise<T> {
   const lost = (error: unknown): never => {
     // A browser reports a refused address and a lost connection alike, so only a device that is offline is called that.
     throw navigator.onLine || options?.signal?.aborted ? error : Object.assign(new Error(W.offline), { status: 0 });
@@ -51,7 +51,7 @@ export async function download(url: string, options?: Pick<RequestInit, "headers
     const code = response.status === 403 ? (await readJsonError(response)).code : null;
     throw Object.assign(new Error(String(response.status)), { status: response.status, code });
   }
-  return new Response(await response.arrayBuffer().catch(lost), response);
+  return read(response).catch(lost);
 }
 
 /** Why a picture, a sound or a video broke: its element gives no reason, and only one read from an address needs a connection. */
