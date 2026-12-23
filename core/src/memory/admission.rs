@@ -816,6 +816,41 @@ Shall I email the studio for the $85 non-refundable deposit and note pottery as 
                 "앤은 카메라를 구매했다.",
             ),
             (
+                "The person recently purchased a car.",
+                "I bought a car in 1995.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person purchased a car.",
+                "We bought a car.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person lives in Paris.",
+                "I reside in Rome but work in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "The person resides in Paris.",
+                "I live in a village near Paris.",
+                "Ann resides in Lyon.",
+            ),
+            (
+                "주인은 파리에 거주한다.",
+                "저는 파리 빵 덕분에 살아요.",
+                "앤은 리옹에 거주한다.",
+            ),
+            (
+                "주인은 서울에서 근무한다.",
+                "다음 달부터 서울에서 일해요.",
+                "앤은 리옹에서 근무한다.",
+            ),
+            (
+                "주인은 노트북을 구매했다.",
+                "민수 노트북을 샀어요.",
+                "앤은 카메라를 구매했다.",
+            ),
+            (
                 "주인은 파리에 살아요.",
                 "저는 파리에 살아 보고 싶어요.",
                 "저는 리옹에 살아요.",

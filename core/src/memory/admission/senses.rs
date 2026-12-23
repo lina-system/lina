@@ -1,9 +1,10 @@
 //! Statements that say the same thing, so a memory may say "lives" where the person said "I reside".
 //!
 //! Both sides are held to one plain form: the person's sentence starts with "I" and the verb or ends in the Korean verb,
-//! and the memory says the same of "the person" in the same tense. A denial, a guess or quoted words anywhere in the
-//! message or the memory end it, and what the memory adds must stand in that same sentence. A paraphrase missed here is
-//! still refused, and the agent can keep the fact in the person's own words.
+//! and the memory says the same of "the person" in the same tense. Beside the verb both hold the same words, so a memory
+//! neither adds a detail nor drops one such as "from next month". A denial, a guess or quoted words anywhere in the
+//! message or the memory end it. A paraphrase missed here is still refused, and the agent can keep the fact in the
+//! person's own words.
 
 use std::sync::LazyLock;
 
@@ -26,17 +27,17 @@ const ENGLISH: &[(&str, &str)] = &[
     ("finished|completed", "finished|completed"),
     ("moved to|relocated to", "moved to|relocated to"),
 ];
-/// What stands before the verb, how the person says it and how a memory does. "산다" and "삽니다" also mean "buys", and a
-/// price takes 에 as a place does, so they count in a memory alone.
+/// What stands before the verb, how the person says it and how a memory does. 살다 also means to survive or to live for
+/// something, and "산다" and "삽니다" also mean "buys", so it counts in a memory alone.
 const KOREAN: &[(&str, &str, &str)] = &[
     (
         r"에\s+",
-        "살아요?|거주(?:해요?|한다|합니다)",
+        "거주(?:해요?|한다|합니다)",
         "살아요?|산다|삽니다|거주(?:해요?|한다|합니다)",
     ),
     (
         r"에서?\s+",
-        "살았(?:어요?|다|습니다)|거주했(?:어요?|다|습니다)",
+        "거주했(?:어요?|다|습니다)",
         "살았(?:어요?|다|습니다)|거주했(?:어요?|다|습니다)",
     ),
     (
@@ -56,15 +57,17 @@ const KOREAN: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// How the person names themselves in Korean, without the particle.
+const SELF: &[&str] = &["저", "나", "제", "내"];
+
 /// The person's sentence and the memory, one pair a sense.
 static STATED: LazyLock<Vec<(Regex, Regex)>> = LazyLock::new(|| {
-    let adverb = r"(?:(?:now|still|currently|just|recently|already)\s+)?";
     let english = ENGLISH.iter().map(|(own, text)| {
         (
-            format!(r"(?i)^\s*(?:i|we)\s+{adverb}(?:{own})\b"),
             format!(
-                r"(?i)^\s*the\s+(?:person|owner|user)\s+{adverb}(?P<verb>{text})\b(?P<rest>.*)$"
+                r"(?i)^\s*i\s+(?:(?:now|still|currently|just|recently|already)\s+)?(?:{own})\b"
             ),
+            format!(r"(?i)^\s*the\s+(?:person|owner|user)\s+(?P<verb>{text})\b(?P<rest>.*)$"),
         )
     });
     let korean = KOREAN.iter().map(|(before, own, text)| {
@@ -83,7 +86,7 @@ static STATED: LazyLock<Vec<(Regex, Regex)>> = LazyLock::new(|| {
 /// A denial, a condition, a guess, a joke or someone else's words.
 static UNSURE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)\b(?:not|never|no|nor|neither|none|nowhere|hardly|barely|without|if|unless|whether|wish|hope|maybe|perhaps|probably|almost|nearly|would|should|could|might|think|thinks|thought|guess|imagine|suppose|assume|say|says|said|told|asked|wrote|writes|joke|joking|kidding|pretend|pretended|dream|dreamed|dreamt)\b|n['’]t\b|["“”„«‘「『:]|(?:^|\s)(?:안|못)\s|않|없|아니|만약|거짓|농담|꿈|(?:맛|재미|낙)에\s"#,
+        r#"(?i)\b(?:not|never|no|nor|neither|none|nowhere|hardly|barely|without|if|unless|whether|wish|hope|maybe|perhaps|probably|almost|nearly|would|should|could|might|think|thinks|thought|guess|imagine|suppose|assume|say|says|said|told|asked|wrote|writes|joke|joking|kidding|pretend|pretended|dream|dreamed|dreamt)\b|n['’]t\b|["“”„«‘「『:]|(?:^|\s)(?:안|못)\s|않|없|아니|만약|거짓|농담|꿈"#,
     )
     .unwrap()
 });
@@ -97,23 +100,29 @@ pub(super) fn paraphrased<'t>(text: &'t str, own_words: &str) -> Vec<&'t str> {
         .split_inclusive(['.', '!', '?', ';', '\n'])
         .filter(|sentence| !sentence.ends_with('?') && !names_another_subject(sentence))
         .flat_map(|sentence| {
-            let said = content_tokens(sentence);
             STATED.iter().filter_map(move |(own, memory)| {
-                let found = own.is_match(sentence).then(|| memory.captures(text))??;
+                let stated = own.find(sentence)?;
+                let found = memory.captures(text)?;
                 let rest = found.name("rest")?.as_str();
-                (!names_another_subject(rest)
-                    && content_tokens(rest)
-                        .iter()
-                        .all(|word| said.iter().any(|own| same_word(word, own))))
-                .then(|| found.name("verb").map(|verb| verb.as_str()))?
+                let mut said = content_tokens(&sentence[..stated.start()]);
+                said.extend(content_tokens(&sentence[stated.end()..]));
+                said.retain(|word| !SELF.contains(&word.as_str()));
+                let kept = content_tokens(rest);
+                (!names_another_subject(rest) && holds_all(&said, &kept) && holds_all(&kept, &said))
+                    .then(|| found.name("verb").map(|verb| verb.as_str()))?
             })
         })
         .collect()
 }
 
+fn holds_all(words: &[String], in_words: &[String]) -> bool {
+    words
+        .iter()
+        .all(|word| in_words.iter().any(|other| same_word(word, other)))
+}
+
 /// Whether a Korean particle marks someone or something other than the person as what the sentence is about.
 fn names_another_subject(sentence: &str) -> bool {
-    const SELF: &[&str] = &["저", "나", "제", "내", "우리", "저희"];
     sentence.split_whitespace().any(|word| {
         let word = word.trim_end_matches(|c| !is_hangul(c));
         ["께서", "이", "가", "은", "는", "도"]
