@@ -215,9 +215,8 @@ async fn serve(client: Client, receipts: PathBuf) -> Result<Infallible, Error> {
                     next = Some(id + 1);
                     let (accepted, behind) = oneshot::channel();
                     let ahead = mem::replace(&mut ahead, behind);
-                    let about =
-                        released_cursor.about(client.owner, client.bot_id, &update["message"]);
-                    let update = Update { id, about, update };
+                    let card = released_cursor.replied(client.owner, &update["message"]);
+                    let update = Update { id, card, update };
                     let (client, receipts, waiting) = (&client, &receipts, &waiting);
                     running.push(async move {
                         let done = client.take(receipts, update, ahead, accepted, waiting);

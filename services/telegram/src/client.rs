@@ -16,7 +16,7 @@ use crate::delivery::{Delivery, Message};
 use crate::error::Error;
 use crate::files::{Body, Fetched};
 use crate::inbound::{Inbound, Origin};
-use crate::outgoing::About;
+use crate::outgoing::Card;
 use crate::receipts::{Receipts, Record, lock};
 
 const MAX_MESSAGE_UTF16: usize = 4096;
@@ -24,13 +24,16 @@ const MAX_MESSAGE_UTF16: usize = 4096;
 const REFRESH: Duration = Duration::from_secs(5);
 /// The message that stops the replies the bridge is waiting for.
 const STOP: &str = "/stop";
+/// Goes with a reply to a message of the bot that shows no card the bridge knows. The core reads a message that is only
+/// an option as the answer to whichever question is open, and this reply may be about another one.
+const EARLIER: &str = "(This replies to an earlier message of yours.)";
 /// About 30 seconds of [`RETRY`]: a message the store can never take must not hold back the later ones.
 const MAX_CORE_FAILURES: u32 = 30;
 
-/// One update of the bot, with what its message is about.
+/// One update of the bot, with the card its message replies to.
 pub(crate) struct Update {
     pub(crate) id: i64,
-    pub(crate) about: About,
+    pub(crate) card: Option<Card>,
     pub(crate) update: Value,
 }
 
@@ -398,7 +401,7 @@ impl Client {
     pub(crate) async fn take(
         &self,
         receipts: &Mutex<Receipts>,
-        Update { id, about, update }: Update,
+        Update { id, card, update }: Update,
         ahead: oneshot::Receiver<()>,
         accepted: oneshot::Sender<()>,
         waiting: &Mutex<BTreeMap<i64, Uuid>>,
@@ -426,23 +429,22 @@ impl Client {
         };
         if reply.is_open() {
             let stop = inbound.is_only(STOP);
-            let card = match &about {
-                About::Card(card) if !stop => Some(card),
-                _ => None,
-            };
+            let card = card.filter(|_| !stop);
             let answered = if stop {
                 let messages = lock(waiting).clone();
                 self.stop(&held.agent, messages, receipts)
                     .await
                     .map(|()| Vec::new())
-            } else if matches!(about, About::UnknownCard) {
-                Err(Error::UnknownCard)
             } else {
                 match self.parts(&inbound).await {
-                    Ok(parts) => {
+                    Ok(mut parts) => {
+                        let to = &msg["reply_to_message"]["from"]["id"];
+                        if card.is_none() && to.as_i64() == Some(self.bot_id) {
+                            parts.push(json!({"type": "text", "text": EARLIER}));
+                        }
                         let message = self.message_id(id, &inbound);
                         lock(waiting).insert(id, message);
-                        let route = match card {
+                        let route = match &card {
                             Some(card) => format!("goals/items/{}/talk", card.item),
                             None => format!("agents/{}/talk", held.agent),
                         };

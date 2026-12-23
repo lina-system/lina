@@ -1868,20 +1868,9 @@ async fn notice_of(bot: &Arc<Mutex<Bot>>, title: &str) -> (usize, String) {
 
 /// The owner's words `text` as a reply to the bot's message number `to`.
 fn deliver_reply(bot: &Arc<Mutex<Bot>>, id: i64, to: usize, text: &str, more: Value) {
-    let shown = bot.lock().unwrap().sent[to - 1].1.clone();
-    deliver_reply_to(bot, id, (to, shown.as_str()), text, more);
-}
-
-fn deliver_reply_to(
-    bot: &Arc<Mutex<Bot>>,
-    id: i64,
-    (to, shown): (usize, &str),
-    text: &str,
-    more: Value,
-) {
     let mut fields = json!({
         "text": text, "chat": {"id": OWNER, "type": "private"},
-        "reply_to_message": {"message_id": to, "from": {"id": 123_456, "is_bot": true}, "text": shown},
+        "reply_to_message": {"message_id": to, "from": {"id": 123_456, "is_bot": true}},
     });
     let more = more.as_object().unwrap().clone();
     fields.as_object_mut().unwrap().extend(more);
@@ -1909,7 +1898,6 @@ async fn answer_of(db: &Database, question: &str) -> (Option<String>, Option<Str
 const DAY: &str = "Which day?";
 const SETTLED: &str = "That question is not waiting for a reply now, so yours changed nothing.";
 const OUTCOME: &str = "Its card in the app shows what became of it, and still takes your answer if the work went ahead without one.";
-const UNKNOWN_CARD: &str = "I can no longer tell which card that message shows, so your reply changed nothing. Please answer on the card in the app.";
 
 fn texts(bot: &Arc<Mutex<Bot>>) -> Vec<String> {
     let sent = bot.lock().unwrap().sent.clone();
@@ -2028,7 +2016,7 @@ async fn telegram_a_reply_to_a_message_without_a_known_number_answers_no_other_q
     let room = "Which room day?";
     let (db, m, core) = start_alpha(
         "telegram_card_unnumbered",
-        rs! { asks("call_day", DAY), says("I asked."), says("Noted."), asks("call_room", room), says("I asked again.") },
+        rs! { asks("call_day", DAY), says("I asked."), says("Noted."), asks("call_room", room), says("I asked again."), says("Which one do you mean?") },
     );
     let (url, bot) = start_bot().await;
     let _cl = start_tg(&url, &core, &scratch("telegram_card_unnumbered"));
@@ -2039,24 +2027,18 @@ async fn telegram_a_reply_to_a_message_without_a_known_number_answers_no_other_q
     // The chat shows the question and the bridge never gets the number of its message.
     bot.lock().unwrap().lose = Some(Lost::ServerError);
     release_card(&db, id).await;
-    let (at, notice) = notice_of(&bot, DAY).await;
-    ans_ok(&core, id, json!({"option": "Monday"})).await;
+    let (at, _) = notice_of(&bot, DAY).await;
+    ans_ok(&core, id, json!({"option": "Friday"})).await;
     settled(&db, &m, 3).await;
     say_ok(&core, "And the room?").await;
-    let asked = m.requests().len();
 
-    deliver_reply(&bot, 2, at, "1", json!({}));
+    // "2" is Monday on both cards. The open question goes ahead on its own recommendation, as after any other message.
+    deliver_reply(&bot, 2, at, "2", json!({}));
     confirmed(&bot, 0, 2).await;
-    assert_eq!(answer_of(&db, room).await, (None, None));
-    assert!(texts(&bot).ends_with(&[SETTLED.into(), OUTCOME.into()]));
-
-    // A card's message from before the ones the bridge remembers.
-    let older = notice.replace(DAY, "Which week?");
-    deliver_reply_to(&bot, 3, (900, older.as_str()), "1", json!({}));
-    confirmed(&bot, 0, 3).await;
-    assert_eq!(answer_of(&db, room).await, (None, None));
-    assert_eq!(texts(&bot).last().unwrap(), UNKNOWN_CARD);
-    assert_eq!(m.requests().len(), asked, "neither reply starts a turn");
+    let by = |who: &str| (Some("Friday".to_owned()), Some(who.to_owned()));
+    assert_eq!(answer_of(&db, room).await, by("core"));
+    assert_eq!(answer_of(&db, DAY).await, by("person"));
+    assert_eq!(texts(&bot).last().unwrap(), "Which one do you mean?");
 }
 
 #[tokio::test]

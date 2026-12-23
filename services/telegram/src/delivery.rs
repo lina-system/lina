@@ -171,11 +171,6 @@ impl Delivery {
         !self.unknown.is_empty()
     }
 
-    /// The words of the parts that may or may not have reached the chat.
-    pub(crate) fn unknown_parts(&self) -> impl Iterator<Item = &str> {
-        self.unknown.iter().map(|&at| self.parts[at].as_str())
-    }
-
     /// What stays on record once nothing is left to send: which parts are unknown, and no words.
     pub(crate) fn finished(&self) -> Self {
         Self {
