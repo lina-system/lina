@@ -171,7 +171,8 @@ pub async fn attempts(
     Ok(rows.iter().map(Requested::read).collect())
 }
 
-/// The newest of [`attempts`] whose provider run is confirmed.
+/// The newest of [`attempts`], the only one whose result counts: once somebody asks again, an older pass is no longer an
+/// answer. Its run is confirmed only when its `state` is [`State::Attached`].
 pub async fn requested(
     tx: &Transaction<'_>,
     run: RunId,
@@ -179,7 +180,7 @@ pub async fn requested(
     head: &str,
 ) -> Result<Option<Requested>, StoreError> {
     let all = attempts(tx, run, base_tip, head).await?;
-    Ok(all.into_iter().find(|r| r.state == State::Attached))
+    Ok(all.into_iter().next())
 }
 
 /// A candidate check that waits for an outside result, as `forge::pulls::required` decides it: approved, never run,

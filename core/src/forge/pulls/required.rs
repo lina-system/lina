@@ -113,8 +113,14 @@ impl Target<'_> {
         } else {
             None
         };
-        let revision = if let Some(commit) = asked.and_then(|asked| asked.commit) {
+        let attached = asked
+            .as_ref()
+            .filter(|asked| asked.state == crate::forge::ci::State::Attached);
+        let revision = if let Some(commit) = attached.and_then(|asked| asked.commit.clone()) {
             commit
+        } else if asked.is_some_and(|asked| asked.attempt > 1) {
+            // Somebody asked again: the pass of an earlier attempt no longer counts.
+            return Ok(false);
         } else if head_tree == self.tree {
             work.head.clone()
         } else {

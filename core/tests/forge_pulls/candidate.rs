@@ -372,6 +372,28 @@ async fn a_candidate_no_outside_result_would_count_for_stays_inside() {
 }
 
 #[tokio::test]
+async fn an_earlier_pass_does_not_count_once_somebody_asked_again() {
+    let mut r = Ready::setup("ci_again").await;
+    r.pass().await;
+    *r.provider.green.lock().unwrap() = true;
+    r.c.database
+        .lina_core(&["forge", "recheck", &r.run.0.to_string()]);
+    r.c.drive().await;
+    assert_eq!(r.attempts().await[1].0, "recorded");
+    assert_eq!(r.c.main_tip(), r.tip);
+    // The provider does not name the new run yet.
+    *r.provider.reply.lock().unwrap() = Reply::Bare;
+    r.pass().await;
+    assert_eq!(r.attempts().await[1].0, "sending");
+    r.c.drive().await;
+    assert_eq!(r.c.main_tip(), r.tip);
+    r.pass().await;
+    assert_eq!(r.attempts().await[1].0, "attached");
+    r.c.drive().await;
+    assert_ne!(r.c.main_tip(), r.tip);
+}
+
+#[tokio::test]
 async fn a_lost_answer_is_settled_with_the_provider_and_never_sent_again() {
     let mut r = Ready::setup("ci_lost").await;
     *r.provider.reply.lock().unwrap() = Reply::Lost;
