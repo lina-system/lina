@@ -67,6 +67,18 @@ test("a result card names its version and a newer one, and opens the version its
   expect((await commits(source, { repo: "inbox", path: "G1/changes.md" }))).toHaveLength(3);
 });
 
+test.each([[false, "읽기 실패"], [true, "연결 끊김"]])("a history that could not be read (offline: %s) is read again from an earlier version's page", async (offline, word) => {
+  const source = new SyntheticSource({ deskVersions: true }), [, , first] = await commits(source);
+  vi.spyOn(source.deskVersions!, "history").mockResolvedValueOnce({ kind: "failed", offline } as never);
+  const app = await openApp(address(first), { source });
+  const file = within(await app.findByTestId("screen-file"));
+  const retry = await file.findByRole("button", button("다시 시도"));
+  expect(retry.parentElement!.textContent).toContain(word);
+  fireEvent.click(retry);
+  expect((await file.findByTestId("version-line")).textContent).toMatch(/^v1 · /);
+  expect(file.queryByRole("button", button("다시 시도"))).toBeNull();
+});
+
 test("a version the reader may no longer open shows no content and never the current file", async () => {
   const source = new SyntheticSource({ deskVersions: true }), [, , first] = await commits(source), refused = vi.spyOn(Store.prototype, "credentialRefused");
   const reads = vi.spyOn(source, "deskFile").mockResolvedValue({ ok: false, status: 403 });

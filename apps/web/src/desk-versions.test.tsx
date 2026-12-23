@@ -2,6 +2,7 @@ import { fireEvent, render, waitFor } from "@testing-library/preact";
 import { expect, test, vi } from "vitest";
 import { HttpSource } from "../../client/src/data/http-source";
 import { SyntheticSource } from "./data/synthetic-source";
+import { readFailure } from "./screens/desk-media";
 import { diffPairs, diffRows, fileState, VersionPanel } from "./screens/desk-versions";
 
 const address = { repo: "inbox", path: "song & draft.md" };
@@ -223,4 +224,33 @@ test("a revision the server refuses is not saved and the reader sees the failure
   } finally {
     click.mockRestore();
   }
+});
+
+test("a failed history and a failed compare each offer a retry that reads again, and a refusal offers none", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), api = source.deskVersions!, take = { repo: "studio", path: "notes/mix/take-1.txt" };
+  const history = vi.spyOn(api, "history").mockResolvedValueOnce({ kind: "failed", offline: true, at: 0 });
+  const diff = vi.spyOn(api, "diff");
+  const view = render(<VersionPanel {...take} file={file} etag={etag} source={source} api={api} onChanged={vi.fn()} />);
+  expect((await view.findByRole("status")).textContent).toContain("연결 끊김");
+  fireEvent.click(view.getByRole("button", button("다시 시도")));
+  await view.findByRole("button", button("v1"));
+  expect(history).toHaveBeenCalledTimes(2);
+  expect(view.queryByRole("button", button("다시 시도"))).toBeNull();
+  diff.mockResolvedValueOnce({ kind: "failed", offline: false, at: 0 });
+  fireEvent.click(view.getByRole("button", button("v1")));
+  await waitFor(() => expect(view.getByRole("status").textContent).toContain("읽기 실패"));
+  fireEvent.click(view.getByRole("button", button("다시 시도")));
+  await view.findByTestId("version-diff");
+  view.unmount();
+  history.mockResolvedValueOnce({ kind: "failed", offline: false, denied: true, at: 0 });
+  const refused = render(<VersionPanel {...take} file={file} etag={etag} source={source} api={api} onChanged={vi.fn()} />);
+  expect((await refused.findByRole("status")).textContent).toContain("읽기 실패");
+  expect(refused.queryByRole("button", button("다시 시도"))).toBeNull();
+});
+
+test.each(["{}", "null", "<html>"])("a large-file answer the app cannot use is a failed read, not a lost connection (%s)", async (body) => {
+  const source = new HttpSource("web", { fetch: async () => new Response(body, { headers: { "Content-Type": "application/vnd.lina.large-file+json" } }) });
+  const read = await source.deskFile("studio", "session.wav");
+  expect(read.ok).toBe(false);
+  expect(readFailure(read)).toBe("failed");
 });
