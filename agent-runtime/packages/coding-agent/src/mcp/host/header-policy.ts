@@ -99,7 +99,7 @@ const LOCATION_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true
  */
 function redirectTarget(status: number, location: string, current: URL): URL {
 	// `Headers` joins several values like this; a valid URL holds no space.
-	if (/, |,$/.test(location)) throw new Error(`HTTP ${status}: server redirected to an ambiguous address`);
+	if (location.includes(", ")) throw new Error(`HTTP ${status}: server redirected to an ambiguous address`);
 	let next: URL;
 	let protocol: string;
 	try {
