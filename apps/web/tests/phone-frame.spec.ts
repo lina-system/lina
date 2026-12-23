@@ -11,7 +11,7 @@ test("page headers follow the content column and share a surface", async ({ page
     for (const [route, content] of [
       ["desk", ".desk-search input"], ["feed", ".feed-post"], ["me", ".me-controls"],
       ["settings", ".settings-warnings"], ["settings/agents", ".settings-page .rows"],
-      ["nodes", ".nodes .group-card"], ["scenarios", width >= 900 ? ".scenario-catalog" : ".scenario-catalog .empty"],
+      ["nodes", ".nodes .group-card"], ["scenarios", ".scenario-catalog .empty"], ["scenarios/one", ".scenario-detail .empty"],
       ["todos", ".quick-add-form"], ["talk/ag-1", ".agent-talk"], ["threads/ag-1/G1", ".thread-head"],
       ["desk/inbox/quote.pdf", width >= 900 ? ".desk-search input" : ".file-path"],
     ]) {
@@ -28,6 +28,12 @@ test("page headers follow the content column and share a surface", async ({ page
       const back = await header.evaluate(el => el.querySelector(".chat-back")?.getBoundingClientRect().toJSON());
       if (conversation) {
         expect.soft(back?.x + back?.width, `${width} ${route}`).toBeLessThanOrEqual(title.x);
+        continue;
+      }
+      if (route.startsWith("scenarios") && width >= 900) {
+        const page = (await header.boundingBox())!.x;
+        expect.soft(back?.x, `${width} ${route} Back`).toBeCloseTo(page + 8, 0);
+        expect.soft(title.x, `${width} ${route}`).toBeCloseTo(page + 60, 0);
         continue;
       }
       expect.soft(title.x, `${width} ${route}`).toBeCloseTo(Math.max(edge, back ? back.x + back.width + 8 : 0), 0);
