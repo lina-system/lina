@@ -116,16 +116,19 @@ async fn an_approval_needs_a_signed_passkey_only_while_the_owner_turned_the_chec
     elsewhere.origin = "https://other.example.com".into();
     let mut unseen = passkey.clone();
     unseen.flags = 0b001;
+    // The core's own role changes neither the time nor the device of a challenge.
+    let own = crate::owner(&o.db).await;
     let late = sign(&o.core, &passkey, card).await;
-    shared(&o.s, async |tx| {
-        let past =
-            "UPDATE permissions.passkey_challenges SET expires_at = now() - interval '1 second'";
-        tx.execute(past, &[]).await?;
-        Ok(())
-    })
-    .await;
+    let past = "UPDATE permissions.passkey_challenges SET expires_at = now() - interval '1 second'";
+    own.execute(past, &[]).await.unwrap();
     let expired = approve(&o.core, card, Some(&late)).await;
     assert_refused(&expired, 403, "passkey_invalid");
+    let theirs = sign(&o.core, &passkey, card).await;
+    let moved = "UPDATE permissions.passkey_challenges SET device = 'another device'";
+    own.execute(moved, &[]).await.unwrap();
+    let answer = approve(&o.core, card, Some(&theirs)).await;
+    assert_refused(&answer, 403, "passkey_invalid");
+    assert_eq!(o.state(card).await, "open", "issued to another device");
     let adding = challenge(&o.core, json!({"purpose": "register"})).await;
     for (case, signed) in [
         ("a challenge of no core", passkey.sign(&"A".repeat(43))),

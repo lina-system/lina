@@ -26,5 +26,6 @@ CREATE TABLE permissions.passkey_challenges (
     CHECK ((purpose = 'approve') = (todo_id IS NOT NULL AND digest IS NOT NULL))
 );
 
-GRANT SELECT, INSERT, UPDATE ON permissions.passkeys TO lina_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON permissions.passkey_challenges TO lina_app;
+-- The app role changes no key, and nothing that a challenge is bound to.
+GRANT SELECT, INSERT, UPDATE (sign_count, last_used_at, removed_at) ON permissions.passkeys TO lina_app;
+GRANT SELECT, INSERT, UPDATE (used_at), DELETE ON permissions.passkey_challenges TO lina_app;
