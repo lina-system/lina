@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use lina_core::goals;
+use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::store::{AgentId, Store};
 use lina_core::talk::{TestServices, Turn, presend, test_engine, test_run_turn};
 use serde_json::{Value, json};
@@ -150,6 +151,68 @@ impl Goal {
         (turn, body(&said).to_owned(), sizes)
     }
 
+    /// Queues a wake whose digest carries these summaries, each with the text the digest quotes.
+    async fn queue_wake(&self, carried: &[(i64, &str)]) -> Turn {
+        let id = insert_turn(&self.owner, self.conv, "queued").await;
+        let quoted: String = carried
+            .iter()
+            .map(|(id, text)| format!("- [sum:{id}] {text}\n"))
+            .collect();
+        let ids: Vec<i64> = carried.iter().map(|(id, _)| *id).collect();
+        let digest = format!(
+            "[LINA goal] 2026-12-21 12:00 UTC\n\nGoal: Find vendors\n{quoted}\nWhy you are woken: The person sent a message."
+        );
+        let native = json!({"note": {}, "digest": {}, "digest_summaries": ids});
+        insert_msg(
+            &self.owner,
+            "waiting",
+            self.conv,
+            Some(id),
+            "user",
+            "gateway",
+            &digest,
+            native,
+            None,
+            None,
+            NOW,
+        )
+        .await;
+        Turn::test_new(
+            AgentId::new("alpha"),
+            self.conv,
+            id,
+            "waiting".to_owned(),
+            digest.clone(),
+            false,
+        )
+        .test_with_goal_digest(digest)
+    }
+
+    /// Runs a queued wake and returns what the engine was given.
+    async fn dispatch(&self, turn: Turn) -> String {
+        let services = TestServices::new(
+            self.store.clone(),
+            self.stand_in.home.clone(),
+            Arc::new(presend::Disabled),
+        );
+        let engine = test_engine(self.stand_in.script.clone(), self.stand_in.home.clone());
+        let (frames, _heard) = tokio::sync::mpsc::unbounded_channel();
+        test_run_turn(&services, &engine, turn, frames, std::future::pending()).await;
+        let said = self.stand_in.of("say");
+        let said = said.first().expect("the turn never reached the engine");
+        said["text"].as_str().unwrap().to_owned()
+    }
+
+    /// Waits until this many sessions of the store wait for a lock.
+    async fn blocked(&self, sessions: i64) {
+        let sql = "SELECT count(*) FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'";
+        wait_until("no session waited for the lock", async || {
+            (scalar::<i64>(&self.owner, sql, &[]).await == sessions).then_some(())
+        })
+        .await;
+    }
+
     async fn received(&self, turn: Uuid) -> Vec<i64> {
         let sql = "SELECT summary_id FROM memory.reads WHERE turn_id = $1 AND via = 'summary' ORDER BY summary_id";
         col(&self.owner, sql, &[&turn]).await
@@ -283,46 +346,12 @@ async fn a_summary_withdrawn_while_the_wake_waits_does_not_reach_the_model() {
     let g = goal("withdrawn", 40).await;
     let gone = g.summary(0, 0, 9, "Named a private address.").await;
     let kept = g.summary(0, 10, 19, "Asked for prices.").await;
-    let turn = insert_turn(&g.owner, g.conv, "queued").await;
-    let waiting = format!(
-        "[LINA goal] 2026-12-21 12:00 UTC\n\nGoal: Find vendors\n- [sum:{gone}] Named a private address.\n\n\
-         Why you are woken: The person sent a message."
-    );
-    insert_msg(
-        &g.owner,
-        "waiting",
-        g.conv,
-        Some(turn),
-        "user",
-        "gateway",
-        &waiting,
-        json!({"note": {}, "digest": {}, "digest_summaries": [gone, kept]}),
-        None,
-        None,
-        NOW,
-    )
-    .await;
+    let waiting = [(gone, "Named a private address."), (kept, "Asked.")];
+    let queued = g.queue_wake(&waiting).await;
+    let turn = queued.id;
     g.forget("u40").await;
 
-    let services = TestServices::new(
-        g.store.clone(),
-        g.stand_in.home.clone(),
-        Arc::new(presend::Disabled),
-    );
-    let engine = test_engine(g.stand_in.script.clone(), g.stand_in.home.clone());
-    let queued = Turn::test_new(
-        AgentId::new("alpha"),
-        g.conv,
-        turn,
-        "waiting".to_owned(),
-        waiting.clone(),
-        false,
-    )
-    .test_with_goal_digest(waiting);
-    let (frames, _heard) = tokio::sync::mpsc::unbounded_channel();
-    test_run_turn(&services, &engine, queued, frames, std::future::pending()).await;
-
-    let said = g.stand_in.of("say")[0]["text"].as_str().unwrap().to_owned();
+    let said = g.dispatch(queued).await;
     assert!(!said.contains("private address"), "{said}");
     assert!(said.contains(&format!("- [sum:{kept}] ")), "{said}");
     assert!(said.ends_with("Why you are woken: The person sent a message."));
@@ -338,4 +367,59 @@ async fn a_summary_withdrawn_while_the_wake_waits_does_not_reach_the_model() {
     let marked = format!("- [sum:{kept}] This item was forgotten.\n");
     assert!(after.contains(&marked), "{after}");
     assert!(after.contains("- person: ask 1\n"), "{after}");
+}
+
+#[tokio::test]
+async fn a_wake_starting_during_a_forget_goes_out_without_what_it_withdraws() {
+    let g = goal("forget_race", 40).await;
+    let gone = g.summary(0, 0, 9, "Named a private address.").await;
+    let kept = g.summary(0, 10, 19, "Asked for prices.").await;
+    let queued = g
+        .queue_wake(&[(gone, "Named a private address."), (kept, "Asked.")])
+        .await;
+    let turn = queued.id;
+    let app = Uuid::new_v4();
+    let sql = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES ($1, 'alpha', 'app', 'sys')";
+    g.owner.execute(sql, &[&app]).await.unwrap();
+    let order = insert_turn(&g.owner, app, "running").await;
+    insert_msg(
+        &g.owner,
+        "order",
+        app,
+        Some(order),
+        "user",
+        "owner",
+        "Forget msg:u40.",
+        json!({}),
+        None,
+        None,
+        NOW,
+    )
+    .await;
+
+    // The forget has withdrawn the summary and waits to record its event; only then does the wake start.
+    let events = owner_client(&g.database).await;
+    events
+        .batch_execute("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))")
+        .await
+        .unwrap();
+    let (agent, target) = (AgentId::new("alpha"), [TargetRef::Message("u40".into())]);
+    let forgetting = forget::run(&g.store, None, &agent, order, &target, Scope::Item);
+    let waking = async {
+        g.blocked(1).await;
+        g.dispatch(queued).await
+    };
+    let release = async {
+        g.blocked(2).await;
+        events.batch_execute("COMMIT").await.unwrap();
+    };
+    let (forgotten, said, ()) = tokio::join!(forgetting, waking, release);
+    assert_eq!(forgotten.unwrap().forgotten, ["msg:u40"]);
+    assert!(!said.contains("private address"), "{said}");
+    assert!(said.contains(&format!("- [sum:{kept}] ")), "{said}");
+    assert_eq!(g.received(turn).await, [kept]);
+    let state = "SELECT state FROM talk.turns WHERE turn_id = $1";
+    let state: String = scalar(&g.owner, state, &[&turn]).await;
+    assert_eq!(state, "complete");
 }

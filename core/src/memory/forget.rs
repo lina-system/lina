@@ -32,6 +32,12 @@ const ENQUEUE_REPO_PURGE: &str = "SELECT memory.enqueue_repo_purge($1, $2, $3, $
 const MARK: &str =
     "SELECT forget_count, max_forget_id, shared_count, shared_mark FROM memory.forget_mark()";
 
+/// Every forget holds this from before its first row lock until it commits.
+pub(crate) const LOCK: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))";
+const LOCK_SHARED: &str =
+    "SELECT pg_advisory_xact_lock_shared(hashtextextended('talk.forget_quoted_results', 0))";
+
 const STOPWORDS: &[&str] = &[
     "a",
     "an",
@@ -301,6 +307,13 @@ struct RepoWork {
     sync_refinements: bool,
 }
 
+/// Keeps forgets out until `tx` ends, for a writer that puts summary text in a goal digest or receipts it: a forget takes
+/// that text out of the same rows, some of them while it holds `events::LOCK`. Call it before locking any row.
+pub(crate) async fn hold_off(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute(LOCK_SHARED, &[]).await?;
+    Ok(())
+}
+
 /// Snapshot of visible forget-ledger writes and shared invalidations so in-flight search/open results revalidate before delivery.
 pub async fn mark(tx: &Transaction<'_>) -> Result<(i64, i64, i64, i64), StoreError> {
     let row = tx.query_one(MARK, &[]).await?;
@@ -408,11 +421,7 @@ async fn run_tx(
 
     // Serialize mutations before any target row or page lock so concurrent batch
     // forgets cannot deadlock against talk.forget_quoted_results' advisory lock.
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
-        &[],
-    )
-    .await?;
+    tx.execute(LOCK, &[]).await?;
 
     // Record each explicit child before deleting a parent can cascade through it.
     let mut plan: Vec<_> = refs.iter().enumerate().collect();

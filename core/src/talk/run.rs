@@ -1231,10 +1231,14 @@ async fn start(
 > {
     let Some(mut setup) = turn
         .scoped(&services.store, async |tx| {
+            let goal = matches!(turn.mode, Mode::Goal { .. });
+            if goal {
+                crate::memory::forget::hold_off(tx).await?;
+            }
             if !super::begin(tx, turn).await? {
                 return Ok(None);
             }
-            if matches!(turn.mode, Mode::Goal { .. }) {
+            if goal {
                 super::queued_edit::hand_over_summaries(tx, turn).await?;
             }
             // Refresh message content under the turn lock so a hold+save racing after
@@ -4015,11 +4019,7 @@ async fn completed(
                     // Hold the forget scrub lock across commit_in_tx and mark() so a concurrent
                     // forget either commits before mark() or waits until held tool rows are visible
                     // to talk.forget_quoted_results.
-                    tx.execute(
-                        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
-                        &[],
-                    )
-                    .await?;
+                    tx.execute(crate::memory::forget::LOCK, &[]).await?;
                 }
                 let running = tx
                     .query_opt(
