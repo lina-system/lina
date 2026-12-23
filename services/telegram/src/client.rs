@@ -1,6 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt::Display;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -15,7 +15,7 @@ use crate::delivery::{Delivery, Message};
 use crate::error::Error;
 use crate::files::{Body, Fetched};
 use crate::inbound::{Inbound, Origin};
-use crate::receipts::Receipts;
+use crate::receipts::{Receipts, Record, lock};
 
 const MAX_MESSAGE_UTF16: usize = 4096;
 /// How often at most the chat is brought up to date once it shows an unfinished message.
@@ -24,8 +24,6 @@ const REFRESH: Duration = Duration::from_secs(5);
 const STOP: &str = "/stop";
 /// About 30 seconds of [`RETRY`]: a message the store can never take must not hold back the later ones.
 const MAX_CORE_FAILURES: u32 = 30;
-
-type Save<'a> = &'a (dyn Fn(&Delivery) -> Result<(), Error> + Sync);
 
 pub(crate) struct Client {
     pub(crate) http: reqwest::Client,
@@ -162,13 +160,13 @@ impl Client {
         message: &Value,
         accepted: oneshot::Sender<()>,
         reply: &mut Delivery,
-        save: Save<'_>,
+        record: &Record<'_>,
     ) -> Result<Vec<Message>, Error> {
         let mut accepted = Some(accepted);
         let mut failures = 0;
         loop {
             match self
-                .ask_core(agent, message, &mut accepted, &mut failures, reply, save)
+                .ask_core(agent, message, &mut accepted, &mut failures, reply, record)
                 .await
             {
                 Err(error @ Error::CoreFailed(_)) => {
@@ -195,7 +193,7 @@ impl Client {
         accepted: &mut Option<oneshot::Sender<()>>,
         failures: &mut u32,
         reply: &mut Delivery,
-        save: Save<'_>,
+        record: &Record<'_>,
     ) -> Result<Vec<Message>, Error> {
         let resp = self
             .core_post(&format!("agents/{agent}/talk"))
@@ -221,7 +219,7 @@ impl Client {
             let chunk = tokio::select! {
                 chunk = body.next() => chunk,
                 _ = tick.tick() => {
-                    self.preview(reply, &writing.text, save).await?;
+                    self.preview(reply, &writing.text, |now| record.save(now)).await?;
                     continue;
                 }
             };
@@ -234,13 +232,13 @@ impl Client {
                 match name.as_str() {
                     "talk.started" if data["delivery"] == "duplicate" => {
                         let message = data["message_id"].as_str().unwrap_or_default();
-                        return self.answered_before(agent, message, failures).await;
+                        return self.answered_before(agent, message, failures, record).await;
                     }
                     // The core completes its own messages only when the turn ends, but starts one only after the last. One
                     // it broke off to start over for a correction looks the same and goes out as far as it came.
                     "message.started" => {
                         let whole = std::mem::take(&mut writing);
-                        self.say(reply, &mut said, whole, save).await?;
+                        self.say(reply, &mut said, whole, record).await?;
                     }
                     "assistant.delta" => {
                         writing.id = data["message_id"].as_str().unwrap_or_default().to_owned();
@@ -249,7 +247,7 @@ impl Client {
                     "assistant.completed" => {
                         writing = Message::default();
                         let whole = Message::new(&data["message_id"], &data["content"]);
-                        self.say(reply, &mut said, whole, save).await?;
+                        self.say(reply, &mut said, whole, record).await?;
                     }
                     "error" => {
                         let cause = data["cause"].as_str().unwrap_or_default();
@@ -273,11 +271,11 @@ impl Client {
         reply: &mut Delivery,
         said: &mut Vec<Message>,
         whole: Message,
-        save: Save<'_>,
+        record: &Record<'_>,
     ) -> Result<(), Error> {
         reply.push(&whole);
         note(said, whole);
-        match self.send(reply, save).await {
+        match self.send(reply, |now| record.save(now)).await {
             Err(error @ Error::Receipts(_)) => Err(error),
             // What is left goes out with the rest of the answer.
             Err(error) => {
@@ -295,6 +293,7 @@ impl Client {
         agent: &str,
         message: &str,
         failures: &mut u32,
+        record: &Record<'_>,
     ) -> Result<Vec<Message>, Error> {
         loop {
             let resp = self
@@ -328,7 +327,7 @@ impl Client {
                         .map(|entry| Message::new(&entry["id"], &entry["content"]))
                         .collect();
                     // A core that stopped with the turn running leaves it interrupted, and no one else tells the owner.
-                    if ended == "interrupted" {
+                    if ended == "interrupted" && !record.is_stopped() {
                         said.push(Message::from(&Error::Unanswered));
                     }
                     return Ok(said);
@@ -339,28 +338,52 @@ impl Client {
         }
     }
 
-    /// Stops the turns that `messages` opened, and what waits behind them. One that ended or opened none is unaffected.
-    async fn stop(&self, agent: &str, messages: &[Uuid]) -> Result<(), Error> {
-        for message in messages {
-            let target = format!("agent:{agent}:{}", message.simple());
-            loop {
-                let asked = self
-                    .core_post(&format!("agents/{agent}/talk/stop"))
-                    .query(&[("message_id", &target)])
-                    .send()
-                    .await;
-                match asked {
-                    Ok(resp) if resp.status().is_success() => break,
-                    Ok(resp) => return Err(refusal(resp).await),
-                    Err(error) => self.log(Error::http(error)),
+    /// Stops the turns that `messages` opened, and what waits behind them. One that ended or opened none is unaffected,
+    /// so each is asked for until the core has done it. Gives up after [`MAX_CORE_FAILURES`] rounds with a 5xx.
+    async fn stop(&self, agent: &str, mut messages: Vec<Uuid>) -> Result<(), Error> {
+        let mut failures = 0;
+        loop {
+            let (mut left, mut failed) = (Vec::new(), false);
+            for message in messages {
+                match self.stop_once(agent, message).await {
+                    Ok(()) => {}
+                    // The core refuses the bridge itself, whatever the message.
+                    Err(error @ Error::Core(_)) => return Err(error),
+                    Err(error) => {
+                        self.log(&error);
+                        failed |= matches!(error, Error::CoreFailed(_));
+                        left.push(message);
+                    }
                 }
-                tokio::time::sleep(RETRY).await;
             }
+            if left.is_empty() {
+                return Ok(());
+            }
+            failures += u32::from(failed);
+            if failures == MAX_CORE_FAILURES {
+                return Err(Error::StopFails);
+            }
+            messages = left;
+            tokio::time::sleep(RETRY).await;
+        }
+    }
+
+    async fn stop_once(&self, agent: &str, message: Uuid) -> Result<(), Error> {
+        let target = format!("agent:{agent}:{}", message.simple());
+        let resp = self
+            .core_post(&format!("agents/{agent}/talk/stop"))
+            .query(&[("message_id", &target)])
+            .send()
+            .await
+            .map_err(Error::http)?;
+        if !resp.status().is_success() {
+            return Err(refusal(resp).await);
         }
         Ok(())
     }
 
     /// Waits for the message `ahead` to be accepted by the core, so messages reach a turn in the order they were sent.
+    /// `waiting` has the messages whose answers are not finished, by update, so the opener of a turn is stopped first.
     pub(crate) async fn take(
         &self,
         receipts: &Mutex<Receipts>,
@@ -368,11 +391,10 @@ impl Client {
         update: &Value,
         ahead: oneshot::Receiver<()>,
         accepted: oneshot::Sender<()>,
-        waiting: &Mutex<BTreeSet<Uuid>>,
+        waiting: &Mutex<BTreeMap<i64, Uuid>>,
     ) -> Result<(), Error> {
         // Nothing is ever sent: the other end is dropped.
         let _ = ahead.await;
-        let receipts = || receipts.lock().unwrap_or_else(PoisonError::into_inner);
         let msg = &update["message"];
         if msg["from"]["id"].as_i64() != Some(self.owner) {
             return Ok(());
@@ -380,29 +402,34 @@ impl Client {
         let Some(inbound) = Inbound::from_message(msg) else {
             return Ok(());
         };
-        let Some(mut held) = receipts().take(id, &self.agent)? else {
+        let Some(mut held) = lock(receipts).take(id, &self.agent)? else {
             return Ok(());
         };
         let mut reply = match held.reply.take() {
             Some(reply) => reply.resumed(),
             None => Delivery::begin(inbound.chat),
         };
+        let record = Record {
+            receipts,
+            id,
+            held: &held,
+        };
         if reply.is_open() {
-            let waiting = || waiting.lock().unwrap_or_else(PoisonError::into_inner);
             let answered = if inbound.is_only(STOP) {
-                let messages: Vec<Uuid> = waiting().iter().copied().collect();
-                self.stop(&held.agent, &messages).await.map(|()| Vec::new())
+                let messages = lock(waiting).clone();
+                lock(receipts).stopping(messages.keys().copied())?;
+                let messages = messages.into_values().collect();
+                self.stop(&held.agent, messages).await.map(|()| Vec::new())
             } else {
                 match self.parts(&inbound).await {
                     Ok(parts) => {
                         let message = self.message_id(id, &inbound);
-                        waiting().insert(message);
-                        let save = |now: &Delivery| receipts().hold(id, &held, now);
+                        lock(waiting).insert(id, message);
                         let body = json!({"id": message.to_string(), "parts": parts});
                         let answered = self
-                            .talk(&held.agent, &body, accepted, &mut reply, &save)
+                            .talk(&held.agent, &body, accepted, &mut reply, &record)
                             .await;
-                        waiting().remove(&message);
+                        lock(waiting).remove(&id);
                         answered
                     }
                     Err(error) => Err(error),
@@ -415,8 +442,7 @@ impl Client {
             }
         }
         let sent = loop {
-            let save = |now: &Delivery| receipts().hold(id, &held, now);
-            match self.send(&mut reply, save).await {
+            match self.send(&mut reply, |now| record.save(now)).await {
                 Err(Error::Http(error)) => self.log(error),
                 done => break done,
             }
@@ -425,7 +451,7 @@ impl Client {
         if let Err(error @ Error::Receipts(_)) = sent {
             return Err(error);
         }
-        receipts().settle(id, held, &reply)?;
+        lock(receipts).settle(id, held, &reply)?;
         sent
     }
 }

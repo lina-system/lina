@@ -987,6 +987,8 @@ enum Gap {
     AlwaysFails,
     /// As [`Gap::AfterTheStart`], and of the first [`FAILING_LOOKS`] looks at the history only the 15th passes.
     LooksFail,
+    /// The first request to stop gets a 500 and does not reach the core; everything else passes.
+    FirstStopFails,
 }
 
 /// 30 failures, as many as the bridge takes in a row, and one look that works.
@@ -1049,6 +1051,14 @@ async fn pass(
     {
         return store_failed();
     }
+    // Only the message that is to be stopped came before it.
+    if matches!(hop.gap, Gap::FirstStopFails)
+        && uri.path().ends_with("/talk/stop")
+        && hop.count(&Method::POST) == 1
+    {
+        see();
+        return store_failed();
+    }
     if talk && method == Method::GET && matches!(hop.gap, Gap::LooksFail) {
         see();
         let look = hop.count(&Method::GET);
@@ -1074,7 +1084,7 @@ async fn pass(
         let cut = futures_util::stream::iter([Ok(start), Err(std::io::Error::other("cut"))]);
         return Response::new(Body::from_stream(cut));
     }
-    if message && matches!(hop.gap, Gap::Nowhere) {
+    if message && matches!(hop.gap, Gap::Nowhere | Gap::FirstStopFails) {
         see();
         let body = Body::from_stream(answer.bytes_stream());
         return Response::builder().status(status).body(body).unwrap();
@@ -1724,34 +1734,67 @@ async fn telegram_a_failed_answer_keeps_its_words_and_says_why_it_failed() {
 
 #[tokio::test]
 async fn telegram_stop_leaves_the_answer_at_its_cutoff() {
-    let (release, gate) = mpsc::channel();
-    let chunks = ["The hall", " is free", " on Friday."].map(str::to_owned);
-    let (db, m, core) = start_alpha(
-        "telegram_stop",
-        rs! { Reply::Stepped(chunks.to_vec(), gate) },
+    let cut = "The hall is free";
+    for restart_before_final in [false, true] {
+        let name = format!("telegram_stop_{restart_before_final}");
+        let (release, gate) = mpsc::channel();
+        let chunks = ["The hall", " is free", " on Friday."].map(str::to_owned);
+        let (db, m, core) = start_alpha(&name, rs! { Reply::Stepped(chunks.to_vec(), gate) });
+        let dir = scratch(&name);
+        let (url, bot) = start_bot().await;
+        let cl = start_previewing(&url, &core, &dir);
+        deliver(&bot, 1, OWNER, "When is the hall free?");
+        shows(&bot, "The hall \u{2026}").await;
+        bot.lock().unwrap().lose_edit = Some(Lost::Held);
+        release.send(()).unwrap();
+        delayed_edit(&bot).await;
+        deliver(&bot, 2, OWNER, "/stop");
+        assert_eq!(ended_turns(&db, 1).await, ["interrupted"]);
+        let _ = release.send(());
+        if !restart_before_final {
+            land(&bot);
+            confirmed(&bot, 0, 2).await;
+        }
+        drop(cl);
+
+        let polls = bot.lock().unwrap().offsets.len();
+        let _cl = start_previewing(&url, &core, &dir);
+        if restart_before_final {
+            shows(&bot, cut).await;
+            land(&bot);
+        } else {
+            deliver(&bot, 2, OWNER, "/stop");
+        }
+        confirmed(&bot, polls, 2).await;
+        assert_eq!(bot.lock().unwrap().sent, [(CHAT, cut.to_owned())]);
+        let kept = said(&hist(&core).await);
+        assert_eq!((kept.len(), &kept[1].2), (2, &json!(cut)));
+        assert_eq!((owner_rows(&db).await, m.requests().len()), (1, 1));
+    }
+}
+
+#[tokio::test]
+async fn telegram_stop_is_tried_again_after_the_core_fails_on_it() {
+    // Never released: only a stop ends the turn.
+    let (_release, gate) = mpsc::channel();
+    let (db, _m, core) = start_alpha(
+        "telegram_stop_fails",
+        rs! { Reply::Gated(vec!["The hall is free".into()], gate) },
     );
-    let dir = scratch("telegram_stop");
     let (url, bot) = start_bot().await;
-    let cl = start_previewing(&url, &core, &dir);
+    let (lossy, _hop) = Hop::start(&core, Gap::FirstStopFails).await;
+    let _cl = start_bridge(
+        &url,
+        &lossy,
+        &scratch("telegram_stop_fails"),
+        &["--agent", "alpha", "--preview-after", "1"],
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    );
     deliver(&bot, 1, OWNER, "When is the hall free?");
-    shows(&bot, "The hall \u{2026}").await;
-    bot.lock().unwrap().lose_edit = Some(Lost::Held);
-    release.send(()).unwrap();
-    delayed_edit(&bot).await;
+    shows(&bot, "The hall is free \u{2026}").await;
     deliver(&bot, 2, OWNER, "/stop");
     assert_eq!(ended_turns(&db, 1).await, ["interrupted"]);
-    let _ = release.send(());
-    land(&bot);
     confirmed(&bot, 0, 2).await;
-    drop(cl);
-
-    let polls = bot.lock().unwrap().offsets.len();
-    let _cl = start_previewing(&url, &core, &dir);
-    deliver(&bot, 2, OWNER, "/stop");
-    confirmed(&bot, polls, 2).await;
     let cut = "The hall is free";
-    assert_eq!(bot.lock().unwrap().sent, [(CHAT, cut.to_owned())]);
-    let kept = said(&hist(&core).await);
-    assert_eq!((kept.len(), &kept[1].2), (2, &json!(cut)));
-    assert_eq!((owner_rows(&db).await, m.requests().len()), (1, 1));
+    assert_eq!(bot.lock().unwrap().sent, [(CHAT, cut.into())]);
 }

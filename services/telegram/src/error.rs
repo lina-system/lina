@@ -46,6 +46,8 @@ pub(crate) enum Error {
     CoreFailed(String),
     #[error("the core keeps failing, and it may or may not have your message")]
     KeepsFailing,
+    #[error("the core keeps failing, and the answer may or may not have stopped")]
+    StopFails,
     #[error("the core's answer broke off")]
     CutOff,
     #[error("the core has your message, but its turn ended without an answer")]
