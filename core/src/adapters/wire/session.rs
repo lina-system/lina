@@ -139,6 +139,8 @@ fn draft_text(given: &[String], text: &str) -> String {
     )
 }
 
+const STOPPED: &str = "The turn was stopped.";
+
 const COLUMN_CUT: &str = "\u{2026}";
 
 /// Mask prefixes of `given` truncated at the engine's column cap (ellipsis `…`), longest prefix first.
@@ -175,6 +177,11 @@ impl Session {
         let phase = Phase::Starting { open: Box::new(open), lines, said: Vec::new(), background_results: Vec::new() };
         let s = Self { phase, unsettled: Unsettled::default(), calls: BTreeSet::new(), asks: BTreeSet::new(), detaches: BTreeSet::new(), secrets: given, empty_ok: false };
         (s, vec![Act::Arm(Timer::Start)])
+    }
+
+    /// A stop was sent and its turn has not settled.
+    fn stopping(&self) -> bool {
+        !self.unsettled.stops.is_empty()
     }
 
     fn end(&mut self, end: End) -> Vec<Act> {
@@ -215,6 +222,10 @@ impl Session {
                 if let Body::Text { text } = &mut read.body { *text = redact::exact(&self.secrets, text); }
                 emit(Event::Read(read))
             }
+            // What the engine sent before it read the stop is still the stopped turn's: refused here, no host acts on it.
+            FromEngine::ToolCall(Call { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::ToolResult { id, text: STOPPED.into(), is_error: true, note: None, gate: false })],
+            FromEngine::Ask(Ask { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { reason: STOPPED.into() }, note: None })],
+            FromEngine::DetachTask(DetachTask { id, .. }) if self.stopping() => vec![Act::Send(ToEngine::DetachAccepted { id, job_id: None, error: Some(STOPPED.into()) })],
             FromEngine::ToolCall(call) => { self.calls.insert(call.id.clone()); emit(Event::ToolCall(call)) }
             FromEngine::Ask(ask) => { self.asks.insert(ask.id.clone()); emit(Event::Ask(ask)) }
             FromEngine::DetachTask(req) => { self.detaches.insert(req.id.clone()); emit(Event::DetachTask(req)) }
@@ -368,7 +379,7 @@ impl Session {
     #[rustfmt::skip]
     pub fn verdict(&mut self, id: String, verdict: Verdict, note: Option<String>) -> Vec<Act> {
         let verdict = match verdict {
-            Verdict::Allow if !self.unsettled.stops.is_empty() => Verdict::Block { reason: "The turn was stopped.".into() },
+            Verdict::Allow if self.stopping() => Verdict::Block { reason: STOPPED.into() },
             verdict => verdict,
         };
         self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note })).into_iter().collect()
@@ -548,6 +559,28 @@ mod tests {
         s.say("two", When::Now, None);
         s.frame(ask("a2"));
         assert!(matches!(&s.verdict("a2".into(), Verdict::Allow, None)[..], [Act::Send(ToEngine::Verdict { verdict: Verdict::Allow, .. })]));
+    }
+
+    #[test]
+    fn a_call_that_crosses_the_stop_is_refused_and_never_reaches_the_host() {
+        let call = |id: &str| FromEngine::ToolCall(Call { id: id.into(), call: format!("call_{id}"), tool: "send".into(), arguments: Default::default(), subagent: false });
+        let ask = |id: &str| FromEngine::Ask(Ask {
+            id: id.into(), call: format!("call_{id}"), tool: "write".into(), arguments: Default::default(),
+            tier: crate::wire::frame::Tier::Write, targets: None, server: None, subagent: false, search: false,
+        });
+        let mut s = started(CommandEnv::default());
+        s.say("one", When::Now, None);
+        s.stop();
+        assert!(matches!(&s.frame(call("c1"))[..], [Act::Send(ToEngine::ToolResult { id, is_error: true, .. })] if id == "c1"));
+        assert!(matches!(&s.frame(ask("a1"))[..], [Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { .. }, .. })] if id == "a1"));
+        let detach = serde_json::from_value(serde_json::json!({"type": "detach_task", "id": "d1", "call": "call_d1", "label": "Compare", "task": "Compare them.", "context": ""})).unwrap();
+        assert!(matches!(&s.frame(detach)[..], [Act::Send(ToEngine::DetachAccepted { id, job_id: None, error: Some(_) })] if id == "d1"));
+
+        // The next turn's calls reach the host again.
+        s.frame(settled(1, Outcome::Stopped));
+        s.say("two", When::Now, None);
+        assert!(matches!(&s.frame(call("c2"))[..], [Act::Emit(Event::ToolCall(_))]));
+        assert!(matches!(&s.frame(ask("a2"))[..], [Act::Emit(Event::Ask(_))]));
     }
 
     #[test]
