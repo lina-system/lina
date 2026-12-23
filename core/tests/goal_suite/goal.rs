@@ -1788,6 +1788,7 @@ async fn a_yes_that_names_its_goal_in_chat_grants_the_act_only_from_an_owner_dev
         ("goal", text("I will ask.")),
         ("goal", text("Noted.")),
         ("goal", text("Noted again.")),
+        ("goal", text("Noted once more.")),
     ]);
     let core = owner_core(&db, &m, "goal-routed-yes", false);
     talk_item(&core, goal.0, "Tidy the folder.").await;
@@ -1832,6 +1833,16 @@ async fn a_yes_that_names_its_goal_in_chat_grants_the_act_only_from_an_owner_dev
     talk_agent(&core, "alpha", &yes).await;
     wait_settled(&s, conv).await;
     assert_eq!(todo_state(&s, elsewhere).await, "done");
+    assert_eq!(grants().await, 0);
+
+    // The intake route takes the source from the request, so it grants nothing from any device.
+    let submitted = ask("bc23").await;
+    let request =
+        json!({"request_key": "routed-yes", "agent": "alpha", "source": "owner", "text": yes});
+    let (status, body) = post_json(&core, "/intake", Some(&request), true).await;
+    assert_eq!(status, 200, "{body}");
+    wait_settled(&s, conv).await;
+    assert_eq!(todo_state(&s, submitted).await, "done");
     assert_eq!(grants().await, 0);
 
     let owners = ask("cd34").await;
