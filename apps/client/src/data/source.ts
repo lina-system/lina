@@ -74,9 +74,9 @@ export interface Source {
   pushKey(): Promise<ReadResult<PushKey>>;
   savePushSubscription(body: PushSubscriptionRequest): Promise<WriteResult<PushSubscriptionResult>>;
   removePushSubscription(body: PushRemoveRequest): Promise<WriteResult<PushRemoveResult>>;
-  /** The number of open `now` items, for the installed app's icon (lina#177). */
+  /** The number of open `now` items, each until it is answered, for the installed app's icon (lina#177). */
   outgoingBadge(): Promise<ReadResult<OutgoingBadge>>;
-  /** The person opened an item: the core drops its unsent rows and closes its sent ones (lina#177). */
+  /** The person opened an item: the core drops its unsent notifications and withdraws its sent ones (lina#177). */
   markOutgoingSeen(body: SeenRequest): Promise<WriteResult<SeenResult>>;
   notebook(agent: string): Promise<ReadResult<NotebookEntries>>;
   notebookEntry(agent: string, id: string): Promise<ReadResult<NotebookDetail>>;
