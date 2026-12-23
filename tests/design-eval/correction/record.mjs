@@ -87,7 +87,7 @@ export const readRecord = (file) => validate(JSON.parse(readFileSync(file, 'utf8
  * Creating <file>.next is the lock, and renaming it into place both publishes the record and unlocks it.
  * A process that stops here leaves the previous record whole.
  */
-function replace(file, make) {
+export function replace(file, make) {
   const next = `${file}.next`;
   let handle;
   try {

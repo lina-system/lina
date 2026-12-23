@@ -1,0 +1,176 @@
+// Models who may find a moment, in one JSON file per project. It is not the product's access control: whoever can
+// read the file can read everything in it, and a session is believed about who it is.
+import { readFileSync, realpathSync, rmSync } from 'node:fs';
+import { replace, writeRecord } from '../correction/record.mjs';
+import { digest } from '../shared/runner.mjs';
+import { describe } from './moment.mjs';
+import { actionsOf, isTimed, permitted, restricted } from './recording.mjs';
+import { correctionCase, reproduce } from './reproduce.mjs';
+
+const need = (value, problem) => {
+  if (!value) throw new Error(problem);
+  return value;
+};
+
+/** Access is read from the project every time. A refusal does not say whether there was anything to find. */
+function enter(file, session) {
+  const project = JSON.parse(readFileSync(file, 'utf8'));
+  need(session.project === project.id && project.access.includes(session.person), 'nothing found');
+  return project;
+}
+
+function enterAsOwner(file, session) {
+  const project = enter(file, session);
+  need(session.person === project.owner, 'only the owner of the project can do this');
+  return project;
+}
+
+/** Access is checked and the project changed under one lock, so no command works from an older copy. */
+const update = (file, session, who, change) => replace(realpathSync(file), () => {
+  const project = who(file, session);
+  return change(project) ?? project;
+});
+
+const momentOf = (project, id) => need(project.moments.find((moment) => moment.id === id), `there is no moment "${id}"`);
+const caseFile = (file, id) => `${file}.${id}.correction.json`;
+
+export function start(file, { project, person }) {
+  writeRecord(file, { id: project, owner: person, access: [person], recordings: [], moments: [] });
+}
+
+export function grant(file, session, person) {
+  update(file, session, enterAsOwner, (project) => ({ ...project, access: [...new Set([...project.access, person])] }));
+}
+
+export function revoke(file, session, person) {
+  update(file, session, enterAsOwner, (project) => {
+    need(person !== project.owner, 'the owner keeps access');
+    return { ...project, access: project.access.filter((other) => other !== person) };
+  });
+}
+
+/** Only the permitted part is ever written down. `version` names the recording as it was supplied. */
+export function supply(file, session, recording) {
+  update(file, session, enterAsOwner, (project) => {
+    const { permission } = recording;
+    need(permission.project === project.id, 'this recording is not permitted for this project');
+    need([permission, ...permission.withheld].every(isTimed), 'a permission needs the times it covers');
+    need(!project.recordings.some(({ id }) => id === recording.id), `"${recording.id}" is already here`);
+    project.recordings.push({ ...permitted(recording), version: digest(recording) });
+  });
+}
+
+/** Saves a comment and how somebody read it. Everything else about the moment stays in the recording. */
+export function note(file, session, { id, recording: name, comment, reading }) {
+  update(file, session, enter, (project) => {
+    need(/^[a-z0-9-]+$/.test(id) && !project.moments.some((moment) => moment.id === id), `"${id}" is not a new, plain id`);
+    const recording = need(project.recordings.find((other) => other.id === name), `there is no recording "${name}"`);
+    const segment = need(recording.speech.find((other) => other.id === comment), `there is no comment "${comment}"`);
+    need(!reading || segment.text, 'words that were not heard cannot be read as good or bad');
+    need(!reading || ['positive', 'negative'].includes(reading.judgement), 'a reading is positive or negative');
+    project.moments.push({ id, recording: name, version: recording.version, comment,
+      reading: reading && { by: session.person, judgement: reading.judgement, says: reading.says } });
+  });
+}
+
+function view(project, moment) {
+  const { id, recording: name, version, decision } = moment;
+  const recording = project.recordings.find((other) => other.id === name);
+  if (!recording) {
+    return { id, source: { recording: name, version, available: false }, decision,
+      open: [{ about: 'source', says: 'The recording is no longer available.' }] };
+  }
+  const { artifact, permission } = recording;
+  return { id, source: { recording: name, version, available: true, artifact, permission }, decision, ...describe(recording, moment) };
+}
+
+export const list = (file, session) => enter(file, session).moments
+  .map(({ id, recording, comment, decision }) => ({ id, recording, comment, decision }));
+
+export function find(file, session, id) {
+  const project = enter(file, session);
+  return view(project, momentOf(project, id));
+}
+
+const wordsOf = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+const textsIn = (value) => (typeof value === 'string' ? [value]
+  : value && typeof value === 'object' ? Object.values(value).flatMap(textsIn) : []);
+
+/** Three words in a row, or all of a shorter comment. Short text on screen is mostly names a decision has to use. */
+function quotes(says, { start, frames, speech }) {
+  const said = ` ${wordsOf(says).join(' ')} `;
+  const holds = (words, size) => words.some((_, i) => i + size <= words.length && said.includes(` ${words.slice(i, i + size).join(' ')} `));
+  return speech.some(({ text = '' }) => { const words = wordsOf(text); return holds(words, Math.min(3, words.length)); })
+    || textsIn([start, frames.map(({ state }) => state)]).some((text) => holds(wordsOf(text), 3));
+}
+
+/**
+ * A person says which action it was and what to do about it. No words in the recording can take this step. The decision
+ * outlives the recording, so it may not quote it.
+ */
+export function decide(file, session, id, { action: name, says }) {
+  update(file, session, enter, (project) => {
+    const moment = momentOf(project, id);
+    const recording = need(project.recordings.find((other) => other.id === moment.recording), 'the recording is no longer available');
+    const action = need(actionsOf(recording).find((other) => other.id === name), `the recording shows no action "${name}"`);
+    need(action.to !== undefined, `the end of "${name}" is not recorded`);
+    need(says, 'a decision needs words');
+    need(!quotes(says, recording), 'the decision quotes the recording; say it in your own words');
+    moment.decision = { by: session.person, action: name, from: action.from, to: action.to, says };
+    rmSync(caseFile(file, id), { force: true });
+  });
+}
+
+/**
+ * Reproduces the decided action and, when that works, writes the correction case that ../correction can resume.
+ * It holds the project for that time: a part withheld meanwhile would otherwise end up in the case.
+ */
+export function handOver(file, session, id, dir, request) {
+  let result;
+  update(file, session, enter, (project) => { result = buildCase(file, project, id, dir, request); });
+  return result;
+}
+
+function buildCase(file, project, id, dir, request) {
+  const moment = momentOf(project, id);
+  const { decision } = moment;
+  need(decision, 'nobody has decided which action this is about');
+  const recording = project.recordings.find((other) => other.id === moment.recording);
+  if (!recording) return { reproduced: false, missing: { condition: 'source', detail: 'the recording is no longer available' } };
+  const comment = recording.speech.find((segment) => segment.id === moment.comment);
+  need(comment.text, 'there are no words to hand over');
+  const result = reproduce(recording, decision, dir);
+  if (!result.reproduced) return result;
+  const reference = { project: project.id, id, recording: moment.recording, version: moment.version, decision };
+  writeRecord(caseFile(file, id), correctionCase(recording, decision, comment, reference, dir, request));
+  return { ...result, correction: caseFile(file, id) };
+}
+
+// A case holds events and words from the recording, so it goes when they do.
+function dropCases(file, project, recording) {
+  for (const moment of project.moments) if (moment.recording === recording) rmSync(caseFile(file, moment.id), { force: true });
+}
+
+export function restrict(file, session, name, span) {
+  update(file, session, enterAsOwner, (project) => {
+    const index = project.recordings.findIndex(({ id }) => id === name);
+    need(index >= 0, `there is no recording "${name}"`);
+    need(isTimed(span) && span.from <= span.to, 'a restriction needs a start and an end');
+    const recording = restricted(project.recordings[index], span);
+    project.recordings[index] = recording;
+    const hidden = new Set(recording.speech.filter(({ withheld }) => withheld).map(({ id }) => id));
+    for (const moment of project.moments) if (moment.recording === name && hidden.has(moment.comment)) delete moment.reading;
+    dropCases(file, project, name);
+  });
+}
+
+/** Takes the recording away. The decision and its interval stay; the words, frames and reading do not. */
+export function remove(file, session, name) {
+  update(file, session, enterAsOwner, (project) => {
+    need(project.recordings.some(({ id }) => id === name), `there is no recording "${name}"`);
+    project.recordings = project.recordings.filter(({ id }) => id !== name);
+    for (const moment of project.moments) if (moment.recording === name) delete moment.reading;
+    dropCases(file, project, name);
+  });
+}
