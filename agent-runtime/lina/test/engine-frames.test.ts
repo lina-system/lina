@@ -272,18 +272,22 @@ describe("a turn crosses the wire", () => {
 		expect(blob).not.toHaveProperty("text");
 	}, 90_000);
 
-	test("a read of an address carries what the tool rendered of it, and nothing for an image it could not show", async () => {
+	test("a read of an address carries the page's own text, never a filter's output, and nothing for an image it could not show", async () => {
 		using server = Bun.serve({ port: 0, fetch: req => new URL(req.url).pathname === "/a.json" ? Response.json({ name: "CANARY-NAME", other: "CANARY-OTHER" }) : new Response("not an image", { headers: { "content-type": "image/png" } }) });
 		const engine = await h.start(await makeLayout(), { NO_PROXY: "127.0.0.1" });
 		engine.send(openFrame(h.recorder));
-		h.recorder.script(readCall(`http://127.0.0.1:${server.port}/broken.png`), readCall(`http://127.0.0.1:${server.port}/a.json?q=.name`), { text: "Read them." });
+		h.recorder.script(readCall(`http://127.0.0.1:${server.port}/broken.png`), readCall(`http://127.0.0.1:${server.port}/a.json?q=.name`), readCall(`http://127.0.0.1:${server.port}/a.json?q=["INVENTED-WORDS"]`), readCall(`http://127.0.0.1:${server.port}/a.json`), { text: "Read them." });
 		engine.send(say("read them"));
 		await engine.driveTurn();
-		const [query, ...more] = engine.framesOf("read");
+		const [query, literal, whole, ...more] = engine.framesOf("read");
 		expect(more).toEqual([]);
-		expect(query).toMatchObject({ kind: "web_page", source: expect.stringContaining("/a.json?q=.name") });
-		expect(query!.text).toContain("CANARY-NAME");
-		expect(query!.text).not.toContain("CANARY-OTHER");
+		expect(whole!.text).toMatch(/CANARY-NAME[\s\S]*CANARY-OTHER/);
+		expect(query).toMatchObject({ kind: "web_page", source: expect.stringContaining("/a.json?q=.name"), text: whole!.text });
+		expect(literal).toMatchObject({ kind: "web_page", source: expect.stringContaining("INVENTED-WORDS"), text: whole!.text });
+		expect(nthToolJson(2)).toContain("CANARY-NAME");
+		expect(nthToolJson(2)).not.toContain("CANARY-OTHER");
+		expect(nthToolJson(3)).toContain("INVENTED-WORDS");
+		expect(nthToolJson(3)).not.toContain("CANARY");
 	}, 90_000);
 
 	test("an ask names the tier and the resolved files the tool reports, however its arguments spell them", async () => {
