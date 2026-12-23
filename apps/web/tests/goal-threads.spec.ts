@@ -85,7 +85,7 @@ test("Home opens personal tasks in the body or pushes a page with Back, includin
   await page.goto(`${APP}&todos=prepared#/talk`);
   const row = page.getByTestId("home-todos"), tasks = page.getByTestId("screen-todos");
   await expect(row).toHaveAccessibleName(/^내 할 일 \d+$/);
-  await expect(row.locator("small")).toHaveText(await page.getByTestId("home-count").innerText());
+  if (phoneViewport(page)) await expect(row.locator("small")).toHaveText(await page.getByTestId("home-count").innerText());
   await expect(list(page).getByRole("radiogroup")).toHaveCount(0);
   await expect(list(page).getByText("전체", { exact: true })).toHaveCount(0);
   await expect(list(page).locator(".goal-filters + .home-todos + .goals-body")).toHaveCount(1);
@@ -166,7 +166,8 @@ test("the face row sits above personal tasks and every group offers chat, status
   await expect(list(page).locator(".goal-agent-name")).toHaveText(["Pesk", "Quenna", "Mirel"]);
   const first = list(page).getByTestId("goal-talk-0");
   await expect(first.locator(".goal-agent-state")).toHaveText("진행 중");
-  await expect(first.getByTestId("talk-wait")).toBeVisible();
+  await expect(first.getByTestId("talk-running")).toBeVisible();
+  await expect(first.getByTestId("talk-wait")).toHaveCount(0);
   await expect(first.getByTestId("talk-preview")).toHaveText("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
   await expect(first.getByTestId("talk-preview")).toHaveAttribute("title", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
   await expect(first.getByRole("link", { name: "Pesk 대화" })).toHaveAttribute("href", "#/talk/ag-1");
@@ -503,7 +504,7 @@ test("synthetic last messages and todo goal tags fit in full at phone and deskto
       const box = el.getBoundingClientRect(), row = el.closest("a")!.getBoundingClientRect();
       const name = el.closest("a")!.querySelector(".goal-agent-title")!.getBoundingClientRect();
       return { text: el.textContent, lines: box.height / parseFloat(getComputedStyle(el).lineHeight),
-        fits: Math.abs(box.left - name.left) <= 1 && el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1 && box.top >= name.bottom && box.bottom <= row.bottom };
+        fits: Math.abs(name.left - box.left - 8) <= 1 && el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1 && box.top >= name.bottom && box.bottom <= row.bottom };
     }));
     expect.soft(previews.filter(p => !p.fits || p.lines > 2), `previews at ${width}`).toEqual([]);
     await page.goto(`${APP}&chats=demo&todos=many&chat=long#/todos`);
@@ -552,7 +553,7 @@ test("quick add keeps the title primary beside compact assignee and date control
   await expect(form).not.toContainText("12월 19일");
 });
 
-test("a goal row is one line with its state at the right, 35 px tall and 48 px on a phone, and a title too long for the line wraps whole", async ({ page }) => {
+test("a goal row is one line with its state at the right, 40 px tall and 48 px on a phone, and a title too long for the line wraps whole", async ({ page }) => {
   const phone = phoneViewport(page);
   // A phone's line holds this fixture's long title, so the phone is the narrowest the app supports.
   if (phone) await page.setViewportSize({ width: 320, height: 568 });
@@ -566,16 +567,16 @@ test("a goal row is one line with its state at the right, 35 px tall and 48 px o
   }));
   const fits = rows.filter(row => row.lines === 1), long = rows.find(row => row.id === "G2")!;
   expect(fits.length).toBeGreaterThan(3);
-  expect(fits.map(row => row.height), "rows whose title fits").toEqual(fits.map(() => (phone ? 48 : 35)));
+  expect(fits.map(row => row.height), "rows whose title fits").toEqual(fits.map(() => (phone ? 48 : 40)));
   expect(rows.filter(row => !row.beside).map(row => row.id), "rows whose state is not beside the title").toEqual([]);
   expect(long.lines, "lines of the long title").toBeGreaterThan(1);
   // Real messages can exceed two lines. Goal titles must wrap in full.
   expect(await findClippedText(list(page), ".talk-preview")).toEqual([]);
 });
 
-test("the goal list is 270 px wide and 244 px through 1120 px, and its head is one 60 px band at every wide width", async ({ page }) => {
+test("the goal list is 340 px wide and 296 px through 1120 px, and its head is one 60 px band at every wide width", async ({ page }) => {
   test.skip(phoneViewport(page), "wide layout only");
-  for (const [width, wide] of [[900, 244], [1119, 244], [1120, 244], [1121, 270], [1440, 270], [1600, 270]] as const) {
+  for (const [width, wide] of [[900, 296], [1119, 296], [1120, 296], [1121, 340], [1440, 340], [1600, 340]] as const) {
     await page.setViewportSize({ width, height: 720 });
     await page.goto(`${APP}#/threads/ag-1/G1`);
     await expect(list(page)).toBeVisible();

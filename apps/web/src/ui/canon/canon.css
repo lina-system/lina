@@ -21,7 +21,7 @@
 .canon-preview small { flex: none; max-width: 45%; margin-left: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .canon-faces { display: flex; justify-content: space-between; gap: 4px; overflow-x: auto; scrollbar-width: none; touch-action: pan-x pan-y; }
 .canon-faces button { display: flex; flex: none; flex-direction: column; align-items: center; gap: 8px; min-width: 62px; padding: 8px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
-.canon-face, .canon-face .mark { display: flex; align-items: center; justify-content: center; width: 50px; height: 50px; border-radius: var(--r-round); }
+.canon-face, .canon-face .mark { display: flex; align-items: center; justify-content: center; width: 50px; height: 50px; }
 .canon-face .mark { font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); }
 .canon-share-actions { display: flex; margin-top: 10px; border-radius: var(--r-block); background: var(--bg-2); }
 .canon-share-actions button { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 8px; padding: 12px 4px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }

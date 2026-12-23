@@ -8,6 +8,7 @@ import {
   useReferenceEntries, withoutMention, withPasted, withPictures, withReference,
 } from "./talk-attach";
 import { type QuoteControl, QuoteSlot } from "./talk-quote";
+import { useAskedFocus } from "../ui/ask-focus";
 
 export const TalkSvg = ({ d, rect }: { d?: string; rect?: boolean }) => (
   <svg viewBox="0 0 24 24" aria-hidden="true">{rect ? <rect x="7" y="7" width="10" height="10" rx="1" fill="currentColor" /> : <path d={d} fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />}</svg>
@@ -61,6 +62,7 @@ interface FieldProps {
 
 export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, quote, children, card, goalPicker, placeholder, goal, reading, onReading }: FieldProps) {
   const form = useRef<HTMLDivElement>(null), picker = useRef<HTMLInputElement>(null), focusField = () => form.current?.querySelector("textarea")?.focus();
+  useAskedFocus("message", focusField);
   const [caret, setCaret] = useState(0), [picked, setPicked] = useState<{ readonly list: string; readonly at: number }>({ list: "", at: 0 }), [dismissed, setDismissed] = useState<string | null>(null), [dropping, setDropping] = useState(false);
   // Pictures are read one file at a time, so what is attached is read from here and not from a render that has gone by.
   const current = useRef(attached);
