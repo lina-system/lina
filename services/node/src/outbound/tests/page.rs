@@ -8,8 +8,8 @@ pub(in crate::outbound) struct Changing {
     answers: Mutex<VecDeque<IpAddr>>,
     dialed: Mutex<Vec<SocketAddr>>,
     stand_in: SocketAddr,
-    /// The networks the node is on.
-    pub(in crate::outbound) networks: Vec<Network>,
+    /// The networks the node is on, or `None` when they cannot be read.
+    pub(in crate::outbound) networks: Option<Vec<Network>>,
 }
 
 impl Changing {
@@ -165,6 +165,9 @@ async fn a_page_reaches_no_public_address_that_leads_into_the_nodes_own_network(
         ("64:ff9b::a00:1", Err(2)),
         ("64:ff9b:1::5db8:d70e", Err(2)),
         ("2002:a00:1::1", Err(2)),
+        // The node's own public IPv4 address, carried by NAT64 and by 6to4.
+        ("64:ff9b::cb00:7109", Err(2)),
+        ("2002:cb00:7109::1", Err(2)),
         ("2001:db8:1:3::99", Ok(())),
         ("203.0.113.17", Ok(())),
     ];
@@ -172,10 +175,10 @@ async fn a_page_reaches_no_public_address_that_leads_into_the_nodes_own_network(
         answers: Mutex::new(answers.iter().map(|(ip, _)| ip.parse().unwrap()).collect()),
         dialed: Mutex::default(),
         stand_in,
-        networks: vec![
+        networks: Some(vec![
             Network::new("2001:db8:1:2::5".parse().unwrap(), 64),
             Network::new("203.0.113.9".parse().unwrap(), 29),
-        ],
+        ]),
     });
     let f = fixture(CoreMode::Allow, Resolver::Changing(dns)).await;
     for (ip, expected) in answers {
@@ -185,17 +188,38 @@ async fn a_page_reaches_no_public_address_that_leads_into_the_nodes_own_network(
 }
 
 #[tokio::test]
+async fn a_page_connects_nowhere_while_the_nodes_own_networks_cannot_be_read() {
+    let (stand_in, hits) = start_http_target().await;
+    let public: IpAddr = "93.184.215.14".parse().unwrap();
+    let dns = Arc::new(Changing {
+        answers: Mutex::new(VecDeque::from([public])),
+        dialed: Mutex::default(),
+        stand_in,
+        networks: None,
+    });
+    let f = fixture(CoreMode::Allow, Resolver::Changing(Arc::clone(&dns))).await;
+    assert_eq!(f.connect("site.example.com", 80).await.unwrap_err(), 2);
+    assert!(dns.dialed.lock().unwrap().is_empty());
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        f.audit()[0]["reason"],
+        "the node's own networks are not known"
+    );
+}
+
+#[tokio::test]
 async fn pages_cannot_flood_the_core_or_the_log_and_past_the_limit_nothing_is_allowed() {
     let (target, hits) = start_http_target().await;
     let map = HashMap::from([(("public.example.com".to_owned(), 80), target)]);
     let f = fixture(CoreMode::Allow, Resolver::Static(Arc::new(map))).await;
-    let limit = usize::try_from(PAGE_REPORTS).unwrap();
+    let limit = usize::try_from(PAGE_SENDS).unwrap();
+    let refusals = usize::try_from(PAGE_REFUSALS).unwrap() + 1;
 
     // Refused connections have a count of their own and leave the sends theirs.
-    for _ in 0..limit + 10 {
+    for _ in 0..refusals + 10 {
         f.connect("typo.example.com", 80).await.unwrap_err();
     }
-    assert_eq!(f.audit().len(), limit + 1);
+    assert_eq!(f.audit().len(), refusals);
 
     let post = "POST /data HTTP/1.1\r\nHost: public.example.com\r\nContent-Length: 4\r\n\r\ntest";
     let upgrade = "GET /data HTTP/1.1\r\nHost: public.example.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
@@ -210,10 +234,11 @@ async fn pages_cannot_flood_the_core_or_the_log_and_past_the_limit_nothing_is_al
         assert_eq!(got.ends_with("wrote:4"), allowed, "{n}: {got}");
     }
     assert_eq!(hits.load(Ordering::SeqCst), limit / 2);
-    assert_eq!(f.asked.lock().unwrap().len(), limit);
+    // Every ask writes a row in the core, so this count is the bound of its table too.
+    assert_eq!(f.asked.lock().unwrap().len(), limit, "calls to the core");
     let lines = f.audit();
-    assert_eq!(lines.len(), 2 * (limit + 1));
-    let last = lines[2 * limit + 1]["reason"].as_str().unwrap();
+    assert_eq!(lines.len(), refusals + limit + 1);
+    let last = lines[refusals + limit]["reason"].as_str().unwrap();
     assert!(last.contains("report limit"), "{last}");
 
     // The run's own work still asks.
@@ -273,7 +298,7 @@ async fn a_name_that_changes_its_answer_connects_only_to_the_checked_address() {
         answers: Mutex::new(VecDeque::from([public, stand_in.ip()])),
         dialed: Mutex::default(),
         stand_in,
-        networks: Vec::new(),
+        networks: Some(Vec::new()),
     });
     let f = fixture(CoreMode::Refuse, Resolver::Changing(Arc::clone(&dns))).await;
     let read = "GET /data HTTP/1.1\r\nHost: rebind.example.com\r\n\r\n";

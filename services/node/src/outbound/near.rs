@@ -6,6 +6,8 @@ use std::mem::offset_of;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ptr;
 
+use lina_core::nodes::outbound::carried_ipv4;
+
 /// An address of the node and how many of its leading bits name the network it is on.
 #[derive(Clone, Copy)]
 pub(super) struct Network {
@@ -20,8 +22,13 @@ impl Network {
         Self { at, bits }
     }
 
+    /// Whether the address is in this network, as it is written or by the IPv4 address it leads to.
     pub(super) fn holds(&self, ip: IpAddr) -> bool {
-        match (self.at, ip.to_canonical()) {
+        self.contains(ip) || carried_ipv4(ip).is_some_and(|ip| self.contains(ip.into()))
+    }
+
+    fn contains(&self, ip: IpAddr) -> bool {
+        match (self.at, ip) {
             (IpAddr::V4(at), IpAddr::V4(ip)) => {
                 (at.to_bits() ^ ip.to_bits()).leading_zeros() >= self.bits.min(32)
             }
@@ -111,6 +118,10 @@ mod tests {
             ("203.0.113.9", 29, "203.0.113.14", true),
             ("203.0.113.9", 29, "203.0.113.16", false),
             ("203.0.113.9", 29, "::ffff:203.0.113.14", true),
+            ("203.0.113.9", 32, "64:ff9b::cb00:7109", true),
+            ("203.0.113.9", 32, "2002:cb00:7109::1", true),
+            ("203.0.113.9", 32, "64:ff9b::cb00:710a", false),
+            ("2002:cb00:7109:1::5", 64, "2002:cb00:7109:1::6", true),
             ("203.0.113.9", 0, "203.0.113.9", true),
             ("203.0.113.9", 0, "198.51.100.1", false),
             ("2001:db8::5", 0, "2001:db8::6", false),

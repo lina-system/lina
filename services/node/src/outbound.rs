@@ -55,8 +55,11 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 pub const AUDIT_LOG_FILE: &str = "outbound.jsonl";
-/// How many refused requests of a run's pages are reported, for each of the two counts in [`GateState`].
-const PAGE_REPORTS: u64 = 100;
+/// How many held sends of a run's pages the core hears of. Each writes a row there, and a core that does not know page
+/// sends opens a question for each new host, so it is small.
+const PAGE_SENDS: u64 = 10;
+/// How many connections refused to a run's pages leave a line in the audit log.
+const PAGE_REFUSALS: u64 = 100;
 
 #[derive(Serialize)]
 struct AuditLine<'a> {
@@ -112,21 +115,28 @@ impl AuditLog {
 }
 
 /// How often the pages of a run made the gate report something. A page is untrusted and can ask without end, so past
-/// [`PAGE_REPORTS`] the gate refuses by itself and tells nobody.
-#[derive(Default)]
-struct PageReports(AtomicU64);
+/// the limit the gate refuses by itself and tells nobody.
+struct PageReports {
+    made: AtomicU64,
+    limit: u64,
+}
 
 impl PageReports {
+    fn up_to(limit: u64) -> Self {
+        let made = AtomicU64::new(0);
+        Self { made, limit }
+    }
+
     /// Whether this one may still be reported. The first one that may not leaves a last line in the audit log.
     fn take(&self, state: &GateState, host: &str) -> bool {
-        let before = self.0.fetch_add(1, Ordering::Relaxed);
-        if before == PAGE_REPORTS {
+        let before = self.made.fetch_add(1, Ordering::Relaxed);
+        if before == self.limit {
             let reason = "the run's pages reached the report limit; more of their requests are refused without a line";
             state
                 .audit
                 .record(state.held.run, host, None, Outcome::Refused, Some(reason));
         }
-        before < PAGE_REPORTS
+        before < self.limit
     }
 }
 
@@ -196,7 +206,7 @@ impl Resolver {
             #[cfg(test)]
             Self::Static(_) => Ok(Vec::new()),
             #[cfg(test)]
-            Self::Changing(dns) => Ok(dns.networks.clone()),
+            Self::Changing(dns) => dns.networks.clone().ok_or(io::ErrorKind::Other.into()),
         }
     }
 
@@ -323,8 +333,8 @@ impl OutboundGate {
             ca,
             upstream_tls,
             resolver,
-            page_sends: PageReports::default(),
-            page_refusals: PageReports::default(),
+            page_sends: PageReports::up_to(PAGE_SENDS),
+            page_refusals: PageReports::up_to(PAGE_REFUSALS),
         });
 
         if container {

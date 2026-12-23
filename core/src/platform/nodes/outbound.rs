@@ -4,7 +4,7 @@
 //! `lina-node` does the I/O; the destination rules live here.
 
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
@@ -222,6 +222,14 @@ pub fn public_name(host: &str) -> bool {
 /// only to the addresses it judged here.
 pub fn public(host: &str, at: &[IpAddr]) -> bool {
     public_name(host) && !at.is_empty() && !at.iter().any(|ip| policy::private_ip(*ip))
+}
+
+/// The IPv4 address an IPv6 address leads to, with the same reading as [`public`].
+pub fn carried_ipv4(ip: IpAddr) -> Option<Ipv4Addr> {
+    match ip {
+        IpAddr::V4(_) => None,
+        IpAddr::V6(ip) => policy::carried_ipv4(ip),
+    }
 }
 
 /// The places one run may send to.
