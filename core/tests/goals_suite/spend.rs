@@ -1,17 +1,18 @@
 use crate::helpers::{
-    api_get, api_json, close_todo, db_init, open_goal, scoped, shared, start_gated, store,
+    api_get, api_json, close_todo, db_init, new_todo, open_goal, open_todo, scoped, shared,
+    start_gated, store,
 };
 use crate::magpie::Magpie;
 use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS};
 use lina_core::goals::spend::{
     self, Call, Caps, Charge, Manifest, Outcome, Proposal, Receipt, ResultLink,
 };
-use lina_core::goals::{EndedBy, GoalId, Source, TodoId};
+use lina_core::goals::{self, EndedBy, GoalId, NewTodo, Revision, Source, TodoId};
 use lina_core::store::Store;
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const UNIT: i64 = 1_000_000;
@@ -648,4 +649,113 @@ async fn a_late_charge_updates_the_open_review_once() {
     );
     assert_eq!(execute(&s, &c, &late).await, Outcome::AlreadyStarted);
     assert_eq!(item(&core, g.0).await["goal"]["spend"]["used"], "3");
+}
+
+fn choices() -> [String; 2] {
+    ["reject", "approve"].map(str::to_owned)
+}
+
+async fn approve(core: &Core, todo: TodoId, card: &Value) -> (u16, Value) {
+    let body = json!({"option": "approve", "revision": card["todo"]["approval"]["revision"]});
+    let path = format!("/goals/items/{}/answer", todo.0);
+    api_json(core, Method::POST, &path, Some(OWNER_ADDRESS), Some(&body)).await
+}
+
+/// Approves the card as it is shown while a writer holds the events lock and changes what the card asks for. The writer
+/// commits only once the approve waits for that lock.
+async fn approve_while_revised(core: &Core, s: &Store, todo: TodoId) -> (u16, Value) {
+    let shown = item(core, todo.0).await;
+    let (held, holds) = tokio::sync::oneshot::channel();
+    let approving = async {
+        holds.await.unwrap();
+        approve(core, todo, &shown).await
+    };
+    let revising = shared(s, async |tx| {
+        let what = "Cost 9. Go on?";
+        let revision = Revision {
+            what,
+            why: "",
+            recommend: "",
+            material: "",
+            options: &choices(),
+        };
+        assert!(goals::todo_revise(tx, todo, revision).await?);
+        goals::todo_approval(tx, todo, &json!({"target": what})).await?;
+        let writer: i32 = tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
+        held.send(()).unwrap();
+        let waits =
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+            AND $1 = ANY(pg_blocking_pids(pid)))";
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !shared(s, async |tx| {
+            Ok(tx.query_one(waits, &[&writer]).await?.get::<_, bool>(0))
+        })
+        .await
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the approve never waited for the lock"
+            );
+            tokio::task::yield_now().await;
+        }
+        Ok(())
+    });
+    tokio::join!(approving, revising).0
+}
+
+#[tokio::test]
+async fn an_approve_that_waits_while_its_card_is_revised_approves_nothing() {
+    let db = db_init("spend_revised", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _) = start_gated(&db, &m, "spend_revised");
+    let s = store(&db, 4).await;
+    let state = async |sql: &str, id: Uuid| -> String {
+        shared(&s, async |tx| Ok(tx.query_one(sql, &[&id]).await?.get(0))).await
+    };
+    let goal_state = "SELECT state FROM goals.goals WHERE goal_id = $1";
+    let card_state = "SELECT state FROM goals.todos WHERE todo_id = $1";
+
+    let g = open_goal(&s, "alpha", "Album", None).await;
+    let budget = propose(
+        &s,
+        g,
+        Proposal::Goal {
+            budget: 5 * UNIT,
+            estimate: UNIT,
+        },
+    )
+    .await;
+    answer(&core, budget, "approve").await;
+    let tool = Fake {
+        stall: true,
+        cancel: Cancellation::MissingCost,
+        ..Fake::default()
+    };
+    let paused = spend::execute(&s, &call(g, "image", 1), Duration::from_millis(50), &tool).await;
+    let Outcome::Paused(review) = paused.unwrap() else {
+        panic!("expected a review")
+    };
+    // A card outside spending is answered by its own handler, which keeps the same order.
+    let options = choices();
+    let new = NewTodo {
+        options: &options,
+        ..new_todo(None, None, "Write in the shared folder?")
+    };
+    let folder = open_todo(&s, "alpha", new).await.unwrap();
+    shared(&s, async |tx| {
+        goals::todo_approval(tx, folder, &json!({"target": "the shared folder"})).await
+    })
+    .await;
+
+    for card in [review, folder] {
+        let (status, said) = approve_while_revised(&core, &s, card).await;
+        let code = said["error"]["code"].as_str();
+        assert_eq!((status, code), (409, Some("approval_stale")), "{said}");
+        assert_eq!(state(card_state, card.0).await, "open");
+    }
+    assert_eq!(state(goal_state, g.0).await, "stopped");
+
+    let (status, said) = approve(&core, review, &item(&core, review.0).await).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(state(goal_state, g.0).await, "open");
 }

@@ -618,6 +618,8 @@ async fn answer(
     }
     let items = app
         .shared(async |tx| {
+            // Before the card is read, so no writer changes what it asks for between this check and the answer.
+            tx.execute(crate::events::LOCK, &[]).await?;
             let told = goals::todo_went(tx, todo).await?;
             if let Some(refusal) = misbound(tx, told.as_ref(), &expected, given.kept).await? {
                 return Ok(Err(refusal));
@@ -1129,6 +1131,8 @@ async fn answer_todo(
     let mut waiting = app.waiting.lock().await;
     let (items, mut turns, settings, registration) = app
         .scoped(keeper, async |tx| {
+            // Before the card is read, so no writer changes what it asks for between the check and the answer.
+            tx.execute(crate::events::LOCK, &[]).await?;
             let row = crate::talk::agent(tx, keeper).await?;
             let proposal = tx.query_opt(
                 "SELECT approval->'data' FROM goals.todos
