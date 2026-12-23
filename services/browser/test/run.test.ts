@@ -19,6 +19,7 @@ const PAGES: Record<string, string> = {
   "/other": `<h1>Other</h1>`,
   "/expired": `<form method="post" action="/moved"><button>Send</button></form>`,
   "/silent": `<button onclick="fetch('/other'); fetch('/save', { method: 'POST', body: 'x' })">Save</button>`,
+  "/frames": `<button>Outer</button><iframe title="one" srcdoc="<h2>First frame</h2><button>In one</button>"></iframe><iframe title="two" srcdoc="<h2>Second frame</h2><a href='/other'>Next</a>"></iframe>`,
   "/confirm": `<button onclick="document.title = confirm('Delete everything?') ? 'deleted' : 'kept'">Delete</button>`,
 };
 
@@ -33,6 +34,7 @@ describe("a run", () => {
     browser = await chromium.launch({ chromiumSandbox: true });
     server = http.createServer((req, res) => {
       if (req.method === "POST" && req.url === "/moved") return res.writeHead(303, { location: "/other?token=abc" }).end();
+      if (req.url === "/handoff") return res.writeHead(200, { "content-type": "application/json" }).end('{"returned":true}');
       res.writeHead(200, { "content-type": "text/html" }).end(`<title>t</title>${PAGES[req.url!] ?? ""}`);
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -122,6 +124,94 @@ describe("a run", () => {
     await run.call({ action: "click", role: "button", name: "Remove first" });
     await assert.rejects(run.call({ action: "click", ref }), /no longer resolves/);
     assert.match((await run.call({ action: "tabs" })).text, /"title":"t"/);
+    await run.release();
+  });
+
+  it("compares a view only with the base it names, across tabs, frames and modes, and starts over after a hand-back", async () => {
+    run = await Run.create("bases", start(), browser);
+    const look = async (call: Record<string, unknown>) => {
+      const { kind, text } = await run.call({ action: "snapshot", ...call });
+      return { kind, text, revision: / revision (r\d+)/.exec(text.split("\n")[0]!)![1]! };
+    };
+    const framed = (await run.call({ action: "open", url: `${base}/frames` })).text;
+    await run.call({ action: "wait_for_text", text: "Outer" });
+    const whole = await look({});
+    const list = (await run.call({ action: "open", url: `${base}/list` })).text;
+    const views = [{ tab: framed }, { tab: framed, interactive: true }, { tab: framed, scope: "iframe[title=one]" }, { tab: framed, scope: "iframe[title=two]" }, { tab: list }, { tab: list, interactive: true }];
+
+    // Each view keeps a base of its own, however the views alternate.
+    const bases: string[] = [];
+    for (const view of views) {
+      const read = await look(view);
+      bases.push(read.revision);
+      if (view.scope) assert.deepEqual([/In one/.test(read.text), /Second frame/.test(read.text), /Outer/.test(read.text)], [view.scope.includes("one"), view.scope.includes("two"), false]);
+    }
+    for (const [i, view] of views.entries()) {
+      const same = await look({ ...view, base_revision: bases[i] });
+      assert.equal(same.kind, "diff", JSON.stringify(view));
+      assert.match(same.text, / diff: 0 added, 0 removed$/);
+      bases[i] = same.revision;
+    }
+    // The base of any other view, and an earlier one of the same view, give the full view.
+    for (const [i, view] of views.entries()) {
+      for (const base_revision of [bases[(i + 1) % views.length], whole.revision]) {
+        const full = await look({ ...view, base_revision });
+        assert.equal(full.kind, "snapshot", `${JSON.stringify(view)} against ${base_revision}`);
+        bases[i] = full.revision;
+      }
+    }
+    await run.call({ action: "click", role: "button", name: "Shuffle" });
+    const changed = await look({ tab: list, base_revision: bases[4] });
+    assert.equal(changed.kind, "diff");
+    assert.doesNotMatch(changed.text, /diff: 0 added/);
+
+    // The person had the desktop, and with it every tab: nothing compares across that.
+    await run.call({ action: "hand_off", reason: "a code on the phone" });
+    assert.equal((await look({ tab: list, base_revision: changed.revision })).kind, "snapshot");
+    assert.equal((await look({ tab: list, interactive: true, diff: true })).kind, "snapshot");
+    assert.equal((await look({ tab: framed, base_revision: bases[0] })).kind, "snapshot");
+
+    // Nor does anything compare across a new document, in one frame of the tab or in the tab itself.
+    await run.call({ action: "use", tab: framed });
+    const before = await look({ tab: framed });
+    await run.call({ action: "click", ref: refOf(before.text, /link "Next"/) });
+    const after = await look({ tab: framed, base_revision: before.revision });
+    assert.equal(after.kind, "snapshot");
+    await run.call({ action: "goto", url: `${base}/frames` });
+    assert.equal((await look({ tab: framed, base_revision: after.revision })).kind, "snapshot");
+    await run.release();
+  });
+
+  it("keeps no base and no usable ref from a page that was replaced while it was read", async () => {
+    run = await Run.create("replaced", start(), browser);
+    await run.call({ action: "open", url: `${base}/twin` });
+    const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === `${base}/twin`)!;
+    const read = page.ariaSnapshot.bind(page);
+    // The old document's lines arrive after the new document is there.
+    page.ariaSnapshot = async (options) => {
+      const lines = await read(options);
+      await page.goto(`${base}/swap`);
+      return lines;
+    };
+    const old = await run.call({ action: "snapshot" });
+    page.ariaSnapshot = read;
+    // The ref is refused for its age, before anything is looked up in the new document.
+    await assert.rejects(run.call({ action: "click", ref: refOf(old.text, /button "Save"/) }), /from before the page changed/);
+    const next = await run.call({ action: "snapshot", diff: true });
+    assert.equal(next.kind, "snapshot");
+    assert.match(next.text, /button "Wipe"/);
+
+    await run.call({ action: "goto", url: `${base}/twin` });
+    page.ariaSnapshot = async (options) => {
+      const lines = await read(options);
+      await page.goto(`${base}/swap`);
+      return lines;
+    };
+    const shot = await run.call({ action: "screenshot", annotate: true });
+    page.ariaSnapshot = read;
+    const drawn = (shot.value as { legend: { ref: string; name: string }[] }).legend.find((l) => l.name === "Save")!;
+    await assert.rejects(run.call({ action: "click", ref: drawn.ref }), /from before the page changed/);
+    assert.doesNotMatch((await run.call({ action: "tabs" })).text, /wiped/);
     await run.release();
   });
 

@@ -40,9 +40,9 @@ export class Refs {
 
   /** The snapshot lines with every raw ref replaced by its host ref. Each is remembered with its role and name, and
    * whether that pair was unique on the page: only a snapshot of the `wholePage` can say so, and a ref once seen
-   * beside a namesake stays not unique. */
-  mint(tab: string, lines: string[], wholePage: boolean): string[] {
-    const generation = this.generation(tab);
+   * beside a namesake stays not unique. `generation` is the tab's from before the page was read: when the document was
+   * replaced meanwhile, the lines may be the old one's, and their refs are refused. */
+  mint(tab: string, generation: number, lines: string[], wholePage: boolean): string[] {
     const seen = new Map<string, number>();
     for (const line of lines) {
       const m = NAMED.exec(line);

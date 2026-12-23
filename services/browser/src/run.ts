@@ -85,7 +85,9 @@ export class Run {
   #followCount = 0;
   readonly #tabs = new Map<string, Tab>();
   readonly #refs = new Refs();
-  readonly #snapshots = new Map<string, string[]>();
+  /** The last snapshot of each view (tab, scope and mode): the only base a diff of that view compares with. */
+  readonly #snapshots = new Map<string, { revision: string; lines: string[] }>();
+  #nextRevision = 1;
   readonly #saving: Promise<Error | null>[] = [];
   /** What happened outside a call since the last call ended: dismissed dialogs, blocked navigations, refused
    * downloads. The next result names them. */
@@ -553,7 +555,12 @@ export class Run {
     } finally {
       tree = await this.#desktop.handOffEnded(returned);
     }
-    if (returned && tab) this.#held.delete(tab.id);
+    // With the desktop the person could reach every tab. What they did there is not a change since the agent's last
+    // look: the next read of each view is a full one.
+    if (returned) this.#snapshots.clear();
+    if (returned && tab) {
+      this.#held.delete(tab.id);
+    }
     if (tab && !tab.page.isClosed()) {
       await settle(tab.page);
       // The person may have left the page that showed a secret.
@@ -693,20 +700,25 @@ export class Run {
     const tab = await this.#readable(this.#tab(call.tab));
     let scoped: Locator | Page = tab.page;
     if (call.scope) scoped = isRef(call.scope) ? (await this.#locate(tab, { ref: call.scope }, "", false)).locator : tab.page.locator(call.scope);
+    const generation = this.#refs.generation(tab.id);
     const raw = (await scoped.ariaSnapshot({ mode: "ai" })).split("\n");
-    let lines = cutLongText(this.#refs.mint(tab.id, raw, !call.scope));
+    let lines = cutLongText(this.#refs.mint(tab.id, generation, raw, !call.scope));
     if (call.interactive) lines = interactiveOnly(lines);
     const key = `${tab.id}|${call.scope ?? ""}|${call.interactive ? "i" : ""}`;
     const previous = this.#snapshots.get(key);
-    this.#snapshots.set(key, lines);
-    const header = `tab ${tab.id} ${tab.page.url()}`;
-    if (!call.diff || !previous) return { kind: "snapshot", text: [header, ...lines].join("\n") };
-    return { kind: "diff", text: diffLines(header, previous, lines) };
+    const revision = `r${this.#nextRevision++}`;
+    // A document replaced while it was read is no base: its lines may be the old one's.
+    if (this.#refs.generation(tab.id) === generation) this.#snapshots.set(key, { revision, lines });
+    const header = `tab ${tab.id} ${tab.page.url()} revision ${revision}`;
+    const compare = call.base_revision === undefined ? call.diff : previous?.revision === call.base_revision;
+    if (!compare || !previous) return { kind: "snapshot", text: [header, ...lines].join("\n") };
+    return { kind: "diff", text: diffLines(header, previous.lines, lines) };
   }
 
   async #screenshot(call: Extract<Call, { action: "screenshot" }>): Promise<Result> {
     const tab = await this.#readable(this.#tab());
     const element = call.ref ? (await this.#locate(tab, { ref: call.ref }, "", false)).locator : undefined;
+    const generation = this.#refs.generation(tab.id);
     const shot = await screenshot(tab.page, {
       element,
       fullPage: call.full_page,
@@ -714,7 +726,7 @@ export class Run {
       save: call.save,
       runDir: this.start.runDir,
       browser: this.#browser,
-      onSnapshot: (lines) => this.#refs.mint(tab.id, lines, true),
+      onSnapshot: (lines) => this.#refs.mint(tab.id, generation, lines, true),
     });
     const value = { width: shot.width, height: shot.height, legend: shot.legend, ...(shot.saved ? { saved: shot.saved } : {}) };
     return {
