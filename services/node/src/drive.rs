@@ -1024,7 +1024,7 @@ async fn observed(
         return Err(io::Error::other("runtime setup mismatch").into());
     }
     Ok(Runtime {
-        node: lina_core::VERSION.to_owned(),
+        node: crate::protocol::build(),
         engine,
         protocol,
         kit: given.kit.clone(),

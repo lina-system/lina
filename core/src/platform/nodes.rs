@@ -6,6 +6,7 @@
 pub mod copies;
 pub mod outbound;
 mod probe;
+pub(crate) mod window;
 
 pub use probe::{
     GivenProbe, PROBE_WAIT, ProbeError, ProbeId, ProbeOutcome, ProbeReport, probe, probe_ask,
@@ -45,8 +46,8 @@ const INVITE: &str =
         join_code_sha256 = EXCLUDED.join_code_sha256, join_until = EXCLUDED.join_until
     WHERE public.nodes.token_sha256 IS NULL
     RETURNING node_id";
-const PENDING: &str = "SELECT EXISTS (SELECT 1 FROM public.nodes
-    WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now() AND removed_at IS NULL)";
+const PENDING: &str = "SELECT node_id FROM public.nodes
+    WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now() AND removed_at IS NULL";
 const JOIN: &str = "UPDATE public.nodes
     SET join_code_sha256 = NULL, join_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8')),
         seen_current = false
@@ -286,12 +287,37 @@ fn valid_code(code: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// The node an unused join code was made for.
+async fn pending(tx: &Transaction<'_>, code: &str) -> Result<Option<MachineId>, StoreError> {
+    if !valid_code(code) {
+        return Ok(None);
+    }
+    Ok(tx
+        .query_opt(PENDING, &[&code])
+        .await?
+        .map(|row| MachineId(row.get(0))))
+}
+
+/// The node whose join is refused for its version, or `None` for a code that opens nothing. The code stays good, so the
+/// same command joins after the upgrade.
+pub(crate) async fn machine_join_refused(
+    tx: &Transaction<'_>,
+    code: &str,
+) -> Result<Option<MachineId>, StoreError> {
+    let machine = pending(tx, code).await?;
+    if let Some(machine) = machine {
+        lock(tx).await?;
+        event(tx, machine.0).await?;
+    }
+    Ok(machine)
+}
+
 pub async fn machine_join(
     tx: &Transaction<'_>,
     code: &str,
     token: &str,
 ) -> Result<Option<MachineId>, StoreError> {
-    if !valid_code(code) || !tx.query_one(PENDING, &[&code]).await?.get::<_, bool>(0) {
+    if pending(tx, code).await?.is_none() {
         return Ok(None);
     }
     lock(tx).await?;
@@ -414,13 +440,13 @@ pub(crate) async fn machine_report(
     tools: &[String],
     facts: &Facts,
     legacy: bool,
-    first_report: bool,
+    news: bool,
 ) -> Result<(), StoreError> {
     lock(tx).await?;
     let facts = serde_json::to_value(facts).expect("facts are strings, numbers and booleans");
     tx.execute(SEEN, &[&machine.0, &tools, &legacy]).await?;
-    // A renewed machine can report identical facts. The open join sheet still needs a refresh.
-    if tx.execute(FACTS, &[&machine.0, &facts]).await? > 0 || first_report {
+    // A renewed machine can report identical facts, and so can one refused after an upgrade. Clients still need a refresh.
+    if tx.execute(FACTS, &[&machine.0, &facts]).await? > 0 || news {
         event(tx, machine.0).await?;
     }
     Ok(())
@@ -963,6 +989,9 @@ pub struct Machine {
     /// When true, the node accepts only tasks whose joined needs explicitly require its OS.
     #[serde(rename = "osOnly")]
     pub os_only: bool,
+    /// Why the core refused the node's version when it last joined or polled (`window`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 // A room poll survives a restart. A live report belongs only to the running core.
@@ -1044,7 +1073,8 @@ const MACHINES: &str = concat!("SELECT m.name, m.keeper, m.token_sha256 IS NOT N
         (m.os_only OR coalesce((m.facts->>'os_only')::boolean, false)),
         CASE WHEN m.token_sha256 IS NOT NULL THEN $3::jsonb->'live'->m.node_id::text END,
         m.token_sha256 IS NOT NULL AND ((m.seen_current AND m.seen_at IS NOT NULL)
-            OR coalesce($3::jsonb ? m.node_id::text, false))
+            OR coalesce($3::jsonb ? m.node_id::text, false)),
+        $3::jsonb->'refused'->>m.node_id::text
     FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name");
 
 const NAMES: &str = "SELECT node_id, name FROM public.nodes WHERE node_id = ANY($1)";
@@ -1097,6 +1127,7 @@ pub(crate) async fn machines_with_contacts(
             proven_at: r.get(16),
             os_only: r.get(17),
             live: r.get(18),
+            refused: r.get(20),
         })
         .collect())
 }

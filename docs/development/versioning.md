@@ -171,7 +171,11 @@ newer release of `main`.
 
 - Each release is tested upgrading from the release just before it (`0.0.1-alpha.1.1` before `0.1.0-alpha.1`, then
   `0.1.0-alpha.1` before `0.1.0-alpha.2`), with a database backup first and the way back restored from it.
-- A node works with a core of its own release or one release ahead: upgrade the core first, then the nodes.
+- A node works with a core of its own release or one release ahead: upgrade the core first, then the nodes. The core
+  refuses any other node and says which side to upgrade ([Versions a core works with](../core/nodes.md#versions-a-core-works-with)).
+  A build that is not a release counts as the last release it is built on, so every development build after
+  `0.1.0-alpha.2` counts as `0.1.0-alpha.2`. Where the versions do not tell how many releases lie between them, as from
+  an alpha to `0.1.0` or from a fix release of `0.1` to `0.2.0`, the core takes the node.
 - The app tells its user to update when the core it talks to runs a version it does not support.
 - Store migrations only go forward. The way back from an upgrade is the backup taken right before the core upgrades;
   the upgrade takes it by itself (#2052), and until it does the [upgrade steps](../operations/install.md#upgrade)

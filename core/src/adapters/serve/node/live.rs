@@ -65,6 +65,7 @@ pub(in crate::adapters::serve) struct Reports {
     recorded_since: f64,
     current: HashMap<Uuid, (SystemTime, Option<Offer>)>,
     reclaims: HashMap<(Uuid, Uuid, i64), CleanupReport>,
+    refused: HashMap<Uuid, String>,
     pub(super) idle: HashMap<Uuid, super::wait::Idle>,
 }
 
@@ -106,6 +107,7 @@ impl Reports {
             recorded_since: started.saturating_sub(hold).as_secs_f64(),
             current: HashMap::new(),
             reclaims: HashMap::new(),
+            refused: HashMap::new(),
             idle: HashMap::new(),
         }
     }
@@ -113,6 +115,26 @@ impl Reports {
     pub(super) fn record(&mut self, machine: MachineId, at: SystemTime, live: Option<Offer>) {
         self.idle.remove(&machine.0);
         self.current.insert(machine.0, (at, live));
+    }
+
+    /// Keeps why the node is refused, for the node list and the log, until it is taken.
+    pub(super) fn refuse(&mut self, machine: MachineId, refusal: Option<&str>) {
+        if !self.changes(machine, refusal) {
+            return;
+        }
+        match refusal {
+            Some(reason) => {
+                eprintln!("lina-core: node {} refused: {reason}", machine.0);
+                self.refused.insert(machine.0, reason.to_owned());
+            }
+            None => {
+                self.refused.remove(&machine.0);
+            }
+        }
+    }
+
+    pub(super) fn changes(&self, machine: MachineId, refusal: Option<&str>) -> bool {
+        self.refused.get(&machine.0).map(String::as_str) != refusal
     }
 
     /// Stores the latest cleanup status reported by an authenticated node without touching any run result.
@@ -147,6 +169,7 @@ impl Reports {
     pub(in crate::adapters::serve) fn forget(&mut self, machine: MachineId) {
         self.idle.remove(&machine.0);
         self.current.remove(&machine.0);
+        self.refused.remove(&machine.0);
         self.reclaims.retain(|&(m, _, _), _| m != machine.0);
     }
 
@@ -162,6 +185,7 @@ impl Reports {
             })
             .collect();
         times["recorded_since"] = serde_json::json!(self.recorded_since);
+        times["refused"] = serde_json::json!(self.refused);
         times["live"] = self
             .current
             .iter()

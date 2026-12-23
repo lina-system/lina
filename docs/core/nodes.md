@@ -183,6 +183,16 @@ cannot enforce the sandbox, it does not start the command.
 
 A node polls when it starts, again as soon as a proof changes the tools it offers, and otherwise every third of the lease while idle. With work on a live node the interval is capped at one second.
 
+### Versions a core works with
+
+A node sends its version as `build` when it joins and on every regular poll. The core works with nodes of its own release and of the one before it ([the upgrade promise](../development/versioning.md#the-upgrade-promise)), and one rule (`core/src/platform/nodes/window.rs`) decides for joining, polling and handing out work. A run that already started still resumes only on the version it started on.
+
+Any other node is refused with `426 node_version`: a node two or more releases behind is told to upgrade the node, a node ahead of the core to upgrade the core.
+
+- **At the node.** `lina-node join` ends with the reason, and its code stays unused for a retry within its ten minutes. `lina-node run` prints the reason and asks again every five seconds, so it works again once the core is upgraded. Releases up to `0.1.0-alpha.2` print only `the core answered 426 Upgrade Required`. They join without sending a version, so their first poll decides.
+- **At the core.** The node's row in `GET /nodes` carries the reason as `refused`, and the core logs it once each time it changes.
+- **Runs it holds.** A node that falls out of the window while it works keeps its claims until those runs end. It gets no new work, and the refusal follows on its first poll without a claim.
+
 ### Early polls
 
 That schedule is the fallback. The node also polls when a run finishes and keeps polling while it receives work and has room.

@@ -2823,13 +2823,16 @@ async fn runtime652_start_once_and_protect() {
         response.json::<Value>().await.unwrap()
     };
     let poll = |build: &str| json!({"build":build,"room":1,"claims":[],"facts":super::facts(),"tools":["claude"]});
-    let old = post(poll("obsolete")).await;
-    eprintln!(
-        "OLD652 granted={} input={}",
-        old["run"].is_object(),
-        old.to_string().contains("marker652")
-    );
-    assert!(old["run"].is_null() && old["prepare"].is_null());
+    let old = runner
+        .client
+        .post(format!("{}/poll", runner.base))
+        .bearer_auth(&token)
+        .json(&poll("obsolete"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(old.status(), StatusCode::UPGRADE_REQUIRED);
+    assert!(!old.text().await.unwrap().contains("marker652"));
     let pending = post(poll(lina_core::VERSION)).await;
     let p = &pending["prepare"];
     assert_eq!(p["run"], id.0.to_string());
@@ -2977,7 +2980,9 @@ async fn runtime652_upgrade_keeps_the_committed_pair_and_drops_revoked_access() 
         1
     );
     // Simulate the previous node release in the database opened by the upgraded core.
-    db.execute("UPDATE goals.runs SET started_runtime=started_runtime || jsonb_build_object('node','node-A') WHERE run_id=$1",&[&id.0]).await.unwrap();
+    let node_a = super::button::version_window::previous_release();
+    let node_a = node_a.as_str();
+    db.execute("UPDATE goals.runs SET started_runtime=started_runtime || jsonb_build_object('node',$2::text) WHERE run_id=$1",&[&id.0,&node_a]).await.unwrap();
     let saved: Value = db
         .query_one(
             "SELECT started_runtime FROM goals.runs WHERE run_id=$1",
@@ -2990,7 +2995,7 @@ async fn runtime652_upgrade_keeps_the_committed_pair_and_drops_revoked_access() 
     assert!(waiting["prepare"].is_null());
     let refs: ProtectedVersions = serde_json::from_value(waiting["protected"].clone()).unwrap();
     assert!(
-        !refs.permits_collection("node-A")
+        !refs.permits_collection(node_a)
             && !refs.permits_collection("engine-A")
             && refs.permits_collection("unused")
     );
@@ -3001,21 +3006,14 @@ async fn runtime652_upgrade_keeps_the_committed_pair_and_drops_revoked_access() 
         ("engine-A", 1, 'b'),
         ("engine-B", 1, 'a'),
     ] {
-        let pending = post(poll("node-A")).await;
+        let pending = post(poll(node_a)).await;
         assert_eq!(pending["prepare"]["pinned"], saved);
         assert!(pending["run"].is_null() && !pending.to_string().contains("journal"));
-        let denied = post(start(
-            &pending["prepare"],
-            "node-A",
-            engine,
-            protocol,
-            image,
-        ))
-        .await;
+        let denied = post(start(&pending["prepare"], node_a, engine, protocol, image)).await;
         assert!(denied["run"].is_null() && !denied.to_string().contains("journal"));
     }
-    let p = post(poll("node-A")).await;
-    let resumed = post(start(&p["prepare"], "node-A", "engine-A", 1, 'a')).await["run"].clone();
+    let p = post(poll(node_a)).await;
+    let resumed = post(start(&p["prepare"], node_a, "engine-A", 1, 'a')).await["run"].clone();
     assert_eq!(resumed["checkpoint"]["restore"], checkpoint(&first));
     assert!(resumed["write"].is_null());
     confirm_pair(&node, &resumed).await;
@@ -3040,7 +3038,11 @@ async fn runtime652_upgrade_keeps_the_committed_pair_and_drops_revoked_access() 
         "{report}"
     );
     let (_, _, next) = h.queue_one("new", opts()).await;
-    assert!(post(poll("node-A")).await["prepare"].is_null());
+    // New work goes to either release, and starts only on the one it was offered to.
+    let offered = post(poll(node_a)).await["prepare"].clone();
+    assert_eq!(offered["run"], json!(next.0));
+    let swapped = start(&offered, lina_core::VERSION, "engine-B", 1, 'b');
+    assert!(post(swapped).await["run"].is_null());
     let new = post(poll(lina_core::VERSION)).await;
     let receipt = post(start(
         &new["prepare"],

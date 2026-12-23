@@ -566,21 +566,22 @@ fn spawn_joined(h: &Harness, name: &str, home: &Path, extra: &[&str]) -> JoinedC
 
 /// Starts `lina-node` with the arguments of a printed or composed join command, after `lina-node`.
 fn spawn_node(h: &Harness, args: &[&str], home: &Path, extra: &[&str]) -> JoinedChild {
+    JoinedChild(node_command(h, args, home).args(extra).spawn().unwrap())
+}
+
+fn node_command(h: &Harness, args: &[&str], home: &Path) -> Command {
     assert_eq!(args.first(), Some(&"join"), "{args:?}");
     fs::create_dir_all(home).unwrap();
     let path =
         std_env::join_paths([h.bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
-    JoinedChild(
-        Command::new(support::sibling_bin("lina-node"))
-            .args(args)
-            .args(extra)
-            .env("HOME", home)
-            .env("PATH", path)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .spawn()
-            .unwrap(),
-    )
+    let mut command = Command::new(support::sibling_bin("lina-node"));
+    command
+        .args(args)
+        .env("HOME", home)
+        .env("PATH", path)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
 }
 
 #[tokio::test]

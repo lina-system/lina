@@ -1110,11 +1110,11 @@ pub(crate) async fn take_with_contacts(
     free_gpus: &[u32],
     hold: Duration,
     lease: Duration,
-    reports: Option<(&nodes::Contacts, Option<&Fleet>)>,
+    reports: Option<(&nodes::Contacts, Option<&Fleet>, &str)>,
 ) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let free = indexes(free_gpus);
-    let times = nodes::last_polls(tx, reports.map(|(contacts, _)| contacts)).await?;
+    let times = nodes::last_polls(tx, reports.map(|(contacts, ..)| contacts)).await?;
     let Some(row) = tx
         .query_opt(
             open_sql(),
@@ -1148,9 +1148,9 @@ pub(crate) async fn take_with_contacts(
         lease,
         Some(next),
         Availability {
-            fleet: reports.and_then(|(_, fleet)| fleet),
+            fleet: reports.and_then(|(_, fleet, _)| fleet),
             skills: true,
-            build: crate::VERSION,
+            build: reports.map_or(crate::VERSION, |(.., build)| build),
         },
     )
     .await
@@ -1180,7 +1180,7 @@ async fn candidates(
                 &only,
                 &skills,
                 &build,
-                &(build == crate::VERSION),
+                &nodes::window::takes(build),
                 &fleet.is_some(),
                 &machine.0,
             ],

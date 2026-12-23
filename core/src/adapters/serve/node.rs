@@ -80,6 +80,7 @@ fn start_kit_matches(observed: &str, private_hash: Option<&str>, folder: Option<
 #[derive(Deserialize)]
 struct Join {
     code: String,
+    build: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1201,6 +1202,11 @@ fn recorded_cause(kind: &str, engine: bool, report: &Report) -> String {
     cause
 }
 
+/// 426, whose name a node too old to read the reason still prints.
+fn refused(reason: String) -> Refusal {
+    Refusal::new(StatusCode::UPGRADE_REQUIRED, "node_version", reason)
+}
+
 fn unauthorized() -> Refusal {
     Refusal::new(
         StatusCode::UNAUTHORIZED,
@@ -1331,18 +1337,32 @@ async fn next_snapshot(
 }
 
 async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {
+    let bad_code = || {
+        Refusal::new(
+            StatusCode::UNAUTHORIZED,
+            "bad_code",
+            "the join code is unknown, used or past its time",
+        )
+    };
     let token = mint();
     let mut reports = app.reports.lock().await;
+    // The releases up to 0.1.0-alpha.2 join with the code alone. Their first poll names the version.
+    if let Some(reason) = join
+        .build
+        .as_deref()
+        .and_then(|build| nodes::window::refusal(Some(build)))
+    {
+        let machine = app
+            .shared(async |tx| nodes::machine_join_refused(tx, &join.code).await)
+            .await?
+            .ok_or_else(bad_code)?;
+        reports.refuse(machine, Some(&reason));
+        return Err(refused(reason));
+    }
     let machine = app
         .shared(async |tx| nodes::machine_join(tx, &join.code, &token).await)
         .await?
-        .ok_or_else(|| {
-            Refusal::new(
-                StatusCode::UNAUTHORIZED,
-                "bad_code",
-                "the join code is unknown, used or past its time",
-            )
-        })?;
+        .ok_or_else(bad_code)?;
     reports.forget(machine);
     Ok(Json(Joined {
         node: machine.0,
@@ -1483,6 +1503,10 @@ async fn poll(
         RequestPoll::Regular(poll) => reports.offer(machine, received, app.lease, poll),
         _ => None,
     };
+    let refusal = match &request {
+        RequestPoll::Regular(poll) => nodes::window::refusal(poll.build.as_deref()),
+        _ => None,
+    };
     let mut displaced = None;
     let (stop, notes, run, prepare, probe, sign_in, active_sign_ins) = app
         .shared(async |tx| {
@@ -1564,7 +1588,6 @@ async fn poll(
             for exit in poll.exited.iter().flatten() {
                 goals::confirm_exit(tx, machine, RunId(exit.run), &exit.claim_hash).await?;
             }
-            let probe = nodes::probe_give(tx, machine).await?;
             // machine_tools reads tools as the set that was working, before this poll replaces it.
             nodes::machine_tools(tx, machine, &poll.failing).await?;
             nodes::machine_report(
@@ -1573,7 +1596,7 @@ async fn poll(
                 &poll.tools,
                 &poll.facts,
                 poll.live.is_none(),
-                !reports.has_report(machine),
+                !reports.has_report(machine) || reports.changes(machine, refusal.as_deref()),
             )
             .await?;
             for report in &poll.reclaims {
@@ -1587,6 +1610,11 @@ async fn poll(
                 )
                 .await?;
             }
+            // A refused node finishes the runs it holds. After them its poll answers the refusal, which can carry nothing.
+            if refusal.is_some() && poll.claims.is_empty() {
+                return Ok(Some((Vec::new(), Vec::new(), None, None, None, None, None)));
+            }
+            let probe = nodes::probe_give(tx, machine).await?;
             let (mut kept, mut stop) = (Vec::new(), Vec::new());
             if let Some(report) = &offer
                 && report.live.pressure == goals::sizing::capacity::Pressure::Drain
@@ -1642,7 +1670,7 @@ async fn poll(
                         && (live.avail_cpus > 0.0 || !live.free_gpus.is_empty())
                 })
                 && !poll.tools.is_empty()
-                && !build.is_empty()
+                && refusal.is_none()
             {
                 let (tools, free, lease) = (
                     &poll.tools,
@@ -1681,14 +1709,12 @@ async fn poll(
                 }
                 // Wait one lease after start before taking silent runs; unread skills also skip taking so
                 // skill runs do not fail immediately with `skills: ...`.
-                if build == crate::VERSION
-                    && may_take(
-                        allows_take,
-                        claimed.is_some(),
-                        app.started.elapsed(),
-                        app.lease,
-                    )
-                {
+                if may_take(
+                    allows_take,
+                    claimed.is_some(),
+                    app.started.elapsed(),
+                    app.lease,
+                ) {
                     let mut contacts = reports.contacts();
                     contacts.insert(machine.0, (received, poll.live.is_some()));
                     claimed = goals::take_with_contacts(
@@ -1698,7 +1724,7 @@ async fn poll(
                         free,
                         app.hold,
                         lease,
-                        Some((&contacts, fleet.as_ref())),
+                        Some((&contacts, fleet.as_ref(), build)),
                     )
                     .await?;
                 }
@@ -1765,6 +1791,10 @@ async fn poll(
     if let RequestPoll::Regular(poll) = &request {
         reports.record_reclaims(machine, &poll.reclaims);
         reports.record(machine, received, offer);
+        reports.refuse(machine, refusal.as_deref());
+        if let Some(reason) = refusal.filter(|_| poll.claims.is_empty()) {
+            return Err(refused(reason));
+        }
     }
     let queue_epoch = idle.map(|idle| idle.register(&mut reports));
     drop(reports);

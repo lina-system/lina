@@ -551,3 +551,6 @@ mod ledger_proof;
 
 #[path = "probe.rs"]
 mod probe;
+
+#[path = "version_window.rs"]
+pub(crate) mod version_window;
