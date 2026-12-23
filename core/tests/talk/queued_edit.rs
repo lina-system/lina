@@ -177,6 +177,58 @@ async fn a_saved_edit_runs_when_the_client_disconnects_before_the_answer() {
 }
 
 #[tokio::test]
+async fn a_repeated_cancel_runs_a_message_whose_first_cancel_woke_nothing() {
+    let (release_first, gate_first) = mpsc::channel();
+    let replies = rs! {
+        Reply::Gated(vec!["First answer.".into()], gate_first),
+        says("Original reply.")
+    };
+    let (db, m, core) = start_alpha("talk_queued_edit_cancel_again", replies);
+    let own = owner(&db).await;
+
+    let (mut first, mut first_body) = (send(&core, "alpha", "First.").await, String::new());
+    read(&mut first, &mut first_body, Some("First answer.")).await;
+    let (mut second, mut second_body) = (
+        talk(&core, "alpha", typed_after("Keep original")).await,
+        String::new(),
+    );
+    read(&mut second, &mut second_body, Some("event: talk.started")).await;
+    let second_id = vs(&frames(&second_body)[0].data, "message_id").to_owned();
+    let edit = json!({"edit_id": "lost-cancel"});
+    let held = post_edit(&core, &second_id, "hold", edit.clone()).await;
+    assert_eq!(held.status(), 200);
+
+    // The queue reads the hold behind the first lock. The second lock is granted once that read has ended.
+    let lock = "BEGIN; LOCK TABLE talk.queued_edits IN ACCESS EXCLUSIVE MODE";
+    own.batch_execute(lock).await.unwrap();
+    release_first.send(()).unwrap();
+    until("the queue to read the hold", || async {
+        let q = "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database WHERE datname = current_database() AND relation = 'talk.queued_edits'::regclass AND NOT granted)";
+        db_one::<bool>(&db, q).await.then_some(())
+    })
+    .await;
+    own.batch_execute("COMMIT").await.unwrap();
+    own.batch_execute(lock).await.unwrap();
+    // A cancel that is stored without waking the queue, as when its request ended right after the commit.
+    own.batch_execute(
+        "UPDATE talk.queued_edits SET state = 'cancelled', finished_at = clock_timestamp(); COMMIT",
+    )
+    .await
+    .unwrap();
+    read(&mut first, &mut first_body, None).await;
+    assert_eq!(m.requests().len(), 1, "nothing woke the queue yet");
+
+    let again: Value = post_edit(&core, &second_id, "cancel", edit)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!((&again["state"], &again["replayed"]), (&json!("cancelled"), &json!(true)));
+    read(&mut second, &mut second_body, None).await;
+    assert_eq!(reply_text(&frames(&second_body)), "Original reply.");
+}
+
+#[tokio::test]
 async fn stopping_a_held_message_marks_it_carried_so_the_next_turn_ignores_it() {
     let (release_first, gate_first) = mpsc::channel();
     let replies = rs! {
