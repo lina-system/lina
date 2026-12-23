@@ -139,9 +139,10 @@ impl Delivery {
         self.open = false;
     }
 
-    /// No answer: `error` follows what was already sent.
+    /// No answer: `error` follows what was already sent. A message still being written stays, marked as unfinished.
     pub(crate) fn fail(&mut self, error: &Error) {
         self.keep_sent();
+        self.shown = None;
         self.push(&Message::from(error));
         self.open = false;
     }

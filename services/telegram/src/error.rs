@@ -1,5 +1,8 @@
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+
 use crate::USAGE;
 
 #[derive(Debug, thiserror::Error)]
@@ -46,20 +49,28 @@ pub(crate) enum Error {
     CoreFailed(String),
     #[error("the core keeps failing, and it may or may not have your message")]
     KeepsFailing,
-    #[error("the core keeps failing, and the answer may or may not have stopped")]
+    #[error("the core did not confirm the stop, and the answer may still be running")]
     StopFails,
     #[error("the core's answer broke off")]
     CutOff,
     #[error("the core has your message, but its turn ended without an answer")]
     Unanswered,
-    /// The `cause` of the core's `error` event.
-    #[error("the core could not finish the answer: {}", in_words(.0))]
-    Failure(String),
+    #[error("the answer broke off: {}", in_words(.cause, .resets.as_ref()))]
+    Failure {
+        cause: String,
+        resets: Option<DateTime<Utc>>,
+    },
     #[error("receipts file: {0}")]
     Receipts(#[from] std::io::Error),
 }
 
-fn in_words(cause: &str) -> &str {
+fn in_words(cause: &str, resets: Option<&DateTime<Utc>>) -> String {
+    if let ("limit", Some(at)) = (cause, resets) {
+        return format!(
+            "the usage limit is reached until {}",
+            at.format("%Y-%m-%d %H:%M UTC")
+        );
+    }
     match cause {
         "refused" => "the model refused the request",
         "unreachable" => "the model could not be reached",
@@ -69,9 +80,20 @@ fn in_words(cause: &str) -> &str {
         "store" => "the conversation could not be saved",
         other => other,
     }
+    .to_owned()
 }
 
 impl Error {
+    /// Why a turn failed, as the core's `error` event and the message in its history both tell it.
+    pub(crate) fn failure(told: &Value) -> Self {
+        Self::Failure {
+            cause: told["cause"].as_str().unwrap_or_default().to_owned(),
+            resets: told["resets_at"]
+                .as_i64()
+                .and_then(|at| DateTime::from_timestamp(at, 0)),
+        }
+    }
+
     pub(crate) fn http(error: reqwest::Error) -> Self {
         Self::Http(error.without_url())
     }

@@ -38,7 +38,7 @@ pub(crate) struct Held {
     /// Known once the core answered. Its words leave the file when the last part was tried.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reply: Option<Delivery>,
-    /// The owner asked to stop the answer. The core's history shows a stopped turn like one a crash interrupted.
+    /// The core stopped the answer for the owner. Its history shows such a turn like one a crash interrupted.
     #[serde(default)]
     stopped: bool,
 }
@@ -123,12 +123,9 @@ impl Receipts {
         }
     }
 
-    /// Written down before the core is asked, so a bridge that restarts in between knows it too.
-    pub(crate) fn stopping(&mut self, updates: impl Iterator<Item = i64>) -> Result<(), Error> {
-        for id in updates {
-            if let Some(Receipt::Held(held)) = self.taken.get_mut(&id) {
-                held.stopped = true;
-            }
+    pub(crate) fn stopped(&mut self, update_id: i64) -> Result<(), Error> {
+        if let Some(Receipt::Held(held)) = self.taken.get_mut(&update_id) {
+            held.stopped = true;
         }
         self.store()
     }

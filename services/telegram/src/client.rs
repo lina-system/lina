@@ -249,10 +249,7 @@ impl Client {
                         let whole = Message::new(&data["message_id"], &data["content"]);
                         self.say(reply, &mut said, whole, record).await?;
                     }
-                    "error" => {
-                        let cause = data["cause"].as_str().unwrap_or_default();
-                        failed = Some(Error::Failure(cause.to_owned()));
-                    }
+                    "error" => failed = Some(Error::failure(&data)),
                     "done" => {
                         // A stopped or failed answer keeps what it had said, and why it failed comes after that.
                         note(&mut said, writing);
@@ -332,7 +329,7 @@ impl Client {
                     }
                     return Ok(said);
                 }
-                Some(_) => return Err(Error::Unanswered),
+                Some(_) => return Err(Error::failure(own)),
                 None => return Ok(Vec::new()),
             }
         }
@@ -340,28 +337,35 @@ impl Client {
 
     /// Stops the turns that `messages` opened, and what waits behind them. One that ended or opened none is unaffected,
     /// so each is asked for until the core has done it. Gives up after [`MAX_CORE_FAILURES`] rounds with a 5xx.
-    async fn stop(&self, agent: &str, mut messages: Vec<Uuid>) -> Result<(), Error> {
-        let mut failures = 0;
+    async fn stop(
+        &self,
+        agent: &str,
+        mut messages: BTreeMap<i64, Uuid>,
+        receipts: &Mutex<Receipts>,
+    ) -> Result<(), Error> {
+        let (mut failures, mut refused) = (0, false);
         loop {
-            let (mut left, mut failed) = (Vec::new(), false);
-            for message in messages {
+            let (mut left, mut failed) = (BTreeMap::new(), false);
+            for (update, message) in messages {
                 match self.stop_once(agent, message).await {
-                    Ok(()) => {}
-                    // The core refuses the bridge itself, whatever the message.
-                    Err(error @ Error::Core(_)) => return Err(error),
+                    Ok(()) => lock(receipts).stopped(update)?,
                     Err(error) => {
                         self.log(&error);
+                        if matches!(error, Error::Core(_)) {
+                            refused = true;
+                            continue;
+                        }
                         failed |= matches!(error, Error::CoreFailed(_));
-                        left.push(message);
+                        left.insert(update, message);
                     }
                 }
             }
+            failures += u32::from(failed);
+            if failures == MAX_CORE_FAILURES || (left.is_empty() && refused) {
+                return Err(Error::StopFails);
+            }
             if left.is_empty() {
                 return Ok(());
-            }
-            failures += u32::from(failed);
-            if failures == MAX_CORE_FAILURES {
-                return Err(Error::StopFails);
             }
             messages = left;
             tokio::time::sleep(RETRY).await;
@@ -417,9 +421,9 @@ impl Client {
         if reply.is_open() {
             let answered = if inbound.is_only(STOP) {
                 let messages = lock(waiting).clone();
-                lock(receipts).stopping(messages.keys().copied())?;
-                let messages = messages.into_values().collect();
-                self.stop(&held.agent, messages).await.map(|()| Vec::new())
+                self.stop(&held.agent, messages, receipts)
+                    .await
+                    .map(|()| Vec::new())
             } else {
                 match self.parts(&inbound).await {
                     Ok(parts) => {

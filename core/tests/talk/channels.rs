@@ -1705,6 +1705,20 @@ async fn telegram_a_late_partial_edit_never_replaces_the_final_answer() {
     }
 }
 
+/// A turn then fails when the core stores its answer.
+async fn refuse_answers(db: &Database) {
+    db_batch(
+        db,
+        "CREATE FUNCTION memory.refuse() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN RAISE EXCEPTION 'no replies today'; END $$;
+         CREATE TRIGGER refuse BEFORE INSERT ON talk.messages FOR EACH ROW WHEN (NEW.role = 'assistant')
+            EXECUTE FUNCTION memory.refuse();",
+    )
+    .await;
+}
+
+const NOT_SAVED: &str = "the answer broke off: the conversation could not be saved";
+
 #[tokio::test]
 async fn telegram_a_failed_answer_keeps_its_words_and_says_why_it_failed() {
     let (release, gate) = mpsc::channel();
@@ -1712,24 +1726,49 @@ async fn telegram_a_failed_answer_keeps_its_words_and_says_why_it_failed() {
         "telegram_failed_answer",
         rs! { Reply::Gated(vec!["The hall is free".into()], gate) },
     );
-    // The turn fails when the core stores its answer.
-    db_batch(
-        &db,
-        "CREATE FUNCTION memory.refuse() RETURNS trigger LANGUAGE plpgsql AS
-            $$ BEGIN RAISE EXCEPTION 'no replies today'; END $$;
-         CREATE TRIGGER refuse BEFORE INSERT ON talk.messages FOR EACH ROW WHEN (NEW.role = 'assistant')
-            EXECUTE FUNCTION memory.refuse();",
-    )
-    .await;
+    refuse_answers(&db).await;
     let (url, bot) = start_bot().await;
     let _cl = start_previewing(&url, &core, &scratch("telegram_failed_answer"));
     deliver(&bot, 1, OWNER, "When is the hall free?");
     shows(&bot, "The hall is free \u{2026}").await;
     release.send(()).unwrap();
     confirmed(&bot, 0, 1).await;
-    let why = "the core could not finish the answer: the conversation could not be saved";
-    let chat = ["The hall is free", why];
+    let chat = ["The hall is free", NOT_SAVED];
     assert_eq!(bot.lock().unwrap().sent, chat.map(|t| (CHAT, t.into())));
+}
+
+#[tokio::test]
+async fn telegram_a_failed_answer_reads_alike_after_a_restart() {
+    let (release, gate) = mpsc::channel();
+    let (db, _m, core) = start_alpha(
+        "telegram_failed_restart",
+        rs! { Reply::Gated(vec!["The hall is free".into()], gate) },
+    );
+    refuse_answers(&db).await;
+    let dir = scratch("telegram_failed_restart");
+    let (url, bot) = start_bot().await;
+    let cl = start_previewing(&url, &core, &dir);
+    deliver(&bot, 1, OWNER, "When is the hall free?");
+    let begun = "The hall is free \u{2026}";
+    shows(&bot, begun).await;
+    // The id of the message in the chat is on record, so the bridge could still edit it.
+    until("the message on record", || async {
+        (!kept_receipts(&dir)["1"]["reply"]["shown"].is_null()).then_some(())
+    })
+    .await;
+    drop(cl);
+    release.send(()).unwrap();
+    assert_eq!(ended_turns(&db, 1).await, ["failed"]);
+
+    let polls = bot.lock().unwrap().offsets.len();
+    let _cl = start_previewing(&url, &core, &dir);
+    confirmed(&bot, polls, 1).await;
+    let chat = [begun, NOT_SAVED];
+    assert_eq!(bot.lock().unwrap().sent, chat.map(|t| (CHAT, t.into())));
+}
+
+fn kept_receipts(dir: &Path) -> Value {
+    serde_json::from_slice(&fs::read(dir.join("receipts.json")).unwrap()).unwrap()
 }
 
 #[tokio::test]
@@ -1751,7 +1790,13 @@ async fn telegram_stop_leaves_the_answer_at_its_cutoff() {
         deliver(&bot, 2, OWNER, "/stop");
         assert_eq!(ended_turns(&db, 1).await, ["interrupted"]);
         let _ = release.send(());
-        if !restart_before_final {
+        if restart_before_final {
+            // The core confirmed the stop, and the answer still waits for its last edit.
+            until("the stop to be done", || async {
+                kept_receipts(&dir)["2"].is_u64().then_some(())
+            })
+            .await;
+        } else {
             land(&bot);
             confirmed(&bot, 0, 2).await;
         }
