@@ -102,7 +102,7 @@ function isRequestId(value: unknown): value is string | number {
 	return typeof value === "string" || typeof value === "number";
 }
 
-function isUnauthorized(error: unknown): boolean {
+function isUnauthorized(error: unknown): error is MCPTransportError {
 	return (
 		error instanceof MCPTransportError &&
 		error.failure === "http_status" &&
@@ -238,13 +238,19 @@ export class HostLink implements MCPTransport {
 			return await this.#exchange<T>(method, params, options, deadline, ran);
 		} catch (error) {
 			if (!isUnauthorized(error)) throw error;
-			const refreshed = await this.#awaitShared(
+			const refreshing = this.#awaitShared(
 				this.#refreshAuth(ran.generation),
 				options?.signal,
 				deadline.timeoutMs,
 				Date.now(),
 			);
-			if (!refreshed) throw error;
+			if (method === "tools/call" && error.stage === "redirect") {
+				// The server that redirected the call may have run it: the credentials are for later requests,
+				// which report a failed refresh themselves.
+				await refreshing.catch(() => {});
+				throw error;
+			}
+			if (!(await refreshing)) throw error;
 			return await this.#exchange<T>(method, params, options, deadline, ran);
 		}
 	}

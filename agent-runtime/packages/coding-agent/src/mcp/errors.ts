@@ -5,8 +5,8 @@ import type { JsonRpcError } from "./types";
 /** MCP transport used by a failed operation. */
 export type MCPTransportKind = "http" | "stdio" | "unknown";
 
-/** Protocol stage at which an MCP operation failed. */
-export type MCPFailureStage = "connect" | "send" | "receive" | "decode" | "protocol";
+/** Protocol stage at which an MCP operation failed; `redirect` is anything after the server redirected the request. */
+export type MCPFailureStage = "connect" | "send" | "redirect" | "receive" | "decode" | "protocol";
 
 /** Stable failure classes exposed in MCP tool diagnostics. */
 export type MCPFailureClass =
@@ -51,7 +51,11 @@ const TRACE_KEYS = /^(?:trace[-_]?id|request[-_]?id|correlation[-_]?id|tracepare
 export class MCPTransportError extends Error {
 	/** Transport implementation handling the failed operation. */
 	readonly transport: MCPTransportKind;
-	/** Protocol stage reached before failure; `connect` means that the request was not sent. */
+	/**
+	 * Protocol stage reached before failure. `connect` means that the request
+	 * was not sent. `redirect` means that the server that got it sent us
+	 * elsewhere, so no later address can tell whether it ran.
+	 */
 	readonly stage: MCPFailureStage;
 	/** Stable machine-readable failure classification. */
 	readonly failure: MCPFailureClass;
@@ -108,12 +112,12 @@ export function reportsLostSession(error: MCPTransportError): boolean {
 	return (error.failure === "http_status" || error.failure === "json_rpc") && LOST_SESSION.test(error.message);
 }
 
-/** Prevent replay once a request may have reached the server. */
-export function nonRetryableMCPTransportError(error: MCPTransportError): MCPTransportError {
-	if (!error.retryable) return error;
+/** Prevent replay once a request may have reached the server, `redirected` when that server sent us elsewhere. */
+export function nonRetryableMCPTransportError(error: MCPTransportError, redirected = false): MCPTransportError {
+	if (!error.retryable && !redirected) return error;
 	return new MCPTransportError({
 		transport: error.transport,
-		stage: error.stage === "connect" ? "receive" : error.stage,
+		stage: redirected ? "redirect" : error.stage === "connect" ? "receive" : error.stage,
 		failure: error.failure,
 		message: error.message,
 		retryable: false,
@@ -121,7 +125,7 @@ export function nonRetryableMCPTransportError(error: MCPTransportError): MCPTran
 		data: error.data,
 		traceId: error.traceId,
 		rpc: error.rpc,
-		cause: error,
+		cause: error.cause,
 	});
 }
 
@@ -329,12 +333,12 @@ export function normalizeMCPTransportError(
 /** Whether a server answered with an error that leaves open whether it ran the request. */
 function outcomeUnknown(error: MCPTransportError): boolean {
 	if (error.retryable || error.stage === "connect") return false;
-	if (reportsLostSession(error)) return true;
-	// Other 4xx refuse the request; 404 and 408 also come from proxies in front of a server that got it.
+	if (error.stage === "redirect" || reportsLostSession(error)) return true;
+	// A 3xx sends us elsewhere. Other 4xx refuse the request; 404 and 408 also come from proxies in front of a server that got it.
 	return (
 		error.failure === "http_status" &&
 		typeof error.code === "number" &&
-		(error.code >= 500 || error.code === 404 || error.code === 408)
+		(error.code < 400 || error.code >= 500 || error.code === 404 || error.code === 408)
 	);
 }
 

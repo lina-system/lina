@@ -232,6 +232,8 @@ export const OmpMeta = {
 	cache: "omp/cache",
 	/** Result flag: the entry served under {@link MCP_STALE_OK} was past its TTL. */
 	stale: "omp/stale",
+	/** Flag on the result of a `tools/call`: the server that got the call redirected it, and another address answered. */
+	redirected: "omp/redirected",
 } as const;
 
 /**
@@ -312,7 +314,7 @@ export const MCP_HOST_ERROR_CODE = 1001;
 
 const HostErrorData = type({
 	transport: "'http' | 'stdio' | 'unknown'",
-	stage: "'connect' | 'send' | 'receive' | 'decode' | 'protocol'",
+	stage: "'connect' | 'send' | 'redirect' | 'receive' | 'decode' | 'protocol'",
 	failure:
 		"'connect' | 'timeout' | 'eof' | 'reset' | 'malformed_response' | 'json_rpc' | 'http_status' | 'closed' | 'unknown'",
 	retryable: "boolean",

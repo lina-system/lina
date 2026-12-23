@@ -851,8 +851,9 @@ export class McpEndpoint implements ModuleUnit {
 			}
 		} catch (error) {
 			const failure = await this.#failure(error, record, "receive");
-			// The session is gone: later requests get a new one.
-			if (failure.code === 404 && failure.retryable && this.era === "legacy" && record && record === this.#current) {
+			// The session is gone, or a redirect hides whether it is: later requests get a new one.
+			const doubtful = failure.code === 404 && (failure.retryable || failure.stage === "redirect");
+			if (doubtful && this.era === "legacy" && record && record === this.#current) {
 				void this.#stopPeer("session lost", true);
 			}
 			throw failure;

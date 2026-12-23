@@ -26,7 +26,7 @@ import { routeProgressNotification, withProgressToken } from "../progress";
 import { MCP_PROTOCOL_VERSION, MCPMeta } from "../protocol";
 import { RequestIdAllocator } from "../request-id";
 import type { JsonRpcError, JsonRpcMessage, MCPRequestOptions, MCPTransport } from "../types";
-import type { McpRemoteSpec } from "./contract";
+import { type McpRemoteSpec, OmpMeta } from "./contract";
 import { type MCPFetchInit, mcpFetch, withoutHeader } from "./header-policy";
 import { answerServerRequest, jsonRpcErrorOf } from "./stdio-upstream";
 
@@ -502,12 +502,19 @@ export class HttpUpstream implements MCPTransport {
 		let sessionExpired = false;
 		let stage: MCPFailureStage = "send";
 		let accepted = false;
+		let redirected = false;
 		let traceId: string | undefined;
+		const noted = (result: T): T => {
+			if (!redirected || method !== "tools/call" || !isRecord(result)) return result;
+			const meta = isRecord(result._meta) ? result._meta : undefined;
+			return { ...result, _meta: { ...meta, [OmpMeta.redirected]: true } };
+		};
 
 		try {
 			if (options?.onProgress) this.#progressCallbacks.set(id, options.onProgress);
 			const response = await this.#fetch({ method: "POST", body, signal }, generated);
 			stage = "receive";
+			redirected = response.redirected;
 			traceId = mcpTraceIdFromHeaders(response.headers);
 
 			if (this.#mode === "legacy") {
@@ -517,17 +524,19 @@ export class HttpUpstream implements MCPTransport {
 
 			if (!response.ok) {
 				// The transport spec has a server answer 404 to a session id it has ended, refusing
-				// the request unprocessed. A 404 to a POST without one proves nothing.
-				sessionExpired = sentSession !== null && response.status === 404;
+				// the request unprocessed. A 404 to a POST without one, or after a redirect, proves nothing.
+				sessionExpired = sentSession !== null && response.status === 404 && !redirected;
 				throw await this.#statusError(response, traceId, sessionExpired);
 			}
 			accepted = true;
 
 			const contentType = response.headers.get("Content-Type") ?? "";
 			if (contentType.includes("text/event-stream")) {
-				return this.#mode === "legacy"
-					? await this.#parseSSEResponse<T>(response, id, signal, traceId, releaseCaller)
-					: await this.#readModernStream<T>(response, id, signal, traceId);
+				return noted(
+					this.#mode === "legacy"
+						? await this.#parseSSEResponse<T>(response, id, signal, traceId, releaseCaller)
+						: await this.#readModernStream<T>(response, id, signal, traceId),
+				);
 			}
 
 			stage = "decode";
@@ -540,12 +549,12 @@ export class HttpUpstream implements MCPTransport {
 				if (!rpc) throw new SyntaxError("Malformed JSON-RPC error response");
 				throw createMCPJsonRpcError("http", rpc, traceId);
 			}
-			return result.result as T;
+			return noted(result.result as T);
 		} catch (error) {
 			if (signal.aborted) throw abortError(signal);
 			if (error instanceof Error && error.name === "AbortError") throw error;
 			const normalized = normalizeMCPTransportError(error, { transport: "http", stage, traceId });
-			throw accepted ? nonRetryableMCPTransportError(normalized) : normalized;
+			throw accepted || redirected ? nonRetryableMCPTransportError(normalized, redirected) : normalized;
 		} finally {
 			this.#progressCallbacks.delete(id);
 			releaseCaller?.();

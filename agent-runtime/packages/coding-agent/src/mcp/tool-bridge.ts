@@ -23,6 +23,7 @@ import { schemaDeclaresIntentField } from "../utils/tool-schema";
 import { callTool } from "./client";
 import { elicitHandler } from "./elicitation";
 import { formatMCPToolFailure, MCPTransportError, reportsLostSession, UNAVAILABLE_STATUS } from "./errors";
+import { OmpMeta } from "./host/contract";
 import { insufficientScopeOf } from "./oauth-discovery";
 import type {
 	MCPAuthChallenge,
@@ -647,6 +648,16 @@ async function callToolWithAuthRetry(
 		const result = await callTool(connection, toolName, args, options);
 		refused = { connection, result };
 		authChallenge = getMcpAuthChallenge(result);
+		if (authChallenge && result._meta?.[OmpMeta.redirected] === true) {
+			const error = new MCPTransportError({
+				transport: "http",
+				stage: "redirect",
+				failure: "unknown",
+				message: "The server redirected the call and then asked for authorization",
+				retryable: false,
+			});
+			refused = { connection, error };
+		}
 	} catch (error) {
 		// The server refused the call before running it for want of scope:
 		// step up exactly like a tool-result challenge, and retry once.
@@ -663,8 +674,11 @@ async function callToolWithAuthRetry(
 		rethrowIfAborted(error, signal);
 		return { connection, error };
 	}
-	// Authorization declined or failed: the refusal stands.
-	if (!newConnection) return refused;
+	// Authorization declined or failed: the refusal stands. After a redirect it is no proof that
+	// the call did not run, so the authorization serves the next one.
+	if (!newConnection || (refused.error instanceof MCPTransportError && refused.error.stage === "redirect")) {
+		return refused;
+	}
 
 	try {
 		return {

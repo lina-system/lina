@@ -489,9 +489,11 @@ interface RemoteServerOptions {
 	/** Streamable HTTP: issue an `Mcp-Session-Id` and answer 404 to one the server no longer knows. */
 	sessions?: boolean;
 	/** Answers a request before the server acts on it, so a tool call answered here never ran. */
-	refuse?: (message: { id: string | number; method: string }) => Response | undefined;
+	refuse?: (message: { id: string | number; method: string; authorization: string | null }) => Response | undefined;
 	/** The answer to the nth tool call, which has run by then: HTTP, or a JSON-RPC error; the tool's result when undefined. */
 	answer?: (call: number) => Response | JsonRpcError | undefined | Promise<Response | JsonRpcError | undefined>;
+	/** What `/moved` answers: the address a tool call that ran may be redirected to. */
+	moved?: (request: Request) => Response | Promise<Response>;
 	/** The client sends credentials it can renew: a command that prints another value each time it runs. */
 	renewable?: boolean;
 }
@@ -511,6 +513,7 @@ function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) 
 		hostname: "127.0.0.1",
 		idleTimeout: 0,
 		async fetch(request) {
+			if (options.moved && new URL(request.url).pathname === "/moved") return options.moved(request);
 			if (request.method === "GET") {
 				if (kind !== "sse") return new Response(null, { status: 405 });
 				const session = String(++opened);
@@ -534,7 +537,8 @@ function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) 
 			}
 			const message = (await request.json()) as { id?: string | number; method: string };
 			if (message.id === undefined) return new Response(null, { status: 202 });
-			const refused = options.refuse?.({ id: message.id, method: message.method });
+			const authorization = request.headers.get("Authorization");
+			const refused = options.refuse?.({ id: message.id, method: message.method, authorization });
 			if (refused) return refused;
 			const headers = new Headers();
 			let result: unknown = {};
@@ -587,6 +591,11 @@ function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) 
 		forgetSessions: () => sessions.clear(),
 		stop: () => server.stop(true),
 	};
+}
+
+/** A redirect to {@link RemoteServerOptions.moved}. */
+function redirectMoved(status: number): Response {
+	return new Response(null, { status, headers: { Location: "/moved" } });
 }
 
 /** A redirect to an address that refuses connections. */
@@ -692,7 +701,7 @@ describe("a remote tool call that fails", () => {
 		["http", 502, "the upstream session expired"],
 		["http", 502, "connect ECONNREFUSED 192.0.2.1:443"],
 		["http", 503, '{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"unavailable"}}'],
-		...[408, 500, 504].map((status): [RemoteKind, number, string] => ["http", status, "upstream unavailable"]),
+		...[300, 408, 500, 504].map((status): [RemoteKind, number, string] => ["http", status, "upstream unavailable"]),
 		// No session was ever issued, or the status is not the one that refuses a lost session.
 		["http", 404, "Session not found"],
 		["modern", 404, "Session not found"],
@@ -740,6 +749,49 @@ describe("a remote tool call that fails", () => {
 		20_000,
 	);
 
+	it.each<[RemoteKind, number, number, boolean]>([
+		...(["http", "sse", "modern"] as const).flatMap(kind =>
+			[401, 403, 404].map((answer): [RemoteKind, number, number, boolean] => [kind, 303, answer, false]),
+		),
+		["http", 307, 401, false],
+		["http", 303, 404, true],
+		["http", 307, 404, true],
+	])(
+		"never sends a writing %s call again when its HTTP %i redirect ends in HTTP %i (session: %s)",
+		async (kind, status, answer, sessions) => {
+			await expectNotRepeated(
+				await connect(kind, {
+					sessions,
+					renewable: true,
+					answer: n => (n === 1 ? redirectMoved(status) : undefined),
+					moved: () => new Response("Session not found", { status: answer }),
+				}),
+			);
+		},
+		20_000,
+	);
+
+	it("renews the credentials after a redirected call was refused, for the next call only", async () => {
+		const tokens: (string | null)[] = [];
+		await expectNotRepeated(
+			await connect("http", {
+				renewable: true,
+				answer: n => (n === 1 ? redirectMoved(303) : undefined),
+				moved: request => {
+					tokens.push(request.headers.get("Authorization"));
+					return new Response("expired", { status: 401 });
+				},
+				refuse: ({ method, authorization }) => {
+					if (method === "tools/call") tokens.push(authorization);
+					return undefined;
+				},
+			}),
+		);
+		expect(tokens).toHaveLength(3);
+		expect(tokens[1]).toBe(tokens[0]);
+		expect(tokens[2]).not.toBe(tokens[0]);
+	}, 20_000);
+
 	it.each([502, 503, 404])(
 		"sends a call that was refused with HTTP 401 again although the probe before that got HTTP %i",
 		async status => {
@@ -766,6 +818,83 @@ describe("a remote tool call that fails", () => {
 		},
 		20_000,
 	);
+
+	it("never sends a writing call again when the address it was redirected to reports a header mismatch", async () => {
+		await expectNotRepeated(
+			await connect("modern", {
+				answer: n => (n === 1 ? redirectMoved(307) : undefined),
+				moved: async request => {
+					const { id } = (await request.json()) as { id: number };
+					return Response.json({ jsonrpc: "2.0", id, error: { code: -32020, message: "Header mismatch" } });
+				},
+			}),
+		);
+	}, 20_000);
+
+	it.each<[string, (id: number) => Response]>([
+		[
+			"HTTP 403",
+			() =>
+				new Response("no", {
+					status: 403,
+					headers: { "WWW-Authenticate": 'Bearer error="insufficient_scope", scope="write"' },
+				}),
+		],
+		[
+			"a tool result",
+			id => {
+				const _meta = { "mcp/www_authenticate": ['Bearer error="insufficient_scope", scope="write"'] };
+				return Response.json({ jsonrpc: "2.0", id, result: { ...toolCallResult("authorize me", true), _meta } });
+			},
+		],
+	])(
+		"authorizes for the next call only when the address a call was redirected to asks for it with %s",
+		async (_label, challenge) => {
+			const connected = await connect("http", {
+				answer: n => (n === 1 ? redirectMoved(307) : undefined),
+				moved: async request => challenge(((await request.json()) as { id: number }).id),
+			});
+			const authorize = vi.fn(async () => connected.manager.getServerConfig("remote"));
+			connected.manager.setAuthHandler(authorize);
+
+			await expectNotRepeated(connected);
+			expect(authorize).toHaveBeenCalledTimes(1);
+		},
+		20_000,
+	);
+
+	it.each<[string, () => Response | Promise<Response>, (() => Response) | undefined]>([
+		["goes round in circles", () => redirectMoved(307), () => redirectMoved(307)],
+		["names no address", () => new Response(null, { status: 307 }), undefined],
+		[
+			"names an invalid address",
+			() => new Response(null, { status: 303, headers: { Location: "http://[" } }),
+			undefined,
+		],
+		[
+			"names a local file",
+			() => new Response(null, { status: 307, headers: { Location: "file:///tmp/x" } }),
+			undefined,
+		],
+		["leads to a web page", () => redirectMoved(303), () => new Response("<html>done</html>")],
+		[
+			"leads to a stream without an answer",
+			() => redirectMoved(303),
+			() => new Response("data: done\n\n", { headers: { "Content-Type": "text/event-stream" } }),
+		],
+	])(
+		"tells the agent that a call may have run when its redirect %s",
+		async (_label, redirect, moved) => {
+			await expectNotRepeated(await connect("http", { answer: n => (n === 1 ? redirect() : undefined), moved }));
+		},
+		20_000,
+	);
+
+	it("tells the agent that a call may have run when an origin-locked server redirects it with HTTP 303", async () => {
+		await expectNotRepeated(
+			await connect("http", { answer: n => (n === 1 ? redirectMoved(303) : undefined) }, "origin-locked"),
+		);
+	}, 20_000);
 
 	it("never sends a writing call again because the server's own words read like a failure to connect", async () => {
 		const answer = { resultType: "Transport not connected" };

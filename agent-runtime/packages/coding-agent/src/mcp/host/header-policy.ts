@@ -105,8 +105,8 @@ export interface MCPFetchInit {
  *
  * The redirects of a POST are followed here for every server, because the
  * runtime reports a failed hop exactly like a failure to reach `url`. The
- * server that redirected a POST got it and may have run it, so no failed hop
- * after that is retryable.
+ * server that redirected a POST got it and may have run it, so whatever fails
+ * after that has the stage `redirect`, and a response counts as `redirected`.
  *
  * `timeout: false` keeps the runtime's socket idle timer out of the MCP timeout
  * surface. MCP calls are long-poll shaped — a server may stay silent for as
@@ -132,54 +132,60 @@ export async function mcpFetch(
 	let { method, body } = init;
 	let headers = new Headers(mergeMCPHeaders(sources));
 	let current = new URL(url);
-	for (let hop = 0; hop <= maxRedirects; hop++) {
-		const options: RequestInit & { timeout: false } = {
-			method,
-			body,
-			signal: init.signal,
-			headers,
-			redirect: "manual",
-			timeout: false,
-		};
-		let response: Response;
-		try {
-			response = await fetch(current.href, extraCa ? withExtraCaInit(options, extraCa) : options);
-		} catch (error) {
-			if (hop === 0 || init.method !== "POST" || init.signal?.aborted) throw error;
-			throw nonRetryableMCPTransportError(
-				normalizeMCPTransportError(error, { transport: "http", stage: "receive" }),
-			);
-		}
-		const keepsMethod = REDIRECT_KEEPS_METHOD[response.status];
-		const location = response.headers.get("Location");
-		if (keepsMethod === undefined || !location) return response;
+	let redirected = false;
+	try {
+		for (let hop = 0; hop <= maxRedirects; hop++) {
+			const options: RequestInit & { timeout: false } = {
+				method,
+				body,
+				signal: init.signal,
+				headers,
+				redirect: "manual",
+				timeout: false,
+			};
+			const response = await fetch(current.href, extraCa ? withExtraCaInit(options, extraCa) : options);
+			const keepsMethod = REDIRECT_KEEPS_METHOD[response.status];
+			const location = response.headers.get("Location");
+			redirected ||= keepsMethod !== undefined;
+			if (keepsMethod === undefined || !location) {
+				// As the runtime sets it on a response it was redirected to.
+				if (redirected) Object.defineProperty(response, "redirected", { value: true });
+				return response;
+			}
 
-		await response.body?.cancel();
-		if (originLocked && init.method !== "GET" && !keepsMethod) {
-			throw new Error(`HTTP ${response.status}: server redirected a ${init.method} request; refusing to follow`);
+			await response.body?.cancel();
+			if (originLocked && init.method !== "GET" && !keepsMethod) {
+				throw new Error(`HTTP ${response.status}: server redirected a ${init.method} request; refusing to follow`);
+			}
+			const next = new URL(location, current);
+			// `fetch` would read a `file:` URL from this machine.
+			if (next.protocol !== "http:" && next.protocol !== "https:") {
+				throw new Error(`HTTP ${response.status}: server redirected to an unsupported ${next.protocol} URL`);
+			}
+			if (originLocked) {
+				headers = new Headers(
+					mergeMCPHeaders(next.origin === configuredOrigin ? sources : { generated: sources.generated }),
+				);
+			} else {
+				const sameOrigin = next.origin === current.origin;
+				if (!sameOrigin) for (const name of ORIGIN_BOUND_HEADERS) headers.delete(name);
+				// Credentials in the configured URL stay with its origin; a server cannot name others.
+				next.username = sameOrigin ? current.username : "";
+				next.password = sameOrigin ? current.password : "";
+			}
+			if (!keepsMethod) {
+				method = "GET";
+				body = undefined;
+				for (const name of BODY_HEADERS) headers.delete(name);
+			}
+			current = next;
 		}
-		const next = new URL(location, current);
-		// `fetch` would read a `file:` URL from this machine.
-		if (next.protocol !== "http:" && next.protocol !== "https:") {
-			throw new Error(`HTTP ${response.status}: server redirected to an unsupported ${next.protocol} URL`);
-		}
-		if (originLocked) {
-			headers = new Headers(
-				mergeMCPHeaders(next.origin === configuredOrigin ? sources : { generated: sources.generated }),
-			);
-		} else {
-			const sameOrigin = next.origin === current.origin;
-			if (!sameOrigin) for (const name of ORIGIN_BOUND_HEADERS) headers.delete(name);
-			// Credentials in the configured URL stay with its origin; a server cannot name others.
-			next.username = sameOrigin ? current.username : "";
-			next.password = sameOrigin ? current.password : "";
-		}
-		if (!keepsMethod) {
-			method = "GET";
-			body = undefined;
-			for (const name of BODY_HEADERS) headers.delete(name);
-		}
-		current = next;
+		throw new Error(`Too many redirects (> ${maxRedirects}) fetching ${url}`);
+	} catch (error) {
+		if (!redirected || init.method !== "POST" || init.signal?.aborted) throw error;
+		throw nonRetryableMCPTransportError(
+			normalizeMCPTransportError(error, { transport: "http", stage: "receive" }),
+			true,
+		);
 	}
-	throw new Error(`Too many redirects (> ${maxRedirects}) fetching ${url}`);
 }

@@ -245,6 +245,7 @@ export class SseUpstream implements MCPTransport {
 		signal.addEventListener("abort", onAbort, { once: true });
 
 		let posted = false;
+		let redirected = false;
 		try {
 			const response = await this.#post(
 				{
@@ -255,6 +256,7 @@ export class SseUpstream implements MCPTransport {
 				},
 				signal,
 			);
+			redirected = response.redirected;
 			if (!response.ok) {
 				const status = response.status;
 				const text = await response.text();
@@ -279,7 +281,7 @@ export class SseUpstream implements MCPTransport {
 				transport: "http",
 				stage: posted ? "receive" : "send",
 			});
-			throw posted ? nonRetryableMCPTransportError(normalized) : normalized;
+			throw posted || redirected ? nonRetryableMCPTransportError(normalized, redirected) : normalized;
 		} finally {
 			signal.removeEventListener("abort", onAbort);
 		}

@@ -487,6 +487,19 @@ class ModernPeer implements McpPeer {
 			return await this.#wire.call(method, params, options);
 		} catch (error) {
 			if (!(error instanceof MCPTransportError) || error.rpc?.code !== MCPErrorCode.HeaderMismatch) throw error;
+			if (error.stage === "redirect") {
+				// Whoever redirected the call may have run it: only the next call relearns the headers.
+				if (typeof params.name === "string") this.#paramHeaders.delete(params.name);
+				throw new MCPTransportError({
+					transport: error.transport,
+					stage: error.stage,
+					failure: error.failure,
+					message: error.message,
+					retryable: false,
+					code: error.code,
+					cause: error,
+				});
+			}
 			// The tool's schema changed under us: relearn its headers and retry once.
 			await this.#loadTools(meta, options?.signal);
 			return this.#wire.call(method, params, options);
