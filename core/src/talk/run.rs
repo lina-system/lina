@@ -61,8 +61,8 @@ pub struct Engine {
 
 const SETUP: &str =
     "SELECT turns.model, turns.reasoning_effort, agents.workdir, agents.context_window, agents.role,
-        conversations.system_prompt, agents.timezone,
-        to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM world.person),
+        conversations.system_prompt, zone.name,
+        to_char(now() AT TIME ZONE zone.name, 'YYYY-MM-DD'), (SELECT name FROM world.person),
         EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers,
         EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'awaiting'),
         conversations.prompt_rules,
@@ -72,6 +72,7 @@ const SETUP: &str =
         WHERE m.uid = $2 AND m.speaker = 'owner' AND part->>'type' = 'text')
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
         JOIN world.agents ON agents.agent_id = turns.agent_id
+        CROSS JOIN LATERAL (SELECT coalesce((SELECT person.timezone FROM world.person), agents.timezone)) AS zone(name)
     WHERE turns.turn_id = $1";
 const OPENING: &str = "SELECT message_id, content, native->'parts', native->'digest' FROM talk.messages WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
 const SEQ: &str = "SELECT seq FROM talk.turns WHERE turn_id = $1";

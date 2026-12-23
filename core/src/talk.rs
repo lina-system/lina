@@ -84,7 +84,10 @@ use input::Input;
 use lines::Conversation;
 use point::{Pointer, PointerKind};
 
-const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir, context_window
+/// `timezone` is the zone the agent's turns are told the time in: the person's own once it is saved, so that a new lead
+/// goes on with the person's days (lina#1634), else the agent's.
+const AGENT: &str = "SELECT model, reasoning_effort, persona,
+        coalesce((SELECT person.timezone FROM world.person), agents.timezone) AS timezone, display_name, specialty, workdir, context_window
      FROM world.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
 const CREATE_CONVERSATION: &str =
     "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)

@@ -874,7 +874,7 @@ async fn recipient(
         if item.is_none()
             && let Some(key) = effective_thread_key(request)
         {
-            item = store::find_open_thread_goal(tx, &key).await?;
+            item = store::find_thread_goal(tx, &key).await?;
         }
         if let Some(item) = item
             && let Some(place) = goals::session::item_place(tx, item).await?

@@ -2,12 +2,13 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Days, NaiveDate, NaiveTime, TimeDelta, Utc};
 use chrono_tz::Tz;
 use lina_core::goals::deadline::{self, DeadlineSpec};
-use lina_core::goals::{GoalId, NewTodo, OpenedBy, TodoId};
+use lina_core::goals::{self, GoalId, NewTodo, OpenedBy, TodoId};
 use lina_core::memory::milestones::Due;
 use lina_core::store::Store;
 use reqwest::Method;
@@ -286,6 +287,18 @@ async fn words_that_answer_follow_a_thread_or_name_an_agent_pass_the_new_lead_by
     sent.bytes().await.unwrap();
     eq! { team.heard("gamma", "Leave the skis at home").await, [trip_conversation] };
 
+    // A correction after the goal ended still reaches the agent that kept it.
+    let ended = sc! { &team.s, "gamma", |tx| goals::goal_done(tx, trip, Some("It is booked."), &[], &[]).await };
+    ok! { ended };
+    let late = team
+        .said(
+            "That was two nights too many",
+            json!({"thread_key": "trip"}),
+        )
+        .await;
+    eq! { late["agent"], "gamma", "{late}" };
+    eq! { team.heard("gamma", "That was two nights too many").await.len(), 1 };
+
     eq! { team.said("Gamma, what is left to pack?", json!({})).await["agent"], "gamma" };
     eq! { team.said("What is left today?", json!({})).await["agent"], "beta" };
     ok! { team.heard("beta", "The green one").await.is_empty() };
@@ -362,6 +375,21 @@ async fn one_assignment_changes_at_a_time_and_to_dos_keep_who_asked_and_who_prep
     eq! { new_todos("unchosen").await, (of("alpha", "alpha"), of("beta", "operations")) };
     team.changed(json!({"todo_agent": "gamma"})).await;
     eq! { new_todos("chosen").await, (of("gamma", "gamma"), of("beta", "gamma")) };
+}
+
+/// The arguments of a core whose engine is the stand-in with its record in `dir`.
+fn stand_in(dir: &Path) -> Vec<String> {
+    let engine = dir.join("engine");
+    let script = format!(
+        "#!/bin/sh\nexec '{}' '{d}/env' '{d}/pids' hello '{d}/record'\n",
+        env!("CARGO_BIN_EXE_engine-stand-in"),
+        d = dir.display()
+    );
+    fs::write(&engine, script).unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut args = owner_args(dir);
+    args.extend(["--engine".to_owned(), engine.to_str().unwrap().to_owned()]);
+    args
 }
 
 const EAST: &str = "Pacific/Kiritimati";
@@ -453,6 +481,32 @@ async fn a_change_across_a_local_midnight_keeps_the_persons_days_and_every_sched
     eq! { saved(&team).await, reminders };
     eq! { calendar(&team, lease, "second").await, before };
 
+    // The new lead is told the person's day and hour, not those of its own zone.
+    let dir = tmp_dir("lead_midnight_engine");
+    let args = stand_in(&dir);
+    team.core.terminate();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    team.core = Core::start_with_args(&team.db, &team.gateway, &args);
+    let day = today(EAST);
+    let turn = api_req(
+        Method::POST,
+        &team.core,
+        "/agents/beta/talk",
+        Some(TOKEN),
+        Some(OWNER_ADDRESS),
+    )
+    .json(&json!({"parts": [{"type": "text", "text": "Which day is tomorrow?"}]}))
+    .send()
+    .await
+    .unwrap();
+    let events = turn.text().await.unwrap();
+    ok! { events.contains("event: done"), "{events}" };
+    let days = [day, today(EAST)];
+    let sent = fs::read_to_string(dir.join("record.sent")).unwrap();
+    ok! { days.iter().any(|d| sent.contains(&format!("Today is {} ({EAST})", d.format("%A %Y-%m-%d")))), "{sent}" };
+    let first: String = sc! { &team.s, "beta", |tx| Ok(tx.query_one("SELECT split_part(content, E'\\n', 1) FROM talk.messages WHERE speaker = 'owner' AND content LIKE '%Which day is tomorrow?'", &[]).await?.get(0)) };
+    ok! { first.ends_with(EAST) && days.iter().any(|d| first.contains(&d.to_string())), "{first}" };
+
     let reminders = saved(&team).await;
     let gateway = Magpie::start(Vec::new());
     gateway.models(["test-model"]);
@@ -473,16 +527,7 @@ async fn a_change_across_a_local_midnight_keeps_the_persons_days_and_every_sched
 async fn a_lead_reads_two_conflicting_goals_and_gains_no_say_over_them() {
     let mut team = Team::new("lead_conflict", &["alpha", "beta", "gamma", "delta"]).await;
     let dir = tmp_dir("lead_conflict_engine");
-    let engine = dir.join("engine");
-    let script = format!(
-        "#!/bin/sh\nexec '{}' '{d}/env' '{d}/pids' hello '{d}/record'\n",
-        env!("CARGO_BIN_EXE_engine-stand-in"),
-        d = dir.display()
-    );
-    fs::write(&engine, script).unwrap();
-    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut args = owner_args(&dir);
-    args.extend(["--engine".to_owned(), engine.to_str().unwrap().to_owned()]);
+    let args = stand_in(&dir);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     team.core.terminate();
     team.core = Core::start_with_args(&team.db, &team.gateway, &args);
