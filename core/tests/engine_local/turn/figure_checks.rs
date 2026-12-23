@@ -228,3 +228,49 @@ async fn stores_one_check_per_cited_korean_duration() {
         assert_eq!(check.status, status);
     }
 }
+
+#[tokio::test]
+async fn a_read_without_a_kept_text_confirms_no_figure_from_its_own_message() {
+    let c = TurnCtx::new("figure_read_message").await;
+    let large = "http://news.example.com/a.json?q=[literal]";
+    let binary = "http://news.example.com/987654-USD.bin";
+    let result = |id: &str, call: &str, tool: &str| {
+        json!({"type": "line", "line": json!({"type": "message", "id": id, "message": {
+            "role": "toolResult", "toolCallId": call, "toolName": tool, "isError": false,
+            "content": [{"type": "text", "text": "Revenue was 987,654 USD."}]
+        }}).to_string()})
+    };
+    c.post(&awaiting(&json!([
+        line_frame(json!({"type": "message", "id": "t1", "message": {
+            "role": "assistant", "timestamp": 1, "content": [
+                {"type": "toolCall", "id": "large", "name": "read", "arguments": {"path": large}},
+                {"type": "toolCall", "id": "binary", "name": "read", "arguments": {"path": binary}},
+                {"type": "toolCall", "id": "shell", "name": "bash", "arguments": {"command": "report"}}
+            ]
+        }})),
+        // Above the inline limit the core gets a digest; for a binary, image or failed read it gets no frame.
+        {"type": "read", "tool": "read", "call": "large", "kind": "web_page", "source": large, "sha256": "a".repeat(64), "bytes": 9_437_232},
+        result("r1", "large", "read"),
+        result("r2", "binary", "read"),
+        result("r3", "shell", "bash"),
+        answer_frame("t2", Some(2), "Page 987,654 USD [tool:large], file 987,654 USD [tool:binary], shell 987,654 USD [tool:shell].")
+    ])))
+    .await;
+    let turn = c.settled(1).await[0].0;
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let checks = for_turn(&store, &AgentId::new("alpha"), turn)
+        .await
+        .unwrap();
+    let found: Vec<_> = checks
+        .iter()
+        .map(|k| (k.link.as_deref(), k.status))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (Some("tool:large"), CheckStatus::NotFound),
+            (Some("tool:binary"), CheckStatus::NotFound),
+            (Some("tool:shell"), CheckStatus::Matched),
+        ]
+    );
+}

@@ -18,7 +18,8 @@ pub use parse::{
 };
 
 const TOOL_MESSAGE: &str = "SELECT m.message_id, coalesce(m.content, ''),
-        ARRAY(SELECT jsonb_array_elements_text(m.native -> 'repeated_sources')::bigint)
+        ARRAY(SELECT jsonb_array_elements_text(m.native -> 'repeated_sources')::bigint),
+        m.tool_name IS NOT DISTINCT FROM 'read'
     FROM talk.messages AS m
     WHERE m.turn_id = $1 AND m.role = 'tool' AND m.tool_call_id = $2
       AND m.forgotten_at IS NULL AND m.agent_id = public.lina_current_agent()
@@ -491,9 +492,11 @@ async fn load_tool_data(
     let message_id: i64 = row.get(0);
     let content: String = row.get(1);
     let repeated: Vec<i64> = row.get(2);
+    let is_read: bool = row.get(3);
     let (mut texts, sources) =
         source_times::for_tool_message(tx, turn_id, message_id, &repeated).await?;
-    if texts.is_empty() && !content.is_empty() {
+    // The message of a `read` repeats the address and a filter's output, both words the agent wrote.
+    if texts.is_empty() && !content.is_empty() && !is_read {
         texts.push(content);
     }
     Ok(Some((texts, sources)))
