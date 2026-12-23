@@ -200,21 +200,11 @@ impl McpOAuthProxy {
         key: &GrantKey,
         previous: u64,
     ) -> io::Result<(OwnedMutexGuard<()>, Option<GrantRecord>)> {
-        let known = self.store.get_by_key(key)?.unwrap_or_else(|| GrantRecord {
-            grant_id,
-            key: key.clone(),
-            upstream_url: String::new(),
-            token_endpoint: None,
-            client_id: None,
-            client_secret: None,
-            generation: 0,
-            tokens: TokenPair {
-                access_token: String::new(),
-                refresh_token: None,
-                expires_at: None,
-            },
-            active: false,
-        });
+        let known = self
+            .store
+            .known(grant_id)?
+            .filter(|record| record.key == *key)
+            .ok_or_else(|| io::Error::other("account changed"))?;
         let coord = self.coordinator_for(&known);
         let turn = self.take_turn(&coord).await;
         let state = coord.pub_lock.lock().await;
@@ -222,7 +212,7 @@ impl McpOAuthProxy {
         let generation = stored.as_ref().map_or(0, |r| r.generation);
         let only_refreshed = state.record.generation == generation
             && (state.signed_in..=generation).contains(&previous);
-        if known.grant_id != grant_id || (generation != previous && !only_refreshed) {
+        if generation != previous && !only_refreshed {
             return Err(io::Error::other("account changed"));
         }
         Ok((turn, stored))
@@ -290,27 +280,32 @@ impl McpOAuthProxy {
     /// Immediately invalidates a grant in memory and revokes it on disk.
     /// Any in-flight token refresh that completes later will see `active == false` and discard its result.
     pub async fn revoke_grant(&self, grant_id: GrantId) -> io::Result<bool> {
-        let coord = self
+        let live = self
             .grants
             .lock()
             .expect("grants lock")
             .get(&grant_id)
             .cloned();
-        if let Some(coord) = coord {
-            let mut state = coord.pub_lock.lock().await;
-            state.active = false;
-            state.record.active = false;
-            state.record.client_secret = None;
-            state.record.generation = state.record.generation.saturating_add(1);
-            state.signed_in = state.record.generation;
-            state.record.tokens = TokenPair {
-                access_token: String::new(),
-                refresh_token: None,
-                expires_at: None,
-            };
-            state.bearers.clear();
-            return self.store.revoke(grant_id);
-        }
+        // A live grant is closed even if its file cannot be read.
+        let coord = match live {
+            Some(coord) => coord,
+            None => match self.store.known(grant_id)? {
+                Some(known) => self.coordinator_for(&known),
+                None => return Ok(false),
+            },
+        };
+        let mut state = coord.pub_lock.lock().await;
+        state.active = false;
+        state.record.active = false;
+        state.record.client_secret = None;
+        state.record.generation = state.record.generation.saturating_add(1);
+        state.signed_in = state.record.generation;
+        state.record.tokens = TokenPair {
+            access_token: String::new(),
+            refresh_token: None,
+            expires_at: None,
+        };
+        state.bearers.clear();
         self.store.revoke(grant_id)
     }
 

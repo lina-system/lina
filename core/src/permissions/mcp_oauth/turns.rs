@@ -251,6 +251,47 @@ async fn sign_out_waits_for_neither_and_the_late_answer_is_discarded() {
 }
 
 #[tokio::test]
+async fn a_sign_out_ends_a_first_sign_in_that_has_not_ended() {
+    for running in [false, true] {
+        let a = Account::start().await;
+        let file =
+            a.rt.store
+                .grants_dir()
+                .join(format!("{}.json", a.record.grant_id));
+        fs::remove_file(file).unwrap();
+        let flow = a.begin_sign_in().await;
+        assert_eq!(flow.grant_id, a.record.grant_id);
+        let answering = a.provider.held.lock().await;
+        let mut signing_in = None;
+        if running {
+            signing_in = Some(a.finish_sign_in(&flow));
+            soon(a.provider.reached.notified()).await;
+        }
+        let signed_out = soon(a.rt.proxy.revoke_grant(a.record.grant_id)).await;
+        assert!(signed_out.unwrap());
+        drop(answering);
+        let signing_in = signing_in.unwrap_or_else(|| a.finish_sign_in(&flow));
+        assert!(soon(signing_in).await.unwrap().is_err(), "{running}");
+        let ended = a.rt.relay.status("owner", flow.flow_id).unwrap();
+        assert_eq!(ended.status, FlowStatus::Failed);
+        assert!(!a.stored().active && a.stored().tokens.access_token.is_empty());
+        assert!(a.route().await.is_err(), "{running}");
+
+        let again = a.begin_sign_in().await;
+        assert_eq!(
+            soon(a.finish_sign_in(&again))
+                .await
+                .unwrap()
+                .unwrap()
+                .generation,
+            2
+        );
+        assert!(a.route().await.is_ok());
+        a.end();
+    }
+}
+
+#[tokio::test]
 async fn a_refresh_leaves_a_begun_sign_in_valid_but_a_sign_in_or_sign_out_ends_it() {
     let a = Account::start().await;
     let first = a.begin_sign_in().await;

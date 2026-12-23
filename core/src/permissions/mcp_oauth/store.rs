@@ -306,9 +306,35 @@ impl GrantStore {
         fs::remove_file(self.write_sibling(&self.grant_path(record.grant_id), &trial, true)?)
     }
 
-    /// Marks a grant inactive on disk so it cannot be reused after restart.
+    /// The stored grant, or an empty inactive one for an account whose first sign-in has not ended.
+    pub(super) fn known(&self, grant_id: GrantId) -> io::Result<Option<GrantRecord>> {
+        if let Some(record) = self.get_by_id(grant_id)? {
+            return Ok(Some(record));
+        }
+        let _guard = self.index_lock.lock().expect("index lock");
+        let index = self.read_index_locked()?;
+        let entry = index.entries.into_iter().find(|e| e.grant_id == grant_id);
+        Ok(entry.map(|entry| GrantRecord {
+            grant_id,
+            key: entry.key,
+            upstream_url: String::new(),
+            token_endpoint: None,
+            client_id: None,
+            client_secret: None,
+            generation: 0,
+            tokens: TokenPair {
+                access_token: String::new(),
+                refresh_token: None,
+                expires_at: None,
+            },
+            active: false,
+        }))
+    }
+
+    /// Marks a grant inactive on disk so it cannot be reused after restart. An account that is not signed in yet gets
+    /// an inactive grant too, so a first sign-in that ends later finds that it was signed out.
     pub fn revoke(&self, grant_id: GrantId) -> io::Result<bool> {
-        let Some(mut record) = self.get_by_id(grant_id)? else {
+        let Some(mut record) = self.known(grant_id)? else {
             return Ok(false);
         };
         record.active = false;
