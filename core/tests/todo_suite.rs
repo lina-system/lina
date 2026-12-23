@@ -1521,6 +1521,8 @@ fn held<'a>(g: Option<GoalId>, what: &'a str, opts: &'a [String]) -> NewTodo<'a>
     }
 }
 
+/// Covers older records: before lina#114 a judgement could carry a recommendation and go ahead on it, and such a
+/// record still reads so. The tools now refuse a recommendation on a judgement.
 #[tokio::test]
 async fn a_held_judgement_can_go_ahead_before_it_is_shown() {
     let (_db, s) = store("todo_shown_after_default").await;
