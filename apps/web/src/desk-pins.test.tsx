@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
 import type { DeskTree } from "../../client/src/api/client";
-import { FILE_WORDS, W } from "../../client/src/words";
+import { FILE_WORDS, REPORT_WORD, W } from "../../client/src/words";
+import { SyntheticVersions } from "./data/synthetic-desk-versions";
 import { SyntheticSource } from "./data/synthetic-source";
 import { openApp } from "./test/helpers";
 
@@ -51,6 +52,31 @@ test("two files of one name are pinned and opened apart", async () => {
   fireEvent.click(within(view.container.querySelector<HTMLElement>(".desk-trail")!).getByRole("button", { name: W.desk }));
   fireEvent.click(within(pinned(view)!).getByRole("button"));
   await waitFor(() => expect(window.location.hash).toBe("#/desk/studio/quote.pdf"));
+});
+
+test.each([true, false])("two pinned files of one name open with their own text and version, and Back returns to the Desk (window %s)", async (wide) => {
+  const { source } = await desk((tree) => {
+    const file = tree.inbox.entries.find((entry) => entry.path === "quote.pdf")!;
+    for (const repo of [tree.inbox, tree.areas.flatMap((area) => area.repos).find((one) => one.repo === "studio")!]) repo.entries.push({ ...file, path: "same.txt" });
+  });
+  const versions = new SyntheticVersions({ "inbox/same.txt": ["inbox text"], "studio/same.txt": ["first", "second", "studio text"] }, () => 1_800_000_000);
+  Object.assign(source, { deskVersions: versions });
+  vi.spyOn(source, "deskFile").mockImplementation(async (repo, path) => {
+    const head = versions.head(repo, path)!, blob = new Blob([head.text]);
+    return { ok: true, kind: "bytes", size: blob.size, blob, etag: head.commit };
+  });
+  localStorage.setItem(KEY, JSON.stringify(["inbox/same.txt", "studio/same.txt"]));
+  const view = await openApp("#/desk", { source, wide });
+  await waitFor(() => expect(within(pinned(view)!).getAllByRole("button")).toHaveLength(2));
+  for (const [repo, text, version] of [["inbox", "inbox text", 1], ["studio", "studio text", 3]] as const) {
+    fireEvent.click(within(pinned(view)!).getAllByRole("button").find((card) => card.textContent!.includes("studio") === (repo === "studio"))!);
+    await waitFor(() => expect(window.location.hash).toBe(`#/desk/${repo}/same.txt`));
+    const file = within(await view.findByTestId("screen-file"));
+    await waitFor(() => expect(view.getByTestId("screen-file").textContent).toContain(text));
+    expect((await file.findAllByText(REPORT_WORD.currentVersion(version))).length).toBeGreaterThan(0);
+    act(() => window.history.back());
+    await waitFor(() => expect([window.location.hash, pinned(view) && within(pinned(view)!).getAllByRole("button").length]).toEqual(["#/desk", 2]));
+  }
 });
 
 test("a pin whose file is out of reach shows nothing, and a new change does not pin a file again", async () => {
