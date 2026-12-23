@@ -37,12 +37,12 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | --- | --- | --- |
 | **Lint** | `ci.yml` | `check_migration_numbers.py`, `check_migration_data.py`, `check_domain_boundaries.py` (known crossings in `.github/domain-boundary-allowlist.txt`; [Domain boundaries](#domain-boundaries)), `check_release_migrations.py`, `check_agent_text.sh`, `check_arch_doc_links.py`, `check_ported_notices.py`, `check_skill_homes.py`, `check_old_names.py`, `check_anti_slop.py`, `check_action_pins.sh`, `check_core_loop_stays_deleted.sh`, `check_changelog.py` (edits to `CHANGELOG.md` require a change to `[workspace.package] version` in `Cargo.toml`), `check_frame_drift.py`, `check_blob_size.py` (500 KiB cap; exceptions in `.github/blob-size-allowlist.txt`), `check_rust_toolchain_pin.sh`, the supply-chain diff audit, `ruff check .`, and `check-clean-worktree` (blocking) pass. |
 | **Rust tests (Linux)** | `ci.yml` | Every queue entry needs a Linux result. Pull requests follow the core lane. All three workspace partitions must pass, including `core/tests/prompt_contract.rs` and `services/node` prompt checks. The first runs doc tests and the second runs formatting and Clippy with warnings denied. |
-| **Rust tests (macOS)** | `ci.yml` | Builds `lina-node` (with `lina-node/test-tools`) and `lina-telegram`, then runs `scripts/ci/cargo_test_parallel.py --jobs 2 --workspace --features lina-node/test-tools` on macOS (Homebrew Postgres with pgvector, no locale) for [selected queue paths](#macos-jobs-run-in-the-merge-queue), repair PRs, manual runs and every [nightly run](#nightly-run). |
+| **Rust tests (macOS)** | `ci.yml` | Builds `lina-node` (with `lina-node/test-tools`) and `lina-telegram`, then runs `scripts/ci/cargo_test_parallel.py --jobs 2 --workspace --features lina-node/test-tools` on macOS (Homebrew Postgres with pgvector, no locale), in two partitions that must both pass, for [selected queue paths](#macos-jobs-run-in-the-merge-queue), repair PRs, manual runs and every [nightly run](#nightly-run). |
 | **CI script tests** | `ci.yml` | `pytest tests/ci` passes when `tests/ci/`, `scripts/ci/`, `.github/`, `core/tests/`, `core/Cargo.toml`, `storage/Cargo.toml`, `cognition-engine/Cargo.toml`, `services/node/Cargo.toml`, or `services/telegram/Cargo.toml` change. |
 | **Library script tests** | `ci.yml` | `check_library_tests.py` passes, and `node --test`, `bun test`, and `statechart` (with pinned TLC and Lean) pass when `toolbox/`, `scripts/ci/check_library_tests.py`, `ci.yml`, or `.github/actions/` change. |
 | **LINA Helper (macOS)** | `ci.yml` | Swift tests, `unlock` native checks, and helper app build pass when `services/helper/`, `ci.yml`, or `.github/actions/` change in a merge-queue entry or a `main-red-fix` (or `dev-red-fix`) pull request. [Skipped on a pull request](#macos-jobs-run-in-the-merge-queue). |
 | **App (build, test and capture)** | `ci.yml` | In `apps/`: `check:personal`, `npm run generate` (clean git diff on `src/api`), `npm test`, `npm run build`, and Playwright captures pass. |
-| **Engine contract** | `ci.yml` | Requires both parallel jobs. One runs `engine_talk`, the other runs `python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only` for `node_suite`, `calendar_reader`, `worker_engine` and `transfer_general`. Each builds its own `lina-agent-runtime`. |
+| **Engine contract** | `ci.yml` | Requires all parallel jobs. Two partitions run `engine_talk`, another job runs `python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only` for `node_suite`, `calendar_reader`, `worker_engine` and `transfer_general`. Each builds its own `lina-agent-runtime`. |
 | **Engine contract (goal)** | `ci.yml` | All three partitions of `goal_suite`, `voice`, `engine_contract`, `contract`, `engine_api` and `todo_suite` must pass against a built `lina-agent-runtime`. |
 | **Engine checks** | `ci.yml` | `bun lina/checks/provider-login.ts` and `bun run check:ts` pass when `agent-runtime/`, `tests/mock-gateway/`, `ci.yml`, or `.github/actions/` change. |
 | **Engine add-on and binary (linux-x64)** | `ci.yml` | Native add-on and `lina-agent-runtime` build and `--version` check pass on `ubuntu-24.04` when the `engine` lane is on (also warms the `main` cache on `main` push). |
@@ -66,13 +66,13 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Core talk (browser smoke)** | On app, API schema, talk route, mock gateway or `scripts/mock-core.sh` edits, reload during a turn and attach a picture and file. | Replaced by the full suite |
 | **Core talk (browser)** | Skip | Run every script, including mid-reply reload and lost-answer recovery. Both jobs start a real core per script and fail on skipped tests. Both budget 8 min until smoke timings are available. |
 | **App glasses lens (simulator)** | Lens sources, shared words, talk text, models, data, fixtures, API and schema inputs, build configuration, version and browser setup (see `_GLASSES_PATHS` and `_GLASSES_FILES`) | Full simulator |
-| **Rust tests (Linux arm64)** | [Selected queue paths](#macos-jobs-run-in-the-merge-queue) and repair PRs | Full Clippy and tests |
+| **Rust tests (Linux arm64)** | [Selected queue paths](#macos-jobs-run-in-the-merge-queue) and repair PRs | Both partitions of the full tests must pass; the second also runs full Clippy |
 | **Linux binaries (x64)** and **Linux binaries (arm64)** | Skip | Upload both native builds for seven days |
 | **Browser task suite** | `tests/browser/` (including its fixture target) or `scripts/ci/browser-apt.sh` | Manual only |
 
 The lens and browser paths also apply to CI edits. An unknown diff runs both. The stage table describes ordinary runs without a red-fix label.
 
-### Linux workspace and goal partitions
+### Workspace, goal and talk partitions
 
 Each runner builds with the dependency cache warmed on `main`. `cargo nextest list --partition` assigns
 tests by binary and test name. `scripts/ci/cargo_test_parallel.py` runs the selected cases together
@@ -82,7 +82,7 @@ name can suppress a repeat on an identical queue tree.
 
 ### Engine-only tests
 
-`Engine contract (talk)` and `Engine contract (engine-only)` start together after detection.
+The `Engine contract (talk, ...)` partitions and `Engine contract (engine-only)` start together after detection.
 The required `Engine contract` job always checks both results. Both must pass, or both must
 skip for a push, an inactive contract lane or an identical tree that passed `Engine contract`.
 A failure, cancellation or single skip fails the check. If detection fails on a PR or queue

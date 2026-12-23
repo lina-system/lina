@@ -22,7 +22,7 @@ jobs:
   lint: {stages: [pull_request, merge_group, schedule], minutes: 2}
   rust_shard: {stages: [pull_request, merge_group, schedule], minutes: 10}
   rust: {stages: [pull_request, merge_group, schedule], minutes: 1}
-  engine_talk: {stages: [pull_request, merge_group, schedule], minutes: 18}
+  engine_talk: {stages: [pull_request, merge_group, schedule], minutes: 14}
   engine_only: {stages: [pull_request, merge_group, schedule], minutes: 12}
   engine_contract: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
   goal_shard: {stages: [pull_request, merge_group, schedule], minutes: 11}
@@ -30,11 +30,13 @@ jobs:
   rust-cache-linux: {stages: [push], minutes: 15}
   rust-cache-contract: {stages: [push], minutes: 15}
   test-image: {stages: [push, schedule], minutes: 1}
-  rust-arm64: {stages: [merge_group, schedule], minutes: 13}
+  rust_arm64_shard: {stages: [merge_group, schedule], minutes: 15}
+  rust-arm64: {stages: [merge_group, schedule], minutes: 1}
   ci-scripts: {stages: [pull_request, merge_group, schedule], minutes: 1}
   library: {stages: [pull_request, merge_group, schedule], minutes: 11}
   browser: {stages: [pull_request, merge_group], minutes: 4}
-  rust-macos: {stages: [merge_group, schedule], minutes: 30}
+  rust_macos_shard: {stages: [merge_group, schedule], minutes: 18}
+  rust-macos: {stages: [merge_group, schedule], minutes: 1}
   helper-macos: {stages: [merge_group, schedule], minutes: 3}
   app: {stages: [pull_request, merge_group, schedule], minutes: 15}
   core-talk: {stages: [schedule], minutes: 8}
