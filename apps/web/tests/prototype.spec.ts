@@ -298,6 +298,9 @@ test("Feed opens on its timeline, keeps the chosen list beside an article and pu
   await expect(send).toBeDisabled();
   const text = page.getByRole("textbox", { name: "글쓰기" }), count = page.locator("#app .postCount");
   await expect(count).toHaveText("0 / 500");
+  const field = (await page.locator("#app .postField").boundingBox())!, writer = (await page.locator("#app .writer").boundingBox())!;
+  expect(field.y - writer.y - writer.height).toBeCloseTo(16, 0);
+  if (wide) expect([field.width, field.height]).toEqual([520, 148]);
   await text.fill("가".repeat(501));
   await expect(count).toHaveText("501 / 500");
   await expect(send).toBeDisabled();

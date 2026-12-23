@@ -241,6 +241,12 @@ test("Feed titles, reply spacing and scroll extent follow the reading column", a
   await expect(page.getByTestId("version-notice")).toBeVisible();
   expect.soft((await page.getByTestId("screen-title").boundingBox())!.x).toBe(title.x);
   expect.soft((await write.boundingBox())!.x).toBe(action.x);
+  // A plain address opens the remembered article list, which has no write button.
+  await page.getByRole("radio", { name: "아티클" }).click();
+  await expect(page.locator(".feed-story").first()).toBeVisible();
+  await gotoSynthetic(page, "#/feed", fixture);
+  await expect(page.locator(".feed-story").first()).toBeVisible();
+  await expect(write).toHaveCount(0);
 });
 
 test("Article headings, covers and the selected summary stay legible in the split list", async ({ page }) => {

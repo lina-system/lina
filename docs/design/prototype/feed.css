@@ -193,13 +193,16 @@
 .postField {
   display: grid;
   gap: 2px;
+  margin: 0;
   padding: 16px;
   border: var(--field-line-width) solid var(--field-line);
   border-radius: var(--r-box);
   background: var(--raised);
+  font-weight: 400;
   cursor: text;
 }
 .postField textarea {
+  min-height: 0;
   padding: 0;
   border: 0;
   outline: none;

@@ -156,7 +156,7 @@ test("phone Desk keeps sort labels and arrows on one line at 390", async ({ page
   }
 });
 
-test("Feed editor uses one field border and a filled publish button in its header", async ({ page }) => {
+test("Feed editor uses one field border and a filled publish button in its header", async ({ page, browserName }) => {
   await gotoSynthetic(page, "#/feed");
   await page.getByRole("button", { name: "글쓰기" }).click();
   const field = page.getByRole("textbox", { name: "글쓰기" });
@@ -180,6 +180,11 @@ test("Feed editor uses one field border and a filled publish button in its heade
   // The frame around the text and its count is the only one.
   await expect.soft(field).toHaveCSS("box-shadow", "none");
   await expect.soft(field).toHaveCSS("outline-style", "none");
+  if (browserName === "chromium") {
+    await page.emulateMedia({ forcedColors: "active" });
+    await expect.soft(box).toHaveCSS("outline-style", "solid");
+    await page.emulateMedia({ forcedColors: "none" });
+  }
   const header = page.locator("header").filter({ has: page.getByRole("heading", { name: "글쓰기" }) });
   const send = header.getByRole("button", { name: "게시" });
   const phone = page.viewportSize()!.width < 900;
@@ -218,14 +223,26 @@ test("Feed editor uses one field border and a filled publish button in its heade
   expect.soft(counter.y).toBeGreaterThanOrEqual(text.y + text.height);
   expect.soft(frame.x + frame.width - counter.x - counter.width).toBeCloseTo(17, 0);
   expect.soft(frame.y + frame.height - counter.y - counter.height).toBeCloseTo(17, 0);
+  const alarmed = () => count.evaluate(el => {
+    const sample = document.createElement("span");
+    sample.style.color = "var(--error-text)";
+    el.after(sample);
+    const same = getComputedStyle(el).color === getComputedStyle(sample).color;
+    sample.remove();
+    return same;
+  });
   await field.fill("가".repeat(500));
   await expect(count).toHaveText("500 / 500");
+  expect.soft(await alarmed()).toBe(false);
   await expect(send).toBeEnabled();
   await field.fill("가".repeat(501));
   await expect(count).toHaveText("501 / 500");
   await expect(field).toHaveValue("가".repeat(501));
   await expect(field).toHaveAttribute("aria-invalid", "true");
+  expect.soft(await alarmed()).toBe(true);
   await expect(send).toBeDisabled();
+  // The form refuses it too; a published post would close this page and fail the steps below.
+  await page.locator("#feed-compose").evaluate((form: HTMLFormElement) => form.requestSubmit());
   expect(action.x).toBeGreaterThan(back.x + back.width);
   await field.fill("");
   await page.locator('input[type=file]').setInputFiles("../docs/design/prototype/studio.jpg");

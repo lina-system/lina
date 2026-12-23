@@ -15,6 +15,8 @@
 .feed-count.is-over { color: var(--error-text); }
 :is(.feed-compose, .feed-memo-field) textarea::placeholder { color: var(--label-2); }
 :is(.feed-field:focus-within, .feed-memo-field textarea:focus) { border-color: var(--accent); outline: none; box-shadow: 0 0 0 var(--ring-width) color-mix(in srgb, var(--accent) 18%, transparent); }
+/* Forced colours drop the ring and repaint the border, so focus needs an outline of its own. */
+@media (forced-colors: active) { .feed-compose .feed-field:focus-within { outline: 2px solid Highlight; } }
 .feed-add-photo { display: flex; align-items: center; justify-self: start; min-height: var(--touch-min); gap: 8px; color: var(--flat-ink); }
 :is(.feed-add-photo, .feed-memo) .icon { width: 16px; height: 16px; }
 .feed-preview { position: relative; justify-self: start; max-width: 100%; }
