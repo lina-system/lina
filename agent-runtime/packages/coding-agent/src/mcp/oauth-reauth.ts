@@ -665,7 +665,7 @@ export async function runMcpOAuthFlow(opts: McpOAuthFlowRunOptions): Promise<OAu
 		} else if (errorMsg.includes("ECONNREFUSED") || errorMsg.includes("fetch failed")) {
 			throw new Error("Could not connect to OAuth server. Please check the URLs and your network connection.");
 		} else {
-			throw new Error(`OAuth authentication failed: ${errorMsg}`);
+			throw new Error(`OAuth authentication failed: ${sanitizeDiagnosticText(errorMsg)}`);
 		}
 	} finally {
 		opts.releaseManualInput?.();

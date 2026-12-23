@@ -242,8 +242,63 @@ describe("sign-in after a refused connection", () => {
 				error: { code: -32_000, message: `${"x".repeat(1_300)} authentication` },
 			}),
 		],
+		["a masked number outside a server fault", 400, "failed for token=req-401-x"],
+		[
+			"a masked word in a JSON-RPC error",
+			200,
+			JSON.stringify({
+				jsonrpc: "2.0",
+				id: 1,
+				error: { code: -32_000, message: "bad config: secret: authentication-key-7" },
+			}),
+		],
+		["a word that masking moves into the message", 502, JSON.stringify({ token: "x".repeat(1_400), at: "line 403" })],
 	])("takes no other fault for a missing sign-in: %s", async (_label, status, body) => {
 		expect(oauthDiscovery.analyzeAuthError(await refusal(refusing(body, status))).requiresAuth).toBe(false);
+	});
+
+	it.each([
+		[500, `Invalid "token": unauthorized`],
+		[502, JSON.stringify({ authorization: "401 Unauthorized" })],
+	])("reads a sign-in that a server fault names behind a mask: %i", async (status, body) => {
+		const refused = await refusal(refusing(body, status, HINTS));
+		expect(refused.message).not.toMatch(/unauthorized/i);
+		expect(oauthDiscovery.analyzeAuthError(refused)).toMatchObject({ requiresAuth: true, scopes: "mcp:write" });
+	});
+
+	it("masks a secret that the token endpoint's refusal repeats", async () => {
+		const server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			fetch: () => Response.json({ error: "invalid_target", access_token: "s3cret-b" }, { status: 400 }),
+		});
+		stop = () => server.stop(true);
+		const authStorage = new AuthStorage(new SqliteAuthCredentialStore(new Database(":memory:")));
+		try {
+			const flow = runMcpOAuthFlow({
+				authUrl: `http://127.0.0.1:${server.port}/authorize`,
+				tokenUrl: `http://127.0.0.1:${server.port}/token`,
+				clientId: "client",
+				clientSecret: "",
+				scopes: "",
+				authStorage,
+				onAuth: ({ url }: { url: string }) => {
+					const { searchParams } = new URL(url);
+					const back = new URL(searchParams.get("redirect_uri") as string);
+					back.searchParams.set("code", "abc");
+					back.searchParams.set("state", searchParams.get("state") as string);
+					void fetch(back);
+				},
+			} as unknown as McpOAuthFlowRunOptions);
+			const error = await flow.then(
+				() => undefined,
+				(failure: Error) => failure,
+			);
+			expect(error?.message).toContain("invalid_target");
+			expect(error?.message).not.toContain("s3cret");
+		} finally {
+			authStorage.close();
+		}
 	});
 
 	it("still knows a sign-in that a server fault names where it is shown", async () => {
@@ -283,13 +338,23 @@ describe("sign-in after a refused connection", () => {
 		await manager.connectServers({ jug: config }, {});
 		await manager.waitForStartup(0);
 		refuse = true;
-		const failed = await manager.restartServer("jug").then(
-			() => undefined,
-			(error: Error) => error,
-		);
+		const restart = () =>
+			manager.restartServer("jug").then(
+				() => undefined,
+				(error: Error) => error,
+			);
+		const [failed, shared] = await Promise.all([restart(), restart()]);
 		expect(failed?.message).toStartWith('Failed to restart MCP server "jug": ');
 		expect(`${Bun.inspect(failed)}`).not.toContain("unauthorized");
 		expect(oauthDiscovery.analyzeAuthError(failed as Error).requiresAuth).toBe(true);
+		expect(oauthDiscovery.analyzeAuthError(shared as Error).requiresAuth).toBe(true);
+
+		// A later restart that fails for another reason does not repeat it.
+		refuse = false;
+		expect(await manager.reconnectServer("jug")).not.toBeNull();
+		const interrupted = restart();
+		await manager.disconnectAll();
+		expect(oauthDiscovery.analyzeAuthError((await interrupted) as Error).requiresAuth).toBe(false);
 	});
 
 	it("masks a secret in the registration address of the server's answer", async () => {
@@ -298,7 +363,8 @@ describe("sign-in after a refused connection", () => {
 			hostname: "127.0.0.1",
 			fetch(request) {
 				const { pathname, origin } = new URL(request.url);
-				if (pathname === "/register") return Response.json({ error: "unapproved_client" }, { status: 403 });
+				if (pathname === "/register")
+					return Response.json({ error: "unapproved_client", path: "/register?token=s3cret-b" }, { status: 403 });
 				if (request.method !== "POST") return new Response(null, { status: 404 });
 				const registration_endpoint = `${origin}/register?token=s3cret-b`;
 				return Response.json(
@@ -320,7 +386,13 @@ describe("sign-in after a refused connection", () => {
 				},
 				{ authStorage, silent: true, onAuth: () => {} },
 			);
-			await expect(reauth).rejects.toThrow("/register?token=[redacted] → HTTP 403");
+			const error = await reauth.then(
+				() => undefined,
+				(failure: Error) => failure,
+			);
+			expect(error?.message).toContain("/register?token=[redacted] → HTTP 403");
+			expect(error?.message).toContain("unapproved_client");
+			expect(error?.message).not.toContain("s3cret");
 		} finally {
 			authStorage.close();
 		}

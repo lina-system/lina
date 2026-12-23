@@ -8,7 +8,7 @@ import * as AIError from "@lina-agent-runtime/ai/error";
 import type { FetchImpl } from "@lina-agent-runtime/ai/types";
 import { wrapFetchForExtraCa } from "@lina-agent-runtime/utils";
 import { withTimeoutSignal } from "../utils/fetch-timeout";
-import { MAX_MESSAGE_CHARS, MCPTransportError, sanitizeDiagnosticText, serverAnswer } from "./errors";
+import { MCPTransportError, sanitizeDiagnosticText, serverAnswer, serverWording } from "./errors";
 
 /** Per-request abort deadline for each OAuth discovery metadata fetch. */
 const DISCOVERY_FETCH_TIMEOUT_MS = 10_000;
@@ -257,12 +257,12 @@ export function extractOAuthEndpoints(error: Error): OAuthEndpoints | null {
  */
 export function analyzeAuthError(error: Error, serverUrl?: string): AuthDetectionResult {
 	// No auth required unless the error carries an HTTP auth status / auth-failure phrasing.
-	// The wording may decide, and it can be masked in the message, so the answer counts too: no more of it than a message
-	// shows, and none of a server fault (5xx), whose page may say anything.
-	const serverFault =
-		error instanceof MCPTransportError && error.failure === "http_status" && Number(error.code) >= 500;
-	const wording = serverFault ? undefined : serverAnswer(error).slice(0, MAX_MESSAGE_CHARS);
-	if (![error, wording].some(said => AIError.is(AIError.classify(said), AIError.Flag.AuthFailed))) {
+	// The message may hide the wording that decides, also in an error that this one wraps.
+	const said: unknown[] = [];
+	let link: unknown = error;
+	for (; link instanceof MCPTransportError; link = link.cause) said.push(serverWording(link));
+	said.push(link);
+	if (!said.some(words => AIError.is(AIError.classify(words), AIError.Flag.AuthFailed))) {
 		return { requiresAuth: false };
 	}
 

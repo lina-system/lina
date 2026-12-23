@@ -511,7 +511,7 @@ export class MCPManager implements MCPManagerApi {
 	#startupFailures = new Map<string, string>();
 	/** Newest connect/reconnect failure per server, cleared when it connects; explains "not connected". */
 	#lastConnectErrors = new Map<string, string>();
-	/** The error behind the last failed reconnect, which knows more than its text. */
+	/** The error that failed the newest reconnect, which knows more than its text. */
 	#lastReconnectFailures = new Map<string, unknown>();
 	#sources = new Map<string, SourceMeta>();
 	/** Servers the newest config load left unconnected because a built-in transform dropped them. */
@@ -1882,7 +1882,6 @@ export class MCPManager implements MCPManagerApi {
 		if (mount && !this.#serverConfigs.has(name)) this.#serverConfigs.set(name, mount.config);
 		const connection = await this.reconnectServer(name, { manual: true });
 		const failure = this.#lastReconnectFailures.get(name);
-		this.#lastReconnectFailures.delete(name);
 		if (!connection) {
 			const reason = this.#lastConnectErrors.get(name);
 			const failed = `Failed to restart MCP server "${name}"`;
@@ -1896,7 +1895,6 @@ export class MCPManager implements MCPManagerApi {
 				message,
 				answer: failure.answer,
 				retryable: failure.retryable,
-				code: failure.code,
 			});
 		}
 		await this.#ownerToolsRun?.catch(() => {});
@@ -1969,6 +1967,7 @@ export class MCPManager implements MCPManagerApi {
 	#forgetMount(name: string): Promise<void> {
 		this.#mounts.delete(name);
 		this.#lastConnectErrors.delete(name);
+		this.#lastReconnectFailures.delete(name);
 		return this.#teardownServer(name);
 	}
 
@@ -2122,6 +2121,7 @@ export class MCPManager implements MCPManagerApi {
 	): Promise<MCPServerConnection | null> {
 		const pending = this.#pendingReconnections.get(name);
 		if (pending) return pending;
+		this.#lastReconnectFailures.delete(name);
 		const attempt = this.#doReconnect(name, options ?? {});
 		this.#pendingReconnections.set(name, attempt);
 		try {

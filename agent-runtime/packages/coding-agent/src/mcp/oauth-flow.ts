@@ -797,11 +797,12 @@ export class MCPOAuthFlow extends OAuthCallbackFlow {
 				`OAuth provider requires client_id, and no dynamic-client-registration endpoint was advertised. ${manualHint}`,
 			);
 		}
+		const detail = failure.detail && sanitizeDiagnosticText(failure.detail);
 		const outcome =
 			failure.status > 0
-				? `HTTP ${failure.status}${failure.detail ? ` — ${failure.detail}` : ""}`
-				: failure.detail
-					? `network error — ${failure.detail}`
+				? `HTTP ${failure.status}${detail ? ` — ${detail}` : ""}`
+				: detail
+					? `network error — ${detail}`
 					: "network error";
 		return new MCPOAuthClientIdRequiredError(
 			`OAuth provider requires client_id, and dynamic client registration was rejected ` +
