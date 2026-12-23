@@ -1218,6 +1218,76 @@ async fn the_agents_own_repetition_counts_under_no_other_kind() {
 }
 
 #[tokio::test]
+async fn a_stop_holds_for_a_liking_that_was_not_on_record_yet() {
+    let life = Life::start(
+        "self_refiner_first_day_stop",
+        &["alpha"],
+        vec![
+            likes(JAZZ, "media", "quiet jazz", "own"),
+            likes("I do love kites", "topic", "kites", "own"),
+            about("Enough about jazz for now", "quiet jazz", "stop"),
+            about("Not another word about kites", "kites", "stop"),
+            about("Jazz is not for me", "quiet jazz", "disagree"),
+            about("That record was my sister's", "quiet jazz", "correct"),
+            about("Tell me about that jazz again", "quiet jazz", "resume"),
+        ],
+    )
+    .await;
+    life.switch("alpha", "on");
+    // One is stopped on the evening it first shows, the other before the agent ever said it.
+    for (at, person, reply) in [
+        ("2026-12-01T20:00:00Z", "Music?", JAZZ),
+        (
+            "2026-12-01T20:30:00Z",
+            "Jazz is not for me. That record was my sister's.",
+            "Fine.",
+        ),
+        (
+            "2026-12-01T21:00:00Z",
+            "Enough about jazz for now.",
+            "Fine.",
+        ),
+        (
+            "2026-12-01T22:00:00Z",
+            "Not another word about kites.",
+            "Fine.",
+        ),
+    ] {
+        life.turn("alpha", at, person, reply).await;
+    }
+    life.night().await;
+    let jazz = life.taste("alpha", "quiet jazz").await.unwrap();
+    ok!(jazz.record.contested);
+    ok!(jazz.events.iter().any(|e| e.reason == "disagreed"));
+    let said = format!("{JAZZ}. I do love kites.");
+    for day in ["2026-12-02", "2026-12-03", "2026-12-04"] {
+        life.turn("alpha", &format!("{day}T20:00:00Z"), "Well?", &said)
+            .await;
+    }
+    life.night().await;
+    // Once adopted, the last evening of jazz is the agent repeating itself.
+    for (label, episodes) in [("quiet jazz", 3), ("kites", 3)] {
+        let (status, counted, _) = life.evidence("alpha", label).await;
+        eq!(
+            (status, counted),
+            (TasteStatus::Adopted, episodes),
+            "{label}"
+        );
+    }
+    eq!(life.block("alpha").await, Vec::<String>::new());
+
+    life.turn(
+        "alpha",
+        "2026-12-05T09:00:00Z",
+        "Tell me about that jazz again.",
+        "Gladly.",
+    )
+    .await;
+    life.night().await;
+    eq!(life.block("alpha").await, [JAZZ_LINE]);
+}
+
+#[tokio::test]
 async fn a_finding_the_check_does_not_clear_in_full_is_left_out() {
     let rules = [
         likes(JAZZ, "media", "quiet jazz", "own"),
