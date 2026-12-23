@@ -163,7 +163,7 @@ test("phone navigates one page at a time and restores the filtered visit", async
 test("phone Back climbs one level after sibling visits and nothing rises from the bottom", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) > 900, "Phone navigation");
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto(origin + "#desk");
+  await page.goto(origin + "#todo");
   for (const name of ["리나 대화", "이든 대화", "모아 대화", "하루 대화"]) await button(page, name).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page).toHaveURL(origin + "#talk/3");

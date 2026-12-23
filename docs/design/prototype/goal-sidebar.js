@@ -2,6 +2,7 @@ const goalSidebar = (() => {
   labels.home = '홈'
   paths.home = 'M3 10.5 12 3l9 7.5V20q0 1-1 1h-5v-7H9v7H4q-1 0-1-1z'
   paths.dock = 'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM9 3v18'
+  paths.funnel = 'M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z'
   paths.people =
     'M2 20v-2a6 6 0 0 1 12 0v2M11.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M15 4a3 3 0 0 1 0 6M16 13a6 6 0 0 1 6 6v1'
   let prefs = {}
@@ -64,13 +65,20 @@ const goalSidebar = (() => {
     const shown = owner === a ? !soloFold : !folded.has(a)
     return `<section class="g-group" data-owner="${a}"><div class="g-grouphead">${control('fold:' + a, icon(shown ? 'down' : 'next'), names[a] + (shown ? ' 접기' : ' 펼치기'), 'g-fold', `aria-expanded="${shown}"`)}${btn('talk:' + a, `${portrait(a)}<span class="g-who"><b>${names[a]}</b><i class="g-state" data-tone="${tones[agents[a][3]]}">${agents[a][3]}</i><small>${list.length}</small><span class="g-last">${esc(messages[a].at(-1)?.text || agents[a][2])}</span></span>`, 'g-chat' + (page === 'talk' && agent === a ? ' active' : ''), names[a] + ' 대화')}</div>${shown ? `<div class="g-branch">${list.map((g) => `<div class="g-item${current.route === 'goal/' + g.id ? ' chosen' : ''}" data-goal="${g.id}">${control('show:' + g.id, `<span>${g.title}</span><small class="${pending(g) ? 'g-wait' : ''}">${goalStatus(g)}</small>`, '', 'g-row', `aria-label="${g.title} · ${goalStatus(g)}" aria-current="${current.route === 'goal/' + g.id ? 'page' : 'false'}" title="${g.title}"`)}${tool('link:' + g.id, 'link', g.title + (linked === g.id ? ' · 관련 작업 닫기' : ' · 관련 작업 보기'), linked === g.id)}</div>`).join('')}</div>` : ''}</section>`
   }
+  // The filter says whose goals it hides and takes itself off.
+  const hiddenNote = () => {
+    if (owner === null || mobile.matches) return ''
+    const others = names.filter((_, a) => a !== owner && kept(a).length)
+    const count = goals.length - kept(owner).length
+    return count ? `<div class="g-note">${icon('funnel')}<span>${others.join(', ')} 목표 ${count}개 숨김</span>${control('reset', '필터 해제')}</div>` : ''
+  }
   const tree = () => {
     return `<div class="g-tree" aria-label="목표">${mobile.matches ? '' : `<div class="g-head"><h2>홈</h2>${foldButton()}</div>`}${people()}${taskRow('g-mine', `<small>${openTasks()}</small>`)}<div class="g-list">${
       names
         // Every agent keeps its group, so its conversation stays one tap away even with nothing open.
         .map((n, a) => (owner === null || owner === a ? group(a, kept(a)) : ''))
         .join('')
-    }</div></div>`
+    }${hiddenNote()}</div></div>`
   }
   function isAncestor(ancestor, id) {
     for (let p = goals[id]; p.parent != null; p = goals[p.parent]) if (p.parent === ancestor) return true

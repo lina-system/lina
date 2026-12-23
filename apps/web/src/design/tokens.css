@@ -165,7 +165,8 @@
   --r-frame: 17px; /* the frame round the goal list and the content */
   --r-menu: 18px; /* the profile menu */
   --r-card: 20px; /* cards in the chat and the composer (docs/design/chat.md) */
-  --r-round: 50%; /* faces, count badges, dots, spinners, ring marks */
+  --r-face: 30%; /* an agent's face; a person's is round */
+  --r-round: 50%; /* a person's face, dots, spinners, ring marks */
   --r-pill: 999px; /* chips, switches and the buttons of a card */
   --shadow-float: 0 4px 16px rgb(0 0 0 / 0.12); /* every floating layer */
   --shadow-open: 0 4px 20px rgb(59 56 32 / 0.04), 0 1px 3px rgb(59 56 32 / 0.03); /* a list row opened in place */

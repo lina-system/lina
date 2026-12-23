@@ -248,6 +248,30 @@ body:has(#goal-board) .workspace > header {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+.g-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 6px 0;
+  padding: 4px 6px 4px 12px;
+  border-radius: var(--r-box);
+  background: var(--fill);
+  color: var(--label-2);
+  font-size: var(--t-sub);
+}
+.g-note span {
+  flex: 1;
+}
+.g-note .icon {
+  width: 15px;
+  height: 15px;
+}
+.g-note button {
+  min-height: 34px;
+  padding-inline: 8px;
+  color: var(--accent);
+  font-weight: var(--w-strong);
+}
 .g-list {
   overflow: auto;
   overscroll-behavior: contain;
