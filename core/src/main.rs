@@ -528,7 +528,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         ),
         (
             forge_sync.is_some() && sync_refs.is_none(),
-            "no --forge-sync-refs: every branch and tag of the --forge-sync-repos is copied outside, the workers' own branches too",
+            "no --forge-sync-refs: every branch of the --forge-sync-repos is copied outside, the workers' own branches too, and no tag",
         ),
         (spool.is_none(), "no --spool: the keep job stores nothing"),
         (

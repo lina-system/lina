@@ -80,7 +80,8 @@ async fn annotated_and_lightweight_tags_go_outside_as_they_are() {
     git(&h.album, &["tag", "light"]);
     git(&h.album, &["tag", "--annotate", "v1", "--message", "First"]);
     git(&h.album, &["push", "--quiet", "origin", "light", "v1"]);
-    let mut sync = h.sync();
+    let scope = Scope::parse("refs/heads/*,refs/tags/*").unwrap();
+    let mut sync = h.sync().with_refs(scope);
     sync.drive(&h.store, &h.forge).await;
     assert_eq!(refs(&h.outside), refs(&h.forge_dir));
 
@@ -92,6 +93,17 @@ async fn annotated_and_lightweight_tags_go_outside_as_they_are() {
     assert_ne!(refs(&h.outside), refs(&h.forge_dir));
     assert_eq!(h.at("next"), Some(next));
     assert_eq!(h.refused().await[0].0, "refs/tags/light");
+}
+
+#[tokio::test]
+async fn a_tag_nobody_named_stays_inside_while_its_branch_is_copied() {
+    let h = Hosts::setup("sync_no_tags").await;
+    git(&h.album, &["tag", "light"]);
+    git(&h.album, &["tag", "--annotate", "v1", "--message", "First"]);
+    git(&h.album, &["push", "--quiet", "origin", "light", "v1"]);
+    h.sync().drive(&h.store, &h.forge).await;
+    let main = tip(&h.forge_dir, "album", "main").unwrap();
+    assert_eq!(refs(&h.outside), [format!("refs/heads/main {main}")]);
 }
 
 #[tokio::test]

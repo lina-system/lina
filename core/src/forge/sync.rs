@@ -1,5 +1,6 @@
-//! The copy of chosen repositories' branches and tags to an outside Git host (lina#649, lina#1139). It is off unless
-//! `serve` names both the address and the repositories. No outside branch is imported into the Forge.
+//! The copy of chosen repositories' branches, and of the tags a [`Scope`] names, to an outside Git host (lina#649,
+//! lina#1139). It is off unless `serve` names both the address and the repositories. No outside branch is imported
+//! into the Forge.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -338,7 +339,8 @@ impl OutsideSync {
             Some(url) if forge && !repos.is_empty() && url.contains("{repo}") => Ok(Some(Self {
                 url: url.to_owned(),
                 repos,
-                scope: Scope::parse("refs/heads/*,refs/tags/*").expect("the whole repository"),
+                // No tag goes outside unnamed: a pushed `v*` tag can start a release there.
+                scope: Scope::parse("refs/heads/*").expect("every branch"),
                 ci: None,
                 last: HashMap::new(),
             })),
@@ -346,7 +348,7 @@ impl OutsideSync {
         }
     }
 
-    /// Copies only the refs `scope` names, instead of every branch and tag.
+    /// Copies the branches and tags `scope` names, instead of every branch and no tag.
     pub fn with_refs(mut self, scope: Scope) -> Self {
         self.scope = scope;
         self
