@@ -249,17 +249,38 @@ What stands against adopting it now:
 The contract this points to:
 
 1. A view records its holder, its sources with their revisions, when it was formed, and the source that closed it. Closing a view never overwrites it.
-2. After a correction the former view stays as the agent's own past view, marked superseded, and is never offered as a current fact. This depends on owner question 1. After a deletion or withdrawn access the view is purged. The purge goes by event and covers all revisions, the events built on it that are withdrawn with it, and later wordings that rest on a withdrawn supporting source. Only a marker without content may stay.
+2. After a correction the former view stays as the agent's own past view, marked superseded, and is never offered as a current fact. The rule below settles this. In the harness, the view is purged after a deletion or withdrawn access; for a deletion the rule below asks for something else. The purge goes by event and covers all revisions, the events built on it that are withdrawn with it, and later wordings that rest on a withdrawn supporting source. Only a marker without content may stay.
 3. The core, not the model, applies the intake rules, refutes a general claim on one counterexample, caps the grade and keeps the earlier view out of the evidence.
 4. A discarded view returns only on an independent source it did not have before, or when what discarded it was itself withdrawn. One history (X5) shows the need for this. A view whose source was corrected and that has not been read again needs a rule too (X6). That rule is not designed or measured.
 5. A read that was only placed is stored apart from one used in a judgement. This is a design proposal. The harness does not measure its effect.
 6. Other holders of a shared hypothesis learn that its status changed, without the reason or the source. This works with every arm and is no advantage of keeping a history.
 
+### A rule set after the runs
+
+On 2026-12-24, after these runs, the project set a rule for forgetting. Nothing above was run again for it. It says:
+
+- An explicit request to forget erases the original and what comes directly from it: copies, quotes, tool arguments and results that carry it, and summaries, search rows and vectors that contain it.
+- What was settled later and stands on its own stays, understanding included. If it quotes the original, the quote goes and the item stays.
+- A correction or an edited message withdraws nothing afterwards. World events are never withdrawn.
+
+What this changes here:
+
+| Point | Effect of the rule |
+| --- | --- |
+| Former view after a correction (H03, H12) | It stays, with its words. This is what `B-history` does. |
+| View after an explicit request to forget (H06 to H08, H14) | The harness expects the whole view to be gone. The rule keeps an understanding that stands on its own and removes the quote. **Not measured.** |
+| Agent that only heard of a corrected event (H11) | It keeps its view. The harness expects the opposite. **Not measured.** |
+| Histories that withdraw a World event | They test a path the rule does not want. Their results describe the store of today, not the intended behaviour. |
+| Copy list with deleted words | A copy, so it may not stay after a request to forget. |
+| World's written rule and `memory.withdraw_world_event_interpretations` | They differ from the rule on corrections. This note changes neither. |
+
+Withdrawn access (H05) is not covered by the rule.
+
 ### Questions for the owner
 
-1. **After a correction, may a former view keep the superseded words, or only the stance?** Keeping the words needs the rule in World to change. Keeping only the stance was not measured.
-2. **May anything be kept to recognise a late copy of deleted content?** The rule measured here keeps the deleted words. Alternatives, none measured: a plain hash, a hash with a secret key, only the source identifiers, or no list. A plain hash of a short sentence can be confirmed by guessing. Identifiers alone cannot match a copy that arrives under another one, as in H08.
-3. **What stays with an agent that only heard of an event that is then corrected?** H11 expects its view to be gone, as after withdrawn access. This is a choice, not a finding. The store marks the observation as superseded, not withdrawn, so "kept, and changed by the correction" is an equally valid expectation. It was not measured.
+1. **After a correction, may a former view keep the superseded words, or only the stance?** Answered by the rule above: a correction withdraws nothing, so the words stay. The text in World still has to change.
+2. **May anything be kept to recognise a late copy of deleted content?** Open. The intake rule measured here keeps the deleted words, which the rule above excludes. Alternatives, none measured: a plain hash, a hash with a secret key, only the source identifiers, or no list. A plain hash of a short sentence can be confirmed by guessing. Identifiers alone cannot match a copy that arrives under another one, as in H08.
+3. **What stays with an agent that only heard of an event that is then corrected?** H11 expects its view to be gone, as after withdrawn access. This is a choice, not a finding. The store marks the observation as superseded, not withdrawn, so "kept, and changed by the correction" is an equally valid expectation. It was not measured. Answered by the rule above: the view stays.
 4. **May the other holders of a shared hypothesis learn that it was refuted if they may not read the counterexample?** H16 assumes yes.
 
 This is a proposal. The owner decides.
