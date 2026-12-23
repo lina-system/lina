@@ -112,15 +112,16 @@ export function judge(record, { candidate, revision }) {
   const baselineProblem = unusable('baseline', baseline, record.source.revision, action);
   const outcomes = record.choices.filter((choice) => choice.kind === 'outcome');
   const conditions = record.choices.filter((choice) => choice.kind !== 'open').map((choice) => {
-    const { id, kind, says } = choice;
+    const { id, kind, says, correction } = choice;
+    const about = { id, kind, says, correction };
     const usesBaseline = kind === 'preserve' || choice.to === 'baseline';
     const problem = candidateProblem ?? (usesBaseline ? baselineProblem : undefined);
-    if (problem) return { id, kind, says, ...problem };
+    if (problem) return { ...about, ...problem };
     try {
-      return { id, kind, says, ...JUDGES[kind](choice, { baseline, candidate }, outcomes) };
+      return { ...about, ...JUDGES[kind](choice, { baseline, candidate }, outcomes) };
     } catch (error) {
       if (!(error instanceof Missing)) throw error;
-      return { id, kind, says, ...unmet('missing-observation', error.message) };
+      return { ...about, ...unmet('missing-observation', error.message) };
     }
   });
   return {
@@ -129,6 +130,7 @@ export function judge(record, { candidate, revision }) {
     instructions: record.corrections.map(({ by, instruction }) => ({ by, instruction })),
     conditions,
     open: record.choices.filter((choice) => choice.kind === 'open'),
+    superseded: record.superseded,
     assumptions: record.assumptions,
     preferences: record.preferences,
   };

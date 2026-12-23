@@ -149,7 +149,15 @@ test('a later correction supersedes only the choice it touches', () => {
   const slightlyWeaker = copy('glider', [KICK, 'const KICK = { x: 0.7, y: 0.6 };']);
   assert.equal(evaluate(glider, slightlyWeaker).applied, false);
   assert.equal(evaluate(later, slightlyWeaker).applied, true);
-  assert.throws(() => supersede(glider, { by: 'Mara Quill', instruction: 'Louder.', choices: [{ id: 'sound' }] }), /no choice "sound"/);
+
+  // The words, the replaced reading and what each condition came from all reach the report.
+  const report = evaluate(later, slightlyWeaker);
+  assert.deepEqual(report.instructions, later.corrections);
+  assert.deepEqual(report.instructions.map(({ by }) => by), ['Mara Quill', 'Mara Quill']);
+  assert.match(report.instructions[1].instruction, /^Actually, sideways/);
+  assert.deepEqual(report.superseded, later.superseded);
+  assert.deepEqual(report.conditions.filter(({ correction }) => correction === 1).map(({ id }) => id), ['sideways-weaker-than-vertical']);
+  assert.deepEqual(later.assumptions, glider.assumptions.filter(({ about }) => about !== 'sideways-weaker-than-vertical'));
 });
 
 test('a change is judged between numbers only', () => {
@@ -178,6 +186,17 @@ test('a revision covers hidden and linked files, and an artifact may print', () 
   writeFileSync(join(dir, '.hidden.mjs'), '');
   seen.push(revisionOf(dir));
   assert.equal(new Set(seen).size, 3);
+});
+
+test('a later correction can add a condition, and an unclear one is refused', () => {
+  const [first] = glider.choices;
+  const added = { ...first, id: 'credit-start', says: 'I start without points.', measure: { path: 'credit', as: 'last', from: 'start', to: 'start' } };
+  const say = (choices, assumptions) => supersede(glider, { by: 'Mara Quill', instruction: 'One more thing.', choices, assumptions });
+  const later = say([added]);
+  assert.deepEqual(later.choices, [...glider.choices, { ...added, correction: 1 }]);
+  assert.deepEqual(later.superseded, []);
+  assert.throws(() => say([added, { ...added, says: 'Something else.' }]), /share an id/);
+  assert.throws(() => say([added], [{ about: 'sound', says: 'Quiet.' }]), /unknown choice "sound"/);
 });
 
 const cli = (...args) => spawnSync(process.execPath, [join(here, 'cli.mjs'), ...args], { cwd: temp, encoding: 'utf8' });

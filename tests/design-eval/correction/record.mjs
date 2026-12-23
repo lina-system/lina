@@ -8,7 +8,7 @@ function check(ok, problem) {
 }
 
 function validate(record) {
-  const { action, corrections, choices } = record;
+  const { action, corrections, choices, assumptions } = record;
   const marks = ['start', ...action.events.flatMap(({ mark }) => mark ?? [])];
   check(new Set(marks).size === marks.length, 'a mark names two moments');
   const span = (id, { from, to }) => {
@@ -41,6 +41,7 @@ function validate(record) {
     check(choice.id && choice.says && Object.hasOwn(kinds, choice.kind), `${choice.id} needs an id, a kind and what it says`);
     kinds[choice.kind](choice);
   }
+  for (const { about } of assumptions) check(choices.some(({ id }) => id === about), `an assumption is about the unknown choice "${about}"`);
   check(choices.some(({ kind }) => kind !== 'open'), 'nothing can be judged');
   return record;
 }
@@ -62,15 +63,16 @@ export function createRecord({ by, instruction, action, choices, assumptions = [
   return record;
 }
 
-/** A later correction replaces the choices it names, by id, and leaves every other choice as it was. */
+/** A later correction replaces the choices it names by id, adds those with a new id, and leaves every other one as it was. */
 export function supersede(record, { by, instruction, choices, assumptions = [], preferences = [] }) {
   const correction = record.corrections.length;
   const next = new Map(choices.map((choice) => [choice.id, { ...choice, correction }]));
-  for (const id of next.keys()) check(record.choices.some((choice) => choice.id === id), `there is no choice "${id}" to supersede`);
+  check(next.size === choices.length, 'two choices share an id');
+  const known = new Set(record.choices.map(({ id }) => id));
   return validate({
     ...record,
     corrections: [...record.corrections, { by, instruction }],
-    choices: record.choices.map((choice) => next.get(choice.id) ?? choice),
+    choices: [...record.choices.map((choice) => next.get(choice.id) ?? choice), ...[...next.values()].filter(({ id }) => !known.has(id))],
     superseded: [...record.superseded, ...record.choices.filter(({ id }) => next.has(id))
       .map((choice) => ({ ...choice, supersededBy: correction }))],
     // An assumption about a replaced choice was a reading of words that no longer hold.

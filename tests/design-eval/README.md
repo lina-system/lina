@@ -16,7 +16,7 @@ cp -R artifacts/glider /tmp/glider
 node cli.mjs record glider.request.json /tmp/glider /tmp/glider.json   # replay the baseline and save the record
 # edit /tmp/glider/artifact.mjs
 node cli.mjs resume /tmp/glider.json /tmp/glider                       # replay the edit, print and save the report
-node cli.mjs supersede /tmp/glider.json later.json                     # replace only the choices later.json names
+node cli.mjs supersede /tmp/glider.json later.json                     # replace the choices later.json names, add new ones
 ```
 
 `resume` exits 0 when the correction is applied, 1 when it is not, and 2 when the command could not run. It needs only the
@@ -61,7 +61,9 @@ A `measure` is `{path, as, from, to}`: a state path between two marks, read as `
 (largest size) or `time` (milliseconds while true). A `change` compares numbers, so it cannot use `trace`.
 
 The record is one JSON file. It holds the request's `action`, `choices`, `assumptions` and `preferences`, plus `source`
-(baseline revision and evidence), `corrections` (each author's exact words), `superseded` and `attempts`.
+(baseline revision and evidence), `corrections` (each author's exact words), `superseded` and `attempts`. A choice's
+`correction` is the position in `corrections` of the words it came from. The report carries it too, with the replaced
+choices.
 
 An unmet condition names its reason: `unchanged`, `reversed`, `relation-not-met`, `broken-preserved`, `swapped-outcome`,
 `mixed-outcome`, `absent-outcome`, `missing-observation` or `stale`.
