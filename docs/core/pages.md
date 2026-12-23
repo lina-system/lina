@@ -230,7 +230,7 @@ Each request that goes out leaves one row in `public.model_calls` with its purpo
   2. source standing (`official` > `first_hand` > `secondary` > `anonymous` > unclassified),
   3. recency (line date `at`, then source `published_on`),
   4. count of distinct independent sources.
-- **Briefing, search, and answers:** `briefing`, `search`, and `open` carry the trusted side and its reason for every contested line. An answer that uses a contested fact states both versions and names the trusted one with its reason. A disagreement opens no to-do in `goals.todos`, whether on the person's own ground or elsewhere.
+- **Briefing, search, and answers:** `briefing`, `search`, and `open` carry the trusted side and its reason for every contested line. They name only a line the reading agent may read; a line whose other sides are all unreadable reads as `current`. An answer that uses a contested fact states both versions and names the trusted one with its reason. A disagreement opens no to-do in `goals.todos`, whether on the person's own ground or elsewhere.
 
 ## Search
 

@@ -725,12 +725,13 @@ async fn contested_with_alphas_own(db: &Database) -> (i64, i64) {
     (shared, private)
 }
 
-/// What an agent that cannot read `private` is told of `shared`: nothing of the private line.
+/// What an agent that cannot read `private` is told of `shared`: an ordinary line, and nothing of the private one.
 fn hides_partner(line: &Value, private: i64) {
     lacks! { &line.to_string(); &format!("line:{private}") };
     for key in ["contested_with", "trusted", "trust_reason"] {
         assert!(line.get(key).is_none(), "{key} in {line}");
     }
+    assert_eq!(line["state"], "current", "{line}");
 }
 
 /// What the agent that holds `private` is told of a line of the pair.
@@ -776,6 +777,38 @@ async fn search_names_a_private_contested_partner_only_to_its_own_agent() {
     hides_partner(&hit(&betas, shared).unwrap(), private);
 }
 
+/// A disagreement of three: the line that points to the private one is shown against the side the agent can read.
+#[tokio::test]
+async fn search_shows_the_readable_side_beside_a_private_contested_partner() {
+    let db = alpha_db("talk_contested_private_three");
+    let (shared, private) = contested_with_alphas_own(&db).await;
+    let third: i64 = q1(
+        &db,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, state, contested_with)
+         VALUES ('*', 'retainer', '2026-04-15', 'agent', 'The retainer cap is 18,000 USD.', 'contested', $1)
+         RETURNING line_id",
+        &[&shared],
+    )
+    .await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_beta", search {"query": "retainer cap"}),
+            says("Two caps.")
+        },
+    );
+    done(&post(&core, "beta", "What is the cap?").await);
+    let betas = result_of(&m.requests()[1].body, "call_beta");
+    lacks! { &betas.to_string(); &format!("line:{private}") };
+    for (line, rival) in [(shared, third), (third, shared)] {
+        let hits = betas["hits"].as_array().unwrap();
+        let hit = hits.iter().find(|h| h["ref"] == format!("line:{line}"));
+        let hit = hit.unwrap_or_else(|| panic!("line:{line} in {betas}"));
+        assert_eq!(hit["state"], "contested", "{hit}");
+        assert_eq!(hit["contested_with"], format!("line:{rival}"), "{hit}");
+    }
+}
+
 #[tokio::test]
 async fn open_names_a_private_contested_partner_only_to_its_own_agent() {
     let db = alpha_db("talk_contested_private_open");
@@ -807,4 +840,46 @@ async fn open_names_a_private_contested_partner_only_to_its_own_agent() {
     let page = result_of(betas, "call_beta_page");
     lacks! { &format!("{opened}\n{page}"); &format!("line:{private}") };
     hides_partner(&opened, private);
+}
+
+/// A shared line replaced by one agent's private line: only that agent is told which line replaced it.
+#[tokio::test]
+async fn open_names_a_private_successor_only_to_its_own_agent() {
+    let db = alpha_db("talk_private_successor_open");
+    let (shared, private) = contested_with_alphas_own(&db).await;
+    db_exec(
+        &db,
+        "UPDATE memory.lines SET state = CASE line_id WHEN $1 THEN 'replaced' ELSE 'current' END,
+             replaced_by = CASE line_id WHEN $1 THEN $2::bigint END, contested_with = NULL
+         WHERE line_id IN ($1, $2)",
+        &[&shared, &private],
+    )
+    .await;
+    let line = format!("line:{shared}");
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_alpha_line", open {"ref": &line}),
+            rcall!("call_alpha_page", open {"ref": "page:retainer"}),
+            says("Replaced."),
+            rcall!("call_beta_line", open {"ref": &line}),
+            rcall!("call_beta_page", open {"ref": "page:retainer"}),
+            says("Replaced.")
+        },
+    );
+    done(&post(&core, "alpha", "What is the cap?").await);
+    done(&post(&core, "beta", "What is the cap?").await);
+    let requests = m.requests();
+
+    let alphas = &requests[2].body;
+    let opened = result_of(alphas, "call_alpha_line");
+    assert_eq!(opened["replaced_by"], format!("line:{private}"), "{opened}");
+    has! { &result_of(alphas, "call_alpha_page").to_string(); &format!("replaced by line:{private}") };
+
+    let betas = &requests[5].body;
+    let opened = result_of(betas, "call_beta_line");
+    let page = result_of(betas, "call_beta_page");
+    assert_eq!(opened["state"], "replaced", "{opened}");
+    has! { &page.to_string(); &format!("[line:{shared}]") };
+    lacks! { &format!("{opened}\n{page}"); &format!("line:{private}") };
 }

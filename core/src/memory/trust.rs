@@ -9,7 +9,26 @@ use crate::store::{StoreError, Transaction};
 
 const EVIDENCE: &str =
     "SELECT line_id, grade, at::text, standing, published_on::text, independent_sources
-    FROM memory.line_trust_evidence($1)";
+    FROM memory.line_trust_evidence($1)
+    WHERE memory.line_readable(line_id)";
+
+/// Joins to a contested line `l` the `rival` it is shown against: the line it points to, or else another line of the
+/// same disagreement. Only a line the reading agent may read is a rival, as in `ask`. The row's own `contested_with`
+/// can name another agent's private line, so no reader may show it.
+pub(crate) const RIVAL: &str = "LEFT JOIN LATERAL (
+        SELECT o.line_id FROM memory.lines AS o
+        WHERE l.state = 'contested' AND o.line_id <> l.line_id AND memory.line_readable(o.line_id)
+            AND (o.line_id = l.contested_with
+                OR (o.state = 'contested'
+                    AND (o.contested_with = l.line_id
+                        OR (o.page_slug = l.page_slug AND o.at = l.at
+                            AND memory.fold(o.subject_key) = memory.fold(l.subject_key)))))
+        ORDER BY o.line_id = l.contested_with DESC, o.line_id LIMIT 1
+    ) AS rival ON true";
+
+/// The state of `l` beside its [`RIVAL`]: with none to show, the line reads as `current`.
+pub(crate) const SHOWN_STATE: &str =
+    "CASE WHEN l.state = 'contested' AND rival.line_id IS NULL THEN 'current' ELSE l.state END";
 
 const PEERS: &str = "WITH seed AS (
         SELECT line_id, page_slug, memory.fold(subject_key) AS skey, at
