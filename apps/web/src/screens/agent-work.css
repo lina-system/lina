@@ -31,8 +31,6 @@ button.agent-now:hover { background: var(--hover); }
 .agent-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; justify-self: start; min-height: var(--control); padding: 0 var(--inset); border: var(--line) solid var(--separator); border-radius: var(--r-block); background: var(--raised); color: var(--label); font-weight: var(--w-strong); }
 .agent-button > .icon { flex: none; width: 16px; height: 16px; }
 .agent-button:hover:not(:disabled) { background: var(--hover); }
-.agent-button.is-soft { min-height: var(--hit, var(--row-dense)); padding: 0 12px; border-color: transparent; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
-.agent-button.is-soft, .agent-button.is-soft:hover { background: var(--soft); color: var(--flat-ink); }
 .agent-button.is-filled, .agent-button.is-filled:hover:not(:disabled) { border-color: transparent; background: var(--accent-fill); color: var(--on-accent); }
 .agent-button:disabled { opacity: 0.45; }
 

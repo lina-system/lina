@@ -2691,15 +2691,6 @@ aside h4 {
 .state-now.going::before {
   background: var(--accent);
 }
-.person-talk {
-  justify-self: start;
-  padding: 0 12px;
-  border-radius: var(--r-block);
-  background: var(--soft);
-  color: var(--flat-ink);
-  font-size: 13px;
-  font-weight: 600;
-}
 .routine-group h3 {
   margin: 16px 0 4px;
   color: var(--label-2);
