@@ -5,7 +5,8 @@ import sys
 # The working folder leads the path. A file there named like one of these modules must not take its place.
 path = sys.path[:]
 sys.path[:] = filter(None, path)
-import ast, asyncio, ctypes, inspect, io, json, linecache, os, select, signal, socket, threading, traceback, types
+import ast, asyncio, ctypes, inspect, io, json, linecache, os, select, signal, socket, subprocess, threading
+import traceback, types
 
 sys.path[:] = path
 
@@ -19,6 +20,7 @@ class Cell:
         self.lock = threading.RLock()
         self.pending = []
         self.running = False
+        self.interrupted = False
 
     def write(self, text):
         with self.lock:
@@ -116,8 +118,11 @@ def start_watcher(connection):
     return held
 
 
-def end_children(kernel):
-    """Kills every process below the kernel, those in a group or a session of their own included."""
+def end_children(kernel, started=None):
+    """
+    Kills every process below the kernel, those in a group or a session of their own included; with `started`, only
+    these children and what is below them.
+    """
     children = {}
     for name in filter(str.isdigit, os.listdir("/proc")):
         try:
@@ -126,7 +131,7 @@ def end_children(kernel):
         except OSError:
             continue
         children.setdefault(parent, []).append(int(name))
-    below = children.get(kernel, [])
+    below = [pid for pid in children.get(kernel, []) if started is None or pid in started]
     for pid in below:
         below.extend(children.get(pid, []))
     for pid in below:
@@ -182,6 +187,22 @@ def main():
         start_thread(thread)
 
     threading.Thread.start = start
+    # The running cell that started each child process.
+    starters = {}
+
+    def recorded(launch):
+        def launch_for_cell(*args, **options):
+            started = launch(*args, **options)
+            cell = getattr(threading.current_thread(), "lina_cell", None)
+            if cell is not None and cell.running:
+                starters[started[0] if isinstance(started, tuple) else started] = cell
+            return started
+
+        return launch_for_cell
+
+    for name in ("fork", "forkpty", "posix_spawn", "posix_spawnp"):
+        setattr(os, name, recorded(getattr(os, name)))
+    subprocess._fork_exec = recorded(subprocess._fork_exec)
     cells = {}
 
     def evaluate(code):
@@ -219,6 +240,12 @@ def main():
             # A forked child that ran on to the end of the cell: only the kernel reports the cell.
             sys.__stderr__.write(failure or "")
             os._exit(0 if failure is None else 1)
+        started = {pid for pid, starter in list(starters.items()) if starter is cell}
+        # Only now: killed under the cell, a worker could take a lock along that the cell's own cleanup waits for.
+        if cell.interrupted and started:
+            end_children(kernel, started)
+        for pid in started:
+            starters.pop(pid, None)
         cell.write(failure or "")
         cell.flush()
         cell.running = False
@@ -228,6 +255,7 @@ def main():
     def interrupt(cell):
         with cell.lock:
             if cells.get(cell.id) is cell:
+                cell.interrupted = True
                 ctypes.pythonapi.PyThreadState_SetAsyncExc(
                     ctypes.c_ulong(cell.thread.ident), ctypes.py_object(KeyboardInterrupt)
                 )

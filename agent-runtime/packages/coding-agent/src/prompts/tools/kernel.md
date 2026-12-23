@@ -10,7 +10,7 @@ Load data once, then work on it over several calls; print only what you need to 
 Actions:
 - `run` (default): `language` and `code`.
 - `wait`: up to {{detachSeconds}}s for `cell`, or for every detached cell without one. Use it only when nothing else is left to do: cells end when you finish.
-- `cancel`: ends `cell`. Python cells are interrupted; a JavaScript cell, or a Python cell that does not react, takes its kernel with it. Programs a Python cell left in the background keep running with the kernel, as after a time limit: end them yourself, or `restart`.
+- `cancel`: ends `cell`. Python cells are interrupted; a JavaScript cell, or a Python cell that does not react, takes its kernel with it. The programs the cell started end with it, as after a time limit; those of a cell that ended by itself keep running with the kernel.
 - `restart`: ends the kernel of `language` with its running cells.
 - `status`: lists kernels and cells.
 

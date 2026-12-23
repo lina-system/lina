@@ -63,9 +63,9 @@ const HANGING: Record<Language, string> = {
 };
 const PIDS = call("bash", { command: "until [ -e pids ]; do sleep 0.02; done" });
 /** Settles once none of the processes written down runs; one that stays fails the test at its time limit. */
-async function noneLeft(project: string): Promise<void> {
+async function noneLeft(project: string, count = 3): Promise<void> {
 	const pids = (await Bun.file(path.join(project, "pids")).text()).split(" ");
-	expect(pids).toHaveLength(3);
+	expect(pids).toHaveLength(count);
 	for (const pid of pids) {
 		for (;;) {
 			const stat = await fs.readFile(`/proc/${pid}/stat`, "utf8").catch(() => undefined);
@@ -213,23 +213,46 @@ test("cancel interrupts a Python cell and keeps the kernel; a JavaScript cell ta
 	const engine = await h.open(layout, DETACH_SOON);
 	const answers = await turn(
 		engine,
-		cell(
-			"python",
-			"import subprocess, time\nkept = subprocess.Popen(['sleep', '600'])\nopen('up', 'w').close()\nwhile True: time.sleep(0.01)",
-		),
+		cell("python", "kept = 5\nimport time\nopen('up', 'w').close()\nwhile True: time.sleep(0.01)"),
 		call("bash", { command: "until [ -e up ]; do sleep 0.02; done" }),
 		act("cancel", { cell: "py-1" }),
-		// The program it left in the background stays with the kernel.
-		cell("python", "('program', kept.poll())"),
+		cell("python", "kept"),
 		cell("javascript", HANGING.javascript),
 		PIDS,
 		act("cancel", { cell: "js-3" }),
 	);
 	const [, pyCancelled, kept, , jsCancelled] = answers;
 	expect(pyCancelled!.details).toMatchObject({ generations: { python: 1 }, cells: [{ execution: "cancelled" }] });
-	expect(kept!.first).toBe("('program', None)");
+	expect(kept!.text).toContain("5");
 	expect(jsCancelled!.details).toMatchObject({ generations: { javascript: 2 }, cells: [{ execution: "cancelled" }] });
 	await noneLeft(layout.project);
+}, 90_000);
+
+test.each(["cancel", "stop"] as const)("%s ends the programs of a Python cell and leaves an earlier cell's", async how => {
+	const layout = await makeLayout();
+	const engine = await h.open(layout, DETACH_SOON);
+	const earlier = cell("python", "import os, subprocess, time\nearlier = subprocess.Popen(['sleep', '600'])");
+	const leaving = cell(
+		"python",
+		[
+			"started = [subprocess.Popen(['sleep', '600'], start_new_session=away).pid for away in (False, True)]",
+			"open('pids.new', 'w').write(' '.join(map(str, started)))",
+			"os.rename('pids.new', 'pids')",
+			"while True: time.sleep(0.01)",
+		].join("\n"),
+	);
+	if (how === "cancel") await turn(engine, earlier, act("wait"), leaving, PIDS, act("cancel", { cell: "py-2" }));
+	else {
+		h.recorder.script(earlier, act("wait"), leaving, PIDS, { neverEnds: "Thinking" });
+		engine.send(say("Work."));
+		const settled = engine.driveTurn();
+		while (h.recorder.chatBodies.length < 5) await Bun.sleep(20);
+		engine.send({ type: "stop" });
+		expect((await settled).settled.outcome).toBe("stopped");
+	}
+	await noneLeft(layout.project, 2);
+	await turn(engine, cell("python", "print('earlier', earlier.poll())"), act("wait"));
+	expect(JSON.stringify(engine.seen)).toContain("earlier None");
 }, 90_000);
 
 test.each([
