@@ -24,7 +24,10 @@ export async function launchOptions(gate: string, caFile?: string): Promise<Laun
   // The gate ends TLS with a certificate authority of the run's own, which Chromium reads from no variable.
   if (caFile !== undefined) args.push(`--ignore-certificate-errors-spki-list=${keyHash(await fs.readFile(caFile))}`);
   // Chromium sends loopback addresses past a proxy unless the bypass list takes that rule away.
-  return { chromiumSandbox: true, args, proxy: { server: `socks5://${host}`, bypass: "<-loopback>" } };
+  const proxy = { server: `socks5://${host}`, bypass: "<-loopback>" };
+  // On a signal the daemon closes the contexts first and then the browser. Playwright's own handlers would close the
+  // browser under them.
+  return { chromiumSandbox: true, args, proxy, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false };
 }
 
 const keyHash = (pem: Buffer) =>
@@ -35,12 +38,14 @@ export async function launch(gate: string, caFile?: string): Promise<GatedBrowse
   const options = await launchOptions(gate, caFile);
   await checkGate(gate);
   const browser = await chromium.launch(options);
-  return Object.assign(browser, {
-    openProfile: async (folder: string) => {
-      await checkGate(gate);
-      return chromium.launchPersistentContext(folder, { ...options, acceptDownloads: true });
-    },
-  });
+  return Object.assign(browser, { openProfile: (folder: string) => openProfile(folder, gate, caFile) });
+}
+
+/** Starts a Chromium of its own on a profile folder, behind the same gate and under the same condition. */
+export async function openProfile(folder: string, gate: string, caFile?: string, own: LaunchOptions = {}): Promise<BrowserContext> {
+  const options = await launchOptions(gate, caFile);
+  await checkGate(gate);
+  return chromium.launchPersistentContext(folder, { ...options, ...own, args: [...options.args!, ...(own.args ?? [])], acceptDownloads: true });
 }
 
 /** Asks the gate for its own loopback address, as a page would. Only the answer "not allowed" proves the rule holds. */

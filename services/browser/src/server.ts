@@ -2,7 +2,7 @@
 import * as http from "node:http";
 import { type AgentConfig, runTask } from "./agent.ts";
 import { ToolError, parseStart } from "./protocol.ts";
-import { RunExists, type Runs } from "./run.ts";
+import { LeasedOnly, RunExists, type Runs } from "./run.ts";
 
 /** The host's own agent for `POST /v1/tasks`, and the URL its engine reaches this host by. */
 export interface TaskAgent {
@@ -37,6 +37,7 @@ export function createServer(runs: Runs, agent?: TaskAgent): http.Server {
   return http.createServer((req, res) => {
     handle(runs, agent, req, res).catch((error: unknown) => {
       if (error instanceof BadRequest) return send(res, 400, { error: error.message });
+      if (error instanceof LeasedOnly) return send(res, 403, { error: error.message });
       console.error(error);
       send(res, 500, { error: "the host failed" });
     });
@@ -79,6 +80,7 @@ async function handle(runs: Runs, agent: TaskAgent | undefined, req: http.Incomi
     case "/v1/release": {
       const id = (body as { id?: unknown }).id;
       if (typeof id !== "string") throw new BadRequest('release needs {"id"}');
+      runs.mayRelease();
       await runs.release(id);
       return send(res, 200, {});
     }
