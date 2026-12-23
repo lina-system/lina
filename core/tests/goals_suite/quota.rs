@@ -158,6 +158,7 @@ async fn the_quota_read_serves_each_windows_pace_from_the_stored_samples() {
     assert_eq!(still["ratePerHour5h"], 0.0);
     assert_eq!(still["ratePerHour7d"], 0.0);
     assert_eq!(still["runsOut7d"], Value::Null, "it names no reset");
+    assert_eq!(still["readAt"], Value::Null, "it names no reading time");
 
     let new = &service("OpenAI")["accounts"][0]["windows"][0];
     close(&new["spanHours7d"], 30.0);
@@ -254,14 +255,19 @@ async fn a_reading_the_gateway_keeps_is_one_sample_at_the_time_it_was_read() {
         let at = DateTime::from_timestamp(now, 0).unwrap() + TimeDelta::hours(hours);
         at.to_rfc3339()
     };
-    let [slid, kept, stand_in, new] =
-        ["slid", "kept", "stand-in", "new"].map(|name| account_id("claude", name));
-    // Three hours ago the gateway read 40 percent of these windows, to be reset two hours from now.
-    for account in [&slid, &kept, &stand_in] {
+    let [slid, kept, stand_in, new, fast] =
+        ["slid", "kept", "stand-in", "new", "fast"].map(|name| account_id("claude", name));
+    // Three hours ago the gateway read 40 percent of the first three windows, to be reset two hours from now.
+    for (account, read, percent, reset) in [
+        (&slid, -3, 40.0, 2),
+        (&kept, -3, 40.0, 2),
+        (&stand_in, -3, 40.0, 2),
+        (&fast, -8, 10.0, 3),
+    ] {
         o.execute(
             "INSERT INTO public.quota_samples (account, window_key, at, percent, resets_at)
-             VALUES ($1, 'weekly', $2::text::timestamptz, 40, $3::text::timestamptz)",
-            &[account, &time(-3), &time(2)],
+             VALUES ($1, 'weekly', $2::text::timestamptz, $3, $4::text::timestamptz)",
+            &[account, &time(read), &percent, &time(reset)],
         )
         .await
         .unwrap();
@@ -278,6 +284,7 @@ async fn a_reading_the_gateway_keeps_is_one_sample_at_the_time_it_was_read() {
         card("kept", "readAt", -3, 40, 2),
         card("stand-in", "asOf", -3, 40, 2),
         card("new", "readAt", -3, 10, 2),
+        card("fast", "readAt", -3, 60, 3),
     ]}));
     // The newest sample is hours old, so the core reads at once.
     let core = Core::start(&db, &magpie);
@@ -288,7 +295,110 @@ async fn a_reading_the_gateway_keeps_is_one_sample_at_the_time_it_was_read() {
         "the gateway read each once"
     );
     let view = quota(&core).await;
-    let week = &view["quota"][0]["accounts"][0]["windows"][0];
-    close(&week["spanHours5h"], 2.0);
-    assert_eq!(week["ratePerHour5h"], 0.0, "a dip is no reset");
+    let week = |account: usize| &view["quota"][0]["accounts"][account]["windows"][0];
+    close(&week(0)["spanHours5h"], 2.0);
+    assert_eq!(week(0)["ratePerHour5h"], 0.0, "a dip is no reset");
+    let read = |hours: i64| (now - hours * 3600) as f64;
+    assert_eq!(
+        [0, 2, 4].map(|account| week(account)["readAt"].clone()),
+        [read(1), read(3), read(3)],
+        "the time of the reading, not of the request"
+    );
+    close(&week(4)["ratePerHour5h"], 10.0);
+    assert_eq!(
+        week(4)["runsOut5h"],
+        true,
+        "40 percent was left for the 6 hours from the reading to the reset"
+    );
+}
+
+#[tokio::test]
+async fn each_account_has_one_history_of_its_own() {
+    let db = db_init("quota_accounts", &[]);
+    let o = owner(&db).await;
+    let now = DateTime::<Utc>::from(SystemTime::now());
+    let time = |minutes: i64| (now + TimeDelta::minutes(minutes)).to_rfc3339();
+    // Every window is flat. `own` is what the gateway says of the account beside its provider and product name.
+    let card = |provider: &str, own: Value, read: i64, used: i64, reset: i64| {
+        let mut card = json!({"provider": provider, "name": "Product", "readAt": time(read), "windows": [
+            {"name": "7 days", "used": used, "resetsAt": time(reset * 60)},
+        ]});
+        card.as_object_mut()
+            .unwrap()
+            .extend(own.as_object().unwrap().clone());
+        card
+    };
+    let login = |user: &str| json!({"kind": "subscription", "user": user});
+    let key = |pin: &str, user: &str| json!({"kind": "plan", "pin": pin, "user": user});
+    // Two accounts of one login, which the gateway gives no pin. There was only one of them when its samples were stored.
+    let old = [(5.0, 10.0, None), (4.0, 10.0, None)];
+    seed(&o, &account_id("kiro", "user:c"), "weekly", &old).await;
+    let twins = |read: i64| {
+        [(0, 10), (1, 90)].map(|(later, used)| card("kiro", login("c"), read + later, used, 70))
+    };
+    let first = [
+        card(
+            "codex",
+            json!({"kind": "subscription", "user": "a", "pin": "codex/1"}),
+            -180,
+            20,
+            100,
+        ),
+        card("codex", login("b"), -179, 80, 50),
+        card(
+            "relay",
+            json!({"kind": "plan", "pin": "relay/1"}),
+            -180,
+            30,
+            60,
+        ),
+        card("grok", json!({}), -180, 50, 60),
+    ];
+    // The first login has lost its pin and is written another way. The key has got a name, which a second key has too.
+    let second = [
+        card("codex", login("A "), -60, 20, 100),
+        card("codex", login("b"), -59, 80, 50),
+        card("relay", key("relay/1", "same"), -60, 30, 60),
+        card("relay", key("relay/2", "same"), -59, 70, 90),
+        card("grok", json!({}), -60, 50, 60),
+    ];
+    let magpie = Magpie::start(vec![]);
+    let nameless = account_id("grok", "Product");
+    magpie.quotas(json!({"data": first.into_iter().chain(twins(-180)).collect::<Vec<_>>()}));
+    let core = Core::start(&db, &magpie);
+    sampled(&o, &nameless, 1).await;
+    drop(core);
+    magpie.quotas(json!({"data": second.into_iter().chain(twins(-60)).collect::<Vec<_>>()}));
+    // The newest sample is an hour old, so the core reads at once.
+    let core = Core::start(&db, &magpie);
+    sampled(&o, &nameless, 2).await;
+
+    let histories: Vec<i64> = o
+        .query(
+            "SELECT count(*) FROM public.quota_samples GROUP BY account ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(
+        histories,
+        [1, 2, 2, 2, 2, 2],
+        "the second key was read once, the others twice, and the twins add nothing to the two old samples"
+    );
+    let view = quota(&core).await;
+    let rates = |service: &str| -> Vec<Value> {
+        let rows = view["quota"].as_array().unwrap();
+        let service = rows.iter().find(|s| s["service"] == service).unwrap();
+        let accounts = service["accounts"].as_array().unwrap();
+        accounts
+            .iter()
+            .map(|a| a["windows"][0]["ratePerHour5h"].clone())
+            .collect()
+    };
+    assert_eq!(rates("OpenAI"), [json!(0.0), json!(0.0)]);
+    assert_eq!(rates("relay"), [json!(0.0), Value::Null]);
+    assert_eq!(rates("kiro"), [Value::Null, Value::Null]);
 }

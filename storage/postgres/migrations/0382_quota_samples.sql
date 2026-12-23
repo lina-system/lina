@@ -4,7 +4,7 @@
 -- Rollback: DROP TABLE public.quota_samples;
 
 CREATE TABLE public.quota_samples (
-    -- The account id the quota read serves: a hash, since an account's name may be an email address.
+    -- The account id the quota read serves: a hash, since what names an account may be an email address.
     account text NOT NULL CHECK (btrim(account) <> ''),
     window_key text NOT NULL CHECK (btrim(window_key) <> ''),
     -- When the gateway read it, or when the core did if the gateway names no time. A reading it still keeps has the same

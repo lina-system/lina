@@ -5,7 +5,7 @@
 pub(super) mod cache_breaks;
 pub(super) mod world_usage;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -184,6 +184,7 @@ pub(super) async fn sampling_quota(app: Arc<App>) {
         });
     let mut every = interval_at(Instant::now() + due, quota::EVERY);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut dates = Dates::default();
     loop {
         every.tick().await;
         let accounts = match fetch(&app, QUOTAS).await {
@@ -196,9 +197,9 @@ pub(super) async fn sampling_quota(app: Arc<App>) {
         let now = now();
         let readings: Vec<Reading> = accounts
             .iter()
+            .filter(|account| !account.twin)
             .flat_map(|account| {
-                // The gateway's clock may be ahead of this one.
-                let at = account.read_at.filter(|at| *at <= now).unwrap_or(now);
+                let at = dates.of(account, now);
                 account
                     .windows
                     .iter()
@@ -217,6 +218,28 @@ pub(super) async fn sampling_quota(app: Arc<App>) {
             .await
         {
             crate::store::report(&error);
+        }
+    }
+}
+
+/// By account, the time the gateway gave its last reading and the time the samples of that reading are stored at.
+#[derive(Default)]
+struct Dates(HashMap<String, (f64, f64)>);
+
+impl Dates {
+    /// When the samples of `account` were taken. A gateway whose clock is ahead names a time still to come: that reading
+    /// is dated at the core's read, and keeps this date while the gateway serves it, so it stays one sample.
+    fn of(&mut self, account: &Account, now: f64) -> f64 {
+        let Some(read_at) = account.read_at else {
+            return now;
+        };
+        match self.0.get(&account.id) {
+            Some(&(read, at)) if read == read_at => at,
+            _ => {
+                let at = read_at.min(now);
+                self.0.insert(account.id.clone(), (read_at, at));
+                at
+            }
         }
     }
 }
@@ -255,7 +278,11 @@ struct Paces {
 
 impl Paces {
     fn of(history: &History, account: &Account, window: &Window, now: f64) -> Self {
-        let samples = history.of(&account.id, &window.key);
+        let samples: &[quota::Sample] = if account.twin {
+            &[]
+        } else {
+            history.of(&account.id, &window.key)
+        };
         Self {
             five_hours: quota::pace(samples, now, quota::FIVE_HOURS),
             seven_days: quota::pace(samples, now, quota::SEVEN_DAYS),
@@ -264,12 +291,12 @@ impl Paces {
 }
 
 impl Window {
-    fn view(&self, paces: Paces, now: f64) -> Value {
-        let runs_out = |pace| quota::runs_out(self.percent, self.reset, now, pace);
+    fn view(&self, paces: Paces, read_at: Option<f64>, now: f64) -> Value {
+        let runs_out = |pace| quota::runs_out(self.percent, self.reset, read_at, now, pace);
         json!({
             "key": self.key, "percent": self.percent,
             "left": (100.0 - self.percent).clamp(0.0, 100.0),
-            "resetAt": self.reset, "ratePerHour": null, "warn": false,
+            "readAt": read_at, "resetAt": self.reset, "ratePerHour": null, "warn": false,
             "ratePerHour5h": paces.five_hours.map(|p| p.per_hour),
             "ratePerHour7d": paces.seven_days.map(|p| p.per_hour),
             "spanHours5h": paces.five_hours.map(|p| p.hours),
@@ -282,6 +309,9 @@ impl Window {
 struct Account {
     provider: String,
     id: String,
+    /// Another card of the same answer has this id too. Samples of the two would mix in one history, where each step from
+    /// one to the other looks like use, so neither is stored and neither has a rate.
+    twin: bool,
     plan: String,
     /// When the gateway read the windows, if it says so.
     read_at: Option<f64>,
@@ -289,10 +319,35 @@ struct Account {
 }
 
 fn quota_accounts(data: &Value, balances: bool) -> Vec<Account> {
-    rows(data, "data")
+    let mut accounts: Vec<Account> = rows(data, "data")
         .filter(|card| balances || card["kind"] != "balance")
         .map(account)
-        .collect()
+        .collect();
+    let mut cards: HashMap<String, usize> = HashMap::new();
+    for account in &accounts {
+        *cards.entry(account.id.clone()).or_default() += 1;
+    }
+    for account in &mut accounts {
+        account.twin = cards[&account.id] > 1;
+    }
+    accounts
+}
+
+/// What names the account of a card for as long as it is the same account. `name` is the product's, so accounts share it.
+/// - A signed-in account goes by its `user`. Its `pin` goes away when a second account makes the match uncertain.
+/// - A key goes by its `pin`, a fingerprint. Its `user` is a name the person can change or give to two keys, and it is
+///   missing while the key is the provider's only one.
+fn identity(card: &Value) -> String {
+    let known = |field: &str| {
+        nonempty(&card[field]).map(|value| format!("{field}:{}", value.trim().to_lowercase()))
+    };
+    let user = known("user");
+    let own = if card["kind"] == "plan" {
+        known("pin").or(user)
+    } else {
+        user
+    };
+    own.unwrap_or_else(|| card["name"].as_str().unwrap_or_default().to_owned())
 }
 
 fn account(card: &Value) -> Account {
@@ -339,10 +394,8 @@ fn account(card: &Value) -> Account {
     });
     Account {
         provider: provider.to_owned(),
-        id: digest(&format!(
-            "magpie:{provider}:{}",
-            card["name"].as_str().unwrap_or_default()
-        )),
+        id: digest(&format!("magpie:{provider}:{}", identity(card))),
+        twin: false,
         plan: nonempty(&card["plan"]).unwrap_or_default().to_owned(),
         // An older reading served in place of a new one may be dated by `asOf` alone.
         read_at: unix_time(&card["readAt"]).or_else(|| unix_time(&card["asOf"])),
@@ -444,12 +497,14 @@ fn quota_view(data: &Value, history: &History, now: f64) -> Value {
                 .iter()
                 .enumerate()
                 .map(|(index, account)| {
+                    // A time still to come, from a gateway whose clock is ahead, says nothing about the age.
+                    let read_at = account.read_at.filter(|at| *at <= now);
                     let windows = |short: bool| -> Vec<Value> {
                         account
                             .windows
                             .iter()
                             .filter(|w| w.short == short)
-                            .map(|w| w.view(Paces::of(history, account, w, now), now))
+                            .map(|w| w.view(Paces::of(history, account, w, now), read_at, now))
                             .collect()
                     };
                     json!({
@@ -994,6 +1049,19 @@ mod tests {
     }
 
     #[test]
+    fn a_reading_from_a_clock_ahead_keeps_the_date_it_was_first_stored_at() {
+        let read = |at: f64| account(&json!({"provider": "claude", "name": "main", "readAt": at}));
+        let (hour, start) = (3600.0, 1_800_000_000.0);
+        let mut dates = Dates::default();
+        let ahead = read(start + hour);
+        // Served unchanged until the core's clock has passed the time it names.
+        let kept = [0.0, 0.5, 1.5].map(|hours| dates.of(&ahead, start + hours * hour));
+        assert_eq!(kept, [start; 3]);
+        let next = start + 2.0 * hour;
+        assert_eq!(dates.of(&read(next), next + 60.0), next, "a new reading");
+    }
+
+    #[test]
     fn standing_orders_unknown_reset_behind_known_reset_on_tie() {
         let model = ListedModel {
             provider: "openai".to_owned(),
@@ -1002,6 +1070,7 @@ mod tests {
         let account = |reset| Account {
             provider: "openai".to_owned(),
             id: "acct".to_owned(),
+            twin: false,
             plan: "pro".to_owned(),
             read_at: None,
             windows: vec![Window {

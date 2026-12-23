@@ -1366,6 +1366,7 @@ export interface components {
         PushMessage: components["schemas"]["ShowMessage"] | components["schemas"]["CloseMessage"];
         QuotaAccount: {
             active: boolean;
+            /** @description A hash that names the account. Accounts the gateway gives no way to tell apart have the same id; the core keeps no samples of them, so their rates are null. */
             id: string;
             mainWindow: string | null;
             number: number;
@@ -1408,10 +1409,12 @@ export interface components {
             ratePerHour5h: number | null;
             /** @description Percent per hour over the last 7 days, measured over the spanHours7d hours up to the last sample. */
             ratePerHour7d: number | null;
+            /** @description When the gateway last read this window, in Unix seconds: the age of percent and of both rates. A window that has started again since then shows 0 percent, which is no reading. Null when the gateway names no time, or one ahead of the core's clock. */
+            readAt: number | null;
             resetAt: number | null;
-            /** @description Whether the window is used up before resetAt at the 5-hour rate, which covers spanHours5h. True for a full window even when the rate is not known. Null when the reset is not known, or the rate of a window that is not full. */
+            /** @description Whether the window is used up before resetAt at the 5-hour rate, which covers spanHours5h. The use is counted on from readAt, or from now when that is null. True for a full window even when the rate is not known. Null when the reset is not known, or the rate of a window that is not full. */
             runsOut5h: boolean | null;
-            /** @description Whether the window is used up before resetAt at the 7-day rate, which covers spanHours7d. True for a full window even when the rate is not known. Null when the reset is not known, or the rate of a window that is not full. */
+            /** @description Whether the window is used up before resetAt at the 7-day rate, which covers spanHours7d. The use is counted on from readAt, or from now when that is null. True for a full window even when the rate is not known. Null when the reset is not known, or the rate of a window that is not full. */
             runsOut7d: boolean | null;
             /** @description The hours the samples behind ratePerHour5h really cover: under 5 while the history is shorter or the samples are far apart. A rate over a few minutes says little about the hours ahead. */
             spanHours5h: number | null;

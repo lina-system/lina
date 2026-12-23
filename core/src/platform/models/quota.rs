@@ -166,9 +166,15 @@ pub fn pace(samples: &[Sample], now: f64, span: Duration) -> Option<Pace> {
 }
 
 /// Whether a window at `percent` is used up before its `reset` at this pace; `None` when the next reset is not known, or
-/// the pace of a window that is not full yet.
-pub fn runs_out(percent: f64, reset: Option<f64>, now: f64, pace: Option<Pace>) -> Option<bool> {
-    let hours = (reset.filter(|at| *at > now)? - now) / 3600.0;
+/// the pace of a window that is not full yet. The pace counts from the reading of `percent`: use has gone on since then.
+pub fn runs_out(
+    percent: f64,
+    reset: Option<f64>,
+    read_at: Option<f64>,
+    now: f64,
+    pace: Option<Pace>,
+) -> Option<bool> {
+    let hours = (reset.filter(|at| *at > now)? - read_at.unwrap_or(now)) / 3600.0;
     let left = 100.0 - percent;
     Some(left <= 0.0 || left < pace?.per_hour * hours)
 }

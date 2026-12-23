@@ -505,25 +505,26 @@ components:
     DeviceAsk: {type: object, additionalProperties: false, required: [ok, device, action, state], properties: {ok: {type: boolean}, device: {type: string}, action: {type: string, enum: [restart, sign-in]}, state: {type: string, enum: [started]}}}
     QuotaWindow:
       type: object
-      required: [key, percent, left, resetAt, ratePerHour, ratePerHour5h, ratePerHour7d, spanHours5h, spanHours7d, runsOut5h, runsOut7d, warn]
+      required: [key, percent, left, readAt, resetAt, ratePerHour, ratePerHour5h, ratePerHour7d, spanHours5h, spanHours7d, runsOut5h, runsOut7d, warn]
       properties:
         key: {type: string}
         percent: {type: number}
         left: {type: number}
+        readAt: {type: number, nullable: true, description: 'When the gateway last read this window, in Unix seconds: the age of percent and of both rates. A window that has started again since then shows 0 percent, which is no reading. Null when the gateway names no time, or one ahead of the core''s clock.'}
         resetAt: {type: number, nullable: true}
         ratePerHour: {type: number, nullable: true, description: Always null. Read ratePerHour5h and ratePerHour7d.}
         ratePerHour5h: {type: number, nullable: true, description: 'Percent per hour over the last 5 hours, measured over the spanHours5h hours up to the last sample.'}
         ratePerHour7d: {type: number, nullable: true, description: 'Percent per hour over the last 7 days, measured over the spanHours7d hours up to the last sample.'}
         spanHours5h: {type: number, nullable: true, description: 'The hours the samples behind ratePerHour5h really cover: under 5 while the history is shorter or the samples are far apart. A rate over a few minutes says little about the hours ahead.'}
         spanHours7d: {type: number, nullable: true, description: 'The hours the samples behind ratePerHour7d really cover: under 168 while the history is shorter than 7 days.'}
-        runsOut5h: {type: boolean, nullable: true, description: 'Whether the window is used up before resetAt at the 5-hour rate, which covers spanHours5h. True for a full window even when the rate is not known. Null when the reset is not known, or the rate of a window that is not full.'}
-        runsOut7d: {type: boolean, nullable: true, description: 'Whether the window is used up before resetAt at the 7-day rate, which covers spanHours7d. True for a full window even when the rate is not known. Null when the reset is not known, or the rate of a window that is not full.'}
+        runsOut5h: {type: boolean, nullable: true, description: 'Whether the window is used up before resetAt at the 5-hour rate, which covers spanHours5h. The use is counted on from readAt, or from now when that is null. True for a full window even when the rate is not known. Null when the reset is not known, or the rate of a window that is not full.'}
+        runsOut7d: {type: boolean, nullable: true, description: 'Whether the window is used up before resetAt at the 7-day rate, which covers spanHours7d. The use is counted on from readAt, or from now when that is null. True for a full window even when the rate is not known. Null when the reset is not known, or the rate of a window that is not full.'}
         warn: {type: boolean}
     QuotaAccount:
       type: object
       required: [id, number, plan, paused, active, state, unavailable, windows, shortWindows, mainWindow, warn]
       properties:
-        id: {type: string}
+        id: {type: string, description: 'A hash that names the account. Accounts the gateway gives no way to tell apart have the same id; the core keeps no samples of them, so their rates are null.'}
         number: {type: integer}
         plan: {type: string}
         paused: {type: boolean}
